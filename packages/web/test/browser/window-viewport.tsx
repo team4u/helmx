@@ -21,7 +21,6 @@ const tabs = Array.from({ length: 25 }, (_, index) => ({ key: String(index), lab
 function Fixture() {
   const [showConversationHeader, setShowConversationHeader] = useState(false)
   const [splitPreview, setSplitPreview] = useState(false)
-  const [banner, setBanner] = useState(false)
   const [mermaid, setMermaid] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const [selected, setSelected] = useState(false)
@@ -32,7 +31,6 @@ function Fixture() {
   const [search, setSearch] = useState(false)
   return (
     <main className="helmx-shell" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
-      {banner && <div className="version-banner" style={{ width: '100%', height: 70, flexShrink: 0 }}><Button onClick={() => setBanner(false)}>Hide banner</Button></div>}
       {showConversationHeader ? (
         <div className="helmx-primary-pane" style={{ width: '100%', flex: '0 0 auto', height: 'auto' }}>
           <ScreenFrame title="Conversation" actions={<Button onClick={() => setShowConversationHeader(false)}>Close conversation header</Button>} />
@@ -49,7 +47,6 @@ function Fixture() {
           </DialogContent>
         </DialogPortal>
       </Dialog>
-      <Button onClick={() => setBanner(true)}>Show banner</Button>
       <Button onClick={() => setSwitcher(true)}>Open tab switcher</Button>
       <TabSwitcherDialog open={switcher} onOpenChange={setSwitcher} title="Tab switcher" items={tabs} activeKey={activeTab} onActivate={setActiveTab} />
       <Button onClick={() => setSearch(true)}>Open search layout</Button>
@@ -115,20 +112,47 @@ if (titlebar.has('height')) {
   if (!rule) throw new Error('Window Controls Overlay CSS missing')
   rule.media.mediaText = 'all'
   for (const [name, value] of titlebar) {
+    if (name === 'notice') continue
     document.documentElement.style.setProperty(`--helmx-titlebar-${name}`, `${value}px`)
   }
 }
 const root = document.getElementById('root')
 if (!root) throw new Error('App root missing')
-const store = new HelmxExternalStore(parseLocationHash(''))
-store.setLocale('en')
-const mermaidContext = createPluginClientContext(createPluginClientHostPort(store), 'builtin:mermaid', 1)
-void preloadWebLocale('en').then(() => createRoot(root).render(
-  <WindowViewportProvider titlebar={document.getElementById('helmx-window-titlebar')}>
-    <HelmxExternalStoreContext.Provider value={store}>
-      <PluginClientContext.Provider value={mermaidContext}>
-        <ModalWindowProvider><Fixture /></ModalWindowProvider>
-      </PluginClientContext.Provider>
-    </HelmxExternalStoreContext.Provider>
-  </WindowViewportProvider>,
-))
+const noticeVersion = titlebar.get('notice')
+const providerTitlebar = document.getElementById('helmx-window-titlebar')
+if (noticeVersion !== null) {
+  const { App } = await import('../../src/App.js')
+  const fetchAsset = window.fetch.bind(window)
+  window.fetch = async (input, options) => {
+    const path = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.origin).pathname
+    switch (path) {
+      case '/api/auth/status': return Response.json({ configured: true, authenticated: true })
+      case '/api/events': return new Response(new ReadableStream({
+        start(controller) {
+          const data = { bootId: 'window-viewport', seq: 1, conversations: [], pendingAsks: [], plugins: [], ui: [] }
+          controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(data)}\n\n`))
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } })
+      case '/api/profiles': return Response.json([{ id: 'assistant', name: 'Assistant' }])
+      case '/api/hub-update/status': return Response.json({ active: true, currentVersion: noticeVersion, upgradedFrom: '0.14.0', changelogAvailable: true })
+      case '/api/hub-update/changelog': return Response.json({ available: false, version: noticeVersion, sections: [] })
+      default: return path.startsWith('/api/') ? Response.json([]) : fetchAsset(input, options)
+    }
+  }
+  await preloadWebLocale('en')
+  createRoot(root).render(<WindowViewportProvider titlebar={providerTitlebar}><App initialProductionEntry={null} /></WindowViewportProvider>)
+} else {
+  const store = new HelmxExternalStore(parseLocationHash(''))
+  store.setLocale('en')
+  const mermaidContext = createPluginClientContext(createPluginClientHostPort(store), 'builtin:mermaid', 1)
+  await preloadWebLocale('en')
+  createRoot(root).render(
+    <WindowViewportProvider titlebar={providerTitlebar}>
+      <HelmxExternalStoreContext.Provider value={store}>
+        <PluginClientContext.Provider value={mermaidContext}>
+          <ModalWindowProvider><Fixture /></ModalWindowProvider>
+        </PluginClientContext.Provider>
+      </HelmxExternalStoreContext.Provider>
+    </WindowViewportProvider>,
+  )
+}

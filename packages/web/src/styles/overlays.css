@@ -1,4 +1,11 @@
-.toast-overlay { position: fixed; top: calc(var(--helmx-window-top) + 56px); right: 16px; z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: min(360px, calc(100vw - 32px)); max-height: calc(var(--helmx-window-height) - 72px); pointer-events: none; }
+.toast-overlay { --helmx-toast-top: calc(var(--helmx-window-top) + 56px); --helmx-toast-max-height: calc(var(--helmx-window-height) - 72px); position: fixed; top: var(--helmx-toast-top); right: 16px; z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: min(360px, calc(100vw - 32px)); max-height: var(--helmx-toast-max-height); pointer-events: none; }
+.helmx-shell > .helmx-toast-portal-host {
+  --helmx-workspace-header-bottom: 0px;
+}
+.helmx-shell > .helmx-toast-portal-host .toast-overlay {
+  top: max(var(--helmx-toast-top), calc(var(--helmx-workspace-header-bottom) + 8px));
+  max-height: min(calc(100dvh - var(--helmx-workspace-header-bottom) - 20px), var(--helmx-toast-max-height));
+}
 @keyframes helmxToastEnter {
   from { opacity: 0; transform: translate3d(12px, -4px, 0) scale(0.98); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
@@ -31,10 +38,6 @@
 .helmx-popover-content.composer-popover, .helmx-popover-content.composer-model-popover { background: var(--pop-bg); backdrop-filter: blur(20px) saturate(1.1); -webkit-backdrop-filter: blur(20px) saturate(1.1); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); z-index: var(--z-popover); }
 [data-radix-popper-content-wrapper] .pane-more-popover { position: static; top: auto; right: auto; border-radius: var(--radius-md); z-index: var(--z-popover); }
 [data-radix-popper-content-wrapper] .composer-popover { position: static; bottom: auto; left: auto; }
-.connection-banner[data-state='offline'] { background: var(--err-bg); border-color: var(--err-border); color: var(--err); }
-.connection-banner-icon { flex-shrink: 0; display: inline-flex; }
-.connection-banner-text { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
-.connection-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 @media (prefers-reduced-motion: reduce) {
   .toast-item { animation: none; }
   .btn.toast-close-btn { transition: none; }

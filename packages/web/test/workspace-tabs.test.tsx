@@ -969,11 +969,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     window.history.replaceState(null, '', '#/c/1?right=wb/artifacts')
     try {
       await withMountedRoot(e(HelmxStoreProvider, null, e(App)), async ({ host }) => {
-        await waitForCondition(() => host.querySelector('main.helmx-main-stage > .workspace-tab-bar') !== null && host.querySelector('.helmx-panes.has-right > .helmx-right-pane') !== null)
+        await waitForCondition(() => host.querySelector('main.helmx-main-stage > .workspace-header > .workspace-tab-bar') !== null && host.querySelector('.helmx-panes.has-right > .helmx-right-pane') !== null)
         const mainStage = host.querySelector<HTMLElement>('main.helmx-main-stage')!
         const panes = mainStage.querySelector<HTMLElement>(':scope > .helmx-panes.has-right')!
-        const tabBar = mainStage.querySelector<HTMLElement>(':scope > .workspace-tab-bar')!
-        assert.ok(tabBar.nextElementSibling === panes)
+        const tabBar = mainStage.querySelector<HTMLElement>(':scope > .workspace-header > .workspace-tab-bar')!
+        assert.ok(tabBar.parentElement?.nextElementSibling === panes)
         assert.ok(panes.querySelector('.helmx-primary-pane .workspace-tab-bar') === null)
         assert.ok(panes.querySelector('.helmx-right-pane .workspace-tab-bar') === null)
         assert.ok(panes.querySelector('.helmx-primary-pane .pane-topbar') !== null)

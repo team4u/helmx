@@ -1,5 +1,5 @@
 /**
- * HubUpdateCard：仅在有就绪更新时渲染；apply 走 /api/hub-update/*；hub_busy 展示计数并
+ * 全局通知区：apply 走 /api/hub-update/*，hub_busy 展示计数并
  * 提供强制路径；202 后进入切换中并在新版本上线后提示刷新。DOM 行为断言（不锁 CSS）。
  */
 import './helpers/register-happy-dom.js'
@@ -16,8 +16,7 @@ import { makeTestStore } from './helpers/store.js'
 ensureHappyDom()
 
 const { withStoreRoot, mountStoreRoot } = await import('./helpers/host-store.js')
-const { HubUpdateCard } = await import('../src/shell/HubUpdateCard.js')
-const { HubUpgradedNotice } = await import('../src/shell/HubUpgradedNotice.js')
+const { GlobalNotices } = await import('../src/shell/GlobalNotices.js')
 const { HubChangelogModal } = await import('../src/modals/HubChangelogModal.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { createVersionBannerBus, VersionBannerContext } = await import('../src/shell/version-banner-bus.js')
@@ -35,18 +34,18 @@ const statusPayload = (currentVersion: string, readyVersion: string | null, extr
   active: true, currentVersion, readyVersion, lastError: null, blocked: null, ...extra,
 })
 
-test('HubUpdateCard stays absent without a staged update and renders the ready line when one exists', async () => {
+test('GlobalNotices stays absent without a staged update and renders the ready line when one exists', async () => {
   let payload = statusPayload('1.0.0', null)
   await withFetchJson({ '/api/hub-update/status': () => payload }, async () => {
-    const mounted = await mountDomRoot(e(HubUpdateCard, { pollMs: 20 }))
+    const mounted = await mountStoreRoot(makeTestStore(), e(GlobalNotices, { pollMs: 20 }))
     try {
       assert.ok(mounted.host.firstElementChild === null, 'no ready update -> nothing rendered')
       payload = statusPayload('1.0.0', '1.1.0')
-      await waitForCondition(() => mounted.host.querySelector('.hub-update-card') !== null)
-      await mounted.rerender(e(HubUpdateCard, { pollMs: 20 }))
-      const card = mustQuery(mounted.host, '.hub-update-card')
+      await waitForCondition(() => mounted.host.querySelector('[data-notice="hub-ready"]') !== null)
+      await mounted.rerender(e(GlobalNotices, { pollMs: 20 }))
+      const card = mustQuery(mounted.host, '[data-notice="hub-ready"]')
       assert.match(card.textContent ?? '', /1\.0\.0 -> 1\.1\.0/)
-      assert.match(mustQuery(card, '.hub-update-card-action').textContent ?? '', /Switch now|立即切换/)
+      assert.match(mustQuery(card, '.global-notice-actions button').textContent ?? '', /Switch now|立即切换/)
     } finally {
       mounted.unmount()
     }
@@ -63,20 +62,25 @@ test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a f
           : jsonOk({ error: { code: 'hub_busy', message: 'busy', details: { counts: { activeConversations: 2 } } } }, 409),
     },
     async (stub) => {
-      const mounted = await mountDomRoot(e(HubUpdateCard, { pollMs: 20 }))
+      const bus = createVersionBannerBus()
+      const notices = () => e(VersionBannerContext.Provider, { value: bus }, e(GlobalNotices, { pollMs: 20 }))
+      const mounted = await mountStoreRoot(makeTestStore(), notices())
       try {
-        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.hub-update-card .hub-update-card-action'))
-        await mounted.rerender(e(HubUpdateCard, { pollMs: 20 }))
-        assert.match(mustQuery(mounted.host, '.hub-update-card-busy').textContent ?? '', /activeConversations=2/)
-        const force = mustQuery<HTMLButtonElement>(mounted.host, '.hub-update-card-action')
+        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '[data-notice="hub-ready"] .global-notice-actions button'))
+        await mounted.rerender(notices())
+        assert.match(mustQuery(mounted.host, '[data-notice="hub-busy"] .global-notice-detail').textContent ?? '', /activeConversations=2/)
+        await act(async () => { bus.publish({ updateAvailable: true, deferReason: 'draft', reloadNow() {} }) })
+        assert.ok(mounted.host.querySelector('[data-notice="version"]') !== null)
+        await act(async () => { bus.publish({ updateAvailable: false, deferReason: null, reloadNow() {} }) })
+        const force = mustQuery<HTMLButtonElement>(mounted.host, '[data-notice="hub-busy"] .global-notice-actions button:first-child')
         assert.match(force.textContent ?? '', /Switch anyway|仍要切换/)
 
         await actClick(force)
-        await mounted.rerender(e(HubUpdateCard, { pollMs: 20 }))
+        await mounted.rerender(notices())
         const applied = stub.calls.filter((c) => c.pathname === '/api/hub-update/apply')
         assert.equal(applied.length, 2)
         assert.deepEqual(applied[1]!.json, { force: true })
-        assert.ok(mounted.host.querySelector('.hub-update-card-switching') !== null)
+        assert.ok(mounted.host.querySelector('[data-notice="hub-switching"]') !== null)
       } finally {
         mounted.unmount()
       }
@@ -84,26 +88,26 @@ test('apply posts to /api/hub-update/apply and hub_busy surfaces counts with a f
   )
 })
 
-test('HubUpgradedNotice appears once per version and opens the sliced changelog', async () => {
+test('Hub upgrade notice appears once per version and opens the sliced changelog', async () => {
   let statusBody: Record<string, unknown> = { currentVersion: '0.1.2', upgradedFrom: '0.1.1', changelogAvailable: true }
   await withFetchJson({ '/api/hub-update/status': () => statusBody }, async () => {
     const store = makeTestStore()
-    const mounted = await mountStoreRoot(store, e(HubUpgradedNotice, { pollMs: 20 }))
+    const mounted = await mountStoreRoot(store, e(GlobalNotices, { pollMs: 20 }))
     try {
-      const notice = mustQuery<HTMLElement>(mounted.host, '.hub-upgraded-notice')
+      const notice = mustQuery<HTMLElement>(mounted.host, '[data-notice="hub-upgraded"]')
       assert.match(notice.textContent ?? '', /v0\.1\.1 更新到 v0\.1\.2|v0\.1\.1 to v0\.1\.2/)
       const view = buttonByText(notice, /查看更新内容|What's changed/)!
       assert.ok(view !== undefined)
       await actClick(view)
       assert.equal(localStorage?.getItem(SEEN_KEY) ?? null, '0.1.2')
 
-      await mounted.rerender(e(HubUpgradedNotice, { pollMs: 20 }))
-      assert.ok(mounted.host.querySelector('.hub-upgraded-notice') === null)
+      await mounted.rerender(e(GlobalNotices, { pollMs: 20 }))
+      assert.ok(mounted.host.querySelector('[data-notice="hub-upgraded"]') === null)
 
       statusBody = { currentVersion: '0.1.3', upgradedFrom: '0.1.2', changelogAvailable: false }
-      await waitForCondition(() => mounted.host.querySelector('.hub-upgraded-notice') !== null)
-      await mounted.rerender(e(HubUpgradedNotice, { pollMs: 20 }))
-      assert.equal(mustQuery(mounted.host, '.hub-upgraded-notice').querySelectorAll('button').length, 1)
+      await waitForCondition(() => mounted.host.querySelector('[data-notice="hub-upgraded"]') !== null)
+      await mounted.rerender(e(GlobalNotices, { pollMs: 20 }))
+      assert.equal(mustQuery(mounted.host, '[data-notice="hub-upgraded"]').querySelectorAll('button').length, 1)
     } finally {
       mounted.unmount()
     }
@@ -153,7 +157,7 @@ test('sidebar rail tools menu carries the changelog entry (no standalone footer 
   })
 })
 
-test('HubUpdateCard polls across transient errors during switch, triggers version probe/reloadNow/yield, and times out honestly', async () => {
+test('GlobalNotices polls across transient errors during switch, triggers version probe/reloadNow/yield, and times out honestly', async () => {
   // 1) Transient offline errors recover into switched state
   let stage: 'staged' | 'offline' | 'online' = 'staged'
   let offlineCount = 0
@@ -167,13 +171,13 @@ test('HubUpdateCard polls across transient errors during switch, triggers versio
       },
     },
     async () => {
-      const mounted = await mountDomRoot(e(HubUpdateCard, { pollMs: 5_000, switchPollMs: 15, switchTimeoutMs: 5_000 }))
+      const mounted = await mountStoreRoot(makeTestStore(), e(GlobalNotices, { pollMs: 5_000, switchPollMs: 15, switchTimeoutMs: 5_000 }))
       try {
-        await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
-        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.hub-update-card-action'))
-        assert.ok(mounted.host.querySelector('.hub-update-card-switching') !== null)
+        await waitForCondition(() => mounted.host.querySelector('.global-notice-actions button') !== null)
+        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.global-notice-actions button'))
+        assert.ok(mounted.host.querySelector('[data-notice="hub-switching"]') !== null)
         assert.match(mounted.host.textContent ?? '', /1\.2\.0/)
-        await waitForCondition(() => mounted.host.querySelector('.hub-update-card-switched') !== null)
+        await waitForCondition(() => mounted.host.querySelector('[data-notice="hub-switched"]') !== null)
         assert.ok(offlineCount >= 2)
         assert.match(mounted.host.textContent ?? '', /1\.2\.0/)
       } finally {
@@ -182,12 +186,18 @@ test('HubUpdateCard polls across transient errors during switch, triggers versio
     },
   )
 
-  // 2) VersionBannerBus probe on switched, WebView-safe reloadNow, and yield when VersionBannerSlot is active
+  // 2) VersionBannerBus probe on switched, WebView-safe reloadNow, and yield when the frontend refresh notice is active
   let stage2: 'staged' | 'online' = 'staged'
+  let nextReady: string | null = null
+  let nextStatusReads = 0
   await withFetchJson(
     {
       'POST /api/hub-update/apply': () => { stage2 = 'online'; return jsonOk({ ok: true, switching: true, targetVersion: '1.4.0' }, 202) },
-      '/api/hub-update/status': () => stage2 === 'staged' ? statusPayload('1.3.0', '1.4.0') : statusPayload('1.4.0', null),
+      '/api/hub-update/status': () => {
+        if (stage2 === 'staged') return statusPayload('1.3.0', '1.4.0')
+        if (nextReady !== null) nextStatusReads += 1
+        return statusPayload('1.4.0', nextReady)
+      },
     },
     async () => {
       let probeCalls = 0
@@ -197,18 +207,21 @@ test('HubUpdateCard polls across transient errors during switch, triggers versio
       const reloadNow = () => { reloadCalls += 1 }
       bus.publish({ updateAvailable: false, deferReason: null, reloadNow })
 
-      const mounted = await mountDomRoot(
-        e(VersionBannerContext.Provider, { value: bus }, e(HubUpdateCard, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 5_000 })),
+      const mounted = await mountStoreRoot(makeTestStore(),
+        e(VersionBannerContext.Provider, { value: bus }, e(GlobalNotices, { pollMs: 20, switchPollMs: 10, switchTimeoutMs: 5_000 })),
       )
       try {
-        await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
-        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.hub-update-card-action'))
-        await waitForCondition(() => mounted.host.querySelector('.hub-update-card-switched') !== null)
+        await waitForCondition(() => mounted.host.querySelector('.global-notice-actions button') !== null)
+        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.global-notice-actions button'))
+        await waitForCondition(() => mounted.host.querySelector('[data-notice="hub-switched"]') !== null)
         assert.equal(probeCalls, 1)
-        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.hub-update-card-action'))
+        nextReady = '1.5.0'
+        await waitForCondition(() => nextStatusReads > 0)
+        assert.ok(mounted.host.querySelector('[data-notice="hub-switched"]') !== null)
+        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.global-notice-actions button'))
         assert.equal(reloadCalls, 1)
         await act(async () => { bus.publish({ updateAvailable: true, deferReason: 'draft', reloadNow }) })
-        assert.ok(mounted.host.querySelector('.hub-update-card-switched') === null)
+        assert.ok(mounted.host.querySelector('[data-notice="hub-switched"]') === null)
       } finally {
         mounted.unmount()
       }
@@ -228,14 +241,14 @@ test('HubUpdateCard polls across transient errors during switch, triggers versio
       },
     },
     async () => {
-      const mounted = await mountDomRoot(e(HubUpdateCard, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 45 }))
+      const mounted = await mountStoreRoot(makeTestStore(), e(GlobalNotices, { pollMs: 5_000, switchPollMs: 10, switchTimeoutMs: 45 }))
       try {
-        await waitForCondition(() => mounted.host.querySelector('.hub-update-card-action') !== null)
-        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.hub-update-card-action'))
-        assert.ok(mounted.host.querySelector('.hub-update-card-switching') !== null)
-        await waitForCondition(() => mounted.host.querySelector('.hub-update-card-error') !== null)
+        await waitForCondition(() => mounted.host.querySelector('.global-notice-actions button') !== null)
+        await actClick(mustQuery<HTMLButtonElement>(mounted.host, '.global-notice-actions button'))
+        assert.ok(mounted.host.querySelector('[data-notice="hub-switching"]') !== null)
+        await waitForCondition(() => mounted.host.querySelector('[data-notice="hub-error"]') !== null)
         assert.ok(offlineAttempts >= 2)
-        assert.match(mustQuery(mounted.host, '.hub-update-card-error').textContent ?? '', /1\.3\.0/)
+        assert.match(mustQuery(mounted.host, '[data-notice="hub-error"]').textContent ?? '', /1\.3\.0/)
       } finally {
         mounted.unmount()
       }
@@ -243,25 +256,25 @@ test('HubUpdateCard polls across transient errors during switch, triggers versio
   )
 })
 
-test('HubUpgradedNotice dismiss hides immediately without parent rerender and shares status polling with HubUpdateCard', async () => {
+test('Hub upgrade notice dismiss hides immediately without parent rerender and uses the shared update poll', async () => {
   await withFetchJson(
     { '/api/hub-update/status': statusPayload('0.2.0', null, { upgradedFrom: '0.1.9', changelogAvailable: false }) },
     async (stub) => {
       await withStoreRoot(
         makeTestStore(),
-        e(React.Fragment, null, e(HubUpgradedNotice, { pollMs: 5_000 }), e(HubUpdateCard, { pollMs: 5_000 })),
+        e(GlobalNotices, { pollMs: 5_000 }),
         async ({ host }) => {
-          await waitForCondition(() => host.querySelector('.hub-upgraded-notice') !== null)
+          await waitForCondition(() => host.querySelector('[data-notice="hub-upgraded"]') !== null)
           assert.equal(stub.calls.filter((c) => c.pathname === '/api/hub-update/status').length, 1)
-          await actClick(mustQuery<HTMLButtonElement>(host, '.hub-update-card-dismiss'))
-          assert.ok(host.querySelector('.hub-upgraded-notice') === null)
+          await actClick(mustQuery<HTMLButtonElement>(host, '.global-notice-actions button[aria-label]'))
+          assert.ok(host.querySelector('[data-notice="hub-upgraded"]') === null)
         },
       )
     },
   )
 })
 
-test('App main stage mounts HubUpgradedNotice and HubUpdateCard globally across non-overview routes', async (t) => {
+test('App keeps one global notice after the workspace tabs and shows the next on dismiss', async (t) => {
   const encoder = new TextEncoder()
   const originalHash = window.location.hash
   window.history.replaceState(null, '', '#/a/assistant')
@@ -285,13 +298,14 @@ test('App main stage mounts HubUpgradedNotice and HubUpdateCard globally across 
 
   const mounted = await mountDomRoot(e(App))
   t.onTestFinished(mounted.unmount)
-  await waitForCondition(
-    () =>
-      mounted.host.querySelector('main.helmx-main-stage > .hub-upgraded-notice') !== null &&
-      mounted.host.querySelector('main.helmx-main-stage > .hub-update-card:not(.hub-upgraded-notice)') !== null,
-  )
+  const selector = 'main.helmx-main-stage > .workspace-header > .global-notice'
+  await waitForCondition(() => mounted.host.querySelector(`${selector}[data-notice="hub-upgraded"]`) !== null)
+  const notice = mustQuery(mounted.host, selector)
   assert.ok(mounted.host.querySelector('.agent-standby-pane') !== null)
   assert.ok(mounted.host.querySelector('.conversation-overview') === null)
-  assert.match(mustQuery(mounted.host, 'main.helmx-main-stage > .hub-upgraded-notice').textContent ?? '', /0\.3\.0.*0\.3\.1/)
-  assert.match(mustQuery(mounted.host, 'main.helmx-main-stage > .hub-update-card:not(.hub-upgraded-notice)').textContent ?? '', /0\.3\.1 -> 0\.3\.2/)
+  assert.ok(notice.previousElementSibling?.classList.contains('workspace-tab-bar'))
+  assert.match(notice.textContent ?? '', /0\.3\.0.*0\.3\.1/)
+  assert.equal(mounted.host.querySelectorAll(selector).length, 1)
+  await actClick(mustQuery<HTMLButtonElement>(notice, '.global-notice-actions button[aria-label]'))
+  assert.match(mustQuery(mounted.host, `${selector}[data-notice="hub-ready"]`).textContent ?? '', /0\.3\.1 -> 0\.3\.2/)
 })

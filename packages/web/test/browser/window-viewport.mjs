@@ -78,11 +78,6 @@ try {
       await insideTitlebar(`${tabBar} .helmx-tab-strip-overflow-btn`, titlebar)
       assert.equal(await browser('eval', `getComputedStyle(document.querySelector('${tabBar}')).webkitAppRegion === 'drag'`), 'true')
       assert.equal(await browser('eval', `getComputedStyle(document.querySelector('${tabBar} button')).webkitAppRegion === 'no-drag'`), 'true')
-      await click('Show banner')
-      await browser('wait', '--fn', `!document.querySelector('${tabBar}').hasAttribute('data-window-header')`)
-      assert.deepEqual(await verticalBounds(tabBar), { top: 70, bottom: 106 })
-      await click('Hide banner')
-      await browser('wait', `${tabBar}[data-window-header='inline']`)
     } else {
       assert.equal(await browser('eval', `getComputedStyle(document.querySelector('#helmx-window-titlebar')).display === 'none'`), 'true')
     }
@@ -183,6 +178,51 @@ try {
     await click('Ask AI')
     console.log(`Window viewport ${width}×${height}, titlebar inset ${top}px: passed`)
   }
+  // Mount the real app and reproduce the update notice with system chrome at either edge.
+  for (const { width, height, titlebar } of cases) {
+    const desktop = width > 860
+    const params = new URLSearchParams({ ...titlebar, notice: `0.14.${width}` })
+    await browser('open', `http://127.0.0.1:3201/?${params}#/a/assistant`)
+    await browser('set', 'viewport', String(width), String(height))
+    const notice = '[data-notice="hub-upgraded"]'
+    await browser('wait', notice)
+    const titlebarBottom = titlebar ? titlebar.y + titlebar.height : 0
+    if (desktop) {
+      await browser('wait', '.workspace-tab-bar')
+      assert.deepEqual(await verticalBounds('.workspace-tab-bar'), { top: 0, bottom: 36 })
+    }
+    await insideWindow(notice, titlebarBottom, height)
+    assert.equal(await browser('eval', `(() => {
+      const toast = document.querySelector('.toast-overlay');
+      return !toast || toast.getBoundingClientRect().top >= document.querySelector('${notice}').getBoundingClientRect().bottom;
+    })()`), 'true')
+    await clearsControls(`${notice} button:first-child`, titlebar, height)
+    await clearsControls(`${notice} button:last-child`, titlebar, height)
+    assert.equal(await browser('eval', `document.querySelectorAll('.global-notice').length`), '1')
+    if (desktop) {
+      await browser('press', 'Alt+Shift+F')
+      await browser('wait', '.helmx-shell.is-focus-mode')
+      await insideWindow(notice, titlebarBottom, height)
+      await browser('press', 'Alt+Shift+F')
+      await browser('wait', '.workspace-tab-bar')
+    }
+    if (width === 640) {
+      await click('Dismiss update notice')
+    } else {
+      await browser('click', `${notice} button:first-child`)
+      await browser('wait', '.hub-changelog-modal')
+      if (desktop) {
+        await click('Fullscreen')
+        await browser('wait', '.hub-changelog-modal.helmx-modal-fullscreen')
+        await clearsControls('.hub-changelog-modal .helmx-modal-header-actions button:last-child', titlebar, height)
+      }
+      await click('Close changelog')
+    }
+    await browser('wait', '--fn', `!document.querySelector('${notice}')`)
+    if (desktop) assert.deepEqual(await verticalBounds('.workspace-tab-bar'), { top: 0, bottom: 36 })
+    console.log(`App update notice at ${width}×${height}: passed`)
+  }
+
   // A header may need a second line when less than a usable row fits beside the system buttons.
   await browser('open', 'http://127.0.0.1:3201/?x=0&y=0&width=132&height=36')
   await browser('set', 'viewport', '360', '430')

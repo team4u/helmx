@@ -215,7 +215,7 @@ describe('conversation-right-stage-desktop', () => {
       await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
       await waitForCondition(() => q('.helmx-right-pane [data-preview-surface="file"] .preview-modal-code .code-line[data-line="3"]', host!) !== null)
       const tabStrip = q('.right-stage-tab-bar', host!)!
-      assert.ok(q('main.helmx-main-stage > .workspace-tab-bar', host!) && q('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar', host!))
+      assert.ok(q('main.helmx-main-stage > .workspace-header > .workspace-tab-bar', host!) && q('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar', host!))
       const firstTab = q('[data-tab-key="file:1:src/first.ts"]', tabStrip)!
       assert.ok(firstTab && !firstTab.hasAttribute('data-preview') && !q('.preview-modal'))
       await act(async () => window.history.back())

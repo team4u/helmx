@@ -5,12 +5,7 @@ description: Use when designing, implementing, or refactoring any Helmx Web UI�
 
 # Helmx UI Human Interface Guidelines (HIG)
 
-## Core Principle: Diverse Domain Patterns, One Unified Shell and Atom Kit
-
-> **Diverse list and stage patterns by domain; single unified shell, atoms, and interaction grammar across core and plugins.**
-> （模式随业务多元，外壳与原子零件全站唯一。）
-
-Core `@helmx/web` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins share **100% of `@helmx/ui` primitives, tokens, and interaction grammar** (plugin hooks, slots, and host-coupled widgets `ModelPickerControl`, `DirectoryInput`, `DirectoryPickerModal`, `SchemaFieldControl`, and `SchemaForm` live in `@helmx/plugin-client`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
+Core `@helmx/web` and plugins share `@helmx/ui` primitives, tokens, and shells. `@helmx/plugin-client` provides host hooks, slots, and host-coupled fields such as `ModelPickerControl` and `DirectoryInput`.
 
 ## 1. Quiet Surface Visual Principles
 
@@ -96,6 +91,8 @@ Choose the layout fitting the domain's information model (**Hairline Roster List
 | **5. Master-Detail / Full-Bleed Canvas** | `<Screen layout="full-bleed">` + `<MasterDetail master detail mobilePane masterWidth>` | Diff inspectors (`builtin:changes`), DAGs, zoomable diagrams (`builtin:mermaid`), multi-pane workbenches | Edge-to-edge stage below 46px topbar and optional sticky `toolbar`; collapses to `mobilePane` (`master`/`detail`) at `@container (max-width: 680px)`. |
 
 ## 5. Single Unified Page Shell and 4 Container Densities
+
+The desktop app shares its first row with system window controls. Keep navigation there and render one global notice below it with a compact action and an accessible close button when applicable.
 
 Core System Centers, Conversation Overview, and Plugin Screens share ONE `<Screen>` shell:
 

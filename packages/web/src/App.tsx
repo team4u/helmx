@@ -27,7 +27,7 @@ import {
   Stack,
   StatusLight,
   TooltipProvider,
-  useIsomorphicLayoutEffect, useWindowHeader,
+  useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
@@ -57,9 +57,6 @@ import { useSearchFocusAnchor } from './lib/use-search-focus-anchor.js'
 import { ScreenHost } from './screens/ScreenHost.js'
 import { ScreenWindowStage } from './screens/ScreenWindowStage.js'
 import { AuthGate } from './shell/AuthGate.js'
-import { ConnectionBanner, DEFAULT_CONNECTION_BANNER_DELAY_MS } from './shell/ConnectionBanner.js'
-import { HubUpdateCard } from './shell/HubUpdateCard.js'
-import { HubUpgradedNotice } from './shell/HubUpgradedNotice.js'
 import { MobileBottomNav } from './shell/MobileBottomNav.js'
 import { MobileWorkspaceTabControls } from './shell/MobileWorkspaceTabControls.js'
 import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
@@ -72,11 +69,10 @@ import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
 import { useMobileKeyboardOpen } from './shell/use-mobile-keyboard-open.js'
 import { useQuietNotifier } from './shell/use-quiet-notifier.js'
 import { useVersionWatcher } from './shell/use-version-watcher.js'
-import { createVersionBannerBus, useVersionBanner, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
-import { versionDeferHint } from './shell/version-watch-model.js'
+import { createVersionBannerBus, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
-import { WorkspaceTabBar } from './shell/WorkspaceTabBar.js'
+import { WorkspaceHeader } from './shell/WorkspaceHeader.js'
 import { AppearancePreferencesSync } from './ui/AppearancePreferencesSync.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
 
@@ -185,22 +181,6 @@ function VersionWatcherMount({ bus, initialEntry }: { bus: VersionBannerBus; ini
   return null
 }
 
-function VersionBannerSlot() {
-  const headerRef = useWindowHeader()
-  const { t } = useWebLocale()
-  const snap = useVersionBanner()
-  if (!snap.updateAvailable) return null
-  return (
-    <div ref={headerRef} className="version-banner" role="status">
-      <HelmxIcon name="refresh-cw" size={13} />
-      <span className="version-banner-text">
-        {snap.deferReason !== null ? t('shell.version.bannerWithHint', { hint: versionDeferHint(snap.deferReason, t) }) : t('shell.version.banner')}
-      </span>
-      <Button size="sm" onClick={snap.reloadNow}>{t('shell.version.refreshNow')}</Button>
-    </div>
-  )
-}
-
 function MobileNavToggleButton({ toggleRef, sidebarOpen, isDrawerViewport, mobileSidebarId, onToggle }: {
   toggleRef: RefObject<HTMLButtonElement | null>; sidebarOpen: boolean; isDrawerViewport: boolean; mobileSidebarId: string; onToggle: () => void
 }) {
@@ -224,7 +204,7 @@ function MobileNavToggleButton({ toggleRef, sidebarOpen, isDrawerViewport, mobil
   )
 }
 
-function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_DELAY_MS }: { connectionBannerDelayMs?: number }) {
+function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?: number }) {
   const { authReady, authError, authenticated } = useAuthConnection()
   const { primaryTarget, rightOpen, rightMaximized, focusedPanel } = useLocationTargets()
   const focusMode = useFocusMode()
@@ -511,11 +491,7 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
           onOpenOverlay={openOverlayFromSidebar}
         />
         <main ref={mainStageRef} id="helmx-main" tabIndex={-1} className="helmx-main-stage" aria-hidden={isMobileDrawerOpen || undefined} inert={isMobileDrawerOpen || undefined}>
-          <ConnectionBanner connectionBannerDelayMs={connectionBannerDelayMs} />
-          <VersionBannerSlot />
-          <HubUpgradedNotice />
-          <HubUpdateCard />
-          <WorkspaceTabBar />
+          <WorkspaceHeader connectionDelayMs={connectionBannerDelayMs} toastHost={toastPortalHost} />
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
