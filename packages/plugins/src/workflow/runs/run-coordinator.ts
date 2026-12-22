@@ -1080,13 +1080,19 @@ export class WorkflowService {
     await this.init()
     let release: (() => void) | undefined
     const reserveAdmission = () => (release ??= reserveRun())
+    const resumesSnapshot = request.resumeFromRunId !== undefined && request.args === undefined &&
+      request.name === undefined && request.script === undefined && request.scriptPath === undefined && request.skill === undefined
+    const canRequireApproval = !resumesSnapshot && (request.reference !== undefined || context?.turnReferences?.some(({ provider, id }) =>
+      provider === WORKFLOW_PLUGIN_ID && (request.name === undefined || id === request.name),
+    ) === true)
     const transferAdmission = () => {
       const lease = reserveAdmission()
       release = undefined
       return lease
     }
     try {
-      return await this.launchWorkflow(request, context, reserveAdmission, transferAdmission)
+      if (!canRequireApproval) reserveAdmission()
+      return await this.launchWorkflow(request, context, canRequireApproval, reserveAdmission, transferAdmission)
     } finally {
       release?.()
     }
@@ -1095,6 +1101,7 @@ export class WorkflowService {
   private async launchWorkflow(
     request: WorkflowRunRequest,
     context: WorkflowLaunchContext | undefined,
+    canRequireApproval: boolean,
     reserveAdmission: () => void,
     transferAdmission: () => () => void,
   ): Promise<WorkflowRunSummary> {
@@ -1393,9 +1400,9 @@ export class WorkflowService {
       }
     }
     const launchedName = savedName ?? meta?.name
-    const needsApproval = request.reference !== undefined || context?.turnReferences?.some((ref) =>
+    const needsApproval = canRequireApproval && (request.reference !== undefined || context?.turnReferences?.some((ref) =>
       ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName,
-    )
+    ))
     let approvedSource = false
     if (needsApproval && parent !== undefined && launchedName !== undefined) {
       if (this.confirmLaunch === undefined) {

@@ -1050,6 +1050,7 @@ test('进程名额覆盖多个服务和后台子代理，拒绝排队并在执�
       runs.push(run.id)
     }
     await assertRejectsCode(() => b.service.run({ script: `${META('capacity')}return 42` }), 'workflow_run_capacity', 429)
+    await assertRejectsCode(() => b.service.run({ nodeId: 'remote', scriptPath: '/repo/capacity.js' }), 'workflow_run_capacity', 429)
     assert.deepEqual(b.service.listRuns(), [])
     hold.resolve('done')
     await Promise.all(runs.map((id) => a.service.wait(id)))

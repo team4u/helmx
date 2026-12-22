@@ -104,6 +104,7 @@ test('pure model: token detection, replacement, trigger/scope sorting, validatio
   assert.deepEqual(buildCompletionActionCall(profileAware, 'co', { conversationId: 7, profileId: 'assistant' }, enT), { input: { query: 'co', conversationId: 7 }, conversationId: 7 })
   assert.deepEqual(buildCompletionActionCall(profileAware, 'co', { profileId: 'assistant' }, enT), { input: { query: 'co', profileId: 'assistant' } })
   assert.deepEqual(buildCompletionActionCall(queryOnly, 'hi', { profileId: 'assistant' }, enT), { input: { query: 'hi' } })
+  assert.deepEqual(buildCompletionActionCall(queryOnly, 'hi', { conversationId: 7 }, enT), { input: { query: 'hi' }, conversationId: 7 })
   const rej = buildCompletionActionCall(convReq, 'hi', { profileId: 'assistant' }, enT)
   assert.equal(rej.input, null)
   assert.match(rej.error!, /requires an existing conversation/)
@@ -331,7 +332,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     invokePluginAction: async (pluginId, actionId, input, conversationId) => {
       calls.push({ pluginId, actionId, input, conversationId })
       assert.equal(conversationId, 3)
-      assert.deepEqual(input, { query: '', conversationId: 3 })
+      assert.deepEqual(input, { query: '' })
       return { items: [{ id: 'hit', label: '@命中', insertText: '@命中 ' }] }
     },
   }, async (app) => {
@@ -493,8 +494,9 @@ test('interaction: workflow candidates insert two structured references and pres
         docCompleter('other', '@', 'catalog'),
       ],
       docs: { 'other/catalog': { items: [] } },
-      actions: [{ ...manifest(pluginId, 'complete_workflows'), inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
+      actions: [{ ...manifest(pluginId, 'complete_workflows'), inputSchema: { type: 'object', properties: { query: { type: 'string' } }, additionalProperties: false } }],
       invokePluginAction: async (_plugin, _action, input) => {
+        assert.deepEqual(Object.keys(input as object), ['query'])
         const query = (input as { query: string }).query
         return { items: refs.filter((ref) => query === '' || ref.id.startsWith(query)).map((ref) => ({ id: ref.id, label: ref.label, insertText: '', reference: ref })) }
       },

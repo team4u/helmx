@@ -202,7 +202,11 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   await checkBodyCases(kernel, ['POST', '/api/actions/builtin:x/echo', 200], [
     { input: null }, { input: { a: 1 }, conversationId: 3 },
   ], [{}, { conversationId: 3 }, { input: {}, conversationId: 1.5 }, { input: {}, conversationId: 0 }, { input: {}, extra: 1 }])
-  assert.deepEqual(calls.actionInvoke, [['builtin:x', 'echo', null, undefined], ['builtin:x', 'echo', { a: 1 }, { conversationId: 3 }]])
+  const actionCalls = calls.actionInvoke as Array<[string, string, unknown, { conversationId?: number; signal: AbortSignal }]>
+  assert.deepEqual(actionCalls.map(([plugin, action, input, ctx]) => [plugin, action, input, ctx.conversationId]), [
+    ['builtin:x', 'echo', null, undefined], ['builtin:x', 'echo', { a: 1 }, 3],
+  ])
+  assert.ok(actionCalls.every(([, , , ctx]) => ctx.signal instanceof AbortSignal && !ctx.signal.aborted))
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable', { force: true })).status, 200)
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable?force=1')).status, 200)
   assert.deepEqual(calls.pluginDisable, [['builtin:x', { force: true }], ['builtin:x', { force: true }]])

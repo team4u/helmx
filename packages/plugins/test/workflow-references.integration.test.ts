@@ -30,6 +30,7 @@ async function fixture(t: TestContext) {
   for (const { id } of definitions) await action('save', { script: scriptFor(id) })
   const newConversation = async () => (await conversations.createConversation({ title: 'Workflow references', ownedBy: 'human' })).id
   const runs = async (conversationId?: number) => ((await action('runs', conversationId === undefined ? {} : { conversationId })) as { runs: WorkflowRunSummary[] }).runs
+  const inspect = async (id: string) => ((await action('inspect', { runId: id })) as { run: WorkflowRunSummary }).run
   const onlyAsk = async (id: number) => {
     await waitFor(() => asks.listPendingByConversation(id).length === 1 && conversations.getConversation(id).status === 'blocked')
     const ask = asks.listPendingByConversation(id)[0]!
@@ -47,7 +48,7 @@ async function fixture(t: TestContext) {
     faux.setResponses([modelCall(surface, input), fauxAssistantMessage('Synthetic turn finished.')])
     await conversations.submitInput(id, 'Run the selected fixture with these parameters.', { references })
   }
-  return { kernel, faux, action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun, modelCall }
+  return { kernel, faux, action, asks, conversations, newConversation, runs, inspect, onlyAsk, answer, submitRun, modelCall }
 }
 
 test('resolves multiple references as read-only context, bounds metadata, and drops the contribution on disable', async (t) => {
@@ -141,7 +142,7 @@ test('approval cancellation, rejection, expiry, source replacement and abort nev
 })
 
 test('a schema approval accepts a partial draft and retains the request after an invalid submission', async (t) => {
-  const { action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
+  const { action, asks, conversations, newConversation, runs, inspect, onlyAsk, answer, submitRun } = await fixture(t)
   await action('save', { script: `export const meta = {
     name: 'alpha', description: 'Required input fixture', inputSchema: {
       type: 'object', properties: { region: { type: 'string', minLength: 1 }, count: { type: 'integer', minimum: 1, default: 2 } },
@@ -158,7 +159,8 @@ return args`, overwrite: true })
   assert.deepEqual(await runs(id), [])
   await answer(ask, 'run', { region: 'dev', count: 5 })
   await conversations.waitForIdle(id)
-  assert.deepEqual((await runs(id)).map(({ status, result }) => [status, result]), [['completed', { region: 'dev', count: 5 }]])
+  const approved = await inspect((await runs(id))[0]!.id)
+  assert.deepEqual([approved.status, approved.result], ['completed', { region: 'dev', count: 5 }])
 
   const rejectId = await newConversation()
   await submitRun(rejectId, 'run', { name: 'alpha' })
@@ -168,7 +170,7 @@ return args`, overwrite: true })
 })
 
 test('a workflow without an input schema preserves non-object arguments in approval', async (t) => {
-  const { action, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
+  const { action, conversations, newConversation, runs, inspect, onlyAsk, answer, submitRun } = await fixture(t)
   await action('save', { script: 'export const meta = { name: "alpha", description: "JSON argument fixture" }\nreturn args', overwrite: true })
   const id = await newConversation()
   await submitRun(id, 'run', { name: 'alpha', args: [1, false], wait: true })
@@ -176,7 +178,8 @@ test('a workflow without an input schema preserves non-object arguments in appro
   assert.deepEqual(ask.initialValues, { args: [1, false] })
   await answer(ask, 'run', { args: [3, true] })
   await conversations.waitForIdle(id)
-  assert.deepEqual((await runs(id)).map(({ status, result }) => [status, result]), [['completed', [3, true]]])
+  const approved = await inspect((await runs(id))[0]!.id)
+  assert.deepEqual([approved.status, approved.result], ['completed', [3, true]])
 })
 
 test('current references do not block unrelated launches, and an earlier reference can be selected explicitly', async (t) => {
@@ -197,6 +200,29 @@ test('current references do not block unrelated launches, and an earlier referen
   assert.equal(standalone.run.status, 'completed')
   assert.equal(standalone.run.conversationId, undefined)
   assert.equal(asks.listAsks().length, 1)
+})
+
+test('referencing an updated saved workflow does not reapprove a checkpoint with its original snapshot', async (t) => {
+  const { kernel, action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
+  const original = scriptFor('alpha', 'throw new Error("Original snapshot")')
+  await action('save', { script: original, overwrite: true })
+  const id = await newConversation()
+  await submitRun(id, 'run', { name: 'alpha', wait: true })
+  await answer(await onlyAsk(id), 'run')
+  await conversations.waitForIdle(id)
+  const [prior] = await runs(id)
+  assert.ok(prior)
+  assert.equal(prior.status, 'failed')
+
+  await action('save', { script: scriptFor('alpha', 'return "Updated version"'), overwrite: true })
+  await submitRun(id, 'run', { resumeFromRunId: prior.id, wait: true }, [alpha])
+  await waitFor(async () => asks.listPendingByConversation(id).length > 0 || (await runs(id)).length === 2)
+  assert.deepEqual(asks.listPendingByConversation(id), [])
+  await conversations.waitForIdle(id)
+  const resumed = (await runs(id)).find((run) => run.id !== prior.id)!
+  assert.equal(resumed.status, 'failed')
+  assert.match(resumed.error ?? '', /Original snapshot/)
+  assert.equal(readPersistedDetail(kernel.dataDir, resumed.id).script, original)
 })
 
 test('a pending approval leaves an unrelated scoped process launch free to complete', async (t) => {

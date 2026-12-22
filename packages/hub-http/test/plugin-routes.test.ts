@@ -21,6 +21,36 @@ const makeRouteHarness = (
 
 const routePrefix = (id: string) => `/api/plugins/${encodeURIComponent(id)}/routes`
 
+test('HTTP Action handlers receive the user request signal without a conversation envelope', async (t) => {
+  const started = deferred<AbortSignal | undefined>()
+  const env = await makeRouteHarness(t, [{
+    id: 'ext:abort',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'wait',
+        description: 'Observe cancellation',
+        inputSchema: { type: 'object', additionalProperties: false },
+        outputSchema: { type: 'boolean' },
+        async handler(_input, { signal }) {
+          started.resolve(signal)
+          if (signal === undefined) return false
+          await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+          return signal.aborted
+        },
+      })
+    },
+  }])
+  const controller = new AbortController()
+  const response = env.req('/api/actions/ext%3Aabort/wait', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"input":{}}', signal: controller.signal,
+  })
+  const signal = await started.promise
+  assert.ok(signal)
+  assert.equal(signal.aborted, false)
+  controller.abort()
+  assert.equal(await (await response).json(), true)
+})
+
 function gatedStream(head: string, tail: string, gate: Promise<void>): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     async start(controller) {

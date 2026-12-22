@@ -245,8 +245,8 @@ export interface CompletionActionCallPlan {
  * Assemble the completion query input from the current context (a real
  * conversation or the standby draft's profileId) and the action manifest's
  * inputSchema:
- * - real conversation: { query, conversationId } and the real conversationId
- *   rides along at the top level;
+ * - real conversation: its ID is passed in the action context. Include it in
+ *   the input only if the action declares that parameter;
  * - no conversation (standby draft):
  *   - schema.required forcing conversationId -> explicit error that an
  *     existing conversation is required (never fake an ID);
@@ -261,13 +261,15 @@ export function buildCompletionActionCall(
   context: { conversationId?: number; profileId?: string },
   t: WebMessageTranslator,
 ): CompletionActionCallPlan {
+  const schema = manifest.inputSchema as { properties?: unknown; required?: unknown } | undefined
+  const props = schema?.properties !== null && typeof schema?.properties === 'object' && !Array.isArray(schema?.properties)
+    ? schema.properties : undefined
   if (context.conversationId !== undefined) {
     return {
-      input: { query, conversationId: context.conversationId },
+      input: props !== undefined && Object.hasOwn(props, 'conversationId') ? { query, conversationId: context.conversationId } : { query },
       conversationId: context.conversationId,
     }
   }
-  const schema = manifest.inputSchema as { properties?: unknown; required?: unknown } | undefined
   const required = Array.isArray(schema?.required) ? schema.required : []
   if (required.includes('conversationId')) {
     return {
@@ -275,10 +277,6 @@ export function buildCompletionActionCall(
       error: t('composer.completion.actionNeedsConversation', { pluginId: manifest.pluginId, actionId: manifest.id }),
     }
   }
-  const props =
-    schema?.properties !== null && typeof schema?.properties === 'object' && !Array.isArray(schema?.properties)
-      ? (schema.properties as Record<string, unknown>)
-      : undefined
   if (context.profileId !== undefined && props !== undefined && Object.hasOwn(props, 'profileId')) {
     return { input: { query, profileId: context.profileId } }
   }
