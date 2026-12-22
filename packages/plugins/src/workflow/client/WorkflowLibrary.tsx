@@ -11,6 +11,7 @@ import {
 } from '@helmx/ui'
 import { usePluginContext, useScreenDrawer } from '@helmx/plugin-client'
 import type { WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
+import { workflowReference } from '../reference-model.js'
 import { WorkflowLaunchForm, type RunTargetMode } from './WorkflowArgsForm.js'
 import { WorkflowPresetDrawer, type PresetDraftSeed } from './WorkflowPresetDrawer.js'
 import { RetryableErrorCallout, WorkflowRunListSection } from './WorkflowRunDetail.js'
@@ -137,8 +138,7 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
       ctx.openAgentStandby(currentConversation?.profileId, {
         ...(currentConversation?.nodeId ? { nodeId: currentConversation.nodeId } : {}),
         ...(currentConversation?.cwd ? { cwd: currentConversation.cwd } : {}),
-        appendText: `/workflow:${item.name} `,
-        dedupeToken: `workflow:${item.name}`,
+        references: [workflowReference(item.name, detail?.description ?? item.description)],
       })
     } catch (error) {
       setBindError(error instanceof Error ? error.message : String(error))

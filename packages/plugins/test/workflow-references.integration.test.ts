@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, type PluginContextResolver } from '@helmx/protocol'
+import { test, vi, type TestContext } from 'vitest'
+import { createWorkflowPlugin } from '../src/workflow.js'
+import type { WorkflowRunSummary } from '../src/contracts.js'
+import { WORKFLOW_PLUGIN_ID, workflowReference } from '../src/workflow/reference-model.js'
+import { readPersistedDetail } from './helpers/workflow-recovery-harness.js'
+import { assertRejectsCode, fauxToolMsg, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+
+const alpha = workflowReference('alpha')
+const beta = workflowReference('beta')
+const definitions = [alpha, beta]
+const scriptFor = (name: string, result = 'return args') => `export const meta = {
+  name: "${name}",
+  description: "Synthetic ${name} description",
+  whenToUse: "Test fixture only",
+  inputSchema: {
+    type: "object",
+    properties: { region: { type: "string", default: "staging" }, count: { type: "integer", minimum: 1, default: 2 } },
+    additionalProperties: false,
+  },
+}
+${result}`
+
+async function fixture(t: TestContext) {
+  const { kernel, faux } = await openMinimalRuntime([createWorkflowPlugin()], { t })
+  const { plugins, asks, conversations } = kernel
+  const action = (id: string, input: Record<string, unknown>) => plugins.invokeAction(WORKFLOW_PLUGIN_ID, id, input)
+  for (const { id } of definitions) await action('save', { script: scriptFor(id) })
+  const newConversation = async () => (await conversations.createConversation({ title: 'Workflow references', ownedBy: 'human' })).id
+  const runs = async (conversationId?: number) => ((await action('runs', conversationId === undefined ? {} : { conversationId })) as { runs: WorkflowRunSummary[] }).runs
+  const onlyAsk = async (id: number) => {
+    await waitFor(() => asks.listPendingByConversation(id).length === 1 && conversations.getConversation(id).status === 'blocked')
+    const ask = asks.listPendingByConversation(id)[0]!
+    assert.equal(ask.kind, 'approval')
+    assert.equal(ask.ownerPluginId, WORKFLOW_PLUGIN_ID)
+    assert.deepEqual(ask.fields.map((field) => [field.name, field.type, field.required]), [['run', 'confirm', true]])
+    return ask
+  }
+  const modelCall = (surface: 'run' | 'run_graph' | 'native', input: Record<string, unknown>) => surface === 'native'
+    ? fauxToolMsg('SubagentWorkflow', input)
+    : fauxToolMsg('run_action', { actionId: `${WORKFLOW_PLUGIN_ID}.${surface}`, input })
+  const submitRun = async (id: number, surface: 'run' | 'run_graph' | 'native', input: Record<string, unknown>, references = definitions) => {
+    faux.setResponses([modelCall(surface, input), fauxAssistantMessage('Synthetic turn finished.')])
+    await conversations.submitInput(id, 'Run the selected fixture with these parameters.', { references })
+  }
+  return { kernel, faux, action, asks, conversations, newConversation, runs, onlyAsk, submitRun, modelCall }
+}
+
+test('resolves multiple references as read-only context, bounds metadata, and drops the contribution on disable', async (t) => {
+  const { kernel, faux, conversations, action, asks, runs, newConversation } = await fixture(t)
+  const id = await newConversation()
+  let prompt = ''
+  faux.setResponses([({ messages }) => {
+    prompt = JSON.stringify(messages)
+    return fauxAssistantMessage('Here are the differences.')
+  }])
+  await conversations.submitInput(id, '', { references: definitions })
+  await conversations.waitForIdle(id)
+  for (const text of ['Name: alpha', 'Name: beta', 'Synthetic alpha description', 'Test fixture only', 'Input Schema:', 'builtin:workflow.get']) {
+    assert.ok(prompt.includes(text), text)
+  }
+  assert.doesNotMatch(prompt, /export const meta|return args/)
+  assert.deepEqual([await runs(), asks.listAsks()], [[], []])
+
+  const resolver = kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+    .find((candidate) => candidate.pluginId === WORKFLOW_PLUGIN_ID)!.impl
+  const tiny = await resolver.resolve({ reference: alpha, conversation: conversations.getConversation(id), maxBytes: 24 })
+  assert.equal(tiny.content, 'Name: alpha')
+  assert.ok(tiny.totalBytes! > 24)
+  assert.match(tiny.readMoreHint ?? '', /builtin:workflow.get/)
+
+  await kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
+  assert.equal(kernel.plugins.listUi().some((item) => item.pluginId === WORKFLOW_PLUGIN_ID), false)
+  await assertRejectsCode(() => action('complete_workflows', { query: 'alpha' }), 'plugin_disabled')
+  await assertRejectsCode(() => conversations.submitInput(id, 'Compare the definitions', { references: definitions }), 'reference_provider_unavailable')
+})
+
+test('run, run_graph and the native tool all approve the actual defaulted snapshot before starting', async (t) => {
+  const { kernel, action, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+  for (const [surface, name] of [['run', 'alpha'], ['run_graph', 'beta'], ['native', 'alpha']] as const) {
+    const id = await newConversation()
+    await submitRun(id, surface, { name, args: { count: 3 }, ...(surface === 'run' ? { wait: true } : { background: false }) })
+    const ask = await onlyAsk(id)
+    assert.deepEqual(ask.title, { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` })
+    const target = conversations.getConversation(id)
+    const description = (ask.description as { en: string }).en
+    assert.ok(description.startsWith(`Target ${target.nodeId ?? 'local'}:${target.cwd} (${target.profileId})\n`))
+    const confirmedArgs = JSON.parse(description.split('Final arguments\n')[1]!)
+    assert.deepEqual(confirmedArgs, { count: 3, region: 'staging' })
+    assert.deepEqual(await runs(id), [])
+    await assertRejectsCode(() => kernel.plugins.invokeAction('core:asks', 'answer', { id: ask.id, answers: { run: 'true' } },
+      { conversationId: id }, { surface: 'run_action' }), 'self_mutation_forbidden')
+    await asks.answerAsk(ask.id, { run: 'true' }, ask.expectedStateSeq)
+    await conversations.waitForIdle(id)
+    const launched = await runs(id)
+    assert.equal(launched.length, 1)
+    const { run } = (await action('inspect', { runId: launched[0]!.id })) as { run: WorkflowRunSummary }
+    assert.deepEqual([run.savedName, run.status, run.result], [name, 'completed', confirmedArgs])
+    const snapshot = readPersistedDetail(kernel.dataDir, run.id)
+    assert.deepEqual([snapshot.script, snapshot.args], [scriptFor(name), confirmedArgs])
+    assert.equal(asks.listAsks({ conversationId: id }).length, 1)
+  }
+})
+
+test('approval cancellation, rejection, expiry, source replacement, abort and invalid args never start a run', async (t) => {
+  const { action, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+  for (const outcome of ['cancel', 'reject', 'expire', 'overwrite', 'abort'] as const) {
+    const id = await newConversation()
+    const clock = new AbortController()
+    const nativeTimeout = AbortSignal.timeout
+    const timeout = outcome === 'expire' ? vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 600_000 ? clock.signal : nativeTimeout(ms),
+    ) : undefined
+    try {
+      await submitRun(id, 'native', { name: 'alpha', background: false })
+      const ask = await onlyAsk(id)
+      if (outcome === 'cancel') await asks.cancelAsk(ask.id)
+      if (outcome === 'reject') await asks.answerAsk(ask.id, { run: 'false' }, ask.expectedStateSeq)
+      if (outcome === 'expire') clock.abort()
+      if (outcome === 'overwrite') {
+        await action('save', { script: scriptFor('alpha', 'return "updated"'), overwrite: true })
+        await asks.answerAsk(ask.id, { run: 'true' }, ask.expectedStateSeq)
+      }
+      if (outcome === 'abort') await conversations.abortConversation(id)
+      await conversations.waitForIdle(id)
+      assert.deepEqual(await runs(id), [], outcome)
+      assert.deepEqual(asks.listPendingByConversation(id), [], outcome)
+    } finally {
+      timeout?.mockRestore()
+    }
+  }
+
+  const id = await newConversation()
+  await submitRun(id, 'native', { script: scriptFor('alpha', 'return "changed inline copy"'), background: false })
+  await conversations.waitForIdle(id)
+  assert.deepEqual([await runs(id), asks.listAsks({ conversationId: id })], [[], []])
+
+  await submitRun(id, 'run', { name: 'alpha', args: { count: -1 } })
+  await conversations.waitForIdle(id)
+  assert.deepEqual([await runs(id), asks.listAsks({ conversationId: id })], [[], []])
+})
+
+test('current references do not block unrelated launches, and an earlier reference can be selected explicitly', async (t) => {
+  const { action, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+  const id = await newConversation()
+  await submitRun(id, 'native', { name: 'beta', background: false }, [alpha])
+  await conversations.waitForIdle(id)
+  assert.deepEqual((await runs(id)).map((run) => run.savedName), ['beta'])
+  assert.deepEqual(asks.listAsks(), [])
+
+  await submitRun(id, 'run_graph', { reference: 'alpha', background: false }, [])
+  const ask = await onlyAsk(id)
+  await asks.answerAsk(ask.id, { run: 'true' }, ask.expectedStateSeq)
+  await conversations.waitForIdle(id)
+  assert.deepEqual((await runs(id)).map((run) => run.savedName).sort(), ['alpha', 'beta'])
+
+  const standalone = (await action('run', { name: 'alpha', wait: true })) as { run: WorkflowRunSummary }
+  assert.equal(standalone.run.status, 'completed')
+  assert.equal(standalone.run.conversationId, undefined)
+  assert.equal(asks.listAsks().length, 1)
+})
+
+test('a pending approval leaves an unrelated scoped process launch free to complete', async (t) => {
+  const { kernel, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+  const id = await newConversation()
+  await submitRun(id, 'run', { name: 'alpha', wait: true }, [alpha])
+  const ask = await onlyAsk(id)
+
+  await kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'beta', wait: true },
+    { conversationId: id }, { surface: 'http', authKind: 'process' })
+  assert.deepEqual((await runs(id)).map((run) => [run.savedName, run.status]), [['beta', 'completed']])
+  assert.equal(asks.listPendingByConversation(id)[0]?.id, ask.id)
+
+  await asks.cancelAsk(ask.id)
+  await conversations.waitForIdle(id)
+  assert.deepEqual((await runs(id)).map((run) => run.savedName), ['beta'])
+})

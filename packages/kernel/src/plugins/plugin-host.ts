@@ -548,12 +548,17 @@ export class PluginHost {
 
   invokeAction(pluginId: string, actionId: string, input: unknown, context: PluginActionContext = {}, caller: ActionCallerIdentity = { surface: 'http' }): Promise<unknown> {
     this.assertNotDisposed();
-    return this.capabilityRegistry.invokeAction(pluginId, actionId, input, context, { ...this.capabilityExecOpts(), caller });
+    const turnReferences = context.conversationId !== undefined && (caller.surface === 'run_action' || caller.authKind === 'process')
+      ? this.options.currentTurnReferences?.(context.conversationId)
+      : undefined;
+    return this.capabilityRegistry.invokeAction(pluginId, actionId, input, { ...context, turnReferences }, { ...this.capabilityExecOpts(), caller });
   }
 
   executeTool(name: string, input: unknown, context: PluginToolContext): Promise<unknown> {
     this.assertNotDisposed();
-    return this.capabilityRegistry.executeTool(name, input, context, this.capabilityExecOpts());
+    return this.capabilityRegistry.executeTool(name, input, {
+      ...context, turnReferences: this.options.currentTurnReferences?.(context.conversationId),
+    }, this.capabilityExecOpts());
   }
 
   // --- config ---

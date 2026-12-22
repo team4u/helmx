@@ -113,7 +113,7 @@ export async function handleActionsDomain(ctx: RouteContext, kernel: Pick<Plugin
   const convId = isScoped ? scopedConvId : (scopedConvId ?? bodyConvId)
   return jsonOk(redactor, await kernel.plugins.invokeAction(
     pluginId, actionId, input,
-    convId !== undefined ? { conversationId: convId } : undefined,
+    convId !== undefined ? { conversationId: convId, ...(ctx.authKind === 'process' ? { signal: ctx.request.signal } : {}) } : undefined,
     {
       surface: 'http',
       ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),

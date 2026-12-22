@@ -2544,8 +2544,6 @@
       "qualifiedId": "builtin:workflow:complete_workflows",
       "visibility": "ui",
       "inputFields": [
-        "conversationId",
-        "profileId",
         "query"
       ]
     },
@@ -2628,7 +2626,6 @@
       "visibility": "public",
       "inputFields": [
         "args",
-        "confirm",
         "conversationId",
         "cwd",
         "dateRules",
@@ -2637,6 +2634,7 @@
         "nodeId",
         "preset",
         "profileId",
+        "reference",
         "rerunFromRunId",
         "resumeFromRunId",
         "script",
@@ -2655,6 +2653,7 @@
         "dateRules",
         "label",
         "name",
+        "reference",
         "resumeFromRunId",
         "script",
         "scriptPath",

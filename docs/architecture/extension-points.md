@@ -123,35 +123,27 @@ flowchart LR
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
 | `toolView` | `'tool.view'` | 自定义特定工具调用条目的单行摘要与展开视图：行统一渲染 `@helmx/ui` `<TimelineRow>`（工具名与耗时永不截断，仅摘要可省略），`replaceRow: true` 时透传宿主 `props.disclosure` 承接输入/输出面板（原始入参、输出、截断与运行中诊断仍归宿主），建议配合 `useTimelineToolCalls` 读取同回合工具追踪。 |
-| `composerCompleter` | `'composer.completer'` | 输入框触发字符补全数据源。支持 `@`、`#`、`:`，也支持带 `queryPrefix` 和 `namespace` 的命名斜杠意图。宿主先在 `/`、`/flow` 等查询中匹配命名空间，只有输入满足规范前缀 `/workflow:` 后才激活具体补全源。补全只回写文本，不提交输入。 |
+| `composerCompleter` | `'composer.completer'` | 声明 `@`、`#`、`:` 补全数据源。候选可回写文本，或附带结构化 `ContextReference`。宿主按数据源分组，在草稿中插入引用并保留其他正文。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、可选语义能力声明 `purpose: 'workspace-changes'` 供宿主零硬编码深链路由、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态）。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选快捷键和移动端全局「新建」入口。`surfaces` / `screenIds` 声明 Omnibox 上下文亲和度。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
 | `slot` | `'plugin.slot'` | 精准注入宿主预留的 9 个界面扩展插槽之一。 |
 
-### 6.2 Composer Intent 通用请求链路
+### 6.2 输入框资源引用
 
-`ctx.ui.composerCompleter` 只负责候选发现和文本回写。需要把命名命令交给 Agent 解释、补齐参数并注入专属上下文时，插件同时调用 `ctx.composerIntent`。宿主统一完成输入匹配、请求元数据写入和 Agent section 的生命周期管理，插件只提供资源匹配、资源解析和可选的清理逻辑。
+插件通过 `ctx.ui.composerCompleter` 声明补全分组，候选的 `reference` 字段携带 `ContextReference`。宿主随普通消息提交引用，通过 `helmx.context-resolver` 能力向相应提供方请求内容。`provider` 使用插件 ID，`id` 使用提供方稳定的资源标识。解析器可以返回 `readMoreHint`，为超过 `maxBytes` 的内容提供按需读取入口。
 
 ```ts
 ctx.ui.composerCompleter({
-  id: 'deploy-picker',
-  label: { en: 'Deployments', 'zh-CN': '部署目标' },
-  trigger: '/',
-  queryPrefix: 'deploy:',
-  source: { kind: 'action', actionId: 'complete_deployments' },
+  id: 'document-picker',
+  label: { en: 'Documents', 'zh-CN': '文档' },
+  trigger: '@',
+  source: { kind: 'action', actionId: 'find_documents' },
 })
-
-ctx.composerIntent({
-  id: 'deploy',
-  metaKey: 'example:deploy.request',
-  match: parseDeployInput,
-  resolve: resolveDeployRequest,
-  clear: clearPendingDeployRequest,
-})
+ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 ```
 
-`resolve` 返回的 `data` 写入 `metaKey`，`section` 在每次 before-turn 中按最新的人类输入重建。普通人类输入会调用 `clear`，旧请求不会再次注入。需要用户确认的资源仍由插件在 `resolve` 中记录待确认请求，并由最终 Action 校验确认与参数快照的绑定关系。工作流使用这套通用宿主链路。技能的 `/skill:<id>` 由内核技能加载器保留同等的命名资源语义。
+原生工具、`run_action` 和绑定会话的进程令牌调用可在 `context.turnReferences` 读取当前回合人类输入中的结构化引用。插件按实际操作决定是否需要确认。人工调用和插件内部 Action 调用仍用各自的操作上下文。
 
 ### 6.3 宿主保留插槽全表（`HOST_SLOT_CATALOG` 全部 9 项）
 

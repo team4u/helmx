@@ -12,6 +12,7 @@ import {
   type AgentSpawnRequest,
   type AgentExecutionInfo,
   type ConversationSummary,
+  type ContextReference,
 } from '@helmx/protocol'
 import type {
   SavedWorkflowDetail,
@@ -47,6 +48,8 @@ import {
 } from '../dsl/index.js'
 import { RunProgress } from '../dsl/progress.js'
 import { encodeBoundedJson, MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_WORKER_MESSAGE_BYTES, reserveRun, WorkflowBudgetError } from '../budgets.js'
+import { WORKFLOW_PLUGIN_ID } from '../reference-model.js'
+import type { WorkflowLaunchConfirmation } from '../references.js'
 import { materializeWorkflowDateRules } from '../date-rules.js'
 import { isAncestorOrSelf } from '../lineage.js'
 import { DslRunDriver } from './dsl-driver.js'
@@ -611,6 +614,7 @@ export interface WorkflowServiceOptions {
   redact?: (text: string) => string
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
+  confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<void>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
   writeStderr?: (chunk: string) => void
 }
@@ -622,7 +626,15 @@ function validatePositiveCap(name: string, value: number): number {
   return value
 }
 
+interface WorkflowLaunchContext {
+  parentToolCallId?: string
+  notifyParentOnSettle?: boolean
+  turnReferences?: ReadonlyArray<ContextReference>
+  signal?: AbortSignal
+}
+
 export class WorkflowService {
+  private readonly confirmLaunch: WorkflowServiceOptions['confirmLaunch']
   private readonly presets: PresetStore
   private readonly core: RunCoordinatorCore
   private readonly dslDriver: DslRunDriver
@@ -636,6 +648,7 @@ export class WorkflowService {
   private get cancellation() { return this.core.deps.cancellation }
 
   constructor(options: WorkflowServiceOptions) {
+    this.confirmLaunch = options.confirmLaunch
     const redact = options.redact ?? ((text: string) => text)
     const deferReconcile = options.deferReconcile === true
     const caps: RunRuntimeCaps = {
@@ -1061,22 +1074,28 @@ export class WorkflowService {
 
   async run(
     request: WorkflowRunRequest,
-    context?: { parentToolCallId?: string; notifyParentOnSettle?: boolean },
+    context?: WorkflowLaunchContext,
   ): Promise<WorkflowRunSummary> {
     this.core.assertNotClosed()
     await this.init()
-    const release = reserveRun()
-    let transferred = false
+    let release: (() => void) | undefined
+    const reserveAdmission = () => (release ??= reserveRun())
+    const transferAdmission = () => {
+      const lease = reserveAdmission()
+      release = undefined
+      return lease
+    }
     try {
-      return await this.launchWorkflow(request, context, () => { transferred = true; return release })
+      return await this.launchWorkflow(request, context, reserveAdmission, transferAdmission)
     } finally {
-      if (!transferred) release()
+      release?.()
     }
   }
 
   private async launchWorkflow(
     request: WorkflowRunRequest,
-    context: { parentToolCallId?: string; notifyParentOnSettle?: boolean } | undefined,
+    context: WorkflowLaunchContext | undefined,
+    reserveAdmission: () => void,
     transferAdmission: () => () => void,
   ): Promise<WorkflowRunSummary> {
     encodeBoundedJson(request, 2 * MAX_WORKER_MESSAGE_BYTES, 'workflow request')
@@ -1097,7 +1116,10 @@ export class WorkflowService {
     if (request.dateRules !== undefined && (request.rerunFromRunId !== undefined || request.resumeFromRunId !== undefined)) {
       throw new HelmxError('validation_error', 'dateRules 仅用于新启动，不能与 rerunFromRunId 或 resumeFromRunId 同时指定', 400)
     }
-    const explicitSources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
+    if (request.reference !== undefined && (request.conversationId === undefined || request.resumeFromRunId !== undefined)) {
+      throw new HelmxError('validation_error', 'reference 仅用于在对话中启动新的工作流运行', 400)
+    }
+    const explicitSources = [request.name, request.reference, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
     const specialModes = (['resumeFromRunId', 'rerunFromRunId', 'preset'] as const).filter((k) => request[k] !== undefined)
     if (specialModes.length > 1) {
       throw new HelmxError('validation_error', `preset、rerunFromRunId 与 resumeFromRunId 互斥（同时提供了 ${specialModes.join(' / ')}）`, 400, { modes: specialModes })
@@ -1105,13 +1127,13 @@ export class WorkflowService {
     if (explicitSources.length > 1) {
       throw new HelmxError(
         'validation_error',
-        'exactly one of name, script, scriptPath, or skill must be provided (or omit all to reuse the old script with resumeFromRunId)',
+        'exactly one of name, reference, script, scriptPath, or skill must be provided (or omit all to reuse the old script with resumeFromRunId)',
         400,
         { provided: explicitSources.length },
       )
     }
     if ((request.preset !== undefined || request.rerunFromRunId !== undefined) && explicitSources.length > 0) {
-      throw new HelmxError('validation_error', `${request.preset !== undefined ? 'preset' : 'rerunFromRunId'} 不能与 name/script/scriptPath/skill 同时指定`, 400)
+      throw new HelmxError('validation_error', `${request.preset !== undefined ? 'preset' : 'rerunFromRunId'} 不能与 name/reference/script/scriptPath/skill 同时指定`, 400)
     }
 
     let resolvedPreset: WorkflowPreset | undefined
@@ -1278,8 +1300,8 @@ export class WorkflowService {
     } else if (request.script !== undefined) {
       if (typeof request.script !== 'string') throw new HelmxError('validation_error', 'script 必须为字符串', 400)
       script = request.script
-    } else if (request.name !== undefined) {
-      ({ savedName, scriptPath, script } = this.readSavedScript(request.name))
+    } else if (request.reference !== undefined || request.name !== undefined) {
+      ({ savedName, scriptPath, script } = this.readSavedScript(request.reference ?? request.name!))
     } else if (request.scriptPath !== undefined || request.skill !== undefined) {
       const resolved = await this.resolveRemoteOrSkillSource({
         scriptPath: request.scriptPath,
@@ -1376,7 +1398,42 @@ export class WorkflowService {
       args = checked.args
     }
 
-    encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
+    const argsJson = encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
+    const launchedName = savedName ?? meta?.name
+    const needsApproval = request.reference !== undefined || context?.turnReferences?.some((ref) =>
+      ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName,
+    )
+    let approvedSource = false
+    if (needsApproval && parent !== undefined && launchedName !== undefined) {
+      if (this.confirmLaunch === undefined) {
+        throw new HelmxError('workflow_approval_unavailable', '工作流运行确认不可用', 500)
+      }
+      if (meta?.name !== launchedName || (savedName === undefined && this.readSavedScript(launchedName).script !== script)) {
+        throw new HelmxError('workflow_reference_source_mismatch', `运行源码与引用的工作流「${launchedName}」不一致，请使用保存定义`, 409)
+      }
+      if (this.redact(script) !== script) {
+        throw new HelmxError('workflow_approval_source_redacted', '源码含有登记的机密，无法保存完整的运行快照', 400)
+      }
+      // Validate and materialize once. The approval authorizes this launch, including defaults and resolved dates.
+      args = argsJson === undefined ? undefined : JSON.parse(argsJson)
+      await this.confirmLaunch({ target: parent, name: launchedName, args, signal: context?.signal })
+      context?.signal?.throwIfAborted()
+      const currentTarget = this.host.getConversation(parent.id)
+      if ((currentTarget.nodeId ?? 'local') !== sourceNodeId || currentTarget.cwd !== sourceCwd || currentTarget.profileId !== parent.profileId) {
+        throw new HelmxError('workflow_target_changed', `会话 ${parent.id} 的执行环境已改变，请重新提交运行请求`, 409)
+      }
+      if (this.readSavedScript(launchedName).script !== script || this.redact(script) !== script) {
+        throw new HelmxError('workflow_definition_changed', `工作流「${launchedName}」已更新，请重新提交运行请求`, 409)
+      }
+      approvedSource = true
+      if (replayHeader !== undefined && (this.core.resumingLocks.has(replayHeader.id) || this.repo.getTakenOverBy(replayHeader.id) !== undefined)) {
+        throw new HelmxError('conflict', `运行 ${replayHeader.id} 已被接管续跑`, 409, { runId: replayHeader.id })
+      }
+      if (isNodeRuntime && sourceNodeId !== 'local' && this.host.isNodeOnline?.(sourceNodeId) === false) {
+        throw new HelmxError('node_offline', `目标节点 ${sourceNodeId} 当前离线`, 409, { nodeId: sourceNodeId })
+      }
+    }
+
     const runId = newRunId()
     const journalPath = this.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined
@@ -1415,7 +1472,8 @@ export class WorkflowService {
     const argsRedacted = args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(args)
     const detail: RunDetail = compactObj({
       id: runId,
-      script: savedName === undefined ? script : undefined,
+      // Recovery of an approved launch must use the same bytes, even after a library edit.
+      script: savedName === undefined || approvedSource || (explicitSources.length === 0 && replayDetail?.script !== undefined) ? script : undefined,
       description: header.description,
       phases: header.phases,
       args: redactedArgs,
@@ -1427,6 +1485,7 @@ export class WorkflowService {
       this.core.assertNotClosed()
       if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
       if (carrierConversationId !== undefined) this.cancellation.assertNotCancelling(carrierConversationId)
+      reserveAdmission()
       if (isNodeRuntime) {
         const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission())
         this.dslDriver.driveNodeScriptRun(

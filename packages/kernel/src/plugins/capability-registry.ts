@@ -378,6 +378,7 @@ export class CapabilityRegistry {
     }
     const nonBlank = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
     const effectiveContext: PluginActionContext = {
+      ...(context.turnReferences?.length ? { turnReferences: structuredClone(context.turnReferences) } : {}),
       ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
       ...(context.signal !== undefined ? { signal: context.signal } : {}),
       ...(caller.authKind !== undefined ? { authKind: caller.authKind } : {}),
@@ -400,11 +401,14 @@ export class CapabilityRegistry {
     validatePluginInput(pluginId, name, descriptor.inputSchema, input);
     return options.tracker.withTask(pluginId, `tool:${name}`, () =>
       'toolSpec' in found
-        ? Promise.resolve(found.toolSpec.execute(input as never, context))
+        ? Promise.resolve(found.toolSpec.execute(input as never, context.turnReferences?.length
+          ? { ...context, turnReferences: structuredClone(context.turnReferences) }
+          : context))
         : this.invokeAction(pluginId, found.actionId, input, {
             conversationId: context.conversationId,
             ...(context.callId !== undefined ? { callId: context.callId } : {}),
             signal: context.signal,
+            turnReferences: context.turnReferences,
           }, { ...options, caller: { surface: 'tool' } }),
     );
   }

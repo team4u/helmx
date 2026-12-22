@@ -56,7 +56,6 @@ test('pure model: token detection, replacement, trigger/scope sorting, validatio
     ['#标签', { trigger: '#', query: '标签', tokenStart: 0 }],
     [':命令', { trigger: ':', query: '命令', tokenStart: 0 }],
     ['/arc', { trigger: '/', query: 'arc', tokenStart: 0 }],
-    ['/workflow:发布', { trigger: '/', query: 'workflow:发布', tokenStart: 0 }],
   ] as const) {
     assert.deepEqual(detectCompletionToken(input), expected)
   }
@@ -217,35 +216,6 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
   let submitCalls = 0
   conversationsApi.submitInput = (async () => { submitCalls++; return { id: 1, text: '', role: 'user', createdAt: Date.now() } as never }) as never
   try {
-    // Dynamic slash candidates reuse the shared CommandPopover and write the complete command back to the draft.
-    await withComposerApp(conv(11), {
-      ui: [actionCompleter('builtin:workflow', '/', 'complete_workflows', {
-        queryPrefix: 'workflow:',
-        namespace: { label: { en: 'Workflows', 'zh-CN': '工作流' }, aliases: ['flow'], canonicalPrefix: 'workflow:', icon: 'workflow' },
-      })],
-      actions: [manifest('builtin:workflow', 'complete_workflows')],
-      invokePluginAction: async () => ({ items: [{ id: 'workflow:deploy', label: 'deploy staging', insertText: '/workflow:deploy-staging', hint: '发布到测试环境', icon: 'workflow' }] }),
-    }, async (app) => {
-      assert.deepEqual(app.store.getGroupedUi().composerCompleters.map((item) => [item.pluginId, item.spec.trigger]), [['builtin:workflow', '/']])
-      await app.type('/flow')
-      await flushAct(1)
-      assert.match(app.host.querySelector('.composer-popover')?.textContent ?? '', /工作流|Workflows/)
-      assert.equal(app.actionCalls.length, 0)
-      assert.match(app.host.querySelector('.composer-popover')?.textContent ?? '', /工作流|Workflows/)
-      await app.key('Enter')
-      await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '/workflow:')
-      await flushMacrotask(220)
-      await act(async () => { appendComposerText(app.ta(), '发布') })
-      assert.equal(readComposerText(app.ta()), '/workflow:发布')
-      await flushMacrotask(220)
-      await flushAct(1)
-      assert.match(app.host.querySelector('.composer-popover')?.textContent ?? '', /deploy staging/)
-      await app.key('Enter')
-      await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '/workflow:deploy-staging ')
-    })
-
     // @ shows plugin doc-source only, never artifacts; Enter picks without sending; subsequent Enter sends
     await withComposerApp(conv(1), {
       ui: [docCompleter('p1', '@', 'catalog')],
@@ -505,6 +475,64 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
   })
 })
 
+test('interaction: workflow candidates insert two structured references and preserve surrounding text', async () => {
+  const pluginId = 'builtin:workflow'
+  const refs = ['deploy', 'audit'].map((name) => ({
+    provider: pluginId, id: name, label: name, icon: 'workflow', target: `screen:${pluginId}/library?wf=${name}`,
+  }))
+  const submitted: unknown[] = []
+  const origSubmit = conversationsApi.submitInput
+  conversationsApi.submitInput = (async (_id: number, body: unknown) => {
+    submitted.push(body)
+    return { status: 'accepted', submissionId: 1 }
+  }) as typeof origSubmit
+  try {
+    await withComposerApp(conv(18), {
+      ui: [
+        actionCompleter(pluginId, '@', 'complete_workflows', { label: 'Workflows' }),
+        docCompleter('other', '@', 'catalog'),
+      ],
+      docs: { 'other/catalog': { items: [] } },
+      actions: [{ ...manifest(pluginId, 'complete_workflows'), inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }],
+      invokePluginAction: async (_plugin, _action, input) => {
+        const query = (input as { query: string }).query
+        return { items: refs.filter((ref) => query === '' || ref.id.startsWith(query)).map((ref) => ({ id: ref.id, label: ref.label, insertText: '', reference: ref })) }
+      },
+    }, async (app) => {
+      await app.type('@')
+      const category = app.completionItems().find((item) => item.textContent?.includes('Workflows'))
+      assert.ok(category)
+      await actClick(category)
+      await flushMacrotask(220)
+      assert.ok(app.completionItems().some((item) => item.textContent?.includes('deploy')))
+
+      await app.type('Compare @deploy with')
+      await act(async () => {
+        setComposerSelection(app.ta(), 'Compare @dep'.length)
+        app.ta().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await flushMacrotask(220)
+      await app.key('Enter')
+      assert.equal(readComposerText(app.ta()), 'Compare with')
+      assert.equal(app.ta().selectionStart, 'Compare '.length)
+      assert.deepEqual(submitted, [])
+
+      await app.type('Compare with @audit')
+      await flushMacrotask(220)
+      await app.key('Enter')
+      assert.equal(readComposerText(app.ta()), 'Compare with ')
+      assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 2)
+      await app.key('Enter')
+      await flushAct(1)
+      assert.equal(submitted.length, 1)
+      const [body] = submitted as Array<{ text: string; references: unknown[] }>
+      assert.deepEqual([body!.text, body!.references], ['Compare with', refs])
+    })
+  } finally {
+    conversationsApi.submitInput = origSubmit
+  }
+})
+
 test('interaction: @ references capsules (dedupe, preview, empty-body submit, error restore, prefill/withdraw restore)', async () => {
   const wsRef = { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts', hint: 'src/app.ts', icon: 'file-code' }
   const pluginRef = { provider: 'plugin:docs', id: 'guides/intro.md', label: 'Intro Guide', hint: 'Docs · guides/intro.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=guides%2Fintro.md' }
@@ -555,7 +583,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       await app.type('@intro')
       await app.key('Enter')
       await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '')
+      assert.equal(readComposerText(app.ta()), ' ')
       chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
       assert.equal(chips.length, 2)
 

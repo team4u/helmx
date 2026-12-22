@@ -113,6 +113,17 @@ export function replaceTriggerToken(
   return { next, nextCaret: start + insertText.length }
 }
 
+/** Remove a picked reference token and leave the caret ready for the next word. */
+export function replaceReferenceToken(text: string, caret: number): { next: string; nextCaret: number } {
+  const token = detectCompletionToken(text.slice(0, caret))
+  if (token === null || token.trigger === '/') return { next: text, nextCaret: caret }
+  const suffix = text.slice(caret).replace(/^\S*/, '')
+  const prefix = text.slice(0, token.tokenStart)
+  if (prefix.endsWith(' ')) return { next: prefix + (suffix.startsWith(' ') ? suffix.slice(1) : suffix), nextCaret: prefix.length }
+  const separator = suffix.startsWith(' ') ? '' : ' '
+  return { next: prefix + separator + suffix, nextCaret: prefix.length + 1 }
+}
+
 /** Completion sources available in the current conversation (or standby scope target) for a trigger:
  * trigger + scope hits, stable order by descending priority. */
 export function completersForTrigger(

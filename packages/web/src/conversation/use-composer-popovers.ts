@@ -5,7 +5,7 @@ import { replaceSlashToken } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { detectCompletionToken, replaceTriggerToken, type CompletionToken, type MergedCompletionItem } from './composer-completion-model.js'
+import { detectCompletionToken, replaceReferenceToken, replaceTriggerToken, type CompletionToken, type MergedCompletionItem } from './composer-completion-model.js'
 import { focusWithCaret } from './conversation-stores.js'
 import { useComposerCompletionSources, type CompletionSourceSnapshot } from './use-composer-completion.js'
 
@@ -40,7 +40,6 @@ export interface UseComposerPopoversInput {
   conversation: ConversationSummary | undefined
   scopeTarget?: ConversationScopeTarget
   profileId?: string
-  namespacePrefixes?: ReadonlySet<string>
   resetKey: string | number
   onStageReference?: (reference: ContextReference) => void
   disabled?: boolean
@@ -74,7 +73,6 @@ export function useComposerPopovers({
   conversation,
   scopeTarget,
   profileId,
-  namespacePrefixes,
   resetKey,
   onStageReference,
   disabled = false,
@@ -100,7 +98,7 @@ export function useComposerPopovers({
     if (token.trigger === '/') {
       setSlashQuery(token.query)
       tokenSessionRef.current = null
-      setCompletionToken(token)
+      setCompletionToken(null)
       setLockedSourceKey(null)
       return
     }
@@ -124,14 +122,7 @@ export function useComposerPopovers({
   }
 
   const applySlashPick = useStableCallback((apply: string) =>
-    applyReplacement((t, c) => replaceSlashToken(t, c, apply), (_next, nextCaret) => {
-      if (apply.startsWith('/') && apply.endsWith(':') && namespacePrefixes?.has(apply.slice(1)) === true) {
-        const query = apply.slice(1)
-        setSlashQuery(query)
-        setCompletionToken({ trigger: '/', query, tokenStart: nextCaret - query.length - 1 })
-        setLockedSourceKey(null)
-        return
-      }
+    applyReplacement((t, c) => replaceSlashToken(t, c, apply), () => {
       setSlashQuery(null)
       setCompletionToken(null)
       setLockedSourceKey(null)
@@ -148,8 +139,9 @@ export function useComposerPopovers({
     setLockedSourceKey(null)
   }
   const applyCompletionPick = useStableCallback((entry: MergedCompletionItem) => {
-    const text = entry.item.reference !== undefined ? '' : entry.item.insertText
-    applyReplacement((t, c) => replaceTriggerToken(t, c, text), clearCompletionState)
+    applyReplacement((text, caret) => entry.item.reference !== undefined
+      ? replaceReferenceToken(text, caret)
+      : replaceTriggerToken(text, caret, entry.item.insertText), clearCompletionState)
     if (entry.item.reference !== undefined) onStageReference?.(entry.item.reference)
   })
   const selectCompletionCategory = useStableCallback((sourceKey: string, options?: { clearQuery?: boolean }) => {
@@ -177,7 +169,7 @@ export function useComposerPopovers({
 
   const completionSnapshot = useComposerCompletionSources({ token: completionToken, completers, lockedSourceKey, conversation, scopeTarget, profileId })
   const slashOpen = slashQuery !== null
-  const completionOpen = completionToken?.trigger !== '/' && completionSnapshot.hasSources
+  const completionOpen = completionSnapshot.hasSources
   const completionTrigger = completionToken && completionToken.trigger !== '/' ? completionToken.trigger : '@'
 
   const handleTextareaKeyUp = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {

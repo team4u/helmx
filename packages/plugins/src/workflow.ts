@@ -25,13 +25,11 @@ import {
   WORKFLOW_RUNS_DOC,
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
-  WORKFLOW_REQUEST_SESSION_DOC,
   WORKFLOW_SKILL_ID,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
   type WorkflowPreset,
-  type WorkflowRequestSessionState,
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
@@ -47,6 +45,8 @@ import {
 } from './workflow/hooks.js'
 import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
 import { createWorkflowEngineHost, isAutoRecoverEnvDisabled, WorkflowService, type RunHeader } from './workflow/runs/index.js'
+import { WORKFLOW_LIBRARY_TARGET } from './workflow/reference-model.js'
+import { confirmWorkflowLaunch, registerWorkflowReferences } from './workflow/references.js'
 import { createWorkflowSearchProvider } from './workflow/search.js'
 import { SUBAGENT_STEER_RENDERER } from './workflow/steer.js'
 import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME, WORKFLOW_DISPATCH_TOOL_NAMES } from './workflow/tools.js'
@@ -78,7 +78,7 @@ function readAutoRecoverOnRestart(ctx: HelmxPluginContext): boolean {
 }
 
 function registerWorkflowUi(ctx: HelmxPluginContext): void {
-  const libraryTarget = `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}`
+  const libraryTarget = WORKFLOW_LIBRARY_TARGET
   ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
   ctx.ui.timelineRenderer({ id: 'subagent-steer', kinds: ['helmx.input'], matchMeta: { renderer: SUBAGENT_STEER_RENDERER }, client: { module: 'index.tsx', export: 'SubagentSteerCard' } })
   ctx.ui.toolView({ id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } })
@@ -125,15 +125,7 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
     id: 'workflow-picker',
     label: { en: 'Workflows', 'zh-CN': '工作流' },
     icon: 'workflow',
-    trigger: '/',
-    queryPrefix: 'workflow:',
-    namespace: {
-      label: { en: 'Workflows', 'zh-CN': '工作流' },
-      description: { en: 'Run a saved workflow', 'zh-CN': '运行已保存的工作流' },
-      aliases: ['flow', 'wf'],
-      canonicalPrefix: 'workflow:',
-      icon: 'workflow',
-    },
+    trigger: '@',
     priority: 90,
     source: { kind: 'action', actionId: 'complete_workflows' },
   })
@@ -179,7 +171,6 @@ export function createWorkflowPlugin(): PluginDefinition {
       const runsKv = ctx.kv<RunHeader>('runs')
       const presetsKv = ctx.kv<WorkflowPreset>('presets')
       const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, { public: false, durable: true })
-      const workflowRequestDoc = ctx.sessionDoc<WorkflowRequestSessionState | null>(WORKFLOW_REQUEST_SESSION_DOC, null, { public: false, durable: true })
 
       const defaultConcurrency = Math.max(2, Math.min(32, availableParallelism() * 2))
       ctx.configSchema({
@@ -258,6 +249,10 @@ export function createWorkflowPlugin(): PluginDefinition {
         concurrency: initialConcurrency,
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
+        async confirmLaunch(launch) {
+          await confirmWorkflowLaunch(ctx, launch)
+          registry.assertCanSpawn(launch.target.id)
+        },
         redact: (text) => ctx.host.redact(text),
         onTakeoverUpdated: (prior) => projection.upsertRun(prior),
         host: createWorkflowEngineHost({
@@ -298,7 +293,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         }),
       })
 
-      registerWorkflowHooks(ctx, { registry, workflows, projection, workflowRequestDoc })
+      registerWorkflowHooks(ctx, { registry, workflows, projection })
 
       ctx.service({
         id: 'workflow-engine',
@@ -371,7 +366,8 @@ export function createWorkflowPlugin(): PluginDefinition {
           redact: (text) => ctx.host.redact(text),
         }),
       )
-      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection, workflowRequestDoc })
+      registerWorkflowReferences(ctx, workflows)
+      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection })
       registerWorkflowUi(ctx)
     },
   }

@@ -3,18 +3,15 @@
  */
 import {
   HelmxError,
-  escapeXml,
   isPlainObject,
   type AskSpec,
   type HelmxPluginContext,
-  type JsonSafeObject,
   type PluginSessionDocHandle,
   type ProvidedCapability,
 } from '@helmx/protocol'
 import {
   DISPATCH_TOOLS_CAPABILITY_ID,
   HARD_MAX_SUBAGENT_DEPTH,
-  type WorkflowRequestSessionState,
   collectCapabilityToolNames,
   parseWorkflowSpawnMeta,
   type ConversationDepthCapability,
@@ -32,41 +29,6 @@ import type { RunsProjection } from './projection.js'
 import type { WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 import { buildStandalonePendingAskNotification, findActiveStandaloneRunForConversation } from './standalone-notify.js'
-
-export const WORKFLOW_REQUEST_META_KEY = 'builtin:workflow.request' as const
-export const WORKFLOW_REQUEST_SECTION_ID = 'composer.intent.builtin:workflow:workflow' as const
-
-interface WorkflowRequestMeta {
-  name: string
-  description?: string
-  whenToUse?: string
-  inputSchema?: unknown
-  context?: string
-}
-
-function parseWorkflowRequest(text: string): { name: string; context?: string } | undefined {
-  const match = /^\/workflow:([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\s+([\s\S]*))?$/i.exec(text.trim())
-  if (match === null) return undefined
-  const context = match[2]?.trim()
-  return { name: match[1]!, ...(context ? { context } : {}) }
-}
-
-
-function renderWorkflowRequestSection(request: WorkflowRequestMeta): string {
-  const schema = request.inputSchema ?? { type: 'object', properties: {} }
-  return [
-    '<workflow_request>',
-    `The user selected the saved workflow "${escapeXml(request.name)}" from Composer.`,
-    request.description ? `Description: ${escapeXml(request.description)}` : undefined,
-    request.whenToUse ? `When to use: ${escapeXml(request.whenToUse)}` : undefined,
-    `Input schema: ${escapeXml(JSON.stringify(schema))}`,
-    request.context ? `Additional user context: ${escapeXml(request.context)}` : undefined,
-    'Read the input schema and use the current conversation context to propose values. Ask for every missing or ambiguous value one at a time.',
-    'Before starting, use ask_user with one confirm question after summarizing the final arguments, even when all values are available or the workflow has no required fields. The question must include one exact machine-readable line `<workflow_confirm>{"name":"WORKFLOW_NAME","args":<canonical JSON arguments>}</workflow_confirm>` with the final arguments. Do not treat a free-form reply, a tool result, or inferred intent as confirmation.',
-    'Only after ask_user returns Yes, call run_action with actionId "builtin:workflow.run" and the saved name, confirmed args, current conversationId, and confirm: true. The server checks the confirmation result and performs the final inputSchema validation.',
-    '</workflow_request>',
-  ].filter((line): line is string => line !== undefined).join('\n')
-}
 
 export interface ManagedSubagentEntry {
   agentType?: string
@@ -245,49 +207,9 @@ export function registerWorkflowHooks(
   ctx: HelmxPluginContext,
   deps: {
     registry: ManagedSubagentRegistry; workflows: WorkflowService; projection: RunsProjection
-    workflowRequestDoc: PluginSessionDocHandle<WorkflowRequestSessionState | null>
   },
 ): void {
-  const { registry, workflows, projection, workflowRequestDoc } = deps
-
-  ctx.composerIntent({
-    id: 'workflow',
-    metaKey: WORKFLOW_REQUEST_META_KEY,
-    match(input) {
-      if (input.origin !== 'human') return undefined
-      return parseWorkflowRequest(input.text)
-    },
-    async resolve({ conversationId, input, match }) {
-      let workflow
-      try {
-        workflow = workflows.get(match.name)
-      } catch (error) {
-        if (error instanceof HelmxError && error.code === 'not_found') {
-          return { blockReason: `工作流「${match.name}」不存在，请从 /workflow: 候选中选择已保存的工作流。` }
-        }
-        throw error
-      }
-      if (workflow.metadataError !== undefined) return { blockReason: `工作流「${match.name}」元数据无效：${workflow.metadataError}` }
-      const request: WorkflowRequestMeta = {
-        name: workflow.name,
-        ...(workflow.description !== undefined ? { description: workflow.description } : {}),
-        ...(workflow.whenToUse !== undefined ? { whenToUse: workflow.whenToUse } : {}),
-        ...(workflow.inputSchema !== undefined ? { inputSchema: workflow.inputSchema } : {}),
-        ...(match.context !== undefined ? { context: match.context } : {}),
-      }
-      workflowRequestDoc.set(conversationId, { name: workflow.name, inputId: input.id })
-      await workflowRequestDoc.flush()
-      return {
-        data: request as unknown as JsonSafeObject,
-        section: renderWorkflowRequestSection(request),
-      }
-    },
-    async clear(conversationId) {
-      if (workflowRequestDoc.get(conversationId) === null) return
-      workflowRequestDoc.delete(conversationId)
-      await workflowRequestDoc.flush()
-    },
-  })
+  const { registry, workflows, projection } = deps
 
   ctx.hook.onAgentSpawn(
     async (request, next) => {

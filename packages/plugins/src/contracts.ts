@@ -30,6 +30,7 @@ import {
   type JsonSchema,
   type LocalizedText,
 } from '@helmx/protocol'
+import { WORKFLOW_PLUGIN_ID } from './workflow/reference-model.js'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
@@ -73,14 +74,6 @@ export {
 // ---------------------------------------------------------------------------
 // workflow 运行 / 定义 / 投影契约（迁自 @helmx/protocol workflow.ts）
 // ---------------------------------------------------------------------------
-
-/** builtin:workflow/list 动作返回的已保存工作流摘要。 */
-export const WORKFLOW_REQUEST_SESSION_DOC = 'workflow-request' as const
-
-export interface WorkflowRequestSessionState {
-  name: string
-  inputId: string
-}
 
 export interface SavedWorkflowSummary {
   name: string
@@ -155,6 +148,8 @@ export const WORKFLOW_DATE_RULES_SCHEMA = s.array(s.object({
 export interface WorkflowRunRequest {
   /** 已保存工作流的名称。name、script、scriptPath、skill、preset、rerunFromRunId 与 resumeFromRunId 互斥。 */
   name?: string
+  /** 已引用的保存定义名称。用于显式绑定对话中的运行确认。 */
+  reference?: string
   script?: string
   scriptPath?: string
   skill?: WorkflowSkillRef
@@ -250,7 +245,7 @@ export interface ConversationSpawnGuardCapability {
 }
 
 /** 内置编排插件 ID、托管技能 ID 与公共运行态文档名。 */
-export const WORKFLOW_PLUGIN_ID = 'builtin:workflow' as const
+export { WORKFLOW_PLUGIN_ID }
 export const WORKFLOW_SKILL_ID = 'workflow' as const
 export const WORKFLOW_RUNS_DOC = 'runs' as const
 

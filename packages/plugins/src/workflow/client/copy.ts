@@ -157,7 +157,7 @@ export const COPY = {
   libModeLabel: L('Execution mode', '运行模式'),
   libModeStandalone: L('Standalone', '独立运行'),
   libModeConversation: L('Bind to new conversation', '绑定新会话'),
-  libBindConversationHint: L('Create a new conversation with the current execution environment and continue there. The assistant will collect workflow parameters in that conversation.', '创建一个继承当前执行环境的新会话，并在新会话中继续。助手会在对话中收集工作流参数。'),
+  libBindConversationHint: L('Open a new conversation draft with this workflow attached. Send it with a question or a request to run.', '打开新会话草稿并附上此工作流。可以发送问题，也可以请求运行。'),
   libBindConversationAction: L('Continue in new conversation', '在新会话中继续'),
   libTargetNodeLabel: L('Compute node', '执行节点'),
   libTargetCwdLabel: L('Working directory', '工作目录'),

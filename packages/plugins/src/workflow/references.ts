@@ -1,0 +1,156 @@
+import { randomUUID } from 'node:crypto'
+import {
+  COMPOSER_COMPLETION_ITEM_SCHEMA,
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
+  HelmxError,
+  escapeXml,
+  isPlainObject,
+  redactJsonValue,
+  matchesSearchQuery,
+  s,
+  type HelmxPluginContext,
+  type Infer,
+  type ComposerCompletionItem,
+  type ConversationSummary,
+  type PluginContextResolver,
+} from '@helmx/protocol'
+import { workflowReference } from './reference-model.js'
+import type { WorkflowService } from './runs/index.js'
+
+export const WORKFLOW_REFERENCE_INPUT = s.optional(s.string({
+  minLength: 1,
+  description: 'Saved workflow name from an @ reference. Use instead of name or any other source to request approval, including when the reference came from an earlier message.',
+}))
+
+const COMPLETION_INPUT = s.object({ query: s.optional(s.string()) })
+const COMPLETION_OUTPUT = {
+  type: 'object',
+  properties: { items: { type: 'array', items: COMPOSER_COMPLETION_ITEM_SCHEMA } },
+  required: ['items'],
+  additionalProperties: false,
+}
+const APPROVAL_TIMEOUT_MS = 10 * 60_000
+
+export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: WorkflowService): void {
+  ctx.action<Infer<typeof COMPLETION_INPUT>, { items: ComposerCompletionItem[] }>({
+    id: 'complete_workflows',
+    description: 'Find saved workflows for the Composer @ reference picker',
+    visibility: 'ui',
+    exposeToPrompt: false,
+    idempotent: true,
+    inputSchema: COMPLETION_INPUT,
+    outputSchema: COMPLETION_OUTPUT,
+    handler({ query }) {
+      return {
+        items: workflows.list()
+          .filter((workflow) => workflow.metadataError === undefined && matchesSearchQuery([workflow.name, workflow.description, workflow.whenToUse], query ?? ''))
+          .slice(0, 50)
+          .map(({ name, description }) => {
+            const reference = workflowReference(name, description === undefined ? undefined : ctx.host.redact(description))
+            const { id, label, hint, icon } = reference
+            return { id, label, ...(hint !== undefined ? { hint } : {}), ...(icon !== undefined ? { icon } : {}), insertText: '', reference }
+          }),
+      }
+    },
+  })
+
+  ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+    async resolve({ reference, maxBytes, signal }) {
+      signal?.throwIfAborted()
+      const workflow = workflows.get(reference.id)
+      if (workflow.metadataError !== undefined) {
+        throw new HelmxError('workflow_script_invalid', `工作流「${workflow.name}」元数据无效：${workflow.metadataError}`, 400)
+      }
+      const name = JSON.stringify(workflow.name)
+      const access = `Read source or full metadata on demand with builtin:workflow.get({ name: ${name} }) via run_action.`
+      const instructions = `A workflow reference provides context only. Explain, compare, reference, or discuss requested edits without launching it. For a bare reference, offer help or collect missing parameters. When the user wants a run, clarify missing values with ask_user, then call builtin:workflow.run (or run_graph / SubagentWorkflow) with reference: ${name} and args. The launch itself displays the final parameters in an approval card and starts only if approved. After refusal, cancellation or expiry, stop and wait for a new human request.`
+      const fields = [
+        `Name: ${workflow.name}`,
+        ...(workflow.inputSchema !== undefined ? [`Input Schema: ${JSON.stringify(workflow.inputSchema)}`] : ['Input Schema: none declared']),
+        ...(workflow.description !== undefined ? [`Description: ${workflow.description}`] : []),
+        ...(workflow.whenToUse !== undefined ? [`When to use: ${workflow.whenToUse}`] : []),
+      ].map((field) => escapeXml(ctx.host.redact(field)))
+      const content: string[] = []
+      let remaining = maxBytes
+      let totalBytes = 0
+      for (const line of fields) {
+        const size = Buffer.byteLength(line) + 1
+        totalBytes += size
+        if (size > remaining) continue
+        content.push(line)
+        remaining -= size
+      }
+      return {
+        content: content.join('\n'),
+        totalBytes: totalBytes - 1,
+        contextHint: `${access} ${instructions}`,
+        readMoreHint: `Some metadata exceeded the reference budget. ${access} ${instructions}`,
+      }
+    },
+  })
+}
+
+export interface WorkflowLaunchConfirmation {
+  target: ConversationSummary
+  name: string
+  args: unknown
+  signal?: AbortSignal
+}
+
+export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: WorkflowLaunchConfirmation): Promise<void> {
+  const { target, name, args, signal } = launch
+  const { id: conversationId, nodeId, cwd, profileId } = target
+  signal?.throwIfAborted()
+  const argsText = args === undefined ? undefined : JSON.stringify(args, null, 2)
+  if (argsText !== undefined && (ctx.host.redact(argsText) !== argsText || JSON.stringify(redactJsonValue(args, ctx.host.redact), null, 2) !== argsText)) {
+    throw new HelmxError('workflow_approval_args_redacted', '最终参数含有登记的机密，无法在审批卡中完整展示', 400)
+  }
+  const timeout = AbortSignal.timeout(APPROVAL_TIMEOUT_MS)
+  const askSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+  const deadline = Date.now() + APPROVAL_TIMEOUT_MS
+  const id = randomUUID()
+  const stale = () => new HelmxError('workflow_approval_not_granted', `工作流「${name}」的运行请求未获批准`, 409, { askId: id })
+  const location = `${nodeId ?? 'local'}:${cwd} (${profileId})`
+  let published = false
+  let rejectCancellation!: (error: unknown) => void
+  const cancellationFailed = new Promise<never>((_resolve, reject) => { rejectCancellation = reject })
+  const cancelPublishedAsk = () => {
+    if (!published || !askSignal.aborted) return
+    published = false
+    void Promise.resolve().then(() => ctx.host.cancelAsk(id)).catch(rejectCancellation)
+  }
+  // createAsk returns on settlement. The publication event closes the race with an abort during creation.
+  const unsubscribe = ctx.host.onEvent('ask.upsert', (event) => {
+    if (!isPlainObject(event) || !isPlainObject(event['ask']) || event['ask']['id'] !== id) return
+    published = true
+    cancelPublishedAsk()
+  })
+  askSignal.addEventListener('abort', cancelPublishedAsk, { once: true })
+  try {
+    askSignal.throwIfAborted()
+    const result = await Promise.race([ctx.host.createAsk({
+      id,
+      ownerPluginId: ctx.pluginId,
+      conversationId,
+      expectedStateSeq: target.stateChangeSeq,
+      kind: 'approval',
+      title: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
+      description: {
+        en: `Target ${location}\n${argsText === undefined ? 'No arguments.' : `Final arguments\n${argsText}`}`,
+        'zh-CN': `目标 ${location}\n${argsText === undefined ? '无参数。' : `最终参数\n${argsText}`}`,
+      },
+      hint: { en: 'This approval expires in 10 minutes.', 'zh-CN': '此审批 10 分钟后过期。' },
+      fields: [{
+        name: 'run', type: 'confirm', required: true,
+        label: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
+        confirmLabel: { en: 'Run', 'zh-CN': '运行' },
+        rejectLabel: { en: 'Do not run', 'zh-CN': '不运行' },
+      }],
+    }), cancellationFailed])
+    signal?.throwIfAborted()
+    if (timeout.aborted || Date.now() >= deadline || result.status !== 'answered' || result.answers['run'] !== 'true') throw stale()
+  } finally {
+    askSignal.removeEventListener('abort', cancelPublishedAsk)
+    unsubscribe()
+  }
+}
