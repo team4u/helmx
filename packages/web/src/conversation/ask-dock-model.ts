@@ -89,7 +89,7 @@ export function isFieldAnswered(field: AskDisplayField, answers: AskAnswers): bo
   const val = answers[field.name]
   return isMultiChoiceField(field)
     ? Array.isArray(val) && val.some((item) => typeof item === 'string' && item.trim() !== '')
-    : typeof val === 'boolean' || typeof val === 'string' && val.trim() !== ''
+    : typeof val === 'boolean' || typeof val === 'string' && (field.allowEmpty === true || val.trim() !== '')
 }
 
 export const missingRequiredFields = (ask: Pick<AskDisplaySpec, 'fields'>, answers: AskAnswers): AskDisplayField[] =>

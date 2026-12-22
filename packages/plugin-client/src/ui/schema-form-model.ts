@@ -392,7 +392,7 @@ export interface ValidateSchemaFormOptions {
 }
 export type ValidateSchemaFormResult =
   | { ok: true; payload: Record<string, unknown> }
-  | { ok: false; fieldErrors: Record<string, string>; summary: string }
+  | { ok: false; fieldErrors: Record<string, string>; summary: string; partialPayload?: Record<string, unknown> }
 
 function validateField(
   field: SchemaFormFieldSpec,
@@ -569,6 +569,7 @@ export function validateAndBuildSchemaFormPayload(
   const count = Object.keys(fieldErrors).length
   return count === 0 ? { ok: true, payload } : {
     ok: false, fieldErrors, summary: formatCopyTemplate(count === 1 ? copy.validationSummaryOne : copy.validationSummaryMany, { count }),
+    ...(options.partial ? { partialPayload: payload } : {}),
   }
 }
 

@@ -10,6 +10,7 @@ export interface AskDisplayField {
   required?: boolean
   multiple?: boolean
   allowCustom?: boolean
+  allowEmpty?: boolean
   multiline?: boolean
   placeholder?: LocalizedText
   thinkingLevelField?: string
@@ -69,13 +70,15 @@ function simpleFields(ask: AskSpec): AskDisplayField[] | undefined {
     if (choice && (multiple || field['type'] === 'string' || field['type'] === undefined)) {
       const accepts = (value: unknown) => typeof value === 'string' && (choice.allowCustom || choice.options.some((option) => option.value === value))
       if (initial !== undefined && !(multiple ? Array.isArray(initial) && initial.every(accepts) && initial.filter((value) => !choice.options.some((option) => option.value === value)).length <= 1 : accepts(initial))) return undefined
-      fields.push({ ...base, type: ask.kind === 'approval' && !multiple && (ask.decisions !== undefined || field['enum'] !== undefined) ? 'select' : 'choice', multiple, ...choice })
+      const useSelect = ask.kind === 'approval' && !multiple && !choice.allowCustom && (ask.decisions !== undefined || field['enum'] !== undefined)
+      fields.push({ ...base, type: useSelect ? 'select' : 'choice', multiple, ...choice })
     } else if (field['type'] === 'boolean' && field['enum'] === undefined && (initial === undefined || typeof initial === 'boolean')) {
       fields.push({ ...base, type: 'confirm' })
     } else if (field['type'] === 'string' && !['enum', 'oneOf', 'anyOf'].some((key) => Object.hasOwn(field, key)) && (initial === undefined || typeof initial === 'string')) {
       if (field['format'] !== undefined && field['format'] !== 'model') return undefined
       const level = metadata['thinkingLevelField']
-      fields.push({ ...base, type: field['format'] === 'model' ? 'model' : 'text', multiline: metadata['widget'] === 'textarea', thinkingLevelField: typeof level === 'string' && linkedThinking.has(level) ? level : undefined })
+      const allowEmpty = field['format'] === undefined && field['pattern'] === undefined && (field['minLength'] ?? 0) === 0
+      fields.push({ ...base, type: field['format'] === 'model' ? 'model' : 'text', allowEmpty, multiline: metadata['widget'] === 'textarea', thinkingLevelField: typeof level === 'string' && linkedThinking.has(level) ? level : undefined })
     } else return undefined
   }
   if (Object.keys(ask.initialValues).some((key) => !fields.some((field) => field.name === key) && !linkedThinking.has(key))) return undefined

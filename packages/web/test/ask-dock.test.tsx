@@ -207,7 +207,8 @@ describe('ask-dock', () => {
     const schema = makeAsk({
       id: 'schema', title: 'Settings', initialValues: { enabled: false, metadata: { region: 'west' } },
       inputSchema: { type: 'object', additionalProperties: false, required: ['count'], properties: {
-        count: { type: 'integer', title: 'Count', multipleOf: 3 },
+        count: { type: 'integer', title: 'Count', minimum: 1, multipleOf: 3 },
+        feedback: { type: 'string', title: 'Feedback' },
         enabled: { type: 'boolean', title: 'Enabled', default: false },
         metadata: { type: 'object', title: 'Metadata', additionalProperties: false, properties: { region: { type: 'string', title: 'Region', default: 'west' } } },
       } },
@@ -218,6 +219,11 @@ describe('ask-dock', () => {
     await actClick(buttonByText(card, 'Decline'))
     assert.deepEqual(posts().at(-1)?.json, { decision: 'decline', answers: { enabled: false, metadata: { region: 'west' } } })
     const count = card.querySelector<HTMLInputElement>('input[aria-label="Count"]')!
+    await actType(count, '0')
+    await actType(card.querySelector<HTMLInputElement>('input[aria-label="Feedback"]'), 'Revise the proposal')
+    await actClick(buttonByText(card, 'Decline'))
+    assert.deepEqual(posts().at(-1)?.json, { decision: 'decline', answers: { feedback: 'Revise the proposal', enabled: false, metadata: { region: 'west' } } })
+    await actType(card.querySelector<HTMLInputElement>('input[aria-label="Feedback"]'), '')
     await actType(count, '2')
     await actClick(buttonByText(card, 'Launch'))
     await settle(10)
@@ -225,7 +231,43 @@ describe('ask-dock', () => {
     assert.match(card.textContent ?? '', /Use an odd number/)
     await actType(count, '3')
     await actClick(buttonByText(card, 'Launch'))
-    assert.deepEqual(posts().at(-1)?.json, { decision: 'launch', answers: { count: 3, enabled: false, metadata: { region: 'west' } } })
+    assert.deepEqual(posts().at(-1)?.json, { decision: 'launch', answers: { count: 3, feedback: '', enabled: false, metadata: { region: 'west' } } })
+  })
+
+  test('simple approval accepts explicit empty strings and choices with a custom response', async () => {
+    installFetch()
+    const spec = makeAsk({ id: 'simple', inputSchema: { type: 'object', additionalProperties: false, required: ['empty', 'choice'], properties: {
+      empty: { type: 'string', title: 'Empty', maxLength: 0 },
+      choice: { type: 'string', title: 'Choice', anyOf: [{ const: 'preset' }, { type: 'string', pattern: '\\S' }] },
+    } }, initialValues: { empty: '' }, decisions: [{ value: 'confirm', label: 'Confirm choice', validateAnswers: true }] })
+    await renderAskDock(makeStore({ pendingAsks: [spec] }), 1)
+    const card = activeCard()
+    await actClick(card.querySelector('.ask-dock-choice-btn--custom'))
+    await actType(card.querySelector<HTMLInputElement>('.ask-dock-choice-custom input'), 'Proposed by the user')
+    await actClick(buttonByText(card, 'Confirm choice'))
+    assert.deepEqual(posts().at(-1)?.json, { decision: 'confirm', answers: { empty: '', choice: 'Proposed by the user' } })
+  })
+
+  test('mobile schema form opens in a shared sheet and preserves the draft when closed', async () => {
+    installFetch()
+    const mobile = mockMatchMedia((query) => query.includes('max-width'))
+    try {
+      const spec = makeAsk({ id: 'mobile-form', title: 'Node settings', inputSchema: {
+        type: 'object', additionalProperties: false, properties: { count: { type: 'integer', title: 'Count' } },
+      }, initialValues: { count: 2 }, decisions: [{ value: 'apply', label: 'Apply settings', validateAnswers: true }] })
+      await renderAskDock(makeStore({ pendingAsks: [spec] }), 1)
+      assert.ok(activeCard().querySelector('input') === null)
+      await actClick(buttonByText(activeCard(), 'Open form'))
+      const sheet = () => document.querySelector<HTMLElement>('.helmx-mobile-sheet')!
+      assert.ok(sheet())
+      await actType(sheet().querySelector<HTMLInputElement>('input[aria-label="Count"]'), '7')
+      await actClick(sheet().querySelector<HTMLButtonElement>('button[aria-label="Close"]'))
+      assert.ok(sheet() === null)
+      await actClick(buttonByText(activeCard(), 'Open form'))
+      assert.equal(sheet().querySelector<HTMLInputElement>('input[aria-label="Count"]')?.value, '7')
+      await actClick(buttonByText(sheet(), 'Apply settings'))
+      assert.deepEqual(posts().at(-1)?.json, { decision: 'apply', answers: { count: 7 } })
+    } finally { mobile.restore() }
   })
 
   test('JSON mode round-trips open and conditional values, a JSON widget accepts any wrapped value, and an empty request confirms', async () => {

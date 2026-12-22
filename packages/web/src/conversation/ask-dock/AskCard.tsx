@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isPlainObject, resolveLocalizedText, type AskAnswers, type AskDecision, type AskSpec } from '@helmx/protocol/browser'
-import { Button, Callout, Field, HelmxIcon, HelperText, IconButton, Stack, Textarea } from '@helmx/ui'
+import { Button, Callout, Dialog, DialogTitle, DialogTrigger, Field, HelmxIcon, HelperText, IconButton, MobileSheet, Stack, Textarea } from '@helmx/ui'
 import { SchemaForm, validateAndBuildSchemaFormPayload, type SchemaFormDraftValue, type SchemaFormValues } from '@helmx/plugin-client'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useStoreActions } from '../../lib/store-context.js'
+import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import {
   areAskAnswersEqual,
   extractTerminalSnapshot,
@@ -59,6 +60,9 @@ export function AskCard({
   const collapsed = collapse?.collapsed === true
 
   const layout = useMemo(() => askInputLayout(ask, locale), [ask, locale])
+  const isMobile = useIsMobileViewport()
+  const useSheet = isMobile && (layout.kind === 'form' || layout.kind === 'json')
+  const [sheetOpen, setSheetOpen] = useState(false)
   const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
   const [draft, setDraft] = useState(() => layout.kind === 'form' ? layout.initial : { values: {} as SchemaFormValues, touched: {} as Record<string, boolean> })
   const initialJson = useMemo(() => JSON.stringify(ask.initialValues, null, 2), [ask.initialValues])
@@ -111,7 +115,7 @@ export function AskCard({
     } else if (layout.kind === 'form') {
       const parsed = validateAndBuildSchemaFormPayload(layout.fields, draft.values, locale, { touched: draft.touched, partial: !validate })
       if (!parsed.ok && validate) { setLocalErrors(parsed.fieldErrors); return }
-      payload = parsed.ok ? parsed.payload as AskAnswers : {}
+      payload = (parsed.ok ? parsed.payload : parsed.partialPayload ?? {}) as AskAnswers
     } else if (layout.kind === 'json') {
       try {
         const parsed: unknown = JSON.parse(json)
@@ -131,7 +135,7 @@ export function AskCard({
   const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
     ask: displayAsk, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
     isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers: submitDraft, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
-    disabled: collapsed,
+    disabled: collapsed || useSheet,
   })
   useEffect(() => {
     if (!isStepper) return
@@ -174,7 +178,128 @@ export function AskCard({
     collapse.onCollapsedChange(next)
   }
 
-  return (
+  const body = (
+    <div className="ask-dock-body">
+      {visibleDescription !== undefined ? <div className="ask-dock-desc">{visibleDescription}</div> : null}
+
+      {snapshot !== undefined ? (
+        <div className="ask-dock-snapshot">
+          <Button variant="ghost" size="sm" icon={<HelmxIcon name={snapshotOpen ? 'chevron-down' : 'chevron-right'} size={12} />} className="ask-dock-snapshot-btn" aria-expanded={snapshotOpen} aria-controls={snapshotPanelId} onClick={() => setSnapshotOpen((v) => !v)}>
+            {t('composer.ask.terminalSnapshot')}
+          </Button>
+          {snapshotOpen ? (
+            <pre id={snapshotPanelId} tabIndex={0} role="region" aria-label={t('composer.ask.terminalSnapshot')} className="code-block-pre selectable ask-dock-snapshot-pre">
+              <code>{snapshot.text}</code>
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
+
+      {displayAsk.fields.length > 0 ? (
+        <Stack gap="sm" className="ask-dock-fields">
+          {displayAsk.fields.map((field, index) => {
+            const fieldLabel = resolveLocalizedText(field.label, locale)
+            const fieldId = `${formId}-${field.name}`
+            const rawThinking = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? answers[field.thinkingLevelField] : undefined
+            const control = (
+              <AskFieldInput
+                conversationId={ask.conversationId}
+                askKind={askKind}
+                isStepper={isStepper}
+                field={field}
+                fieldId={fieldId}
+                fieldLabel={fieldLabel}
+                value={answers[field.name]}
+                thinkingLevelValue={typeof rawThinking === 'string' ? rawThinking : undefined}
+                focusCustomSignal={customFocusSignals[field.name] ?? 0}
+                focusOptionReq={optionFocusReqs[field.name]}
+                disabled={submitting !== null || (submitLocked && isSingleConfirm)}
+                onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
+                onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
+                onEnterNextOrSubmit={() => enterNextOrSubmit(index)}
+                onExitTextToCard={() => formRef.current?.focus()}
+              />
+            )
+            return (
+              <div key={field.name} className="ask-dock-step-panel" hidden={isStepper && index !== safeActiveStep}>
+                {promoteLabelToHeader ? (
+                  <div className="ask-dock-field">{control}{fieldErrors[field.name] && <HelperText>{fieldErrors[field.name]}</HelperText>}</div>
+                ) : (
+                  <Field className="ask-dock-field" label={fieldLabel} required={!isQuestion && field.required === true} htmlFor={field.type === 'confirm' || field.type === 'choice' ? false : fieldId} error={fieldErrors[field.name]}>
+                    {control}
+                  </Field>
+                )}
+              </div>
+            )
+          })}
+        </Stack>
+      ) : null}
+
+      {layout.kind === 'form' && (
+        <SchemaForm fields={layout.fields} locale={locale} values={draft.values} touched={draft.touched}
+          fieldErrors={{ ...fieldErrors, ...localErrors }} disabled={submitting !== null} inline
+          onFieldChange={(key, value: SchemaFormDraftValue | undefined) => {
+            const values = { ...draft.values }
+            if (value === undefined) delete values[key]
+            else values[key] = value
+            setDraft({ ...draft, values, touched: { ...draft.touched, [key]: true } })
+            setLocalErrors({})
+          }} />
+      )}
+      {layout.kind === 'json' && (
+        <Field label={t('composer.ask.jsonAnswers')} error={jsonError ? t('composer.ask.invalidJsonObject') : undefined}>
+          <Textarea mono value={json} rows={5} invalid={jsonError} disabled={submitting !== null}
+            onChange={(event) => { setJson(event.target.value); setJsonError(false) }} />
+        </Field>
+      )}
+
+      {hintText.trim() !== '' ? <HelperText className="ask-dock-hint">{hintText}</HelperText> : null}
+
+      {error !== null || submitLocked ? (
+        <Callout tone="err">
+          <span className="callout-text">
+            {error}
+            {submitLocked ? (error ? ` — ${t('composer.ask.conflictLockedHint')}` : t('composer.ask.conflictLockedHint')) : ''}
+          </span>
+        </Callout>
+      ) : null}
+    </div>
+  )
+  const actions = (
+    <Stack direction="horizontal" justify="between" wrap gap="sm" className="ask-dock-actions">
+      <div className="ask-dock-actions-left">
+        <Button
+          ref={cancelBtnRef} variant="ghost" size="sm" className="ask-dock-cancel-btn" pending={submitting === 'cancel'}
+          disabled={submitting !== null && submitting !== 'cancel'} onClick={() => void cancel()}
+          title={t(isQuestion ? 'composer.ask.skipTitle' : 'composer.ask.cancelTitle')}
+        >
+          {t(isQuestion ? 'composer.ask.skip' : 'common.cancel')}
+        </Button>
+        {shortcutHint !== null ? <span className="ask-dock-shortcut-hint">{shortcutHint}</span> : null}
+      </div>
+      {ask.decisions !== undefined ? (
+        <Stack direction="horizontal" justify="end" wrap gap="xs">
+          {[...ask.decisions].sort((left, right) => Number(left === defaultDecision) - Number(right === defaultDecision)).map((decision: AskDecision) => (
+            <Button key={decision.value} data-ask-decision={decision.value} size="sm" variant={decision === defaultDecision ? 'primary' : 'secondary'}
+              title={decision.description && resolveLocalizedText(decision.description, locale)}
+              disabled={submitLocked || submitting !== null || decision.validateAnswers && missingRequiredCount > 0}
+              onClick={() => void submitDraft(answers, decision)}>{resolveLocalizedText(decision.label, locale)}</Button>
+          ))}
+        </Stack>
+      ) : isSingleConfirm ? null : isStepper && safeActiveStep < lastStepIndex && missingRequiredCount > 0 ? (
+        <Button variant="primary" size="sm" className="ask-dock-submit-btn" disabled={submitting !== null} onClick={goToNextStep}>{t('composer.ask.stepNext')}</Button>
+      ) : (
+        <Button
+          type="submit" variant="primary" size="sm" className="ask-dock-submit-btn"
+          icon={<HelmxIcon name="check" size={12} />} pending={submitting === 'answer'}
+          disabled={submitLocked || (submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}
+        >
+          {t(isQuestion ? 'composer.ask.confirm' : 'composer.ask.submit')}
+        </Button>
+      )}
+    </Stack>
+  )
+  const card = (
     <form
       ref={formRef}
       className={`ask-dock ask-dock--${askKind}${compact ? ' ask-dock--compact' : ''}`}
@@ -183,7 +308,7 @@ export function AskCard({
       tabIndex={-1}
       noValidate
       onKeyDown={(e) => handleSharedKeyDown(e, 'form')}
-      onSubmit={(e) => { e.preventDefault(); if (!collapsed) void submitForm() }}
+      onSubmit={(e) => { e.preventDefault(); if (!collapsed && !useSheet) void submitForm() }}
     >
       <div className="ask-dock-header">
         <span className="ask-dock-title">{headerTitle}</span>
@@ -226,128 +351,25 @@ export function AskCard({
 
       {collapsed ? (
         visibleDescription !== undefined ? <div className="ask-dock-collapsed-summary truncate">{visibleDescription}</div> : null
-      ) : (
-        <div className="ask-dock-body">
+      ) : useSheet ? (
+        <>
           {visibleDescription !== undefined ? <div className="ask-dock-desc">{visibleDescription}</div> : null}
-
-          {snapshot !== undefined ? (
-            <div className="ask-dock-snapshot">
-              <Button variant="ghost" size="sm" icon={<HelmxIcon name={snapshotOpen ? 'chevron-down' : 'chevron-right'} size={12} />} className="ask-dock-snapshot-btn" aria-expanded={snapshotOpen} aria-controls={snapshotPanelId} onClick={() => setSnapshotOpen((v) => !v)}>
-                {t('composer.ask.terminalSnapshot')}
-              </Button>
-              {snapshotOpen ? (
-                <pre id={snapshotPanelId} tabIndex={0} role="region" aria-label={t('composer.ask.terminalSnapshot')} className="code-block-pre selectable ask-dock-snapshot-pre">
-                  <code>{snapshot.text}</code>
-                </pre>
-              ) : null}
-            </div>
-          ) : null}
-
-          {displayAsk.fields.length > 0 ? (
-            <Stack gap="sm" className="ask-dock-fields">
-              {displayAsk.fields.map((field, index) => {
-                const fieldLabel = resolveLocalizedText(field.label, locale)
-                const fieldId = `${formId}-${field.name}`
-                const rawThinking = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? answers[field.thinkingLevelField] : undefined
-                const control = (
-                  <AskFieldInput
-                    conversationId={ask.conversationId}
-                    askKind={askKind}
-                    isStepper={isStepper}
-                    field={field}
-                    fieldId={fieldId}
-                    fieldLabel={fieldLabel}
-                    value={answers[field.name]}
-                    thinkingLevelValue={typeof rawThinking === 'string' ? rawThinking : undefined}
-                    focusCustomSignal={customFocusSignals[field.name] ?? 0}
-                    focusOptionReq={optionFocusReqs[field.name]}
-                    disabled={submitting !== null || (submitLocked && isSingleConfirm)}
-                    onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
-                    onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
-                    onEnterNextOrSubmit={() => enterNextOrSubmit(index)}
-                    onExitTextToCard={() => formRef.current?.focus()}
-                  />
-                )
-                return (
-                  <div key={field.name} className="ask-dock-step-panel" hidden={isStepper && index !== safeActiveStep}>
-                    {promoteLabelToHeader ? (
-                      <div className="ask-dock-field">{control}{fieldErrors[field.name] && <HelperText>{fieldErrors[field.name]}</HelperText>}</div>
-                    ) : (
-                      <Field className="ask-dock-field" label={fieldLabel} required={!isQuestion && field.required === true} htmlFor={field.type === 'confirm' || field.type === 'choice' ? false : fieldId} error={fieldErrors[field.name]}>
-                        {control}
-                      </Field>
-                    )}
-                  </div>
-                )
-              })}
-            </Stack>
-          ) : null}
-
-          {layout.kind === 'form' && (
-            <SchemaForm fields={layout.fields} locale={locale} values={draft.values} touched={draft.touched}
-              fieldErrors={{ ...fieldErrors, ...localErrors }} disabled={submitting !== null} inline
-              onFieldChange={(key, value: SchemaFormDraftValue | undefined) => {
-                const values = { ...draft.values }
-                if (value === undefined) delete values[key]
-                else values[key] = value
-                setDraft({ ...draft, values, touched: { ...draft.touched, [key]: true } })
-                setLocalErrors({})
-              }} />
-          )}
-          {layout.kind === 'json' && (
-            <Field label={t('composer.ask.jsonAnswers')} error={jsonError ? t('composer.ask.invalidJsonObject') : undefined}>
-              <Textarea mono value={json} rows={5} invalid={jsonError} disabled={submitting !== null}
-                onChange={(event) => { setJson(event.target.value); setJsonError(false) }} />
-            </Field>
-          )}
-
-          {hintText.trim() !== '' ? <HelperText className="ask-dock-hint">{hintText}</HelperText> : null}
-
-          {error !== null || submitLocked ? (
-            <Callout tone="err">
-              <span className="callout-text">
-                {error}
-                {submitLocked ? (error ? ` — ${t('composer.ask.conflictLockedHint')}` : t('composer.ask.conflictLockedHint')) : ''}
-              </span>
-            </Callout>
-          ) : null}
-        </div>
-      )}
-
-      {collapsed ? null : (
-        <Stack direction="horizontal" justify="between" wrap gap="sm" className="ask-dock-actions">
-          <div className="ask-dock-actions-left">
-            <Button
-              ref={cancelBtnRef} variant="ghost" size="sm" className="ask-dock-cancel-btn" pending={submitting === 'cancel'}
-              disabled={submitting !== null && submitting !== 'cancel'} onClick={() => void cancel()}
-              title={t(isQuestion ? 'composer.ask.skipTitle' : 'composer.ask.cancelTitle')}
-            >
-              {t(isQuestion ? 'composer.ask.skip' : 'common.cancel')}
-            </Button>
-            {shortcutHint !== null ? <span className="ask-dock-shortcut-hint">{shortcutHint}</span> : null}
-          </div>
-          {ask.decisions !== undefined ? (
-            <Stack direction="horizontal" justify="end" wrap gap="xs">
-              {[...ask.decisions].sort((left, right) => Number(left === defaultDecision) - Number(right === defaultDecision)).map((decision: AskDecision) => (
-                <Button key={decision.value} data-ask-decision={decision.value} size="sm" variant={decision === defaultDecision ? 'primary' : 'secondary'}
-                  title={decision.description && resolveLocalizedText(decision.description, locale)}
-                  disabled={submitLocked || submitting !== null || decision.validateAnswers && missingRequiredCount > 0}
-                  onClick={() => void submitDraft(answers, decision)}>{resolveLocalizedText(decision.label, locale)}</Button>
-              ))}
-            </Stack>
-          ) : isSingleConfirm ? null : isStepper && safeActiveStep < lastStepIndex && missingRequiredCount > 0 ? (
-            <Button variant="primary" size="sm" className="ask-dock-submit-btn" disabled={submitting !== null} onClick={goToNextStep}>{t('composer.ask.stepNext')}</Button>
-          ) : (
-            <Button
-              type="submit" variant="primary" size="sm" className="ask-dock-submit-btn"
-              icon={<HelmxIcon name="check" size={12} />} pending={submitting === 'answer'}
-              disabled={submitLocked || (submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}
-            >
-              {t(isQuestion ? 'composer.ask.confirm' : 'composer.ask.submit')}
-            </Button>
-          )}
-        </Stack>
-      )}
+          <Stack direction="horizontal" justify="end">
+            <DialogTrigger asChild><Button size="sm" variant="primary">{t('composer.ask.openAnswerForm')}</Button></DialogTrigger>
+          </Stack>
+        </>
+      ) : <>{body}{actions}</>}
     </form>
+  )
+  if (!useSheet) return card
+  return (
+    <Dialog open={sheetOpen && (isPrimaryCard || compact) && !collapsed} onOpenChange={setSheetOpen}>
+      {card}
+      <MobileSheet heading={<DialogTitle>{headerTitle}</DialogTitle>}>
+        <form noValidate onSubmit={(event) => { event.preventDefault(); void submitForm() }}>
+          <Stack gap="md">{body}{actions}</Stack>
+        </form>
+      </MobileSheet>
+    </Dialog>
   )
 }

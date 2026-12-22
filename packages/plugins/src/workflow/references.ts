@@ -112,7 +112,12 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
   signal?.throwIfAborted()
   const initialValues = assertJsonSafe(
     inputSchema === undefined ? (args === undefined ? {} : { args }) : (args === undefined ? {} : args),
-    { path: 'initialValues', requirePlainObject: true, maxDepth: 24, maxNodes: 8192, redact: ctx.host.redact },
+    { path: 'initialValues', requirePlainObject: true, redact(value) {
+      if (ctx.host.redact(value) !== value) {
+        throw new HelmxError('workflow_approval_args_redacted', '工作流参数含有登记的机密，无法在审批卡中完整展示', 400)
+      }
+      return value
+    } },
   ) as AskAnswers
   const timeout = AbortSignal.timeout(APPROVAL_TIMEOUT_MS)
   const askSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
