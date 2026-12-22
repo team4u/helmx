@@ -13,7 +13,7 @@
 ### 1. Web 界面新建档位与模板
 
 1. 点击左侧栏「**模型档位**」（路由 `#/views/builtin:tiers/main`），或通过 `Mod+K` 搜索「新建模型档位」。
-2. 首次进入空列表时，页面提供 5 个推荐起步档位（`scout`、`coder`、`senior`、`architect`、`reviewer`），点击任意行的「**绑定**」或右上角「**新增档位**」，在右侧抽屉选择目标具体模型、思考强度与定位说明后保存。
+2. 首次进入空列表时，页面提供 5 个推荐起步档位（`scout`、`coder`、`senior`、`architect`、`reviewer`），点击任意行的「**绑定**」或右上角「**新增档位**」，在详情弹窗选择目标具体模型、思考强度与定位说明后保存。
 3. 配好常用档位后，点击右上角「**存为模板**」保存快照；日后切换到「**模板**」标签页即可一键「**应用**」整套配置。
 4. 在聊天输入框或角色配置页打开模型选择器时，顶部会出现「**模型档位**」分组，可直接选用已配置的 `tier/<id>`。
 
@@ -64,7 +64,7 @@ helmx tiers apply-template --id daily-eng
 
 ### 5. Web 界面与共享选择器集成
 
-- **管理主屏（`#/views/builtin:tiers/main`）**：提供「档位 / 模板」分段切换、搜索栏、状态灯（可用 / 模型已禁用 / 不可用）与右侧 520px `TierDetailDrawer` 抽屉编辑；管理页是唯一入口（插件抽屉「打开视图」直达，`helmx.search` 提供方声明 `surfaces: ['models']` 使档位与模板在「模型中心」搜索可达，不再注册仅含概览与跳转按钮的设置面板）；并注册命令面板快捷入口 `tiers-create`（`?create=1`）。
+- **管理主屏（`#/views/builtin:tiers/main`）**：提供「档位 / 模板」分段切换、搜索栏、状态灯（可用 / 模型已禁用 / 不可用）与`TierDetailDialog` 居中编辑；管理页是唯一入口（插件详情「打开视图」直达，`helmx.search` 提供方声明 `surfaces: ['models']` 使档位与模板在「模型中心」搜索可达，不再注册仅含概览与跳转按钮的设置面板）；并注册命令面板快捷入口 `tiers-create`（`?create=1`）。
 - **模型选择器集成（`ModelPickerControl`）**：在普通会话与待命页的模型选择器中，存在可用档位时于顶部展示「模型档位」分组（配合宿主的「**会话 / 临时**」作用域标签切换会话默认或单轮临时覆盖）；在档位抽屉内部选择目标模型时传入 `allowTiers={false}`，从交互上阻断递归引用。
 
 ## 动作、工具与 CLI 速查
@@ -94,7 +94,7 @@ helmx tiers apply-template --id daily-eng
 | :--- | :--- |
 | 内核档位解析与思考强度优先级 | `packages/kernel/src/runtime/model-registry.ts`、`packages/kernel/src/runtime/model-config-helpers.ts` |
 | 插件后端、校验与技能资产 | `packages/plugins/src/tiers.ts`、`packages/plugins/src/tiers/contracts.ts`、`packages/plugins/src/tiers/validation.ts`、`packages/plugins/src/tiers/skill/SKILL.md` |
-| 插件前端 UI | `packages/plugins/src/tiers/client/`（`index.tsx`、`manager.tsx`、`useTiersManagerModel.ts`、`list.tsx`、`TierDetailDrawer.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
+| 插件前端 UI | `packages/plugins/src/tiers/client/`（`index.tsx`、`manager.tsx`、`useTiersManagerModel.ts`、`list.tsx`、`TierDetailDialog.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
 | 共享选择器扩展 | `packages/plugin-client/src/ui/ModelPicker.tsx`、`packages/plugin-client/src/ui/model-picker-model.ts` |
 | 测试 | `packages/plugins/test/tiers-plugin.test.ts`、`packages/plugins/test/omnibox-search.test.ts`、`packages/web/test/tiers-client-interactions.test.tsx`、`packages/web/test/tiers-manager-model.test.tsx`、`packages/plugin-client/test/model-picker.test.ts` |
 

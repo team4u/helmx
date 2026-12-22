@@ -10,7 +10,7 @@
 .tiers-template-updated { margin-right: 2px; }
 .tiers-template-tiers { gap: 5px; }
 .tiers-template-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--radius-xs); border: 1px solid var(--border); background: var(--bg-subtle); color: var(--fg-secondary); font-size: 11px; max-width: 100%; }
-.tiers-drawer-form { min-width: 0; }
+.tiers-dialog-form { min-width: 0; }
 .tiers-desc-field .helmx-field-label { flex: 1; }
 .tiers-char-count { font-size: 11px; font-weight: 400; color: var(--fg-muted); }
 .tiers-desc-textarea { min-height: 54px; }

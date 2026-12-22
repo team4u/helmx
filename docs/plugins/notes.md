@@ -129,7 +129,7 @@
 ### 前端扩展点与全局搜索
 
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
-- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，左侧栏顶部内置 `28px` 笔记本切换器及右侧 `<DetailDrawer>` 关联/重命名/取消关联管理抽屉，通过 `usePersistedState` 持久活跃笔记本并与 `?vault=` URL 协同；按 `vault` 隔离编辑器会话与标签页避免同名相对路径冲突，切库前自动刷盘脏草稿；阅读/编辑态统一划词「问 AI」携带 `ContextReference` 开启 `notes` 分屏待命页且不自动发送，编辑态触发前先保存标题与正文、成功退出编辑回到阅读态，失败则保留编辑态）。
+- **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，左侧栏顶部内置 `28px` 笔记本切换器及`<ModalDialog>` 关联/重命名/取消关联管理弹窗，通过 `usePersistedState` 持久活跃笔记本并与 `?vault=` URL 协同；按 `vault` 隔离编辑器会话与标签页避免同名相对路径冲突，切库前自动刷盘脏草稿；阅读/编辑态统一划词「问 AI」携带 `ContextReference` 开启 `notes` 分屏待命页且不自动发送，编辑态触发前先保存标题与正文、成功退出编辑回到阅读态，失败则保留编辑态）。
 - **输入框 `@` 补全与上下文解析**：注册 `ctx.ui.composerCompleter`（`id: 'note-references'`，`trigger: '@'`，`priority: 80`，动作源 `complete_notes`）与 `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)`；默认库引用 ID 为 `<relPath>`，外挂库为 `<vaultId>:<relPath>`，支持整篇引用超预算时的整行对齐截断 + 剩余 `H1–H3` 单行有界大纲与 `builtin:notes.read`/`grep`/`edit` 续读提示，以及 `#L<start>(-L?<end>)?` 行片截取（未超预算时诚实保持 `truncated="false"` 并输出中性 `contextHint` 注释，超预算时同样整行对齐截断）。
 - **对话 `+` 菜单与 `/capture` 斜杠命令**：注册 `COMPOSER_MENU_SLOT`（`notes-capture-menu-item`，导出自 `client.tsx` `ComposerCaptureMenuItem`）与会话命令 `/capture`（`id: 'capture-conversation'`，`surfaces: ['conversation']`，动作 `capture_conversation`），支持静默提炼对话入库并分屏直达新笔记。
 - **预览工具栏「转为笔记」插槽**：注册 `PREVIEW_TOOLBAR_SLOT`（`notes-preview-save-button`，导出自 `client.tsx` `PreviewSaveToNotesButton`），在产物与工作区 Markdown 文件预览工具栏提供一键转存（单库直接存入 `inbox/YYYY-MM/`，多在线库经轻量 `DropdownMenu` 选择目标库），完成后可一键打开目标笔记；停用插件后即时消失。

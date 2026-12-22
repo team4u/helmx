@@ -324,7 +324,7 @@ describe('built-in plugin context menus', () => {
       await mountWithProviders(
         { ...termHarness.ctx, openSplitScreen: (t) => splitTargets.push(t) },
         e(ScreenHostContext.Provider, { value: { hosted: true, active: true, multiDocHosted: false, sidebarSlot } satisfies ScreenHostState },
-          e(TerminalWorkspaceScreen, { pluginId: TERMINAL_PLUGIN_ID, screenId: 'workspace', params: { id: 'term-run' }, setParams: noop, inlineDrawer: true, xtermCtors: createFakeXtermAddonConstructors().ctors })),
+          e(TerminalWorkspaceScreen, { pluginId: TERMINAL_PLUGIN_ID, screenId: 'workspace', params: { id: 'term-run' }, setParams: noop, inlineDialog: true, xtermCtors: createFakeXtermAddonConstructors().ctors })),
         termHarness.hostPort,
       )
       assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-list .helmx-working-set-row').length, 2)
@@ -423,7 +423,7 @@ describe('built-in plugin context menus', () => {
     const actionCalls: Array<{ actionId: string; input: unknown }> = []
     const mgrHost = await mountWithProviders(
       makePluginCtx('builtin:port-forward', { onAction: (actionId, input) => { actionCalls.push({ actionId, input }); return {} } }),
-      e(PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDrawer: true }),
+      e(PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDialog: true }),
       makeHostPort({ docs: { [`builtin:port-forward/${PF_RULES_DOC}`]: { items: rules }, [`builtin:port-forward/${PF_RUNTIME_DOC}`]: { byId: runtime } }, nodes }),
     )
     await openContextMenu(mgrHost.querySelector<HTMLElement>('[data-rule-id="pf-1"]')!, { clientX: 200, clientY: 120 })

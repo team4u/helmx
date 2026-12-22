@@ -124,7 +124,7 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
   )
 }
 
-/** Profile detail drawer slot listing cron jobs and webhooks bound to the active profile. */
+/** Profile detail dialog slot listing cron jobs and webhooks bound to the active profile. */
 export function ProfileTriggersSection(props: ProfileDetailSlotProps): ReactNode {
   const effectiveId = props.isNew ? '' : props.profileId.trim()
   return effectiveId === '' ? null : <ProfileTriggersSectionBody profileId={effectiveId} disabled={props.disabled} />

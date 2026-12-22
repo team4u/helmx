@@ -106,7 +106,7 @@ let loaded: {
   ChangesWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
   SwarmWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
   PlanWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
-  WorkflowLibraryScreen: (p: ScreenProps & { inlineDrawer?: boolean }) => React.ReactElement
+  WorkflowLibraryScreen: (p: ScreenProps & { inlineDialog?: boolean }) => React.ReactElement
   WorkflowWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
 }
 
@@ -377,7 +377,7 @@ describe('plugins-view-state-persistence', () => {
       withPluginUiState({
         pluginId: 'builtin:workflow', localStorage, sessionStorage: opts.session ?? sessionStorage, docs: { 'runs-signal': { rev: 1, runningCount: 0 } },
         onAction: (_p, a) => (a === 'list' ? { workflows: [] } : a === 'runs' ? { runs: [] } : {}),
-        element: e(loaded.WorkflowLibraryScreen, { pluginId: 'builtin:workflow', screenId: 'library', isSplit: opts.isSplit, params: { tab: 'runs' }, setParams: () => {}, inlineDrawer: true }),
+        element: e(loaded.WorkflowLibraryScreen, { pluginId: 'builtin:workflow', screenId: 'library', isSplit: opts.isSplit, params: { tab: 'runs' }, setParams: () => {}, inlineDialog: true }),
       }, fn)
 
     await withLibrary({ isSplit: false }, async ({ host, store }) => {

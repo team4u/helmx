@@ -112,7 +112,7 @@ flowchart LR
 
 ## 6. 前端 `ctx.ui` 10 大表面与 9 个宿主插槽
 
-插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
+插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
 
 ### 6.1 全部 10 种 `ctx.ui` 注册表面（`UI_SURFACES`）
 
@@ -159,9 +159,9 @@ ctx.composerIntent({
 
 | 常量标识 | 插槽 ID | 传入 Props 类型 | 会话上下文要求 | 挂载位置说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`) | `none` | Profile 详情抽屉扩展分区（如关联知识库/记忆配置） |
+| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`) | `none` | Profile 详情弹窗扩展分区（如关联知识库/记忆配置） |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `ModelProviderDetailSlotProps` (`providerId`, `pluginId?`, `isDynamic`, `isNew`) | `none` | 模型中心 Provider 详情区扩展分区（如分层路由或自定义网关配置） |
-| `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情抽屉扩展分区（如端口转发列表、远端探测工具） |
+| `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情弹窗扩展分区（如端口转发列表、远端探测工具） |
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `ComposerStatusSlotProps` (`conversation?`, `composer?`, `effectiveModel?`, `profileId?`) | `optional` | 输入框**下方**遥测状态行（如 `builtin:token-speed` 解码速率、`builtin:magpie` 配额指示、`builtin:context-receipt` 上下文回执药丸；支持待命态与已有会话） |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `ComposerToolbarSlotProps` (扩展 `draftMeta?`, `setDraftMeta?`, `disabled?`) | `optional` | 输入框底部 `.composer-toolbar-left` 内紧邻 `ModelPicker` 的紧凑状态胶囊或工具条按钮（支持待命态草稿绑定） |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |

@@ -33,8 +33,8 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
-const { ProfileDetailDrawer } = await import('../src/profiles/ProfileDetailDrawer.js')
-const { TemplateDetailDrawer } = await import('../src/profiles/TemplateDetailDrawer.js')
+const { ProfileDetailDialog } = await import('../src/profiles/ProfileDetailDialog.js')
+const { TemplateDetailDialog } = await import('../src/profiles/TemplateDetailDialog.js')
 
 const e = React.createElement
 const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}][\u{2600}-\u{26FF}]?[\u{2700}-\u{27BF}]?/u
@@ -406,11 +406,11 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.deepEqual([paneA.querySelector<HTMLInputElement>('input[data-slot-name="出处"]')?.value, paneA.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="原文内容"]')?.value], ['RFC-42', '重要结论'])
   })
 
-  test('SchemaFieldControl @directory/@file/@model/@node/@profile forwarding, bilingual ProfileStartersCard, ModelPickerControl presetScopeMode, and TemplateDetailDrawer', async () => {
+  test('SchemaFieldControl @directory/@file/@model/@node/@profile forwarding, bilingual ProfileStartersCard, ModelPickerControl presetScopeMode, and TemplateDetailDialog', async () => {
     stubMatchMediaFalse()
     // Bilingual ProfileStartersCard SSR syntax hint
     const renderProfile = (locale: 'en' | 'zh-CN') =>
-      renderToStaticMarkup(e(HostStoreProviders, { value: makeStore({ locale }) }, e(ProfileDetailDrawer, { profile: notesProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
+      renderToStaticMarkup(e(HostStoreProviders, { value: makeStore({ locale }) }, e(ProfileDetailDialog, { profile: notesProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
     const enHtml = renderProfile('en')
     for (const pat of [/profile-starters-syntax-hint/, /\{\{name\}\}/, /\{\{name=default\}\}/, /\{\{name:a\|b\}\}/, /\{\{name\?\}\}/]) assert.match(enHtml, pat)
     const zhHtml = renderProfile('zh-CN')
@@ -463,13 +463,13 @@ describe('TemplateSlotComposer & starter integration', () => {
     assert.equal(resetCount, 1)
     mounted.unmount()
 
-    // ProfileDetailDrawer collapsible starters & TemplateDetailDrawer save modelScope
+    // ProfileDetailDialog collapsible starters & TemplateDetailDialog save modelScope
     const archProfile: Profile = {
       id: 'architect', name: 'Architect', tags: [],
       starters: [{ label: '系统架构评审', prompt: '评审 {{服务名}}', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' }],
     }
     const archStore = makeStore({ locale: 'zh-CN', models: twoModels, profiles: [archProfile] })
-    mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(ProfileDetailDrawer, { profile: archProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(ProfileDetailDialog, { profile: archProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
     const toggleBtn = mounted.host.querySelector<HTMLButtonElement>('.profile-starter-toggle')!
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
     for (const pat of [/系统架构评审/, /置顶/, /claude-sonnet-4 · high · 会话/, /1 个变量/]) assert.match(toggleBtn.textContent ?? '', pat)
@@ -489,7 +489,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     assetsApi.saveTemplate = (async (id: string, body: Record<string, unknown>) => { savedCalls.push({ id, body }); return { id, ...body } as PromptTemplate }) as unknown as typeof assetsApi.saveTemplate
     try {
       const tpl: PromptTemplate = { id: 'arch-tpl', label: '架构模版', prompt: '评审方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'nextTurn' }
-      mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(TemplateDetailDrawer, { template: tpl, isNew: false, open: true, inline: true, onClose: () => {} })))
+      mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(TemplateDetailDialog, { template: tpl, isNew: false, open: true, inline: true, onClose: () => {} })))
       const tplTrigger = mounted.host.querySelector<HTMLButtonElement>('#template-form-model')!
       assert.match(tplTrigger.textContent ?? '', /临时/)
       await actClick(tplTrigger)

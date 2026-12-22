@@ -1,6 +1,6 @@
 /**
  * Unit & Happy-DOM tests for `builtin:terminal` Quiet Surface input suite:
- * mobile keybar, 3-modifier engine, ShortcutDrawers, virtual keyboard, viewport pan, & Composer SendBox.
+ * mobile keybar, 3-modifier engine, ShortcutDialogs, virtual keyboard, viewport pan, & Composer SendBox.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -27,7 +27,7 @@ const mh = await import('../src/terminal/client/mobile-helpers.ts')
 const { MobileVirtualKeyboard } = await import('../src/terminal/client/MobileVirtualKeyboard.tsx')
 const { MobileControls, MobileShortcutDeck } = await import('../src/terminal/client/MobileControls.tsx')
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
-const { DesktopMacroStrip, DesktopShortcutPopover, TerminalShortcutsDrawer } = await import('../src/terminal/client/ShortcutDrawers.tsx')
+const { DesktopMacroStrip, DesktopShortcutPopover, TerminalShortcutsDialog } = await import('../src/terminal/client/ShortcutDialogs.tsx')
 
 const PREFS_DOC_KEY = `${TERMINAL_PLUGIN_ID}/${kb.TERMINAL_PREFERENCES_DOC}`
 
@@ -80,10 +80,10 @@ const mountSendBox = (
 ) => withMountedTerminal(React.createElement(SendBox, props), harness, async ({ container }) => fn({ container, textarea: byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input') }))
 
 const mountDrawer = (
-  props: Omit<React.ComponentProps<typeof TerminalShortcutsDrawer>, 'open' | 'inline' | 'onClose'> & { onClose?: () => void },
+  props: Omit<React.ComponentProps<typeof TerminalShortcutsDialog>, 'open' | 'inline' | 'onClose'> & { onClose?: () => void },
   harness = createHarness({ locale: 'zh-CN', docs: { [PREFS_DOC_KEY]: kb.parsePreferencesDoc(undefined) } }),
   fn: (ctx: { container: HTMLDivElement }) => Promise<void> | void,
-) => withMountedTerminal(React.createElement(TerminalShortcutsDrawer, { open: true, inline: true, onClose: () => {}, ...props }), harness, fn)
+) => withMountedTerminal(React.createElement(TerminalShortcutsDialog, { open: true, inline: true, onClose: () => {}, ...props }), harness, fn)
 
 const mountMobile = (
   props: React.ComponentProps<typeof MobileControls>,
@@ -91,7 +91,7 @@ const mountMobile = (
   fn: (ctx: { container: HTMLDivElement; root: HTMLElement }) => Promise<void> | void,
 ) => withMountedTerminal(React.createElement(MobileControls, props), harness, async ({ container }) => fn({ container, root: byTestId(container, 'terminal-mobile-controls') }))
 
-describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, ShortcutDrawers, virtual keyboard & Composer SendBox', () => {
+describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, ShortcutDialogs, virtual keyboard & Composer SendBox', () => {
   afterEach(() => resetHappyDom())
 
   test('syncXtermTextareaMobileLock hard-locks and unlocks xterm helper textarea cleanly', () => {
@@ -813,7 +813,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     })
   })
 
-  test('Intent-first macro helpers pass backend validation, MobileControls auto-collapses on OS keyboard, and TerminalShortcutsDrawer supports lossless mode promotion & back navigation', async () => {
+  test('Intent-first macro helpers pass backend validation, MobileControls auto-collapses on OS keyboard, and TerminalShortcutsDialog supports lossless mode promotion & back navigation', async () => {
     const cmdExec = kb.buildMacroStepsFromCommand({ text: '/review', dispatch: 'execute' })
     assert.ok(cmdExec.target === 'terminal' && cmdExec.steps.length === 3 && cmdExec.steps[0]?.kind === 'text' && cmdExec.steps[2]?.value === 'Enter')
     assert.deepEqual(kb.buildMacroStepsFromCommand({ text: 'explain ', dispatch: 'sendbox' }), { target: 'sendbox', steps: [{ kind: 'text', value: 'explain ' }] })
@@ -967,7 +967,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     } finally { harness.uiStore.dispose() }
   })
 
-  test('TerminalShortcutsDrawer seeds sendbox macro creation from SendBox draft and exposes filtered TemplateSlotBuilderPopover', async () => {
+  test('TerminalShortcutsDialog seeds sendbox macro creation from SendBox draft and exposes filtered TemplateSlotBuilderPopover', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     try {
       await mountDrawer({ initialTab: 'macros', initialCreateSeed: { text: 'git diff {{base:main|dev}}', process: 'claude' } }, harness, ({ container }) => {
@@ -991,7 +991,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
   })
 
-  test('Process-scoped shortcuts auto-follow activeProcess, support manual process override in DesktopShortcutPopover, and allow custom process names in TerminalShortcutsDrawer', async () => {
+  test('Process-scoped shortcuts auto-follow activeProcess, support manual process override in DesktopShortcutPopover, and allow custom process names in TerminalShortcutsDialog', async () => {
     const savedPayloads: unknown[] = []
     const prefs: TerminalPreferencesDoc = {
       keybindings: [

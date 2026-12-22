@@ -1,20 +1,20 @@
 /**
- * Workflow Library fullscreen view (`screen` extension point) + Definition DetailDrawer.
+ * Workflow Library fullscreen view (`screen` extension point) + Definition ModalDialog.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, ConfirmDialog, CopyButton, DetailDrawer, EmptyState, HelmxIcon, KvGrid, List,
+  Badge, Button, Callout, ConfirmDialog, CopyButton, ModalDialog, EmptyState, HelmxIcon, KvGrid, List,
   ListRow, LoadingState, PaneToolbar, Screen, ScreenSection, ScreenToolbar, SearchBox, SegmentedControl,
   Select, StatusLight, TabCount, Tabs, TabsContent, TabsList, TabsTrigger, formatBytes, formatTime, usePersistedState,
 } from '@helmx/ui'
-import { usePluginContext, useScreenDrawer } from '@helmx/plugin-client'
+import { usePluginContext, useScreenDialog } from '@helmx/plugin-client'
 import type { WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { WorkflowLaunchForm, type RunTargetMode } from './WorkflowArgsForm.js'
-import { WorkflowPresetDrawer, type PresetDraftSeed } from './WorkflowPresetDrawer.js'
+import { WorkflowPresetDialog, type PresetDraftSeed } from './WorkflowPresetDialog.js'
 import { RetryableErrorCallout, WorkflowRunListSection } from './WorkflowRunDetail.js'
-import { WorkflowRunDrawer } from './WorkflowRunDrawer.js'
+import { WorkflowRunDialog } from './WorkflowRunDialog.js'
 import {
   COPY, SPIN_CLASS, dateRuleIssueMessage, libDeleteConfirmDesc, libDeletedNotice, libDetailInvalid, libImportEmptyFile,
   libImportInvalidResponse, libImportOverwriteDesc, libImportReadFailed, libImportSavedNotice, libImportTooLarge,
@@ -36,7 +36,7 @@ import {
   parseWorkflowSaveResult, type SavedWorkflowDetailView, type SavedWorkflowView,
 } from './parsers.js'
 
-export interface WorkflowLibraryScreenProps extends ScreenProps { inlineDrawer?: boolean }
+export interface WorkflowLibraryScreenProps extends ScreenProps { inlineDialog?: boolean }
 type RunsModeFilter = 'all' | 'standalone' | 'conversation'
 type RunsStatusFilter = 'all' | WorkflowRunStatus
 const parseEnum = <T extends string>(valid: ReadonlySet<T>) => (raw: unknown): T | undefined => (typeof raw === 'string' && valid.has(raw as T) ? (raw as T) : undefined)
@@ -69,7 +69,7 @@ const seedDraft = (seed?: WorkflowRunSeed) => ({
   cwd: seed?.cwd ?? '', profileId: seed?.profileId ?? '', conversationId: seed?.conversationId !== undefined ? String(seed.conversationId) : '',
 })
 
-function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset }: {
+function WorkflowLibraryDialog({ item, initialRunSeed, inline, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset }: {
   item: SavedWorkflowView; initialRunSeed?: WorkflowRunSeed; inline?: boolean; onClose: () => void
   onDeleted: () => void; onRunStarted: (run: WorkflowRunSummary | undefined) => void; onOpenRun: (run: WorkflowRunSummary) => void; onSaveAsPreset: (seed: PresetDraftSeed) => void
 }): ReactNode {
@@ -165,92 +165,93 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
     { key: t(COPY.libKvPhases), value: phases ? phases.map((p) => p.title).join(' → ') : t(COPY.libPhasesUndeclared) },
   ]
   return (
-    <DetailDrawer
-      open inline={inline} closeWatcher={false} onClose={onClose} onSubmit={drawerTab === 'run' && !runCtl.pending && !bindPending ? (draft.mode === 'conversation' ? handleBindNewConversation : handleRun) : undefined}
-      className="wf-lib-drawer" title={item.name} meta={item.path ?? item.name} closeLabel={t(COPY.close)}
-      titleExtra={
-        <>
-          <Badge tone="neutral" className="tabular-nums">{formatBytes(item.size)}</Badge>
-          <Badge tone="neutral" className="tabular-nums">{formatTime(item.updatedAt)}</Badge>
-          {argsState.fields.length > 0 ? <Badge tone="neutral">{libSchemaFieldsBadge(argsState.fields.length, locale)}</Badge> : null}
-          {item.metadataError ? <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge> : null}
-        </>
-      }
-      aux={
-        <ConfirmDialog
+    <>
+      <ModalDialog size="lg" fullscreenOnMobile
+        open inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field"
+        onSubmit={drawerTab === 'run' && !runCtl.pending && !bindPending ? (draft.mode === 'conversation' ? handleBindNewConversation : handleRun) : undefined}
+        className="wf-lib-dialog" title={item.name} meta={item.path ?? item.name} closeLabel={t(COPY.close)}
+        titleExtra={
+          <>
+            <Badge tone="neutral" className="tabular-nums">{formatBytes(item.size)}</Badge>
+            <Badge tone="neutral" className="tabular-nums">{formatTime(item.updatedAt)}</Badge>
+            {argsState.fields.length > 0 ? <Badge tone="neutral">{libSchemaFieldsBadge(argsState.fields.length, locale)}</Badge> : null}
+            {item.metadataError ? <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge> : null}
+          </>
+        }
+        footer={
+          <>
+            <Button variant="danger" size="sm" icon="trash-2" pending={deleteCtl.pending} onClick={() => setConfirmOpen(true)}>{t(COPY.delete)}</Button>
+            <div className="flex-1" />
+            <Button variant="ghost" size="sm" onClick={onClose}>{t(COPY.close)}</Button>
+          </>
+        }
+      >
+        {item.metadataError ? <Callout tone="warn">{libMetadataErrorText(item.metadataError, locale)}</Callout> : null}
+        {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
+        <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : next === 'source' ? 'source' : 'run')}>
+          <TabsList>
+            <TabsTrigger value="run">{t(COPY.run)}</TabsTrigger>
+            <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{defRunsQuery.runs !== undefined ? <TabCount>{defRunsQuery.runs.length}</TabCount> : null}</TabsTrigger>
+            <TabsTrigger value="source">{t(COPY.libDrawerTabSource)}</TabsTrigger>
+          </TabsList>
+          <TabsContent value="run" className="wf-lib-tab-panel flex-col gap-3">
+            {(detail?.description ?? item.description) ? <div className="text-muted">{detail?.description ?? item.description}</div> : null}
+            <WorkflowLaunchForm
+              sectioned mode={draft.mode} onModeChange={(mode) => patchDraft({ mode })}
+              conversationContent={
+                <div className="flex-col gap-2">
+                  <div className="text-muted">{t(COPY.libBindConversationHint)}</div>
+                  {bindError ? <Callout tone="err">{bindError}</Callout> : null}
+                </div>
+              }
+              showArgsInConversation={false}
+              nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
+              profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
+              cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
+              resetKey={item.name} selectSize="sm" inline={inline} argsState={argsState} browseNodeId={effectiveBrowseNodeId}
+              dateRules={dateRules} onDateRulesChange={setDateRules}
+            />
+            <div className="wf-lib-run-actions">
+              {draft.mode === 'standalone' && item.metadataError === undefined ? (
+                <Button variant="secondary" size="md" icon="bookmark-plus" disabled={runCtl.pending} onClick={handleSaveAsPreset}>{t(COPY.libSaveAsPreset)}</Button>
+              ) : null}
+              {draft.mode === 'conversation' ? (
+                <Button variant="primary" size="md" icon="message-square" data-action="bind-new-conversation" pending={bindPending} onClick={handleBindNewConversation}>{t(COPY.libBindConversationAction)}</Button>
+              ) : (
+                <Button variant="primary" size="md" icon="play" data-action="run" pending={runCtl.pending} onClick={handleRun}>{t(COPY.run)}</Button>
+              )}
+            </div>
+          </TabsContent>
+          <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
+            <WorkflowRunListSection runs={defRunsQuery.runs} loading={defRunsQuery.loading} error={defRunsQuery.error} onRetry={() => void defRunsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />} onSelectRun={onOpenRun} />
+          </TabsContent>
+          <TabsContent value="source" className="wf-lib-tab-panel flex-col gap-3">
+            <KvGrid items={kvItems} />
+            <div className="wf-dialog-section flex-col gap-2">
+              <div className="wf-section-head flex-between">
+                <span className="trace-section-label">{t(COPY.libSourceSection)}</span>
+                <Button variant="ghost" size="xs" icon={<HelmxIcon name="rotate-cw" size={11} className={detailReq.loading ? SPIN_CLASS : undefined} />} disabled={detailReq.loading} onClick={() => detailReq.reload()}>{t(COPY.refresh)}</Button>
+              </div>
+              {detailReq.loading && !detail ? <LoadingState label={t(COPY.loading)} /> : null}
+              {detailReq.error ? <RetryableErrorCallout error={detailReq.error} onRetry={() => detailReq.reload()} /> : null}
+              {detail ? <><pre className="code-block-pre wf-lib-source selectable"><code>{detail.script}</code></pre><CopyButton text={detail.script} label={t(COPY.libCopySource)} /></> : null}
+            </div>
+            <div className="wf-dialog-section flex-col gap-2">
+              <div className="trace-section-label">{t(COPY.libEditSection)}</div>
+              <div className="text-muted">{t(COPY.libEditHint)}</div>
+              <pre className="code-block-pre wf-pre selectable"><code>{editRequestText}</code></pre>
+              <CopyButton text={editRequestText} label={t(COPY.libCopyEdit)} />
+            </div>
+          </TabsContent>
+        </Tabs>
+      </ModalDialog>
+      <ConfirmDialog
           open={confirmOpen} onOpenChange={setConfirmOpen} inline={inline} danger pending={deleteCtl.pending}
           title={t(COPY.libDeleteTitle)} description={libDeleteConfirmDesc(item.name, locale)}
           confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.libDeleteConfirmBtn)} cancelText={t(COPY.cancel)}
           onConfirm={() => void deleteCtl.run('delete', { name: item.name }, { onSuccess: () => { ctx.notify(libDeletedNotice(item.name, locale)); setConfirmOpen(false); onDeleted() } })}
         />
-      }
-      footer={
-        <>
-          <Button variant="danger" size="sm" icon="trash-2" pending={deleteCtl.pending} onClick={() => setConfirmOpen(true)}>{t(COPY.delete)}</Button>
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" onClick={onClose}>{t(COPY.close)}</Button>
-        </>
-      }
-    >
-      {item.metadataError ? <Callout tone="warn">{libMetadataErrorText(item.metadataError, locale)}</Callout> : null}
-      {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
-      <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : next === 'source' ? 'source' : 'run')}>
-        <TabsList>
-          <TabsTrigger value="run">{t(COPY.run)}</TabsTrigger>
-          <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{defRunsQuery.runs !== undefined ? <TabCount>{defRunsQuery.runs.length}</TabCount> : null}</TabsTrigger>
-          <TabsTrigger value="source">{t(COPY.libDrawerTabSource)}</TabsTrigger>
-        </TabsList>
-        <TabsContent value="run" className="wf-lib-tab-panel flex-col gap-3">
-          {(detail?.description ?? item.description) ? <div className="text-muted">{detail?.description ?? item.description}</div> : null}
-          <WorkflowLaunchForm
-            sectioned mode={draft.mode} onModeChange={(mode) => patchDraft({ mode })}
-            conversationContent={
-              <div className="flex-col gap-2">
-                <div className="text-muted">{t(COPY.libBindConversationHint)}</div>
-                {bindError ? <Callout tone="err">{bindError}</Callout> : null}
-              </div>
-            }
-            showArgsInConversation={false}
-            nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
-            profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
-            cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
-            resetKey={item.name} selectSize="sm" inline={inline} argsState={argsState} browseNodeId={effectiveBrowseNodeId}
-            dateRules={dateRules} onDateRulesChange={setDateRules}
-          />
-          <div className="wf-lib-run-actions">
-            {draft.mode === 'standalone' && item.metadataError === undefined ? (
-              <Button variant="secondary" size="md" icon="bookmark-plus" disabled={runCtl.pending} onClick={handleSaveAsPreset}>{t(COPY.libSaveAsPreset)}</Button>
-            ) : null}
-            {draft.mode === 'conversation' ? (
-              <Button variant="primary" size="md" icon="message-square" data-action="bind-new-conversation" pending={bindPending} onClick={handleBindNewConversation}>{t(COPY.libBindConversationAction)}</Button>
-            ) : (
-              <Button variant="primary" size="md" icon="play" data-action="run" pending={runCtl.pending} onClick={handleRun}>{t(COPY.run)}</Button>
-            )}
-          </div>
-        </TabsContent>
-        <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-          <WorkflowRunListSection runs={defRunsQuery.runs} loading={defRunsQuery.loading} error={defRunsQuery.error} onRetry={() => void defRunsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />} onSelectRun={onOpenRun} />
-        </TabsContent>
-        <TabsContent value="source" className="wf-lib-tab-panel flex-col gap-3">
-          <KvGrid items={kvItems} />
-          <div className="wf-drawer-section flex-col gap-2">
-            <div className="wf-section-head flex-between">
-              <span className="trace-section-label">{t(COPY.libSourceSection)}</span>
-              <Button variant="ghost" size="xs" icon={<HelmxIcon name="rotate-cw" size={11} className={detailReq.loading ? SPIN_CLASS : undefined} />} disabled={detailReq.loading} onClick={() => detailReq.reload()}>{t(COPY.refresh)}</Button>
-            </div>
-            {detailReq.loading && !detail ? <LoadingState label={t(COPY.loading)} /> : null}
-            {detailReq.error ? <RetryableErrorCallout error={detailReq.error} onRetry={() => detailReq.reload()} /> : null}
-            {detail ? <><pre className="code-block-pre wf-lib-source selectable"><code>{detail.script}</code></pre><CopyButton text={detail.script} label={t(COPY.libCopySource)} /></> : null}
-          </div>
-          <div className="wf-drawer-section flex-col gap-2">
-            <div className="trace-section-label">{t(COPY.libEditSection)}</div>
-            <div className="text-muted">{t(COPY.libEditHint)}</div>
-            <pre className="code-block-pre wf-pre selectable"><code>{editRequestText}</code></pre>
-            <CopyButton text={editRequestText} label={t(COPY.libCopyEdit)} />
-          </div>
-        </TabsContent>
-      </Tabs>
-    </DetailDrawer>
+    </>
   )
 }
 
@@ -288,9 +289,9 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     return { workflowName, mode: 'conversation', conversationId: commandConversationId, nonce: 0 }
   }, [commandConversationId, rawWfParam])
 
-  const drawer = useScreenDrawer({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
-  const runDrawer = useScreenDrawer({ param: 'run', hasItem: () => true, scope: props })
-  const presetDrawer = useScreenDrawer({ param: 'preset', hasItem: (id) => id === NEW_PRESET_TOKEN || presetsQuery.presets === undefined || presetsQuery.presets.some((p) => p.id === id), scope: props })
+  const drawer = useScreenDialog({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
+  const runDrawer = useScreenDialog({ param: 'run', hasItem: () => true, scope: props })
+  const presetDrawer = useScreenDialog({ param: 'preset', hasItem: (id) => id === NEW_PRESET_TOKEN || presetsQuery.presets === undefined || presetsQuery.presets.some((p) => p.id === id), scope: props })
 
   // Strict single-active-drawer precedence: run > preset > definition.
   const selectedRunId = runDrawer.itemId
@@ -529,7 +530,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                   items={[{ value: 'all', label: t(COPY.libRunsAllModes) }, { value: 'standalone', label: t(COPY.libModeStandalone) }, { value: 'conversation', label: t(COPY.libModeConversation) }]}
                 />
                 <div className="wf-runs-status-select">
-                  <Select size="sm" inline={props.inlineDrawer} value={runsStatusFilter} options={statusOptions} aria-label={t(COPY.libRunsStatusAria)} onChange={(e) => setRunsStatusFilter(e.target.value as RunsStatusFilter)} />
+                  <Select size="sm" inline={props.inlineDialog} value={runsStatusFilter} options={statusOptions} aria-label={t(COPY.libRunsStatusAria)} onChange={(e) => setRunsStatusFilter(e.target.value as RunsStatusFilter)} />
                 </div>
               </>
             }
@@ -551,7 +552,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
       {confirmRunPreset ? (
         <ConfirmDialog
-          open onOpenChange={(o) => { if (!o) setConfirmRunPreset(undefined) }} inline={props.inlineDrawer}
+          open onOpenChange={(o) => { if (!o) setConfirmRunPreset(undefined) }} inline={props.inlineDialog}
           pending={quickRunCtl.pendingKey === `preset:${confirmRunPreset.id}`} title={t(COPY.presetsRunConfirmTitle)}
           description={presetRunConfirmDesc(confirmRunPreset.name, confirmRunPreset.workflowName, confirmRunPreset.nodeId, confirmRunPreset.cwd, locale)}
           confirmText={t(COPY.presetsRunConfirmBtn)} cancelText={t(COPY.cancel)}
@@ -560,15 +561,15 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       ) : null}
       {pendingOverwrite ? (
         <ConfirmDialog
-          open onOpenChange={(o) => { if (!o) setPendingOverwrite(undefined) }} inline={props.inlineDrawer} pending={importCtl.pending}
+          open onOpenChange={(o) => { if (!o) setPendingOverwrite(undefined) }} inline={props.inlineDialog} pending={importCtl.pending}
           title={t(COPY.libImportOverwriteTitle)} description={libImportOverwriteDesc(pendingOverwrite.name, locale)}
           confirmText={importCtl.pending ? t(COPY.libImporting) : t(COPY.libImportOverwriteBtn)} cancelText={t(COPY.cancel)}
           onConfirm={() => submitImport(pendingOverwrite.script, true, pendingOverwrite.name)}
         />
       ) : null}
       {selectedItem ? (
-        <WorkflowLibraryDrawer
-          item={selectedItem} initialRunSeed={runDraftSeed ?? commandRunSeed} inline={props.inlineDrawer}
+        <WorkflowLibraryDialog
+          item={selectedItem} initialRunSeed={runDraftSeed ?? commandRunSeed} inline={props.inlineDialog}
           onClose={() => { setRunDraftSeed(undefined); drawer.close() }}
           onDeleted={() => { void reload(); void presetsQuery.reload(); drawer.close() }}
           onRunStarted={(s) => { if (s) setCachedRunsById((p) => ({ ...p, [s.id]: s })); setRunDraftSeed(undefined); drawer.close() }}
@@ -576,8 +577,8 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         />
       ) : null}
       {isCreatingPreset || selectedPreset ? (
-        <WorkflowPresetDrawer
-          preset={selectedPreset} initialDraft={isCreatingPreset ? presetDraftSeed : undefined} savedWorkflows={items ?? []} inline={props.inlineDrawer}
+        <WorkflowPresetDialog
+          preset={selectedPreset} initialDraft={isCreatingPreset ? presetDraftSeed : undefined} savedWorkflows={items ?? []} inline={props.inlineDialog}
           onClose={() => { setPresetDraftSeed(undefined); presetDrawer.close() }}
           onSaved={(saved) => { setPresetDraftSeed(undefined); void presetsQuery.reload(); presetDrawer.openItem(saved.id, clearOthers('preset')) }}
           onDeleted={() => { setPresetDraftSeed(undefined); void presetsQuery.reload(); presetDrawer.close() }}
@@ -585,8 +586,8 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         />
       ) : null}
       {selectedRunId !== undefined ? (
-        <WorkflowRunDrawer
-          runId={selectedRunId} initialRun={runsQuery.runs?.find((r) => r.id === selectedRunId) ?? cachedRunsById[selectedRunId]} inline={props.inlineDrawer}
+        <WorkflowRunDialog
+          runId={selectedRunId} initialRun={runsQuery.runs?.find((r) => r.id === selectedRunId) ?? cachedRunsById[selectedRunId]} inline={props.inlineDialog}
           onClose={() => runDrawer.close()} onSelectRun={(id) => runDrawer.openItem(id, clearOthers('run'))}
           onOpenWorkflow={openWf} onOpenPreset={openPreset}
           onSaveAsPreset={(run) => { if (run.savedName) openNewPreset({ name: run.presetName ?? run.savedName, workflowName: run.savedName, ...extractRunSeed(run) }) }}

@@ -1,14 +1,14 @@
 /**
- * Right-side Quiet Surface `<DetailDrawer>` components for `builtin:terminal`:
- * `TerminalBackendBadges`, `TerminalBackendInstallActions`, `CreateTerminalDrawer`, `PresetManagerDrawer`.
+ * Dialogs for `builtin:terminal`:
+ * `TerminalBackendBadges`, `TerminalBackendInstallActions`, `CreateTerminalDialog`, `PresetManagerDialog`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Card, ConfirmDialog, DetailDrawer, Field, HelperText, HelmxIcon, IconButton, Input,
+  Badge, Button, Callout, Card, ConfirmDialog, ModalDialog, Field, HelperText, HelmxIcon, IconButton, Input,
   List, ListRow, LoadingState, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
-  isImeComposingEvent, usePersistedState, type SelectOption,
+  usePersistedState, type SelectOption,
 } from '@helmx/ui'
 import { DirectoryInput, useHostProfiles, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -27,7 +27,7 @@ import { buildNodeDisplayNames, useAsyncRequest, useCopyFeedback } from './live-
 import type { TerminalRecentWorkspacesResult } from '../contracts.js'
 import { normalizeWorkspaceCwd } from '../terminal-paths.js'
 import { STATUS_STRATEGY_VALUES } from '../terminal-values.js'
-import { DrawerFooter } from './terminal-actions.tsx'
+import { TerminalDialogFooter } from './terminal-actions.tsx'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
 const MODEL_CUSTOM_SENTINEL = '__custom__'
@@ -89,15 +89,15 @@ export function TerminalBackendInstallActions({ nodeId, probe, onCopied }: { nod
   )
 }
 
-export interface CreateTerminalDrawerProps {
+export interface CreateTerminalDialogProps {
   open: boolean; inline?: boolean; nodes: HostNodesSlice | undefined; presets: readonly TerminalPreset[]
   sessions?: readonly TerminalSession[]; initialNodeId?: string; initialCwd?: string; initialPresetId?: string
   initialModel?: string; conversationId?: number; onClose: () => void; onCreated: (terminalId: string) => void
 }
 
-export function CreateTerminalDrawer({
+export function CreateTerminalDialog({
   open, inline, nodes, presets, sessions, initialNodeId, initialCwd, initialPresetId, initialModel, conversationId, onClose, onCreated,
-}: CreateTerminalDrawerProps): ReactNode {
+}: CreateTerminalDialogProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -280,13 +280,6 @@ export function CreateTerminalDrawer({
     finally { setSubmitting(false) }
   }
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposingEvent(event)) return
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter' && canCreate) {
-      event.preventDefault(); void handleSubmit()
-    }
-  }
-
   const reprobeBtn = (
     <div>
       <Button variant="inline" size="xs" icon="refresh-cw" onClick={() => void runProbe(nodeId, true)}>{t(TERMINAL_COPY.reprobe)}</Button>
@@ -294,127 +287,126 @@ export function CreateTerminalDrawer({
   )
 
   return (
-    <DetailDrawer
+    <ModalDialog size="lg" fullscreenOnMobile
       open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field" title={t(TERMINAL_COPY.newTerminal)}
+      onSubmit={canCreate ? () => void handleSubmit() : undefined}
       footer={
-        <DrawerFooter
+        <TerminalDialogFooter
           cancelDisabled={submitting} onCancel={onClose}
           primaryLabel={t(TERMINAL_COPY.create)} primaryIcon="terminal" primaryPending={submitting} primaryDisabled={!canCreate}
           onPrimary={() => void handleSubmit()}
         />
       }
     >
-      <div onKeyDown={handleKeyDown}>
-        <Stack gap="md">
-          {submitError !== null ? <Callout tone="err"><span>{submitError}</span></Callout> : null}
+      <Stack gap="md">
+        {submitError !== null ? <Callout tone="err"><span>{submitError}</span></Callout> : null}
 
-          <Field label={t(TERMINAL_COPY.fieldNode)} required>
-            <Select value={nodeId} inline={inline} disabled={nodes === undefined || submitting} placeholder={t(TERMINAL_COPY.fieldNodePlaceholder)} options={nodeOptions} onChange={(e) => setNodeId(e.target.value)} />
-          </Field>
+        <Field label={t(TERMINAL_COPY.fieldNode)} required>
+          <Select value={nodeId} inline={inline} disabled={nodes === undefined || submitting} placeholder={t(TERMINAL_COPY.fieldNodePlaceholder)} options={nodeOptions} onChange={(e) => setNodeId(e.target.value)} />
+        </Field>
 
-          {probeReq.loading ? (
-            <LoadingState label={t(TERMINAL_COPY.probingNode)} />
-          ) : probeReq.error !== null ? (
-            <Callout tone="warn"><Stack gap="xs"><span>{probeReq.error}</span>{reprobeBtn}</Stack></Callout>
-          ) : nodeBlocked && probeResult !== null ? (
-            <div data-testid="terminal-backend-blocked">
-              <Callout tone="err" title={t(TERMINAL_COPY.installBlockedTitle)}>
-                <Stack gap="xs">
-                  {installable ? <span>{t(probeResult.capabilities.backend === 'psmux' ? TERMINAL_COPY.installBlockedDescPsmux : TERMINAL_COPY.installBlockedDescTmux)}</span> : null}
-                  <TerminalBackendBadges probe={probeResult} />
-                  <span className="term-backend-diagnostic">{probeResult.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}</span>
-                  {installable && probeResult.capabilities.installHint ? <HelperText>{probeResult.capabilities.installHint}</HelperText> : null}
-                  {installable ? <TerminalBackendInstallActions nodeId={nodeId} probe={probeResult} /> : null}
-                  {reprobeBtn}
-                </Stack>
-              </Callout>
-            </div>
-          ) : probeResult !== null ? <TerminalBackendBadges probe={probeResult} /> : null}
+        {probeReq.loading ? (
+          <LoadingState label={t(TERMINAL_COPY.probingNode)} />
+        ) : probeReq.error !== null ? (
+          <Callout tone="warn"><Stack gap="xs"><span>{probeReq.error}</span>{reprobeBtn}</Stack></Callout>
+        ) : nodeBlocked && probeResult !== null ? (
+          <div data-testid="terminal-backend-blocked">
+            <Callout tone="err" title={t(TERMINAL_COPY.installBlockedTitle)}>
+              <Stack gap="xs">
+                {installable ? <span>{t(probeResult.capabilities.backend === 'psmux' ? TERMINAL_COPY.installBlockedDescPsmux : TERMINAL_COPY.installBlockedDescTmux)}</span> : null}
+                <TerminalBackendBadges probe={probeResult} />
+                <span className="term-backend-diagnostic">{probeResult.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}</span>
+                {installable && probeResult.capabilities.installHint ? <HelperText>{probeResult.capabilities.installHint}</HelperText> : null}
+                {installable ? <TerminalBackendInstallActions nodeId={nodeId} probe={probeResult} /> : null}
+                {reprobeBtn}
+              </Stack>
+            </Callout>
+          </div>
+        ) : probeResult !== null ? <TerminalBackendBadges probe={probeResult} /> : null}
 
-          <Field label={t(TERMINAL_COPY.fieldCwd)} required hint={t(isWindowsNode ? TERMINAL_COPY.fieldCwdHintWindows : TERMINAL_COPY.fieldCwdHintPosix)}>
+        <Field label={t(TERMINAL_COPY.fieldCwd)} required hint={t(isWindowsNode ? TERMINAL_COPY.fieldCwdHintWindows : TERMINAL_COPY.fieldCwdHintPosix)}>
+          <Stack gap="xs">
+            <DirectoryInput
+              nodeId={nodeId} value={cwd} onChange={setCwd} disabled={submitting} inline={inline} locale={locale} resetKey={nodeId}
+              placeholder={t(isWindowsNode ? TERMINAL_COPY.fieldCwdPlaceholderWindows : TERMINAL_COPY.fieldCwdPlaceholder)}
+            />
+            {workspaceChips.length > 0 ? (
+              <div className="term-recent-cwds" data-testid="terminal-recent-cwds">
+                <span className="term-recent-cwds-label">{t(TERMINAL_COPY.quickWorkspaces)}</span>
+                <ToggleChipGroup label={t(TERMINAL_COPY.quickWorkspaces)}>
+                  {workspaceChips.map((chip) => (
+                    <ToggleChip
+                      key={chip.key} mono icon="folder" disabled={submitting} title={chip.title}
+                      selected={chip.nodeId === nodeId && normalizeWorkspaceCwd(cwd) === chip.cwd}
+                      onClick={() => { if (chip.nodeId !== nodeId) setNodeId(chip.nodeId); setCwd(chip.cwd) }}
+                    >
+                      {chip.label}
+                    </ToggleChip>
+                  ))}
+                </ToggleChipGroup>
+              </div>
+            ) : null}
+          </Stack>
+        </Field>
+
+        <Field label={t(TERMINAL_COPY.fieldPreset)} htmlFor={false}>
+          <List density="compact" label={t(TERMINAL_COPY.fieldPreset)}>
+            {presets.map((preset) => {
+              const probed = probeAvailabilityByPreset.get(preset.id)
+              const isSelected = presetId === preset.id
+              return (
+                <ListRow
+                  key={preset.id} selected={isSelected} tone={preset.probeBinary !== undefined && probed === false && isSelected ? 'warn' : 'default'}
+                  leading={<HelmxIcon name={resolvePresetIcon(preset.id, presets)} size={14} />}
+                  title={preset.name} meta={<span className="mono">{preset.id}</span>}
+                  trailing={
+                    preset.probeBinary !== undefined && probed !== undefined ? (
+                      <Badge tone={probed ? 'ok' : 'warn'}>{t(probed ? TERMINAL_COPY.presetInstalled : TERMINAL_COPY.presetNotFound)}</Badge>
+                    ) : preset.builtin ? <Badge tone="neutral">{t(TERMINAL_COPY.builtinTag)}</Badge> : undefined
+                  }
+                  onSelect={() => { if (!submitting) choosePreset(preset) }}
+                />
+              )
+            })}
+          </List>
+        </Field>
+
+        {hasModelFlag ? (
+          <Field label={t(TERMINAL_COPY.fieldModel)} htmlFor={false}>
             <Stack gap="xs">
-              <DirectoryInput
-                nodeId={nodeId} value={cwd} onChange={setCwd} disabled={submitting} inline={inline} locale={locale} resetKey={nodeId}
-                placeholder={t(isWindowsNode ? TERMINAL_COPY.fieldCwdPlaceholderWindows : TERMINAL_COPY.fieldCwdPlaceholder)}
-              />
-              {workspaceChips.length > 0 ? (
-                <div className="term-recent-cwds" data-testid="terminal-recent-cwds">
-                  <span className="term-recent-cwds-label">{t(TERMINAL_COPY.quickWorkspaces)}</span>
-                  <ToggleChipGroup label={t(TERMINAL_COPY.quickWorkspaces)}>
-                    {workspaceChips.map((chip) => (
-                      <ToggleChip
-                        key={chip.key} mono icon="folder" disabled={submitting} title={chip.title}
-                        selected={chip.nodeId === nodeId && normalizeWorkspaceCwd(cwd) === chip.cwd}
-                        onClick={() => { if (chip.nodeId !== nodeId) setNodeId(chip.nodeId); setCwd(chip.cwd) }}
-                      >
-                        {chip.label}
-                      </ToggleChip>
-                    ))}
-                  </ToggleChipGroup>
+              {availableModels.length > 4 ? <SearchBox size="sm" surface="subtle" value={modelFilter} placeholder={t(TERMINAL_COPY.modelSearchPlaceholder)} onChange={setModelFilter} /> : null}
+              <div className="flex-row-sm" data-testid="terminal-model-picker">
+                <div className="flex-1 min-w-0">
+                  <Select
+                    size="md" inline={inline} disabled={submitting} value={modelChoice} popoverClassName="helmx-select-popover-wide"
+                    options={modelSelectOptions} onChange={(e) => { userTouchedModelRef.current = true; setModelChoice(e.target.value) }}
+                  />
                 </div>
+                <IconButton variant="secondary" size="md" icon="refresh-cw" pending={modelsReq.loading} disabled={submitting || !nodeId} label={t(TERMINAL_COPY.refreshModels)} onClick={() => void loadPresetModels(presetId, nodeId, true)} />
+              </div>
+              {modelChoice === MODEL_CUSTOM_SENTINEL ? <Input mono size="md" value={customModel} disabled={submitting} placeholder={t(TERMINAL_COPY.modelCustomPlaceholder)} onChange={(e) => setCustomModel(e.target.value)} /> : null}
+              {modelsReq.loading ? (
+                <HelperText>{t(TERMINAL_COPY.loadingModels)}</HelperText>
+              ) : modelsReq.error || (modelsResult !== null && !modelsResult.probed) ? (
+                <HelperText>{t(TERMINAL_COPY.modelsStaticFallback)}{modelDiagnostic ? ` · ${modelDiagnostic}` : ''}</HelperText>
               ) : null}
             </Stack>
           </Field>
+        ) : null}
 
-          <Field label={t(TERMINAL_COPY.fieldPreset)} htmlFor={false}>
-            <List density="compact" label={t(TERMINAL_COPY.fieldPreset)}>
-              {presets.map((preset) => {
-                const probed = probeAvailabilityByPreset.get(preset.id)
-                const isSelected = presetId === preset.id
-                return (
-                  <ListRow
-                    key={preset.id} selected={isSelected} tone={preset.probeBinary !== undefined && probed === false && isSelected ? 'warn' : 'default'}
-                    leading={<HelmxIcon name={resolvePresetIcon(preset.id, presets)} size={14} />}
-                    title={preset.name} meta={<span className="mono">{preset.id}</span>}
-                    trailing={
-                      preset.probeBinary !== undefined && probed !== undefined ? (
-                        <Badge tone={probed ? 'ok' : 'warn'}>{t(probed ? TERMINAL_COPY.presetInstalled : TERMINAL_COPY.presetNotFound)}</Badge>
-                      ) : preset.builtin ? <Badge tone="neutral">{t(TERMINAL_COPY.builtinTag)}</Badge> : undefined
-                    }
-                    onSelect={() => { if (!submitting) choosePreset(preset) }}
-                  />
-                )
-              })}
-            </List>
-          </Field>
+        <Field label={t(TERMINAL_COPY.fieldEnv)} hint={t(TERMINAL_COPY.fieldEnvHint)}>
+          <Textarea mono rows={3} value={envText} disabled={submitting} placeholder={t(TERMINAL_COPY.fieldEnvPlaceholder)} onChange={(e) => setEnvText(e.target.value)} />
+        </Field>
 
-          {hasModelFlag ? (
-            <Field label={t(TERMINAL_COPY.fieldModel)} htmlFor={false}>
-              <Stack gap="xs">
-                {availableModels.length > 4 ? <SearchBox size="sm" surface="subtle" value={modelFilter} placeholder={t(TERMINAL_COPY.modelSearchPlaceholder)} onChange={setModelFilter} /> : null}
-                <div className="flex-row-sm" data-testid="terminal-model-picker">
-                  <div className="flex-1 min-w-0">
-                    <Select
-                      size="md" inline={inline} disabled={submitting} value={modelChoice} popoverClassName="helmx-select-popover-wide"
-                      options={modelSelectOptions} onChange={(e) => { userTouchedModelRef.current = true; setModelChoice(e.target.value) }}
-                    />
-                  </div>
-                  <IconButton variant="secondary" size="md" icon="refresh-cw" pending={modelsReq.loading} disabled={submitting || !nodeId} label={t(TERMINAL_COPY.refreshModels)} onClick={() => void loadPresetModels(presetId, nodeId, true)} />
-                </div>
-                {modelChoice === MODEL_CUSTOM_SENTINEL ? <Input mono size="md" value={customModel} disabled={submitting} placeholder={t(TERMINAL_COPY.modelCustomPlaceholder)} onChange={(e) => setCustomModel(e.target.value)} /> : null}
-                {modelsReq.loading ? (
-                  <HelperText>{t(TERMINAL_COPY.loadingModels)}</HelperText>
-                ) : modelsReq.error || (modelsResult !== null && !modelsResult.probed) ? (
-                  <HelperText>{t(TERMINAL_COPY.modelsStaticFallback)}{modelDiagnostic ? ` · ${modelDiagnostic}` : ''}</HelperText>
-                ) : null}
-              </Stack>
-            </Field>
-          ) : null}
-
-          <Field label={t(TERMINAL_COPY.fieldEnv)} hint={t(TERMINAL_COPY.fieldEnvHint)}>
-            <Textarea mono rows={3} value={envText} disabled={submitting} placeholder={t(TERMINAL_COPY.fieldEnvPlaceholder)} onChange={(e) => setEnvText(e.target.value)} />
-          </Field>
-
-          <Field label={t(TERMINAL_COPY.fieldTitle)}>
-            <Input value={title} disabled={submitting} placeholder={t(TERMINAL_COPY.fieldTitlePlaceholder)} onChange={(e) => setTitle(e.target.value)} />
-          </Field>
-        </Stack>
-      </div>
-    </DetailDrawer>
+        <Field label={t(TERMINAL_COPY.fieldTitle)}>
+          <Input value={title} disabled={submitting} placeholder={t(TERMINAL_COPY.fieldTitlePlaceholder)} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+      </Stack>
+    </ModalDialog>
   )
 }
 
-// PresetManagerDrawer
+// PresetManagerDialog
 
 interface PresetDraft {
   id: string; name: string; icon: string; command: string; argsText: string; probeBinary: string
@@ -434,9 +426,9 @@ const presetToDraft = (p: TerminalPreset): PresetDraft => ({
   modelsText: formatPresetModelsText(p.models), isNew: false, builtin: p.builtin === true,
 })
 
-export interface PresetManagerDrawerProps { open: boolean; inline?: boolean; presets: readonly TerminalPreset[]; onClose: () => void }
+export interface PresetManagerDialogProps { open: boolean; inline?: boolean; presets: readonly TerminalPreset[]; onClose: () => void }
 
-export function PresetManagerDrawer({ open, inline, presets, onClose }: PresetManagerDrawerProps): ReactNode {
+export function PresetManagerDialog({ open, inline, presets, onClose }: PresetManagerDialogProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -512,73 +504,73 @@ export function PresetManagerDrawer({ open, inline, presets, onClose }: PresetMa
     )
 
   return (
-    <DetailDrawer
-      open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field"
-      onSubmit={draft ? () => { if (canSave) void handleSave() } : undefined}
-      onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); setDraft(null); setError(null) } }}
-      title={draft === null ? t(TERMINAL_COPY.managePresets) : draft.isNew ? t(TERMINAL_COPY.newPreset) : draft.name || t(TERMINAL_COPY.editPreset)}
-      meta={draft !== null && !draft.isNew ? <MonoId value={draft.id} /> : undefined}
-      footer={
-        draft !== null ? (
-          <DrawerFooter
-            leading={!draft.isNew && !draft.builtin ? (
-              <Button variant="danger" size="sm" icon="trash-2" disabled={saving || deleting} onClick={() => setConfirmDeleteId(draft.id)}>{t(TERMINAL_COPY.delete)}</Button>
-            ) : null}
-            cancelDisabled={saving} onCancel={() => { setDraft(null); setError(null) }}
-            primaryLabel={t(TERMINAL_COPY.save)} primaryIcon="check" primaryPending={saving} primaryDisabled={!canSave} onPrimary={() => void handleSave()}
-          />
-        ) : (
-          <DrawerFooter onCancel={onClose} primaryLabel={t(TERMINAL_COPY.newPreset)} primaryIcon="plus" onPrimary={() => { setError(null); setDraft(emptyPresetDraft()) }} />
-        )
-      }
-      aux={
-        <ConfirmDialog
+    <>
+      <ModalDialog size="lg" fullscreenOnMobile
+        open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field"
+        onSubmit={draft ? () => { if (canSave) void handleSave() } : undefined}
+        onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); setDraft(null); setError(null) } }}
+        title={draft === null ? t(TERMINAL_COPY.managePresets) : draft.isNew ? t(TERMINAL_COPY.newPreset) : draft.name || t(TERMINAL_COPY.editPreset)}
+        meta={draft !== null && !draft.isNew ? <MonoId value={draft.id} /> : undefined}
+        footer={
+          draft !== null ? (
+            <TerminalDialogFooter
+              leading={!draft.isNew && !draft.builtin ? (
+                <Button variant="danger" size="sm" icon="trash-2" disabled={saving || deleting} onClick={() => setConfirmDeleteId(draft.id)}>{t(TERMINAL_COPY.delete)}</Button>
+              ) : null}
+              cancelDisabled={saving} onCancel={() => { setDraft(null); setError(null) }}
+              primaryLabel={t(TERMINAL_COPY.save)} primaryIcon="check" primaryPending={saving} primaryDisabled={!canSave} onPrimary={() => void handleSave()}
+            />
+          ) : (
+            <TerminalDialogFooter onCancel={onClose} primaryLabel={t(TERMINAL_COPY.newPreset)} primaryIcon="plus" onPrimary={() => { setError(null); setDraft(emptyPresetDraft()) }} />
+          )
+        }
+      >
+        <Stack gap="md">
+          {error !== null ? <Callout tone="err"><span>{error}</span></Callout> : null}
+          {draft === null ? (
+            <List density="compact" label={t(TERMINAL_COPY.presets)}>
+              {presets.map((preset) => (
+                <ListRow
+                  key={preset.id} leading={<HelmxIcon name={resolvePresetIcon(preset.id, presets)} size={14} />}
+                  title={preset.name} meta={<span className="mono">{preset.id}{preset.probeBinary ? ` · probe:${preset.probeBinary}` : ''}</span>}
+                  trailing={<Badge tone={preset.builtin ? 'neutral' : 'accent'}>{t(preset.builtin ? TERMINAL_COPY.builtinTag : TERMINAL_COPY.customTag)}</Badge>}
+                  onSelect={() => { setError(null); setDraft(presetToDraft(preset)) }}
+                />
+              ))}
+            </List>
+          ) : (
+            <div ref={presetFormRef}>
+              <Card variant="subtle">
+                <Stack gap="md">
+                  {textField('id', t(TERMINAL_COPY.presetId), 'my-cli', { mono: true, required: true, disabled: !draft.isNew || saving })}
+                  {textField('name', t(TERMINAL_COPY.presetName), 'My CLI Agent', { required: true })}
+                  {textField('command', t(TERMINAL_COPY.presetCommand), 'agy', { mono: true })}
+                  {areaField('argsText', t(TERMINAL_COPY.presetArgs), '--flag\nvalue', 3)}
+                  {areaField('envText', t(TERMINAL_COPY.presetEnv), t(TERMINAL_COPY.fieldEnvPlaceholder), 3, { mono: true, hint: t(TERMINAL_COPY.fieldEnvHint) })}
+                  {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
+                  {textField('probeBinary', t(TERMINAL_COPY.presetProbeBinary), 'agy', { mono: true })}
+                  {textField('modelFlag', t(TERMINAL_COPY.presetModelFlag), '--model', { mono: true })}
+                  {textField('defaultModel', t(TERMINAL_COPY.presetDefaultModel), 'gemini-3-pro', { mono: true })}
+                  {areaField('modelsText', t(TERMINAL_COPY.presetModels), t(TERMINAL_COPY.presetModelsPlaceholder), 3, { mono: true, hint: t(TERMINAL_COPY.presetModelsHint) })}
+                  <Field label={t(TERMINAL_COPY.presetStrategy)}>
+                    <Select value={draft.statusStrategy} inline={inline} disabled={saving} options={STRATEGY_OPTIONS} onChange={(e) => patch('statusStrategy', e.target.value as TerminalStatusStrategy)} />
+                  </Field>
+                  <Field label="Icon">
+                    <Select value={draft.icon} inline={inline} disabled={saving} options={ICON_OPTIONS} onChange={(e) => patch('icon', e.target.value)} />
+                  </Field>
+                  {areaField('blockedPatternsText', t(TERMINAL_COPY.presetBlockedPatterns), 'Do you want to proceed?', 2)}
+                  {areaField('workingPatternsText', t(TERMINAL_COPY.presetWorkingPatterns), 'esc to interrupt', 2, { hint: t(TERMINAL_COPY.presetWorkingPatternsHint) })}
+                </Stack>
+              </Card>
+            </div>
+          )}
+        </Stack>
+      </ModalDialog>
+      <ConfirmDialog
           open={confirmDeleteId !== null} onOpenChange={(nextOpen) => !nextOpen && setConfirmDeleteId(null)}
           title={t(TERMINAL_COPY.delete)} description={confirmDeleteId ?? ''} confirmText={t(TERMINAL_COPY.delete)} cancelText={t(TERMINAL_COPY.cancel)}
           danger pending={deleting} inline={inline} onConfirm={() => void handleConfirmDelete()} onCancel={() => setConfirmDeleteId(null)}
         />
-      }
-    >
-      <Stack gap="md">
-        {error !== null ? <Callout tone="err"><span>{error}</span></Callout> : null}
-        {draft === null ? (
-          <List density="compact" label={t(TERMINAL_COPY.presets)}>
-            {presets.map((preset) => (
-              <ListRow
-                key={preset.id} leading={<HelmxIcon name={resolvePresetIcon(preset.id, presets)} size={14} />}
-                title={preset.name} meta={<span className="mono">{preset.id}{preset.probeBinary ? ` · probe:${preset.probeBinary}` : ''}</span>}
-                trailing={<Badge tone={preset.builtin ? 'neutral' : 'accent'}>{t(preset.builtin ? TERMINAL_COPY.builtinTag : TERMINAL_COPY.customTag)}</Badge>}
-                onSelect={() => { setError(null); setDraft(presetToDraft(preset)) }}
-              />
-            ))}
-          </List>
-        ) : (
-          <div ref={presetFormRef}>
-            <Card variant="subtle">
-              <Stack gap="md">
-                {textField('id', t(TERMINAL_COPY.presetId), 'my-cli', { mono: true, required: true, disabled: !draft.isNew || saving })}
-                {textField('name', t(TERMINAL_COPY.presetName), 'My CLI Agent', { required: true })}
-                {textField('command', t(TERMINAL_COPY.presetCommand), 'agy', { mono: true })}
-                {areaField('argsText', t(TERMINAL_COPY.presetArgs), '--flag\nvalue', 3)}
-                {areaField('envText', t(TERMINAL_COPY.presetEnv), t(TERMINAL_COPY.fieldEnvPlaceholder), 3, { mono: true, hint: t(TERMINAL_COPY.fieldEnvHint) })}
-                {!draft.isNew ? <HelperText>{t(TERMINAL_COPY.presetLaunchKeep)}</HelperText> : null}
-                {textField('probeBinary', t(TERMINAL_COPY.presetProbeBinary), 'agy', { mono: true })}
-                {textField('modelFlag', t(TERMINAL_COPY.presetModelFlag), '--model', { mono: true })}
-                {textField('defaultModel', t(TERMINAL_COPY.presetDefaultModel), 'gemini-3-pro', { mono: true })}
-                {areaField('modelsText', t(TERMINAL_COPY.presetModels), t(TERMINAL_COPY.presetModelsPlaceholder), 3, { mono: true, hint: t(TERMINAL_COPY.presetModelsHint) })}
-                <Field label={t(TERMINAL_COPY.presetStrategy)}>
-                  <Select value={draft.statusStrategy} inline={inline} disabled={saving} options={STRATEGY_OPTIONS} onChange={(e) => patch('statusStrategy', e.target.value as TerminalStatusStrategy)} />
-                </Field>
-                <Field label="Icon">
-                  <Select value={draft.icon} inline={inline} disabled={saving} options={ICON_OPTIONS} onChange={(e) => patch('icon', e.target.value)} />
-                </Field>
-                {areaField('blockedPatternsText', t(TERMINAL_COPY.presetBlockedPatterns), 'Do you want to proceed?', 2)}
-                {areaField('workingPatternsText', t(TERMINAL_COPY.presetWorkingPatterns), 'esc to interrupt', 2, { hint: t(TERMINAL_COPY.presetWorkingPatternsHint) })}
-              </Stack>
-            </Card>
-          </div>
-        )}
-      </Stack>
-    </DetailDrawer>
+    </>
   )
 }

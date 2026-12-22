@@ -12,7 +12,7 @@
 .mchips-fold { margin-top: 4px; }
 .model-defaults-preview-row { margin-top: 6px; }
 .model-defaults-row.is-invalid .helmx-model-picker-trigger { border-color: var(--err); background: color-mix(in srgb, var(--err-bg) 35%, var(--bg-elevated)); }
-.model-drawer-default-bar { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
-.model-drawer-default-bar-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
-.model-drawer-default-bar-title { font-size: 12px; font-weight: 500; color: var(--fg); }
+.model-dialog-default-bar { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.model-dialog-default-bar-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.model-dialog-default-bar-title { font-size: 12px; font-weight: 500; color: var(--fg); }
 .model-test-static-note { margin-top: 4px; }

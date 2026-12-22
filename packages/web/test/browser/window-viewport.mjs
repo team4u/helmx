@@ -130,9 +130,23 @@ try {
     await closePreview('Close (Esc)')
 
     await click('Open details')
-    await browser('wait', '.primary-drawer-content')
-    assert.deepEqual(await verticalBounds('.primary-drawer-content'), { top: 0, bottom: height })
-    await insideTitlebar('.primary-drawer-header > button', titlebar)
+    const details = '.helmx-modal-backdrop-mobile-fullscreen > .helmx-modal'
+    await browser('wait', details)
+    await browser('wait', '--fn', `document.activeElement?.getAttribute('aria-label') === 'Draft'`)
+    if (width <= 680) {
+      assert.deepEqual(await rect(details), { top: 0, bottom: height, left: 0, right: width })
+      await insideTitlebar(`${details} .helmx-modal-header-actions button`, titlebar)
+    } else {
+      const centered = await rect(details)
+      assert.equal(centered.right - centered.left, 680)
+      assert.ok(Math.abs((centered.left + centered.right) / 2 - width / 2) < 1)
+      assert.ok(Math.abs((centered.top + centered.bottom) / 2 - (top + height) / 2) < 1)
+      await browser('fill', 'input[aria-label="Draft"]', 'Unsaved value')
+      await browser('set', 'viewport', '680', String(height))
+      assert.deepEqual(await rect(details), { top: 0, bottom: height, left: 0, right: 680 })
+      assert.equal(await browser('get', 'value', 'input[aria-label="Draft"]'), 'Unsaved value')
+      await browser('set', 'viewport', String(width), String(height))
+    }
     await browser('find', 'role', 'combobox', 'click', '--name', 'Choice')
     await insideWindow('.helmx-select-popover', top, height)
     await browser('press', 'Escape')
@@ -140,8 +154,9 @@ try {
     await click('Open menu')
     await insideWindow('.helmx-dropdown-content', top, height)
     await browser('find', 'role', 'menuitem', 'click', '--name', 'Menu item')
-    await click('Close')
-    await browser('wait', '--fn', `!document.querySelector('.primary-drawer-content')`)
+    await click('Done')
+    await browser('wait', '--fn', `!document.querySelector(${JSON.stringify(details)})`)
+    await browser('wait', '--fn', `document.activeElement?.textContent === 'Open details'`)
 
     await click('Open popover')
     await insideWindow('.helmx-popover-content', top, height)

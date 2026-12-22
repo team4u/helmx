@@ -217,7 +217,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     const templates = [{ id: 'tpl-1', label: 'Bug Report', prompt: 'Describe bug' }, { id: 'tpl-2', label: 'Release Notes', prompt: 'Write changelog' }]
     const appStore = makeAppStore({ profiles, templates, primaryTarget: { kind: 'profiles' }, rightTarget: { kind: 'profiles' } })
     const tplStore = makeAppStore({ profiles, templates, primaryTarget: { kind: 'profiles', tab: 'templates' } })
-    const render = (uiStore: UiStateStore, isSplit = false, store = appStore) => wrapHosted(store, uiStore, e(ProfileCenter, { isSplit, inlineDrawer: true }))
+    const render = (uiStore: UiStateStore, isSplit = false, store = appStore) => wrapHosted(store, uiStore, e(ProfileCenter, { isSplit, inlineDialog: true }))
 
     const uiStore1 = makeUiStore(local, session)
     const m1 = await mountTracked(render(uiStore1, false))
@@ -255,7 +255,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     const target = { kind: 'profiles', tab: 'templates' } as const
     const template = { id: 'tpl-report', label: 'Bug Report', prompt: 'Describe bug' }
     const store = makeAppStore({ templates: [template], primaryTarget: target })
-    const { host } = await mountTracked(wrapHosted(store, makeUiStore(), e(ProfileCenter, { inlineDrawer: true })))
+    const { host } = await mountTracked(wrapHosted(store, makeUiStore(), e(ProfileCenter, { inlineDialog: true })))
     const row = host.querySelector('[role="listitem"]')
     const select = row?.querySelector<HTMLButtonElement>('button[aria-pressed]')
     const copy = row?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')
@@ -284,18 +284,18 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
   test('ModelCenter, SkillCenter, and NodeCenter persist filter pills (local) and query (session) with split isolation', async () => {
     const modelStore = makeAppStore({ primaryTarget: { kind: 'models' }, rightTarget: { kind: 'models' } })
     const providers = [{ id: 'openai', name: 'OpenAI', configured: true, modelsCount: 2 }, { id: 'anthropic', name: 'Anthropic', configured: false, modelsCount: 0 }]
-    await assertCenterPersistence((ui, isSplit) => wrapHosted(modelStore, ui, e(ModelCenter, { isSplit, inlineDrawer: true, providers })), 'Configured', 'OpenAI')
+    await assertCenterPersistence((ui, isSplit) => wrapHosted(modelStore, ui, e(ModelCenter, { isSplit, inlineDialog: true, providers })), 'Configured', 'OpenAI')
 
     const skills: SkillSummary[] = [
       { id: 'builtin-skill', name: 'Builtin Skill', description: 'Built-in helper', source: 'data', references: [] },
       { id: 'core-skill', name: 'Core Skill', description: 'Core tool', managedByPlugin: 'core:conversation', references: [] },
     ]
     const skillStore = makeAppStore({ skills, primaryTarget: { kind: 'skills' }, rightTarget: { kind: 'skills' } })
-    await assertCenterPersistence((ui, isSplit) => wrapHosted(skillStore, ui, e(SkillCenter, { isSplit, inlineDrawer: true, kitsTransport: { listKits: async () => ({ kits: [] }) } })), 'Built-in', 'helper')
+    await assertCenterPersistence((ui, isSplit) => wrapHosted(skillStore, ui, e(SkillCenter, { isSplit, inlineDialog: true, kitsTransport: { listKits: async () => ({ kits: [] }) } })), 'Built-in', 'helper')
 
     const nodes: NodeInfo[] = [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: false }]
     const nodeStore = makeAppStore({ nodes, primaryTarget: { kind: 'nodes' }, rightTarget: { kind: 'nodes' } })
-    await assertCenterPersistence((ui, isSplit) => wrapHosted(nodeStore, ui, e(NodeCenter, { isSplit, inlineDrawer: true })), 'Remote', 'gpu')
+    await assertCenterPersistence((ui, isSplit) => wrapHosted(nodeStore, ui, e(NodeCenter, { isSplit, inlineDialog: true })), 'Remote', 'gpu')
   })
 
   test('PluginCenter persists statusFilter & coreFilter (local) and query & coreQuery (session) with primary/split isolation', async () => {
@@ -306,7 +306,7 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     ]
     const pStore = makeAppStore({ plugins, primaryTarget: { kind: 'plugins' }, rightTarget: { kind: 'plugins' } })
     const cStore = makeAppStore({ plugins, primaryTarget: { kind: 'plugins', tab: 'core' }, rightTarget: { kind: 'plugins', tab: 'core' } })
-    const render = (uiStore: UiStateStore, store = pStore, isSplit = false) => wrapHosted(store, uiStore, e(PluginCenter, { isSplit, inlineDrawer: true }))
+    const render = (uiStore: UiStateStore, store = pStore, isSplit = false) => wrapHosted(store, uiStore, e(PluginCenter, { isSplit, inlineDialog: true }))
 
     const uiStore1 = makeUiStore(local, session)
     const m1 = await mountTracked(render(uiStore1, pStore))

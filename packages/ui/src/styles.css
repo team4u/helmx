@@ -36,7 +36,6 @@
 @import './primitives/ModalDialog.css' layer(ui-primitives);
 @import './primitives/MobileSheet.css' layer(ui-primitives);
 @import './primitives/MobileActionSheet.css' layer(ui-primitives);
-@import './primitives/DetailDrawer.css' layer(ui-primitives);
 @import './primitives/DockTray.css' layer(ui-primitives);
 @import './primitives/ZoomPanStage.css' layer(ui-primitives);
 @import './primitives/DiffView.css' layer(ui-primitives);

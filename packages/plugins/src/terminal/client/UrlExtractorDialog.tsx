@@ -1,25 +1,25 @@
 /**
- * Right-side `<DetailDrawer>` (`520~560px`) for extracted terminal URLs with search,
+ * Dialog for extracted terminal URLs with search,
  * focus-preserving copy, safe external open, and optional `builtin:port-forward` integration.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Badge, Button, DetailDrawer, EmptyState, HelmxIcon, IconButton, List, ListRow, MonoId, SearchBox, Stack } from '@helmx/ui'
+import { Badge, Button, ModalDialog, EmptyState, HelmxIcon, IconButton, List, ListRow, MonoId, SearchBox, Stack } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator, usePlugins } from '@helmx/plugin-client'
 import { TERMINAL_COPY, formatErrorMessage, isPluginActive, type TerminalListItem } from './types.ts'
 import { openSafeExternalUrl, type ExtractedTerminalUrl } from './clipboard-links.ts'
 import { useCopyFeedback } from './live-docs.ts'
-import { DrawerFooter } from './terminal-actions.tsx'
+import { TerminalDialogFooter } from './terminal-actions.tsx'
 
 const PORT_FORWARD_PLUGIN_ID = 'builtin:port-forward'
 const PORT_FORWARD_MAIN_SCREEN = 'screen:builtin:port-forward/main'
 
-export interface UrlExtractorDrawerProps {
+export interface UrlExtractorDialogProps {
   open: boolean; inline?: boolean; terminal: TerminalListItem
   urls: readonly ExtractedTerminalUrl[]; onClose: () => void; onRefresh?: () => void
 }
 
-export function UrlExtractorDrawer({ open, inline, terminal, urls, onClose, onRefresh }: UrlExtractorDrawerProps): ReactNode {
+export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRefresh }: UrlExtractorDialogProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const { plugins } = usePlugins()
@@ -61,13 +61,13 @@ export function UrlExtractorDrawer({ open, inline, terminal, urls, onClose, onRe
   }
 
   return (
-    <DetailDrawer
+    <ModalDialog size="md" fullscreenOnMobile
       open={open} onClose={onClose} inline={inline}
       title={t(TERMINAL_COPY.extractedLinksTitle)}
       titleExtra={urls.length > 0 ? <Badge tone="neutral">{urls.length}</Badge> : undefined}
       meta={<MonoId value={terminal.nodeId} />}
       footer={
-        <DrawerFooter
+        <TerminalDialogFooter
           onCancel={onClose}
           secondary={filteredUrls.length > 0 ? (
             <Button
@@ -82,8 +82,8 @@ export function UrlExtractorDrawer({ open, inline, terminal, urls, onClose, onRe
     >
       <div className="term-url-drawer" data-testid="terminal-url-drawer">
         <Stack gap="md">
-          <div className="term-url-drawer-toolbar">
-            <div className="term-url-drawer-search">
+          <div className="term-url-dialog-toolbar">
+            <div className="term-url-dialog-search">
               <SearchBox size="sm" surface="default" value={query} placeholder={t(TERMINAL_COPY.filterLinksPlaceholder)} onChange={setQuery} />
             </div>
             {onRefresh ? <IconButton variant="secondary" size="sm" icon="refresh-cw" label={t(TERMINAL_COPY.refreshLinks)} onClick={onRefresh} /> : null}
@@ -139,6 +139,6 @@ export function UrlExtractorDrawer({ open, inline, terminal, urls, onClose, onRe
           )}
         </Stack>
       </div>
-    </DetailDrawer>
+    </ModalDialog>
   )
 }

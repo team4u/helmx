@@ -29,7 +29,7 @@ test('export manifest locks SDK symbols, forbids @helmx/ui re-exports, shares pu
   const forbidden = [
     'Button', 'IconButton', 'Badge', 'Kbd', 'Stack', 'Input', 'Textarea', 'Field', 'Card', 'SelectCard',
     'CardGrid', 'List', 'ListRow', 'MonoId', 'SearchBox', 'EmptyState', 'LoadingState', 'Screen',
-    'ScreenSection', 'ScreenToolbar', 'DataTable', 'KvGrid', 'DetailDrawer', 'DockTray', 'Dialog',
+    'ScreenSection', 'ScreenToolbar', 'DataTable', 'KvGrid', 'ModalDialog', 'DockTray', 'Dialog',
     'ModalDialog', 'Popover', 'Tooltip', 'DropdownMenu', 'AlertDialog', 'ConfirmDialog', 'Switch',
     'Checkbox', 'Select', 'MultiSelect', 'Tabs', 'SegmentedControl', 'StatusLight', 'Callout',
     'ViewBoundary', 'CopyButton', 'copyToClipboard', 'HelmxIcon', 'ScreenHostContext', 'useScreenHost',

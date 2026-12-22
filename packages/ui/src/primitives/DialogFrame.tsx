@@ -218,7 +218,9 @@ export interface ModalShellProps {
   title: ReactNode
   icon?: string | ReactNode
   titleExtra?: ReactNode
+  meta?: ReactNode
   description?: ReactNode
+  headerDetails?: ReactNode
   headerActions?: ReactNode
   windowControls?: ReactNode
   close?: ReactNode
@@ -233,7 +235,9 @@ export function ModalShell({
   title,
   icon,
   titleExtra,
+  meta,
   description,
+  headerDetails,
   headerActions,
   windowControls,
   close,
@@ -251,7 +255,7 @@ export function ModalShell({
       : hasRenderable(icon)
         ? icon
         : null
-  const hasDescription = hasRenderable(description)
+  const hasDetails = hasRenderable(meta) || hasRenderable(description) || hasRenderable(headerDetails)
   const hasHeaderTools = hasRenderable(headerActions)
   const headerRef = useWindowHeader()
   const hasHeaderChrome = hasRenderable(windowControls) || hasRenderable(close)
@@ -262,7 +266,7 @@ export function ModalShell({
         ref={headerRef}
         className={joinClass(
           'helmx-modal-header',
-          hasDescription ? 'helmx-modal-header-has-desc' : undefined,
+          hasDetails ? 'helmx-modal-header-has-desc' : undefined,
           hasHeaderTools ? 'helmx-modal-header-has-tools' : undefined,
           hasHeaderChrome ? 'helmx-modal-header-has-actions' : undefined,
         )}
@@ -278,7 +282,9 @@ export function ModalShell({
               {title}
               {titleExtra}
             </div>
-            {hasDescription && description}
+            {hasRenderable(meta) && <div className="helmx-modal-meta mono">{meta}</div>}
+            {description}
+            {headerDetails}
           </div>
         </div>
         {hasHeaderTools && <div className="helmx-modal-header-tools">{headerActions}</div>}

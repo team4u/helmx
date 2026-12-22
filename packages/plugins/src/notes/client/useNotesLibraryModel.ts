@@ -59,7 +59,7 @@ import {
 export const NOTES_AUTOSAVE_DELAY_MS = 800
 
 export type NotesLibraryScreenProps = Partial<ScreenProps> & {
-  inlineDrawer?: boolean
+  inlineDialog?: boolean
   editorLoader?: MarkdownEditorLoader
   autoSaveDelayMs?: number
 }

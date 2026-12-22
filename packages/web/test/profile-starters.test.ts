@@ -4,7 +4,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary, InputOrigin, Profile, ProfileStarterPrompt } from '@helmx/protocol'
 import { startersAtLimit, startersToDrafts, validateStarterDraft, validateStarterDrafts } from '../src/profiles/profile-center-model.js'
-import { ProfileDetailDrawer } from '../src/profiles/ProfileDetailDrawer.js'
+import { ProfileDetailDialog } from '../src/profiles/ProfileDetailDialog.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { makeConversation } from './helpers/fixtures.js'
@@ -30,7 +30,7 @@ const renderDrawerHtml = (profile: Profile | null, isNew = false, locale: 'en' |
   renderToStaticMarkup(e(
     HostStoreProviders,
     { value: makeTestStore({ locale, profiles: profile ? [profile] : [profileWithStarters], models: [], nodes: [{ id: 'local', kind: 'local', online: true }], skills: [] }) },
-    e(ProfileDetailDrawer, { profile, isNew, open: true, inline: true, onClose: () => {} }),
+    e(ProfileDetailDialog, { profile, isNew, open: true, inline: true, onClose: () => {} }),
   ))
 
 const convSummary = (status: ConversationSummary['status'] = 'idle'): ConversationSummary =>
@@ -102,7 +102,7 @@ test('starters pure functions: validation edges (en/zh-CN) and shape conversion'
   assert.equal(startersAtLimit(Array.from({ length: 20 }, (_, i) => ({ label: `s${i}`, prompt: 'p' }))), true)
 })
 
-test('ProfileDetailDrawer SSR: collapsible starters, invalid auto-expand, zh-CN locale, and zero emoji', () => {
+test('ProfileDetailDialog SSR: collapsible starters, invalid auto-expand, zh-CN locale, and zero emoji', () => {
   const html = renderDrawerHtml(profileWithStarters)
   for (const s of ['Empty-conversation starters', '写日报', '清空收件箱', 'gpt-5 · Session', 'Pinned', '2/20', 'Add starter']) {
     assert.ok(html.includes(s), s)

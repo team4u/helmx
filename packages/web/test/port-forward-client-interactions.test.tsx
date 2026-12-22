@@ -17,7 +17,7 @@ ensureHappyDom()
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 let C: {
-  PortForwardManagerScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
+  PortForwardManagerScreen: (p: Partial<ScreenProps> & { inlineDialog?: boolean }) => React.ReactElement
   NodePortForwardsSection: (p: NodeDetailSlotProps) => React.ReactElement
 }
 
@@ -58,8 +58,8 @@ const makeSpyCtx = (locale: HelmxLocale = 'en') =>
     },
   })
 
-const screenEl = (extra: Partial<ScreenProps> & { inlineDrawer?: boolean } = {}) =>
-  e(C.PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: () => {}, inlineDrawer: true, ...extra })
+const screenEl = (extra: Partial<ScreenProps> & { inlineDialog?: boolean } = {}) =>
+  e(C.PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: () => {}, inlineDialog: true, ...extra })
 
 describe('port-forward-client-interactions', () => {
   beforeAll(async () => {
@@ -150,7 +150,7 @@ describe('port-forward-client-interactions', () => {
     setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: undefined, config: { allowPublicBind: false } })
     await withCtx(spy, screenEl({ params: { edit: 'r-error' } }), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
-      assert.ok(!drawer.querySelector('.primary-drawer-icon-wrap') && drawer.querySelector('.primary-drawer-title')?.textContent === 'broken-port' && /r-error/.test(drawer.querySelector('.primary-drawer-id')?.textContent ?? ''))
+      assert.ok(!drawer.querySelector('.helmx-modal-icon') && drawer.querySelector('.helmx-modal-title')?.textContent === 'broken-port' && /r-error/.test(drawer.querySelector('.helmx-modal-meta')?.textContent ?? ''))
       assert.ok(buttonByText(drawer, 'Save').disabled && drawer.querySelector('.kv-grid') && /EADDRINUSE: already in use/.test(drawer.textContent ?? '') && drawer.querySelector<HTMLButtonElement>('.helmx-select-trigger')?.disabled)
     })
 
@@ -163,7 +163,7 @@ describe('port-forward-client-interactions', () => {
     const paramPatches: Array<Record<string, string | undefined>> = []
     await withCtx(spy, screenEl({ params: { node: 'gpu-1', create: '1' }, setParams: (p) => paramPatches.push(p) }), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
-      assert.ok(!drawer.querySelector('.primary-drawer-icon-wrap') && !drawer.querySelector('.primary-drawer-id') && !drawer.querySelector('.kv-grid'))
+      assert.ok(!drawer.querySelector('.helmx-modal-icon') && !drawer.querySelector('.helmx-modal-meta') && !drawer.querySelector('.kv-grid'))
       const listenHost = mustQuery<HTMLInputElement>(drawer, 'input[placeholder="127.0.0.1"]')
       await actType(listenHost, '0.0.0.0')
       await actType(mustQuery<HTMLInputElement>(drawer, 'input[placeholder="8080"]'), '18888')

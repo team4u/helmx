@@ -295,11 +295,11 @@ export function resolvePresetIcon(presetId: string, presets: readonly TerminalPr
 }
 
 export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'unread' | 'idle' | 'exited'
-export type TerminalScreenDrawerId = 'presets' | 'shortcuts' | 'shortcuts-create' | 'toolbar'
+export type TerminalScreenDialogId = 'presets' | 'shortcuts' | 'shortcuts-create' | 'toolbar'
 
 export function buildTerminalScreenTarget(params?: {
   id?: string; node?: string; cwd?: string; preset?: string; model?: string
-  create?: boolean; drawer?: TerminalScreenDrawerId; presets?: boolean; shortcuts?: boolean; toolbar?: boolean
+  create?: boolean; drawer?: TerminalScreenDialogId; presets?: boolean; shortcuts?: boolean; toolbar?: boolean
 }): string {
   const base = `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}`
   if (!params) return base

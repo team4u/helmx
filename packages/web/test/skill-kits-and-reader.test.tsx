@@ -28,7 +28,7 @@ ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { SkillCard } = await import('../src/skills/SkillCard.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
-const { SkillDetailDrawer } = await import('../src/skills/SkillDetailDrawer.js')
+const { SkillDetailDialog } = await import('../src/skills/SkillDetailDialog.js')
 const { SkillPreviewModal } = await import('../src/skills/SkillPreviewModal.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 
@@ -165,12 +165,12 @@ describe('skill-reader-model, skill-kits-api & skill-center-model', () => {
   })
 })
 
-// 2. Grouped searchable file picker (SkillDetailDrawer & SkillPreviewModal)
+// 2. Grouped searchable file picker (SkillDetailDialog & SkillPreviewModal)
 
 describe('SkillReaderView grouped searchable file picker', () => {
   afterEach(cleanupMounts)
 
-  it('filters 24 files via Popover SearchBox and switches TS/TSX source in DetailDrawer and SkillPreviewModal', async () => {
+  it('filters 24 files via Popover SearchBox and switches TS/TSX source in ModalDialog and SkillPreviewModal', async () => {
     const readCalls: Array<{ id: string; path?: string }> = []
     const filesContent: Record<string, string> = {
       '': '# PR Review Suite\n\nMain instructions.',
@@ -178,7 +178,7 @@ describe('SkillReaderView grouped searchable file picker', () => {
       'helmx/plugins/review-panel/src/rules.ts': 'export const REVIEW_RULES = ["strict-types"] as const',
       'helmx/plugins/review-panel/client/App.tsx': 'export function ReviewPanelApp() { return <div>Ready</div> }',
     }
-    const { host } = await mountWithStore(e(SkillDetailDrawer, {
+    const { host } = await mountWithStore(e(SkillDetailDialog, {
       skill: makeLargeKitSkill(), open: true, inline: true, onClose: () => {},
       readSkill: async (id, path) => { readCalls.push({ id, path }); return { text: filesContent[path ?? ''] ?? `// file: ${path ?? 'SKILL.md'}` } },
     }))
@@ -263,7 +263,7 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         return jsonOk({ error: { code: 'not_found', message: `unexpected ${method} ${url}` } }, 404)
       },
       async () => {
-        const { store, host } = await mountWithStore(e(SkillCenter, { inlineDrawer: true }), { locale: 'zh-CN', skills, primaryTarget: { kind: 'skills' } })
+        const { store, host } = await mountWithStore(e(SkillCenter, { inlineDialog: true }), { locale: 'zh-CN', skills, primaryTarget: { kind: 'skills' } })
         await waitForCondition(() => Boolean(host.querySelector('[data-skill-id="review-suite"] [data-kit-status="outdated"]')))
 
         assert.ok(fetchLog.some((x) => x.method === 'GET' && x.url === '/api/skills/kits'))
@@ -283,12 +283,12 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         assert.ok(plainCard.querySelector('[data-kit-status]') === null && plainCard.querySelector('[aria-label="2 个参考文件"]') !== null)
 
         await actClick(brokenCard); await flushMacrotask()
-        assert.ok(host.querySelector('.skill-drawer-kit-warning')?.textContent?.includes('bad schemaVersion') && host.querySelector('.skill-drawer-kit-sync-btn') === null)
+        assert.ok(host.querySelector('.skill-dialog-kit-warning')?.textContent?.includes('bad schemaVersion') && host.querySelector('.skill-dialog-kit-sync-btn') === null)
         await actClick(syncedCard); await flushMacrotask()
-        assert.ok(host.querySelector('.skill-drawer-kit-sync-btn') === null)
+        assert.ok(host.querySelector('.skill-dialog-kit-sync-btn') === null)
 
         await actClick(reviewCard); await flushMacrotask()
-        const syncBtn = host.querySelector<HTMLButtonElement>('.skill-drawer-kit-sync-btn')!
+        const syncBtn = host.querySelector<HTMLButtonElement>('.skill-dialog-kit-sync-btn')!
         assert.ok(syncBtn.textContent?.includes('交由助手同步') && !syncBtn.classList.contains('btn-primary'))
         await actClick(syncBtn)
 
@@ -319,7 +319,7 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         return { kits: [{ skillId: 'review-suite', status: 'uninstalled', profiles: [{ id: 'code-reviewer', status: 'uninstalled' }], templates: [], plugins: [] }] }
       },
     }
-    const { host } = await mountWithStore(e(SkillCenter, { inlineDrawer: true, kitsTransport: transport }), { locale: 'en', skills: [makeLargeKitSkill('review-suite')], primaryTarget: { kind: 'skills' } })
+    const { host } = await mountWithStore(e(SkillCenter, { inlineDialog: true, kitsTransport: transport }), { locale: 'en', skills: [makeLargeKitSkill('review-suite')], primaryTarget: { kind: 'skills' } })
     await waitForCondition(() => host.querySelector('.skill-kits-diagnostics') !== null)
     const card = host.querySelector<HTMLElement>('[data-skill-id="review-suite"]')!
     assert.equal(card.querySelector('[data-kit-status="manifest"]')?.textContent, 'Kit')
@@ -343,7 +343,7 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         return jsonOk({ error: { code: 'not_found', message: `unexpected ${parsed.pathname}` } }, 404)
       },
       async () => {
-        const remote = await mountWithStore(e(SkillCenter, { inlineDrawer: true }), {
+        const remote = await mountWithStore(e(SkillCenter, { inlineDialog: true }), {
           locale: 'en', primaryTarget: { kind: 'skills', nodeId: 'code2' },
           nodes: [{ id: 'local', kind: 'local', online: true, hostname: 'hub', platform: 'linux' }, { id: 'code2', kind: 'byom', online: true, hostname: 'code2', platform: 'linux' }],
         })
@@ -359,7 +359,7 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
       async (input) => { calls.push(String(input)); return jsonOk({ error: { code: 'not_found', message: 'unexpected' } }, 404) },
       async () => {
         const disabled = await mountWithStore(
-          e(SkillCenter, { inlineDrawer: true, kitsTransport: { listKits: async () => { calls.push('injected-transport'); return { kits: [] } } } }),
+          e(SkillCenter, { inlineDialog: true, kitsTransport: { listKits: async () => { calls.push('injected-transport'); return { kits: [] } } } }),
           { locale: 'en', skills: [makeLargeKitSkill('review-suite')], primaryTarget: { kind: 'skills' }, plugins: [skillKitsPlugin(false)] },
         )
         await flushMicrotasks(); await flushMacrotask(20)

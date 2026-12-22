@@ -19,7 +19,7 @@ export function PluginCapabilitiesCard({ plugin, skills, onOpenSkill, actions }:
 
   return (
     <Card variant="subtle" title={<SectionTitle icon="boxes" label={t('plugins.drawer.capabilities')} />}>
-      <div className="plugin-drawer-capabilities flex-col">
+      <div className="plugin-dialog-capabilities flex-col">
         {plugin.humanChannel !== undefined && humanChannelLabel !== undefined && (
           <div className="plugin-capability-group flex-col">
             <div className="plugin-capability-group-header flex-row-sm">

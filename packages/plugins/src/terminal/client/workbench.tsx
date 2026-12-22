@@ -26,7 +26,7 @@ import { TerminalMoreMenu, TerminalViewport } from './TerminalViewport.tsx'
 import { TerminalCloseConfirmDialog, TerminalRenameModal, TerminalViewportToolbarControls } from './terminal-actions.tsx'
 
 export interface TerminalWorkbenchPanelProps extends Partial<WorkbenchPanelProps> {
-  inlineDrawer?: boolean
+  inlineDialog?: boolean
   wsOptionsOverride?: Partial<TerminalWsClientOptions>
   xtermCtors?: XtermAddonConstructors
 }
@@ -150,7 +150,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         surface="transparent" density="compact" className="term-workbench-bar" label={t(TERMINAL_COPY.workbenchQuickLaunch)}
         start={selectableTerminals.length > 0 ? (
           <div className="term-workbench-select">
-            <Select size="sm" inline={props.inlineDrawer} value={activeTerminal?.id ?? ''} options={selectOptions} onChange={(e) => focusCreated(e.target.value)} />
+            <Select size="sm" inline={props.inlineDialog} value={activeTerminal?.id ?? ''} options={selectOptions} onChange={(e) => focusCreated(e.target.value)} />
           </div>
         ) : undefined}
         actions={
@@ -165,7 +165,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                   <HelmxIcon name="chevron-down" size={12} />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" portalled inline={props.inlineDrawer}>
+              <DropdownMenuContent align="end" portalled inline={props.inlineDialog}>
                 {presets.map((preset) => (
                   <DropdownMenuItem key={preset.id} icon={resolvePresetIcon(preset.id, presets)} disabled={launchingPresetId !== null} onSelect={() => void handleQuickLaunch(preset.id)}>
                     {preset.name}
@@ -178,7 +178,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
               <>
                 <TerminalViewportToolbarControls terminal={activeTerminal} {...viewport.toolbarProps} />
                 <TerminalMoreMenu
-                  terminal={activeTerminal} viewportState={viewportState} controllerRef={controllerRef} inline={props.inlineDrawer}
+                  terminal={activeTerminal} viewportState={viewportState} controllerRef={controllerRef} inline={props.inlineDialog}
                   onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
                   onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
                   onOpenFullScreen={() => ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))}
@@ -197,7 +197,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
       <div className="term-workbench-body">
         {activeTerminal !== undefined ? (
           <TerminalViewport
-            key={`${conversationId ?? ''}:${activeTerminal.id}`} terminal={activeTerminal} active={tabHost.active} compact inlineDrawer={props.inlineDrawer}
+            key={`${conversationId ?? ''}:${activeTerminal.id}`} terminal={activeTerminal} active={tabHost.active} compact inlineDialog={props.inlineDialog}
             autoFocusBlocked={shortcutsPopoverOpen || actions.pendingCloseItem !== null || actions.renamingItem !== null}
             {...viewport.viewportProps} onRestart={() => void actions.restart(activeTerminal)}
             wsOptionsOverride={props.wsOptionsOverride} xtermCtors={props.xtermCtors}
@@ -216,8 +216,8 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         )}
       </div>
 
-      <TerminalCloseConfirmDialog item={actions.pendingCloseItem} pending={actions.closing} inline={props.inlineDrawer} onConfirm={(item) => void actions.executeClose(item)} onClose={() => actions.setPendingCloseItem(null)} />
-      <TerminalRenameModal open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} inline={props.inlineDrawer} onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)} />
+      <TerminalCloseConfirmDialog item={actions.pendingCloseItem} pending={actions.closing} inline={props.inlineDialog} onConfirm={(item) => void actions.executeClose(item)} onClose={() => actions.setPendingCloseItem(null)} />
+      <TerminalRenameModal open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} inline={props.inlineDialog} onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)} />
     </div>
   )
 }

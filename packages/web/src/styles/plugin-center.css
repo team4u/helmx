@@ -5,9 +5,9 @@
 .plugin-card-open-btn, .plugin-card-split-btn, .plugin-card-update-btn { color: var(--fg-muted); }
 .plugin-card-switch-wrap { display: inline-flex; align-items: center; }
 .plugin-card-error-summary { margin-top: 3px; }
-.plugin-drawer-desc { margin-top: 6px; font-size: 12.5px; line-height: 1.55; color: var(--fg-muted); text-align: left; word-break: break-word; }
-.plugin-drawer-failed-note, .plugin-inuse-actions { margin-top: 4px; }
-.plugin-drawer-failed-note .mono { font-size: 11px; color: var(--err); word-break: break-all; }
+.plugin-dialog-desc { margin-top: 6px; font-size: 12.5px; line-height: 1.55; color: var(--fg-muted); text-align: left; word-break: break-word; }
+.plugin-dialog-failed-note, .plugin-inuse-actions { margin-top: 4px; }
+.plugin-dialog-failed-note .mono { font-size: 11px; color: var(--err); word-break: break-all; }
 .plugin-diagnostic-body, .plugin-inuse-body { gap: 5px; }
 .plugin-diagnostic-title { font-weight: 600; font-size: 12.5px; }
 .plugin-diagnostic-message { line-height: 1.45; }
@@ -15,10 +15,10 @@
 .plugin-config-field-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; line-height: 1.4; }
 .plugin-config-field-name { min-width: 0; overflow-wrap: anywhere; }
 .plugin-config-source-tag { flex-shrink: 0; white-space: nowrap; }
-.plugin-drawer-capabilities { gap: 10px; }
+.plugin-dialog-capabilities { gap: 10px; }
 .plugin-capability-group { gap: 6px; }
 .plugin-capability-group-header { gap: 5px; color: var(--fg-muted); }
-@media (max-width: 860px) { .plugin-drawer-split-btn, .plugin-card-split-btn { display: none !important; } }
+@media (max-width: 860px) { .plugin-dialog-split-btn, .plugin-card-split-btn { display: none !important; } }
 .plugin-source-hint { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
 .plugin-source-hint.is-unknown { color: var(--warn); }
 .plugin-install-security { font-size: 12px; line-height: 1.5; }
