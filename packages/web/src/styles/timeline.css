@@ -135,6 +135,9 @@
 }
 @media (max-width: 680px) {
   .msg-ai-process { --process-rail-offset: 4px; }
+  .msg-ai-process > .helmx-timeline-row-container > .helmx-timeline-row {
+    --timeline-row-body-gap: calc(var(--process-rail-offset) + 5px);
+  }
 }
 .msg-ai-process-body {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
