@@ -244,11 +244,9 @@ test('ConversationTimeline SSR：完成态/工具拆解/重试与并行墙钟并
     processEntry({ id: 4, timestamp: tTool + 32_000, durationMs: 3000, content: [{ type: 'text', text: '构建成功。' }] }),
   ]
   const htmlToolEn = render(toolEntries, { locale: 'en' })
-  assert.equal(new DOMParser().parseFromString(htmlToolEn, 'text/html').querySelector('.msg-ai-process-trigger')?.textContent, 'Execution process · 35.0s')
-  for (const pat of [/Completed at 2026-11-10 14:28:35 · took 35\.0s/, /Model 5\.0s · Tools 28\.0s/]) assert.match(htmlToolEn, pat)
+  for (const pat of [/Took 35\.0s/, /Completed at 2026-11-10 14:28:35 · took 35\.0s/, /Model 5\.0s · Tools 28\.0s/]) assert.match(htmlToolEn, pat)
   const htmlToolZh = render(toolEntries, { locale: 'zh-CN' })
-  assert.equal(new DOMParser().parseFromString(htmlToolZh, 'text/html').querySelector('.msg-ai-process-trigger')?.textContent, '执行过程 · 35.0s')
-  for (const pat of [/完成于 2026-11-10 14:28:35 · 耗时 35\.0s/, /模型 5\.0s · 工具 28\.0s/]) assert.match(htmlToolZh, pat)
+  for (const pat of [/耗时 35\.0s/, /完成于 2026-11-10 14:28:35 · 耗时 35\.0s/, /模型 5\.0s · 工具 28\.0s/]) assert.match(htmlToolZh, pat)
 
   // Retries + parallel tool wall-union vs cumulative
   const t0 = new Date(2026, 10, 10, 14, 30, 0).getTime()

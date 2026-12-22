@@ -1,8 +1,7 @@
 import { memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Button, CopyButton, Dialog, DialogTitle, DialogTrigger, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, MobileSheet,
-  PopoverContent, PopoverRoot, PopoverTrigger,
+  CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
   TimelineRow, useContextMenuTrigger,
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
@@ -49,7 +48,6 @@ export interface AssistantTurnViewProps {
   conversation: ConversationSummary
   isLatestTurn?: boolean
   isTrailingTurn?: boolean
-  isMobile?: boolean
   isLatestProcessTurn?: boolean
   /**
    * Whether this turn keeps a resident model tag. The timeline only sets it on the first turn with a known model
@@ -71,8 +69,7 @@ function AssistantTurnContent({
   turn,
   conversation,
   isLatestTurn = false,
-  isTrailingTurn = isLatestTurn,
-  isMobile = false,
+  isTrailingTurn,
   isLatestProcessTurn = false,
   modelTagVisible = true,
   activeFailure,
@@ -95,14 +92,15 @@ function AssistantTurnContent({
     return -1
   }, [turn.segments])
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
-  const isBlocked = (turn.live || isTrailingTurn) && (conversation.status === 'blocked' || hasPendingAsk)
+  const isBlocked = conversation.status === 'blocked' || hasPendingAsk
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked }), [turn, isBlocked])
+  const renderBlocks = useMemo(() => [...presentation.processBlocks, ...presentation.answerBlocks], [presentation])
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
   const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
-  const liveTrackActive = turn.live || isBlocked
+  const liveTrackActive = turn.live || ((isTrailingTurn ?? isLatestTurn) && isBlocked)
   const needsLiveClock =
     liveTrackActive &&
     (isBlocked
@@ -111,7 +109,7 @@ function AssistantTurnContent({
   const liveNowMs = useSharedNowMs(needsLiveClock)
   const liveTiming = liveTrackActive ? resolveConversationTiming(conversation, liveNowMs) : undefined
 
-  const isGenerating = isAssistantTurnBusy(turn, conversation, { isLatestTurn: isTrailingTurn })
+  const isGenerating = isAssistantTurnBusy(turn, conversation, { isLatestTurn })
   const hasBgActivity = !isGenerating && isAssistantTurnBusy(turn, conversation, { activeToolCallIds })
 
   const timeMs = turn.settledAt ?? turn.startedAt
@@ -147,30 +145,19 @@ function AssistantTurnContent({
   const liveStatus = liveTrackActive && isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const hasLiveProgress = liveStatus !== undefined
   const liveGroup = useMemo(() => hasLiveProgress
-    ? presentation.processBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
-      ?? presentation.processBlocks.findLast((block) => block.kind === 'step-group')
-    : undefined, [hasLiveProgress, presentation.processBlocks])
+    ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
+      ?? renderBlocks.findLast((block) => block.kind === 'step-group')
+    : undefined, [hasLiveProgress, renderBlocks])
   const processBodyId = useId()
   const defaultProcessOpen = turn.live || presentation.hasOpenProcess || presentation.answerState === 'interrupted' || activeFailure !== undefined
-  const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && block.tool.toolView !== undefined)
-  const showProcessShell = presentation.hasProcess && !hasOnlyPluginRows
-  const processInFooter = showProcessShell && !isGenerating && presentation.answerState === 'complete'
-  const processAtTop = showProcessShell && !processInFooter
-  const processInSheet = processInFooter && isMobile
   const [processOverride, setProcessOverride] = useState<boolean | null>(null)
-  const [sheetOpen, setSheetOpen] = useState(false)
-  useEffect(() => { setProcessOverride(null); setSheetOpen(false) }, [turn.key])
+  useEffect(() => { setProcessOverride(null) }, [turn.key])
   useEffect(() => {
-    if (!processInSheet) setSheetOpen(false)
-  }, [processInSheet])
-  useEffect(() => {
-    if (processShortcut === undefined) return
-    if (processInSheet) setSheetOpen(processShortcut.open)
-    else setProcessOverride(processShortcut.open)
+    if (processShortcut !== undefined) setProcessOverride(processShortcut.open)
   }, [processShortcut?.seq])
   const processOpen = processOverride ?? defaultProcessOpen
-  const toggleProcess = () => setProcessOverride(!processOpen)
-  const showFooterTime = hasTimeInfo && !processInFooter
+  const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && block.tool.toolView !== undefined)
+  const showProcessShell = presentation.hasProcess && !hasOnlyPluginRows
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
 
@@ -223,89 +210,56 @@ function AssistantTurnContent({
     return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} />
   }
 
-  const processTitle = t('conv.turn.process')
-  const renderMetaPopover = (trigger: ReactNode) => (
-    <PopoverRoot>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent portalled side="top" align="start" sideOffset={6} className="msg-meta-popover">
-        <KvGrid className="msg-meta-kv" items={metaPopoverItems} />
-      </PopoverContent>
-    </PopoverRoot>
-  )
-  const processBody = showProcessShell ? (
-    <div key="process-body" id={processBodyId} hidden={!(processInSheet ? sheetOpen : processOpen)} className="msg-ai-process-body">
-      {presentation.processBlocks.map(renderBlock)}
-      {processInFooter && !showModelTag && metaPopoverItems.length > 0 ? (
-        <div className="msg-ai-process-meta">
-          {renderMetaPopover(<Button variant="inline" size="xs">{t('conv.turn.metaDetails')}</Button>)}
-        </div>
-      ) : null}
-    </div>
-  ) : null
-  const footerTrigger = processInFooter ? (
-    <Button
-      variant="inline"
-      size="xs"
-      className="msg-ai-process-trigger"
-      data-process-toggle="shell"
-      title={tooltipText || undefined}
-      aria-expanded={processInSheet ? undefined : processOpen}
-      aria-controls={processInSheet ? undefined : processBodyId}
-      onClick={processInSheet ? undefined : () => {
-        if (!processOpen) onInspectTool?.()
-        toggleProcess()
-      }}
-    >
-      <span>{processTitle}{durationText ? <span className="tabular-nums"> · {durationText}</span> : null}</span>
-      <HelmxIcon name={!processInSheet && processOpen ? 'chevron-down' : 'chevron-right'} size={12} />
-    </Button>
-  ) : null
-
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
       <div className="msg-ai-block" {...contextMenu.triggerProps} onContextMenu={touchMenu.onContextMenu} {...touchMenu.pointerProps}>
-        {processAtTop ? (
+        {showProcessShell ? (
           <div className="msg-ai-process">
             <TimelineRow
               data-process-toggle="shell"
-              title={turn.live ? t('conv.turn.processRunning') : processTitle}
+              title={turn.live ? t('conv.turn.processRunning') : t('conv.turn.process')}
               disclosure={{
                 open: processOpen,
                 controls: processBodyId,
                 label: t(processOpen ? 'conv.turn.processCollapse' : 'conv.turn.processExpand'),
-                onToggle: toggleProcess,
+                onToggle: () => setProcessOverride((current) => !(current ?? defaultProcessOpen)),
               }}
             />
+            <div id={processBodyId} hidden={!processOpen} className="msg-ai-process-body">
+              {presentation.processBlocks.map(renderBlock)}
+            </div>
           </div>
         ) : null}
-        {processAtTop ? processBody : null}
         {presentation.hasProcess && !showProcessShell ? presentation.processBlocks.map(renderBlock) : null}
         {presentation.answerBlocks.map(renderBlock)}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
-        {processInFooter || showFooterTime || showHoverBar || showModelTag ? (
+        {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
-            {processInSheet ? (
-              <Dialog open={sheetOpen} onOpenChange={setSheetOpen}>
-                <DialogTrigger asChild>{footerTrigger}</DialogTrigger>
-                <MobileSheet heading={<DialogTitle>{processTitle}</DialogTitle>} className="msg-ai-process-sheet">
-                  {sheetOpen ? processBody : null}
-                </MobileSheet>
-              </Dialog>
-            ) : footerTrigger}
-            {showModelTag || showFooterTime ? renderMetaPopover(
-              <button type="button" className="msg-meta-trigger" aria-label={t('conv.turn.metaDetailsAria')}>
-                {showModelTag ? (
-                  <span className="msg-time-meta" title={t('conv.model.effective', { model: modelFull })}>
-                    <HelmxIcon name="cpu" size={11} />
-                    <span className="mono">{modelShort}</span>
-                  </span>
+            {showModelTag || hasTimeInfo ? (
+              <PopoverRoot>
+                <PopoverTrigger asChild>
+                  <button type="button" className="msg-meta-trigger" aria-label={t('conv.turn.metaDetailsAria')}>
+                    {showModelTag ? (
+                      <span className="msg-time-meta" title={t('conv.model.effective', { model: modelFull })}>
+                        <HelmxIcon name="cpu" size={11} />
+                        <span className="mono">{modelShort}</span>
+                      </span>
+                    ) : null}
+                    {hasTimeInfo ? (
+                      // The clock time of the reply duplicates the human message right above it; the resident line
+                      // keeps the duration and the popover/tooltip keeps the start time and retry details.
+                      <span className="msg-time-meta" title={tooltipText || undefined}>
+                        {durationText ? <span className="tabular-nums">{t('conv.turn.took', { duration: durationText })}</span> : displayTime ? <span>{displayTime}</span> : null}
+                      </span>
+                    ) : null}
+                  </button>
+                </PopoverTrigger>
+                {metaPopoverItems.length > 0 ? (
+                  <PopoverContent portalled side="top" align="start" sideOffset={6} className="msg-meta-popover">
+                    <KvGrid className="msg-meta-kv" items={metaPopoverItems} />
+                  </PopoverContent>
                 ) : null}
-                {showFooterTime ? (
-                  <span className="msg-time-meta" title={tooltipText || undefined}>
-                    {durationText ? <span className="tabular-nums">{t('conv.turn.took', { duration: durationText })}</span> : displayTime ? <span>{displayTime}</span> : null}
-                  </span>
-                ) : null}
-              </button>,
+              </PopoverRoot>
             ) : null}
             {showHoverBar ? (
               <span className="msg-hover-bar">
@@ -343,7 +297,6 @@ function AssistantTurnContent({
             ) : null}
           </div>
         ) : null}
-        {processInFooter && !(processInSheet && sheetOpen) ? processBody : null}
         {liveStatus ? <TurnLiveIndicator status={liveStatus} elapsedMs={liveStatus === 'awaitingApproval' ? liveTiming?.waitingMs : liveTiming?.currentRunMs} /> : null}
       </div>
     </TurnTouchedFilesContext.Provider>

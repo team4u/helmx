@@ -286,10 +286,8 @@ describe('conversation-outline', () => {
     let loadEarlierCalls = 0
     await withPane(makeConv(23), entries, { detailExtra: { nextCursor: 'older' }, panel: 'primary', storeOpts: { actionOverrides: { loadEarlierEntries: async () => { loadEarlierCalls += 1 } } } }, async (host) => {
       assert.deepEqual([host.querySelector<HTMLElement>('.msg-md-table-scroll')?.tabIndex, host.querySelector<HTMLElement>('.code-block-pre')?.tabIndex], [0, 0])
-      await actClick(host.querySelector('.msg-ai-footer [data-process-toggle="shell"]'))
       for (const button of host.querySelectorAll<HTMLButtonElement>('button.helmx-timeline-row-body[aria-expanded="false"]')) await actClick(button)
       for (const trigger of host.querySelectorAll<HTMLButtonElement>('button.helmx-timeline-row-body[aria-haspopup="dialog"]')) {
-        await act(async () => { trigger.focus() })
         await actClick(trigger)
         const detail = document.querySelector<HTMLElement>('.helmx-timeline-detail')!
         assert.equal(detail.querySelector<HTMLElement>('[role="region"]')?.tabIndex, 0)

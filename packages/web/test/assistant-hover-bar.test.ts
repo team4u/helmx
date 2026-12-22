@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
-import { actClick, actEvent, ensureHappyDom, flushMicrotasks, mockMatchMedia, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, ensureHappyDom, flushMicrotasks, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -94,80 +94,37 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制只
   })
 })
 
-test('完成的执行过程并入桌面回复页脚，审批中的过程仍在正文区域', async () => {
+test('执行过程总开关可以收起和重新展开', async () => {
   const conv = makeConv({ status: 'idle' })
   const entries: ConversationEntry[] = [
     makeUserEntry('检查项目', { id: 1 }),
-    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', durationMs: 3_000, content: [{ type: 'text', text: '我先检查项目。' }, { type: 'toolCall', id: 'call-collapse', name: 'bash', arguments: { command: 'pwd' } }] }] },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '我先检查项目。' }, { type: 'toolCall', id: 'call-collapse', name: 'bash', arguments: { command: 'pwd' } }] }] },
     { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-collapse', toolName: 'bash', content: [{ type: 'text', text: '/repo' }] }] },
     makeAssistantEntry('检查完成。', { id: 4 }),
   ]
-  const locale = 'zh-CN'
-  await withMountedRoot(renderTimelineTree(conv, entries, { locale }), async ({ host, rerender }) => {
-    const answer = host.querySelector('.msg-ai-block > .msg-ai-body')!
-    const footer = host.querySelector('.msg-ai-footer')!
-    const toggle = footer.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
+  await withMountedRoot(renderTimelineTree(conv, entries, { locale: 'zh-CN' }), async ({ host }) => {
+    const toggle = host.querySelector<HTMLButtonElement>('.msg-ai-process .helmx-timeline-row-body')!
     const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
-    assert.equal(answer.textContent, '检查完成。')
-    assert.ok(answer.nextElementSibling === footer && footer.nextElementSibling === body)
-    assert.equal(toggle.textContent, '执行过程 · 3.0s')
-    assert.ok(footer.querySelector('.msg-time-meta') === null)
+    assert.equal(toggle.textContent, '执行过程')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     assert.equal(body.hidden, true)
     await actClick(toggle)
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
     assert.equal(body.hidden, false)
-    assert.match(body.textContent ?? '', /我先检查项目/)
-    await actClick(body.querySelector('.msg-ai-process-meta button'))
-    assert.match(document.querySelector('.msg-meta-popover')?.textContent ?? '', /总耗时/)
     await actClick(toggle)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     assert.equal(body.hidden, true)
-
-    const blocked = makeConv({ status: 'blocked', pendingAskCount: 1 })
-    const pendingEntries = [...entries, makeUserEntry('继续操作', { id: 5 }), makeAssistantEntry('等待确认。', { id: 6 })]
-    await rerender(renderTimelineTree(blocked, pendingEntries, { locale }))
-    assert.equal(host.querySelector('.msg-ai-block > .msg-ai-body')?.textContent, '检查完成。')
-    assert.ok(host.querySelector('.msg-ai-footer [data-process-toggle="shell"]') === toggle)
-    assert.match(host.querySelector('.msg-ai-process + .msg-ai-process-body:not([hidden])')?.textContent ?? '', /等待确认/)
   })
-})
 
-test('移动端过程随生成结算移到底部，并通过弹层查看步骤、归还焦点', async () => {
-  const viewport = mockMatchMedia((query) => query === '(max-width: 680px)', { innerWidth: 390 })
-  try {
-    const working = makeConv({ status: 'working' })
-    const entries: ConversationEntry[] = [
-      makeUserEntry('检查项目', { id: 1 }),
-      { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'read', arguments: { path: 'package.json' } }] }] },
-    ]
-    const live = { conversationId: 1, text: '', tools: [{ callId: 'call', toolName: 'read', status: 'running' as const }], updatedAt: 1 }
-    await withMountedRoot(renderTimelineTree(working, entries, { live }), async ({ host, rerender }) => {
-      const selector = '[data-process-toggle="shell"]'
-      assert.equal(host.querySelector(`.msg-ai-process ${selector}`)?.getAttribute('aria-expanded'), 'true')
-      const result: ConversationEntry = { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call', toolName: 'read', content: 'package contents' }] }
-      await rerender(renderTimelineTree({ ...working, status: 'idle' }, [...entries, result, makeAssistantEntry('检查完成。', { id: 4 })]))
-      const toggle = host.querySelector<HTMLButtonElement>(`.msg-ai-footer ${selector}`)!
-      const sheet = () => document.querySelector('.msg-ai-process-sheet[role="dialog"]')
-      assert.equal(toggle.textContent, 'Execution process')
-      assert.equal(toggle.getAttribute('aria-haspopup'), 'dialog')
-      assert.ok(sheet() === null && host.querySelector('.msg-ai-process-body:not([hidden])') === null)
-
-      toggle.focus()
-      await actClick(toggle)
-      const dialog = sheet()!
-      assert.ok(dialog.classList.contains('helmx-mobile-sheet'))
-      assert.ok(host.querySelector('.msg-ai-process-body') === null)
-      const group = dialog.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
-      if (group.getAttribute('aria-expanded') === 'false') await actClick(group)
-      const tool = dialog.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
-      await actClick(tool)
-      assert.match(findDetail()?.textContent ?? '', /package contents/)
-      await closeDetail()
-      await actClick(dialog.querySelector('button:has(.lucide-x)'))
-      await waitForCondition(() => sheet() === null && document.activeElement === toggle)
-    })
-  } finally { viewport.restore() }
+  const liveConv = makeConv({ status: 'working' })
+  await withMountedRoot(renderTimelineTree(liveConv, entries.slice(0, 2), { live: { conversationId: 1, text: '', tools: [{ callId: 'call-collapse', toolName: 'bash', status: 'running' }], updatedAt: 1 } }), async ({ host }) => {
+    const toggle = host.querySelector<HTMLButtonElement>('.msg-ai-process .helmx-timeline-row-body')!
+    const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    await actClick(toggle)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(body.hidden, true)
+  })
 })
 
 test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状态', async () => {
