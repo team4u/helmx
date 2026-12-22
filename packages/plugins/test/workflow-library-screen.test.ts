@@ -1,4 +1,5 @@
 /** builtin:workflow 工作流库 client 测试（纯解析/表单模型 + WorkflowLibraryScreen DOM 全链路）。 */
+import { workflowReference } from '../src/workflow/reference-model.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ScreenProps } from '@helmx/protocol'
@@ -229,13 +230,13 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
     assert.ok(drawer.querySelectorAll('textarea').length === 0 && !submitRunButton(drawer).disabled)
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'get')?.input, { name: 'release' })
     await actClick(buttonByText(drawer, 'Bind to new conversation'))
-    assert.ok(drawer.textContent?.includes('Create a new conversation'))
+    assert.ok(drawer.textContent?.includes('Open a new conversation draft'))
     const bindButton = buttonByText(drawer, 'Continue in new conversation')
     await actClick(bindButton)
     await flushAct()
     assert.deepEqual(h.log.standbyOpens.at(-1), {
       profileId: 'coder',
-      options: { cwd: '/tmp', appendText: '/workflow:release ', dedupeToken: 'workflow:release' },
+      options: { cwd: '/tmp', references: [workflowReference('release', '发布流程：检查并发布')] },
     })
     assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
     assert.deepEqual(h.log.screens, [])
@@ -265,7 +266,7 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
   })
 })
 
-test('命令区打开工作流库后：列表选择工作流并默认绑定当前会话', async () => {
+test('工作流库列表选择工作流并沿用当前会话环境', async () => {
   await mountLibrary({
     conversationId: 7, conversations: [makeConvSummary(7, { title: '当前会话' })],
     onAction: (_pluginId, actionId, input) => {
@@ -283,14 +284,14 @@ test('命令区打开工作流库后：列表选择工作流并默认绑定当�
     await flushAct()
     assert.deepEqual(h.log.standbyOpens.at(-1), {
       profileId: 'coder',
-      options: { cwd: '/tmp', appendText: '/workflow:audit ', dedupeToken: 'workflow:audit' },
+      options: { cwd: '/tmp', references: [workflowReference('audit', 'Run audit')] },
     })
     assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
     assert.deepEqual(h.log.screens, [])
   })
 })
 
-test('绑定新会话打开标准草稿并预填工作流命令', async () => {
+test('绑定新会话打开标准草稿并附上工作流引用', async () => {
   await mountLibrary({
     conversationId: 12,
     conversations: [makeConvSummary(12, { model: 'faux/runtime', runtimeModelOverride: true, thinkingLevel: 'high' })],
@@ -301,7 +302,7 @@ test('绑定新会话打开标准草稿并预填工作流命令', async () => {
     await flushAct()
     assert.deepEqual(h.log.standbyOpens.at(-1), {
       profileId: 'coder',
-      options: { cwd: '/tmp', appendText: '/workflow:runtime-wf ', dedupeToken: 'workflow:runtime-wf' },
+      options: { cwd: '/tmp', references: [workflowReference('runtime-wf', 'Runtime')] },
     })
     assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
   })
@@ -317,7 +318,7 @@ test('缺少 Profile 时仍打开标准新建草稿', async () => {
     await actClick(submitRunButton(drawer))
     await flushAct()
     assert.deepEqual(h.log.standbyOpens.at(-1), {
-      options: { cwd: '/tmp', appendText: '/workflow:profile-wf ', dedupeToken: 'workflow:profile-wf' },
+      options: { cwd: '/tmp', references: [workflowReference('profile-wf', 'Profile')] },
     })
     assert.deepEqual(h.log.screens, [])
     assert.equal(h.log.notices.length, 0)
@@ -523,12 +524,12 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     await flushAct(2)
     const drawer2 = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
     await actClick(exactButton(drawer2, '绑定新会话'))
-    assert.ok(drawer2.textContent?.includes('创建一个继承当前执行环境的新会话'))
+    assert.ok(drawer2.textContent?.includes('打开新会话草稿并附上此工作流'))
     await actClick(ui.container.querySelector<HTMLButtonElement>('button[data-action="bind-new-conversation"]')!)
     await flushAct()
     assert.deepEqual(h.log.standbyOpens.at(-1), {
       profileId: 'coder',
-      options: { nodeId: 'build-box', cwd: '/tmp', appendText: '/workflow:dir-wf ', dedupeToken: 'workflow:dir-wf' },
+      options: { nodeId: 'build-box', cwd: '/tmp', references: [workflowReference('dir-wf', '目录测试')] },
     })
     assert.equal(h.log.actions.some((a) => a.pluginId === 'core:conversations'), false)
     assert.deepEqual(h.log.screens, [])

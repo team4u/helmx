@@ -19,7 +19,7 @@ import { createChangesPlugin } from '../src/changes.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from '../src/workflow/actions.js'
-import { WORKFLOW_FORKED_CONTEXT_SECTION, WORKFLOW_REQUEST_META_KEY, WORKFLOW_REQUEST_SECTION_ID } from '../src/workflow/hooks.js'
+import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
 import { resolveActionId } from '../src/workflow/runs/index.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import {
@@ -252,11 +252,10 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   assert.equal(workflowUi.some((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow'), false)
 
   const workflowPicker = workflowUi.find((u) => u.surface === 'composer.completer' && (u.spec as { id?: string }).id === 'workflow-picker')
-  const workflowPickerSpec = workflowPicker?.spec as { trigger?: string; queryPrefix?: string; namespace?: { canonicalPrefix?: string; aliases?: string[] }; source?: { kind?: string; actionId?: string }; icon?: string }
-  assert.deepEqual(
-    workflowPickerSpec === undefined ? undefined : { trigger: workflowPickerSpec.trigger, queryPrefix: workflowPickerSpec.queryPrefix, namespace: workflowPickerSpec.namespace, source: workflowPickerSpec.source, icon: workflowPickerSpec.icon },
-    { trigger: '/', queryPrefix: 'workflow:', namespace: { label: { en: 'Workflows', 'zh-CN': '工作流' }, description: { en: 'Run a saved workflow', 'zh-CN': '运行已保存的工作流' }, aliases: ['flow', 'wf'], canonicalPrefix: 'workflow:', icon: 'workflow' }, source: { kind: 'action', actionId: 'complete_workflows' }, icon: 'workflow' },
-  )
+  assert.deepEqual(workflowPicker?.spec, {
+    id: 'workflow-picker', label: { en: 'Workflows', 'zh-CN': '工作流' }, icon: 'workflow', trigger: '@', priority: 90,
+    source: { kind: 'action', actionId: 'complete_workflows' },
+  })
 
   const chgActions = byId('builtin:changes')
   assert.ok(chgActions.get('inspect_workspace')?.idempotent === true && chgActions.get('inspect_workspace_file')?.idempotent === true)
@@ -281,35 +280,11 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   const script = 'export const meta = { name: "release", description: "发布流程" }\nreturn 1'
   const saved = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script })) as { created: boolean; workflow: { name: string; updatedAt: number; size: number; description?: string } }
   assert.ok(saved.created && saved.workflow.name === 'release' && saved.workflow.description === '发布流程' && saved.workflow.updatedAt > 0 && saved.workflow.size > 0)
-  const workflowInput = {
-    conversationId: 1,
-    input: { id: 'workflow-input', text: '/workflow:release 请使用测试环境', origin: 'human' as const, createdAt: 1 },
-  }
-  const transformedInput = await host.runHook('input', workflowInput)
-  assert.equal(transformedInput.action, 'transform')
-  assert.equal(
-    transformedInput.action === 'transform' ? (transformedInput.value.input.meta?.[WORKFLOW_REQUEST_META_KEY] as { name?: string; context?: string }).name : undefined,
-    'release',
-  )
-  assert.equal(
-    transformedInput.action === 'transform' ? (transformedInput.value.input.meta?.[WORKFLOW_REQUEST_META_KEY] as { context?: string }).context : undefined,
-    '请使用测试环境',
-  )
-  const beforeTurn = await host.runHook('before_turn', {
-    conversation: backend.getConversation(1), inputs: [transformedInput.action === 'transform' ? transformedInput.value.input : workflowInput.input],
-    tools: [], sections: [], messages: [],
-  })
-  assert.equal(beforeTurn.action, 'transform')
-  assert.match(beforeTurn.action === 'transform' ? beforeTurn.value.sections.find((section) => section.id === WORKFLOW_REQUEST_SECTION_ID)?.text ?? '' : '', /Input schema/)
-  await assertRejectsCode(
-    () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'release', conversationId: 1 }),
-    'workflow_confirmation_required',
-  )
   await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script }), 'workflow_already_exists')
   await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script, bogus: 1 }), 'validation_error')
 
-  const completions = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'complete_workflows', { query: 'workflow:发布' })) as { items: Array<{ label: string; insertText: string; hint?: string }> }
-  assert.deepEqual(completions.items, [{ id: 'workflow:release', label: 'release', insertText: '/workflow:release', hint: '发布流程', icon: 'workflow' }])
+  const completions = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'complete_workflows', { query: '发布' })) as { items: Array<{ label: string; insertText: string; hint?: string }> }
+  assert.deepEqual(completions.items, [{ id: 'release', label: 'release', insertText: '', hint: '发布流程', icon: 'workflow', reference: { provider: WORKFLOW_PLUGIN_ID, id: 'release', label: 'release', hint: '发布流程', icon: 'workflow', target: 'screen:builtin:workflow/library?wf=release' } }])
   const listed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as { workflows: Array<{ name: string; updatedAt: number; size: number }> }
   assert.ok(listed.workflows.length === 1 && listed.workflows[0]!.name === 'release' && listed.workflows[0]!.updatedAt > 0)
   const detail = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'get', { name: 'release' })) as { workflow: { name: string; script: string } }

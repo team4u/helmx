@@ -10,6 +10,7 @@ import {
   s,
   type AgentExecutionInfo,
   type AgentSpawnRequest,
+  type ContextReference,
   type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
@@ -22,6 +23,7 @@ import {
 } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import { canonicalJsonStringify, EFFORT_LEVELS } from './dsl/index.js'
+import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } from './runs/index.js'
 import { compactObj, subagentExecutionOf } from './runs/run-repository.js'
 
@@ -327,6 +329,7 @@ export const workflowToolInputSchema = s.object({
     s.string({ description: 'Script file path on the conversation node (relative paths resolve against conversation cwd)' }),
   ),
   name: s.optional(s.string({ description: 'Saved workflow name' })),
+  reference: WORKFLOW_REFERENCE_INPUT,
   skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
   label: s.optional(s.string({ description: 'Display label override' })),
   args: s.optional(s.unknown({ description: 'JSON input passed as args' })),
@@ -356,6 +359,7 @@ export interface WorkflowDispatchCoreDeps {
 }
 
 export interface WorkflowDispatchCallContext {
+  turnReferences?: ReadonlyArray<ContextReference>
   conversationId: number
   callId?: string
   signal?: AbortSignal
@@ -623,7 +627,7 @@ export async function executeSubagentDispatch(
 export async function executeWorkflowGraphDispatch(
   deps: Pick<WorkflowDispatchCoreDeps, 'workflows' | 'assertCanSpawn' | 'resolveBackground' | 'syncRunsDoc'>,
   args: Record<string, unknown>,
-  execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal'>,
+  execCtx: Pick<WorkflowDispatchCallContext, 'conversationId' | 'callId' | 'signal' | 'turnReferences'>,
 ): Promise<WorkflowGraphDispatchOutcome> {
   const { workflows, assertCanSpawn, resolveBackground, syncRunsDoc } = deps
   if (args['label'] !== undefined && (typeof args['label'] !== 'string' || args['label'].trim() === '')) {
@@ -681,6 +685,7 @@ export async function executeWorkflowGraphDispatch(
       script: args['script'] !== undefined ? String(args['script']) : undefined,
       scriptPath: args['scriptPath'] !== undefined ? String(args['scriptPath']) : undefined,
       name: args['name'] !== undefined ? String(args['name']) : undefined,
+      reference: args['reference'] !== undefined ? String(args['reference']) : undefined,
       skill: args['skill'] as Parameters<WorkflowService['run']>[0]['skill'],
       label: args['label'] !== undefined ? (args['label'] as string).trim() : undefined,
       args: args['args'],
@@ -688,7 +693,7 @@ export async function executeWorkflowGraphDispatch(
       resumeFromRunId: args['resumeFromRunId'] !== undefined ? String(args['resumeFromRunId']) : undefined,
       conversationId: execCtx.conversationId,
     }),
-    compactObj({ parentToolCallId: execCtx.callId, notifyParentOnSettle: backgroundChoice.background }),
+    compactObj({ parentToolCallId: execCtx.callId, notifyParentOnSettle: backgroundChoice.background, turnReferences: execCtx.turnReferences, signal: execCtx.signal }),
   )
   if (backgroundChoice.background) {
     syncRunsDoc?.()

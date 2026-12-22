@@ -142,7 +142,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
       'Reserve SubagentWorkflow for a fixed graph that genuinely needs parallel branches, staged gates, reusable saved runs, or checkpoint replay; a fixed sequence of steps alone is not a reason — do the steps in the current turn. Not for a single self-contained subtask (subagent) or open-ended peer negotiation (peer collaboration board when available). Read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
     ],
     description:
-      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront and genuinely needs parallelism, gates, reuse, or checkpoint replay (not merely a fixed sequence of steps). Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). ' +
+      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront and genuinely needs parallelism, gates, reuse, or checkpoint replay (not merely a fixed sequence of steps). Provide exactly one of script, scriptPath, name, reference (request approval for an @ workflow), or skill ({ skillId, path }) (or only resumeFromRunId to replay). ' +
       'Omit background by default: human conversations start in the background and return a started handle (not a completed result) with automatic settlement delivery, while automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true.',
     inputSchema: workflowToolInputSchema,
     structuredOutputSchema: workflowOutputSchema,
@@ -152,7 +152,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         const outcome = await executeWorkflowGraphDispatch(
           coreDeps,
           args as Record<string, unknown>,
-          compactObj({ conversationId: context.conversationId, callId: context.callId, signal: context.signal }),
+          compactObj({ conversationId: context.conversationId, callId: context.callId, signal: context.signal, turnReferences: context.turnReferences }),
         )
         if (outcome.kind === 'background') {
           return {

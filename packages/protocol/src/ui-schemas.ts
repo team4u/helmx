@@ -12,7 +12,6 @@ import {
   WORKBENCH_PANEL_PURPOSES,
   WORKBENCH_PANEL_WIDTHS,
   type CommandSpec,
-  type ComposerCompleterNamespaceSpec,
   type ComposerCompleterSpec,
   type ComposerCompletionItem,
   type ComposerCompletionSource,
@@ -44,9 +43,6 @@ export const UI_SPEC_PATTERNS = Object.freeze({
   markdownLanguage: /^[a-z0-9][a-z0-9-]{0,31}$/,
   completerDocName: /^[A-Za-z0-9._-]+$/,
   completerItemsField: /^[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$/,
-  completerQueryPrefix: /^[^\s/]{1,64}$/,
-  completerNamespaceAlias: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
-  completerNamespacePrefix: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:$/,
   slotOwnerPluginId: /^[A-Za-z0-9:_-]+$/,
   slotName: /^[A-Za-z0-9._-]+$/,
   screenParamKey: /^[A-Za-z0-9._-]+$/,
@@ -56,17 +52,6 @@ const SearchKeyword = TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1 
 const Keywords = TB.arr(SearchKeyword)
 const CompleterDocName = TB.pattern(UI_SPEC_PATTERNS.completerDocName)
 const CompleterItemsField = TB.pattern(UI_SPEC_PATTERNS.completerItemsField)
-const CompleterQueryPrefix = TB.pattern(UI_SPEC_PATTERNS.completerQueryPrefix)
-const CompleterNamespaceAlias = TB.pattern(UI_SPEC_PATTERNS.completerNamespaceAlias)
-const CompleterNamespacePrefix = TB.pattern(UI_SPEC_PATTERNS.completerNamespacePrefix)
-const LocalizedDisplayTextSchema = Type.Union([TB.nonEmpty, TB.strictObj({ en: TB.optNonEmpty, 'zh-CN': TB.optNonEmpty })])
-const ComposerCompleterNamespaceSchema = TB.strictObj({
-  label: LocalizedDisplayTextSchema,
-  description: TB.opt(LocalizedDisplayTextSchema),
-  aliases: TB.opt(TB.arr(CompleterNamespaceAlias, { minItems: 1 })),
-  canonicalPrefix: CompleterNamespacePrefix,
-  icon: TB.optNonEmpty,
-})
 const ScreenParamKey = TB.pattern(UI_SPEC_PATTERNS.screenParamKey, { minLength: 1 })
 
 const MarkReadSchema = TB.strictObj({
@@ -151,8 +136,6 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
   'tool.view': TB.obj({ replaceRow: TB.optBool, foldable: TB.optBool, toolNames: TB.arr(TB.nonEmpty, { minItems: 1 }) }),
   'composer.completer': TB.obj({
     trigger: TB.en(COMPOSER_COMPLETER_TRIGGERS),
-    queryPrefix: TB.opt(CompleterQueryPrefix),
-    namespace: TB.opt(ComposerCompleterNamespaceSchema),
     source: CompletionSourceSchema,
     purpose: TB.opt(TB.en(COMPOSER_COMPLETER_PURPOSES)),
   }),
@@ -194,13 +177,12 @@ type _UiLocks = [
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames'>>,
   AssertExact<Static<typeof CompletionSourceSchema>, ComposerCompletionSource>,
-  AssertExact<Static<typeof ComposerCompleterNamespaceSchema>, ComposerCompleterNamespaceSpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'queryPrefix' | 'namespace' | 'source' | 'purpose'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
   AssertExact<Static<typeof WorkbenchBadgeSchema>, WorkbenchPanelBadgeSpec>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
   AssertExact<Static<typeof SidebarBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['sidebar.item']>, Pick<SidebarItemSpec, 'badge'>>,
 ]
-const _assertUiLocks: _UiLocks = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+const _assertUiLocks: _UiLocks = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 void _assertUiLocks

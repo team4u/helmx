@@ -157,25 +157,9 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const query = token?.query ?? ''
 
   // ---- All in-scope sources (trigger + scope filter, stable priority desc) ----
-  const triggerSources = useMemo(
-    () => (trigger !== null ? completersForTrigger(completers, trigger, conversation, scopeTarget) : []),
-    [trigger, completers, conversation, scopeTarget],
-  )
-  const active = trigger === '@' || trigger === '#' || trigger === ':' || (
-    trigger === '/' && triggerSources.some((source) => {
-      const prefix = source.spec.queryPrefix
-      return typeof prefix === 'string' && query.toLowerCase().startsWith(prefix.toLowerCase())
-    })
-  )
   const sources = useMemo(
-    () => active
-      ? triggerSources.filter((source) => {
-          if (trigger !== '/') return true
-          const prefix = source.spec.queryPrefix
-          return typeof prefix === 'string' && query.toLowerCase().startsWith(prefix.toLowerCase())
-        })
-      : [],
-    [active, trigger, triggerSources, query],
+    () => trigger !== null && trigger !== '/' ? completersForTrigger(completers, trigger, conversation, scopeTarget) : [],
+    [trigger, completers, conversation, scopeTarget],
   )
   const hasSources = sources.length > 0
   const categories = useMemo(
@@ -232,7 +216,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   )
   const pluginDocs = usePluginDocsSubset(docKeys)
   const loadErrors = useLoadErrorsSubset(docErrorKeys)
-  const actions = useCatalogActions(active && actionSources.length > 0)
+  const actions = useCatalogActions(actionSources.length > 0)
 
   // ---- doc sources: trigger ensurePluginDoc on demand (values are read at
   // render time from pluginDocs) ----
@@ -410,7 +394,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
 
   // ---- Merge (pure render-time computation): preserve priority order across active sources ----
   return useMemo(() => {
-    if (token === null || !active) return EMPTY_SNAPSHOT
+    if (token === null || sources.length === 0) return EMPTY_SNAPSHOT
     if (mode === 'categories') {
       return {
         hasSources,
@@ -551,5 +535,5 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       loading,
       errors,
     }
-  }, [token, active, mode, query, conversationId, contextKey, hasSources, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
+  }, [token, mode, query, conversationId, contextKey, hasSources, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
 }

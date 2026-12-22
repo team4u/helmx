@@ -111,7 +111,7 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['markdown.codeBlock', { id: 'm1', languages: ['mermaid'] }, 'must declare a client component reference'],
     ['tool.view', { id: 'v1', toolNames: ['bash'], replaceRow: 'yes' }, 'replaceRow must be boolean value'],
     ['tool.view', { id: 'v2', toolNames: ['update_steps'], foldable: 'yes' }, 'foldable must be boolean value'],
-    ['composer.completer', { id: 'cp1', label: 'L', trigger: '/' }, "requires source"],
+    ['composer.completer', { id: 'cp1', label: 'L', trigger: '@' }, "requires source"],
     ['composer.completer', { id: 'cp1', label: 'L', trigger: '@', client: VALID_CLIENT, source: { kind: 'action', actionId: 'x' } }, 'disallows declaring client'],
     ['composer.completer', { id: 'cp1', label: 'L', trigger: '@', source: { kind: 'doc', name: 'items', itemsField: '__proto__' } }, 'safe top-level key'],
     ['workbench.panel', { id: 'w1', badge: { doc: 'stats', unknown: 1 } }, 'badge only allows'],

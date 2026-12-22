@@ -51,7 +51,7 @@ const ALLOWED_NON_ACTION_CORE_OPERATIONS: Readonly<Record<string, string>> = {
 
 const ALLOWED_BUILTIN_UI_ONLY_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:swarm.complete_board_members': 'Web composer @-mention completer helper',
-  'builtin:workflow.complete_workflows': 'Web Composer /workflow: name completer helper',
+  'builtin:workflow.complete_workflows': 'Web Composer saved-workflow reference picker',
   'builtin:steps.dismiss': 'Web live checklist banner UI dismiss state action',
   'builtin:tiers.replace': 'Web Model Tiers Center atomic full-table form save',
 }

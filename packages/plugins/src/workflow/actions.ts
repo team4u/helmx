@@ -4,15 +4,13 @@
 import {
   HelmxError,
   SCHEMA_PRIMITIVES,
-  isPlainObject,
   matchesSearchQuery,
   s,
   type HelmxPluginContext,
   type Infer,
-  type PluginSessionDocHandle,
   type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
-import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRequestSessionState, type WorkflowRunSummary } from '../contracts.js'
+import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import {
   InflightSubagentRegistry,
@@ -23,6 +21,7 @@ import {
   workflowOutputSchema,
   workflowToolInputSchema,
 } from './dispatch-core.js'
+import { WORKFLOW_REFERENCE_INPUT } from './references.js'
 import type { RunsProjection } from './projection.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
@@ -45,16 +44,6 @@ const switchModelPresentationMetaSchema = s.object({
 const RUN_ID_INPUT_SCHEMA = s.object({ runId: s.string({ description: 'Run ID' }) })
 const RUN_OUTPUT_SCHEMA = s.object({ run: s.anyObject() })
 const WORKFLOW_NAME_INPUT_SCHEMA = s.object({ name: s.string({ description: 'Saved workflow name' }) })
-const WORKFLOW_COMPLETION_INPUT_SCHEMA = s.object({
-  query: s.optional(s.string({ description: 'Slash-command query, including the workflow command prefix' })),
-  conversationId: s.optional(s.integer({ minimum: 1, description: 'Calling conversation ID supplied by Composer' })),
-  profileId: s.optional(s.string({ minLength: 1, description: 'Calling standby Profile ID supplied by Composer' })),
-})
-const WORKFLOW_COMPLETION_OUTPUT_SCHEMA = s.object({
-  items: s.array(s.object({
-    id: s.string(), label: s.string(), insertText: s.string(), hint: s.optional(s.string()), icon: s.optional(s.string()),
-  })),
-})
 const LIST_OUTPUT_SCHEMA = s.object({ workflows: s.array(s.anyObject()) })
 const GET_OUTPUT_SCHEMA = s.object({ workflow: s.anyObject() })
 const SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), workflow: s.anyObject() })
@@ -101,7 +90,8 @@ const RUNS_INPUT_SCHEMA = s.object({
 })
 
 const RUN_ACTION_INPUT_SCHEMA = s.object({
-  name: s.optional(s.string({ description: 'Saved workflow name (mutually exclusive with script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)' })),
+  name: s.optional(s.string({ description: 'Saved workflow name (mutually exclusive with reference / script / scriptPath / skill / preset / rerunFromRunId / resumeFromRunId)' })),
+  reference: WORKFLOW_REFERENCE_INPUT,
   script: s.optional(s.string({ description: 'Orchestration script source (inline)' })),
   scriptPath: s.optional(s.string({ description: 'Script file path on target node (relative paths resolve against conversation or standalone cwd; read via EnvFabric)' })),
   skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
@@ -116,7 +106,6 @@ const RUN_ACTION_INPUT_SCHEMA = s.object({
   cwd: s.optional(s.string({ description: 'Working directory for standalone runs (mutually exclusive with conversationId)' })),
   profileId: s.optional(s.string({ description: 'Profile ID for standalone runs (mutually exclusive with conversationId)' })),
   wait: s.optional(s.boolean({ description: 'Wait for the terminal state and return the latest run (failed/aborted throw)' })),
-  confirm: s.optional(s.boolean({ description: 'Required when launching a workflow selected through /workflow: after the user explicitly confirms the final arguments' })),
 })
 
 const PRESET_SAVE_INPUT_SCHEMA = s.object({
@@ -202,7 +191,6 @@ export interface WorkflowActionDeps {
   inflightSubagents?: InflightSubagentRegistry
   syncRunsDoc?: () => void
   projection?: Pick<RunsProjection, 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
-  workflowRequestDoc?: PluginSessionDocHandle<WorkflowRequestSessionState | null>
 }
 
 function assertConversationIdConsistent(inputConvId: number | undefined, contextConvId: number | undefined): void {
@@ -214,68 +202,6 @@ function assertConversationIdConsistent(inputConvId: number | undefined, context
       { inputConversationId: inputConvId, contextConversationId: contextConvId },
     )
   }
-}
-
-function stableJson(value: unknown): string {
-  if (value === undefined) return 'undefined'
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  if (isPlainObject(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
-  return JSON.stringify(value) ?? 'null'
-}
-
-async function hasConfirmedWorkflowAsk(
-  ctx: HelmxPluginContext, conversationId: number, inputId: string, workflowName: string, args: unknown,
-): Promise<boolean> {
-  const detail = await ctx.host.getConversationDetail(conversationId, { limit: 200, view: 'full' })
-  const inputIndex = detail.entries.findIndex((entry) =>
-    entry.kind === 'helmx.input' && isPlainObject(entry.data) && entry.data['id'] === inputId,
-  )
-  if (inputIndex < 0) return false
-  const latestHumanInputIndex = detail.entries.findLastIndex((entry) =>
-    entry.kind === 'helmx.input' && isPlainObject(entry.data) && entry.data['origin'] === 'human',
-  )
-  if (latestHumanInputIndex !== inputIndex) return false
-  const calls = new Map<string, { question: string }>()
-  const results = new Map<string, string>()
-  for (const entry of detail.entries.slice(inputIndex + 1)) {
-    if (!Array.isArray(entry.model)) continue
-    for (const message of entry.model) {
-      if (!isPlainObject(message)) continue
-      if (message['role'] === 'assistant' && Array.isArray(message['content'])) {
-        for (const block of message['content']) {
-          if (!isPlainObject(block) || block['type'] !== 'toolCall' || block['name'] !== 'ask_user' || typeof block['id'] !== 'string') continue
-          const input = block['arguments']
-          if (!isPlainObject(input) || !Array.isArray(input['questions'])) continue
-          const question = input['questions'][0]
-          if (input['questions'].length === 1 && isPlainObject(question) && question['type'] === 'confirm' && typeof question['question'] === 'string') {
-            calls.set(block['id'], { question: question['question'] })
-          }
-        }
-      }
-      if (message['role'] === 'toolResult' && message['toolName'] === 'ask_user' && message['isError'] !== true && typeof message['toolCallId'] === 'string') {
-        const content = message['content']
-        const text = typeof content === 'string'
-          ? content
-          : Array.isArray(content)
-            ? content.filter((part) => isPlainObject(part) && typeof part['text'] === 'string').map((part) => part['text']).join('\n')
-            : ''
-        results.set(message['toolCallId'], text)
-      }
-    }
-  }
-  for (const [callId, call] of [...calls.entries()].reverse()) {
-    const answerText = results.get(callId) ?? ''
-    if (!/(?:^|\n)- .*:\s*Yes\s*$/im.test(answerText)) continue
-    const marker = /<workflow_confirm>([\s\S]*?)<\/workflow_confirm>/.exec(call.question)
-    if (!marker) continue
-    try {
-      const confirmation = JSON.parse(marker[1]!) as { name?: unknown; args?: unknown }
-      if (Object.hasOwn(confirmation, 'args') && confirmation.name === workflowName && stableJson(confirmation.args) === stableJson(args ?? {})) return true
-    } catch {
-      continue
-    }
-  }
-  return false
 }
 
 export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowActionDeps): void {
@@ -291,32 +217,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     }
     return target
   }
-
-  ctx.action<Infer<typeof WORKFLOW_COMPLETION_INPUT_SCHEMA>, Infer<typeof WORKFLOW_COMPLETION_OUTPUT_SCHEMA>>({
-    id: 'complete_workflows',
-    description: 'List saved workflows for the Composer slash-command picker',
-    exposeToPrompt: false,
-    visibility: 'ui',
-    idempotent: true,
-    inputSchema: WORKFLOW_COMPLETION_INPUT_SCHEMA,
-    outputSchema: WORKFLOW_COMPLETION_OUTPUT_SCHEMA,
-    handler: (input) => {
-      const match = /^workflow:(.*)$/i.exec(input.query?.trim() ?? '')
-      if (match === null) return { items: [] }
-      const query = match[1]?.trim() ?? ''
-      const items = workflows.list()
-        .filter((workflow) => workflow.metadataError === undefined && matchesSearchQuery([workflow.name, workflow.description, workflow.whenToUse], query))
-        .slice(0, 50)
-        .map((workflow) => ({
-          id: `workflow:${workflow.name}`,
-          label: workflow.name,
-          insertText: `/workflow:${workflow.name}`,
-          ...(workflow.description !== undefined ? { hint: workflow.description } : {}),
-          icon: 'workflow',
-        }))
-      return { items }
-    },
-  })
 
   ctx.action({
     id: 'list',
@@ -449,27 +349,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
     },
     async handler(input, context) {
-      const { wait, confirm, ...request } = input
-      const targetConversationId = request.conversationId ?? context.conversationId
-      const pendingRequest = targetConversationId === undefined ? undefined : deps.workflowRequestDoc?.get(targetConversationId)
-      if (pendingRequest !== undefined && pendingRequest !== null && targetConversationId !== undefined) {
-        if (request.name !== pendingRequest.name || confirm !== true) {
-          throw new HelmxError('workflow_confirmation_required', `工作流「${pendingRequest.name}」必须先由用户明确确认最终参数后才能运行`, 409, {
-            conversationId: targetConversationId, name: pendingRequest.name,
-          })
-        }
-        deps.workflowRequestDoc?.delete(targetConversationId)
-        await deps.workflowRequestDoc?.flush()
-        if (!(await hasConfirmedWorkflowAsk(ctx, targetConversationId, pendingRequest.inputId, pendingRequest.name, request.args))) {
-          throw new HelmxError('workflow_confirmation_required', `工作流「${pendingRequest.name}」必须先由用户明确确认最终参数后才能运行`, 409, {
-            conversationId: targetConversationId, name: pendingRequest.name,
-          })
-        }
-      } else if (confirm === true) {
-        throw new HelmxError('workflow_confirmation_required', 'confirm:true 只能用于当前会话中已确认的 /workflow:<name> 请求', 409, {
-          conversationId: targetConversationId,
-        })
-      }
+      const { wait, ...request } = input
       if (request.label !== undefined && (typeof request.label !== 'string' || request.label.trim() === '')) {
         throw new HelmxError('validation_error', 'label 必须为非空字符串', 400, { label: request.label })
       }
@@ -481,7 +361,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         request.conversationId ??= context.conversationId
       }
       if (request.conversationId !== undefined) assertCanSpawn(request.conversationId)
-      const started = await workflows.run(request)
+      const started = await workflows.run(request, { turnReferences: context.turnReferences, signal: context.signal })
       syncRunsDoc?.()
       if (wait === true) {
         await workflows.wait(started.id)
@@ -672,7 +552,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const outcome = await executeWorkflowGraphDispatch(
         dispatchDeps,
         rest as Record<string, unknown>,
-        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal }),
+        compactObj({ conversationId: requireTargetConversationId(inputConvId, context.conversationId), signal: context.signal, turnReferences: context.turnReferences }),
       )
       return outcome.payload
     },

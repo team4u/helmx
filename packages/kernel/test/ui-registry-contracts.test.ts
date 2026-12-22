@@ -25,14 +25,9 @@ test('composer.completer & plugin.slot: valid sources/targets pass; disallowed c
   }
   ui.registerUi('p1', 'plugin.slot', { id: 'slot-ok', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } }, '/tmp/client-root')
   assert.equal(ui.listUi().length, 5)
-  throwsCode(() => ui.registerUi('p1', 'composer.completer', { id: 'bad-prefix-trigger', label: 'x', trigger: '@', queryPrefix: 'deploy:', source: { kind: 'action', actionId: 'complete' } }), 'invalid_ui_spec')
-  throwsCode(() => ui.registerUi('p1', 'composer.completer', { id: 'missing-prefix', label: 'x', trigger: '/', source: { kind: 'action', actionId: 'complete' } }), 'invalid_ui_spec')
-  throwsCode(() => ui.registerUi('p1', 'composer.completer', {
-    id: 'bad-namespace', label: 'x', trigger: '/', queryPrefix: 'workflow:',
-    namespace: { label: 'Workflow', canonicalPrefix: 'deploy:' }, source: { kind: 'action', actionId: 'complete' },
-  }), 'invalid_ui_spec')
 
   for (const [surface, spec, root, code] of [
+    ['composer.completer', { id: 'bad-trigger', label: 'L', trigger: '?', source: { kind: 'action', actionId: 'complete' } }, undefined, 'invalid_ui_spec'],
     ['composer.completer', { id: 'bad-label', trigger: '@', source: { kind: 'action', actionId: 'x' } }, undefined, 'invalid_ui_spec'],
     ['composer.completer', { id: 'bad-client', label: 'x', trigger: '@', source: { kind: 'action', actionId: 'x' }, client: { module: 'x.tsx', export: 'X' } }, undefined, 'invalid_ui_spec'],
     ['composer.completer', { id: 'bad-proto', label: 'x', trigger: '@', source: { kind: 'doc', name: 'items', itemsField: '__proto__' } }, undefined, 'invalid_ui_spec'],

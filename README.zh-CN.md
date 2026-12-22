@@ -73,7 +73,7 @@ helmx start
 | 把单个边界清晰的子任务交给独立助手 | `subagent`（[工作流手册](docs/plugins/workflow.md)） |
 | 多成员动态分工、互相审查与往返修改 | Swarm（`/skill:swarm`） |
 | 在主对话、工作树或 Swarm 中使用外部 ACP 编码代理（`claude-agent-acp` / `codex-acp` / `agy` / `grok` / 自定义 CLI） | `model: "acp/<id>/<modelId>"`（[外部 ACP 代理](docs/plugins/acp.md)） |
-| 固化可重复流水线、测试门禁与断点续跑 | JavaScript 工作流（`helmx workflows run`） |
+| 固化可重复流水线、测试门禁与断点续跑 | 在对话中 `@` 工作流或执行 `helmx workflows run`（[工作流说明](docs/plugins/workflow.md)） |
 | 按定时计划或外部 HTTP 事件自动触发 | Cron 与 Webhook（[触发器手册](docs/plugins/triggers.md)） |
 
 ## 免入站 SSH 的跨机器执行

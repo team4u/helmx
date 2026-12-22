@@ -266,6 +266,8 @@ export class KernelRuntime {
         assertIdle: (pluginId) => this.models.assertRuntimeProvidersIdle(pluginId),
       },
       host: createPluginHostBackend(this, this.svc.pluginSecrets),
+      currentTurnReferences: (id) => this.svc.tracker.currentRunInputs(id)
+        .flatMap((input) => input.origin === 'human' ? input.references ?? [] : []),
       docs: this.documentStore,
       sessionDocs: this.sessionDocStore,
       kv: this.kvStore,
