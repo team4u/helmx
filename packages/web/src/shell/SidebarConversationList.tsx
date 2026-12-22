@@ -818,7 +818,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const agentStandings = useMemo(() => buildAgentStandings(standingsInput), [standingsInput])
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates(standingsInput, lastCreatedProfileId), [standingsInput, lastCreatedProfileId])
-  const groupingDay = groupBy === 'date' ? new Date(Date.now()).setHours(0, 0, 0, 0) : undefined
+  const [groupingDay, setGroupingDay] = useState<number>()
+  useEffect(() => {
+    if (groupBy === 'date') setGroupingDay(new Date(Date.now()).setHours(0, 0, 0, 0))
+  }, [groupBy, effectiveViewedIds, allCards])
   const workingSet = useMemo(
     () => buildSidebarGroupedWorkingSet({ groupBy, cards: allCards, activeConversationIds, agentStandings, query: search, nowMs: groupingDay, t }),
     [groupBy, allCards, activeConversationIds, agentStandings, search, groupingDay, t],
