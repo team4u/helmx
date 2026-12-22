@@ -61,7 +61,10 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
   )
   const filteredProfiles = useMemo(() => filterProfiles(profiles, { query: filters.query, categoryTab: filters.activeTab }), [profiles, filters.query, filters.activeTab])
   const filteredTemplates = useMemo(() => filterTemplates(templates, templateQuery), [templates, templateQuery])
-  const notifyAndRefresh = (title: string, body: string) => { void refreshAssets(); notify(pushNotice, 'info', title, body) }
+  const notifyAndRefresh = (title: string) => {
+    void refreshAssets()
+    notify(pushNotice, 'success', title)
+  }
 
   const templatesBody = isTemplatesTab ? (
     filteredTemplates.length > 0 ? (
@@ -131,13 +134,13 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
         <>
           <ProfileDetailDialog
             profile={nav.selectedItem} isNew={nav.isCreating} open={!isTemplatesTab && nav.isDialogOpen} onClose={nav.close} inline={inlineDialog}
-            onSaved={(saved: Profile) => { notifyAndRefresh(t('profiles.notice.savedTitle'), t('profiles.notice.savedBody', { name: saved.name || saved.id })); nav.select(saved.id) }}
-            onDeleted={(id: string) => { notifyAndRefresh(t('profiles.notice.deletedTitle'), t('profiles.notice.deletedBody', { id })); nav.close() }}
+            onSaved={(saved: Profile) => { notifyAndRefresh(t('profiles.notice.saved', { name: saved.name || saved.id })); nav.select(saved.id) }}
+            onDeleted={(id: string) => { notifyAndRefresh(t('profiles.notice.deleted', { id })); nav.close() }}
           />
           <TemplateDetailDialog
             template={templateNav.selectedItem} isNew={templateNav.isCreating} open={isTemplatesTab && templateNav.isDialogOpen} onClose={templateNav.close} inline={inlineDialog}
-            onSaved={(saved: PromptTemplate) => { notifyAndRefresh(t('profiles.templates.notice.savedTitle'), t('profiles.templates.notice.savedBody', { label: saved.label })); templateNav.select(saved.id) }}
-            onDeleted={(id: string) => { notifyAndRefresh(t('profiles.templates.notice.deletedTitle'), t('profiles.templates.notice.deletedBody', { id })); templateNav.close() }}
+            onSaved={(saved: PromptTemplate) => { notifyAndRefresh(t('profiles.templates.notice.saved', { label: saved.label })); templateNav.select(saved.id) }}
+            onDeleted={(id: string) => { notifyAndRefresh(t('profiles.templates.notice.deleted', { id })); templateNav.close() }}
           />
         </>
       }

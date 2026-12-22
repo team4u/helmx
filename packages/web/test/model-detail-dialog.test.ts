@@ -194,8 +194,9 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
         await actType(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'sk-test-123456')
         await actClick(buttonByText(container, 'Save configuration')!)
         assert.ok(!container.textContent?.includes('Configuration saved') && container.querySelector('[role="status"]') === null)
-        const notices = store.getNotices()
-        assert.ok(notices.length === 1 && notices[0]?.level === 'info' && notices[0]?.title === 'Provider configuration updated' && /openai/.test(notices[0]?.body ?? ''))
+        assert.deepEqual(store.getNotices().map(({ level, title, body }) => ({ level, title, body })), [
+          { level: 'success', title: 'Saved provider configuration for OpenAI', body: undefined },
+        ])
       })
     })
   })

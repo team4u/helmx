@@ -217,8 +217,8 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
       assert.equal(reloads, 1)
       await actClick(buttonByText(container, 'Clear')!)
       assert.deepEqual(store.getNotices().map((n) => [n.level, n.title, n.body]), [
-        ['info', 'Configuration field reset', 'Endpoint restored to default'],
-        ['info', 'Secret cleared', 'Access token cleared'],
+        ['success', 'Restored Endpoint to its default', undefined],
+        ['success', 'Cleared Access token', undefined],
       ])
     }),
   )
