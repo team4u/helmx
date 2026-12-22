@@ -156,3 +156,24 @@
 /* The persistent stage host and its parking slots are layout-transparent in the inline pane and in the overlay dialog. */
 .right-stage-stage-slot, .right-stage-stage-host { display: contents; }
 .right-stage-tab-count-btn { flex-shrink: 0; }
+
+/* 桌面 PWA 沉浸式标题栏（manifest `display_override: window-controls-overlay`）：系统标题栏隐藏，窗口按钮叠在视口右上角。
+   贴顶的顶栏本体兼任窗口拖拽区，其内可交互元素必须显式 no-drag（否则点击会被当作拖动窗口），顶栏右侧内边距按
+   `titlebar-area-*` 给窗口按钮让位。整段仅在 WCO 生效时匹配：浏览器标签页、移动端以及用户在 `...` 菜单切回系统
+   标题栏时零残留。新增贴顶顶栏 / 横幅时须同步加入下方拖拽区与让位两组规则。 */
+@media (display-mode: window-controls-overlay) {
+  :root { --helmx-wco-controls-w: calc(100vw - env(titlebar-area-x, 0vw) - env(titlebar-area-width, 100vw)); }
+  .activity-rail, .sidebar-header, .workspace-tab-bar, .right-stage-tab-bar,
+  .helmx-main-stage:not(:has(> .workspace-tab-bar)) .helmx-primary-pane :is(.pane-topbar, .home-landing-skeleton-bar),
+  .app-loading-screen, .auth-gate, .connection-screen { -webkit-app-region: drag; app-region: drag; }
+  .activity-rail :is(button, a, input, .activity-rail-quick, .activity-rail-footer),
+  .sidebar-header :is(button, a, input),
+  :is(.workspace-tab-bar, .right-stage-tab-bar) :is(.helmx-tab-strip-item, button, a, input),
+  .helmx-primary-pane .pane-topbar :is(button, a, input, textarea, .pane-title),
+  :is(.app-loading-screen, .auth-gate, .connection-screen) :is(button, a, input, .helmx-card) { -webkit-app-region: no-drag; app-region: no-drag; }
+  .workspace-tab-bar { --tab-strip-h: max(36px, env(titlebar-area-height, 0px)); padding-right: calc(8px + var(--helmx-wco-controls-w)); }
+  .helmx-tab-strip.right-stage-tab-bar { padding-right: calc(8px + var(--helmx-wco-controls-w)); }
+  .helmx-main-stage:not(:has(> .workspace-tab-bar)) .helmx-primary-pane .pane-topbar { padding-right: calc(16px + var(--helmx-wco-controls-w)); }
+  .helmx-main-stage > .version-banner { padding-right: calc(16px + var(--helmx-wco-controls-w)); }
+  .helmx-main-stage > .helmx-card.hub-update-card { margin-right: calc(16px + var(--helmx-wco-controls-w)); }
+}

@@ -33,7 +33,7 @@ test('index.html 与 favicon.svg：移动端 viewport 安全区与明暗自适�
   assert.match(faviconSvg, /@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)/)
 })
 
-test('PWA 清单与 HTML 元数据：manifest、apple-touch-icon 及移动宿主声明契约', () => {
+test('PWA 清单与 HTML 元数据：manifest（桌面沉浸式标题栏）、apple-touch-icon 及移动宿主声明契约', () => {
   const indexHtml = readFileSync(join(WEB_ROOT, 'index.html'), 'utf8')
   for (const re of [
     /<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>/i,
@@ -50,7 +50,7 @@ test('PWA 清单与 HTML 元数据：manifest、apple-touch-icon 及移动宿主
   const { icons, ...meta } = manifest
   assert.deepEqual(meta, {
     id: '/', name: 'Helmx', short_name: 'Helmx', description: 'Helmx 主控台',
-    start_url: '/', scope: '/', display: 'standalone', orientation: 'any',
+    start_url: '/', scope: '/', display: 'standalone', display_override: ['window-controls-overlay', 'standalone'], orientation: 'any',
     background_color: '#f4f4f6', theme_color: '#1a1a1e',
   })
   assert.deepEqual(
