@@ -234,6 +234,17 @@ export const completerOutputSchema = s.object({
   })),
 })
 
+export const TOOL_BOARD_POST_LIMIT = 12
+export const TOOL_BOARD_BODY_BYTES = 384
+export const TOOL_BOARD_AUDIENCE_LIMIT = 8
+export const TOOL_WORKTREE_LIMIT = 4
+
+const detailWorktreeSchema = s.object({
+  memberName: s.string({ maxLength: 32 }), nodeId: s.string({ maxLength: 128 }),
+  worktreeId: s.string({ maxLength: 384 }), branch: s.string({ maxLength: 128 }), path: s.string({ maxLength: 256 }),
+  commitsAhead: s.optional(nonNegInt()),
+})
+
 export const swarmToolPresentationMetaSchema = s.object({
   groupId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
   groupTitle: s.optional(s.string({ minLength: 1, maxLength: 120 })),
@@ -244,7 +255,28 @@ export const swarmToolPresentationMetaSchema = s.object({
   aborted: s.optional(s.boolean()), model: s.optional(s.string({ minLength: 1, maxLength: 200 })),
   effort: s.optional(s.string({ minLength: 1, maxLength: 32 })),
   appliedMode: s.optional(s.enum(['live', 'restarted', 'idle'] as const)),
-  archived: s.optional(s.boolean()), retainedCount: s.optional(nonNegInt()),
+  activeWorkerCount: s.optional(nonNegInt()), maxWorkersPerGroup: s.optional(posInt()), remainingWorkerSlots: s.optional(nonNegInt()),
+  worktreeId: s.optional(s.string({ maxLength: 512 })),
+  postFrom: s.optional(s.string({ maxLength: 64 })),
+  postAudience: s.optional(s.array(s.string({ maxLength: 32 }), { maxItems: 33 })),
+  boardPosts: s.optional(s.array(s.object({
+    seq: posInt(), kind: s.enum(BOARD_POST_KINDS), from: s.string({ maxLength: 64 }),
+    to: s.array(s.string({ maxLength: 64 }), { maxItems: TOOL_BOARD_AUDIENCE_LIMIT }),
+    audienceCount: nonNegInt(), body: s.string({ maxLength: TOOL_BOARD_BODY_BYTES }), bodyTruncated: s.boolean(),
+  }), { maxItems: TOOL_BOARD_POST_LIMIT })),
+  nextSinceSeq: s.optional(posInt()), nextBeforeSeq: s.optional(posInt()),
+  chunkSeq: s.optional(posInt()), nextOffset: s.optional(posInt()),
+  groupStatus: s.optional(s.enum(['active', 'closed'] as const)),
+  headline: s.optional(s.string({ maxLength: 512 })),
+  activeWorkingMembers: s.optional(s.array(s.string({ maxLength: 32 }), { maxItems: 32 })),
+  nextArchivedBefore: s.optional(posInt()),
+  settled: s.optional(s.boolean()), pausedWakeupCount: s.optional(posInt()),
+  memberTitle: s.optional(s.string({ maxLength: 256 })), profileId: s.optional(s.string({ maxLength: 64 })),
+  memberStatus: s.optional(s.string({ maxLength: 64 })), doing: s.optional(s.string({ maxLength: 1024 })),
+  archived: s.optional(s.boolean()), closed: s.optional(s.boolean()), retainedCount: s.optional(nonNegInt()),
+  uncleanedCount: s.optional(nonNegInt()),
+  retainedWorktrees: s.optional(s.array(detailWorktreeSchema, { maxItems: TOOL_WORKTREE_LIMIT })),
+  uncleanedWorktrees: s.optional(s.array(detailWorktreeSchema, { maxItems: TOOL_WORKTREE_LIMIT })),
 })
 
 export type WorkerIdInput = Infer<typeof workerIdInputSchema>

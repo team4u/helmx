@@ -17,6 +17,7 @@ export function registerSwarmUi(ctx: HelmxPluginContext): void {
     toolNames: [...SWARM_TOOL_NAMES],
     replaceRow: true,
     client: { module: 'conversation.tsx', export: 'SwarmToolView' },
+    detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
   })
   ctx.ui.slot({
     id: 'swarm-active-tray',

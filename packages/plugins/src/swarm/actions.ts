@@ -5,7 +5,7 @@ import type { ConversationScope, HelmxPluginContext, MaybePromise, PluginActionC
 import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
   COORDINATOR_SCOPE, HISTORY_PARTICIPANT_SCOPE, PARTICIPANT_SCOPE, isMemberStandby, memberDisplayRef, readCallerPrincipal,
-  type BoardPost, type BoardViewDoc, type SwarmCoordinator,
+  type BoardPost, type BoardViewDoc, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
 } from './contracts.js'
 import * as Schemas from './action-schemas.js'
 import {
@@ -14,6 +14,7 @@ import {
 } from './actions-group.js'
 import { createWorkerHandlers, type DispatchInput, type InspectWorkerResult } from './actions-worker.js'
 import { createBoardHandlers } from './actions-board.js'
+import { truncateUtf8 } from './board-router.js'
 
 export {
   checkCoordinatorEligibility, ensureCoordinatorGroup, getInflightGroupCreation,
@@ -68,7 +69,20 @@ const groupMeta = (groupId: string, title: string): Record<string, unknown> => {
   return { groupId, ...(groupTitle ? { groupTitle } : {}) }
 }
 
+function workerCapacityMeta({ activeWorkerCount, maxWorkersPerGroup, remainingWorkerSlots }: Pick<Schemas.DispatchWorkerResult, 'activeWorkerCount' | 'maxWorkersPerGroup' | 'remainingWorkerSlots'>) {
+  return { activeWorkerCount, maxWorkersPerGroup, remainingWorkerSlots }
+}
+
+function detailWorktrees(worktrees: readonly (RetainedWorktreeInfo | UncleanedWorktreeInfo)[], redact: (value: string) => string) {
+  return worktrees.slice(0, Schemas.TOOL_WORKTREE_LIMIT).map((w) => ({
+    memberName: truncateUtf8(redact(w.memberName), 32), nodeId: truncateUtf8(redact(w.nodeId), 128), worktreeId: truncateUtf8(redact(w.worktreeId), 384),
+    branch: truncateUtf8(redact(w.branch), 128), path: truncateUtf8(redact(w.path), 256),
+    ...('commitsAhead' in w ? { commitsAhead: w.commitsAhead } : {}),
+  }))
+}
+
 export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: SwarmCoordinator): void {
+  const redact = (value: string) => ctx.host.redact(value)
   const guard = createSwarmDispatchGuard()
   const { createGroup, updateGroup, closeGroup, listGroups } = createGroupHandlers(ctx, coordinator, guard)
   const { dispatchWorker, abortWorker, switchWorkerModel, inspectWorker, archiveWorker } = createWorkerHandlers(ctx, coordinator, guard)
@@ -105,7 +119,9 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     inputSchema: Schemas.createGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
     handler: (input, c) => createGroup(input, c.conversationId, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) => `Created swarm group "${r.group.title}" (${r.groupId}, maxActiveWorkers=${r.maxWorkersPerGroup}).`,
-    projectPresentationMeta: (_i, r) => groupMeta(r.groupId, r.group.title),
+    projectPresentationMeta: (_i, r) => ({
+      ...groupMeta(r.groupId, r.group.title), activeWorkerCount: r.group.activeWorkerCount, maxWorkersPerGroup: r.maxWorkersPerGroup,
+    }),
   })
 
   registerTool({
@@ -114,7 +130,9 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.updateGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,
     handler: (input, c) => updateGroup(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => `Updated swarm group "${r.group.title}" (${r.groupId}).`,
-    projectPresentationMeta: (_i, r) => groupMeta(r.groupId, r.group.title),
+    projectPresentationMeta: (_i, r) => ({
+      ...groupMeta(r.groupId, r.group.title), activeWorkerCount: r.group.activeWorkerCount, maxWorkersPerGroup: r.maxWorkersPerGroup,
+    }),
   })
 
   registerTool({
@@ -123,7 +141,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) => `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
-    projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, memberName: r.name, workerConversationId: r.workerConversationId, seq: r.postSeq, wake: r.wake }),
+    projectPresentationMeta: (_i, r) => ({
+      groupId: r.groupId, memberName: r.name, workerConversationId: r.workerConversationId, seq: r.postSeq, wake: r.wake,
+      ...(r.worktreeId ? { worktreeId: truncateUtf8(redact(r.worktreeId), 512) } : {}), ...workerCapacityMeta(r),
+    }),
   })
 
   registerTool({
@@ -139,7 +160,9 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       }
       return base
     },
-    projectPresentationMeta: (_i, r) => ({ groupId: r.post.groupId, postKind: r.post.kind, seq: r.post.seq }),
+    projectPresentationMeta: (_i, { post }) => ({
+      groupId: post.groupId, postKind: post.kind, seq: post.seq, postFrom: post.from, postAudience: post.resolvedTargets, wake: post.wake,
+    }),
   })
 
   registerTool({
@@ -153,7 +176,26 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       ...(r.nextBeforeSeq !== undefined ? [`Continue with beforeSeq=${r.nextBeforeSeq}`] : []),
       ...r.posts.map(formatBoardPostLine),
     ].join('\n'),
-    projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, seq: r.headSeq, postCount: r.posts.length }),
+    projectPresentationMeta: (_i, r) => ({
+      groupId: r.groupId, seq: r.headSeq, postCount: r.posts.length,
+      ...(r.postChunk ? {
+        chunkSeq: r.postChunk.seq,
+        ...(r.postChunk.nextOffset !== undefined ? { nextOffset: r.postChunk.nextOffset } : {}),
+      } : {
+        boardPosts: r.posts.slice(0, Schemas.TOOL_BOARD_POST_LIMIT).map((post) => {
+          const to = post.to
+          const redacted = redact(post.body)
+          const body = truncateUtf8(redacted, Schemas.TOOL_BOARD_BODY_BYTES)
+          return {
+            seq: post.seq, kind: post.kind, from: truncateUtf8(redact(post.from), 64),
+            to: to.slice(0, Schemas.TOOL_BOARD_AUDIENCE_LIMIT).map((name) => truncateUtf8(redact(name), 64)),
+            audienceCount: to.length, body, bodyTruncated: body !== redacted || r.excerptedSeqs?.includes(post.seq) === true,
+          }
+        }),
+        ...(r.nextSinceSeq !== undefined ? { nextSinceSeq: r.nextSinceSeq } : {}),
+        ...(r.nextBeforeSeq !== undefined ? { nextBeforeSeq: r.nextBeforeSeq } : {}),
+      }),
+    }),
   })
 
   registerTool({
@@ -162,7 +204,14 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE, inputSchema: Schemas.boardStatusInputSchema, outputSchema: Schemas.boardStatusOutputSchema,
     handler: (input, c) => boardStatus(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatBoardStatusSummary(r),
-    projectPresentationMeta: (_i, r) => ({ ...groupMeta(r.group.id, r.group.title), seq: r.group.headSeq, postCount: r.posts.length }),
+    projectPresentationMeta: (_i, r) => ({
+      ...groupMeta(r.group.id, r.group.title), seq: r.group.headSeq, postCount: r.posts.length,
+      groupStatus: r.group.status, headline: truncateUtf8(redact(r.headline.text), 512),
+      activeWorkerCount: r.group.activeWorkerCount,
+      ...(r.group.maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup: r.group.maxWorkersPerGroup } : {}),
+      activeWorkingMembers: r.activeWorkingMembers,
+      ...(r.nextArchivedBefore !== undefined ? { nextArchivedBefore: r.nextArchivedBefore } : {}),
+    }),
   })
 
   registerTool({
@@ -182,7 +231,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       if (r.settled) return `Member @${r.name} (${ref}) was not running.`
       return `Member @${r.name} (${ref}) was not aborted (finished previous turn or entered a new turn and is still busy); inspect via swarm_board_status or call swarm_abort_worker again.`
     },
-    projectPresentationMeta: (_i, r) => ({ workerConversationId: r.workerConversationId, memberName: r.name, aborted: r.aborted }),
+    projectPresentationMeta: (_i, r) => ({
+      workerConversationId: r.workerConversationId, memberName: r.name, aborted: r.aborted, settled: r.settled,
+      ...(r.pausedWakeupCount !== undefined ? { pausedWakeupCount: r.pausedWakeupCount } : {}),
+    }),
   })
 
   registerTool({
@@ -206,7 +258,12 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     idempotent: true, scope: PARTICIPANT_SCOPE, inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.inspectWorkerOutputSchema,
     handler: (input, c) => inspectWorker(input, c.conversationId, readCallerPrincipal(c)),
     formatOutput: (_i, r) => formatInspectWorkerSummary(r),
-    projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, workerConversationId: r.conversationId, memberName: r.name }),
+    projectPresentationMeta: (_i, r) => ({
+      groupId: r.groupId, workerConversationId: r.conversationId, memberName: r.name, memberStatus: r.status,
+      memberTitle: truncateUtf8(redact(r.title), 256), profileId: r.profileId,
+      ...(r.doing !== null ? { doing: truncateUtf8(redact(r.doing), 1024) } : {}),
+      ...(r.worktreeId ? { worktreeId: truncateUtf8(redact(r.worktreeId), 512) } : {}),
+    }),
   })
 
   registerTool({
@@ -220,7 +277,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
         ? `Archived worker ${ref} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`
         : `Archived worker ${ref} (hold released; activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}); directory for @${r.uncleanedWorktree.memberName} (${r.uncleanedWorktree.worktreeId}, branch=${r.uncleanedWorktree.branch}) was kept because the node does not support process occupancy scanning. After verifying no process uses it, run cleanup_worktree({ worktreeId: ${JSON.stringify(r.uncleanedWorktree.worktreeId)}, deleteBranch: true, allowUnverifiedUsage: true }) or "helmx worktrees cleanup --worktree-id ${r.uncleanedWorktree.worktreeId} --delete-branch --allow-unverified-usage".`
     },
-    projectPresentationMeta: (_i, r) => ({ workerConversationId: r.workerConversationId, archived: r.archived }),
+    projectPresentationMeta: (_i, r) => ({
+      workerConversationId: r.workerConversationId, ...(r.name ? { memberName: r.name } : {}), archived: r.archived,
+      ...workerCapacityMeta(r), ...(r.uncleanedWorktree ? { uncleanedCount: 1, uncleanedWorktrees: detailWorktrees([r.uncleanedWorktree], redact) } : {}),
+    }),
   })
 
   registerTool({
@@ -238,7 +298,10 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       }
       return parts.join(' ')
     },
-    projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, retainedCount: r.retainedWorktrees.length }),
+    projectPresentationMeta: (_i, r) => ({
+      groupId: r.groupId, closed: r.closed, retainedCount: r.retainedWorktrees.length, retainedWorktrees: detailWorktrees(r.retainedWorktrees, redact),
+      uncleanedCount: r.uncleanedWorktrees?.length ?? 0, uncleanedWorktrees: detailWorktrees(r.uncleanedWorktrees ?? [], redact),
+    }),
   })
 
   ctx.action({

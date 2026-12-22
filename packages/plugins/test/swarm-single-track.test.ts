@@ -16,6 +16,7 @@ import {
   type ExternalMcpExtraActionsCapability, type ModelMcpReadinessCapability,
 } from '../src/contracts.js'
 import { synthesizeExternalProfileAllowActions } from '../src/external-mcp-allowlist.js'
+import type { ToolDetailProps } from '@helmx/protocol/browser'
 import { dispatchInputSchema } from '../src/swarm/action-schemas.js'
 import { createGroupHandlers, createSwarmDispatchGuard } from '../src/swarm/actions-group.js'
 import { createWorkerHandlers } from '../src/swarm/actions-worker.js'
@@ -387,6 +388,80 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   await clickBtn('.sw-tray-row button[aria-label*="Open @coder"], button.sw-tray-row[aria-label*="Open @coder"]')
   assert.deepEqual([openedConvDrawers, openedWorkbenches.length], [[42, 42, 42], 0])
   await React.act(async () => { root.unmount() })
+})
+
+test('Swarm tool details replay business facts and close before navigating to recorded targets', async (t) => {
+  ensureHappyDom()
+  t.onTestFinished(resetHappyDom)
+  const cacheDir = useTempDir(t, 'helmx-swarm-tool-detail-')
+  const { React, ReactDOMClient, HelmxPluginClient, modules } = await setupSwarmClientRuntime(cacheDir, ['conversation.tsx'])
+  const { SwarmToolDetail } = modules['conversation.tsx'] as { SwarmToolDetail: React.ComponentType<ToolDetailProps> }
+  const navigation: unknown[] = []
+  const clientCtx = makeSwarmClientCtx({
+    openConversationInSplit: (id) => { navigation.push(id) },
+    openWorkbench: (id, params) => { navigation.push([id, params]) },
+    callAction: async () => { assert.fail('historical details must not fetch the current board') },
+  })
+  const hostPort = makeSwarmClientHostPort({ convs: [], sessionDocs: new Map(), indexDoc: {
+    workers: [{ conversationId: 99, coordinatorConversationId: 10, groupId: 'grp_new', name: 'coder', profileId: 'assistant', createdAt: 1000 }],
+    groups: [{ id: 'grp_new', title: 'Current board', coordinatorConversationId: 10, status: 'active', headSeq: 99 }],
+  } })
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = ReactDOMClient.createRoot(host)
+  const render = async (toolName: string, input: unknown, presentationMeta?: Record<string, unknown>, status: ToolDetailProps['status'] = 'done') => {
+    await React.act(async () => root.render(React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: hostPort },
+      React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: clientCtx },
+        React.createElement(SwarmToolDetail, {
+          callId: 'call-detail', toolName, input, presentationMeta, conversationId: 10, status,
+          result: '{"groupId":"foreign","workerConversationId":99,"body":"raw-only"}', onClose: () => { navigation.push('close') },
+        })),
+    )))
+    assert.ok(!host.textContent?.includes('raw-only'))
+    return host.textContent ?? ''
+  }
+  const brief = `Run checks\n${'x'.repeat(110)}\nCheck <literal> text`
+  const dispatch = await render('swarm_dispatch_worker', { name: 'coder', prompt: brief, model: 'faux/faux-1', isolation: 'worktree' }, {
+    groupId: 'grp_old', workerConversationId: 42, memberName: 'coder', seq: 1, wake: false, worktreeId: 'code:/repo/worker',
+  })
+  for (const fact of [brief, '@coder #42', 'faux/faux-1', 'code:/repo/worker', 'Standby']) assert.ok(dispatch.includes(fact), fact)
+  await React.act(async () => host.querySelector('button')!.click())
+  assert.deepEqual(navigation, ['close', 42])
+
+  const original = 'Handoff ready\nSee <literal> text'
+  const post = await render('swarm_board_post', { to: ['all'], body: original }, {
+    groupId: 'grp_old', seq: 2, postKind: 'handoff', postFrom: 'coordinator', postAudience: ['coder', 'reviewer'], wake: false,
+  })
+  for (const fact of [original, 'all', '@coder, @reviewer', 'Handoff']) assert.ok(post.includes(fact), fact)
+
+  const read = await render('swarm_board_read', {}, {
+    groupId: 'grp_old', seq: 7, postCount: 3, boardPosts: [
+      { seq: 2, kind: 'handoff', from: 'coordinator', to: ['coder'], audienceCount: 1, body: original, bodyTruncated: false },
+      { seq: 4, kind: 'review', from: 'coder', to: ['coordinator'], audienceCount: 1, body: 'Review excerpt…', bodyTruncated: true },
+    ],
+  })
+  for (const fact of ['#2', '#4', original, 'Review excerpt…', 'Showing 2 of 3', 'Message excerpt']) assert.ok(read.includes(fact), fact)
+  await React.act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Open message #4 on the board"]')!.click())
+  assert.deepEqual(navigation, ['close', 42, 'close', ['groups', { groupId: 'grp_old', postSeq: 4 }]])
+
+  for (const [toolName, input, meta, expected] of [
+    ['swarm_create_group', { objective: 'Shared goal' }, { groupId: 'grp_old', groupTitle: 'Old board' }, 'Shared goal'],
+    ['swarm_update_group', { title: 'Updated board' }, { groupId: 'grp_old', groupTitle: 'Updated board' }, 'Updated board'],
+    ['swarm_board_status', {}, { groupId: 'grp_old', groupStatus: 'closed', headline: 'Old status snapshot' }, 'Old status snapshot'],
+    ['swarm_abort_worker', {}, { memberName: 'coder', aborted: true, settled: false }, 'worker still settling'],
+    ['swarm_switch_worker_model', { model: 'tier/coder' }, { memberName: 'coder', model: 'faux/faux-2', appliedMode: 'live' }, 'faux/faux-2'],
+    ['swarm_inspect_worker', {}, { memberName: 'coder', doing: 'Was writing tests' }, 'Was writing tests'],
+    ['swarm_archive_worker', {}, { memberName: 'coder', archived: true }, 'Archived'],
+    ['swarm_close_group', { summary: 'Delivered first draft' }, { groupId: 'grp_old', closed: true, retainedCount: 1 }, 'Delivered first draft'],
+  ] as const) assert.ok((await render(toolName, input, { ...meta })).includes(expected), toolName)
+
+  const fragment = await render('swarm_board_read', {}, { groupId: 'grp_old', chunkSeq: 4, postCount: 0, nextOffset: 32768 })
+  assert.ok(fragment.includes('32768') && !fragment.includes('No messages returned'))
+  await render('swarm_dispatch_worker', { name: 'coder', prompt: brief })
+  assert.ok(host.querySelector('button') === null, 'old records without a member ID must not link to the current member')
+  const error = await render('swarm_board_read', {}, { groupId: 'grp_old', boardPosts: [] }, 'error')
+  assert.equal(error, '')
+  await React.act(async () => root.unmount())
 })
 
 test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: swarm provides worker session_open and coordinator turn_constraint with MCP projection and zero load_skill/run_action', async (t) => {

@@ -527,7 +527,9 @@ test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model
 
   for (const forbidden of [
     { groupId: 'grp_1', posts: [] }, { groupId: 'grp_1', recentEntries: [] },
-    { groupId: 'grp_1', post: { seq: 1 } }, { groupId: 'grp_1', retainedWorktrees: [] },
+    { groupId: 'grp_1', post: { seq: 1 } },
+    { boardPosts: [{ seq: 1, kind: 'brief', from: 'coordinator', to: ['author'], audienceCount: 1, body: 'x'.repeat(1024), bodyTruncated: false }] },
+    { retainedWorktrees: [{ memberName: 'author', nodeId: 'local', worktreeId: 'local:/repo', branch: 'topic', path: '/repo', commitsAhead: 1, raw: {} }] },
   ]) assert.throws(() => validateOrThrow(swarmToolPresentationMetaSchema, forbidden, 'heavy field forbidden'))
 
   const jsonOnlyProps = {

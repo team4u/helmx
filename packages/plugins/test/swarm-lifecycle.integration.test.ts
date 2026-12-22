@@ -26,7 +26,7 @@ import {
   useSharedSwarmEnv, waitSwarmIdle, type SwarmTestEnv,
 } from './helpers/swarm-integration-env.js'
 import {
-  COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, WORKER_TAG,
+  COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
   type BoardPost, type BoardViewDoc, type SwarmIndexDoc,
 } from '../src/swarm.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
@@ -354,20 +354,28 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(JSON.stringify((await kernel.conversations.getConversationDetail(coord.id, { limit: 30 })).entries).includes('Post-close subagent check completed.'))
     })
 
-    test('swarm-int16: all 11 swarm_* tools emit bounded presentationMeta alongside full structuredOutput, and compiled SwarmToolView reads presentationMeta directly', async (t) => {
+    test('swarm-int16: all 11 swarm_* tools preserve model results and emit bounded details from the execution', async (t) => {
       const env = getEnv()
       const { kernel } = env.app
       const coord = await env.createCoord('Meta Coord')
+      const toolView = kernel.plugins.listUi().find((u) => u.pluginId === SWARM_PLUGIN_ID && u.surface === 'tool.view')
+      assert.deepEqual(toolView?.spec, {
+        id: 'swarm-tool-trace', toolNames: [...SWARM_TOOL_NAMES], replaceRow: true,
+        client: { module: 'conversation.tsx', export: 'SwarmToolView' },
+        detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
+      })
       const checkTool = async <TOut>(toolName: string, input: Record<string, unknown>, expectedMeta: (out: TOut) => Record<string, unknown>): Promise<TOut> => {
         const res = await execSwarmDerived<TOut>(kernel, toolName, input, coord.id)
         validateOrThrow(swarmToolPresentationMetaSchema, res.presentationMeta, `${toolName} meta`)
-        assert.deepEqual(res.presentationMeta, expectedMeta(res.structuredOutput))
+        for (const [key, value] of Object.entries(expectedMeta(res.structuredOutput))) {
+          assert.deepEqual(res.presentationMeta[key], value, `${toolName}.${key}`)
+        }
         return res.structuredOutput
       }
 
       const created = await checkTool<{ groupId: string; group: { title: string } }>(
         'swarm_create_group', { title: 'Presentation Squad', objective: 'Separate structuredOutput from UI meta' },
-        (o) => ({ groupId: o.groupId, groupTitle: 'Presentation Squad' }),
+        (o) => ({ groupId: o.groupId, groupTitle: 'Presentation Squad', activeWorkerCount: 0 }),
       )
       const groupId = created.groupId
       assert.equal(created.group.title, 'Presentation Squad')
@@ -376,26 +384,40 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       setSwarmRoleResponses(env.faux, { alpha: doneSteps('Alpha completed task', 'Worker alpha settled'), coordinator: [fauxAssistantMessage('Coordinator noted')] })
       const dispatched = await checkTool<{ workerConversationId: number; name: string; postSeq: number }>(
         'swarm_dispatch_worker', { groupId, name: 'alpha', prompt: 'Inspect meta separation', isolation: 'inherit' },
-        (o) => ({ groupId, memberName: 'alpha', workerConversationId: o.workerConversationId, seq: o.postSeq, wake: true }),
+        (o) => ({ groupId, memberName: 'alpha', workerConversationId: o.workerConversationId, seq: o.postSeq, wake: true, activeWorkerCount: 1 }),
       )
       const workerId = dispatched.workerConversationId
       assert.equal(dispatched.name, 'alpha')
       await waitSwarmIdle(kernel, workerId, coord.id)
 
-      const longBody = `Detailed handoff payload ${'x'.repeat(2048)}`
-      const posted = await checkTool<{ post: BoardPost }>('swarm_board_post', { groupId, to: ['alpha'], kind: 'handoff', wake: false, body: longBody }, (o) => ({ groupId, postKind: 'handoff', seq: o.post.seq }))
+      const longBody = `Detailed handoff payload\n${'界'.repeat(2048)}`
+      const posted = await checkTool<{ post: BoardPost }>('swarm_board_post', { groupId, to: ['alpha'], kind: 'handoff', wake: false, body: longBody }, (o) => ({ groupId, postKind: 'handoff', seq: o.post.seq, postFrom: 'coordinator', postAudience: ['alpha'], wake: false }))
       assert.equal(posted.post.body, longBody)
-      assert.ok((await checkTool<{ posts: BoardPost[]; headSeq: number }>('swarm_board_read', { groupId, limit: 20 }, (o) => ({ groupId, seq: o.headSeq, postCount: o.posts.length }))).posts.length >= 2)
-      const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: o.posts.length }))
+      const read = await execSwarmDerived<{ posts: BoardPost[]; headSeq: number }>(kernel, 'swarm_board_read', { groupId, limit: 20 }, coord.id)
+      validateOrThrow(swarmToolPresentationMetaSchema, read.presentationMeta, 'swarm_board_read meta')
+      assert.ok(read.structuredOutput.posts.length >= 2)
+      assert.equal(read.presentationMeta.postCount, read.structuredOutput.posts.length)
+      const snapshots = read.presentationMeta.boardPosts as Array<{ seq: number; body: string; bodyTruncated: boolean }>
+      assert.deepEqual(snapshots.map((post) => post.seq), read.structuredOutput.posts.map((post) => post.seq))
+      const excerpt = snapshots.find((post) => post.seq === posted.post.seq)!
+      assert.equal(excerpt.bodyTruncated, true)
+      assert.ok(excerpt.body.startsWith('Detailed handoff payload\n界'))
+      assert.ok(read.output.includes(longBody), 'model output keeps full body')
+      const empty = await execSwarmDerived(kernel, 'swarm_board_read', { groupId, q: 'no-such-board-message' }, coord.id)
+      assert.deepEqual(empty.presentationMeta.boardPosts, [])
+      const chunk = await execSwarmDerived(kernel, 'swarm_board_read', { groupId, seqs: [posted.post.seq], postOffset: 0 }, coord.id)
+      assert.equal(chunk.presentationMeta.chunkSeq, posted.post.seq)
+      assert.equal(chunk.presentationMeta.boardPosts, undefined)
+      const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: o.posts.length, groupStatus: 'active', headline: o.headline.text }))
       assert.ok(statusRes.members.length === 1 && Array.isArray(statusRes.posts))
 
       await env.waitIdle(workerId)
-      const aborted = await checkTool<{ aborted: boolean; settled: boolean }>('swarm_abort_worker', { workerConversationId: workerId }, () => ({ workerConversationId: workerId, memberName: 'alpha', aborted: false }))
+      const aborted = await checkTool<{ aborted: boolean; settled: boolean }>('swarm_abort_worker', { workerConversationId: workerId }, () => ({ workerConversationId: workerId, memberName: 'alpha', aborted: false, settled: true }))
       assert.deepEqual({ aborted: aborted.aborted, settled: aborted.settled }, { aborted: false, settled: true })
       assert.equal((await checkTool<{ model: string }>('swarm_switch_worker_model', { workerConversationId: workerId, model: 'faux/faux-2' }, () => ({ workerConversationId: workerId, memberName: 'alpha', model: 'faux/faux-2', appliedMode: 'idle' }))).model, 'faux/faux-2')
-      assert.ok(Array.isArray((await checkTool<{ recentEntries: unknown[] }>('swarm_inspect_worker', { workerConversationId: workerId }, () => ({ groupId, workerConversationId: workerId, memberName: 'alpha' }))).recentEntries))
-      assert.equal((await checkTool<{ archived: boolean }>('swarm_archive_worker', { workerConversationId: workerId }, () => ({ workerConversationId: workerId, archived: true }))).archived, true)
-      assert.equal((await checkTool<{ closed: boolean }>('swarm_close_group', { groupId }, () => ({ groupId, retainedCount: 0 }))).closed, true)
+      assert.ok(Array.isArray((await checkTool<{ recentEntries: unknown[]; status: string; title: string }>('swarm_inspect_worker', { workerConversationId: workerId }, (o) => ({ groupId, workerConversationId: workerId, memberName: 'alpha', memberStatus: o.status, memberTitle: o.title }))).recentEntries))
+      assert.equal((await checkTool<{ archived: boolean }>('swarm_archive_worker', { workerConversationId: workerId }, () => ({ workerConversationId: workerId, memberName: 'alpha', archived: true, activeWorkerCount: 0 }))).archived, true)
+      assert.equal((await checkTool<{ closed: boolean }>('swarm_close_group', { groupId }, () => ({ groupId, closed: true, retainedCount: 0, uncleanedCount: 0 }))).closed, true)
 
       const actionStatus = await env.boardStatus(groupId, coord.id)
       assert.deepEqual({ id: actionStatus.group.id, status: actionStatus.group.status }, { id: groupId, status: 'closed' })

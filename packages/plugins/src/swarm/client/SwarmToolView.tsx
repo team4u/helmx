@@ -4,10 +4,9 @@
 import { useMemo, type ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { Badge, ModelBadge, StatusLight, TimelineRow, formatDurationMs, resolveLocalizedText, type HelmxLocale, type StatusLightTone } from '@helmx/ui'
-import { usePluginContext, usePluginDoc, usePluginLocale, useToolActivity } from '@helmx/plugin-client'
-import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
-import { isPlainObject, resolveConversationBoardLink } from './board-model.ts'
-import { extractSwarmPresentationMeta, resolveSwarmToolClickTarget, resolveSwarmToolFacts, type SwarmToolFacts } from './model-tool-view.ts'
+import { usePluginContext, usePluginDoc, usePluginLocale, useToolActivity, truncateText } from '@helmx/plugin-client'
+import type { SwarmIndexDoc } from './models.ts'
+import { extractSwarmPresentationMeta, resolveSwarmToolNavigation, resolveSwarmToolFacts, type SwarmToolFacts } from './model-tool-view.ts'
 import { useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
 
@@ -28,14 +27,14 @@ function buildTraceSummary(facts: SwarmToolFacts, locale: HelmxLocale): string {
   const parts: string[] = []
   switch (facts.toolName) {
     case 'swarm_create_group':
-    case 'swarm_update_group': if (facts.groupTitle) parts.push(facts.groupTitle); break
+    case 'swarm_update_group': if (facts.groupTitle) parts.push(truncateText(facts.groupTitle, 80)); break
     case 'swarm_dispatch_worker':
       if (facts.memberName) parts.push(`@${facts.memberName}`)
       if (facts.taskExcerpt) parts.push(facts.taskExcerpt)
       break
     case 'swarm_board_post':
-      if (facts.postKind && facts.postKind in C.POST_KIND_LABELS) parts.push(C.postKindLabel(facts.postKind, locale))
-      if (facts.postTargets?.length) parts.push(`-> ${facts.postTargets.map((t) => (t === 'all' || t === 'coordinator' ? t : `@${t}`)).join(', ')}`)
+      if (facts.postKind) parts.push(C.postKindLabel(facts.postKind, locale))
+      if (facts.postTargets?.length) parts.push(`-> ${facts.postTargets.slice(0, 4).map((t) => (t === 'all' || t === 'coordinator' ? t : `@${t}`)).join(', ')}`)
       if (facts.taskExcerpt) parts.push(facts.taskExcerpt)
       break
     case 'swarm_board_read': if (facts.postCount !== undefined) parts.push(C.tracePostCount(facts.postCount, locale)); break
@@ -55,23 +54,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale(), index = usePluginDoc<SwarmIndexDoc>('index')
   const meta = extractSwarmPresentationMeta(props)
   const facts = useMemo(() => resolveSwarmToolFacts(props.toolName, props.input, meta), [props.toolName, props.input, meta])
-  const viewerConvId = props.conversationId ?? ctx.conversationId
-
-  const targetGroupId = useMemo(() => {
-    if (typeof meta?.['groupId'] === 'string' && meta['groupId']) return meta['groupId']
-    if (isPlainObject(props.input) && typeof props.input['groupId'] === 'string' && props.input['groupId']) return props.input['groupId']
-    return resolveConversationBoardLink(viewerConvId, index)?.groupId
-  }, [meta, props.input, viewerConvId, index])
-
-  const memberLookup = useMemo(() => {
-    const byName = new Map<string, number>()
-    if (targetGroupId && Array.isArray(index?.workers)) {
-      for (const w of index.workers) if (w?.groupId === targetGroupId && typeof w.name === 'string' && w.name && typeof w.conversationId === 'number' && !byName.has(w.name)) byName.set(w.name, w.conversationId)
-    }
-    return (name: string): number | undefined => byName.get(name)
-  }, [index, targetGroupId])
-
-  const clickTarget = useMemo(() => resolveSwarmToolClickTarget(facts, { memberLookup }), [facts, memberLookup])
+  const clickTarget = resolveSwarmToolNavigation(facts, ctx, { index, conversationId: props.conversationId ?? ctx.conversationId })
   const isRunning = props.status === 'running', isError = props.status === 'error' || props.isError === true
   useToolActivity(props.callId, isRunning)
   const nowMs = useElapsedNowMs(isRunning)
@@ -88,11 +71,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
 
   const navigation = clickTarget !== undefined ? {
     label: [title, displaySummary, seqBadge, clickTarget.kind === 'member' && facts.memberName ? C.traceOpenMemberLabel(facts.memberName, locale) : C.traceOpenWorkbenchLabel(locale)].filter(Boolean).join(' · '),
-    onClick: () => {
-      if (clickTarget.kind === 'member') { ctx.openConversationInSplit(clickTarget.conversationId); return }
-      const focusParams: Record<string, unknown> = { ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}), ...(facts.seq !== undefined ? { postSeq: facts.seq } : {}) }
-      ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, Object.keys(focusParams).length > 0 ? focusParams : undefined)
-    },
+    onClick: clickTarget.open,
   } : undefined
 
   return (
