@@ -5,17 +5,18 @@ import {
   useAuthConnection,
   useConversationBackgroundSlice,
   useConversations,
+  useHelmxSelector,
   useGroupedUi,
   useLocationTargets,
   usePluginDocsSubset,
-  usePlugins,
-  useProfilesSlice,
   useRightStage,
   useStoreActions,
   useUiPreferences,
 } from '../lib/store-context.js'
+import type { HelmxZustandState } from '../lib/helmx-store.js'
 import {
-  buildAttentionModel,
+  collectAttentionTrees,
+  summarizeAttentionTrees,
   buildScreenEntriesAttention,
   collectMobileNavAttentionDocs,
   collectViewedConversationIds,
@@ -35,15 +36,33 @@ export interface GlobalAttentionValue {
   background: ConversationBackgroundIndex
 }
 
+type AttentionTreeInput = Parameters<typeof collectAttentionTrees>[0]
+const attentionTreesByCatalog = new WeakMap<AttentionTreeInput['conversations'], {
+  input: AttentionTreeInput
+  trees: ReturnType<typeof collectAttentionTrees>
+}>()
+
+function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeof collectAttentionTrees> {
+  const { conversations, plugins } = state.live
+  const { profiles } = state.profilesSlice
+  const background = state.conversationBackground.snapshot.byConversation
+  const cached = attentionTreesByCatalog.get(conversations)
+  if (cached?.input.background === background && cached.input.profiles === profiles && cached.input.plugins === plugins) return cached.trees
+  const input = { conversations, background, profiles, plugins }
+  const trees = collectAttentionTrees(input)
+  attentionTreesByCatalog.set(conversations, { input, trees })
+  return trees
+}
+
+export const useAttentionTrees = () => useHelmxSelector(selectAttentionTrees)
+
 export function useGlobalAttention(): GlobalAttentionValue {
   const { authenticated } = useAuthConnection()
   const { primaryTarget, rightTarget } = useLocationTargets()
   const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
-  const conversations = useConversations()
-  const plugins = usePlugins()
-  const { profiles } = useProfilesSlice()
+  const trees = useAttentionTrees()
   const { ensurePluginDoc } = useStoreActions()
   const background = snapshot.byConversation
 
@@ -57,8 +76,8 @@ export function useGlobalAttention(): GlobalAttentionValue {
     [primaryTarget, rightTarget, rightStage, activeModal],
   )
   const indicator = useMemo(
-    () => buildAttentionModel({ conversations, background, profiles, plugins, viewedConversationIds }),
-    [conversations, background, profiles, plugins, viewedConversationIds],
+    () => summarizeAttentionTrees(trees, background, viewedConversationIds),
+    [trees, background, viewedConversationIds],
   )
   return { indicator, background, viewedConversationIds }
 }

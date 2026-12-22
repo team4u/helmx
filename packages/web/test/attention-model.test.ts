@@ -25,7 +25,7 @@ import {
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
 import { useScreenSidebarSlot } from '../src/shell/screen-sidebar-slot-context.js'
 import { useMobileNavAttention } from '../src/shell/use-attention-indicator.js'
-import { buildOverviewCards, overviewBucketCounts } from '../src/overview/overview-model.js'
+import { buildOverviewCards, overviewBucketCounts, projectViewedOverviewCards } from '../src/overview/overview-model.js'
 import { selectRecentConversationsForPalette } from '../src/shell/shortcuts-model.js'
 import { actClick, flushMacrotask, mockMatchMedia, mustQuery, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchJson, withFetchStub } from './helpers/fetch-stub.js'
@@ -109,6 +109,22 @@ const workflowViewsStore = (overrides: { primaryTarget?: TestStoreOverrides['pri
 
 const railButtons = (html: string) => html.match(/<button[^>]*class="rail-btn rail-space-btn[^"]*"[^>]*>[\s\S]*?<\/button>/g) ?? []
 const quickBtnHtml = (html: string) => html.match(/<button[^>]*class="rail-btn rail-quick-btn[^"]*"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ''
+
+test('viewing a completed conversation only changes that overview card, and model calls read fresh background activity', () => {
+  const conversations = [conv(1, 'done', { unread: true }), conv(2, 'idle'), conv(3, 'working')]
+  const background = new Map<number, { active: boolean; summary: string }>()
+  const input = { conversations, background, profiles: [], plugins: [], t: enT }
+  const cards = buildOverviewCards(input)
+  assert.equal(projectViewedOverviewCards(cards, new Set([2])), cards)
+  const viewed = projectViewedOverviewCards(cards, new Set([1]))
+  assert.deepEqual(viewed.map(({ root, bucket }) => [root.id, bucket]), [[3, 'running'], [2, 'quiet'], [1, 'quiet']])
+  assert.equal(viewed[0], cards.find(({ root }) => root.id === 3))
+  assert.equal(cards.find(({ root }) => root.id === 1)?.bucket, 'unread_done')
+
+  assert.equal(buildAttentionModel(input).runningCount, 1)
+  background.set(2, { active: true, summary: 'Active' })
+  assert.equal(buildAttentionModel(input).runningCount, 2)
+})
 
 test('aggregateAttentionTrees: rollup, boundaries, honest summaries, recency ties, helmx silence, and viewed collection', () => {
   const trees = aggregate([

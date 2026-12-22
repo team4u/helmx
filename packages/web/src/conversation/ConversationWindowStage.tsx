@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { KeepAliveBoundary } from '@helmx/ui'
 import { useConversations, useStoreActions } from '../lib/store-context.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
@@ -11,7 +11,7 @@ import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
 
 export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number }
 
-function ConversationWindowFrame({ conversationId, visible }: { conversationId: number; visible: boolean }) {
+const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible }: { conversationId: number; visible: boolean }) {
   const { loadConversationDetail } = useStoreActions()
   const dirtySink = useActivityFrameLifecycle({ frameDirtyKey: `conversation-window:${conversationId}`, conversationId, visible, loadConversationDetail })
   return (
@@ -21,14 +21,15 @@ function ConversationWindowFrame({ conversationId, visible }: { conversationId: 
       </KeepAliveBoundary>
     </ConversationDirtySinkContext.Provider>
   )
-}
+})
 
 export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
   const conversations = useConversations()
   const [windows, setWindows] = useState<ReadonlyArray<ConversationWindowEntry>>([])
   const catalogLoadedRef = useRef(false)
-  const busyIdsRef = useRef(busyConversationIds(conversations))
-  busyIdsRef.current = busyConversationIds(conversations)
+  const busyIds = useMemo(() => busyConversationIds(conversations), [conversations])
+  const busyIdsRef = useRef(busyIds)
+  busyIdsRef.current = busyIds
 
   useLayoutEffect(() => {
     if (activeConversationId !== null) setWindows((cur) => touchConversationWindows(cur, activeConversationId, limit, busyIdsRef.current))

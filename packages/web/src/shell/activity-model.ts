@@ -13,7 +13,7 @@ import type { PluginActivityLike } from '../lib/live-state.js'
 import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
-import { aggregateAttentionTrees, composeHonestTreeSummary } from './attention-model.js'
+import { collectAttentionTrees, composeHonestTreeSummary, resolveViewedAttentionBucket, type AttentionTreeAggregate } from './attention-model.js'
 import { collectEnabledPluginIds, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { collectExcludedScreenItemIds, collectScreenActivityDocs, resolveScreenActivityItems, type ScreenActivityDocRef } from './screen-status-model.js'
 import { targetToWorkspaceTabKey, type ConversationTabStatus, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
@@ -148,7 +148,9 @@ export function collectGlobalActivityDocRefs(
   return collectScreenActivityDocs(screens.filter((s) => enabled.has(s.pluginId)))
 }
 
-export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): GlobalActivitySummary {
+export function buildGlobalActivitySummary(
+  input: BuildGlobalActivityInput, attentionTrees: ReadonlyArray<AttentionTreeAggregate> = collectAttentionTrees(input),
+): GlobalActivitySummary {
   const { conversations, background, profiles, plugins, screens, pluginDocs, locale, t } = input
   const viewedConvs = input.viewedConversationIds ?? EMPTY_VIEWED_CONVS
   const viewedScreens = input.viewedScreenTargets ?? EMPTY_VIEWED_SCREENS
@@ -159,14 +161,15 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
   const existingConvIds = new Set(conversations.map((c) => c.id))
   const items: GlobalActivityItem[] = []
 
-  for (const agg of aggregateAttentionTrees({ conversations, background, profiles, plugins, viewedConversationIds: viewedConvs })) {
-    if (!agg.bucket) continue
+  for (const agg of attentionTrees) {
+    const attentionBucket = resolveViewedAttentionBucket(agg, viewedConvs)
+    if (attentionBucket === null) continue
     const { root, members } = agg
-    if (root.ownedBy === 'helmx' && agg.bucket !== 'needs_attention') continue
+    if (root.ownedBy === 'helmx' && attentionBucket !== 'needs_attention') continue
     const statusTone: ActiveActivityStatusTone =
-      agg.bucket === 'needs_attention'
+      attentionBucket === 'needs_attention'
         ? agg.hasError ? 'failed' : 'blocked'
-        : agg.bucket === 'unread_done'
+        : attentionBucket === 'unread_done'
           ? 'done'
           : members.some((m) => m.status === 'working') ? 'working' : 'background'
     const bucket = resolveActivityBucket(statusTone)

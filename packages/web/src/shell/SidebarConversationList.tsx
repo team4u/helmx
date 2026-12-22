@@ -44,6 +44,7 @@ import { conversationsApi } from '../lib/api.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
@@ -54,6 +55,7 @@ import {
   buildSidebarGroupedWorkingSet,
   hasConversationRowActions,
   loadSidebarGroupBy,
+  projectViewedOverviewCards,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
   saveSidebarGroupBy,
@@ -120,8 +122,6 @@ export interface SidebarConversationListProps {
 }
 
 interface SidebarRowContext {
-  store: SidebarStoreView
-  viewedConversationIds: ReadonlySet<number>
   batchMode: boolean
   readConversationCache: (id: number) => { detail?: ConversationDetail; live?: ConversationLive }
   onTitleDraftChange: (next: string) => void
@@ -137,7 +137,8 @@ interface SidebarRowContext {
   onToggleSelect: (conversationId: number, shiftKey?: boolean) => void
 }
 
-const EMPTY_DESCENDANT_SLICE: SidebarOverviewDescendantsSlice = Object.freeze({ visible: [], hiddenCount: 0, hasCollapsibleQuiet: false })
+const EMPTY_DESCENDANTS: ReadonlyArray<OverviewDescendant> = []
+const EMPTY_VIEWED_IDS: ReadonlySet<number> = new Set()
 const EMPTY_EXPANDED_IDS: number[] = []
 const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 
@@ -274,9 +275,11 @@ function SidebarHoverPreviewContent({
 }
 
 const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendantRow({
-  descendant, ctx, selectable, rootConversationId, renaming, titleDraft, renamePending, located,
+  descendant, navigation, viewedConversationIds, ctx, selectable, rootConversationId, renaming, titleDraft, renamePending, located,
 }: {
   descendant: OverviewDescendant
+  navigation: Parameters<typeof getConversationPresence>[0]
+  viewedConversationIds: ReadonlySet<number>
   ctx: SidebarRowContext
   selectable: boolean
   rootConversationId: number
@@ -286,8 +289,8 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   located: boolean
 }): ReactNode {
   const { t } = useWebLocale()
-  const { store, viewedConversationIds, batchMode } = ctx
-  const presence = getConversationPresence(store, descendant.conv.id)
+  const { batchMode } = ctx
+  const presence = getConversationPresence(navigation, descendant.conv.id)
   const { titleText, anchor: chipAnchor, status } = buildConversationDescendantModel(descendant, viewedConversationIds, t)
   const renamable = isConversationRenamable(descendant.conv)
   const subtreeCount = descendant.subtreeDescendantCount ?? 0
@@ -376,11 +379,18 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
 })
 
 const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
-  card, descendantSlice, expanded, ctx, hideProfileMeta = false, hideNodeMeta = false, profileAmbiguous = false,
+  card, visibleDescendants, descendantNavigation, viewedConversationIds, active, split, navClassSuffix, branchActive,
+  expanded, ctx, hideProfileMeta = false, hideNodeMeta = false, profileAmbiguous = false,
   selected, renamingId, titleDraft, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
-  descendantSlice: SidebarOverviewDescendantsSlice
+  visibleDescendants: ReadonlyArray<OverviewDescendant>
+  descendantNavigation?: Parameters<typeof getConversationPresence>[0]
+  viewedConversationIds: ReadonlySet<number>
+  active: boolean
+  split: boolean
+  navClassSuffix: string
+  branchActive: boolean
   expanded: boolean
   ctx: SidebarRowContext
   hideProfileMeta?: boolean
@@ -394,12 +404,9 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   locatedConversationId: number | null
 }): ReactNode {
   const { t } = useWebLocale()
-  const { store, viewedConversationIds, batchMode } = ctx
-  const rootPresence = getConversationPresence(store, card.root.id)
-  const hasActiveDescendant = card.descendants.some((d) => { const p = getConversationPresence(store, d.conv.id); return p.inPrimary || p.inSplit })
-  const isBranchActive = !rootPresence.active && !rootPresence.splitSecondary && hasActiveDescendant
+  const { batchMode } = ctx
   const { titleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } = buildConversationTreeItemModel(card, viewedConversationIds, t)
-  const primaryTargetId = resolveSidebarOverviewPrimaryTarget(card, descendantSlice.visible)
+  const primaryTargetId = resolveSidebarOverviewPrimaryTarget(card, visibleDescendants)
 
   const isRenamingRoot = renamingId === card.root.id
   const isLocatedRoot = locatedConversationId === card.root.id
@@ -513,7 +520,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   } else if (card.bucket === 'running') {
     statusSummaryText = card.root.status === 'working' ? t('status.running') : (card.summaryText || t('status.running'))
     // The sidebar stays quiet: the status light, elapsed time and attention facts are stable; live activity reads in the tray, overview and conversation.
-    if (card.root.status !== 'working' && card.summaryText && (card.backgroundActive || descendantSlice.visible.length === 0)) {
+    if (card.root.status !== 'working' && card.summaryText && (card.backgroundActive || visibleDescendants.length === 0)) {
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={card.summaryText}>{card.summaryText}</span>)
     }
   } else {
@@ -602,12 +609,12 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             data-swipe-ignore={swipeEnabled ? 'true' : undefined}
             data-located={isLocatedRoot ? 'true' : undefined}
             quiet={card.bucket === 'quiet'}
-            active={rootPresence.active}
-            split={rootPresence.splitSecondary}
+            active={active}
+            split={split}
             selected={selected}
             located={isLocatedRoot}
             renaming={isRenamingRoot}
-            className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
+            className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${navClassSuffix}${branchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
             style={swipeUi !== null ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` } : undefined}
             {...rowHandlers}
             {...contextMenu.triggerProps}
@@ -647,7 +654,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             titleClassName="nav-item-label"
             triggerProps={{
               ...buttonHandlers,
-              'aria-current': !batchMode && rootPresence.active ? 'page' : undefined,
+              'aria-current': !batchMode && active ? 'page' : undefined,
               'aria-pressed': batchMode ? selected : undefined,
               'aria-label': batchMode ? batchToggleLabel(titleText, t) : undefined,
               disabled: batchMode && !selectable,
@@ -686,12 +693,14 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
         </div>
       </Tooltip>
 
-      {descendantSlice.visible.length > 0 && (
+      {descendantNavigation !== undefined && (
         <div className="sidebar-overview-descendants">
-          {descendantSlice.visible.map((descendant) => (
+          {visibleDescendants.map((descendant) => (
             <SidebarWorkingSetDescendantRow
               key={descendant.conv.id}
               descendant={descendant}
+              navigation={descendantNavigation}
+              viewedConversationIds={viewedConversationIds}
               ctx={ctx}
               selectable={selectable}
               rootConversationId={card.root.id}
@@ -791,10 +800,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
     return store.rightTarget?.kind === 'conversation' ? store.rightTarget.conversationId : null
   }, [store.focusedPanel, store.rightOpen, store.primaryTarget, store.rightTarget])
 
-  const allCards = useMemo(
-    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, viewedConversationIds: effectiveViewedIds, t }),
-    [effectiveConversations, background, store.profiles, store.plugins, effectiveViewedIds, t],
+  const baseCards = useMemo(
+    () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t }),
+    [effectiveConversations, background, store.profiles, store.plugins, t],
   )
+  const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示
   const profileAmbiguous = useMemo(() => new Set(allCards.filter((c) => !c.automated).map((c) => c.root.profileId)).size > 1, [allCards])
   const archivedCount = useMemo(
@@ -808,9 +818,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const agentStandings = useMemo(() => buildAgentStandings(standingsInput), [standingsInput])
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates(standingsInput, lastCreatedProfileId), [standingsInput, lastCreatedProfileId])
+  const groupingDay = groupBy === 'date' ? new Date(Date.now()).setHours(0, 0, 0, 0) : undefined
   const workingSet = useMemo(
-    () => buildSidebarGroupedWorkingSet({ groupBy, cards: allCards, activeConversationIds, agentStandings, query: search, t }),
-    [groupBy, allCards, activeConversationIds, agentStandings, search, t],
+    () => buildSidebarGroupedWorkingSet({ groupBy, cards: allCards, activeConversationIds, agentStandings, query: search, nowMs: groupingDay, t }),
+    [groupBy, allCards, activeConversationIds, agentStandings, search, groupingDay, t],
   )
   const cardGroups = workingSet.groups
   const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, { persistKey: 'sidebar-collapsed-groups', tier: 'local' })
@@ -829,7 +840,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const orderedRenderedRootIds = useMemo(() => renderedRoots.map((c) => c.id), [renderedRoots])
   const selectableIdSet = useMemo(() => new Set(batch.selectableIds), [batch.selectableIds])
 
-  const handleToggleSelectWithShift = useCallback((id: number, shiftKey = false) => {
+  const handleToggleSelectWithShift = useStableCallback((id: number, shiftKey = false) => {
     if (shiftKey && lastBatchAnchorIdRef.current !== null && lastBatchAnchorIdRef.current !== id) {
       for (const tid of resolveShiftRangeIds(orderedRenderedRootIds, lastBatchAnchorIdRef.current, id, selectableIdSet)) {
         if (!batch.selectedIds.has(tid)) batch.toggleSelect(tid)
@@ -839,7 +850,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     batch.toggleSelect(id)
     lastBatchAnchorIdRef.current = id
-  }, [orderedRenderedRootIds, selectableIdSet, batch])
+  })
 
   const handleToggleGroupSelect = useCallback((groupCards: ReadonlyArray<OverviewCard>) => {
     const ids = groupCards.map((c) => c.root.id).filter((id) => selectableIdSet.has(id))
@@ -875,6 +886,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const descendantSlicesByRoot = useMemo(() => {
     const map = new Map<number, SidebarOverviewDescendantsSlice>()
     for (const card of renderedCards) {
+      if (card.directDescendants.length === 0) continue
       map.set(card.root.id, resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(card.root.id), activeConversationIds, query: search }))
     }
     return map
@@ -912,6 +924,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setTitleDraft(conv.title)
   }, [holdUnreadForDoubleClick])
 
+  const { pushNotice } = store
   const handleCommitRename = useCallback(async (conv: ConversationSummary) => {
     if (renamePendingId === conv.id) return
     const next = titleDraftRef.current.trim()
@@ -919,15 +932,15 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setRenamePendingId(conv.id)
     try {
       await conversationsApi.patch(conv.id, { title: next })
-      store.pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationRenamed'), body: next })
+      pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationRenamed'), body: next })
       setRenamingId((cur) => (cur === conv.id ? null : cur))
       releaseHeldUnread(conv.id)
     } catch (err) {
-      store.pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.renameFailed'), body: err instanceof Error ? err.message : String(err) })
+      pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.renameFailed'), body: err instanceof Error ? err.message : String(err) })
     } finally {
       setRenamePendingId((cur) => (cur === conv.id ? null : cur))
     }
-  }, [renamePendingId, releaseHeldUnread, store, t])
+  }, [renamePendingId, releaseHeldUnread, pushNotice, t])
 
   const handleCancelRename = useCallback((convId: number) => {
     pendingRestoreFocusConvIdRef.current = convId
@@ -944,21 +957,21 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const handleSwipeArchive = useCallback(async (conv: ConversationSummary) => {
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, getConversation: externalStore?.getConversationSummary, pushNotice: store.pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, getConversation: externalStore?.getConversationSummary, pushNotice, t })
     } catch (err) {
-      store.pushNotice({ type: 'notification', level: 'error', title: t('conv.row.archiveFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
+      pushNotice({ type: 'notification', level: 'error', title: t('conv.row.archiveFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }
-  }, [externalStore, store, t])
+  }, [externalStore, pushNotice, t])
 
   const handleSwipeTogglePin = useCallback(async (conv: ConversationSummary) => {
     const nextPinned = !conv.pinned
     try {
       await conversationsApi.patch(conv.id, { pinned: nextPinned })
-      store.pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conv.title || t('conv.labelWithId', { id: conv.id }) })
+      pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conv.title || t('conv.labelWithId', { id: conv.id }) })
     } catch (err) {
-      store.pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.pinFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
+      pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.pinFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }
-  }, [store, t])
+  }, [pushNotice, t])
 
   const scrollRowIntoView = useCallback((targetId: number, focusButton: boolean) => {
     const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${targetId}"]`)
@@ -1016,12 +1029,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }, [activeConversationIds, focusedConversationId, allCards, cardGroups, activeCollapsedKeys, expandedCardIds, workingSet.searchActive, store, t, toggleGroupCollapsed, setExpandedCardIdList, scrollRowIntoView])
 
   const rowCtx = useMemo<SidebarRowContext>(() => ({
-    store, viewedConversationIds: effectiveViewedIds, batchMode: batch.batchMode, readConversationCache,
+    batchMode: batch.batchMode, readConversationCache,
     onTitleDraftChange: setTitleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
     onCancelRename: handleCancelRename, onSwipeArchive: handleSwipeArchive, onSwipeTogglePin: handleSwipeTogglePin,
     onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit,
     onToggleExpanded: toggleCardExpanded, onToggleSelect: handleToggleSelectWithShift,
-  }), [store, effectiveViewedIds, batch.batchMode, readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, toggleCardExpanded, handleToggleSelectWithShift])
+  }), [batch.batchMode, readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, toggleCardExpanded, handleToggleSelectWithShift])
 
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
   const groupByOptions: ReadonlyArray<{ value: SidebarGroupBy; label: string; icon: string }> = [
@@ -1304,23 +1317,35 @@ export function SidebarConversationList({ store, background, viewedConversationI
                 }
               >
                 <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
-                  {group.cards.map((card) => (
-                    <SidebarWorkingSetTreeItem
-                      key={card.root.id}
-                      card={card}
-                      descendantSlice={descendantSlicesByRoot.get(card.root.id) ?? EMPTY_DESCENDANT_SLICE}
-                      expanded={expandedCardIds.has(card.root.id)}
-                      ctx={rowCtx}
-                      hideProfileMeta={groupBy === 'profile'}
-                      hideNodeMeta={groupBy === 'node'}
-                      profileAmbiguous={profileAmbiguous}
-                      selected={batch.selectedIds.has(card.root.id)}
-                      renamingId={renamingId}
-                      titleDraft={titleDraft}
-                      renamePending={renamePendingId !== null && (renamePendingId === card.root.id || card.descendants.some((d) => d.conv.id === renamePendingId))}
-                      locatedConversationId={locatedConversationId}
-                    />
-                  ))}
+                  {group.cards.map((card) => {
+                    const rootPresence = getConversationPresence(store, card.root.id)
+                    const visibleDescendants = descendantSlicesByRoot.get(card.root.id)?.visible ?? EMPTY_DESCENDANTS
+                    const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
+                    const branchActive = !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
+                    return (
+                      <SidebarWorkingSetTreeItem
+                        key={card.root.id}
+                        card={card}
+                        visibleDescendants={visibleDescendants}
+                        descendantNavigation={visibleDescendants.length > 0 ? store : undefined}
+                        viewedConversationIds={usesViewedIds ? effectiveViewedIds : EMPTY_VIEWED_IDS}
+                        active={rootPresence.active}
+                        split={rootPresence.splitSecondary}
+                        navClassSuffix={presenceNavClassSuffix(rootPresence)}
+                        branchActive={branchActive}
+                        expanded={expandedCardIds.has(card.root.id)}
+                        ctx={rowCtx}
+                        hideProfileMeta={groupBy === 'profile'}
+                        hideNodeMeta={groupBy === 'node'}
+                        profileAmbiguous={profileAmbiguous}
+                        selected={batch.selectedIds.has(card.root.id)}
+                        renamingId={renamingId}
+                        titleDraft={titleDraft}
+                        renamePending={renamePendingId !== null && (renamePendingId === card.root.id || card.descendants.some((d) => d.conv.id === renamePendingId))}
+                        locatedConversationId={locatedConversationId}
+                      />
+                    )
+                  })}
                 </WorkingSetList>
               </WorkingSetSection>
             )

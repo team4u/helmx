@@ -112,6 +112,7 @@ export const useWorkspaceTabs = (): WorkspaceTabsControllerState => useHelmxSele
 export const useRightTabMeta = () => useHelmxSelector((state) => state.rightTabMeta)
 export const useSidebarCollapsed = (): boolean => useHelmxSelector((s) => s.nav.sidebarCollapsed)
 export const useFocusMode = (): boolean => useHelmxSelector((s) => s.nav.focusMode)
+export const useRightOpen = (): boolean => useHelmxSelector((s) => s.nav.rightOpen)
 export const useRightStage = (): RightStageState => useHelmxSelector((s) => s.nav.rightStage)
 export const useRememberedRightDrafts = () => useHelmxSelector((s) => s.rememberedRightDrafts)
 export const useRememberedRightConversationIds = (): ReadonlyArray<number> => useHelmxSelector((s) => s.rememberedRightConversationIds)

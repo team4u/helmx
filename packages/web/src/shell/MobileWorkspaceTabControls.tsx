@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Button,
   DropdownMenuItem,
@@ -16,6 +16,7 @@ import {
   useConversations,
   useFocusMode,
   useGroupedUi,
+  useHelmxSelector,
   useHomeLandingPending,
   useLocationTargets,
   usePlugins,
@@ -58,16 +59,10 @@ export function MobileWorkspaceTabControls({
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const homeLandingPending = useHomeLandingPending()
   const focusMode = useFocusMode()
-  const { primaryTarget, rightOpen } = useLocationTargets()
-  const rightStage = useRightStage()
-  const workspaceTabs = useWorkspaceTabs()
-  const conversations = useConversations()
-  const plugins = usePlugins()
-  const groupedUi = useGroupedUi()
-  const { profiles } = useProfilesSlice()
+  const canShowSwitcher = isMobileViewport && !homeLandingPending
+  const showTopbarTabButton = useHelmxSelector((s) => canShowSwitcher && !hideTopbarTabCount && s.workspaceTabs.strip.tabs.length > 0)
   const actions = useStoreActions()
-  const { locale, t } = useWebLocale()
-  const activitySummary = useGlobalActivity()
+  const { t } = useWebLocale()
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isControlled = controlledOpen !== undefined
@@ -81,19 +76,91 @@ export function MobileWorkspaceTabControls({
     },
     [isControlled, onOpenChangeProp],
   )
+  useEffect(() => {
+    if (!canShowSwitcher && switcherOpen) setSwitcherOpen(false)
+  }, [canShowSwitcher, switcherOpen, setSwitcherOpen])
+
+  const mobileTabButton = useMemo(
+    () => showTopbarTabButton ? <MobileWorkspaceTabCount open={switcherOpen} onOpenChange={setSwitcherOpen} /> : null,
+    [showTopbarTabButton, switcherOpen, setSwitcherOpen],
+  )
+  const topbarTrailing = useMemo<ReactNode>(() => {
+    if (!focusMode) return mobileTabButton
+    const exitLabel = t('shell.focusMode.exit')
+    const exitButton = (
+      <Button
+        variant="secondary"
+        size="sm"
+        className="focus-mode-exit-btn"
+        icon={<HelmxIcon name="minimize-2" size={13} />}
+        aria-label={exitLabel}
+        title={t('shell.focusMode.exitWithShortcut', { shortcut: formatAltShiftShortcut('F') })}
+        data-testid="focus-mode-exit-btn"
+        onClick={() => actions.setFocusMode(false)}
+      >
+        <span className="pane-action-label">{exitLabel}</span>
+      </Button>
+    )
+    return mobileTabButton === null ? exitButton : <>{exitButton}{mobileTabButton}</>
+  }, [focusMode, mobileTabButton, actions, t])
+
+  return (
+    <ScreenTopbarTrailingContext.Provider value={topbarTrailing}>
+      {children}
+      {canShowSwitcher && (
+        <MobileWorkspaceTabSwitcher
+          open={switcherOpen}
+          onOpenChange={setSwitcherOpen}
+          pendingActivityOpenRef={pendingActivityOpenRef}
+          portalContainer={portalContainer}
+          inlineDialog={inlineDialog}
+        />
+      )}
+    </ScreenTopbarTrailingContext.Provider>
+  )
+}
+
+function MobileWorkspaceTabCount({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }): ReactNode {
+  const { tabs, activeKey } = useWorkspaceTabs().strip
+  const activitySummary = useGlobalActivity()
+  const { t } = useWebLocale()
+  const status = resolveTabsButtonStatusLight(resolveBackgroundTabsStatusLight(tabs, activeKey), activitySummary)
+  const label = t('shell.tabs.mobileSwitcherAria', { count: tabs.length })
+  return (
+    <TabCountButton
+      count={tabs.length}
+      statusTone={status?.statusTone}
+      statusLabel={status?.statusLabel}
+      active={open}
+      ariaLabel={label}
+      title={label}
+      className="mobile-workspace-tab-btn"
+      onClick={() => onOpenChange(true)}
+    />
+  )
+}
+
+function MobileWorkspaceTabSwitcher({ open: switcherOpen, onOpenChange: setSwitcherOpen, pendingActivityOpenRef, portalContainer, inlineDialog }: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  pendingActivityOpenRef: RefObject<boolean>
+  portalContainer?: HTMLElement | null
+  inlineDialog?: boolean
+}): ReactNode {
+  const focusMode = useFocusMode()
+  const { primaryTarget, rightOpen } = useLocationTargets()
+  const rightStage = useRightStage()
+  const workspaceTabs = useWorkspaceTabs()
+  const conversations = useConversations()
+  const plugins = usePlugins()
+  const groupedUi = useGroupedUi()
+  const { profiles } = useProfilesSlice()
+  const actions = useStoreActions()
+  const { locale, t } = useWebLocale()
   const pendingCloseKeysRef = useRef<Set<string> | null>(null)
   const { tabs, activeKey } = workspaceTabs.strip
   const tabCount = tabs.length
   const prevSnapRef = useRef({ activeKey, count: tabCount })
-  const canShowSwitcher = isMobileViewport && !homeLandingPending
-  const showTopbarTabButton = canShowSwitcher && !hideTopbarTabCount && tabCount > 0
-
-  useEffect(() => {
-    if (!canShowSwitcher && switcherOpen) {
-      pendingCloseKeysRef.current = null
-      setSwitcherOpen(false)
-    }
-  }, [canShowSwitcher, switcherOpen, setSwitcherOpen])
 
   // Dismiss switcher unobstructed when a close-guard veto activates a dirty tab.
   useEffect(() => {
@@ -141,16 +208,11 @@ export function MobileWorkspaceTabControls({
     [tabs, actions],
   )
 
-  const backgroundStatus = useMemo(
-    () => (showTopbarTabButton ? resolveTabsButtonStatusLight(resolveBackgroundTabsStatusLight(tabs, activeKey), activitySummary) : null),
-    [showTopbarTabButton, tabs, activeKey, activitySummary],
-  )
-
   // 「活动」入口与 PC 端同款：先让抽屉完整收起（跳过焦点还原），再打开命令面板「活动」Scope，避免两层弹层叠放或抢输入框焦点。
   const handleOpenActivity = useCallback(() => {
     pendingActivityOpenRef.current = true
     setSwitcherOpen(false)
-  }, [setSwitcherOpen])
+  }, [pendingActivityOpenRef, setSwitcherOpen])
 
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {
@@ -160,7 +222,7 @@ export function MobileWorkspaceTabControls({
       event.preventDefault()
       actions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
     },
-    [actions],
+    [actions, pendingActivityOpenRef],
   )
 
   const canReopenClosed = useMemo(() => {
@@ -197,43 +259,6 @@ export function MobileWorkspaceTabControls({
       })),
     [tabs, subtitleCatalog, primaryTarget, actions, handleCloseGroup, t],
   )
-
-  const mobileTabButton = useMemo<ReactNode>(() => {
-    if (!showTopbarTabButton) return null
-    const ariaLabel = t('shell.tabs.mobileSwitcherAria', { count: tabCount })
-    return (
-      <TabCountButton
-        count={tabCount}
-        statusTone={backgroundStatus?.statusTone}
-        statusLabel={backgroundStatus?.statusLabel}
-        active={switcherOpen}
-        ariaLabel={ariaLabel}
-        title={ariaLabel}
-        className="mobile-workspace-tab-btn"
-        onClick={() => setSwitcherOpen(true)}
-      />
-    )
-  }, [showTopbarTabButton, tabCount, backgroundStatus, switcherOpen, setSwitcherOpen, t])
-
-  const topbarTrailing = useMemo<ReactNode>(() => {
-    if (!focusMode) return mobileTabButton
-    const exitLabel = t('shell.focusMode.exit')
-    const exitButton = (
-      <Button
-        variant="secondary"
-        size="sm"
-        className="focus-mode-exit-btn"
-        icon={<HelmxIcon name="minimize-2" size={13} />}
-        aria-label={exitLabel}
-        title={t('shell.focusMode.exitWithShortcut', { shortcut: formatAltShiftShortcut('F') })}
-        data-testid="focus-mode-exit-btn"
-        onClick={() => actions.setFocusMode(false)}
-      >
-        <span className="pane-action-label">{exitLabel}</span>
-      </Button>
-    )
-    return mobileTabButton === null ? exitButton : <>{exitButton}{mobileTabButton}</>
-  }, [focusMode, mobileTabButton, actions, t])
 
   const switcherLabels = useMemo<TabSwitcherDialogLabels>(
     () => ({
@@ -290,33 +315,28 @@ export function MobileWorkspaceTabControls({
   }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, setSwitcherOpen, t])
 
   return (
-    <ScreenTopbarTrailingContext.Provider value={topbarTrailing}>
-      {children}
-      {canShowSwitcher && (
-        <TabSwitcherDialog
-          open={switcherOpen}
-          onOpenChange={setSwitcherOpen}
-          title={t('shell.tabs.openTabs')}
-          items={tabs}
-          activeKey={activeKey}
-          onActivate={actions.activateWorkspaceTab}
-          onClose={handleCloseTab}
-          onPin={actions.pinWorkspaceTab}
-          leadingActions={leadingActions}
-          hideTitle
-          menuItems={menuItems}
-          groups={tabGroups}
-          groupThreshold={4}
-          getItemSubtitle={getItemSubtitle}
-          getGroupedItemSubtitle={getGroupedItemSubtitle}
-          searchThreshold={6}
-          labels={switcherLabels}
-          inline={inlineDialog}
-          portalContainer={portalContainer}
-          onCloseAutoFocus={handleCloseAutoFocus}
-          className="mobile-workspace-tab-switcher"
-        />
-      )}
-    </ScreenTopbarTrailingContext.Provider>
+    <TabSwitcherDialog
+      open={switcherOpen}
+      onOpenChange={setSwitcherOpen}
+      title={t('shell.tabs.openTabs')}
+      items={tabs}
+      activeKey={activeKey}
+      onActivate={actions.activateWorkspaceTab}
+      onClose={handleCloseTab}
+      onPin={actions.pinWorkspaceTab}
+      leadingActions={leadingActions}
+      hideTitle
+      menuItems={menuItems}
+      groups={tabGroups}
+      groupThreshold={4}
+      getItemSubtitle={getItemSubtitle}
+      getGroupedItemSubtitle={getGroupedItemSubtitle}
+      searchThreshold={6}
+      labels={switcherLabels}
+      inline={inlineDialog}
+      portalContainer={portalContainer}
+      onCloseAutoFocus={handleCloseAutoFocus}
+      className="mobile-workspace-tab-switcher"
+    />
   )
 }

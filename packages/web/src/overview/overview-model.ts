@@ -3,7 +3,7 @@ import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { readStorageItem, writeStorageItem, type StorageReader, type StorageWriter } from '../lib/storage.js'
-import { aggregateAttentionTrees, composeHonestTreeSummary, type AttentionBucket } from '../shell/attention-model.js'
+import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket } from '../shell/attention-model.js'
 import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { resolveDateBucket, type AgentStanding, type SidebarDateBucket } from '../shell/sidebar-model.js'
@@ -188,6 +188,16 @@ function sortOverviewDescendants(
   )
 }
 
+const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
+  CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] ||
+  Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
+  b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
+
+export function projectViewedOverviewCards(cards: OverviewCard[], viewed: ReadonlySet<number>): OverviewCard[] {
+  if (!cards.some((card) => card.bucket === 'unread_done' && viewed.has(card.root.id))) return cards
+  return cards.map((card): OverviewCard => card.bucket === 'unread_done' && viewed.has(card.root.id) ? { ...card, bucket: 'quiet' } : card).sort(compareOverviewCards)
+}
+
 export function buildOverviewCards(input: {
   conversations: ReadonlyArray<ConversationSummary>
   background: ConversationBackgroundIndex
@@ -198,7 +208,7 @@ export function buildOverviewCards(input: {
 }): OverviewCard[] {
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
   const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
-  return aggregateAttentionTrees(input)
+  const cards = collectAttentionTrees(input)
     .map((agg): OverviewCard => {
       const descendants = sortOverviewDescendants(agg.members, agg.root.id, input.background)
       const directDescendants = descendants
@@ -233,13 +243,8 @@ export function buildOverviewCards(input: {
         hiddenDescendantCount: Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT),
       }
     })
-    .sort(
-      (a, b) =>
-        CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] ||
-        Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
-        b.root.createdAt - a.root.createdAt ||
-        b.root.id - a.root.id,
-    )
+    .sort(compareOverviewCards)
+  return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 
 export function buildArchivedOverviewCards(input: {

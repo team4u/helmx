@@ -4,8 +4,8 @@ import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
-  useConversationDetail, useConversationSummary, useHelmxExternalStore, useLoadError,
-  useLocationTargets, useProfilesSlice, useRightStage, useStoreActions, useWorkbenchState,
+  useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
+  useProfilesSlice, useRightOpen, useStoreActions,
 } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
@@ -48,10 +48,10 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const forkedFrom = summary?.forkedFrom ?? detail?.forkedFrom
   const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
   const detailError = useLoadError(`conversation:${conversationId}`)
-  const { rightOpen } = useLocationTargets()
-  const rightStageState = useRightStage()
+  const rightOpen = useRightOpen()
+  const hasRightTabs = useHelmxSelector((s) => s.nav.rightStage.tabs.length > 0)
   const { profiles } = useProfilesSlice()
-  const { workbenchTab } = useWorkbenchState()
+  const workbenchTab = useHelmxSelector((s) => s.workbench.workbenchTab)
   const { loadConversationDetail, openTarget, openRightWorkbench, collapseRightStage, expandRightStage, pushNotice } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
@@ -145,7 +145,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const openWorkbench = (): void => {
     if (isSplit) return
     if (rightOpen) { collapseRightStage(); return }
-    if (rightStageState.tabs.length > 0) { expandRightStage(); return }
+    if (hasRightTabs) { expandRightStage(); return }
     openRightWorkbench({ tab: resolveActiveWorkbenchTab(workbenchTab, workbenchTabs), conversationId })
   }
 
