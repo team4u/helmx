@@ -55,6 +55,7 @@ export function LoadingState({ label, iconSize = 12, className, style }: Loading
 export interface ViewBoundaryProps {
   children: ReactNode
   label?: string
+  errorContent?: ReactNode
 }
 
 class RenderBoundary extends Component<ViewBoundaryProps & { translate: LocaleTranslator }, { hasError: boolean; message: string }> {
@@ -67,14 +68,17 @@ class RenderBoundary extends Component<ViewBoundaryProps & { translate: LocaleTr
     const t = this.props.translate
     const label = this.props.label ?? t(uiCopy.view)
     return (
-      <div className="callout callout-error" role="alert">
-        <HelmxIcon name="alert-triangle" />
-        <div>
-          <strong>{t({ en: `${label} failed to render`, 'zh-CN': `${label}渲染失败` })}</strong>
-          <p className="selectable">{this.state.message.trim() || t(uiCopy.unknownRenderError)}</p>
-          <button className="btn btn-sm" onClick={() => this.setState({ hasError: false, message: '' })}>{t(uiCopy.renderAgain)}</button>
+      <>
+        {this.props.errorContent}
+        <div className="callout callout-error" role="alert">
+          <HelmxIcon name="alert-triangle" />
+          <div>
+            <strong>{t({ en: `${label} failed to render`, 'zh-CN': `${label}渲染失败` })}</strong>
+            <p className="selectable">{this.state.message.trim() || t(uiCopy.unknownRenderError)}</p>
+            <button className="btn btn-sm" onClick={() => this.setState({ hasError: false, message: '' })}>{t(uiCopy.renderAgain)}</button>
+          </div>
         </div>
-      </div>
+      </>
     )
   }
 }

@@ -213,6 +213,23 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDet
     )
   }
 
+  const hostRow = (
+    <TimelineRow
+      {...line}
+      errorLabel={rowFailed ? t('status.failed') : undefined}
+      detail={detail}
+      status={
+        !rowFailed && stats ? (
+          <span className="trace-row-stats" title={stats.title}>
+            {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
+            {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
+            {stats.text !== undefined ? <span className="trace-row-stats-text">{stats.text}</span> : null}
+          </span>
+        ) : settledStatus ? <Badge tone="neutral">{settledStatus}</Badge> : undefined
+      }
+      trailing={elapsed}
+    />
+  )
   const view = toolView ? (
     <PluginUiView
       pluginId={toolView.pluginId}
@@ -220,6 +237,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDet
       conversationId={conversationId}
       label={t('conv.tool.viewLabel', { name: tool.toolName })}
       slotProps={{ ...buildToolViewProps(tool, conversationId), ...(replaceRow ? { detail } : {}) }}
+      errorContent={replaceRow ? hostRow : undefined}
     />
   ) : null
 
@@ -227,21 +245,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDet
     <div {...(outlineCardId !== undefined ? { 'data-outline-card-id': outlineCardId } : {})}>
       {replaceRow ? view : (
         <>
-          <TimelineRow
-            {...line}
-            errorLabel={rowFailed ? t('status.failed') : undefined}
-            detail={detail}
-            status={
-              !rowFailed && stats ? (
-                <span className="trace-row-stats" title={stats.title}>
-                  {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
-                  {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
-                  {stats.text !== undefined ? <span>{stats.text}</span> : null}
-                </span>
-              ) : settledStatus ? <Badge tone="neutral">{settledStatus}</Badge> : undefined
-            }
-            trailing={elapsed}
-          />
+          {hostRow}
           {view !== null ? <div className="trace-toolview">{view}</div> : null}
         </>
       )}

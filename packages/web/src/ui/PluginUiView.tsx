@@ -12,6 +12,7 @@ export interface PluginUiViewProps {
   conversationId?: number
   composer?: ComposerController
   label?: string
+  errorContent?: ReactNode
 }
 
 export function PluginUiView(props: PluginUiViewProps): ReactNode {
@@ -20,10 +21,13 @@ export function PluginUiView(props: PluginUiViewProps): ReactNode {
   const expectedHash = usePluginClientHash(pluginId, spec.client?.module)
   if (spec.client === undefined) {
     return (
-      <div className="callout callout-warn" role="alert">
-        <HelmxIcon name="alert-triangle" size={13} />
-        <span>{t('ui.pluginUi.missingClient', { pluginId })}</span>
-      </div>
+      <>
+        {props.errorContent}
+        <div className="callout callout-warn" role="alert">
+          <HelmxIcon name="alert-triangle" size={13} />
+          <span>{t('ui.pluginUi.missingClient', { pluginId })}</span>
+        </div>
+      </>
     )
   }
   return (
@@ -31,6 +35,7 @@ export function PluginUiView(props: PluginUiViewProps): ReactNode {
       pluginId={pluginId} clientRef={spec.client} expectedHash={expectedHash}
       conversationId={props.conversationId} composer={props.composer}
       label={props.label ?? t('ui.pluginUi.boundaryLabel')}
+      errorContent={props.errorContent}
       loading={() => <div className="callout"><LoadingState label={t('ui.pluginUi.loading', { pluginId })} iconSize={13} /></div>}
       error={(message, retry) => (
         <div className="callout callout-error" role="alert">

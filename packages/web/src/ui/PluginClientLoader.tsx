@@ -11,6 +11,7 @@ export interface PluginClientLoaderProps<P extends object> {
   conversationId?: number
   composer?: ComposerController
   label?: string
+  errorContent?: ReactNode
   loading: () => ReactNode
   error: (message: string, retry: () => void) => ReactNode
   ready: (Component: ComponentType<P>) => ReactNode
@@ -22,9 +23,9 @@ export function PluginClientLoader<P extends object>(props: PluginClientLoaderPr
     conversationId: props.conversationId, composer: props.composer,
   })
   if (client.phase === 'loading') return props.loading()
-  if (client.phase === 'error') return props.error(client.message, retryModule)
+  if (client.phase === 'error') return <>{props.errorContent}{props.error(client.message, retryModule)}</>
   return (
-    <ViewBoundary key={loadKey} label={props.label}>
+    <ViewBoundary key={loadKey} label={props.label} errorContent={props.errorContent}>
       <UiStateScope owner={`plugin:${props.pluginId}`} lockOwner>
         <PluginClientContext.Provider value={ctx}>
           <PluginScope>{props.ready(client.Component)}</PluginScope>

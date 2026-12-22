@@ -854,6 +854,15 @@ test('工具详情按需加载插件正文，连续切换、原始诊断和加�
       await actClick(buttonByText(panel, 'Open target'))
       assert.ok(findDetail() === null)
     })
+    const failedRow = trace({
+      toolName: 'unavailable_tool', resultText: 'record still available',
+      toolView: { pluginId, spec: { id: 'missing-row', toolNames: ['unavailable_tool'], replaceRow: true, client: { module: 'details.tsx', export: 'MissingRow' } } },
+    })
+    await withMountedRoot(e(HostStoreProviders, { value: model }, e(TraceRow, { tool: failedRow, conversationId: 7 })), async ({ host }) => {
+      await waitForCondition(() => (host.textContent ?? '').includes('MissingRow'))
+      await actClick(host.querySelector('.helmx-timeline-row-body'))
+      assert.match(findDetail()?.textContent ?? '', /record still available/)
+    })
   } finally {
     model.dispose()
     resetPluginClientCache()
