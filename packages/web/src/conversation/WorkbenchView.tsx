@@ -1,3 +1,4 @@
+import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
 import type { PublicArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
@@ -40,7 +41,7 @@ function ArtifactCard({
   item, sourceConversationId, compact = false, isDownloading, onPreview, onDownload, onReference, onLocateTurn,
 }: {
   item: CorrelatedArtifactItem; sourceConversationId: number; compact?: boolean; isDownloading: boolean
-  onPreview: (a: PublicArtifactMetadata, cid: number) => void; onDownload: (a: PublicArtifactMetadata) => void
+  onPreview: (a: PublicArtifactMetadata, cid: number, event: PreviewModifiers) => void; onDownload: (a: PublicArtifactMetadata) => void
   onReference?: (a: PublicArtifactMetadata, cid: number) => void; onLocateTurn?: (entryId: number, cid: number) => void
 }) {
   const { artifact, turn } = item
@@ -57,7 +58,7 @@ function ArtifactCard({
       onDragStart={(e: DragEvent<HTMLDivElement>) => {
         if (e.dataTransfer !== null) writeArtifactDragData(e.dataTransfer, { artifactId: artifact.id, name: artifact.name, mimeType: artifact.mimeType, size: artifact.size, conversationId: sourceConversationId })
       }}
-      onSelect={() => onPreview(artifact, sourceConversationId)}
+      onSelect={(event) => onPreview(artifact, sourceConversationId, event)}
       leading={
         <span className={compact ? 'artifact-thumb artifact-thumb-compact' : 'artifact-thumb'} aria-hidden="true">
           {!compact && isImageArtifact(artifact.mimeType)
@@ -100,7 +101,7 @@ function ArtifactCard({
 /** 一个产物分类区块：可见标题、列表可访问名称与计数共用同一分类语义（与筛选 pills 一致）。 */
 function ArtifactGroupSection({ ariaLabel, title, items, conversationId, downloadingId, onPreview, onDownload, onReference, onLocateTurn }: {
   ariaLabel: string; title: string; items: ReadonlyArray<CorrelatedArtifactItem>; conversationId: number; downloadingId: string | null
-  onPreview: (a: PublicArtifactMetadata, cid: number) => void; onDownload: (a: PublicArtifactMetadata) => void
+  onPreview: (a: PublicArtifactMetadata, cid: number, event: PreviewModifiers) => void; onDownload: (a: PublicArtifactMetadata) => void
   onReference: (a: PublicArtifactMetadata, cid: number) => void; onLocateTurn: (entryId: number, cid: number) => void
 }) {
   return (
@@ -150,11 +151,11 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const hasRelatedArtifacts = parentArtifacts.length > 0 || subtaskGroups.length > 0
   const targetConvId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : conversationId
 
-  const handlePreview = (artifact: PublicArtifactMetadata, sourceConvId: number) => {
+  const handlePreview = (artifact: PublicArtifactMetadata, sourceConvId: number, event: PreviewModifiers) => {
     const group = sourceConvId === conversationId
       ? [...organized.deliverables, ...(effectiveSpillExpanded ? organized.spills : [])].map((entry) => entry.artifact.id)
       : relatedGroups.find((entry) => entry.id === sourceConvId)?.artifacts.map((entry) => entry.id)
-    openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId, mode: 'preview', siblings: group })
+    openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId, ...previewIntent(event, 'preview'), siblings: group })
   }
   const handleLocateTurn = (entryId: number, sourceConvId: number) => openTarget({ kind: 'conversation', conversationId: sourceConvId }, { highlightEntryId: entryId })
   const handleDownload = (artifact: PublicArtifactMetadata) => {

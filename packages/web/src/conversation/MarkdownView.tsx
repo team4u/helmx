@@ -1,4 +1,4 @@
-import { isDocumentModal, previewIntent, PreviewModeContext } from '../lib/preview-model.js'
+import { previewIntent, PreviewModeContext } from '../lib/preview-model.js'
 import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -569,7 +569,7 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
   const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
   const dispatchOpen = (event: MouseEvent<HTMLElement>) => {
     if (event.currentTarget.closest('.preview-key-scope, .preview-modal')) {
-      setActiveModal((active) => isDocumentModal(active) ? null : active)
+      setActiveModal(null)
     }
     openTarget(rawHref, event.metaKey || event.ctrlKey ? { tabMode: 'pinned', history: 'push' } : { split: true })
   }

@@ -166,10 +166,11 @@ describe('conversation-right-stage-desktop', () => {
     let secondFileBody = '# Second File v1\n\n[First](first.ts#L3)\n\n[Report](artifact:art-e2e-1)'
     const artifactBody = '# Artifact Report\n\nDelivered output'
     const artifactMeta = { id: 'art-e2e-1', conversationId: 1, kind: 'upload', name: 'report.md', path: 'artifacts/1/report.md', mimeType: 'text/markdown', size: artifactBody.length, createdAt: 1767225600000 }
+    const secondArtifact = { ...artifactMeta, id: 'art-e2e-2', name: 'notes.md' }
     const conv1Detail = {
       ...summary(1, undefined, 'E2E Preview Topic'), cwd: '/repo',
       entries: [
-        makeUserEntry('Check workspace previews', { id: 10, createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta] } }),
+        makeUserEntry('Check workspace previews', { id: 10, createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta, secondArtifact] } }),
         makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: 11, createdAt: 2000 }),
       ],
     }
@@ -179,7 +180,8 @@ describe('conversation-right-stage-desktop', () => {
       await mountReal('#/c/1', {
         list: [summary(1, undefined, 'E2E Preview Topic'), summary(11, 1, 'Child Topic')], detailMap: { 1: conv1Detail },
         onFetch: (url) => {
-          if (url === '/api/conversations/1/artifacts') return jsonOk([artifactMeta])
+          if (url === '/api/conversations/1/artifacts') return jsonOk([artifactMeta, secondArtifact])
+          if (url.includes('/api/artifacts/art-e2e-2/content')) return new Response(new Blob(['# Further notes'], { type: 'text/markdown' }), { status: 200 })
           if (url.includes('/api/artifacts/art-e2e-1/content')) return new Response(new Blob([artifactBody], { type: 'text/markdown' }), { status: 200 })
           if (url.includes('/api/conversations/1/files/content')) {
             const p = new URL(url, 'http://localhost').searchParams.get('path') ?? ''
@@ -262,6 +264,15 @@ describe('conversation-right-stage-desktop', () => {
       await actClick(artifactChip)
       await waitForCondition(() => (q('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes('Artifact Report'))
       await closeModal()
+
+      const attachment = q<HTMLButtonElement>('.msg-attachments-wrap .attachment-chip', host!)!
+      await act(async () => attachment.focus())
+      await actClick(attachment)
+      await waitForCondition(() => q('[role="dialog"].preview-modal .preview-sequence')?.textContent?.includes('1/2') === true)
+      await actKey(q('.preview-modal-body')!, 'ArrowRight')
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview')?.textContent?.includes('Further notes') === true)
+      await closeModal()
+      await waitForCondition(() => document.activeElement === attachment)
 
       await navHash('#/c/1?modal=file&conv=1&path=src%2Ffirst.ts&line=2')
       await waitForCondition(() => q('[role="dialog"].preview-modal .code-line[data-line="2"]')?.getAttribute('data-highlighted') === 'true')
