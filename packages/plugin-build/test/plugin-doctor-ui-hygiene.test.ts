@@ -63,6 +63,24 @@ export function MainScreen() {
   assert.deepEqual(decReport.checks.map((c) => c.id), FOUR_STAGES)
 })
 
+test('doctor 验证工具详情模块的导出，即使插件沿用宿主时间线行', async (t) => {
+  const baseDir = useTempDir(t, 'helmx-doctor-tool-detail-')
+  const id = 'ext-tool-detail'
+  const clientRoot = './client'
+  writeJson(join(baseDir, 'plugin.json'), { id, name: id, version: '0.1.0', main: 'index.mjs', clientRoot })
+  writeFiles(baseDir, {
+    'index.mjs': `export default { id: '${id}', name: '${id}', clientRoot: '${clientRoot}',
+      definePlugin(ctx) { ctx.ui.toolView({ id: 'task', toolNames: ['task'], detailClient: { module: 'detail.tsx', export: 'TaskDetail' } }) } }`,
+    'client/detail.tsx': 'export function OtherDetail() { return <p>Task</p> }',
+  })
+  const opts = { buildProvider: createPluginBuildProvider(), createDoctorHost: makeStubDoctorHost }
+  const bad = await doctorPluginDir(baseDir, opts)
+  assert.equal(bad.checks.find((check) => check.id === 'client')?.error?.code, 'invalid_client_export')
+  writeFiles(baseDir, { 'client/detail.tsx': 'export function TaskDetail() { return <p>Task</p> }' })
+  const good = await doctorPluginDir(baseDir, opts)
+  assert.equal(good.ok, true, JSON.stringify(good.checks))
+})
+
 test('doctorPluginDir: each UI/CSS hygiene violation fails client check with plugin_client_ui_hygiene_failed and exact file:line:rule', async (t) => {
   const baseDir = useTempDir(t, 'helmx-doctor-ui-fail-')
   const buildProvider = createPluginBuildProvider()

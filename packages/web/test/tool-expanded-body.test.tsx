@@ -840,7 +840,7 @@ test('工具详情按需加载插件正文，连续切换、原始诊断和加�
       await actClick(host.querySelector('.trace-group-steps .helmx-timeline-row-body'))
       await waitForCondition(() => received.length > 0)
       const panel = findDetail()!
-      assert.deepEqual([received.at(-1)?.callId, received.at(-1)?.conversationId, received.at(-1)?.presentationMeta], ['first', 7, { id: 'first' }])
+      assert.deepEqual([received.at(-1)?.callId, received.at(-1)?.conversationId, received.at(-1)?.presentationMeta, received.at(-1)?.status], ['first', 7, { id: 'first' }, 'error'])
       assert.match(panel.textContent ?? '', /1\/2.*Open target.*dispatch diagnostic.*Load more preview.*Raw data.*Open full artifact/s)
       assert.doesNotMatch(panel.textContent ?? '', /private-text|"nested"/)
       await actClick(buttonByText(panel, 'Raw data'))

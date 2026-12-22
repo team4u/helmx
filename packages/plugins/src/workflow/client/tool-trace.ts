@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useConversation, useConversations, usePluginContext, useTimelineToolCalls, isPosInt } from '@helmx/plugin-client'
-import type { ToolViewProps } from '@helmx/protocol/browser'
+import type { ToolDetailProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { SWITCH_MODEL_APPLIED_COPY } from './copy.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
 import {
@@ -11,9 +11,11 @@ import {
 } from './models.js'
 import { asPlainRecord, inspectString, parseSubagentExecutionInfo, readToolPresentationMeta, readWorkflowRunStatus } from './parsers.js'
 
-const toolCallFailed = (props: ToolViewProps): boolean => props.status === 'error' || props.isError === true
+type ToolTraceProps = ToolViewProps | ToolDetailProps
 
-export function useSubagentToolTrace(props: ToolViewProps) {
+const toolCallFailed = (props: ToolTraceProps): boolean => props.status === 'error' || props.isError === true
+
+export function useSubagentToolTrace(props: ToolTraceProps) {
   const ctx = usePluginContext(), { locale } = useT(), conversations = useConversations(), subagentCalls = useTimelineToolCalls('subagent')
   const viewerConvId = props.conversationId ?? ctx.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
 
@@ -52,7 +54,7 @@ export function useSubagentToolTrace(props: ToolViewProps) {
   return { viewerConvId, execInfo, execMeta, childId, childSummary, bgRun, isLatest, isBgHandle, hasPendingAsk, status, resolvedTitle, inputRec, modelSpec, toolLabel, prompt, recordedStatus, callFailed: toolCallFailed(props) }
 }
 
-export function useWorkflowToolTrace(props: ToolViewProps) {
+export function useWorkflowToolTrace(props: ToolTraceProps) {
   const ctx = usePluginContext(), { locale } = useT(), conversations = useConversations()
   const viewerConvId = props.conversationId ?? ctx.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
   const presentationMeta = readToolPresentationMeta(props)
@@ -75,7 +77,7 @@ export function useWorkflowToolTrace(props: ToolViewProps) {
   return { run, runId, status, title, isBgHandle, recordedStatus: readWorkflowRunStatus(presentationMeta?.['status']), callFailed: toolCallFailed(props), done: nodes.filter((node) => node.status === 'done').length, total: nodes.length }
 }
 
-export function readSwitchModelToolTrace(props: ToolViewProps) {
+export function readSwitchModelToolTrace(props: ToolTraceProps) {
   const meta = readToolPresentationMeta(props), input = asPlainRecord(props.input)
   const metaOrInput = (key: string) => (meta ? inspectString(meta, key) : undefined) ?? (input ? inspectString(input, key) : undefined)
   const rawMode = meta?.['appliedMode']

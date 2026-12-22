@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
-import { Button, KvGrid, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
+import { Button, KvGrid, List, ListRow, ModelBadge, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, toolNodeProgressLabel, traceOpenChildLabel } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
 import { useT } from './hooks.js'
-import { firstPositiveTimestamp, resolveNodeElapsedMs, statusFromConversation } from './models.js'
+import { firstPositiveTimestamp, resolveNodeElapsedMs, statusFromConversation, statusFromRunNode } from './models.js'
 import { inspectString } from './parsers.js'
 import { readSwitchModelToolTrace, useSubagentToolTrace, useWorkflowToolTrace } from './tool-trace.js'
 
@@ -46,8 +46,9 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
   const background = trace.isBgHandle || bgRun !== undefined
   const callRunning = props.status === 'running' && !trace.callFailed
   const callStatus = trace.callFailed ? statusLabel('error', locale)
-    : background ? t(callRunning ? COPY.toolDispatching : COPY.toolDispatched)
-      : statusLabel(callRunning ? 'working' : 'done', locale)
+    : props.status === 'unknown' ? unavailable
+      : background ? t(callRunning ? COPY.toolDispatching : COPY.toolDispatched)
+        : statusLabel(callRunning ? 'working' : 'done', locale)
 
   const runId = bgRun?.id ?? execInfo?.runId
   const runNode = bgRun?.nodes?.[0]
@@ -85,6 +86,7 @@ export function SubagentToolDetail(props: ToolDetailProps): ReactNode {
           { key: t(COPY.toolExecutionStatus), value: executionStatus },
           { key: t(COPY.toolExecutionDuration), value: <ElapsedClock active={executionStart !== undefined} startedAt={executionStart} settledMs={executionDuration} fallback={unavailable} /> },
           { key: t(recordedModel === undefined && requestedModel?.model ? COPY.toolRequestedModel : COPY.nodeKvModel), value: model?.model ? <ModelBadge model={model.model} thinkingLevel={model.thinkingLevel} /> : unavailable },
+          ...(worktree === undefined && inputRec?.['isolation'] === 'worktree' ? [{ key: t(COPY.toolRequestedIsolation), value: t(COPY.nodeKvWorktree) }] : []),
           ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
         ]} />
       </ToolDetailSection>
@@ -110,17 +112,23 @@ export function WorkflowToolDetail(props: ToolDetailProps): ReactNode {
   const runStatus = run?.status ?? (runId !== undefined ? recordedStatus : undefined)
   const executionStatus = runStatus !== undefined && runStatus !== 'running' ? runStatusLabel(runStatus, locale)
     : run !== undefined ? statusLabel(status, locale) : unavailable
-  const runningNodes = run?.status === 'running' ? (run.nodes ?? []).filter((node) => node.status === 'running').map((node) => node.label || node.id) : []
+  const nodes = run?.nodes ?? []
 
   return (
-    <ToolDetailSection title={title} actions={runId !== undefined ? <ToolDetailNavigation runId={runId} useTasks={run !== undefined} onClose={props.onClose} /> : undefined}>
-      <KvGrid items={[
-        { key: t(COPY.toolExecutionStatus), value: executionStatus },
-        { key: t(COPY.toolNodeProgress), value: total > 0 ? toolNodeProgressLabel(done, total, locale) : unavailable },
-        ...(runningNodes.length > 0 ? [{ key: t(COPY.toolRunningNodes), value: runningNodes.join(' · ') }] : []),
-        ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
-      ]} />
-    </ToolDetailSection>
+    <>
+      <ToolDetailSection title={title} actions={runId !== undefined ? <ToolDetailNavigation runId={runId} useTasks={run !== undefined} onClose={props.onClose} /> : undefined}>
+        <KvGrid items={[
+          { key: t(COPY.toolExecutionStatus), value: executionStatus },
+          { key: t(COPY.toolNodeProgress), value: total > 0 ? toolNodeProgressLabel(done, total, locale) : unavailable },
+          ...(runId !== undefined ? [{ key: t(COPY.kvRunId), value: <span className="mono">{runId}</span> }] : []),
+        ]} />
+      </ToolDetailSection>
+      {nodes.length > 0 ? (
+        <List density="compact" label={t(COPY.toolNodeList)}>
+          {nodes.map((node) => <ListRow key={node.id} interactive={false} title={node.label || node.id} trailing={statusLabel(statusFromRunNode(node), locale)} />)}
+        </List>
+      ) : null}
+    </>
   )
 }
 
@@ -135,7 +143,7 @@ export function WorkflowSwitchModelToolDetail(props: ToolDetailProps): ReactNode
       actions={targetConvId !== undefined || targetRunId !== undefined ? <ToolDetailNavigation childId={targetConvId} runId={targetRunId} onClose={props.onClose} /> : undefined}
     >
       <KvGrid items={[
-        { key: t(COPY.toolCallStatus), value: statusLabel(isError ? 'error' : isRunning ? 'working' : 'done', locale) },
+        { key: t(COPY.toolCallStatus), value: props.status === 'unknown' && !isError ? unavailable : statusLabel(isError ? 'error' : isRunning ? 'working' : 'done', locale) },
         { key: t(mode === undefined ? COPY.toolRequestedModel : COPY.nodeKvModel), value: model ? <ModelBadge model={model} thinkingLevel={effort} /> : unavailable },
         { key: t(COPY.toolSwitchMode), value: mode === undefined ? unavailable : t(SWITCH_MODEL_APPLIED_COPY[mode]) },
         ...(attempt !== undefined ? [{ key: t(COPY.toolSwitchAttempt), value: attempt }] : []),

@@ -517,7 +517,9 @@ export interface ToolViewProps {
   conversationId: number
 }
 
-export interface ToolDetailProps extends Omit<ToolViewProps, 'detail'> {
+export interface ToolDetailProps extends Omit<ToolViewProps, 'detail' | 'status'> {
+  /** History can contain a call without a recorded outcome. */
+  status: ToolViewProps['status'] | 'unknown'
   /** Close the tool detail before navigating to another view. */
   onClose: () => void
 }

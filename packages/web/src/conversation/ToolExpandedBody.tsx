@@ -548,7 +548,7 @@ export function ToolExpandedBody({ tool, conversationId, onClose }: {
   const failed = tool.status === 'error' || tool.isError
   const view = tool.toolView
   const detailClient = view?.spec.detailClient
-  const slotProps: ToolDetailProps | undefined = onClose ? { ...buildToolViewProps(tool, conversationId), onClose } : undefined
+  const slotProps: ToolDetailProps | undefined = onClose ? { ...buildToolViewProps(tool, conversationId), status: tool.status, onClose } : undefined
   return (
     <div className="trace-tool-body">
       {view && detailClient && slotProps ? (

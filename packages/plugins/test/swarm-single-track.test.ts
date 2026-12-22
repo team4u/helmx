@@ -392,7 +392,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
 
 test('Swarm tool details replay business facts and close before navigating to recorded targets', async (t) => {
   ensureHappyDom()
-  t.onTestFinished(resetHappyDom)
+  t.onTestFinished(() => resetHappyDom())
   const cacheDir = useTempDir(t, 'helmx-swarm-tool-detail-')
   const { React, ReactDOMClient, HelmxPluginClient, modules } = await setupSwarmClientRuntime(cacheDir, ['conversation.tsx'])
   const { SwarmToolDetail } = modules['conversation.tsx'] as { SwarmToolDetail: React.ComponentType<ToolDetailProps> }

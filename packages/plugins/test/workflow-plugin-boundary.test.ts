@@ -5,7 +5,7 @@
 import { test, beforeEach, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import {
-  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver, parsePluginUiContribution,
   type DispatchToolsCapability, type ExternalAgentContextCapability, type PluginDefinition, type PluginToolContext,
 } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
@@ -250,8 +250,10 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
 
   const workflowUi = host.listUi().filter((u) => u.pluginId === WORKFLOW_PLUGIN_ID)
   assert.equal(workflowUi.some((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow'), false)
-  assert.deepEqual(workflowUi.flatMap((u) => u.surface === 'tool.view'
-    ? [[u.spec.toolNames, u.spec.replaceRow, u.spec.client, u.spec.detailClient]] : []), [
+  assert.deepEqual(workflowUi.flatMap((entry) => {
+    const u = parsePluginUiContribution(entry)
+    return u?.surface === 'tool.view' ? [[u.spec.toolNames, u.spec.replaceRow, u.spec.client, u.spec.detailClient]] : []
+  }), [
     [['subagent'], true, { module: 'index.tsx', export: 'SubagentToolView' }, { module: 'index.tsx', export: 'SubagentToolDetail' }],
     [['SubagentWorkflow'], true, { module: 'index.tsx', export: 'WorkflowToolView' }, { module: 'index.tsx', export: 'WorkflowToolDetail' }],
     [['workflow_switch_model'], true, { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' }, { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' }],

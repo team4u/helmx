@@ -75,6 +75,12 @@ test('子代理历史详情不借用后续回合状态、累计耗时或模型�
     })
     assert.ok(container.textContent?.includes('#11') && !container.textContent.includes('#99'))
   })
+  await h.withMounted(e(SubagentToolDetail, subProps('interrupted', '中断时没有回执', {
+    input: { prompt: '中断时没有回执', isolation: 'worktree' }, status: 'unknown', onClose() {},
+  })), ({ container }) => {
+    const values = detailValues(container)
+    assert.deepEqual([values['Tool call'], values['Execution status'], values['Requested isolation']], ['No record available', 'No record available', 'Worktree'])
+  })
   await h.withMounted(e(SubagentToolDetail, subProps('old-detail', '同步执行', { startedAt: 2000, onClose() {} })), ({ container, rerender }) => {
     assert.deepEqual([detailValues(container)['Call duration'], detailValues(container)['Execution duration']], ['23s', '20s'])
     rerender(e(SubagentToolDetail, subProps('old-detail', '同步执行', { startedAt: 6000, onClose() {} })))
@@ -98,7 +104,8 @@ test('工作流详情展示已记录节点的进度，并按运行记录是否�
   const props = { callId: 'graph-detail', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1, onClose: () => { closed++ } }
   await h.withMounted(e(WorkflowToolDetail, props), async ({ container }) => {
     assert.ok(container.textContent?.includes('图执行'))
-    assert.deepEqual(detailValues(container), { 'Execution status': 'Running', 'Recorded nodes': '1/2 completed', 'Running nodes': '构建任务', 'Run ID': run.id })
+    assert.deepEqual(detailValues(container), { 'Execution status': 'Running', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
+    assert.match(container.textContent ?? '', /readCompleted.*构建任务Running/s)
     h.setRuns(1, [{ ...run, status: 'aborted' }])
     assert.deepEqual(detailValues(container), { 'Execution status': 'Aborted', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
     await actClick(buttonByText(container, 'Open run record'))

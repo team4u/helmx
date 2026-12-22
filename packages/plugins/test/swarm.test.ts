@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary, type ToolViewProps } from '@helmx/protocol'
 import { assertRejectsCode, deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
@@ -532,8 +532,8 @@ test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model
     { retainedWorktrees: [{ memberName: 'author', nodeId: 'local', worktreeId: 'local:/repo', branch: 'topic', path: '/repo', commitsAhead: 1, raw: {} }] },
   ]) assert.throws(() => validateOrThrow(swarmToolPresentationMetaSchema, forbidden, 'heavy field forbidden'))
 
-  const jsonOnlyProps = {
-    callId: 'c1', toolName: 'swarm_dispatch_worker', status: 'done' as const, conversationId: 1,
+  const jsonOnlyProps: ToolViewProps = {
+    callId: 'c1', toolName: 'swarm_dispatch_worker', status: 'done', conversationId: 1,
     input: { name: 'author', prompt: 'Work on auth' },
     result: JSON.stringify({ workerConversationId: 51, groupId: 'grp_1', name: 'author', postSeq: 7 }),
   }
@@ -541,7 +541,7 @@ test('swarm-unit10: swarmToolPresentationMetaSchema bounds UI metadata and model
   const noMetaFacts = resolveSwarmToolFacts(jsonOnlyProps.toolName, jsonOnlyProps.input, undefined)
   assert.deepEqual([noMetaFacts.memberConversationId, noMetaFacts.seq, resolveSwarmToolClickTarget(noMetaFacts)], [undefined, undefined, undefined])
 
-  const dispatchMeta = extractSwarmPresentationMeta({ ...jsonOnlyProps, presentationMeta: { groupId: 'grp_1', memberName: 'author', workerConversationId: 51, seq: 7 } } as never)
+  const dispatchMeta = extractSwarmPresentationMeta({ ...jsonOnlyProps, presentationMeta: { groupId: 'grp_1', memberName: 'author', workerConversationId: 51, seq: 7 } })
   const dispatchFacts = resolveSwarmToolFacts('swarm_dispatch_worker', jsonOnlyProps.input, dispatchMeta)
   assert.deepEqual([dispatchFacts.memberConversationId, dispatchFacts.seq, resolveSwarmToolClickTarget(dispatchFacts)], [51, 7, { kind: 'member', conversationId: 51 }])
 
