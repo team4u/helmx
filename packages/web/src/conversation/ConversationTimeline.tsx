@@ -4,6 +4,7 @@ import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect } from '@hel
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { errorText } from '../lib/error-text.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
@@ -95,6 +96,7 @@ export function ConversationTimeline({
   const historyError = useLoadError(`history:${conversation.id}`)
   const { loadEarlierEntries: fetchEarlierEntries, loadConversationDetail, loadConversationAroundEntry, loadNewerEntries, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
+  const isMobile = useIsMobileViewport()
   const entryActions = useTimelineEntryActions(conversation, onRequestEdit)
   const [jumpingLatest, setJumpingLatest] = useState(false)
   const [loadingNewer, setLoadingNewer] = useState(false)
@@ -341,6 +343,7 @@ export function ConversationTimeline({
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
           isTrailingTurn={item.key === trailingAssistantKey}
+          isMobile={isMobile}
           modelTagVisible={modelTagTurnKeys.has(item.key)}
           isLatestProcessTurn={item.key === latestProcessTurnKey}
           processShortcut={processToggle?.turnKey === item.key ? processToggle.command : undefined}

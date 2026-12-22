@@ -145,6 +145,7 @@ export const conversationMessages = defineMessages({
   'conv.message.moreActions': ['Message actions', '消息操作'],
   'conv.message.copyMessage': ['Copy message', '复制消息'],
   'conv.message.copyFailed': ['Copy failed', '复制失败'],
+  'conv.turn.metaDetails': ['Model and timing', '模型与耗时'],
   'conv.turn.metaDetailsAria': ['Message model and timing details', '查看模型与耗时详情'],
   'conv.turn.metaCompletedAt': ['Completed', '完成时间'],
   'conv.turn.metaDuration': ['Duration', '总耗时'],
