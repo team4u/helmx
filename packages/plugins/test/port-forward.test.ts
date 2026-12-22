@@ -14,13 +14,15 @@ import { assertListenHostAllowed, assertNoListenConflict, listenEndpointsConflic
 import { parseRulesDoc } from '../src/port-forward/client/models.ts'
 import { MemoryConfigStore, MemoryDocStore, assertNoUnhandledRejection, assertRejectsCode, cleanupDir, deferred, makeTempDir, waitFor } from './helpers/plugin-test-env.js'
 
-const reserveFreePort = (): Promise<number> => new Promise((res, rej) => {
-  const srv = net.createServer().once('error', rej)
-  srv.listen(0, '127.0.0.1', () => {
-    const port = (srv.address() as net.AddressInfo).port
-    srv.close((e) => (e ? rej(e) : res(port)))
-  })
-})
+// 同时持有再一起关闭：内核会在监听套接字关闭后立刻复用同一临时端口，逐个预约可能拿到相同端口
+const reserveFreePorts = async (count: number): Promise<number[]> => {
+  const servers = Array.from({ length: count }, () => net.createServer())
+  await Promise.all(servers.map((srv) => new Promise<void>((res, rej) => srv.once('error', rej).listen(0, '127.0.0.1', () => res()))))
+  const ports = servers.map((srv) => (srv.address() as net.AddressInfo).port)
+  await Promise.all(servers.map((srv) => new Promise<void>((res, rej) => srv.close((e) => (e ? rej(e) : res())))))
+  return ports
+}
+const reserveFreePort = async (): Promise<number> => (await reserveFreePorts(1))[0]!
 
 const startEchoServer = (): Promise<{ port: number; close: () => Promise<void> }> => new Promise((res, rej) => {
   const sockets = new Set<net.Socket>()
@@ -122,7 +124,7 @@ test('validation, reserved Hub ports, conflict matrix, and client model guards',
 })
 
 test('forwarding, durable vs transient docs, allowPublicBind policy, and managed skill bootstrap', async () => {
-  const echo = await startEchoServer(), listenPort = await reserveFreePort(), pubPort = await reserveFreePort()
+  const echo = await startEchoServer(), ports = await reserveFreePorts(2), listenPort = ports[0]!, pubPort = ports[1]!
   const env = await openPortForwardHost()
   try {
     await env.start()

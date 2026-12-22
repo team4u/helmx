@@ -786,9 +786,11 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
       await clickTestId(root, 'terminal-shortcut-deck-item-kb-yes-enter')
       assertPanelState(root, container, 'sendbox', { absent: ['terminal-mobile-shortcut-deck'] })
-      assert.ok(document.activeElement !== container.querySelector('[data-testid="terminal-sendbox-input"]') && shortcutsToggle.getAttribute('data-running') === 'true')
+      // 步间 40ms 延迟走真实计时器，慢机器上 act 自身可能超过 40ms，因此不断言“运行中”的瞬时态，只断言宏跑完的终态
       await waitUntil(() => sent.length >= 2 && shortcutsToggle.getAttribute('data-running') === null)
       assert.deepEqual(sent.splice(0), ['y', '\r'])
+      // 由宏触发的收起不自动聚焦输入框（避免唤起软键盘）
+      assert.ok(document.activeElement !== container.querySelector('[data-testid="terminal-sendbox-input"]'))
 
       await actClick(shortcutsToggle)
       const pinBtn2 = byTestId<HTMLButtonElement>(root, 'terminal-shortcut-deck-pin')
