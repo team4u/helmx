@@ -163,7 +163,7 @@ export async function mountStandbyApp(hash: string): Promise<void> {
   window.history.replaceState(null, '', hash)
   installStandbyFetch()
   activeMounted = await mountDomRoot(e(App))
-  await waitForCondition(() => document.querySelector('.helmx-shell') !== null && document.querySelector('.connection-banner') === null && (standbyState.profilesFail || !document.body.textContent?.includes('Loading profile info')))
+  await waitForCondition(() => document.querySelector('.helmx-shell') !== null && document.querySelector('[data-notice="reconnecting"]') === null && (standbyState.profilesFail || !document.body.textContent?.includes('Loading profile info')))
   await flushMicrotasks()
   await waitForEditors(activeMounted.host)
 }

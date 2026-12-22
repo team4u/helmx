@@ -198,7 +198,7 @@ describe('conversation-right-stage-desktop', () => {
       await actClick(firstChip)
       await waitForCondition(() => q('.helmx-right-pane [data-preview-surface="file"] .preview-modal-code .code-line[data-line="3"]', host!) !== null)
       const tabStrip = q('.right-stage-tab-bar', host!)!
-      assert.ok(q('main.helmx-main-stage > .workspace-tab-bar', host!) && q('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar', host!))
+      assert.ok(q('main.helmx-main-stage > .workspace-header > .workspace-tab-bar', host!) && q('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar', host!))
       const firstTab = q('[data-tab-key="file:1:src/first.ts"]', tabStrip)!
       assert.ok(firstTab.getAttribute('data-preview') === 'true' && firstTab.classList.contains('is-preview'))
       assert.equal(q('.helmx-right-pane .code-line[data-line="3"]', host!)?.getAttribute('data-highlighted'), 'true')

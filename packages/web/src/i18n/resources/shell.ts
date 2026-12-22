@@ -180,7 +180,7 @@ export const shellMessages = defineMessages({
   'shell.hubChangelog.rangeOlder': ['since {from} (earlier than the earliest entry), {count} versions', '自 {from}（更早版本无记录）· {count} 个版本'],
   'shell.hubChangelog.upgraded': ['Hub updated from v{from} to v{version}', 'Hub 已从 v{from} 更新到 v{version}'],
   'shell.hubChangelog.viewChanges': ['What\'s changed', '查看更新内容'],
-  'shell.hubChangelog.dismiss': ['Got it', '知道了'],
+  'shell.hubChangelog.dismiss': ['Dismiss update notice', '关闭更新通知'],
   'shell.overview.stats': ['{count} conversation groups', '{count} 个会话组'],
   'shell.overview.waitingForYou': ['Waiting for you', '等待你处理'],
   'shell.overview.hasError': ['Error', '发生错误'],

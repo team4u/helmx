@@ -510,11 +510,11 @@ describe('use-version-watcher', () => {
           await waitForCondition(() => host.querySelector('.helmx-shell') !== null)
           dispatchPreloadError()
           await waitForCondition(() => host.querySelector('.toast-overlay') !== null)
-          assert.ok(host.querySelector('.version-banner[role="status"]') === null && replacedUrls.length === 0)
+          assert.ok(host.querySelector('[data-notice="version"]') === null && replacedUrls.length === 0)
           indexHtml = builtHtml(NEW_ENTRY)
           dispatchPreloadError()
-          await waitForCondition(() => host.querySelector('.version-banner[role="status"]') !== null)
-          const btn = host.querySelector<HTMLButtonElement>('.version-banner[role="status"] button[type="button"]')!
+          await waitForCondition(() => host.querySelector('[data-notice="version"]') !== null)
+          const btn = host.querySelector<HTMLButtonElement>('[data-notice="version"] button[type="button"]')!
           assert.ok(btn?.textContent?.includes('Refresh now'))
           await actClick(btn); await flush(); assert.equal(replacedUrls.length, 1)
         })

@@ -66,6 +66,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen` 与 `.primary-drawer-content` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
 - **右侧详情抽屉（`DetailDrawer`）**：桌面宽度固定 **`min(540px, 94vw)`**，头部高度基准 **`min-height: 46px`**，窄屏自动贴边铺满。配置列表的创建/编辑统一使用 `DetailDrawer` 或 `MasterDetail`，禁止把管理型列表与长表单塞入居中模态框。
 - **桌面 PWA 沉浸式标题栏（Window Controls Overlay）**。工作区标签栏与系统窗口按钮共享同一行。宿主读取 `titlebar-area-*`，`useWindowHeader` 按每条顶栏的实际位置计算左右避让。`ScreenFrame`、`TabStrip`、`PaneToolbar`、`ModalDialog` 和 `DetailDrawer` 内置该行为。自定义的贴顶顶栏可复用同一 Hook。顶栏空白处可拖动窗口，交互元素保留点击和输入。菜单和浮动工具条继续使用共享碰撞边界。运行 `node packages/web/test/browser/window-viewport.mjs` 可用 `agent-browser` 验证左右系统按钮布局、单行标题栏及浮层操作。
+- **全局通知区**。窗口顶部由 `WorkspaceHeader` 统一排布，工作区标签栏与系统按钮共享首行。连接状态、前端刷新、Hub 升级和升级结果统一进入标签栏下方的 `GlobalNotices`。没有标签栏时，通知区从窗口控件底边以下开始。通知区同时显示一条，优先级依次为连接状态、切换中或异常、前端刷新、升级结果、待升级。低优先级通知继续跟踪状态。通知条使用浅色背景和底部分隔线，可关闭的通知提供带可访问名称的 `×`，窄屏可换行。局部业务反馈由所属页面承载。
 
 ### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
 

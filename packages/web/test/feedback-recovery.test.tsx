@@ -1,6 +1,6 @@
 /**
  * Direction 11 regression & behavior tests:
- * archive Undo, deletion impact scope, SSE ConnectionBanner recovery,
+ * archive Undo, deletion impact scope, SSE GlobalNotices recovery,
  * ConversationPaneError & TurnErrorNotice recovery, timeline per-conversation locks,
  * and ToastOverlay keyboard / modal Drawer Dialog focus & Escape invariants.
  */
@@ -30,7 +30,7 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { withStoreRoot } = await import('./helpers/host-store.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { ToastOverlay } = await import('../src/shell/ToastOverlay.js')
-const { ConnectionBanner } = await import('../src/shell/ConnectionBanner.js')
+const { GlobalNotices } = await import('../src/shell/GlobalNotices.js')
 const { ConversationBatchBar } = await import('../src/shell/ConversationBatchBar.js')
 const { useBulkArchive } = await import('../src/shell/use-bulk-archive.js')
 const { ConversationRowActionsMenu } = await import('../src/ui/ConversationRowActionsMenu.js')
@@ -211,7 +211,7 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
   })
 })
 
-test('ConnectionBanner shows offline/reconnecting/manual Reconnect now and leaves silently once resumed', async () => {
+test('GlobalNotices shows offline/reconnecting/manual Reconnect now and leaves silently once resumed', async () => {
   patchSseClientTimings({ idleTimeoutMs: 30_000, reconnectBaseMs: 2_000, reconnectCapMs: 2_000, reconnectJitterMs: 0 })
   localStorage.setItem('helmx:token', 'tok-conn')
   let eventsCalls = 0
@@ -234,19 +234,19 @@ test('ConnectionBanner shows offline/reconnecting/manual Reconnect now and leave
       }
       return jsonOk([])
     }, async () => {
-      await withMountedRoot(e(HelmxStoreProvider, null, e(ConnectionBanner, { connectionBannerDelayMs: 30 })), async ({ host }) => {
+      await withMountedRoot(e(HelmxStoreProvider, null, e(GlobalNotices, { connectionDelayMs: 30 })), async ({ host }) => {
         await waitForCondition(() => eventsCalls === 1, 5_000, 10); await flushMacrotask(10)
-        assert.ok(host.querySelector('.connection-banner') === null)
+        assert.ok(host.querySelector('[data-notice="reconnecting"]') === null)
         await act(async () => { firstStream?.end() })
-        await waitForCondition(() => host.querySelector('.connection-banner') !== null, 5_000, 10)
-        const banner = mustQuery<HTMLElement>(host, '.connection-banner')
-        assert.equal(banner.getAttribute('data-state'), 'reconnecting')
-        await actClick(mustQuery<HTMLButtonElement>(banner, '.connection-banner-action-btn'))
+        await waitForCondition(() => host.querySelector('[data-notice="reconnecting"]') !== null, 5_000, 10)
+        const banner = mustQuery<HTMLElement>(host, '[data-notice="reconnecting"]')
+        assert.equal(banner.getAttribute('data-notice'), 'reconnecting')
+        await actClick(mustQuery<HTMLButtonElement>(banner, '.global-notice-actions button'))
         await waitForCondition(() => eventsCalls === 2, 5_000, 10)
         await act(async () => { secondGate.resolve() })
-        await waitForCondition(() => host.querySelector('.connection-banner') === null, 5_000, 10)
+        await waitForCondition(() => host.querySelector('[data-notice="reconnecting"]') === null, 5_000, 10)
         await flushMacrotask(20)
-        assert.ok(host.querySelector('.connection-banner') === null && !host.textContent?.includes('restored'))
+        assert.ok(host.querySelector('[data-notice="reconnecting"]') === null && !host.textContent?.includes('restored'))
       })
     })
   } finally { localStorage.removeItem('helmx:token') }
