@@ -479,6 +479,20 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await apiOk(k, 'POST', '/api/asks/ask-proto-key/answer', { answers: { ok: true } })
     assert.deepEqual((await protoAsk).answers, { ok: true })
 
+    const seq = k.conversations.getConversation(1).stateChangeSeq
+    const staleAsks = ['stale-http', 'stale-action'].map((id) => k.asks.createAsk({
+      id, conversationId: 1, kind: 'approval', title: 'Confirm', expectedStateSeq: seq,
+      inputSchema: { type: 'object' },
+    }))
+    await waitFor(() => k.conversations.getConversation(1).pendingAskCount === 2)
+    await k.conversations.updateConversation(1, { title: 'CAS state advanced' })
+    await apiErr(k, 'POST', '/api/asks/stale-http/answer', 409, 'ask_state_conflict', { answers: {}, expectedStateSeq: seq })
+    await postErr(k, 'asks', 'answer', { id: 'stale-action', answers: {}, expectedStateSeq: seq }, 409, 'ask_state_conflict', helmxConv.id)
+    assert.deepEqual(await Promise.all(staleAsks), [
+      { id: 'stale-http', status: 'superseded', answers: {} },
+      { id: 'stale-action', status: 'superseded', answers: {} },
+    ])
+
     // Skills read/list/catalog + save/delete across sessions/tokens + managed protections
     const skillDir = join(dir, 'skills', 'demo-skill')
     mkdirSync(skillDir, { recursive: true })

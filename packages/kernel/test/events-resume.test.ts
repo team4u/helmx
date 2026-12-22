@@ -8,6 +8,7 @@ import {
   type HelmxSnapshot,
 } from '@helmx/protocol'
 import { EventHub, type EventResumeCredentials, type EventStreamHandle, type HostDispatchedEvent } from '../src/runtime/events.js'
+import { SecretStash } from '../src/services/secret-stash.js'
 import { RecordingEventSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { waitFor } from './helpers.js'
 
@@ -110,6 +111,35 @@ describe('EventHub resume: same-process catch-up and bootId semantics', () => {
     await waitFor(() => r7.frames.length >= 1)
     assertResumedFrame(r7.frames[0], { bootId: 'b1', seq: 7, headSeq: 7, conversationLives: [] })
     r7.abort()
+  })
+
+  it('redacts replayed AskDoc copy and sends a fresh snapshot if a replayed answer is now secret', () => {
+    const { hub } = makeHub()
+    const stash = new SecretStash()
+    hub.redactFn = (text) => stash.redact(text)
+    hub.publish('ask.upsert', {
+      id: 'replay', conversationId: 1, kind: 'question', title: 'Context COPY_LATER_SECRET',
+      inputSchema: { type: 'object' }, initialValues: {}, status: 'pending', createdAt: 1,
+    })
+    stash.addRedaction('COPY_LATER_SECRET')
+    const withSafeCopy = connect(hub, { bootId: hub.bootId, afterSeq: 0 })
+    try {
+      assert.deepEqual(withSafeCopy.frames.map(({ name }) => name), ['resumed', 'ask.upsert'])
+      assert.match(JSON.stringify(withSafeCopy.frames[1]), /Context \[REDACTED\]/)
+    } finally {
+      withSafeCopy.abort()
+    }
+
+    hub.publish('ask.resolved', { askId: 'replay', status: 'answered', answers: { x: 'ANSWER_LATER_SECRET' } })
+    stash.addRedaction('ANSWER_LATER_SECRET')
+    const withSecretAnswer = connect(hub, { bootId: hub.bootId, afterSeq: 0 })
+    try {
+      assert.deepEqual(withSecretAnswer.frames.map(({ name }) => name), ['snapshot'])
+      assert.equal(withSecretAnswer.handle.replay.length, 0)
+      assert.equal((withSecretAnswer.frames[0]!.data as HelmxSnapshot).seq, 2)
+    } finally {
+      withSecretAnswer.abort()
+    }
   })
 
   it('catches up 5 buffered frames plus 2 overlapping live publishes without gaps or duplicates', async () => {

@@ -117,7 +117,7 @@
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx asks list` | `--conversation <id>`、`--current`（与 `--conversation` 互斥）、`--status <pending\|answered\|cancelled\|superseded>` |
-| `helmx asks answer <id>` | `--answers <json>` 传原生 JSON 对象。请求含 `decisions` 时，通过 `--decision <value>` 选择稳定值。`--expected-state-seq <n>` 可选。支持人工及跨会话 Agent / `process` Token 答复。答复自身会话会收到 `409 self_mutation_forbidden` |
+| `helmx asks answer <id>` | `--answers <json>` 传原生 JSON 对象。请求含 `decisions` 时，通过 `--decision <value>` 选择稳定值。`--expected-state-seq <n>` 可选。支持人工及跨会话 Agent / `process` Token 答复。答复自身会话会收到 `409 self_mutation_forbidden`。CAS 导致卡片结算为 `superseded` 时，命令以 `ask_state_conflict` 失败退出 |
 | `helmx asks cancel <id>` | 取消挂起的交互式提问（支持人工及跨会话 Agent / `process` Token 调用） |
 
 ---

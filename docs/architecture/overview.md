@@ -192,7 +192,7 @@ flowchart TB
    - `ownedBy: 'human' | 'helmx'` 仅承担 Web 前后台降噪分类与内部后台 GC 例程（`triggers` / `workflow` / `swarm` / `spawn` 等 `*Guarded` 端口）的防误删核验，**不构成 Agent 与人类之间的通信或写权限墙**；
    - Agent（`run_action`）、`process` Token（`helmx` CLI / HTTP）与插件（内置与外部）均可自由操作 `human` 与 `helmx` 会话、宿主治理接口及跨会话 `asks.answer` / `asks.cancel`，人类亦可在 Web 端无缝介入任意 `helmx` / 子代理会话；`conversations.fork` 保持同级（`parentConversationId: undefined`）并暴露只读 `forkedFrom`（`ConversationForkSource`）分叉血缘（`core:conversations.fork` / `ctx.host` / `process` Token 缺省继承源会话 `ownedBy`，人类 HTTP 缺省 `'human'`，均支持显式传入 `ownedBy`）；
    - **内核强制的真实边界**：① 来源诚实——Agent / `process` Token 的 `send` 锁定 `origin: 'agent'`，外部人类聊天终端经 `ctx.humanChannel(spec)` 投递 `origin: 'human'` 并由宿主盖章不可伪造的 `input.channel`；② 防自毁自批——`run_action` 与 HTTP `process` Token 对当前自身会话的破坏性操作（`continue`/`abort`/`reset`/`delete`/`bulk_delete`）与自批自身 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 只读 Plan Mode 守卫（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）照常拦截非幂等写动作；④ `credentials.*` 保持 `action: false` 防止明文密钥进入 LLM 工具上下文。
-3. **CAS 乐观锁与凭据边界**：`AskDoc` 审批携带会话 `expectedStateSeq` 执行 CAS 提交，状态序号推进后迟到审批自动转为 `superseded` 或返回 `409 ask_state_conflict`；`SecretStash` 保证已登记凭据与受管令牌不落盘、不进入模型上下文、SSE 流与插件 HTTP 响应体。
+3. **CAS 乐观锁与凭据边界**：`AskDoc` 审批携带会话 `expectedStateSeq` 执行 CAS 提交，会话状态序号越过挂起卡的有效水位后，迟到答复返回 `409 ask_state_conflict`，原请求结算为 `superseded`；`SecretStash` 保证已登记凭据与受管令牌不落盘、不进入模型上下文、SSE 流与插件 HTTP 响应体。
 
 ---
 

@@ -101,15 +101,14 @@ export class ConversationRepo {
       throw new HelmxError('validation_error', `lastEntryId must be a non-negative safe integer, received: ${String(lastEntryId)}`, 400)
     }
     const existing = this.convs.get(id)
-    if (existing) existing.lastEntryId = lastEntryId
+    if (existing) this.convs.set(id, { ...existing, lastEntryId })
   }
 
   advanceStateInMemory(id: number, updatedAt: number): number | undefined {
     const existing = this.convs.get(id)
     if (!existing) return undefined
     const previous = existing.stateChangeSeq
-    existing.stateChangeSeq = previous + 1
-    existing.updatedAt = updatedAt
+    this.convs.set(id, { ...existing, stateChangeSeq: previous + 1, updatedAt })
     return previous
   }
 
@@ -121,7 +120,7 @@ export class ConversationRepo {
     this.queue.assertWritable()
     const existing = this.convs.get(id)
     if (!existing || isDeleted(id) || normalizeOwner(existing.ownedBy) === owner) return false
-    existing.ownedBy = owner
+    this.convs.set(id, { ...existing, ownedBy: owner })
     this.queue.enqueue(() => this.queue.db.run('UPDATE helmx_conversations SET owned_by = ? WHERE id = ?', owner, id))
     return true
   }
@@ -137,15 +136,15 @@ export class ConversationRepo {
     if (snap.lastEntryId === undefined && prev?.lastEntryId !== undefined) snap.lastEntryId = prev.lastEntryId
     this.convs.set(snap.id, snap)
     if (titleChanged) fts.recordTitleChangeOverlay(snap.id, fts.redactTitle(snap.title))
+    const params = [
+      snap.id, snap.title, snap.profileId, JSON.stringify(snap.tags),
+      snap.parentConversationId ?? null, snap.parentToolCallId || null, normalizeOwner(snap.ownedBy),
+      snap.nodeId || 'local', snap.cwd, snap.model, snap.modelOverride ?? null, snap.thinkingLevel || '',
+      snap.thinkingLevelOverride ?? null, snap.unread ? 1 : 0, snap.pinned ? 1 : 0,
+      snap.stateChangeSeq, snap.completionSeq, snap.runDurationMs,
+      snap.runStartedAt ?? null, snap.failureAckTaskId ?? null, snap.createdAt, snap.updatedAt,
+    ] as const
     this.queue.enqueue(async () => {
-      const params = [
-        snap.id, snap.title, snap.profileId, JSON.stringify(snap.tags),
-        snap.parentConversationId ?? null, snap.parentToolCallId || null, normalizeOwner(snap.ownedBy),
-        snap.nodeId || 'local', snap.cwd, snap.model, snap.modelOverride ?? null, snap.thinkingLevel || '',
-        snap.thinkingLevelOverride ?? null, snap.unread ? 1 : 0, snap.pinned ? 1 : 0,
-        snap.stateChangeSeq, snap.completionSeq, snap.runDurationMs,
-        snap.runStartedAt ?? null, snap.failureAckTaskId ?? null, snap.createdAt, snap.updatedAt,
-      ] as const
       if (!titleChanged) { await this.queue.db.run(UPSERT_CONV_SQL, ...params); return }
       const redactedTitle = fts.redactTitle(snap.title)
       await this.queue.db.transaction(async (tx) => {

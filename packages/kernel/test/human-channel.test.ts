@@ -178,6 +178,13 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   assert.equal(answered.status, 'answered')
   assert.deepEqual(answered.answers, { ok: true })
 
+  const seq = kernel.conversations.getConversation(conv.id).stateChangeSeq
+  const stale = createConfirmAsk(kernel, 'ask-stale-cas', conv.id, 'ext:wechat', 'Stale confirm', seq)
+  await waitFor(() => kernel.conversations.getConversation(conv.id).pendingAskCount === 1)
+  await channel.updateConversation(conv.id, { title: 'New state' })
+  await rejectsCode(() => channel.answerAsk(conv.id, 'ask-stale-cas', { answers: { ok: true }, expectedStateSeq: seq }), 'ask_state_conflict', 409)
+  assert.deepEqual(await stale, { id: 'ask-stale-cas', status: 'superseded', answers: {} })
+
   const askSupersede = createConfirmAsk(kernel, 'ask-supersede', conv.id, 'ext:wechat', 'Supersede me')
   await waitFor(() => channel.listAsks(conv.id, 'pending').length === 1, 5_000)
   await channel.submitInput(conv.id, 'user replied directly instead of clicking card')

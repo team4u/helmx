@@ -72,7 +72,7 @@ sequenceDiagram
 | `answers` | 原生 JSON 对象，保留布尔、数字、数组、嵌套对象和 `null`。 |
 | `decision` | `AskResponse` 和已答复的 `AskResult` 中的稳定选项值。请求声明 `decisions` 时必须匹配其中一项，其他请求直接提交 `answers`。 |
 
-`validateAnswers: true` 使宿主填写缺省值、校验 Schema 与共享表单约束，再把同一份 `answers` 写入数据库、发布 `ask.resolved` 并返回给调用方。宿主只为已有对象和数组元素补全子属性。预填值仅用于展示，发送方应提交最终答案对象。`validateAnswers: false` 跳过业务 Schema 和默认值填充，可以携带可选反馈。所有决定仍执行 JSON 和机密检查。取消走 `/cancel`，终态为 `cancelled`，答案为 `{}`。
+`validateAnswers: true` 使宿主填写缺省值、校验 Schema 与共享表单约束，再把同一份 `answers` 写入数据库、发布 `ask.resolved` 并返回给调用方。默认值支持文档内的 JSON Pointer `$ref`。含 `$ref` 的 Schema 使用单一文档作用域。宿主为已有对象、数组元素以及显式提供默认值的容器补全子属性。同一值上的引用循环和超过展开深度或节点上限的默认值会报告 `validation_error`。预填值仅用于展示，发送方应提交最终答案对象。`validateAnswers: false` 跳过业务 Schema 和默认值填充，可以携带可选反馈。所有决定仍执行 JSON 和机密检查。取消走 `/cancel`，终态为 `cancelled`，答案为 `{}`。
 
 ```ts
 const result = await ctx.host.createAsk({
@@ -94,7 +94,7 @@ const result = await ctx.host.createAsk({
 
 ### 3.2 表单与本地化
 
-`title`、`description`、`hint` 和决定的 `label`、`description` 接受字符串或 `{ en?, 'zh-CN'? }`。JSON Schema 的 `title` 和 `description` 使用字符串。布局可以用 `x-helmx.title`、`description`、`placeholder` 提供本地化文案。Web 复用共享 SchemaForm。简单题支持逐题和数字键选择。复杂表单在移动端可从审批卡打开底部弹层，关闭弹层会保留草稿。无法完整投影的 Schema 以 JSON 编辑。可选 `x-helmx.widget: 'json'` 字段也能直接编辑任意 JSON 值。
+`title`、`description`、`hint` 和决定的 `label`、`description` 接受字符串或 `{ en?, 'zh-CN'? }`。JSON Schema 的 `title` 和 `description` 使用字符串。布局可以用 `x-helmx.title`、`description`、`placeholder` 提供本地化文案。这些文案允许展示 `[REDACTED]`。Schema 业务数据、初始值、决定值和答案禁止使用脱敏标记或当前登记的机密。若首次发布失败，宿主清理挂起卡并拒绝创建方的请求。Web 复用共享 SchemaForm。简单题支持逐题和数字键选择。复杂表单在移动端可从审批卡打开底部弹层，关闭弹层会保留草稿。无法完整投影的 Schema 以 JSON 编辑。可选 `x-helmx.widget: 'json'` 字段也能直接编辑任意 JSON 值。
 
 `ask_user` 只创建 `question`。简便 `questions` 入口维持原有文本结果，Schema 入口使用 `inputSchema`、`title` 和可选 `initialValues`。两者都返回结构化的 `{ outcome, answers }`。调用方使用插件或宿主的审批能力请求批准。
 
@@ -104,7 +104,7 @@ const result = await ctx.host.createAsk({
 
 1. **允许跨会话答复与取消，严格禁止自批（`409 self_mutation_forbidden`）**：`core:asks.answer`、`core:asks.cancel` 与 HTTP `POST /api/asks/:id/{answer,cancel}` 对人类用户、其他会话的 Agent（`run_action`）及 `process` Token 均开放，支持多智能体与自动化脚本跨会话协同决策；当调用方绑定的 `callerConversationId === ask.conversationId` 时（无论是会话内 `run_action` 还是该会话子进程携带的 `process` Token），内核一律拒绝替自身会话审批并返回 **`409 self_mutation_forbidden`**。
 2. **Plan Mode 只读守卫**：若调用会话处于 `builtin:plan` 规划模式，非幂等审批写动作受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截并返回 **`403 action_read_only_violation`**。
-3. **CAS 状态序列校验**：渠道应回传请求所带的 `expectedStateSeq`；若期间会话已重置、继续或被新消息推翻，原子校验失败并返回 **`409 ask_state_conflict`**（或原提问已转为 `superseded`）。
+3. **CAS 状态序列校验**：渠道应回传请求所带的 `expectedStateSeq`；答复发生 CAS 冲突时，HTTP、CLI、Action 与人类渠道均报告 **`409 ask_state_conflict`**。如果会话已推进到挂起卡的有效水位之后，宿主将卡结算为 `superseded`，答复方收到的错误带 `details.status: "superseded"`，原创建调用收到 `AskResult`，其中 `status` 为 `superseded` 且 `answers` 为空对象。
 4. 挂起集合变化时，宿主在一个事务中推进会话序列和仍有效的挂起卡水位。卡片公开的 `expectedStateSeq` 保持创建时的值。会话真实变更留下的过期卡继续失效。
 
 
@@ -118,4 +118,4 @@ const result = await ctx.host.createAsk({
 | **不可伪造来源印记** | `submitInput` 投递的消息 `origin` 固定为 `'human'`，并由宿主按渠道绑定事实自动盖章 **`input.channel`**（`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`）。 |
 | **渠道侧卡片与文本回退** | 支持交互卡片的 IM 渠道应订阅 `AskDoc` 事件并通过 `answerAsk` 回传 `answers`、适用的 `decision` 和 `expectedStateSeq`；纯文本渠道或用户直接打字回复时，可向 `submitInput` 传入 `whenPendingAsk: 'supersede'` 以自然消息推动对话流。 |
 
-随 Hub 进程结束的请求可声明 `cancelOnRestart: true`。插件如需按业务持久态对账，可调用 `ctx.host.invokeAction('core:asks', 'list', { status: 'pending' })`，按 `ownerPluginId` 筛选并核对插件持久态。确认孤立后调用 `ctx.host.cancelAsk(id, 'superseded')`。取消时如果请求已结算，应按幂等对账处理。
+随 Hub 进程结束的请求可声明 `cancelOnRestart: true`，重启后以 `superseded` 结算。其余挂起请求在重启后仍可读取和答复，会话摘要恢复 `pendingAskCount` 和 `pendingAskSince`。插件如需按业务持久态对账，可调用 `ctx.host.invokeAction('core:asks', 'list', { status: 'pending' })`，按 `ownerPluginId` 筛选并核对插件持久态。确认孤立后调用 `ctx.host.cancelAsk(id, 'superseded')`。取消时如果请求已结算，应按幂等对账处理。

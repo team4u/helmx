@@ -33,7 +33,7 @@ export interface AskSpec {
   inputSchema: JsonSchema
   initialValues: AskAnswers
   decisions?: AskDecision[]
-  /** Supersede a pending request during fresh Hub startup. */
+  /** Supersede a pending request during Hub startup. Other pending requests are restored. */
   cancelOnRestart?: boolean
   expectedStateSeq?: number
   status: AskStatus

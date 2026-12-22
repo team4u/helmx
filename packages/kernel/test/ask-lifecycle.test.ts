@@ -4,13 +4,13 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type AskAnswers } from '@helmx/protocol'
 import { withTimeout } from '@helmx/test-kit'
 import { AskService } from '../src/runtime/asks.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, sleep, type CleanupRegistrar } from './helpers.js'
+import { assertRejectsCode, sleep, waitFor, type CleanupRegistrar } from './helpers.js'
 import { makeConvMeta } from './helpers/conv-fixture.js'
 import { createTempDir } from './helpers/runtime-fixture.js'
 
@@ -151,6 +151,43 @@ describe('Ask persistence & event publish failures: never return false success',
     assert.ok(reported.length >= 1)
   })
 
+  it('keeps queued conversation snapshots and sibling AskDoc watermarks consistent after a transaction rollback', async (t) => {
+    const failures: unknown[] = []
+    const { service, store, database, events } = await openService(t, { onError: (error) => failures.push(error) })
+    const conv = makeConvMeta(1, { title: 'original', stateChangeSeq: 7 })
+    store.upsertConv(conv)
+    void service.createAsk({ ...BASE_SPEC, id: 'sibling', expectedStateSeq: 7 })
+    await waitFor(() => events.some((event) => event.type === 'ask.upsert'))
+    await database.db.exec(`CREATE TRIGGER fail_ask_watermark BEFORE UPDATE OF expected_state_seq ON helmx_asks
+      BEGIN SELECT RAISE(ABORT, 'injected watermark failure'); END`)
+
+    store.upsertConv({ ...conv, title: 'queued before' })
+    store.advancePendingAskState(conv.id)
+    store.upsertConv({ ...store.getConv(conv.id)!, title: 'queued after' })
+    await assertRejectsCode(() => store.flushPublic(), 'store_flush_failed', 500)
+    assert.equal(failures.length, 1)
+    assert.deepEqual({ ...await database.db.get('SELECT title, state_change_seq FROM helmx_conversations WHERE id = 1') }, {
+      title: 'queued before', state_change_seq: 7,
+    })
+    assert.deepEqual({ ...await database.db.get("SELECT expected_state_seq FROM helmx_asks WHERE id = 'sibling'") }, { expected_state_seq: 7 })
+  })
+
+  it('clears a committed pending row if upsert publication fails and surfaces a cleanup storage failure', async (t) => {
+    const { service, store, database, pendingChanged } = await openService(t, {
+      onEvent: (type) => { if (type === 'ask.upsert') throw new HelmxError('invalid_event', 'injected invalid event', 500) },
+      onError: () => {},
+    })
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'unpublished' }), 'invalid_event', 500)
+    assert.deepEqual(pendingChanged, [1, 1])
+    assert.equal(service.pendingCount(1), 0)
+    assert.equal(await database.db.get("SELECT id FROM helmx_asks WHERE id = 'unpublished'"), undefined)
+    await assertRejectsCode(() => service.answerAsk('unpublished', { answers: {} }), 'not_found', 404)
+
+    patchDbRun(store, (sql) => sql.startsWith('DELETE FROM helmx_asks'))
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'failed-cleanup' }), 'store_flush_failed', 500)
+    assert.match(String(store.error), /injected SQL failure/)
+  })
+
   it('settlement UPDATE failure rejects answerAsk & createAsk waiter without ask.resolved; cancelByConversation rejects batch', async (t) => {
     const reported: unknown[] = []
     const { service, store, events } = await openService(t, { onError: (e) => reported.push(e) })
@@ -265,7 +302,7 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     await sleep(15)
     store.upsertConv(makeConvMeta(1, { stateChangeSeq: 6, model: '' }))
     await store.flushPublic()
-    assert.equal((await service.answerAsk('cas-stale', { answers: { x: 'late' }, expectedStateSeq: 5 })).status, 'superseded')
+    await assertRejectsCode(() => service.answerAsk('cas-stale', { answers: { x: 'late' }, expectedStateSeq: 5 }), 'ask_state_conflict', 409)
     const s2 = await settlesWithin(p2, 'cas-stale')
     assert.deepEqual([s2.status, s2.answers], ['superseded', {}])
     assert.deepEqual([store.getAsk('cas-stale')!.status, store.getAsk('cas-stale')!.resultJson], ['superseded', undefined])
@@ -337,6 +374,63 @@ describe('AskDoc schema and decision boundaries', () => {
     assert.deepEqual(events.find((event) => event.type === 'ask.resolved')?.payload, { askId: 'typed', status: 'answered', decision: 'run', answers })
   })
 
+  it('fills defaults through local references in missing fields, object seeds and array items without losing supplied values', async (t) => {
+    const { service } = await openService(t)
+    const schema = {
+      type: 'object',
+      $defs: {
+        name: { $ref: '#/properties/base' },
+        item: { type: 'object', properties: { name: { $ref: '#/$defs/name' }, count: { type: 'integer', default: 2 } } },
+      },
+      properties: {
+        base: { type: 'string', default: 'untitled' },
+        inherited: { $ref: '#/$defs/name' },
+        overridden: { $ref: '#/$defs/name', default: 'override' },
+        item: { $ref: '#/$defs/item' },
+        missing: { $ref: '#/$defs/item' },
+        explicit: { $ref: '#/$defs/item', default: {} },
+        items: { type: 'array', items: { $ref: '#/$defs/item' } },
+      },
+    }
+    const seed: AskAnswers = { item: { count: 3, extra: true }, items: [{ name: 'kept' }, {}] }
+    const done = service.createAsk({ ...BASE_SPEC, id: 'defaults-with-refs', inputSchema: schema, initialValues: seed })
+    const expected = {
+      base: 'untitled', inherited: 'untitled', overridden: 'override',
+      item: { name: 'untitled', count: 3, extra: true }, explicit: { name: 'untitled', count: 2 },
+      items: [{ name: 'kept', count: 2 }, { name: 'untitled', count: 2 }],
+    }
+    assert.deepEqual(service.getAsk('defaults-with-refs')?.initialValues, expected)
+    await service.answerAsk('defaults-with-refs', { answers: seed })
+    assert.deepEqual((await done).answers, expected)
+    assert.deepEqual(seed, { item: { count: 3, extra: true }, items: [{ name: 'kept' }, {}] })
+
+    await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, inputSchema: {
+      ...schema, properties: { ...schema.properties, overridden: { $ref: '#/$defs/name', default: 42 } },
+    } }), 'validation_error', 400)
+  })
+
+  it('handles finite recursive values and rejects circular references or unbounded default expansion', async (t) => {
+    const { service } = await openService(t)
+    const node = { type: 'object', properties: { child: { $ref: '#/$defs/node' }, value: { type: 'integer', default: 1 } } }
+    const inputSchema = { type: 'object', properties: { tree: { $ref: '#/$defs/node' } }, $defs: { node } }
+    const seed = { tree: { child: { value: 7 } } }
+    const done = service.createAsk({ ...BASE_SPEC, id: 'finite', inputSchema, initialValues: seed })
+    assert.deepEqual(service.getAsk('finite')?.initialValues, { tree: { value: 1, child: { value: 7 } } })
+    await service.answerAsk('finite', { answers: seed })
+    assert.deepEqual((await done).answers, { tree: { value: 1, child: { value: 7 } } })
+    for (const invalid of [{ $ref: '#/$defs/node' }, { ...node, default: {} }]) {
+      await assertRejectsCode(() => service.createAsk({
+        ...BASE_SPEC, inputSchema: { ...inputSchema, $defs: { node: invalid } },
+      }), 'validation_error', 400)
+    }
+    await assert.rejects(() => service.createAsk({ ...BASE_SPEC, inputSchema: {
+      type: 'object',
+      $defs: { batch: { type: 'array', default: new Array(1_000).fill(null) } },
+      properties: Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`field${index}`, { $ref: '#/$defs/batch' }])),
+    } }), /defaults exceed the size limit/)
+    assert.deepEqual(service.listAsks('pending'), [])
+  })
+
   it('allows explicit refusal and cancellation with unmet required parameters and supersedes orphaned requests', async (t) => {
     const { service } = await openService(t)
     const approval = {
@@ -374,7 +468,9 @@ describe('AskDoc schema and decision boundaries', () => {
       { type: 'number', default: '5' }, { type: 'object', properties: { nested: { type: 'string', writeOnly: true } } },
       { type: 'string', 'x-helmx': { secret: true } }, { type: 'string', format: 'password' },
       { type: 'string', 'x-helmx': { widget: 'bogus' } }, { $ref: '#/$defs/missing' },
-      { type: 'string', default: 'SECRET_VALUE' }, { type: 'string', default: '******' }, deep, cyclic,
+      { type: 'string', default: 'SECRET_VALUE' }, { type: 'string', default: '******' },
+      { const: { title: '[REDACTED]' } }, { enum: [{ description: 'SECRET_VALUE' }] },
+      { type: 'object', properties: { '[REDACTED]': { type: 'string' } } }, deep, cyclic,
     ]
     for (const field of invalidFields) await assertRejectsCode(() => service.createAsk({
       ...BASE_SPEC, inputSchema: { type: 'object', properties: { x: field } },

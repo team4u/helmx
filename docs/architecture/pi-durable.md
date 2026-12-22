@@ -181,4 +181,4 @@ Web 在失败发生的位置显示错误。当前待处理失败显示重试和�
 
 ## 9. `AskDoc` 门控与 CAS 乐观锁集成
 
-`ask_user` 工具（作用域锁定为 `topLevelOnly: true` 且 `ownedBy === 'human'`）与插件交互审批统一在内存挂起 `AskDoc`，将状态置为 `blocked`，并附带当前会话 `expectedStateSeq`。人类、其他会话的 Agent（`run_action`）与 `process` Token 均可跨会话答复或取消待决 `AskDoc`，但对自身会话的 `asks.answer` 自批一律拒绝返回 **`409 self_mutation_forbidden`**；提交答复时通过 CAS 复核序列号，若会话状态已在外部推进则直接拒绝并返回 `409 ask_state_conflict` 或转为 `superseded`。完整交互协议与渠道适配见 [ask-doc-channels.md](./ask-doc-channels.md)。
+`ask_user` 工具（作用域锁定为 `topLevelOnly: true` 且 `ownedBy === 'human'`）与插件交互审批统一在内存挂起 `AskDoc`，将状态置为 `blocked`，并附带当前会话 `expectedStateSeq`。人类、其他会话的 Agent（`run_action`）与 `process` Token 均可跨会话答复或取消待决 `AskDoc`，但对自身会话的 `asks.answer` 自批一律拒绝返回 **`409 self_mutation_forbidden`**；提交答复时通过 CAS 复核序列号，若会话状态已越过挂起卡的有效水位，答复方收到 `409 ask_state_conflict`，原请求结算为 `superseded`。完整交互协议与渠道适配见 [ask-doc-channels.md](./ask-doc-channels.md)。

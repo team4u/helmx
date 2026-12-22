@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  diffConversationLive, redactJsonValue,
+  diffConversationLive, HelmxError, redactJsonValue,
   type ConversationLive, type ConversationStreamEvent, type ConversationTurnContextEvent,
   type HelmxEvent, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot,
   type HelmxTransientLiveFrame, type MaybePromise,
@@ -162,6 +162,26 @@ export class EventHub {
     return afterSeq >= beforeRing && this.ring.every((e, i) => e.seq === beforeRing + i + 1)
   }
 
+  private replayAfter(afterSeq: number): EventStreamFrame[] | undefined {
+    const replay: EventStreamFrame[] = []
+    for (const { seq, frame } of this.ring) {
+      if (seq <= afterSeq) continue
+      if (frame.name !== 'ask.upsert' && frame.name !== 'ask.resolved') {
+        replay.push(frame)
+        continue
+      }
+      const { event: { type, ...payload } } = JSON.parse(Buffer.from(frame.data).toString('utf8')) as HelmxEventFrame
+      try {
+        const event = assembleHelmxEvent(type, payload, (text) => this.redact(text))
+        replay.push(serializeEventFrame(type, { seq, event }))
+      } catch (error) {
+        if (error instanceof HelmxError && error.code === 'invalid_event') return undefined
+        throw error
+      }
+    }
+    return replay
+  }
+
   private publicLive(live: ConversationLive): ConversationLive {
     const redact = (text: string) => this.redact(text)
     return boundLiveView(validateAndRedactConversationLive(boundLiveView(validateConversationLive(live), redact), redact), redact)
@@ -225,7 +245,8 @@ export class EventHub {
   openStream(sink: EventStreamSink, resume?: EventResumeCredentials): EventStreamHandle {
     const stream = this.buffered((_, bytes) => sink.send(bytes), sink)
     return stream.sample(() => {
-      if (!resume || !this.canResume(resume)) {
+      const replay = resume && this.canResume(resume) ? this.replayAfter(resume.afterSeq) : undefined
+      if (!resume || replay === undefined) {
         const snap = this.sampleSnapshot()
         const seq = snap.seq
         return { handshake: stream.sampleFrames(snapshotFrames('snapshot', snap, (text) => this.redact(text))), replay: [], goLive: () => stream.goLive([seq]), close: stream.close }
@@ -237,7 +258,7 @@ export class EventHub {
       }
       return {
         handshake: stream.sampleFrames(snapshotFrames('resumed', resumed, (text) => this.redact(text))),
-        replay: this.ring.filter((item) => item.seq > resume.afterSeq).map((item) => item.frame),
+        replay,
         goLive: () => stream.goLive([headSeq]),
         close: stream.close,
       }

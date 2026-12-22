@@ -1,7 +1,7 @@
 import {
   HelmxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, formatValidationIssues,
   isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, resolveLocalSchemaReference, readOwnEnumerableDataProperty,
-  type AskAnswers, type AskResponse, type AskSpec, type JsonSchema,
+  type AskAnswers, type AskResponse, type AskSpec, type AssertJsonSafeOptions, type JsonSchema,
 } from '@helmx/protocol'
 import { REDACTED_MARKER } from '../services/secret-stash.js'
 
@@ -20,63 +20,95 @@ function fail(message: string): never {
   throw new HelmxError('validation_error', message, 400)
 }
 
+export class AskSecretError extends HelmxError {
+  constructor() { super('validation_error', 'AskDoc parameters must not contain secrets or masked values', 400) }
+}
+
 function rejectSecrets(text: string, redact: Redact): string {
-  if (redact(text) !== text || text.includes(REDACTED_MARKER) || text === '******') fail('AskDoc parameters must not contain secrets or masked values')
+  if (redact(text) !== text || text.includes(REDACTED_MARKER) || text === '******') throw new AskSecretError()
   return text
 }
 
-function jsonObject(value: unknown, path: string, redact: Redact, maxStringUnits = 256 * 1024): AskAnswers {
+function jsonObject(value: unknown, path: string, redact: Redact, maxStringUnits = 256 * 1024, redactValue?: AssertJsonSafeOptions['redactValue']): AskAnswers {
   return assertJsonSafe(value, {
-    path, requirePlainObject: true, maxDepth: 24, maxNodes: MAX_NODES, maxStringUnits, redact,
+    path, requirePlainObject: true, maxDepth: 24, maxNodes: MAX_NODES, maxStringUnits, redact, redactValue,
   }) as AskAnswers
 }
 
+const SCHEMA_COPY = ['title', 'description'] as const
+const FORM_COPY = [...SCHEMA_COPY, 'placeholder'] as const
+
 export function validateAskInputSchema(value: unknown, redact: Redact = identity): JsonSchema {
-  const schema: JsonSchema = jsonObject(value, 'inputSchema', (text) => rejectSecrets(text, redact), 64 * 1024)
-  if (schema['type'] !== 'object') fail('AskDoc inputSchema requires type: object at the root')
-  const defaults: Array<{ node: JsonSchema; path: string }> = []
-  const schemas = new Set<JsonSchema>()
-  const references: Array<{ ref: string; path: string }> = []
   try {
+    const schema: JsonSchema = jsonObject(value, 'inputSchema', identity, 64 * 1024)
+    if (schema['type'] !== 'object') fail('AskDoc inputSchema requires type: object at the root')
+    const defaults: Array<{ node: JsonSchema; path: string }> = []
+    const schemas = new Set<JsonSchema>()
+    const references: Array<{ ref: string; path: string }> = []
+    const copy = new WeakMap<object, readonly string[]>()
     assertSchemaCompilable(schema, (node, path) => {
       const metadata = schemaFormMetadataIssue(node)
       if (metadata) fail(`AskDoc inputSchema ${path}: ${metadata}`)
       schemas.add(node)
       if (typeof node['$ref'] === 'string') references.push({ ref: node['$ref'], path })
       if (Object.hasOwn(node, '$dynamicRef') || Object.hasOwn(node, '$recursiveRef')) fail(`AskDoc inputSchema ${path} requires static local references`)
-      if (node['writeOnly'] === true || node['format'] === 'password' || isPlainObject(node['x-helmx']) && node['x-helmx']['secret'] === true) {
+      const form = node['x-helmx']
+      if (node['writeOnly'] === true || node['format'] === 'password' || isPlainObject(form) && form['secret'] === true) {
         fail(`AskDoc inputSchema ${path} cannot declare secret fields`)
       }
       if (Object.hasOwn(node, 'default')) defaults.push({ node, path })
+      copy.set(node, SCHEMA_COPY)
+      for (const key of SCHEMA_COPY) {
+        const text = node[key]
+        if (text !== undefined && typeof text !== 'string') fail(`AskDoc inputSchema ${path}.${key} must be text`)
+        if (typeof text === 'string') node[key] = redact(text)
+      }
+      if (isPlainObject(form)) {
+        copy.set(form, FORM_COPY)
+        for (const key of FORM_COPY) {
+          const text = form[key]
+          if (typeof text === 'string') form[key] = redact(text)
+          else if (isPlainObject(text)) {
+            copy.set(text, ['en', 'zh-CN'])
+            for (const [locale, translation] of Object.entries(text)) text[locale] = redact(translation as string)
+          }
+        }
+      }
     })
+    const checkText = (text: string) => rejectSecrets(text, redact)
+    jsonObject(schema, 'inputSchema', checkText, 64 * 1024, (text, parent, key) =>
+      parent !== undefined && key !== undefined && copy.get(parent)?.includes(key) ? text : checkText(text))
+    const local: Record<string, JsonSchema | boolean> = Object.create(null)
     for (const { ref, path } of references) {
       const target = resolveLocalSchemaReference(schema, ref)
       if (target === undefined || typeof target !== 'boolean' && !schemas.has(target)) fail(`AskDoc inputSchema ${path} requires a resolvable local $ref`)
+      local[ref] = target
+    }
+    if (references.length > 0 && [...schemas].some((node) => node !== schema && Object.hasOwn(node, '$id'))) {
+      fail('AskDoc inputSchema with local references cannot declare nested $id scopes')
     }
     compileValidator(schema)
     for (const { node, path } of defaults) {
-      const candidate = applySchemaDefaults(node, undefined, MAX_NODES)
-      const scoped = node === schema ? schema : {
-        ...(schema['$defs'] !== undefined ? { $defs: schema['$defs'] } : {}),
-        ...(schema['definitions'] !== undefined ? { definitions: schema['definitions'] } : {}), ...node,
-      }
-      if (!compileValidator(scoped).check(candidate) || schemaFormInputIssues(node, candidate).length > 0) {
+      const candidate = applySchemaDefaults(node, undefined, MAX_NODES, schema)
+      const validator = compileValidator(node, node !== schema && references.length > 0 ? local : undefined)
+      if (!validator.check(candidate) || schemaFormInputIssues(node, candidate, schema).length > 0) {
         fail(`AskDoc inputSchema ${path} has an invalid default`)
       }
     }
+    return schema
   } catch (error) {
-    if (error instanceof HelmxError && error.code === 'validation_error') throw error
+    if (error instanceof AskSecretError) throw error
     const reason = error instanceof Error ? redact(error.message) : 'unknown schema error'
+    if (error instanceof HelmxError && error.code === 'validation_error') fail(reason)
     fail(`AskDoc inputSchema is invalid: ${reason}`)
   }
-  return schema
 }
 
 export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, redact: Redact = identity): Record<string, unknown> {
   const entries = Reflect.ownKeys(raw).map((key) => readOwnEnumerableDataProperty(raw, key, 'AskDoc', {
     redactText: redact, makeError: (reason) => new HelmxError('validation_error', `AskDoc ${reason}`),
   }))
-  const spec = Object.fromEntries(entries.filter(({ value }) => !create || value !== undefined).map(({ rawKey, value }) => [rawKey, value]))
+  const spec = Object.fromEntries(entries.filter(({ value }) => value !== undefined).map(({ rawKey, value }) => [rawKey, value]))
   if (Object.keys(raw).some((key) => !specKeys.has(key)) || create && (raw.status !== undefined || raw.createdAt !== undefined)) fail('AskDoc contains unsupported fields')
   if (raw.id !== undefined) {
     if (typeof raw.id !== 'string' || raw.id.trim() === '') fail('AskDoc id must be a non-empty string')
@@ -98,7 +130,7 @@ export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, 
   const seed = jsonObject(create && raw.initialValues === undefined ? {} : raw.initialValues, 'initialValues', (text) => rejectSecrets(text, redact))
   const initialValues = create ? jsonObject(applySchemaDefaults(schema, seed, MAX_NODES), 'initialValues', (text) => rejectSecrets(text, redact)) : seed
   if (spec.context !== undefined && (!isPlainObject(spec.context) || Object.keys(spec.context).length !== 1 || typeof spec.context.terminalSnapshot !== 'string')) fail('AskDoc context must contain a terminalSnapshot string')
-  const display = jsonObject(Object.fromEntries(['title', 'description', 'hint', 'context', 'decisions'].filter((key) => Object.hasOwn(spec, key)).map((key) => [key, spec[key]])), 'AskDoc copy', redact)
+  const display = jsonObject(Object.fromEntries(['title', 'description', 'hint', 'context', 'decisions'].filter((key) => Object.hasOwn(spec, key)).map((key) => [key, spec[key]])), 'AskDoc copy', identity, undefined, redact)
   if (display.decisions !== undefined) {
     if (!Array.isArray(display.decisions) || !Array.isArray(raw.decisions) || display.decisions.length === 0 || display.decisions.length > 32) fail('AskDoc decisions must contain 1–32 options')
     const values = new Set<string>()

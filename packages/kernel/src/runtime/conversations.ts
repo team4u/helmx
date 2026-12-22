@@ -919,6 +919,10 @@ export class ConversationTracker {
     }
   }
 
+  restorePendingAskCount(conversationId: number, count: number): void {
+    this.mirrorOf(conversationId).pendingAskCount = count
+  }
+
   setPendingAskCount(conversationId: number, count: number): void {
     const mirror = this.mirrorOf(conversationId)
     const meta = this.o.store.getConv(conversationId)

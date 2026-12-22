@@ -479,6 +479,7 @@ export interface HumanChannelHandle {
   forkConversation(id: number, opts?: Pick<ConversationForkOptions, 'entryId' | 'title'>): Promise<ConversationSummary>
   updateConversation(conversationId: number, patch: ConversationPatch): Promise<ConversationSummary>
   listAsks(conversationId: number, status?: AskStatus, opts?: HumanChannelListAsksOptions): AskSpec[]
+  /** Rejects with ask_state_conflict when the supplied sequence is stale or the request is superseded by a state advance. */
   answerAsk(conversationId: number, askId: string, response: AskResponse): Promise<void>
 }
 

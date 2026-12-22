@@ -5,7 +5,7 @@ import type { AskCreateSpec, AskResponse, AskListFilter, AskResult, AskSpec } fr
 import { HelmxError, isPlainObject } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 
-import { normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from './ask-validation.js'
+import { AskSecretError, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from './ask-validation.js'
 import { parseStoredAskSpec, type AskRow } from './store/ask-repo.js'
 import type { HelmxStore } from './store.js'
 
@@ -45,11 +45,15 @@ export class AskService {
           : filter.conversationId !== undefined
             ? this.store.listAsksByConversation(filter.conversationId, filter.status)
             : this.store.listAsks(filter.status)
-    return rows.map(parseAskSpecRow)
+    return rows.flatMap((row) => this.publicAsk(row) ?? [])
   }
 
   listPendingByConversation(conversationId: number): AskSpec[] {
-    return this.store.listAsksByConversation(conversationId, 'pending').map(parseAskSpecRow)
+    return this.listAsks({ conversationId, status: 'pending' })
+  }
+
+  listPendingIds(conversationId: number): string[] {
+    return this.store.listAsksByConversation(conversationId, 'pending').map((row) => row.id)
   }
 
   pendingCount(conversationId: number): number {
@@ -58,7 +62,24 @@ export class AskService {
 
   getAsk(id: string): AskSpec | undefined {
     const row = this.store.getAsk(id)
-    return row ? parseAskSpecRow(row) : undefined
+    return row ? this.publicAsk(row) : undefined
+  }
+
+  conversationIdOfAsk(id: string): number | undefined {
+    return this.store.getAsk(id)?.conversationId
+  }
+
+  private publicAsk(row: AskRow): AskSpec | undefined {
+    const spec = parseAskSpecRow(row)
+    try { return this.checkCurrentSecrets(spec) }
+    catch (error) {
+      if (error instanceof AskSecretError) return undefined
+      throw error
+    }
+  }
+
+  private checkCurrentSecrets(spec: AskSpec): AskSpec {
+    return normalizeAskSpec(spec as unknown as Record<string, unknown>, false, this.redact) as unknown as AskSpec
   }
 
   async createAsk(spec: AskCreateSpec): Promise<AskResult> {
@@ -70,23 +91,23 @@ export class AskService {
     }
     const id = redactedSpec.id ?? randomUUID()
     const existing = this.store.getAsk(id)
-    if (existing !== undefined) {
+    if (existing !== undefined || this.waiters.has(id)) {
       const safeId = this.redact(id)
+      const existingStatus = existing?.status ?? 'pending'
       throw new HelmxError(
         'ask_id_conflict',
-        `AskDoc ID '${safeId}' already exists (status ${existing.status}); cannot overwrite existing approval`,
+        `AskDoc ID '${safeId}' already exists (status ${existingStatus}); cannot overwrite existing approval`,
         409,
-        { askId: safeId, existingStatus: existing.status },
+        { askId: safeId, existingStatus },
       )
     }
     const createdAt = Date.now()
-    const full: AskSpec = {
+    const full = this.checkCurrentSecrets({
       ...redactedSpec,
       id,
       status: 'pending',
       createdAt,
-      expectedStateSeq: redactedSpec.expectedStateSeq,
-    }
+    })
 
     // Waiters register before any visible side effects so synchronous cancel/answer in event callbacks still settles.
     let push!: (outcome: WaiterOutcome) => void
@@ -102,7 +123,7 @@ export class AskService {
           if (current.length === 0) this.waiters.delete(id)
         }
         if ('failure' in outcome) return reject(outcome.failure)
-        resolve({ id, ...outcome })
+        resolve({ id: this.redact(id), ...outcome })
       }
       const list = this.waiters.get(id) ?? []
       list.push(push)
@@ -110,21 +131,35 @@ export class AskService {
     })
 
     void (async () => {
+      let persisted = false
       try {
         this.store.putAsk({
           id,
-          conversationId: redactedSpec.conversationId,
-          ownerPluginId: redactedSpec.ownerPluginId,
+          conversationId: full.conversationId,
+          ownerPluginId: full.ownerPluginId,
           specJson: JSON.stringify(full),
           status: 'pending',
-          expectedStateSeq: redactedSpec.expectedStateSeq,
+          expectedStateSeq: full.expectedStateSeq,
           createdAt,
         })
         await this.store.flushPublic()
-        this.onConvPendingChanged(redactedSpec.conversationId)
+        persisted = true
+        this.onConvPendingChanged(full.conversationId)
         await this.store.flushPublic()
-        if (this.store.getAsk(id)?.status === 'pending') this.onEvent('ask.upsert', full)
+        const pending = this.store.getAsk(id)
+        if (pending?.status === 'pending') this.onEvent('ask.upsert', this.checkCurrentSecrets(full))
       } catch (error) {
+        try {
+          if (persisted && this.store.error === undefined && this.store.deletePendingAsk(id)) {
+            await this.store.flushPublic()
+            this.onConvPendingChanged(full.conversationId)
+            await this.store.flushPublic()
+            this.onEvent('ask.resolved', { askId: this.redact(id), status: 'cancelled', answers: {} })
+          }
+        } catch (cleanupError) {
+          push({ failure: cleanupError })
+          return
+        }
         push({ failure: error })
       }
     })()
@@ -144,39 +179,48 @@ export class AskService {
         'ask_state_conflict',
         `expectedStateSeq=${expectedStateSeq} does not match persisted AskDoc watermark ${declaredWatermark} (stale client view)`,
         409,
-        { askId: id, clientSeq: expectedStateSeq, storedSeq: declaredWatermark },
+        { askId: this.redact(id), clientSeq: expectedStateSeq, storedSeq: declaredWatermark },
       )
     }
 
     const conv = this.store.getConv(row.conversationId)
     if (declaredWatermark !== undefined && conv !== undefined) {
-      if (conv.stateChangeSeq > (row.expectedStateSeq ?? declaredWatermark)) {
-        return this.settle(id, 'superseded')
+      const activeWatermark = row.expectedStateSeq ?? declaredWatermark
+      if (conv.stateChangeSeq > activeWatermark) {
+        await this.settle(id, 'superseded')
+        throw new HelmxError(
+          'ask_state_conflict',
+          'Conversation state advanced before the answer was submitted. The AskDoc was superseded.',
+          409,
+          { askId: this.redact(id), storedSeq: declaredWatermark, currentSeq: conv.stateChangeSeq, status: 'superseded' },
+        )
       }
     } else if (expectedStateSeq !== undefined && conv !== undefined && conv.stateChangeSeq !== expectedStateSeq) {
       throw new HelmxError(
         'ask_state_conflict',
         `expectedStateSeq=${expectedStateSeq} does not match current conversation stateChangeSeq ${conv.stateChangeSeq} (stale client view)`,
         409,
-        { askId: id, clientSeq: expectedStateSeq, currentSeq: conv.stateChangeSeq },
+        { askId: this.redact(id), clientSeq: expectedStateSeq, currentSeq: conv.stateChangeSeq },
       )
     }
 
-    return this.settle(id, 'answered', validateAskAnswer(spec, response, this.redact))
+    const safeSpec = this.checkCurrentSecrets(spec)
+    await this.settle(id, 'answered', validateAskAnswer(safeSpec, response, this.redact))
+    return this.checkCurrentSecrets({ ...safeSpec, status: 'answered' })
   }
 
-  cancelAsk(id: string, reason: 'cancelled' | 'superseded' = 'cancelled'): Promise<AskSpec> {
+  cancelAsk(id: string, reason: 'cancelled' | 'superseded' = 'cancelled'): Promise<void> {
     this.assertWritable()
-    this.requirePendingRow(id)
     return this.settle(id, reason)
   }
 
   async reconcileAfterRestart(): Promise<void> {
     this.assertWritable()
-    for (const ask of this.listAsks('pending')) {
-      if (this.store.getAsk(ask.id)?.status !== 'pending') continue
-      if (ask.cancelOnRestart === true) {
-        await this.settle(ask.id, 'superseded')
+    for (const row of this.store.listAsks('pending')) {
+      if (this.store.getAsk(row.id)?.status !== 'pending') continue
+      const ask = this.publicAsk(row)
+      if (ask === undefined || ask.cancelOnRestart === true) {
+        await this.settle(row.id, 'superseded')
         continue
       }
       this.onEvent('notification', {
@@ -190,7 +234,7 @@ export class AskService {
 
   async cancelByConversation(conversationId: number, reason: 'cancelled' | 'superseded' = 'cancelled'): Promise<void> {
     this.assertWritable()
-    await Promise.all(this.listPendingByConversation(conversationId).map((ask) => this.settle(ask.id, reason)))
+    await Promise.all(this.listPendingIds(conversationId).map((id) => this.settle(id, reason)))
   }
 
   private requirePendingRow(id: string): AskRow {
@@ -206,7 +250,7 @@ export class AskService {
     id: string,
     status: 'answered' | 'cancelled' | 'superseded',
     response?: Pick<AskResponse, 'answers' | 'decision'>,
-  ): Promise<AskSpec> {
+  ): Promise<void> {
     const row = this.requirePendingRow(id)
     try {
       const spec = parseAskSpecRow(row)
@@ -222,11 +266,15 @@ export class AskService {
       await this.store.flushPublic()
       this.onConvPendingChanged(spec.conversationId)
       await this.store.flushPublic()
-      this.onEvent('ask.resolved', { askId: id, ...result })
+      if (response !== undefined) {
+        this.checkCurrentSecrets(settledSpec)
+        normalizeAskResponse(response, this.redact)
+      }
+      this.onEvent('ask.resolved', { askId: this.redact(id), ...result })
+      if (response !== undefined) normalizeAskResponse(response, this.redact)
       const waiters = this.waiters.get(id) ?? []
       this.waiters.delete(id)
       for (const waiter of waiters) waiter(result)
-      return settledSpec
     } catch (error) {
       const waiters = this.waiters.get(id) ?? []
       this.waiters.delete(id)

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type HelmxEvent } from '@helmx/protocol'
 import { assertSpawnRequestTitle, normalizeSpawnTitle } from '../src/runtime/spawn.js'
 import { assertRejectsCode, useTempDir, waitFor } from './helpers.js'
 import { assertThrowsSync, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
@@ -38,7 +38,7 @@ describe('Ask CAS and persistence boundaries', () => {
     await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(1).status === 'blocked')
     const ask2 = kernel.asks.listAsks('pending')[0]!
     await kernel.conversations.updateConversation(1, { title: 'state moved forward' })
-    assert.equal((await kernel.asks.answerAsk(ask2.id, { answers: { confirm: true }, expectedStateSeq: seq2 })).status, 'superseded')
+    await assertRejectsCode(() => kernel.asks.answerAsk(ask2.id, { answers: { confirm: true }, expectedStateSeq: seq2 }), 'ask_state_conflict', 409)
     const s2 = await p2
     assert.equal(s2.status, 'superseded')
     assert.deepEqual(s2.answers, {})
@@ -84,6 +84,9 @@ describe('Ask CAS and persistence boundaries', () => {
 
     const kernel = await openTestRuntime(t, { dir })
     assert.equal(kernel.asks.getAsk('restart-volatile')?.status, 'superseded')
+    assert.equal(kernel.conversations.getConversation(1).status, 'blocked')
+    assert.equal(kernel.conversations.getConversation(1).pendingAskCount, 1)
+    assert.equal(kernel.conversations.getConversation(1).pendingAskSince, kernel.asks.getAsk('b')?.createdAt)
     assert.equal((await kernel.asks.answerAsk('b', { answers: { confirm: true }, expectedStateSeq: bSeq! })).status, 'answered')
     const old = kernel.asks.createAsk({ id: 'old', kind: 'approval', conversationId: 1, title: 'Old', inputSchema: CONFIRM_SCHEMA,
       expectedStateSeq: kernel.conversations.getConversation(1).stateChangeSeq })
@@ -92,7 +95,7 @@ describe('Ask CAS and persistence boundaries', () => {
     const current = kernel.asks.createAsk({ id: 'current', kind: 'approval', conversationId: 1, title: 'Current', inputSchema: CONFIRM_SCHEMA,
       expectedStateSeq: kernel.conversations.getConversation(1).stateChangeSeq })
     await waitFor(() => kernel.conversations.getConversation(1).pendingAskCount === 2)
-    assert.equal((await kernel.asks.answerAsk('old', { answers: { confirm: true }, expectedStateSeq: kernel.asks.getAsk('old')!.expectedStateSeq })).status, 'superseded')
+    await assertRejectsCode(() => kernel.asks.answerAsk('old', { answers: { confirm: true }, expectedStateSeq: kernel.asks.getAsk('old')!.expectedStateSeq }), 'ask_state_conflict', 409)
     assert.deepEqual((await old).answers, {})
     assert.equal((await kernel.asks.answerAsk('current', { answers: { confirm: true }, expectedStateSeq: kernel.asks.getAsk('current')!.expectedStateSeq })).status, 'answered')
     assert.equal((await current).status, 'answered')
@@ -118,7 +121,12 @@ describe('Ask CAS and persistence boundaries', () => {
       const restored = k2.asks.listAsks('pending').find((a) => a.id === ask1Id)
       assert.ok(restored)
       assert.equal(restored.expectedStateSeq, seq1)
-      assert.equal(k2.conversations.getConversation(1).stateChangeSeq, seq1 + 1)
+      const conv = k2.conversations.getConversation(1)
+      assert.equal(conv.stateChangeSeq, seq1 + 1)
+      assert.equal(conv.status, 'blocked')
+      assert.equal(conv.pendingAskCount, 1)
+      assert.equal(conv.pendingAskSince, restored.createdAt)
+      assert.deepEqual(k2.events.currentSnapshot().pendingAsks.map(({ id }) => id), [ask1Id])
 
       await assertRejectsCode(() => k2.asks.answerAsk(ask1Id, { answers: { confirm: true }, expectedStateSeq: seq1 - 1 }), 'ask_state_conflict', 409)
       assert.equal((await k2.asks.answerAsk(ask1Id, { answers: { confirm: true }, expectedStateSeq: seq1 })).status, 'answered')
@@ -134,7 +142,40 @@ describe('Ask CAS and persistence boundaries', () => {
     const k3 = await openTestRuntime(t, { dir })
     assert.equal(k3.asks.listAsks('pending').length, 1)
     await k3.conversations.updateConversation(1, { title: 'advanced after restart' })
-    assert.equal((await k3.asks.answerAsk(ask2Id, { answers: { confirm: true }, expectedStateSeq: seq2 })).status, 'superseded')
+    await assertRejectsCode(() => k3.asks.answerAsk(ask2Id, { answers: { confirm: true }, expectedStateSeq: seq2 }), 'ask_state_conflict', 409)
+  })
+
+  it('drops an approval when a schema value becomes secret between persistence and first publication', async (t) => {
+    const dir = useTempDir(t, 'helmx-ask-late-secret-')
+    const id = 'late-registration'
+    const secret = 'LATE_REGISTERED_SCHEMA_DEFAULT'
+    const kernel = await openRuntime(dir)
+    try {
+      const events: HelmxEvent[] = []
+      let duringRegistration: unknown
+      kernel.events.subscribe(({ event }) => {
+        events.push(event)
+        if (event.type === 'conversation.upsert' && 'conversation' in event && event.conversation.pendingAskCount === 1) {
+          kernel.stash.addRedaction(secret)
+          duringRegistration = [kernel.asks.getAsk(id), kernel.asks.listAsks('pending'), kernel.events.currentSnapshot().pendingAsks]
+        }
+      })
+      await assertRejectsCode(() => kernel.asks.createAsk({
+        id, conversationId: 1, kind: 'approval', title: 'Confirm',
+        inputSchema: { type: 'object', properties: { value: { type: 'string', default: secret } } },
+      }), 'validation_error', 400)
+      assert.deepEqual(duringRegistration, [undefined, [], []])
+      assert.deepEqual(events.filter((event) => event.type.startsWith('ask.')), [
+        { type: 'ask.resolved', askId: id, status: 'cancelled', answers: {} },
+      ])
+      assert.equal(kernel.conversations.getConversation(1).pendingAskCount, 0)
+      await assertRejectsCode(() => kernel.asks.answerAsk(id, { answers: {} }), 'not_found', 404)
+    } finally {
+      await kernel.close()
+    }
+    const reopened = await openTestRuntime(t, { dir })
+    assert.equal(reopened.asks.getAsk(id), undefined)
+    assert.deepEqual(reopened.asks.listAsks('pending'), [])
   })
 
   it('createConversation validates ownedBy before creating SDK conversation (no orphan row across restart)', async (t) => {

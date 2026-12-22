@@ -45,27 +45,29 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
     const capturedSections: Array<{ id: string; text: string }> = []
     let secondTurnMessagesText = ''
+    let secondTurnToolResults = ''
     runtime.__faux.setResponses([
       (context) => {
         capturedSections.push(...systemSectionsOf(context.messages))
         assert.ok(getCurrentTools(context.messages).some((tool) => tool.name === ASK_USER_TOOL_NAME))
         return askToolMsg({
           questions: [
-            { question: 'Which framework?', options: [{ label: 'React', recommended: true }, { label: 'Vue', description: 'Progressive framework' }] },
+            { question: 'Which framework?', options: [{ label: 'React', recommended: true }, { label: 'Vue', description: 'Progressive framework MY_SECRET_TOKEN' }] },
             { question: 'Which features?', type: 'multi_select', options: [{ label: 'Auth' }, { label: 'Database' }] },
-            { question: 'Any extra context?' },
+            { question: 'Any extra context for MY_SECRET_TOKEN?' },
             { question: 'Continue now?', type: 'confirm' },
           ],
         })
       },
       (context) => {
         secondTurnMessagesText = JSON.stringify(context.messages)
+        secondTurnToolResults = JSON.stringify(toolResultsOf(context.messages))
         return fauxAssistantMessage('Got all your answers!')
       },
     ])
 
     await runtime.conversations.submitInput(1, 'Help me set up a new project')
-    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+    await waitFor(() => events.some((event) => event.type === 'ask.upsert'))
 
     const ask = runtime.asks.listAsks('pending')[0]!
     assert.equal(ask.kind, 'question')
@@ -74,14 +76,16 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const fields = ask.inputSchema['properties'] as Record<string, Record<string, unknown>>
     assert.deepEqual(Object.entries(fields).map(([name, field]) => [name, field['type'], field['title']]), [
       ['q1', 'string', 'Which framework?'], ['q2', 'array', 'Which features?'],
-      ['q3', 'string', 'Any extra context?'], ['q4', 'boolean', 'Continue now?'],
+      ['q3', 'string', 'Any extra context for [REDACTED]?'], ['q4', 'boolean', 'Continue now?'],
     ])
     assert.deepEqual(fields['q1']?.['anyOf'], [
       { const: 'React', title: 'React', 'x-helmx': { recommended: true } },
-      { const: 'Vue', title: 'Vue', description: 'Progressive framework' },
+      { const: 'Vue', title: 'Vue', description: 'Progressive framework [REDACTED]' },
       { type: 'string', pattern: '\\S' },
     ])
     assert.equal(runtime.conversations.getConversation(1).status, 'blocked')
+    assert.deepEqual(events.find((event) => event.type === 'ask.upsert'), { type: 'ask.upsert', ask })
+    assert.deepEqual(runtime.events.currentSnapshot().pendingAsks, [ask])
     assert.ok(capturedSections.some((s) => s.id === 'prompt.tools.ask_user'))
 
     await assertRejectsCode(() => runtime.asks.answerAsk(ask.id, { answers: { q3: 'Use token MY_SECRET_TOKEN' } }), 'validation_error')
@@ -91,10 +95,10 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     await runtime.conversations.waitForIdle(1)
 
     // The model sees question and option copy only; free text outside the options is marked `(custom)`.
-    for (const expected of ['- Which framework?: Svelte (custom)', '- Which features?: Auth, telemetry (custom)', '- Any extra context?: Use safe settings', '- Continue now?: Yes']) {
+    for (const expected of ['- Which framework?: Svelte (custom)', '- Which features?: Auth, telemetry (custom)', '- Any extra context for [REDACTED]?: Use safe settings', '- Continue now?: Yes']) {
       assert.ok(secondTurnMessagesText.includes(expected), expected)
     }
-    assert.equal(secondTurnMessagesText.includes('MY_SECRET_TOKEN'), false)
+    assert.equal(secondTurnToolResults.includes('MY_SECRET_TOKEN'), false)
 
     const detail = await runtime.conversations.getConversationDetail(1, { limit: 50 })
     const toolResult = detail.entries.find((e) => e.kind === 'pi.tool-result')
@@ -112,7 +116,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
         items: [
           ['q1', 'Which framework?', 'Svelte (custom)'],
           ['q2', 'Which features?', 'Auth, telemetry (custom)'],
-          ['q3', 'Any extra context?', 'Use safe settings'],
+          ['q3', 'Any extra context for [REDACTED]?', 'Use safe settings'],
           ['q4', 'Continue now?', 'Yes'],
         ],
       },

@@ -10,6 +10,7 @@ import {
   parseLocalizedText,
   parseNonEmptyLocalizedText,
   redactJsonValue,
+  type AskResult,
   type AskSpec,
   type CompiledSchemaValidator,
   type ConversationLive,
@@ -54,10 +55,13 @@ const CORE_EVENT_VALIDATORS = new Map(Object.entries(CORE_EVENT_PAYLOADS).map(([
   message,
 }]))
 
-function assertAskSpecShape(value: unknown): AskSpec {
-  const ask = parseEventShape(VALIDATORS.askSpec, value, 'ask.upsert requires an AskSpec with inputSchema and initialValues')
-  try { return normalizeAskSpec(ask as unknown as Record<string, unknown>, false) as unknown as AskSpec }
-  catch (error) { return failEvent(`ask.upsert: ${error instanceof Error ? error.message : 'invalid AskDoc'}`) }
+function assertAskSpecShape(value: unknown, redact: (text: string) => string): AskSpec {
+  try {
+    const ask = parseEventShape(VALIDATORS.askSpec, value, 'ask.upsert requires an AskSpec with inputSchema and initialValues')
+    return normalizeAskSpec(ask as unknown as Record<string, unknown>, false, redact) as unknown as AskSpec
+  } catch (error) {
+    return failEvent(`ask.upsert: ${error instanceof Error ? redact(error.message) : 'invalid AskDoc'}`)
+  }
 }
 
 type CoreEventAssembler = (source: Record<string, unknown> | undefined) => HelmxEvent
@@ -77,7 +81,6 @@ const SPECIAL_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
   'conversation.live': transientOnly('conversation.live', 'publishTransientLive'),
   'conversation.stream': transientOnly('conversation.stream', 'dispatchTransientStream'),
   'conversation.turn_context': transientOnly('conversation.turn_context', 'dispatchTransientTurnContext'),
-  'ask.upsert': (source) => ({ type: 'ask.upsert', ask: assertAskSpecShape(source?.['ask'] ?? source) }),
   'plugin.session_doc.updated': () =>
     failEvent('plugin.session_doc.updated cannot enter the global event stream (dedicated session-doc SSE stream only)'),
 }
@@ -93,8 +96,12 @@ function validateNotification({ title, body }: Record<string, unknown>): void {
 
 export function assembleHelmxEvent(type: string, payload: unknown, redact: (text: string) => string): HelmxEvent {
   if (typeof type !== 'string' || type.length === 0) failEvent('event type must be a non-empty string')
-  const redacted = redactJsonValue(payload, redact, { stripUndefined: 'object-proto-only' })
-  const source = isPlainObject(redacted) ? redacted : undefined
+  // Ask values can drive a confirmed action. Validate them against the current redactor before changing any copy.
+  const data = type === 'ask.upsert' || type === 'ask.resolved'
+    ? payload
+    : redactJsonValue(payload, redact, { stripUndefined: 'object-proto-only' })
+  const source = isPlainObject(data) ? data : undefined
+  if (type === 'ask.upsert') return { type, ask: assertAskSpecShape(source?.['ask'] ?? source, redact) }
   if (Object.hasOwn(SPECIAL_EVENT_ASSEMBLERS, type)) return SPECIAL_EVENT_ASSEMBLERS[type]!(source)
   const core = CORE_EVENT_VALIDATORS.get(type)
   if (core !== undefined) {
@@ -102,11 +109,12 @@ export function assembleHelmxEvent(type: string, payload: unknown, redact: (text
     if (type === 'notification') validateNotification(parsed)
     if (type === 'ask.resolved') {
       try {
-        const response = normalizeAskResponse({ answers: parsed.answers, decision: parsed.decision })
+        const response = normalizeAskResponse({ answers: parsed.answers, decision: parsed.decision }, redact)
         if (parsed.status !== 'answered' && (response.decision !== undefined || Object.keys(response.answers).length > 0)) {
           failEvent('ask.resolved requires empty answers for cancellation or supersession')
         }
-      } catch (error) { failEvent(`ask.resolved: ${error instanceof Error ? error.message : 'invalid answer'}`) }
+        return { type, askId: redact(parsed.askId as string), status: parsed.status as AskResult['status'], ...response }
+      } catch (error) { failEvent(`ask.resolved: ${error instanceof Error ? redact(error.message) : 'invalid answer'}`) }
     }
     const event: Record<string, unknown> = { type }
     for (const field of core.fields) {
@@ -114,7 +122,7 @@ export function assembleHelmxEvent(type: string, payload: unknown, redact: (text
     }
     return event as HelmxEvent
   }
-  const custom: CustomHelmxEvent = { type, payload: redacted }
+  const custom: CustomHelmxEvent = { type, payload: data }
   return custom
 }
 
