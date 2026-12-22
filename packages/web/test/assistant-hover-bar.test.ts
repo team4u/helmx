@@ -102,7 +102,7 @@ test('执行过程总开关可以收起和重新展开', async () => {
   await withMountedRoot(renderTimelineTree(conv, entries, { locale: 'zh-CN' }), async ({ host }) => {
     const toggle = host.querySelector<HTMLButtonElement>('.msg-ai-process .helmx-timeline-row-body')!
     const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
-    assert.equal(toggle.textContent, '执行过程(2)')
+    assert.equal(toggle.textContent, '执行过程')
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     assert.equal(body.hidden, true)
     await actClick(toggle)
