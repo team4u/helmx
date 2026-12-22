@@ -371,14 +371,18 @@ describe('mobile-bottom-nav', () => {
     await actClick(getByRole(host, 'menuitem', { name: 'Notes App' }))
     await waitForCondition(() => window.location.hash.startsWith('#/views/notes/index'))
     assert.ok(appsTrigger.classList.contains('active'))
-
+    // Radix 只在触发器持有焦点时用键盘打开菜单；菜单项选中后的焦点归还可能晚于路由跳转，等它落定再按 Enter。
+    await waitForCondition(() => document.activeElement === appsTrigger)
     await actPointerDown(appsTrigger)
     const checkedAppsMenu = await findByRole(host, 'menu')
     assert.equal(getByRole(checkedAppsMenu, 'menuitem', { name: 'Notes App' }).getAttribute('data-checked'), 'true')
     await actKey(checkedAppsMenu, 'Escape')
-    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
+    // Radix 关闭菜单后的焦点归还排在本轮渲染之后的宏任务里，且可能被下一次菜单切换取消；等它真正落回触发器。
+    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null && document.activeElement === appsTrigger)
 
     const settingsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-settings"]')!
+    // Radix 只在触发器持有焦点时才响应键盘打开。
+    settingsTrigger.focus({ preventScroll: true })
     await actKey(settingsTrigger, 'Enter')
     const settingsMenu = await findByRole(host, 'menu')
     for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'Focus mode', 'All shortcuts']) {
