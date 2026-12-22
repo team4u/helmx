@@ -104,8 +104,8 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     ['/api/conversations/1/withdraw', { submissionId: 9 }, [{ submissionId: 2 ** 60 }, {}]],
     ['/api/conversations/1/promote', { submissionId: 10 }, [{ submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true }]],
     ['/api/conversations/1/reset', { handoff: '' }, [{ handoff: 'x', extra: 1 }]],
-    ['/api/asks/ask-1/answer', { answers: { a: 'x', b: '' }, expectedStateSeq: 0 }, [
-      {}, { answers: [] }, { answers: 'x' }, { answers: { a: 1 } },
+    ['/api/asks/ask-1/answer', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }, [
+      {}, { answers: [] }, { answers: 'x' }, { answers: {}, decision: 1 },
       { answers: { a: 'x' }, expectedStateSeq: -1 }, { answers: { a: 'x' }, expectedStateSeq: 1.5 },
       { answers: { a: 'x' }, extra: 1 },
     ]],
@@ -113,7 +113,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
   assert.deepEqual(calls.withdrawQueuedInput, [[1, { submissionId: 9 }]])
   assert.deepEqual(calls.promoteQueuedInput, [[1, { submissionId: 10 }]])
   assert.deepEqual(calls.resetConversation, [[1, { handoff: '' }]])
-  assert.deepEqual(calls.answerAsk, [['ask-1', { a: 'x', b: '' }, 0]])
+  assert.deepEqual(calls.answerAsk, [['ask-1', { answers: { a: 2, b: { items: [null, false] } }, decision: 'approve', expectedStateSeq: 0 }]])
 
   // Asks list query filters
   for (const [i, [qs, expected]] of ([

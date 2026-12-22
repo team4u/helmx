@@ -769,7 +769,7 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     const skills = await first.kernel.skills.list()
     const byId = (id: string) => skills.find((s) => s.id === id)
     assert.equal(byId('helmx-cli')!.managedByPlugin, 'core:host')
-    assert.deepEqual(byId('helmx-cli')!.references, ['references/skill-authoring.md'])
+    assert.deepEqual(byId('helmx-cli')!.references, ['references/ask-user.md', 'references/skill-authoring.md'])
     expectedHelmxCliMd = await first.kernel.skills.readFile('helmx-cli')
     expectedSkillAuthoringMd = await first.kernel.skills.readFile('helmx-cli', 'references/skill-authoring.md')
 

@@ -73,7 +73,7 @@ test('WorkflowActiveTray：将子树中的运行会话和审批会话交给宿�
     conversationId: 1,
     conversations: [rootConv, makeConvSummary(21, { parentConversationId: 1, status: 'working', title: '正在构建', doing: 'pnpm build' }), makeConvSummary(31, { parentConversationId: 21, status: 'blocked', title: '确认部署', pendingAskCount: 1 })],
     conversationLives: { 21: liveBash(21, 'pnpm build') },
-    pendingAsks: [{ id: 'ask-nested', conversationId: 31, title: '确认部署到生产环境', inputSchema: { type: 'object' }, status: 'pending', createdAt: 1 }],
+    pendingAsks: [{ id: 'ask-nested', conversationId: 31, title: '确认部署到生产环境', kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, status: 'pending', createdAt: 1 }],
     runsByConversation: { 1: [subRun('wf_p', 1, 21, { name: '运行子代理' }), subRun('wf_c', 21, 31, { name: '待审批' })] }, locale: 'en',
   })
   await hBlocked.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), (ui) => {
@@ -100,7 +100,7 @@ test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发
   const h = createWorkflowHostHarness({
     conversationId: 1, conversations: [rootConv, c13, c12, c11], locale: 'zh-CN', serverNowMs: NOW,
     runsByConversation: { 1: [subRun('wf_13', 1, 13, { name: '部署确认', createdAt: T0 + 25_000, updatedAt: T0 + 25_000 }), subRun('wf_12', 1, 12, { name: '核查日志', createdAt: T0 + 15_000, updatedAt: T0 + 30_000 }), subRun('wf_11', 1, 11, { name: 'subagent', createdAt: T0 + 5_000, updatedAt: T0 + 5_000 })] },
-    pendingAsks: [{ id: 'ask-13', conversationId: 13, title: '确认发布生产环境', inputSchema: { type: 'object' }, status: 'pending', createdAt: NOW - 15_000 }],
+    pendingAsks: [{ id: 'ask-13', conversationId: 13, title: '确认发布生产环境', kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, status: 'pending', createdAt: NOW - 15_000 }],
   })
   await h.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), (ui) => {
     assert.ok(ui.container.querySelector('.dock-tray-frontline[data-activity-conversation-id="13"][data-activity-status="blocked"]') && (ui.container.querySelector('.dock-tray-bar-toggle .dock-tray-elapsed')?.textContent ?? '').includes('15s'))

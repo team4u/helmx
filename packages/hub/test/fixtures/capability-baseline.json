@@ -110,6 +110,7 @@
       ],
       "inputFields": [
         "answers",
+        "decision",
         "expectedStateSeq",
         "id"
       ]
@@ -2818,6 +2819,7 @@
       "visibility": "public",
       "inputFields": [
         "answers",
+        "decision",
         "expectedStateSeq",
         "id"
       ]

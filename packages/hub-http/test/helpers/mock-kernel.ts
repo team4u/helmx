@@ -276,7 +276,7 @@ export function createMockRoutesKernel(
     }, () => NOT_FOUND),
     asks: createProxyMock({
       listAsks: rec1('listAsks', EMPTY_ARR),
-      answerAsk: recN('answerAsk', 3, async (id: string) => ({ id }) as never),
+      answerAsk: recN('answerAsk', 2, async (id: string) => ({ id }) as never),
       cancelAsk: async () => ({ id: 'x' } as never),
     }),
     stash: { redact: (text: string) => text },
