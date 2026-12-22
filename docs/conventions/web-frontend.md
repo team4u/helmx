@@ -76,7 +76,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 
-需要最小化与全屏、同时禁止侧边停靠的检视窗可传 `dockable allowDock={false}`。`allowDock` 默认 `true`。
+文件和产物预览使用 `dockable allowDock={false}`，标题栏提供「在工作台打开」。工具详情使用 `TimelineDetail`，桌面提供全屏操作，窄栏使用 `MobileSheet`。
 
 弹窗按导航归属分为四类。
 

@@ -1,5 +1,6 @@
 import { Suspense, useContext, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { LoadingState, useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode } from '@helmx/ui'
+import { isDocumentModal } from '../lib/preview-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isSameRightStageState } from '../lib/right-stage-model.js'
@@ -62,6 +63,7 @@ export function ViewerWindowStage({
     restoreSuspendedSpec: null,
   })
   const catalogLoadedRef = useRef(false)
+  const parkedOrigins = useRef(new Map<string, HTMLElement>())
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
@@ -121,12 +123,28 @@ export function ViewerWindowStage({
   activeModalRef.current = activeModal
   const readCurrentModal = () => (externalStore ? externalStore.getActiveModal() : activeModalRef.current)
 
+  useIsomorphicLayoutEffect(() => {
+    const parked = new Set(pool.filter((item) => item.parked).map((item) => item.key))
+    for (const key of parkedOrigins.current.keys()) {
+      if (!parked.has(key)) parkedOrigins.current.delete(key)
+    }
+  }, [pool])
+
   const handleModeChange = (key: string, spec: ViewerModalSpec, mode: ModalWindowMode): void => {
     setPool((cur) => applyViewerWindowModeChange(cur, key, mode))
     const curModal = readCurrentModal()
+    const memory = externalStore?.previews
     if (mode === 'docked' || mode === 'minimized') {
-      if (isViewerModal(curModal) && viewerModalKey(curModal) === key) setActiveModal(null)
+      if (isViewerModal(curModal) && viewerModalKey(curModal) === key) {
+        if (isDocumentModal(spec) && memory?.origin) {
+          parkedOrigins.current.set(key, memory.origin)
+          memory.origin = null
+        }
+        setActiveModal(null)
+      }
     } else if (!isTransientOverlayModal(curModal)) {
+      const origin = parkedOrigins.current.get(key)
+      if (memory && origin && curModal !== spec) memory.origin = origin.isConnected ? origin : null
       setActiveModal(spec)
     }
   }
