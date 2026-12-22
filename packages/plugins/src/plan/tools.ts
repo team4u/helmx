@@ -3,7 +3,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, MODEL_THINKING_LEVELS, s,
+  HelmxError, MODEL_THINKING_LEVELS, isPlainObject, s,
   type AskCreateSpec, type JsonSchema, type AskResult, type ConversationSummary,
   type HelmxPluginContext, type Infer, type PluginToolResultEnvelope, type Profile,
 } from '@helmx/protocol'
@@ -14,7 +14,7 @@ import {
   type PlanApprovedInfo, type PlanConversationRecord, type PlanDraftSummary, type PlanProposeOutcome, type PlanToolPresentationMeta,
 } from './contracts.js'
 import { buildPlanHandoffText, executeCrossProfilePlanApprovalHandoff, loadActiveProfiles } from './handoff.js'
-import { resolveNextPreviousDraft, type PlanStateManager } from './state.js'
+import type { PlanStateManager } from './state.js'
 
 const utf8Encoder = new TextEncoder()
 
@@ -66,10 +66,9 @@ function checkPlanningPrecondition(
 async function finalizeApprovedRecord(
   state: PlanStateManager,
   conversationId: number,
-  latest: PlanConversationRecord | undefined,
+  latest: PlanConversationRecord,
   approved: PlanApprovedInfo,
 ): Promise<void> {
-  if (!latest) return
   const { pendingAskId: _cleared, ...rest } = latest
   await state.commitRecord(conversationId, latest, { ...rest, conversationId, mode: 'normal', approved })
 }
@@ -92,15 +91,30 @@ async function awaitPlanAsk(params: {
 
   const runPromise = (async (): Promise<PluginToolResultEnvelope> => {
     const onAbort = () => void state.cancelAskSafe(askId, 'cancelled').catch(() => {})
+    // createAsk waits for settlement. Retry invalidation if cancellation raced with publication.
+    const unsubscribe = ctx.host.onEvent('ask.upsert', (event) => {
+      if (!isPlainObject(event) || !isPlainObject(event['ask']) || event['ask']['id'] !== askId) return
+      return state.enqueueConversation(conversationId, async () => {
+        const record = state.getRecord(conversationId)
+        if (signal?.aborted || state.isStopping() || record?.mode === 'normal') {
+          await state.cancelAskSafe(askId, 'cancelled')
+        } else if (record?.pendingAskId !== askId) {
+          await state.cancelAskSafe(askId, 'superseded')
+        }
+      })
+    })
     signal?.addEventListener('abort', onAbort, { once: true })
-    if (signal?.aborted) onAbort()
     let askOutcome: { ok: true; askResult: AskResult } | { ok: false; error: unknown }
     try {
-      askOutcome = { ok: true, askResult: await ctx.host.createAsk(askSpec) }
+      const askResult: AskResult = signal?.aborted || state.isStopping()
+        ? { id: askId, status: 'cancelled', answers: {} }
+        : await ctx.host.createAsk(askSpec)
+      askOutcome = { ok: true, askResult }
     } catch (error) {
       askOutcome = { ok: false, error }
     } finally {
       signal?.removeEventListener('abort', onAbort)
+      unsubscribe()
     }
     return state.enqueueConversation(conversationId, () => {
       const latest = state.getRecord(conversationId)
@@ -172,7 +186,7 @@ function buildPlanApprovalAskSpec(params: {
   const { askId, conversationId, expectedStateSeq, draft, summary, configuredExecutionModel, currentProfileId, activeProfiles } = params
   const profileField = buildExecutionProfileField(activeProfiles, currentProfileId)
   return {
-    id: askId, conversationId, ownerPluginId: PLAN_PLUGIN_ID, kind: 'approval', expectedStateSeq, description: summary,
+    id: askId, conversationId, ownerPluginId: PLAN_PLUGIN_ID, kind: 'approval', cancelOnRestart: true, expectedStateSeq, description: summary,
     title: { en: `Plan Approval v${draft.version}: ${draft.title}`, 'zh-CN': `计划审批 v${draft.version}：${draft.title}` },
     hint: { en: 'Tip: To request changes, you can also reply directly in the composer below.', 'zh-CN': '提示：如需修改计划，也可直接在下方输入框发送意见。' },
     decisions: [
@@ -199,33 +213,39 @@ function buildPlanApprovalAskSpec(params: {
 }
 
 async function settlePlanProposal(params: {
-  ctx: HelmxPluginContext; state: PlanStateManager; conversationId: number; draft: PlanDraftSummary; settled: AwaitPlanAskSettled
+  ctx: HelmxPluginContext; state: PlanStateManager; conversationId: number; askId: string; draft: PlanDraftSummary; settled: AwaitPlanAskSettled
 }): Promise<PluginToolResultEnvelope> {
-  const { ctx, state, conversationId, draft, settled } = params
-  const effectiveDraft = settled.latest?.draft ?? draft
+  const { ctx, state, conversationId, askId, draft, settled } = params
   const { latest, clearPendingOnly } = settled
   const fail = async (message: string, extra?: ProposeMetaExtra): Promise<PluginToolResultEnvelope> => {
     await clearPendingOnly()
-    return toolError(message, proposeMeta(effectiveDraft, 'error', extra))
+    return toolError(message, proposeMeta(draft, 'error', extra))
   }
 
   if (!settled.ok) return fail(`Failed to create plan approval ask: ${ctx.host.redact(errorMessageOf(settled.error))}`)
 
   const { askResult } = settled
-  if (askResult.status === 'superseded') {
-    await clearPendingOnly()
-    return {
-      output: 'Plan proposal was superseded because the conversation state changed before approval. Review the latest state and propose again when ready.',
-      presentationMeta: proposeMeta(effectiveDraft, 'superseded'),
-    }
-  }
   if (askResult.status === 'cancelled') {
     await clearPendingOnly()
     return {
       output: !latest || latest.mode === 'normal'
         ? 'Plan proposal was cancelled and plan mode was exited.'
         : 'Plan proposal was cancelled. Remaining in plan mode so you can revise or ask the user how to proceed.',
-      presentationMeta: proposeMeta(effectiveDraft, 'cancelled'),
+      presentationMeta: proposeMeta(draft, 'cancelled'),
+    }
+  }
+
+  // An answer can be accepted by AskDoc while a draft edit holds the Plan queue.
+  const currentDraft = latest?.draft
+  if (
+    askResult.status === 'superseded' || askResult.id !== askId ||
+    latest?.mode !== 'planning' || latest.pendingAskId !== askId || latest.lastProposedVersion !== draft.version ||
+    currentDraft?.version !== draft.version || currentDraft.title !== draft.title || currentDraft.markdown !== draft.markdown
+  ) {
+    await clearPendingOnly()
+    return {
+      output: 'Plan proposal was superseded before approval took effect. Review the current draft and propose again when ready.',
+      presentationMeta: proposeMeta(draft, 'superseded'),
     }
   }
 
@@ -241,9 +261,9 @@ async function settlePlanProposal(params: {
     await clearPendingOnly()
     return {
       output: feedback
-        ? `User requested revisions to plan v${effectiveDraft.version} ("${effectiveDraft.title}"):\n${feedback}\n\nUpdate the draft via \`${PLAN_TOOL_SAVE}\` and call \`${PLAN_TOOL_PROPOSE}\` again.`
-        : `User requested revisions to plan v${effectiveDraft.version} ("${effectiveDraft.title}"). Clarify any needed details or update the draft via \`${PLAN_TOOL_SAVE}\`.`,
-      presentationMeta: proposeMeta(effectiveDraft, 'revised'),
+        ? `User requested revisions to plan v${draft.version} ("${draft.title}"):\n${feedback}\n\nUpdate the draft via \`${PLAN_TOOL_SAVE}\` and call \`${PLAN_TOOL_PROPOSE}\` again.`
+        : `User requested revisions to plan v${draft.version} ("${draft.title}"). Clarify any needed details or update the draft via \`${PLAN_TOOL_SAVE}\`.`,
+      presentationMeta: proposeMeta(draft, 'revised'),
     }
   }
   if (decision !== 'approve' && decision !== 'approve_handoff') return fail(`Unsupported plan approval decision: ${String(decision)}`)
@@ -256,7 +276,7 @@ async function settlePlanProposal(params: {
     let handoffResult: Awaited<ReturnType<typeof executeCrossProfilePlanApprovalHandoff>>
     try {
       handoffResult = await executeCrossProfilePlanApprovalHandoff({
-        ctx, sourceConversation: sourceConv, targetProfileId, draft: effectiveDraft, feedback,
+        ctx, sourceConversation: sourceConv, targetProfileId, draft, feedback,
         ...(selectedModel ? { executionModel: selectedModel } : {}),
         ...(selectedThinkingLevel ? { executionThinkingLevel: selectedThinkingLevel } : {}),
       })
@@ -268,14 +288,14 @@ async function settlePlanProposal(params: {
     }
     const { artifact, conversation: targetConv } = handoffResult
     await finalizeApprovedRecord(state, conversationId, latest, {
-      title: effectiveDraft.title, version: effectiveDraft.version, artifactId: artifact.id, artifactName: artifact.name,
+      title: draft.title, version: draft.version, artifactId: artifact.id, artifactName: artifact.name,
       approvedAt: Date.now(), handoffUsed: true, executionProfileId: targetProfileId, handoffConversationId: targetConv.id,
       ...(selectedModel ? { executionModel: selectedModel } : {}),
     })
     const modelClause = selectedModel ? ` using model ${selectedModel}` : ''
     return {
-      output: `Plan v${effectiveDraft.version} ("${effectiveDraft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handed off to profile "${targetProfileId}"${modelClause} in conversation #${targetConv.id} (conversation:${targetConv.id}). Plan mode exited on this conversation; execution has moved to conversation #${targetConv.id}.`,
-      presentationMeta: proposeMeta(effectiveDraft, 'approved_handoff', {
+      output: `Plan v${draft.version} ("${draft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handed off to profile "${targetProfileId}"${modelClause} in conversation #${targetConv.id} (conversation:${targetConv.id}). Plan mode exited on this conversation; execution has moved to conversation #${targetConv.id}.`,
+      presentationMeta: proposeMeta(draft, 'approved_handoff', {
         artifactId: artifact.id, artifactName: artifact.name, executionProfileId: targetProfileId,
         handoffConversationId: targetConv.id, executionModel: selectedModel,
       }),
@@ -297,11 +317,11 @@ async function settlePlanProposal(params: {
     }
   }
 
-  const artifactName = `plan-v${effectiveDraft.version}.md`
+  const artifactName = `plan-v${draft.version}.md`
   let artifact: Awaited<ReturnType<typeof ctx.host.createArtifact>>
   try {
     artifact = await ctx.host.createArtifact(conversationId, {
-      name: artifactName, bytes: utf8Encoder.encode(effectiveDraft.markdown), mimeType: 'text/markdown',
+      name: artifactName, bytes: utf8Encoder.encode(draft.markdown), mimeType: 'text/markdown',
     })
   } catch (err) {
     return fail(
@@ -311,7 +331,7 @@ async function settlePlanProposal(params: {
   }
 
   await finalizeApprovedRecord(state, conversationId, latest, {
-    title: effectiveDraft.title, version: effectiveDraft.version, artifactId: artifact.id, artifactName: artifact.name,
+    title: draft.title, version: draft.version, artifactId: artifact.id, artifactName: artifact.name,
     approvedAt: Date.now(), handoffUsed, ...(appliedExecutionModel ? { executionModel: appliedExecutionModel } : {}),
   })
 
@@ -320,21 +340,21 @@ async function settlePlanProposal(params: {
     const modelClause = appliedExecutionModel ? ` Conversation model switched to ${appliedExecutionModel}.` : ''
     const fbClause = feedback ? `\nUser feedback: ${feedback}` : ''
     return {
-      output: `Plan v${effectiveDraft.version} ("${effectiveDraft.title}") approved and saved as artifact ${artifact.name} (${artifact.id}).${modelClause} Plan mode exited.${fbClause}`,
-      presentationMeta: proposeMeta(effectiveDraft, 'approved', metaExtra),
+      output: `Plan v${draft.version} ("${draft.title}") approved and saved as artifact ${artifact.name} (${artifact.id}).${modelClause} Plan mode exited. Read this artifact for the approved plan before implementing it.${fbClause}`,
+      presentationMeta: proposeMeta(draft, 'approved', metaExtra),
     }
   }
 
   const handoff = buildPlanHandoffText({
-    draft: effectiveDraft, artifactId: artifact.id, artifactName: artifact.name, feedback,
+    draft, artifactId: artifact.id, artifactName: artifact.name, feedback,
     executionModel: appliedExecutionModel, redact: (text) => ctx.host.redact(text),
   })
   state.markExpectedHandoffReset(conversationId)
   return {
     output: appliedExecutionModel
-      ? `Plan v${effectiveDraft.version} ("${effectiveDraft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handing off to ${appliedExecutionModel}.`
-      : `Plan v${effectiveDraft.version} ("${effectiveDraft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handing off to a fresh context.`,
-    presentationMeta: proposeMeta(effectiveDraft, 'approved_handoff', metaExtra),
+      ? `Plan v${draft.version} ("${draft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handing off to ${appliedExecutionModel}.`
+      : `Plan v${draft.version} ("${draft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handing off to a fresh context.`,
+    presentationMeta: proposeMeta(draft, 'approved_handoff', metaExtra),
     control: { handoff },
   }
 }
@@ -370,16 +390,9 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
         const { current } = pre
         const lineCount = markdown.split(/\r?\n/).length
         const charCount = markdown.length
-        const unchanged = current.draft?.title === title && current.draft.markdown === markdown
-        const version = unchanged ? current.draft!.version : (current.draft?.version ?? 0) + 1
-        if (!unchanged) {
-          const previousDraft = resolveNextPreviousDraft(current)
-          await state.commitRecord(conversationId, current, {
-            ...current, conversationId, mode: 'planning',
-            draft: { title, markdown, version, updatedAt: Date.now() },
-            ...(previousDraft ? { previousDraft } : {}),
-          })
-        }
+        const saved = await state.saveDraft(conversationId, current, { title, markdown })
+        const { version } = saved.draft
+        const unchanged = version === current.draft?.version
         const prefix = unchanged
           ? `Plan draft v${version} ("${title}") is unchanged (${lineCount} lines, ${charCount} chars). It is already visible`
           : `Saved plan draft v${version}: "${title}" (${lineCount} lines, ${charCount} chars). It is now visible`
@@ -405,35 +418,34 @@ export function registerPlanTools(ctx: HelmxPluginContext, state: PlanStateManag
       if (context.signal?.aborted) return toolError('plan_propose aborted before creating approval prompt.')
 
       const { conversationId } = context
-      const prepared = await state.enqueueConversation(conversationId, async () => {
+      const { result } = await state.enqueueConversation(conversationId, async () => {
         const pre = checkPlanningPrecondition(ctx, state, conversationId, PLAN_TOOL_PROPOSE, `run ${PLAN_TOOL_PROPOSE}`)
         if (!pre.ok) return pre
         const { conv, current } = pre
-        if (!current.draft) return { ok: false as const, result: toolError(`No plan draft exists yet. Call \`${PLAN_TOOL_SAVE}\` first.`) }
+        if (!current.draft) return { result: toolError(`No plan draft exists yet. Call \`${PLAN_TOOL_SAVE}\` first.`) }
         if (current.pendingAskId !== undefined || state.hasInFlightAsk(conversationId)) {
           return {
-            ok: false as const,
             result: toolError(`A plan ask (${current.pendingAskId ?? 'in-flight'}) is already pending for this conversation.`, proposeMeta(current.draft, 'error')),
           }
         }
         const activeProfiles = await loadActiveProfiles(ctx)
         const askId = randomUUID()
-        await state.commitRecord(conversationId, current, {
-          ...current, conversationId, mode: 'planning', pendingAskId: askId, lastProposedVersion: current.draft.version,
+        const draft = { ...current.draft }
+        const askSpec = buildPlanApprovalAskSpec({
+          askId, conversationId, expectedStateSeq: conv.stateChangeSeq, draft, summary: checkedSummary.summary,
+          configuredExecutionModel: getExecutionModel(), currentProfileId: conv.profileId, activeProfiles,
         })
-        return { ok: true as const, askId, expectedStateSeq: conv.stateChangeSeq, draft: current.draft, currentProfileId: conv.profileId, activeProfiles }
+        await state.commitRecord(conversationId, current, {
+          ...current, conversationId, mode: 'planning', pendingAskId: askId, lastProposedVersion: draft.version,
+        })
+        // Start the waiter before releasing the queue without holding it through human approval.
+        const result = awaitPlanAsk({
+          ctx, state, conversationId, askId, askSpec, signal: context.signal,
+          onSettled: (settled) => settlePlanProposal({ ctx, state, conversationId, askId, draft, settled }),
+        })
+        return { result }
       })
-      if (!prepared.ok) return prepared.result
-
-      const { askId, expectedStateSeq, draft, currentProfileId, activeProfiles } = prepared
-      return awaitPlanAsk({
-        ctx, state, conversationId, askId, signal: context.signal,
-        askSpec: buildPlanApprovalAskSpec({
-          askId, conversationId, expectedStateSeq, draft, summary: checkedSummary.summary,
-          configuredExecutionModel: getExecutionModel(), currentProfileId, activeProfiles,
-        }),
-        onSettled: (settled) => settlePlanProposal({ ctx, state, conversationId, draft, settled }),
-      })
+      return result
     },
   })
 }

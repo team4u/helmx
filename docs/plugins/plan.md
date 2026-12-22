@@ -91,11 +91,15 @@ flowchart TD
 
 ### 5. `plan_propose` 审批、产物归档与上下文/模型交接
 
-调用 `plan_propose({ summary })`（`summary` 为 1..300 字符纯文本，拒绝 ```` ``` ```` 代码围栏）会生成 `kind: 'approval'` 的 `AskDoc` 审批单（绑定 `expectedStateSeq` 乐观锁），并在桌面端（`innerWidth > 900`）当 `awaitingApproval` 变为 `true` 时自动展开右侧「执行计划」面板。审批表单支持：
+调用 `plan_propose({ summary })`（`summary` 为 1..300 字符纯文本，拒绝 ```` ``` ```` 代码围栏）会生成 `kind: 'approval'` 的 `AskDoc` 审批单，并在桌面端（`innerWidth > 900`）当 `awaitingApproval` 变为 `true` 时自动展开右侧「执行计划」面板。审批单绑定提交时的草稿版本、标题、正文及会话的 `expectedStateSeq`。
+
+审批期间，修改草稿标题或正文会作废旧审批，保留计划模式。修改后的草稿需要重新提交审批。保存相同内容会保留原审批。并发改稿和批准按 Plan 会话队列结算。改稿先结算时，已收到的旧答复也会作废。批准先结算时，仅归档并继续执行已提交的版本。
+
+审批表单提供以下选项。
 
 1. **审批决定（`decision`）**：
    - `approve_handoff`（默认推荐，「批准并在新上下文执行」）：
-     - **同角色（未选 `executionProfileId` 或等于当前会话 `profileId`）**：将最新草稿（含审批期间人工编辑版）归档为会话 Artifact `plan-v<N>.md`（`text/markdown`）、切回 `normal` 恢复全量工具、登记 `markExpectedHandoffReset` 并返回 `control: { handoff }`（经 SecretStash 脱敏，UTF-8 上限 `131,072` 字节 / 128 KiB），由内核在同回合追加可见 `pi.reset` 后在干净上下文中继续执行；
+     - **同角色（未选 `executionProfileId` 或等于当前会话 `profileId`）**：将审批单绑定的草稿版本归档为会话 Artifact `plan-v<N>.md`（`text/markdown`）、切回 `normal` 恢复全量工具、登记 `markExpectedHandoffReset` 并返回 `control: { handoff }`（经 SecretStash 脱敏，UTF-8 上限 `131,072` 字节 / 128 KiB），由内核在同回合追加可见 `pi.reset` 后在干净上下文中继续执行；
      - **跨角色（选中不同于当前会话 `profileId` 的 `executionProfileId`）**：先校验目标角色存在且所属插件活跃（`404`/`400`）、经 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（目标远端节点离线立即报 `409 node_offline`，绝不回退本机）并校验所选 `executionModel` / `executionThinkingLevel`；任意校验失败均停留在 `planning` 模式且不归档产物、不产生残留会话。通过后在源会话 A 归档 `plan-v<N>.md`，在目标角色与 `(nodeId, sourceCwd)` 下创建新的顶层 `ownedBy: 'human'` 会话 B 并提交自包含交接提示词（含计划正文、可选补充说明、`conversation:<sourceId>` 与归档产物引用），源会话 A 退出 `planning` 模式（不做 `pi.reset`）并在 `approved.handoffConversationId` / `approved.executionProfileId` 中记录交接会话，工作台与时间线行提供直接跳转按钮打开会话 B；
    - `approve`（「批准并在当前上下文继续」）：归档 `plan-v<N>.md` 并切回 `normal`，沿用当前上下文在下一回合继续；
    - `revise` / `cancelled` / `superseded`：清除 `pendingAskId`、停留在 `planning` 模式，不生成 Artifact。审批挂起期间用户直接在输入框发新消息，会先以 `'superseded'` 结算挂起审批单并保持 `planning` 模式。
@@ -161,7 +165,7 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 ### 生命周期与停用语义
 
 - **受管技能 `plan`**：`start()` 通过 `ctx.host.skills.ensureSkill` 自举受管技能 `plan`（`managedByPlugin: builtin:plan`），停用后即时从可用技能目录消失，不留幻影提示词。
-- **重启对账与对话事件**：`reconcile()` 扫描孤儿 `pendingAskId` 并以 `'superseded'` 清理以解除会话 `blocked`；人工 `/clear`（非本插件 `handoff` 豁免的 `pi.reset`）清空计划模式、草稿与角标；时间线编辑重发（`helmx.rewind`）仅结算挂起 Ask 并保留计划模式与草稿；`conversation.deleted` 自动取消残留审批并清理 KV 与投影。
+- **重启对账与对话事件**：Hub 重启时将挂起的计划审批标为 `superseded`，插件通过 `reconcile()` 清理孤儿 `pendingAskId`。人工 `/clear`（非本插件 `handoff` 豁免的 `pi.reset`）清空计划模式、草稿与角标；时间线编辑重发（`helmx.rewind`）仅结算挂起 Ask 并保留计划模式与草稿；`conversation.deleted` 自动取消残留审批并清理 KV 与投影。
 - **两级停用保护**：存在待处理计划审批时停用报 `409 plugin_has_live_tasks`（不可 `--force`）；存在空闲 `planning` 会话时停用报 `409 plugin_in_use`，传入 `--force` 可强制停用并立即恢复普通工具面。
 
 ## 源码与测试入口 + 相关文档

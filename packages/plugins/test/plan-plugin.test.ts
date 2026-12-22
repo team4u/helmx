@@ -505,15 +505,19 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
   await waitFor(() => h.createdAsks.length === 2)
   const edited = await h.act('update_draft', { conversationId: 1, title: 'Edited SECRET_TOKEN Title', markdown: '# Human Edited v5\nCheck SECRET_TOKEN', expectedVersion: 4 })
   assert.deepEqual({ ver: edited.draft?.version, title: edited.draft?.title, awaiting: edited.awaitingApproval, prev: edited.previousDraft?.version }, {
-    ver: 5, title: 'Edited [REDACTED] Title', awaiting: true, prev: 4,
+    ver: 5, title: 'Edited [REDACTED] Title', awaiting: false, prev: 4,
   })
-  h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve', answers: {} })
   const res = await p2
-  assert.equal(res.isError, undefined)
-  assert.equal(h.createdArtifacts[0]?.name, 'plan-v5.md')
-  assert.equal(h.createdArtifacts[0]?.text, '# Human Edited v5\nCheck [REDACTED]')
-  assert.equal(res.presentationMeta?.['version'], 5)
-  assert.equal(res.presentationMeta?.['title'], 'Edited [REDACTED] Title')
+  assert.deepEqual(res.presentationMeta, { kind: 'propose', outcome: 'superseded', version: 4, title: 'P4' })
+  assert.deepEqual(h.cancelledAsks.at(-1), { askId: h.createdAsks[1]!.id, reason: 'superseded' })
+  assert.equal(h.createdArtifacts.length, 0)
+
+  const p3 = h.propose('Third proposal at v5')
+  await waitFor(() => h.createdAsks.length === 3)
+  const saved = await h.save('Edited [REDACTED] Title', '# Another tool edit')
+  assert.equal(saved.presentationMeta?.['version'], 6)
+  assert.equal((await p3).presentationMeta?.['outcome'], 'superseded')
+  assert.equal(h.readSessionDoc(1).awaitingApproval, false)
 })
 
 // 6. plan_propose flows (validation, abort, outcomes, handoff, model switch)

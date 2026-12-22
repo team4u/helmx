@@ -81,7 +81,7 @@ export const shouldPersistPlanRecord = (r: PlanConversationRecord): boolean =>
 
 const isNotFoundOrSettledError = (err: unknown): boolean =>
   err instanceof HelmxError &&
-  (err.status === 404 || err.status === 409 || err.code === 'not_found' || err.code === 'ask_already_settled')
+  (err.status === 404 || err.code === 'ask_already_settled')
 
 const planBadgeRecencyMs = (record: PlanConversationRecord | undefined): number =>
   record ? Math.max(record.approved?.approvedAt ?? 0, record.draft?.updatedAt ?? 0) : 0
@@ -213,6 +213,26 @@ export function createPlanStateManager(deps: {
     }
   }
 
+  const saveDraft = async (
+    conversationId: number,
+    current: PlanConversationRecord | undefined,
+    content: Pick<PlanDraftSummary, 'title' | 'markdown'>,
+  ): Promise<PlanConversationRecord & { draft: PlanDraftSummary }> => {
+    if (current?.draft?.title === content.title && current.draft.markdown === content.markdown) {
+      return { ...current, draft: current.draft }
+    }
+    const { pendingAskId, ...rest } = current ?? { conversationId, mode: 'planning' as const }
+    if (pendingAskId !== undefined) await cancelAskSafe(pendingAskId, 'superseded')
+    const previousDraft = resolveNextPreviousDraft(current)
+    const next = {
+      ...rest,
+      draft: { ...content, version: (current?.draft?.version ?? 0) + 1, updatedAt: Date.now() },
+      ...(previousDraft ? { previousDraft } : {}),
+    }
+    await commitRecord(conversationId, current, next)
+    return next
+  }
+
   const requireEligibleConversation = (conversationId: number): ConversationSummary => {
     const conv = ctx.host.getConversation(conversationId)
     if (!isPlanConversationEligible(conv)) {
@@ -252,6 +272,7 @@ export function createPlanStateManager(deps: {
     getRecord,
     listAllRecords,
     commitRecord,
+    saveDraft,
     pruneRecords: () => { readLiveRecords() },
     hydrateProjections,
     cancelAskSafe,
@@ -315,17 +336,7 @@ export function createPlanStateManager(deps: {
         }
         const validated = validateAndRedactPlanDraft(input.title, input.markdown, (text) => ctx.host.redact(text))
         if (!validated.ok) throw new HelmxError('validation_error', validated.message, 400, { conversationId })
-        if (current?.draft?.title === validated.title && current.draft.markdown === validated.markdown) return toPlanSessionView(current)
-        const previousDraft = resolveNextPreviousDraft(current)
-        const nextRecord: PlanConversationRecord = {
-          ...current,
-          conversationId,
-          mode,
-          draft: { title: validated.title, markdown: validated.markdown, version: currentVersion + 1, updatedAt: Date.now() },
-          ...(previousDraft ? { previousDraft } : {}),
-        }
-        await commitRecord(conversationId, current, nextRecord)
-        return toPlanSessionView(nextRecord)
+        return toPlanSessionView(await saveDraft(conversationId, current, { title: validated.title, markdown: validated.markdown }))
       }),
     markExpectedHandoffReset: (conversationId: number) => {
       expectedHandoffResets.set(conversationId, (expectedHandoffResets.get(conversationId) ?? 0) + 1)
@@ -362,7 +373,7 @@ export function createPlanStateManager(deps: {
       for (const candidate of candidates) {
         await enqueueConversation(candidate.conversationId, async () => {
           const latest = getRecord(candidate.conversationId)
-          if (!latest?.pendingAskId || latest.pendingAskId !== candidate.pendingAskId) return
+          if (!latest?.pendingAskId || latest.pendingAskId !== candidate.pendingAskId || inFlightAsks.has(latest.pendingAskId)) return
           await cancelAskSafe(latest.pendingAskId, 'superseded')
           const { pendingAskId: _removed, ...rest } = latest
           writeRecord(candidate.conversationId, rest)

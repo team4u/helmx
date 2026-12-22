@@ -58,7 +58,11 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       assert.equal(msg.stopReason, 'stop')
       assert.ok(assistantTextOf(msg).includes(tc.expectedSubstr))
       assert.equal(env.askSpecs.length, tc.expectedAsks)
-      if (tc.askKind) assert.equal(env.askSpecs.at(-1)!.kind, tc.askKind)
+      if (tc.askKind) {
+        const spec = env.askSpecs.at(-1)!
+        assert.equal(spec.kind, tc.askKind)
+        assert.equal(spec.cancelOnRestart, true)
+      }
     }
   })
 

@@ -135,6 +135,7 @@ export async function handleAcpInboundRequest(method: string, params: unknown, c
     conversationId: ctx.parentConversationId,
     ownerPluginId: ACP_PLUGIN_ID,
     kind: isQuestion ? 'question' : 'approval',
+    cancelOnRestart: true,
     title: ctx.host.redact(`[acp:${ctx.agentId}] ${req.title}`),
     ...(combinedDescription ? { description: ctx.host.redact(combinedDescription) } : {}),
     inputSchema: { type: 'object', additionalProperties: false },
@@ -262,6 +263,7 @@ async function handleElicitationRequest(params: unknown, ctx: HandleAcpInboundRe
       conversationId: ctx.parentConversationId,
       ownerPluginId: ACP_PLUGIN_ID,
       kind: 'question',
+      cancelOnRestart: true,
       title: ctx.host.redact(`[acp:${ctx.agentId}] ${message}`),
       inputSchema: built.inputSchema,
     })
