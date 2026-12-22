@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { resolveLocalizedText, type OmniboxPluginHit, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import type { OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { copyToClipboard, type StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
