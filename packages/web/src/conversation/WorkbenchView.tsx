@@ -88,9 +88,6 @@ function ArtifactCard({
               <span>{t('conv.workbench.referenceInComposer')}</span>
             </Button>
           ) : null}
-          <Button variant="ghost" size="xs" icon="eye" className="artifact-action-btn" aria-label={t('conv.attachment.previewName', { name: artifact.name })} title={t('conv.workbench.preview')} onClick={() => onPreview(artifact, sourceConversationId)}>
-            <span>{t('conv.workbench.preview')}</span>
-          </Button>
           <Button variant="ghost" size="xs" icon="download" pending={isDownloading} className="artifact-action-btn" aria-label={t('conv.workbench.downloadName', { name: artifact.name })} title={t('common.download')} onClick={() => onDownload(artifact)}>
             <span>{isDownloading ? t('conv.workbench.downloading') : t('common.download')}</span>
           </Button>
@@ -153,7 +150,12 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const hasRelatedArtifacts = parentArtifacts.length > 0 || subtaskGroups.length > 0
   const targetConvId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : conversationId
 
-  const handlePreview = (artifact: PublicArtifactMetadata, sourceConvId: number) => openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId })
+  const handlePreview = (artifact: PublicArtifactMetadata, sourceConvId: number) => {
+    const group = sourceConvId === conversationId
+      ? [...organized.deliverables, ...(effectiveSpillExpanded ? organized.spills : [])].map((entry) => entry.artifact.id)
+      : relatedGroups.find((entry) => entry.id === sourceConvId)?.artifacts.map((entry) => entry.id)
+    openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId, mode: 'preview', siblings: group })
+  }
   const handleLocateTurn = (entryId: number, sourceConvId: number) => openTarget({ kind: 'conversation', conversationId: sourceConvId }, { highlightEntryId: entryId })
   const handleDownload = (artifact: PublicArtifactMetadata) => {
     setDownloadingId(artifact.id)

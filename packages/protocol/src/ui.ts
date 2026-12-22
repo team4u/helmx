@@ -589,7 +589,12 @@ export interface CloseScreenOptions {
   force?: boolean
 }
 
-export interface OpenWorkspaceFileOptions {
+export interface OpenPreviewOptions {
+  /** Omit to use the current surface's default. */
+  readonly mode?: 'modal' | 'preview' | 'pinned'
+}
+
+export interface OpenWorkspaceFileOptions extends OpenPreviewOptions {
   readonly path: string
   readonly conversationId?: number
   readonly startLine?: number
@@ -622,7 +627,7 @@ export interface PluginClientContext {
   openSplitScreen(target: string, options?: OpenScreenOptions): void
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void
-  openArtifact(artifactId: string): void
+  openArtifact(artifactId: string, options?: OpenPreviewOptions): void
   openWorkspaceFile?(options: OpenWorkspaceFileOptions): Promise<boolean>
   openWorkbench(panelId?: string, params?: Record<string, unknown>): void
   closeWorkbench(): void

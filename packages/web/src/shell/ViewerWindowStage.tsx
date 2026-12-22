@@ -1,5 +1,6 @@
 import { Suspense, useContext, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { LoadingState, useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode } from '@helmx/ui'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isSameRightStageState } from '../lib/right-stage-model.js'
 import {
@@ -136,6 +137,28 @@ export function ViewerWindowStage({
     if (isViewerModal(curModal) && viewerModalKey(curModal) === key) setActiveModal(null)
   }
 
+  const returnFocusFromDocument = (event: Event): void => {
+    const memory = externalStore?.previews
+    if (!memory || readCurrentModal() !== null) return
+    const origin = memory.origin
+    memory.origin = null
+    if (memory.handingOff) {
+      memory.handingOff = false
+      const right = document.querySelector<HTMLElement>('[data-helmx-panel="split"]:not([hidden])')
+      if (right !== null) {
+        event.preventDefault()
+        right.focus({ preventScroll: true })
+      }
+      return
+    }
+    const active = document.activeElement
+    if (active?.closest('.composer-textarea')) { event.preventDefault(); return }
+    if (origin && isElementVisibleInDocument(origin, { checkInert: true, checkVisibilityStyle: true })) {
+      event.preventDefault()
+      origin.focus({ preventScroll: true })
+    }
+  }
+
   if (pool.length === 0) return null
 
   return (
@@ -156,6 +179,7 @@ export function ViewerWindowStage({
             <ArtifactPreviewModal
               windowId={key}
               artifactId={spec.artifactId}
+              onCloseAutoFocus={returnFocusFromDocument}
               conversationId={spec.conversationId}
               onWindowModeChange={onWindowModeChange}
               onClose={onClose}
@@ -173,6 +197,7 @@ export function ViewerWindowStage({
               windowId={key}
               conversationId={spec.conversationId}
               path={spec.path}
+              onCloseAutoFocus={returnFocusFromDocument}
               startLine={spec.startLine}
               endLine={spec.endLine}
               onWindowModeChange={onWindowModeChange}

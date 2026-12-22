@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useMemo, type KeyboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  isImeComposingEvent,
   LoadingState,
   ModalDialog,
   PaneToolbar,
@@ -23,6 +24,9 @@ import {
   type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { PreviewHistoryContext, type DocumentModal } from '../lib/preview-model.js'
+import { isEditableShortcutTarget, isModModifier } from '../shell/shortcuts-model.js'
+import { usePreviewReader } from './use-preview-reader.js'
 import { formatBytes } from '../lib/format.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { MarkdownOutlinePopover } from './ConversationOutlinePopover.js'
@@ -36,6 +40,7 @@ export interface PreviewModalChromeOptions {
   windowId?: string
   onWindowModeChange?: (mode: ModalWindowMode) => void
   onClose: () => void
+  onCloseAutoFocus?: (event: Event) => void
   inline?: boolean
 }
 
@@ -73,6 +78,8 @@ export interface PreviewSecondaryAction {
 }
 
 export interface PreviewShellProps {
+  document: DocumentModal
+  onRestoreRange?: (range: CodeLineRange | null) => void
   presentation: PreviewPresentation
   preview: PreviewControllerState
   title: string
@@ -118,14 +125,16 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
 }
 
 export function PreviewShell({
-  presentation, preview, title, name, source, conversationId, workspaceBaseDir, highlightLines, fallbackSize,
+  document: doc, onRestoreRange, presentation, preview, title, name, source, conversationId, workspaceBaseDir, highlightLines, fallbackSize,
   loadingLabel, errorLabel, copyText, onRetry, headerBadges, secondaryActions, active = true, onLineClick,
   onReferenceToComposer, referenceTitle, onAskSelection, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
   const hostNavigation = useScreenTopbarNavigation()
   const isMobile = useIsMobileViewport()
-  const [codeWrapped, setCodeWrapped] = useState(false)
+  const history = useContext(PreviewHistoryContext)
+  const reader = usePreviewReader(doc, presentation.kind === 'modal', active, preview, highlightLines, onRestoreRange)
+  const { wrapped: codeWrapped, setWrapped: setCodeWrapped } = reader
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = presentation.kind
@@ -165,8 +174,32 @@ export function PreviewShell({
   const hasCopy = copyText !== undefined && copyText !== null
   const markdownNode = preview.markdown ? <PreviewMarkdownControls preview={preview} /> : undefined
   const hasSecondaryActions = secondaryActions !== undefined && secondaryActions.length > 0
+  const sequence = reader.index < 0 || reader.count < 2 ? null : (
+    <span className="preview-sequence tabular-nums">
+      <IconButton size="sm" icon="chevron-left" label={t('conv.preview.previous')} disabled={reader.index === 0} onClick={() => reader.move(-1)} />
+      {reader.index + 1}/{reader.count}
+      <IconButton size="sm" icon="chevron-right" label={t('conv.preview.next')} disabled={reader.index + 1 === reader.count} onClick={() => reader.move(1)} />
+    </span>
+  )
+  const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.shiftKey) return
+    const target = event.target
+    if (!(target instanceof HTMLElement)) return
+    const dialog = target.closest('.preview-modal')
+    if (presentation.kind === 'modal' && dialog && isModModifier(event) && event.key.toLowerCase() === 'g') {
+      const trigger = dialog.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
+      if (trigger) { event.preventDefault(); trigger.click() }
+      return
+    }
+    if (!sequence || event.metaKey || event.ctrlKey || isEditableShortcutTarget(target) || target.closest('pre, audio, video, [role="menu"], [role="listbox"], [role="tablist"], [data-helmx-outline-popover]')) return
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    if (target.ownerDocument.getSelection()?.toString()) return
+    event.preventDefault()
+    reader.move(event.key === 'ArrowLeft' ? -1 : 1)
+  }
   const actionsNode = (
     <>
+      {presentation.kind === 'surface' ? sequence : null}
       {hasSecondaryActions ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -243,6 +276,7 @@ export function PreviewShell({
             name={name}
             mime={preview.mime}
             blobUrl={preview.state.blobUrl}
+            imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
             text={preview.text}
             textState={preview.textState}
             isTextLike={preview.isTextLike}
@@ -278,28 +312,44 @@ export function PreviewShell({
   if (presentation.kind === 'modal') {
     const showToolbar = presentation.preferToolbar === true || markdownNode !== undefined || hasCopy
     return (
-      <ModalDialog
-        open
-        dockable
-        closeWatcher={false}
-        windowId={presentation.windowId}
-        windowTitle={title}
-        onWindowModeChange={presentation.onWindowModeChange}
-        inline={presentation.inline}
-        onClose={presentation.onClose}
-        size={isMobile ? 'fullscreen' : 'lg'}
-        flushBody
-        icon="file-text"
-        title={<span className="preview-modal-title" title={titleWithSize}>{title}</span>}
-        titleExtra={showToolbar ? undefined : headerBadges}
-        headerActions={showToolbar ? undefined : actionsNode}
-        toolbar={showToolbar ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={markdownNode} meta={headerBadges} actions={actionsNode} /> : undefined}
-        closeLabel={t('conv.artifact.closeAria')}
-        className="preview-modal"
-        aria-label={presentation.ariaLabel}
-      >
-        {bodyNode}
-      </ModalDialog>
+      <div className="preview-key-scope" onKeyDown={handleKeys}>
+        <ModalDialog
+          open
+          dockable
+          allowDock={false}
+          closeWatcher={false}
+          windowId={presentation.windowId}
+          windowTitle={title}
+          onWindowModeChange={presentation.onWindowModeChange}
+          inline={presentation.inline}
+          onClose={presentation.onClose}
+          onCloseAutoFocus={presentation.onCloseAutoFocus}
+          size={isMobile ? 'fullscreen' : 'lg'}
+          flushBody
+          icon="file-text"
+          title={<span className="preview-modal-title" title={titleWithSize}>{title}</span>}
+          titleExtra={showToolbar ? undefined : headerBadges}
+          headerActions={(
+            <>
+              {history.back || history.forward ? (
+                <span className="preview-sequence">
+                  <IconButton size="sm" icon="arrow-left" label={t('conv.preview.back')} disabled={!history.back} onClick={history.back} />
+                  <IconButton size="sm" icon="arrow-right" label={t('conv.preview.forward')} disabled={!history.forward} onClick={history.forward} />
+                </span>
+              ) : null}
+              {sequence}
+              {showToolbar ? null : actionsNode}
+              <IconButton size="sm" icon="panel-right" label={t('conv.preview.pin')} title={t('conv.preview.pin')} onClick={reader.pin} />
+            </>
+          )}
+          toolbar={showToolbar ? <PaneToolbar surface="transparent" border="none" aria-label={t('conv.artifact.toolbarAria')} start={markdownNode} meta={headerBadges} actions={actionsNode} /> : undefined}
+          closeLabel={t('conv.artifact.closeAria')}
+          className="preview-modal"
+          aria-label={presentation.ariaLabel}
+        >
+          {bodyNode}
+        </ModalDialog>
+      </div>
     )
   }
 
@@ -315,7 +365,7 @@ export function PreviewShell({
     ) : undefined
 
   return (
-    <div className="helmx-pane preview-surface-pane" data-preview-surface={presentation.surfaceKind}>
+    <div onKeyDown={handleKeys} className="helmx-pane preview-surface-pane" data-preview-surface={presentation.surfaceKind}>
       <PaneToolbar
         density="compact" className="preview-surface-toolbar" aria-label={title}
         start={hostNavigation.leading !== undefined ? <>{hostNavigation.leading}{markdownNode}</> : markdownNode}

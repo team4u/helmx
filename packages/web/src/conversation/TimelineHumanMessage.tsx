@@ -1,3 +1,4 @@
+import { previewIntent } from '../lib/preview-model.js'
 /** Human / queued / external-origin input pill row for ConversationTimeline. */
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
@@ -230,8 +231,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                     title={tooltip}
                     onClick={(ev) => {
                       const pinned = ev.metaKey || ev.ctrlKey
-                      if (action.kind === 'workspace') void openFile({ conversationId: conversation.id, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}), ...(pinned ? { mode: 'pinned' as const } : {}) })
-                      else if (action.kind === 'artifact') openArtifactPreview({ artifactId: action.artifactId, conversationId: conversation.id, ...(pinned ? { mode: 'pinned' as const } : {}) })
+                      if (action.kind === 'workspace') void openFile({ conversationId: conversation.id, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}), ...previewIntent(ev) })
+                      else if (action.kind === 'artifact') openArtifactPreview({ artifactId: action.artifactId, conversationId: conversation.id, ...previewIntent(ev) })
                       else if (action.kind === 'workbench') openRightWorkbench({ tab: action.target, conversationId: conversation.id })
                       else openTarget(action.target, pinned ? { tabMode: 'pinned', history: 'push' } : { split: true })
                     }}

@@ -8,7 +8,7 @@ export interface ArtifactPreviewModalProps extends PreviewModalChromeOptions {
 }
 
 export function ArtifactPreviewModal({
-  artifactId, conversationId, windowId, onWindowModeChange, onClose, inline,
+  artifactId, conversationId, windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline,
 }: ArtifactPreviewModalProps): ReactNode {
-  return <ArtifactPreview artifactId={artifactId} conversationId={conversationId} modal={{ windowId, onWindowModeChange, onClose, inline }} />
+  return <ArtifactPreview artifactId={artifactId} conversationId={conversationId} modal={{ windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline }} />
 }

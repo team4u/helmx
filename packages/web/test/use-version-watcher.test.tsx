@@ -91,8 +91,8 @@ async function mountWatcher(
         for (const frame of overrides.rightStage.tabs) {
           if (frame.kind === 'conversation') store.actions.openRightConversation(frame.conversationId)
           else if (frame.kind === 'workbench') store.actions.openRightWorkbench({ tab: frame.tab, conversationId: frame.conversationId })
-          else if (frame.kind === 'file') store.actions.openFilePreview(frame)
-          else if (frame.kind === 'artifact') store.actions.openArtifactPreview(frame)
+          else if (frame.kind === 'file') store.actions.openFilePreview({ ...frame, mode: 'preview' })
+          else if (frame.kind === 'artifact') store.actions.openArtifactPreview({ ...frame, mode: 'preview' })
           else store.actions.openTarget(frame, { split: true })
         }
         if (overrides.rightStage.activeKey !== '') store.actions.activateRightTab(overrides.rightStage.activeKey)

@@ -53,7 +53,7 @@ export interface ComposerAttachmentItem {
   size: number
   icon: string
   previewUrl?: string
-  onPreview?: () => void
+  onPreview?: (event: React.MouseEvent<HTMLButtonElement>) => void
   badge?: { label: string; tone?: BadgeTone; className?: string }
   removeDisabled?: boolean
   onRemove: () => void
@@ -72,7 +72,7 @@ export interface ComposerReferenceItem {
   label: string
   icon?: string
   title?: string
-  onPreview?: () => void
+  onPreview?: (event: React.MouseEvent<HTMLButtonElement>) => void
   removeDisabled?: boolean
   onRemove: () => void
 }
@@ -476,7 +476,7 @@ export function ComposerInputShell({
               {attachments.map((att) => (
                 <span key={att.key} className={att.previewUrl !== undefined ? 'attachment-chip attachment-chip-image' : 'attachment-chip'} title={att.name}>
                   {att.previewUrl !== undefined ? (
-                    <button type="button" className="composer-att-thumb-btn" aria-label={t('conv.attachment.previewName', { name: att.name })} title={t('conv.attachment.clickToEnlarge', { name: att.name })} onClick={() => setLightboxAtt({ src: att.previewUrl!, name: att.name })}>
+                    <button type="button" className="composer-att-thumb-btn" aria-label={t('conv.attachment.previewName', { name: att.name })} title={t('conv.attachment.clickToEnlarge', { name: att.name })} onClick={att.onPreview ?? (() => setLightboxAtt({ src: att.previewUrl!, name: att.name }))}>
                       <img src={att.previewUrl} alt={att.name} className="composer-att-thumb-img" />
                     </button>
                   ) : null}

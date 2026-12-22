@@ -475,12 +475,13 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
   const { loadConversationArtifacts, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }))
-  const [view, setView] = useState<'rich' | 'source'>('rich')
+  const [viewState, setViewState] = useState<{ id: string; view: 'rich' | 'source' }>({ id: artifactId, view: 'rich' })
+  const view = viewState.id === artifactId ? viewState.view : 'rich'
+  const setView = useStableCallback((view: 'rich' | 'source') => setViewState({ id: artifactId, view }))
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
 
-  useEffect(() => { setView('rich') }, [artifactId])
   const loadArtifactsRef = useRef(loadConversationArtifacts); loadArtifactsRef.current = loadConversationArtifacts
   useEffect(() => {
     if (conversationId !== undefined && !artifactsLoaded) void loadArtifactsRef.current(conversationId)

@@ -1,3 +1,4 @@
+import { PreviewMemory } from './preview-model.js'
 /**
  * Thin Zustand-backed external store facade for `@helmx/web`:
  * keeps atomic `runInBatch()` SSE batch commits, `UiStateStore` (`conv:<id>` GC),
@@ -114,6 +115,7 @@ interface NoticeTimerEntry {
 }
 
 export class HelmxExternalStore {
+  readonly previews = new PreviewMemory()
   readonly uiState: UiStateStore
   readonly zustand: HelmxZustandStore
   readonly requests = new StoreRequestManager()
@@ -577,6 +579,7 @@ export class HelmxExternalStore {
     this.patchAuth({ authConfigured: true, authError: null, authenticated: true })
   }
   prepareLogoutHistoryReset(): void {
+    this.previews.clear()
     this.cancelInFlightAuthCheck()
     this.uiPrefsEpoch += 1
     this.uiPrefsInFlight = false

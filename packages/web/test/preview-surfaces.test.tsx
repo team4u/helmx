@@ -247,8 +247,8 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           assert.deepEqual(received.findLast((x) => x.source.kind === 'workspace-file' && x.surface === 'surface' && x.loaded)!.source, expectedFileSrc)
         })
         await withStoreRoot(s31, e(ArtifactPreviewModal, { artifactId: 'art-csv', conversationId: 32, onClose: () => {}, inline: true }), async ({ host }) => {
-          await flush(); const t = host.querySelector('.helmx-modal-header-tools')!
-          assert.ok(!host.querySelector('.helmx-modal-toolbar') && !t.querySelector('button[aria-label="Copy"]') && t.querySelector('[data-slot-probe="artifact:modal"]') && t.querySelector('button[aria-label="Download"]'))
+          await flush(); const t = host.querySelector('.helmx-modal-toolbar')!
+          assert.ok(t.querySelector('button[aria-label="Copy"]') && t.querySelector('[data-slot-probe="artifact:modal"]') && t.querySelector('button[aria-label="Download"]'))
         })
         await withStoreRoot(s31, e(ArtifactPreviewSurface, { artifactId: 'art-csv', conversationId: 32 }), async ({ host }) => {
           await flush(); const tb = host.querySelector('.preview-surface-toolbar')!

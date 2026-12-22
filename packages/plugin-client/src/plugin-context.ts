@@ -94,8 +94,10 @@ export function createPluginClientContext(
   pluginId: string,
   conversationId: number | undefined,
   composer?: ComposerController,
+  previewMode?: 'preview' | 'pinned',
 ): PluginClientContextType {
   const locale = port.getLocale?.() ?? DEFAULT_HELMX_LOCALE
+  const resolvePreviewMode = (mode?: 'modal' | 'preview' | 'pinned') => mode === 'modal' ? undefined : mode ?? previewMode
   const ctx: PluginClientContextType = {
     pluginId,
     callAction: (actionId, input, options) => {
@@ -128,7 +130,7 @@ export function createPluginClientContext(
       port.openAgentStandby(trimmed || undefined, options)
     },
     openConversationDrawer: (targetConversationId) => port.openConversationDrawer(targetConversationId),
-    openArtifact: (artifactId) => port.openArtifactPreview(artifactId, conversationId),
+    openArtifact: (artifactId, options) => port.openArtifactPreview(artifactId, conversationId, resolvePreviewMode(options?.mode)),
     ...(port.openWorkspaceFile !== undefined
       ? {
           openWorkspaceFile: (options: OpenWorkspaceFileOptions) => {
@@ -137,8 +139,9 @@ export function createPluginClientContext(
             catch (err) { return Promise.reject(err) }
             const trimmedPath = typeof options.path === 'string' ? options.path.trim() : ''
             if (trimmedPath === '') return Promise.reject(new Error('openWorkspaceFile requires a non-empty path'))
+            const mode = resolvePreviewMode(options.mode)
             return port.openWorkspaceFile!({
-              conversationId: target, path: trimmedPath,
+              conversationId: target, path: trimmedPath, ...(mode ? { mode } : {}),
               ...(options.startLine !== undefined ? { startLine: options.startLine } : {}),
               ...(options.endLine !== undefined ? { endLine: options.endLine } : {}),
             })

@@ -524,7 +524,7 @@ describe('timeline-workbench-ux', () => {
       const spillList = ui.host.querySelector('.artifact-spill-list')!
       assert.match(spillList.textContent ?? '', /bash-stdout-001\.log.*bash-stdout-002\.log/s)
 
-      await actClick(spillList.querySelector<HTMLButtonElement>('button[aria-label="Preview bash-stdout-001.log"]'))
+      await actClick(spillList.querySelector<HTMLButtonElement>('[data-artifact-id="art-spill-1"] button'))
       assert.equal(store.getRightStage().previewKey, 'artifact:art-spill-1')
       assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'artifact' && f.artifactId === 'art-spill-1'))
 
@@ -583,7 +583,7 @@ describe('timeline-workbench-ux', () => {
       await waitForCondition(() => ui.host.querySelector('[aria-label="工作台面板"]') !== null)
       for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起右侧面板"]', '[aria-label="正式产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('产物')))
-      for (const pat of [/正式产物/, /预览/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
+      for (const pat of [/正式产物/, /report.md/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
       await act(async () => { storeZh.setLocale('en') })
       await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
       assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null && ui.host.querySelector('[aria-label="Collapse right panel"]') !== null)

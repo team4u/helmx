@@ -1,3 +1,4 @@
+import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 /** Attachment image thumbnail and non-image chip rendering for timeline rows. */
 import { useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
@@ -9,10 +10,9 @@ import { useStoreActions } from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
 import { useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 
-function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentRef; conversationId: number }) {
+function AttachmentImage({ att, onPreview }: { att: ConversationAttachmentRef; onPreview: (event: PreviewModifiers) => void }) {
   const [attempt, setAttempt] = useState(0)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
-  const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
   const { url, loading, error } = useKeepAliveBlobUrl(`${att.id}:${attempt}`, async (signal) => {
     const blob = await artifactsApi.fetchBlob(att.id, true, signal)
@@ -38,7 +38,7 @@ function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentR
       type="button"
       className="attachment-image-thumb"
       title={t('conv.attachment.clickToEnlarge', { name: att.name })}
-      onClick={() => openArtifactPreview({ artifactId: att.id, conversationId })}
+      onClick={onPreview}
     >
       <img src={url} alt={att.name} onError={() => setFailedUrl(url)} />
     </button>
@@ -48,6 +48,8 @@ function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentR
 export function AttachmentChips({ attachments, conversationId }: { attachments: ConversationAttachmentRef[]; conversationId: number }) {
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
+  const siblings = attachments.map((att) => att.id)
+  const open = (artifactId: string) => (event: PreviewModifiers) => openArtifactPreview({ artifactId, conversationId, ...(siblings.length > 1 ? { siblings } : {}), ...previewIntent(event) })
   return (
     <div className="msg-attachments-wrap">
       {attachments.map((att) =>
@@ -59,7 +61,7 @@ export function AttachmentChips({ attachments, conversationId }: { attachments: 
               scrollRootSelector=".timeline-scroll"
               fallback={<HelmxIcon name="image" size={16} aria-label={att.name} />}
             >
-              <AttachmentImage att={att} conversationId={conversationId} />
+              <AttachmentImage att={att} onPreview={open(att.id)} />
             </LazyMount>
           </div>
         ) : (
@@ -68,7 +70,7 @@ export function AttachmentChips({ attachments, conversationId }: { attachments: 
             type="button"
             className="attachment-chip"
             title={t('conv.attachment.previewName', { name: att.name })}
-            onClick={() => openArtifactPreview({ artifactId: att.id, conversationId })}
+            onClick={open(att.id)}
           >
             <HelmxIcon name="file-text" size={11} />
             <span className="attachment-chip-name">{att.name}</span>
