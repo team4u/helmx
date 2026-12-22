@@ -121,7 +121,7 @@ describe('tiers-client-interactions', () => {
       await actClick(saveBtn)
       assert.deepEqual(ctx.actionCalls[0], { actionId: 'set', input: { id: 'coder', model: 'faux/flagship', thinkingLevel: 'xhigh', description: 'Mainline' } })
       assert.ok(!document.body.querySelector('.tiers-dialog') && !host.querySelector('.callout-ok'))
-      assert.deepEqual(ctx.notifyCalls[0], { message: 'Saved tier "tier/coder" and synced to kernel.' })
+      assert.deepEqual(ctx.notifyCalls[0], { message: 'Saved tier "tier/coder" and synced to kernel.', tone: 'success' })
 
       const staleDel = mustQuery<HTMLButtonElement>(host, '[data-tier-id="stale"] .tiers-row-delete-btn')
       await actClick(staleDel)
@@ -130,14 +130,14 @@ describe('tiers-client-interactions', () => {
       await actClick(staleDel)
       await actClick(mustQuery(document.body, '[role="alertdialog"] button.btn-danger'))
       assert.deepEqual(ctx.actionCalls[1], { actionId: 'remove', input: { id: 'stale' } })
-      assert.deepEqual(ctx.notifyCalls[1], { message: 'Deleted tier "tier/stale".' })
+      assert.deepEqual(ctx.notifyCalls[1], { message: 'Deleted tier "tier/stale".', tone: 'success' })
 
       await actClick([...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => (t.textContent ?? '').includes('Templates')))
       assert.ok(/Daily Dev/.test(host.textContent ?? '') && /Budget Mode/.test(host.textContent ?? ''))
 
       await actClick(buttonByText(host, 'Apply'))
       assert.deepEqual(ctx.actionCalls[2], { actionId: 'apply_template', input: { id: 'budget' } })
-      assert.deepEqual(ctx.notifyCalls[2], { message: 'Applied template "Budget Mode".' })
+      assert.deepEqual(ctx.notifyCalls[2], { message: 'Applied template "Budget Mode".', tone: 'success' })
 
       await actClick(buttonByText(host, 'Delete'))
       await actClick(buttonByText(mustQuery(document.body, '[role="alertdialog"]'), 'Cancel'))
@@ -145,7 +145,7 @@ describe('tiers-client-interactions', () => {
       await actClick(buttonByText(host, 'Delete'))
       await actClick(mustQuery(document.body, '[role="alertdialog"] button.btn-danger'))
       assert.deepEqual(ctx.actionCalls[3], { actionId: 'delete_template', input: { id: 'budget' } })
-      assert.deepEqual(ctx.notifyCalls[3], { message: 'Deleted template "Budget Mode".' })
+      assert.deepEqual(ctx.notifyCalls[3], { message: 'Deleted template "Budget Mode".', tone: 'success' })
 
       await actClick(buttonByText(host, 'Save template'))
       const tplDialog = mustQuery(document.body, '[role="dialog"]')
@@ -158,7 +158,7 @@ describe('tiers-client-interactions', () => {
       await actClick(buttonByText(tplDialog, 'Save template'))
       assert.deepEqual(ctx.actionCalls[4], { actionId: 'save_template', input: { id: 'custom-1', name: 'Custom Roster' } })
       assert.ok(!document.body.querySelector('[role="dialog"]'))
-      assert.deepEqual(ctx.notifyCalls[4], { message: 'Saved template "Custom Roster".' })
+      assert.deepEqual(ctx.notifyCalls[4], { message: 'Saved template "Custom Roster".', tone: 'success' })
     })
   })
 
