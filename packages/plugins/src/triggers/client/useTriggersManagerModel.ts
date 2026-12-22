@@ -66,7 +66,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const triggerNow = (jobId: string): void => {
     void actions.run('cron_trigger', { id: jobId }, {
       key: `trigger:${jobId}`,
-      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale)),
+      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info'),
     })
   }
 
@@ -81,7 +81,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
       {
         key: triggerDeleteKey(target),
         onSuccess: () => {
-          ctx.notify((isCron ? triggersCronDeletedNotice : triggersWebhookDeletedNotice)(target.id, locale))
+          ctx.notify((isCron ? triggersCronDeletedNotice : triggersWebhookDeletedNotice)(target.id, locale), 'success')
           if (selectionRef.current?.kind === target.kind && selectionRef.current.id === target.id) dialog.close()
         },
       },

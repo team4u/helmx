@@ -34,7 +34,7 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
   const triggerNow = (jobId: string): void => {
     void actions.run('cron_trigger', { id: jobId }, {
       key: `trigger:${jobId}`,
-      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale)),
+      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info'),
     })
   }
   const openBtn = (

@@ -81,7 +81,7 @@ export function MagpieSettingsPanel(): ReactNode {
   const refreshAction = usePluginAction({
     onSuccess: () => {
       noteMagpieManualRefresh()
-      ctx.notify(t(C.refreshedNotice))
+      ctx.notify(t(C.refreshedNotice), 'success')
     },
   })
 

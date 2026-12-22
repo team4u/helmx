@@ -152,9 +152,12 @@ export function ChangesInspectorStage({
     if (scopedConversationId === undefined) return
     if (!dispatchHostEvent(WORKBENCH_COMPOSER_INSERT_EVENT, { conversationId: scopedConversationId, ...payload, focus: true })) {
       const fallbackText = payload.insertText ?? payload.references?.map((r) => `@${r.id}`).join(' ') ?? ''
-      if (fallbackText !== '') void copyToClipboard(fallbackText)
+      if (fallbackText !== '') {
+        void copyToClipboard(fallbackText).then((ok) => {
+          ctx.notify(t(ok ? CHG_COPY.referenceCopied : CHG_COPY.referenceCopyFailed), ok ? 'success' : 'error')
+        })
+      }
       ctx.openScreen(`conversation:${scopedConversationId}`)
-      ctx.notify(t(CHG_COPY.referenceInComposer), 'info')
     }
   }
 

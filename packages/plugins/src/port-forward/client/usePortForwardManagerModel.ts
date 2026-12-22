@@ -26,7 +26,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
   const rawRuntime = usePluginDoc(PF_RUNTIME_DOC)
   const nodes = useHostNodes()
   const allowPublicBind = usePluginConfig<{ allowPublicBind?: boolean }>().allowPublicBind === true
-  const actions = usePluginAction({ notifyError: true, formatError: (err) => pfActionFailed(err, locale) })
+  const actions = usePluginAction({ formatError: (err) => pfActionFailed(err, locale) })
 
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -68,7 +68,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     actions.clearError()
     void actions.run(nextEnabled ? 'start' : 'stop', { id: row.id }, {
       key: `toggle:${row.id}`,
-      onSuccess: () => ctx.notify(pfRuleNotice(nextEnabled ? 'started' : 'stopped', row.name, locale)),
+      onSuccess: () => ctx.notify(pfRuleNotice(nextEnabled ? 'started' : 'stopped', row.name, locale), 'success'),
     })
   }
 
@@ -84,7 +84,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
       key: 'save-drawer',
       onSuccess: (res) => {
         const name = (res as { item?: { name?: string } } | undefined)?.item?.name ?? fallbackName
-        ctx.notify(pfRuleNotice(creating ? 'created' : 'updated', name, locale))
+        ctx.notify(pfRuleNotice(creating ? 'created' : 'updated', name, locale), 'success')
         closeDialog()
       },
     })
@@ -97,7 +97,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     void actions.run('delete', { id: target.id }, {
       key: `delete:${target.id}`,
       onSuccess: () => {
-        ctx.notify(pfRuleNotice('deleted', target.name, locale))
+        ctx.notify(pfRuleNotice('deleted', target.name, locale), 'success')
         if (editingId === target.id) closeDialog()
       },
     })
@@ -114,9 +114,9 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
       onSuccess: (res) => {
         if (isPause) {
           const out = (res as { stoppedListeners?: number; closedConnections?: number } | undefined) ?? {}
-          ctx.notify(pfPausedRuntimeNotice(out.stoppedListeners ?? 0, out.closedConnections ?? 0, locale))
+          ctx.notify(pfPausedRuntimeNotice(out.stoppedListeners ?? 0, out.closedConnections ?? 0, locale), 'success')
         } else {
-          ctx.notify(pfStoppedAllNotice((res as { stopped?: number } | undefined)?.stopped ?? 0, locale))
+          ctx.notify(pfStoppedAllNotice((res as { stopped?: number } | undefined)?.stopped ?? 0, locale), 'success')
         }
       },
     })

@@ -249,7 +249,7 @@ function WorkflowLibraryDialog({ item, initialRunSeed, inline, onClose, onDelete
           open={confirmOpen} onOpenChange={setConfirmOpen} inline={inline} danger pending={deleteCtl.pending}
           title={t(COPY.libDeleteTitle)} description={libDeleteConfirmDesc(item.name, locale)}
           confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.libDeleteConfirmBtn)} cancelText={t(COPY.cancel)}
-          onConfirm={() => void deleteCtl.run('delete', { name: item.name }, { onSuccess: () => { ctx.notify(libDeletedNotice(item.name, locale)); setConfirmOpen(false); onDeleted() } })}
+          onConfirm={() => void deleteCtl.run('delete', { name: item.name }, { onSuccess: () => { ctx.notify(libDeletedNotice(item.name, locale), 'success'); setConfirmOpen(false); onDeleted() } })}
         />
     </>
   )
@@ -313,10 +313,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     setLocalImportError(undefined)
     importCtl.clearError()
   }
-  const failImport = (msg: string) => {
-    setLocalImportError(msg)
-    ctx.notify(msg, 'error')
-  }
 
   const submitImport = (script: string, overwrite: boolean, fallbackName: string) => {
     void importCtl.run('save', overwrite ? { script, overwrite: true } : { script }, {
@@ -324,23 +320,22 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         setPendingOverwrite(undefined)
         const parsed = parseWorkflowSaveResult(raw)
         if (!parsed) {
-          failImport(libImportInvalidResponse(locale))
+          setLocalImportError(libImportInvalidResponse(locale))
           void reload()
           return
         }
-        ctx.notify(libImportSavedNotice(parsed.workflow.name, locale))
+        ctx.notify(libImportSavedNotice(parsed.workflow.name, locale), 'success')
         void reload()
         void presetsQuery.reload()
         drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined, preset: undefined })
       },
-      onError: (msg, err) => {
+      onError: (_msg, err) => {
         if (!overwrite && isAlreadyExistsErr(err)) {
           importCtl.clearError()
           setPendingOverwrite({ script, name: readErrName(err) ?? fallbackName })
           return
         }
         setPendingOverwrite(undefined)
-        ctx.notify(msg, 'error')
       },
     })
   }
@@ -348,11 +343,11 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     const file = e.target.files?.[0]; e.target.value = ''
     if (!file) return
     clearImportErr()
-    if (file.size > MAX_IMPORT_CHARS * 4) return failImport(libImportTooLarge(file.name, locale))
+    if (file.size > MAX_IMPORT_CHARS * 4) return setLocalImportError(libImportTooLarge(file.name, locale))
     let script: string
-    try { script = await file.text() } catch (err) { return failImport(libImportReadFailed(file.name, err instanceof Error ? err.message : String(err), locale)) }
-    if (!script.trim()) return failImport(libImportEmptyFile(file.name, locale))
-    if (script.length > MAX_IMPORT_CHARS) return failImport(libImportTooLarge(file.name, locale))
+    try { script = await file.text() } catch (err) { return setLocalImportError(libImportReadFailed(file.name, err instanceof Error ? err.message : String(err), locale)) }
+    if (!script.trim()) return setLocalImportError(libImportEmptyFile(file.name, locale))
+    if (script.length > MAX_IMPORT_CHARS) return setLocalImportError(libImportTooLarge(file.name, locale))
     submitImport(script, false, file.name.replace(/\.(?:m?js)$/i, ''))
   }
 

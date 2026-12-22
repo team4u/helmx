@@ -119,7 +119,7 @@ export function PreviewSaveToNotesButton({
       const raw = await ctx.callAction('import', payload, source.conversationId !== undefined ? { conversationId: source.conversationId } : {})
       const result = parseImportedNote(raw)
       if (mountedRef.current) setSaved(result)
-      ctx.notify(formatSavedNotice(result, locale), 'info')
+      ctx.notify(formatSavedNotice(result, locale), 'success')
       onImported?.(result)
     } catch (err) {
       ctx.notify(`${t(PREVIEW_SAVE_COPY.failedPrefix)}${err instanceof Error ? err.message : String(err)}`, 'error')

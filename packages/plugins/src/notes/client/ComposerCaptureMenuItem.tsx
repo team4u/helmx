@@ -68,7 +68,7 @@ export function ComposerCaptureMenuItem({
     try {
       const raw = await ctx.callAction('capture_conversation', { conversationId: conversation.id }, { conversationId: conversation.id })
       const result = parseCaptureResult(raw)
-      ctx.notify(formatCapturedNotice(result, locale), 'info')
+      ctx.notify(formatCapturedNotice(result, locale), 'success', result.target ? { view: result.target } : undefined)
       onCaptured?.(result)
     } catch (err) {
       ctx.notify(`${t(CAPTURE_MENU_COPY.failedPrefix)}${err instanceof Error ? err.message : String(err)}`, 'error')

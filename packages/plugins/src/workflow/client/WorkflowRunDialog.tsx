@@ -97,7 +97,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     if (!displayRun) return
     launchExistingWorkflowRun(actionCtl, {
       run: displayRun, kind,
-      onSuccess: (_id, raw) => { const next = parseWorkflowRunResult(raw); ctx.notify(fmt(next?.id, locale)); onMutated?.(); if (next?.id) onSelectRun?.(next.id) },
+      onSuccess: (_id, raw) => { const next = parseWorkflowRunResult(raw); ctx.notify(fmt(next?.id, locale), 'info'); onMutated?.(); if (next?.id) onSelectRun?.(next.id) },
     })
   }
   const handleReplaySubmit = () => {
@@ -109,7 +109,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
       run: displayRun, kind: 'replay', args: parsed.args,
       onSuccess: (_id, raw) => {
         const replayed = parseWorkflowRunResult(raw)
-        if (replayed) ctx.notify(replayAcceptedNotice(replayed.id, locale))
+        if (replayed) ctx.notify(replayAcceptedNotice(replayed.id, locale), 'info')
         setReplayOpen(false)
         setReplayArgs('')
         setReplayError(undefined)
@@ -132,7 +132,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
       ctx.openScreen(`conversation:${createdId}`)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      setDiscussError(msg); ctx.notify(actionFailedNotice(t(COPY.runDrawerDiscuss), msg, locale), 'error')
+      setDiscussError(actionFailedNotice(t(COPY.runDrawerDiscuss), msg, locale))
     } finally { setDiscussPending(false) }
   }
 

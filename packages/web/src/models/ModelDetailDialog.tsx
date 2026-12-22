@@ -174,7 +174,7 @@ export function ModelDetailDialog({
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
         if (!isCurrent()) return
         await actions?.refreshAssets?.()
-        notify(actions?.pushNotice, 'info', t('models.notice.providerUpdated'), t('models.notice.providerUpdatedBody', { providerId: provider.id }))
+        if (isCurrent()) notify(actions?.pushNotice, 'success', t('models.notice.providerUpdated', { name: provider.name }))
       }
     })
   }
@@ -192,7 +192,7 @@ export function ModelDetailDialog({
       patchDraft({ apiKey: '' })
       await actions?.refreshAssets?.()
       if (!isCurrent()) return
-      notify(actions?.pushNotice, 'info', t('models.notice.secretDeleted'), t('models.notice.secretDeletedBody', { name: provider.name }))
+      notify(actions?.pushNotice, 'success', t('models.notice.secretDeleted', { name: provider.name }))
       setConfirmDialog('none')
     })
   }
@@ -206,7 +206,7 @@ export function ModelDetailDialog({
       if (!isCurrent()) return
       const err = res.errors?.[provider.id]
       if (err || res.aborted) setAsyncState((p) => ({ ...p, saveError: err || t('models.refresh.cancelled') }))
-      else notify(actions?.pushNotice, 'info', t('models.notice.catalogRefreshed'), t('models.notice.catalogResynced', { name: provider.name }))
+      else notify(actions?.pushNotice, 'success', t('models.notice.catalogResynced', { name: provider.name }))
     })
   }
 
@@ -405,7 +405,7 @@ export function ModelDetailDialog({
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
                               if (!isCurrent()) return
                               await actions?.refreshAssets?.()
-                              if (isCurrent()) notify(actions?.pushNotice, 'info', t('models.defaults.noticeUpdated'), t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
+                              if (isCurrent()) notify(actions?.pushNotice, 'success', t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
                             })}>
                             {t('models.drawer.setDefaultAction')}
                           </Button>

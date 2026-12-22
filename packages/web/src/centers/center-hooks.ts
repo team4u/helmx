@@ -10,6 +10,7 @@ import type { HelmxStoreActions, HelmxZustandState } from '../lib/helmx-store.js
 import { isImeComposing } from '../lib/ime.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useHelmxExternalStore, useOptionalLocale } from '../lib/store-context.js'
+import type { ToastNotice } from '../lib/types.js'
 import { buildCategoryPills, type ResourceCategoryPill } from '../ui/resource-center-model.js'
 
 const UNSET_STORE = Symbol('helmx-center-unset')
@@ -124,11 +125,11 @@ export function useEscClearInput(
 
 export function notify(
   pushNotice: HelmxStoreActions['pushNotice'] | undefined,
-  level: 'info' | 'error',
+  level: ToastNotice['level'],
   title: string,
-  body: string,
+  body?: string,
 ): void {
-  pushNotice?.({ type: 'notification', level, title, body })
+  pushNotice?.({ type: 'notification', level, title, ...(body !== undefined ? { body } : {}) })
 }
 
 export function notifyError(

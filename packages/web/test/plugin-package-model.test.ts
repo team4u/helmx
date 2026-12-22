@@ -135,7 +135,7 @@ test('doctor 条目化、extractDoctorReport 严格形状校验、错误文案�
   const unchanged: PluginUpdateResult = { ...changed, changed: false }
   assert.equal(formatUpdateResultDetail(changed, enT), 'Updated to 2.0.0 (was 1.0.0)')
   assert.equal(formatUpdateResultDetail(changed, zhT), '已更新到 2.0.0（此前 1.0.0）')
-  assert.equal(formatUpdateResultDetail(unchanged, enT), 'Source unchanged; still at 2.0.0')
+  assert.equal(formatUpdateResultDetail(unchanged, enT), 'Source unchanged at 2.0.0')
   assert.equal(formatUpdateResultDetail(unchanged, zhT), '源未变化，当前仍为 2.0.0')
   assert.equal(formatBatchUpdateSummary({ updated: 2, unchanged: 1, failed: 1 }, enT), '2 updated, 1 unchanged, 1 failed')
   assert.equal(formatBatchUpdateSummary({ updated: 2, unchanged: 1, failed: 1 }, zhT), '已更新 2 个、1 个无变化、1 个失败')

@@ -9,7 +9,7 @@ import { errorText } from '../../lib/error-text.js'
 import type { HelmxStoreActions } from '../../lib/helmx-store.js'
 import { extractPluginUsages, type PluginUsageItem } from '../plugin-card-model.js'
 import {
-  extractDoctorReport, formatUpdateResultDetail, isInstallSourceSubmittable, pluginPackageErrorText,
+  extractDoctorReport, formatUpdateResultDetail, isInstallSourceSubmittable, isPluginConflict, pluginPackageErrorText, pluginToggleErrorText,
 } from '../plugin-package-model.js'
 
 export type PluginPackageOp = 'idle' | 'updating' | 'removing'
@@ -69,19 +69,20 @@ export function usePluginDialogActions({
   const handleToggle = async (target: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => {
     if (toggling) return
     const isCurrent = ops.begin('action')
+    const enabled = targetEnabled ?? !target.enabled
     patch({ actionError: null, inUseConfirm: null })
     try {
-      await onToggleEnabled(target, targetEnabled, options)
+      await onToggleEnabled(target, enabled, options)
     } catch (err) {
       if (!isCurrent()) return
-      if (err instanceof ApiClientError && err.status === 409 && err.code === 'plugin_in_use') {
+      if (!enabled && !options?.force && isPluginConflict(err, 'plugin_in_use')) {
         const usages = extractPluginUsages(err.details)
-        patch(usages.length > 0 ? { inUseConfirm: { plugin: target, usages } } : { actionError: t('plugins.drawer.disableInUseError') })
-      } else if (err instanceof ApiClientError && err.status === 409) {
-        patch({ actionError: t('plugins.drawer.disableLiveTasksError', { code: err.code }) })
-      } else {
-        patch({ actionError: errorText(err) })
+        if (usages.length > 0) {
+          patch({ inUseConfirm: { plugin: target, usages } })
+          return
+        }
       }
+      patch({ actionError: pluginToggleErrorText(err, t) })
     }
   }
 
@@ -94,7 +95,7 @@ export function usePluginDialogActions({
     patch({ packageOp: 'updating', actionError: null, updateDoctorReport: null })
     try {
       const result = nextSource !== undefined ? await pluginsApi.update(target.id, { source: nextSource }) : await pluginsApi.update(target.id)
-      notify(actions?.pushNotice, 'info', t('plugins.package.updateNoticeTitle'), t('plugins.package.updateNoticeBody', {
+      notify(actions?.pushNotice, 'success', t('plugins.package.updateNotice', {
         name: resolveLocalizedText(target.name, locale) || target.id, detail: formatUpdateResultDetail(result, t),
       }))
       if (isCurrent()) patch({ editingSource: false, sourceDraft: '' })
@@ -113,9 +114,7 @@ export function usePluginDialogActions({
     patch({ packageOp: 'removing', actionError: null })
     try {
       await pluginsApi.remove(target.id)
-      notify(actions?.pushNotice, 'info', t('plugins.package.removeNoticeTitle'), t('plugins.package.removeNoticeBody', {
-        name: resolveLocalizedText(target.name, locale) || target.id, id: target.id,
-      }))
+      notify(actions?.pushNotice, 'success', t('plugins.package.removeNotice', { name: resolveLocalizedText(target.name, locale) || target.id }))
       if (isCurrent()) { patch({ confirmRemoveOpen: false }); onRemoved?.() }
       onPackageChanged?.()
     } catch (err) {
@@ -211,7 +210,7 @@ export function usePluginDiagnostics(
       setDiag((p) => ({ ...p, reloading: false }))
       // A reload may change the plugin's registrations while its summary stays active: re-read the manifest projection.
       void loadManifest()
-      notify(actions?.pushNotice, 'info', t('plugins.diagnostics.reloadNoticeTitle'), t('plugins.diagnostics.reloadNoticeBody', {
+      notify(actions?.pushNotice, 'success', t('plugins.diagnostics.reloadNotice', {
         name: resolveLocalizedText(target.name, locale) || target.id,
         status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
       }))

@@ -103,7 +103,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
         disabled={pending || readOnly} maxRows={SPEC_LIMITS.maxSchemaFields} size="sm" browseNodeId={browseNodeId} locale={ctx.locale} onNotice={ctx.notify}
       />
       {draft.summaryError !== undefined ? <Callout tone="err">{draft.summaryError}</Callout> : null}
-      {actionError !== undefined && <InlineActionError message={actionError} ctx={ctx} pending={pending} onRetry={ctx.retryAction ? () => ctx.retryAction?.(pendingKey) : undefined} />}
+      {actionError !== undefined && <InlineActionError message={actionError} ctx={ctx} pending={pending} onRetry={readOnly ? undefined : submitForm} />}
       <div className="jr-schema-form-actions flex-row-md">
         {readOnly && <span className="jr-metric-label flex-1">{readOnlyTitle(ctx)}</span>}
         <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction || readOnly} icon={succeeded ? 'check' : undefined}>

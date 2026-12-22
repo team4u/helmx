@@ -136,9 +136,17 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   assert.ok(newCloseBtn !== null)
   assert.equal(newCloseBtn.disabled, false, 'switching conversation must clear stale busyAction')
 
-  // 2) Confirm close_group on #60 then unmount before rejection settles: late rejection must NOT notify
   await clickCloseAndConfirm(true)
   assert.equal(callCount, 2)
+  await React.act(async () => { rejectPendingAction(new Error('worktree still held')) })
+  const closeDialog = document.querySelector('.sw-close-dialog')!
+  assert.match(closeDialog.textContent ?? '', /worktree still held/)
+  assert.deepEqual(notifications, [])
+
+  const retryBtn = closeDialog.querySelector<HTMLButtonElement>('.sw-close-dialog-confirm')!
+  assert.equal(retryBtn.disabled, false)
+  await React.act(async () => { retryBtn.click() })
+  assert.equal(callCount, 3)
   await React.act(async () => { root.unmount() })
   await React.act(async () => { rejectPendingAction(new Error('unmounted close error')); await Promise.resolve() })
   assert.equal(notifications.length, 0, 'unmount must guard confirmCloseGroup error notifications and state setters')

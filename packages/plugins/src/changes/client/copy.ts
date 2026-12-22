@@ -36,6 +36,8 @@ export const CHG_COPY = {
   noTurnChangesBody: L('Successful edit or write changes from assistant turns will appear here.', '智能体回合中成功执行的 edit / write 文件修改将按轮展示在这里。'),
   locateTurnInConv: L('Locate in conversation', '在对话中定位'),
   referenceInComposer: L('Reference in composer', '引用到输入框'),
+  referenceCopied: L('Reference copied', '已复制引用'),
+  referenceCopyFailed: L('Could not copy reference', '复制引用失败'),
   jumpToLineTitle: L('Jump to line', '点击跳转到文件对应行'),
   dragRefTooltip: L('Drag to composer or click to inspect', '可拖入输入框引用或点击查看差异'),
   notGitTitle: L('Not a Git repository', '当前目录不是 Git 仓库'),

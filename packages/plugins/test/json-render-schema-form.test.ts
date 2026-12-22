@@ -286,7 +286,7 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fal
   })
   await React.act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
   assert.deepEqual(actionsLog, [{ pluginId: 'builtin:workflow', actionId: 'run', input: { name: 'check', args: { target: 'api', retries: 2 }, retries: 2 }, conversationId: 19 }])
-  assert.ok(noticesLog.some((n) => n.message.includes('run')))
+  assert.ok(noticesLog.some((n) => n.message.includes('run') && n.tone === 'info'))
 
   // 2) helmx:send interpolation
   await renderBlock({
@@ -298,6 +298,25 @@ test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fal
   })
   await React.act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
   assert.deepEqual(inputsLog, [{ conversationId: 19, text: 'Inspect branch main' }])
+
+  await renderBlock({
+    code: JSON.stringify({
+      component: 'SchemaForm',
+      schema: { type: 'object', properties: { branch: { type: 'string' } } },
+      action: { type: 'state:set', key: 'output', value: '{$form.branch}' },
+    }),
+  })
+  const previousNotices = noticesLog.length
+  await React.act(async () => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
+  assert.match(container.textContent ?? '', /Invalid declarative action/)
+  const retry = [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Failed. Retry')
+  assert.ok(retry)
+  await React.act(async () => setReactInputValue(container.querySelector('input')!, 'main'))
+  await React.act(async () => retry.click())
+  assert.doesNotMatch(container.textContent ?? '', /Invalid declarative action/)
+  assert.match(container.textContent ?? '', /Submitted/)
+  assert.equal(actionsLog.length, 1)
+  assert.equal(noticesLog.length, previousNotices)
 
   // 3) chrome="embedded" omits outer fallback shell on invalid JSON
   actionsLog.length = 0

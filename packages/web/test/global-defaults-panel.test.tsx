@@ -182,7 +182,7 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
       assert.deepEqual([panel.putBodies[0]?.model, saveBtn.disabled, saveBtn.getAttribute('aria-busy')], ['openai/gpt-4o-mini', true, 'true'])
       await act(async () => { profilesGate.resolve(jsonOk([])) })
       const recovered = findSaveBtn(panel.container)
-      assert.ok(!recovered.disabled && recovered.getAttribute('aria-busy') !== 'true' && panel.container.querySelector('[role="status"]') === null && !panel.container.textContent?.includes('Configuration saved') && panel.store.getSnapshot().notices.some((n) => n.level === 'info' && n.title === 'Global default model updated'))
+      assert.ok(!recovered.disabled && recovered.getAttribute('aria-busy') !== 'true' && panel.container.querySelector('[role="status"]') === null && !panel.container.textContent?.includes('Configuration saved') && panel.store.getSnapshot().notices.some((n) => n.level === 'success' && n.title === 'Saved global model defaults' && n.body === undefined))
       await pickModelOption(defBtn, 'claude-3-7-sonnet')
       await actClick(recovered)
       assert.deepEqual([panel.putBodies.length, panel.putBodies[1]?.model, findSaveBtn(panel.container).disabled], [2, 'anthropic/claude-3-7-sonnet', false])
@@ -210,7 +210,7 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
       await act(async () => { putGate.resolve(jsonOk(defaultSavePayload())) })
       assert.ok(panel.requestedPaths.length === before && panel.store.getSnapshot().notices.length === 0 && !findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="status"]') === null)
       await actClick(findSaveBtn(panel.container))
-      assert.deepEqual([putCalls, findSaveBtn(panel.container).disabled, panel.store.getSnapshot().notices[0]?.title], [2, false, 'Global default model updated'])
+      assert.deepEqual([putCalls, findSaveBtn(panel.container).disabled, panel.store.getSnapshot().notices[0]?.title], [2, false, 'Saved global model defaults'])
     })
   } finally { putGate.resolve(jsonOk(defaultSavePayload())) }
 
@@ -220,7 +220,7 @@ test('GlobalDefaultsPanel: mid-save refresh recovery, external sync race, 500 re
     assert.ok(!findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]') !== null)
     shouldFail = false
     await actClick(findSaveBtn(panel.container))
-    assert.ok(panel.putBodies.length === 1 && !findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]') === null && panel.container.querySelector('[role="status"]') === null && panel.store.getSnapshot().notices.some((n) => n.level === 'info' && n.title === 'Global default model updated'))
+    assert.ok(panel.putBodies.length === 1 && !findSaveBtn(panel.container).disabled && panel.container.querySelector('[role="alert"]') === null && panel.container.querySelector('[role="status"]') === null && panel.store.getSnapshot().notices.some((n) => n.level === 'success' && n.title === 'Saved global model defaults' && n.body === undefined))
   })
 
   const unmountGate = deferred<Response>()

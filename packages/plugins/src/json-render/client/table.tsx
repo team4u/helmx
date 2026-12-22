@@ -500,14 +500,15 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       text = serializeTableRows(filtered, exportColumns, format, locale)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setExportErrorText(message)
+      setExportErrorText(`${tc(copyCtx, 'exportTooLarge')}${message}`)
       return
     }
     setExportErrorText(null)
     void copyToClipboard(text).then((ok) => {
-      if (!ok) ctx.notify?.(jrTr(locale, 'Copy failed', '复制失败'), 'error')
+      if (ok) ctx.notify?.(jrTr(locale, 'Table data copied', '已复制表格数据'), 'success')
+      else setExportErrorText(jrTr(locale, 'Copy failed', '复制失败'))
     })
-  }, [filtered, exportColumns, locale, ctx])
+  }, [filtered, exportColumns, locale, ctx, copyCtx])
   const exportOptions = exportFormats.map((format) => ({
     id: `export-${format}`,
     format,
@@ -545,7 +546,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
           {exportErrorText !== null && !readOnly && (
             <span className="jr-export-error" role="status">
               <HelmxIcon name="alert-triangle" size={12} />
-              <span className="selectable">{tc(copyCtx, 'exportTooLarge')}{exportErrorText}</span>
+              <span className="selectable">{exportErrorText}</span>
             </span>
           )}
           {exportOptions.length > 0 && !readOnly && (

@@ -778,7 +778,7 @@ export class TerminalViewportSession {
         { nodeId: terminal.nodeId, listenPort: forwardPort, targetPort: forwardPort, name: `${terminal.title} :${forwardPort}`.slice(0, 64) },
         { pluginId: 'builtin:port-forward' },
       )
-      ctx.notify(`${t(TERMINAL_COPY.portForwardCreated)}:${forwardPort}`, 'info')
+      ctx.notify(`${t(TERMINAL_COPY.portForwardCreated)}:${forwardPort}`, 'success')
     } catch (err) {
       ctx.notify(`${t(TERMINAL_COPY.portForwardConflict)} (${formatErrorMessage(err)})`, 'warning')
       ctx.openScreen('screen:builtin:port-forward/main')

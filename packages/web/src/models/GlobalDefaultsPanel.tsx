@@ -113,9 +113,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
       syncedSnapRef.current = snap(savedInfo)
       setDraft(toDraft(savedInfo))
       onSaved(savedInfo)
-      notify(actions?.pushNotice, 'info', t('models.defaults.noticeUpdated'),
-        res.defaultModel ? t('models.defaults.noticeSetTo', { model: res.defaultModel })
-        : res.defaultCompactionModel ? t('models.defaults.noticeCompactionSetTo', { model: res.defaultCompactionModel }) : t('models.defaults.noticeCleared'))
+      notify(actions?.pushNotice, 'success', t('models.defaults.noticeSaved'))
     } catch (err) {
       if (isCurrent()) setSaveError(errorText(err))
     } finally {

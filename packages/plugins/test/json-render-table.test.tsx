@@ -523,22 +523,24 @@ test('分页：范围文案、页码夹取、每页条数切换、双语', (t) =
   assert.ok(findButton(container, '下一页') !== undefined)
 })
 
-test('导出：点击时才序列化（渲染不预造），单格式直接复制，多格式菜单；exportable:false 隐藏', (t) => {
+test('导出：点击时才序列化（渲染不预造），单格式直接复制，多格式菜单；exportable:false 隐藏', async (t) => {
   const { container, root } = mount(t)
   const copied: string[] = []
   const origClipboard = (globalThis.navigator as { clipboard?: unknown } | undefined)?.clipboard
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text) } } })
   t.onTestFinished(() => { if (origClipboard === undefined) delete (globalThis.navigator as { clipboard?: unknown }).clipboard; else Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: origClipboard }) })
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, makeCtx())
+  const ctx = makeCtx()
+  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null)
   const menuTrigger = container.querySelector('.jr-toolbar-actions button')!
   React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
   assert.ok(copied.length === 0, '打开菜单不复制')
   const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
   assert.ok(menuItems.length === 3)
-  click(menuItems[0]!)
+  await React.act(async () => { (menuItems[0] as HTMLElement).click() })
   assert.ok(copied.length === 1, '点击菜单项才序列化复制')
   assert.ok(copied[0]!.split('\r\n').length === 5, 'online 4 行 + 表头')
+  assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
 
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: false }, makeCtx())
   assert.ok(container.querySelector('.jr-toolbar-actions') === null)
