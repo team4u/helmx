@@ -4,7 +4,7 @@ import type {
   CredentialSummary, HelmxLocale, MarkdownCodeBlockSpec, NodeInfo, NotificationEvent, PluginConfigCatalogEntry,
   PluginSlotContributionSpec, PluginSummary, PluginUiContribution, Profile, PromptTemplate, ProviderConfig,
   ScreenSpec, SettingsPanelSpec, SidebarItemSpec, SidebarViewsPreference, SkillSummary, TimelineRendererSpec,
-  ToolViewSpec, UiPreferences, WorkbenchPanelSpec,
+  ToolViewSpec, UiNoticeLevel, UiPreferences, WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
 import {
   isCoreNamespace, isPrototypeParamKey, matchesConversationScope, parseNavigationTarget,
@@ -85,7 +85,7 @@ export interface ToastNoticeAction {
 }
 
 export interface ToastNotice
-  extends Omit<NotificationEvent, 'conversationId' | 'title' | 'body' | 'browser' | 'suppressWhenViewing'> {
+  extends Omit<NotificationEvent, 'conversationId' | 'title' | 'body' | 'level' | 'browser' | 'suppressWhenViewing'> {
   id: string
   title: string
   body?: string
@@ -93,7 +93,7 @@ export interface ToastNotice
   target?: ResolvedTarget
   action?: ToastNoticeAction
   durationMs?: number
-  success?: boolean
+  level: UiNoticeLevel
   source?: 'plugin' | 'event'
 }
 

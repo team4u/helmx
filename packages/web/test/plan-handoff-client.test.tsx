@@ -744,7 +744,7 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(fallbackCalls, [{ actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { args: '@reviewer fix the login bug' } }])
       // 仅那一次只读 draft 调用，没有任何写动作、跳转或弹窗
       assert.deepEqual([fallbackCalls.length, fallbackOpened.length, dialogEl() !== null], [1, 0, false])
-      assert.ok(fallbackStore.getNotices().some((n) => n.level === 'info' && String(n.title) === 'Command executed'))
+      assert.ok(fallbackStore.getNotices().some((n) => n.level === 'success' && n.title.startsWith('Executed /handoff')))
     }))
   })
 

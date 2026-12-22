@@ -49,7 +49,7 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
         : { conversationId, insertText: buildOutsideWorkspacePathReference(path, start, end), focus: true },
     )
     if (!delivered) openTarget({ kind: 'conversation', conversationId })
-    pushNotice({ type: 'notification', level: 'info', title: ref !== null ? t('conv.preview.referencedNotice') : t('conv.preview.outsideCwdTextRefNotice') })
+    pushNotice({ type: 'notification', level: 'success', title: ref !== null ? t('conv.preview.referencedNotice') : t('conv.preview.outsideCwdTextRefNotice') })
     modal?.onClose()
   }, [conversationId, path, preview.insideCwd, effectiveHighlightLines, openTarget, pushNotice, t, modal])
 

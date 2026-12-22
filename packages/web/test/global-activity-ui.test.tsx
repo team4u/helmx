@@ -129,7 +129,7 @@ describe('global-activity-ui', () => {
       fetchedUrls.push(url)
       if (method === 'PATCH' && url.includes('/api/conversations/')) {
         patches.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> })
-        if (failNextPatch) { failNextPatch = false; return jsonOk({ error: 'cas_conflict', message: 'CAS conflict' }, 409) }
+        if (failNextPatch) { failNextPatch = false; return jsonOk({ error: { code: 'cas_conflict', message: 'CAS conflict' } }, 409) }
         return jsonOk({ ok: true })
       }
       if (method === 'POST' && url.includes('/api/actions/')) { actions.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> }); return jsonOk({ cleared: 1 }) }
@@ -230,12 +230,17 @@ describe('global-activity-ui', () => {
       assert.deepEqual(patches[0]!.body, { clearError: true, expectedStateSeq: 9 })
       assert.ok(document.querySelector('[data-omnibox-id="activity-scope:plugin:builtin:port-forward/manager:pf-1"]') !== null && document.querySelector('[data-omnibox-id="activity-scope:plugin:builtin:workflow/library:wf-fail-1"]') !== null)
 
+      failNextPatch = true
       await actClick(mustQuery<HTMLButtonElement>(document, '[data-omnibox-section-action="mark-all-done-read"]'))
       await flushMacrotask(30)
       const readPatches = patches.filter((p) => p.body.unread === false)
       assert.ok(readPatches.length === 2 && readPatches.some((p) => p.url.includes('/api/conversations/4') && p.body.expectedStateSeq === 7) && readPatches.some((p) => p.url.includes('/api/conversations/5') && p.body.expectedStateSeq === 8))
       assert.ok(actions.length === 1 && actions[0]!.url.includes('mark_read') && actions[0]!.url.includes('workflow'))
       assert.deepEqual(actions[0]!.body, { input: { runId: 'wf-done-1' } })
+      assert.deepEqual(dStore.getNotices().map(({ level, title }) => [level, title]), [['warning', 'Partially marked updates as read']])
+      assert.match(dStore.getNotices()[0]!.body ?? '', /2 succeeded, 1 failed\nCAS conflict/)
+      assert.ok(document.querySelector('[data-omnibox-id="activity-scope:conv:4"]') !== null)
+      assert.ok(document.querySelector('[data-omnibox-id="activity-scope:conv:5"]') === null)
       assert.ok(document.querySelector('[data-omnibox-id="activity-scope:plugin:builtin:workflow/library:wf-fail-1"]') !== null)
 
       failNextPatch = true

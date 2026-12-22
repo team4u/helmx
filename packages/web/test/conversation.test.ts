@@ -617,7 +617,7 @@ test('collectSubtreeIds、archive-ops 与 bulk-delete-ops 契约', async () => {
     assert.deepEqual(outcome, { attempted: 2, fulfilled: 1, rejected: 1, firstError: '会话正在更新' })
     assert.deepEqual(succeeded.map((c) => c.id), [1])
     assert.deepEqual(archiveBatchNotice(true, outcome, enT), {
-      type: 'notification', level: 'warning', title: 'Bulk Archive partially failed', body: '1 succeeded, 1 failed: 会话正在更新',
+      type: 'notification', level: 'warning', title: 'Bulk Archive partially failed', body: '1 succeeded, 1 failed\n会话正在更新',
     })
 
     const delOutcome = await bulkDeleteConversations([7, 9, 1])
@@ -626,10 +626,10 @@ test('collectSubtreeIds、archive-ops 与 bulk-delete-ops 契约', async () => {
     assert.ok(delReq.method === 'POST' && delReq.url.endsWith('/api/conversations/bulk-delete'))
     assert.deepEqual(delReq.body, { ids: [7, 9, 1] })
     assert.deepEqual(bulkDeleteNotice(delOutcome, enT), {
-      type: 'notification', level: 'warning', title: 'Bulk delete partially failed', body: 'Deleted 2, failed 1 (conversation_managed_by_plugin: managed by builtin:swarm)',
+      type: 'notification', level: 'warning', title: 'Bulk delete partially failed', body: '2 succeeded, 1 failed\nconversation_managed_by_plugin: managed by builtin:swarm',
     })
     assert.deepEqual(bulkDeleteNotice({ attempted: 2, deleted: 2, failed: 0 }, enT), {
-      type: 'notification', level: 'info', title: 'Bulk delete completed', body: 'Deleted 2 conversations',
+      type: 'notification', level: 'success', title: 'Deleted 2 conversations',
     })
     assert.equal(bulkDeleteNotice({ attempted: 1, deleted: 0, failed: 1, firstError: 'not_found: gone' }, enT).level, 'error')
   })

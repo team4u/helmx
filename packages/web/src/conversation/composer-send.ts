@@ -539,7 +539,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     try {
       await operation()
-      if (isActiveMountedConv(targetId)) pushNotice({ type: 'notification', level: 'info', title: t(successKey), target: { kind: 'conversation', conversationId: targetId } })
+      if (isActiveMountedConv(targetId)) pushNotice({ type: 'notification', level: successKey === 'conv.context.resetDone' ? 'success' : 'info', title: t(successKey) })
       return true
     } catch (err) {
       if (isActiveMountedConv(targetId) && gen === commandGenRef.current && draftRef.current.templateSession === undefined && sameDraftVersion(versionOf(draftRef.current), expectedAfterClear)) {
@@ -604,7 +604,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
             pushNotice({ type: 'notification', level: 'warning', title: t('composer.send.enteredExecutionTitle'), body: summary ? (activeAndMounted ? `${baseBody}\n${summary}` : summary) : baseBody, target: { kind: 'conversation', conversationId: targetId } })
           } else {
             pushNotice({
-              type: 'notification', level: 'info', title: t('composer.send.withdrawnTitle'),
+              type: 'notification', level: 'success', title: t('composer.send.withdrawnTitle'),
               body: wAtts.length > 0 || wRefs.length > 0 || !activeAndMounted
                 ? (activeAndMounted ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || baseTarget.text }) : summary || baseTarget.text)
                 : t('composer.send.withdrawnBody', { text: baseTarget.text }),

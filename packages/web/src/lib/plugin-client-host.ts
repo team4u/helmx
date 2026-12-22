@@ -177,13 +177,13 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     notify: (message, tone, conversationId, opts) =>
       store.actions.pushNotice({
         type: 'notification',
-        level: tone === 'warning' ? 'warning' : tone === 'error' ? 'error' : 'info',
+        level: tone,
         title: message,
         source: 'plugin',
         ...(opts?.body !== undefined ? { body: opts.body } : {}),
         ...(opts?.view !== undefined ? { view: opts.view } : {}),
         ...(opts?.tag !== undefined ? { tag: opts.tag } : {}),
-        ...(conversationId !== undefined && opts?.view === undefined ? { target: { kind: 'conversation', conversationId } } : {}),
+        ...(conversationId !== undefined && tone !== 'success' && opts?.view === undefined ? { target: { kind: 'conversation', conversationId } } : {}),
       }),
     loadConversationDetail: store.actions.loadConversationDetail,
     getServerNow: serverNow,

@@ -24,7 +24,6 @@ export const modalsMessages = defineMessages({
   'modals.palette.navRowTitle': ['Enter to open · {modEnter} to open in split', 'Enter 打开 · {modEnter} 在右侧分屏打开'],
   'modals.palette.noResults': ['No matching results', '未找到匹配结果'],
   'modals.palette.emptyHint': ['Type keywords to search, or pick a command below', '输入关键词进行搜索，或选择下方快捷命令'],
-  'modals.palette.cmdExecuted': ['Command executed', '命令已执行'],
   'modals.palette.cmdFailed': ['Command execution failed', '命令执行失败'],
   'modals.palette.convSnippet': ['Conversation #{id} / {profileId}', '会话 #{id} / {profileId}'],
   'modals.palette.recentSnippet': ['Recent conversation #{id} / {profileId}', '最近会话 #{id} / {profileId}'],

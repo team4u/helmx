@@ -50,7 +50,7 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
         : { conversationId: targetConvId, insertText: buildArtifactTextReference(artifactId, preview.name), focus: true },
     )
     if (!delivered) openTarget({ kind: 'conversation', conversationId: targetConvId })
-    pushNotice({ type: 'notification', level: 'info', title: t('conv.preview.referencedNotice') })
+    pushNotice({ type: 'notification', level: 'success', title: t('conv.preview.referencedNotice') })
     modal?.onClose()
   }, [canDeliver, targetConvId, preview.meta, preview.name, conversations, artifactId, openTarget, pushNotice, t, modal])
 

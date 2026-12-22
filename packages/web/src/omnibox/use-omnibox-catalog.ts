@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { resolveLocalizedText, type OmniboxPluginHit, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
-import type { StatusLightTone } from '@helmx/ui'
+import { copyToClipboard, type StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
@@ -8,7 +8,7 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { commandActionPluginId, commandsForConversation, type QualifiedCommand } from '../lib/commands-model.js'
+import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import {
   useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations,
@@ -170,9 +170,9 @@ export function useOmniboxCatalog({
       return
     }
     if (!cmd.spec.actionId) return
-    void actions.invokePluginAction(commandActionPluginId(cmd), cmd.spec.actionId, cmd.spec.input, activeConversation?.id)
-      .then(() => actions.pushNotice({ type: 'notification', level: 'info', title: t('modals.palette.cmdExecuted'), body: resolveLocalizedText(cmd.spec.title, locale) }))
-      .catch((err: unknown) => actions.pushNotice({ type: 'notification', level: 'error', title: t('modals.palette.cmdFailed'), body: err instanceof Error ? err.message : String(err) }))
+    void executePluginSlashAction(cmd, {
+      invokePluginAction: actions.invokePluginAction, pushNotice: actions.pushNotice, locale, t, conversationId: activeConversation?.id,
+    }).catch(() => { /* The command reports its own failure. */ })
   }, [actions, activePanel, locale, activeConversation?.id, t])
 
   const scopedPluginCommands = useMemo(() => commandsForConversation(groupedUi.commands, activeConversation), [groupedUi.commands, activeConversation])
@@ -250,7 +250,7 @@ export function useOmniboxCatalog({
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {
       await actions.invokePluginAction(intent.pluginId, intent.actionId, intent.input)
-      if (intent.successNotice !== undefined) actions.pushNotice({ type: 'notification', level: 'info', title: intent.successNotice })
+      if (intent.successNotice !== undefined) actions.pushNotice({ type: 'notification', level: 'success', title: intent.successNotice })
     } catch (err: unknown) {
       actions.pushNotice({ type: 'notification', level: 'error', title: t('modals.palette.cmdFailed'), body: err instanceof Error ? err.message : String(err) })
     }
@@ -349,10 +349,10 @@ export function useOmniboxCatalog({
     if (trimmed === conv.title) return true
     try {
       await conversationsApi.patch(conv.id, { title: trimmed })
-      actions.pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationRenamed'), target: { kind: 'conversation', conversationId: conv.id } })
+      actions.pushNotice({ type: 'notification', level: 'success', title: t('conv.pane.conversationRenamed') })
       return true
     } catch (err: unknown) {
-      actions.pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: t('common.rename') }), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
+      actions.pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.renameFailed'), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
       return false
     }
   }, [actions, t])
@@ -369,12 +369,10 @@ export function useOmniboxCatalog({
   }, [actions, externalStore, t])
 
   const copyTextFromOmnibox = useCallback((text: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(
-        () => actions.pushNotice({ type: 'notification', level: 'info', title: t('modals.omnibox.action.copiedPath'), body: text }),
-        () => {},
-      )
-    }
+    void copyToClipboard(text).then((ok) => actions.pushNotice({
+      type: 'notification', level: ok ? 'success' : 'error',
+      title: t(ok ? 'modals.omnibox.action.copiedPath' : 'conv.message.copyFailed'),
+    }))
   }, [actions, t])
 
   const mutateDismissed = (ids: ReadonlyArray<string>, add: boolean) => {

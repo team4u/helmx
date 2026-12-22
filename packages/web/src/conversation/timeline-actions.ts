@@ -38,7 +38,7 @@ export function useTimelineEntryActions(
   const continueInFlightIdsRef = useRef<Set<number>>(new Set())
   const clearErrorInFlightIdsRef = useRef<Set<number>>(new Set())
 
-  const notify = (level: 'info' | 'warning' | 'error', title: string, body: string, conversationId: number): void => {
+  const notify = (level: 'success' | 'warning' | 'error', title: string, body: string, conversationId: number): void => {
     pushNotice({ type: 'notification', level, title, body, target: { kind: 'conversation', conversationId } })
   }
   const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -47,7 +47,7 @@ export function useTimelineEntryActions(
     try {
       const forked = await conversationsApi.fork(conversation.id, entryId)
       openTarget({ kind: 'conversation', conversationId: forked.id }, { split: rightStage.tabs.length === 0 && !isNarrowViewportForSplit() })
-      notify('info', t('conv.fork.createdTitle'), `#${forked.id} ${forked.title}`, forked.id)
+      pushNotice({ type: 'notification', level: 'success', title: t('conv.fork.createdTitle', { id: forked.id }), target: { kind: 'conversation', conversationId: forked.id } })
     } catch (err) {
       notify('error', t('conv.fork.failedTitle'), errMsg(err), conversation.id)
     }
@@ -65,7 +65,7 @@ export function useTimelineEntryActions(
       if (res.status === 'withdrawn') {
         if (isActive) { onRequestEdit(target); return }
         setRecoverableDraft({ conversationId: cid, text: target.text, attachments, ...(references ? { references } : {}), kind: 'withdrawn' })
-        notify('info', t('composer.send.withdrawnTitle'), summary || target.text, cid)
+        notify('success', t('composer.send.withdrawnTitle'), summary || target.text, cid)
       } else if ((res.status === 'already_placed' || res.status === 'settled') && res.entryId !== undefined) {
         if (isActive) {
           onRequestEdit({ text: target.text, entryId: res.entryId, ...(target.attachments ? { attachments: target.attachments } : {}), ...(references ? { references } : {}) })

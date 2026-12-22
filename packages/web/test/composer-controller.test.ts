@@ -95,7 +95,7 @@ test('commands-model & composer-model pure functions', async () => {
   await executePluginSlashAction(cmd('p1', { slash: 'ping', title: '诊断', actionId: 'ping' }), { invokePluginAction: invoke, pushNotice: (n) => notices.push(n), locale: 'en' })
   await executePluginSlashAction(cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask', input: { source: 'slash' } }), { invokePluginAction: invoke, pushNotice: (n) => notices.push(n), locale: 'en', conversationId: 9, args: 'check lint' })
   assert.deepEqual(invoked, [{ pluginId: 'p1', actionId: 'ping', input: undefined, conversationId: undefined }, { pluginId: 'p2', actionId: 'ask', input: { source: 'slash', question: 'check lint' }, conversationId: 9 }])
-  assert.deepEqual([notices[0]!.level, notices[0]!.target], ['info', undefined])
+  assert.deepEqual([notices[0]!.level, notices[0]!.target], ['success', undefined])
   await assert.rejects(executePluginSlashAction(cmd('p1', { slash: 'ping', title: '诊断', actionId: 'ping' }), { invokePluginAction: async () => { throw new Error('offline') }, pushNotice: (n) => notices.push(n), locale: 'en', conversationId: 7 }), /offline/)
   assert.ok(notices[2]!.level === 'error' && /\/ping/.test(notices[2]!.title))
   assert.deepEqual(notices[2]!.target, { kind: 'conversation', conversationId: 7 })
@@ -103,9 +103,9 @@ test('commands-model & composer-model pure functions', async () => {
   const zhN: Array<{ level: string; title: string; body?: string }> = []
   const locPing = cmd('p3', { slash: 'ping', actionId: 'ping', title: { en: 'Ping', 'zh-CN': '探测' } })
   await executePluginSlashAction(locPing, { invokePluginAction: async () => undefined, pushNotice: (n) => zhN.push(n), locale: 'zh-CN' })
-  assert.deepEqual([zhN[0]!.title, zhN[0]!.body], ['命令已执行', '/ping · 探测'])
+  assert.deepEqual([zhN[0]!.title, zhN[0]!.body], ['已执行 /ping · 探测', undefined])
   await assert.rejects(executePluginSlashAction(locPing, { invokePluginAction: async () => { throw new Error('down') }, pushNotice: (n) => zhN.push(n), locale: 'zh-CN' }), /down/)
-  assert.deepEqual([zhN[1]!.level, zhN[1]!.title, zhN[1]!.body], ['error', '命令执行失败：/ping', 'down'])
+  assert.deepEqual([zhN[1]!.level, zhN[1]!.title, zhN[1]!.body], ['error', '命令执行失败：/ping · 探测', 'down'])
 })
 
 interface CapturedRequest { method: string; path: string; body: Record<string, unknown> }
@@ -220,7 +220,7 @@ test('plugin slash UX (optimistic banner/spinner, rollback vs edit, working abor
     const sendBtn = host.querySelector<HTMLButtonElement>('button.btn-send')!
     assert.ok(readComposerText(ta) === '备注 ' && host.querySelector('.composer-popover') === null && /\/archive/.test(banner.textContent ?? '') && banner.querySelector('.spin-slow') !== null && sendBtn.disabled && sendBtn.querySelector('.spin-slow') !== null)
     await act(async () => { action.resolve(); await action.promise })
-    assert.ok(host.querySelector('.composer-command-banner') === null && readComposerText(ta) === '备注 ' && store.getNotices().some((n) => n.level === 'info' && String(n.body).includes('/archive')))
+    assert.ok(host.querySelector('.composer-command-banner') === null && readComposerText(ta) === '备注 ' && store.getNotices().some((n) => n.level === 'success' && n.title.includes('/archive') && n.body === undefined))
   })
 
   for (const [id, initial, userEdit, expected] of [[35, '草稿前缀 /arch', null, '草稿前缀 /arch'], [36, '/arch', '新内容', '新内容']] as const) {

@@ -206,7 +206,7 @@ describe('conversation-archive-menu', () => {
     await actClick(deleteBtn); await settle()
     await actClick(getByRole(getByRole(document, 'alertdialog'), 'button', { name: 'Delete conversation', exact: true })); await settle()
     assert.deepEqual(deleteRequests, ['/api/conversations/bulk-delete'])
-    assert.ok(document.querySelectorAll('.overview-card').length === 0 && document.body.textContent?.includes('No archived conversations') && observed?.notices.some((n) => n.title === 'Bulk delete completed'))
+    assert.ok(document.querySelectorAll('.overview-card').length === 0 && document.body.textContent?.includes('No archived conversations') && observed?.notices.some((n) => n.level === 'success' && n.title === 'Deleted 2 conversations'))
 
     // 批量恢复
     mounted?.unmount(); patchRequests = []

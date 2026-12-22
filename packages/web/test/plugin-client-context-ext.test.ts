@@ -115,6 +115,21 @@ test('createPluginClientContext：callAction、submitInput、getPluginDoc(Sessio
   assert.deepEqual([wbStore.zustand.getState().workbench.workbenchOpen, wbStore.zustand.getState().workbench.workbenchParams], [false, null])
 })
 
+test('插件成功提示仅在明确提供查看目标时展示入口', () => {
+  const store = makeTestStore()
+  try {
+    const ctx = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 5)
+    ctx.notify('Saved', 'success')
+    ctx.notify('Created', 'success', { view: 'conversation:7' })
+    ctx.notify('Failed', 'error', { body: 'Conflict' })
+    assert.deepEqual(store.getNotices().map(({ level, body, view, target }) => [level, body, view, target]), [
+      ['success', undefined, undefined, undefined],
+      ['success', undefined, 'conversation:7', undefined],
+      ['error', 'Conflict', undefined, { kind: 'conversation', conversationId: 5 }],
+    ])
+  } finally { store.dispose() }
+})
+
 test('ctx.fetchRoute：命名空间拼装、权威 Bearer 注入、二进制/SSE/FormData、路径越界与 401 登出隔离', async (t) => {
   const captured: Array<{ url: string; method?: string; headers: Headers; body: BodyInit | null | undefined }> = []
   let unauthorizedCount = 0; let autoLogout = true

@@ -42,6 +42,8 @@ import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
+import { batchResultNotice } from '../lib/batch-result-notice.js'
+import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from '../overview/overview-actions-model.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
@@ -852,27 +854,29 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const selectedConvs = useMemo(() => renderedRoots.filter((c) => batch.selectedIds.has(c.id)), [renderedRoots, batch.selectedIds])
   const batchPinnableSelected = useMemo(() => selectedConvs.filter(isConversationPinnable), [selectedConvs])
-  const batchPinTargetState = useMemo(() => batchPinnableSelected.some((c) => !c.pinned), [batchPinnableSelected])
+  const batchPinTargetState = batchPinnableSelected.some((c) => !c.pinned)
+  const batchPinTargets = batchPinnableSelected.filter((c) => Boolean(c.pinned) !== batchPinTargetState)
   const batchUnreadSelected = useMemo(() => selectedConvs.filter((c) => c.unread), [selectedConvs])
 
   const runBatchQuickPatch = useCallback(async (
     targets: ReadonlyArray<ConversationSummary>,
-    patch: { pinned?: boolean; unread?: boolean },
-    okTitle: (count: number) => string,
-    failTitle?: string,
+    pinned?: boolean,
   ) => {
     if (batchQuickBusy || targets.length === 0) return
     setBatchQuickBusy(true)
     try {
-      const results = await Promise.allSettled(targets.map((c) => conversationsApi.patch(c.id, patch)))
-      const fulfilled = results.filter((r) => r.status === 'fulfilled').length
-      if (fulfilled > 0) store.pushNotice({ type: 'notification', level: 'info', title: okTitle(fulfilled) })
-      if (failTitle && fulfilled < targets.length) store.pushNotice({ type: 'notification', level: 'error', title: failTitle })
+      const outcome = await (pinned === undefined ? markConversationsRead(targets) : setConversationsPinned(targets, pinned))
+      if (outcome.attempted === 0) return
+      store.pushNotice(pinned === undefined ? markReadBatchNotice(outcome, t) : batchResultNotice(t, outcome, {
+        success: t(pinned ? 'shell.sidebar.batchPinCompleted' : 'shell.sidebar.batchUnpinCompleted', { count: outcome.fulfilled }),
+        partial: t('shell.sidebar.batchPinPartial'),
+        failure: t('shell.sidebar.batchPinFailed'),
+      }))
       batch.exitBatchMode()
     } finally {
       setBatchQuickBusy(false)
     }
-  }, [batchQuickBusy, store, batch])
+  }, [batchQuickBusy, store, batch, t])
 
   const descendantSlicesByRoot = useMemo(() => {
     const map = new Map<number, SidebarOverviewDescendantsSlice>()
@@ -923,11 +927,11 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setRenamePendingId(conv.id)
     try {
       await conversationsApi.patch(conv.id, { title: next })
-      pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationRenamed'), body: next })
+      pushNotice({ type: 'notification', level: 'success', title: t('conv.pane.conversationRenamed') })
       setRenamingId((cur) => (cur === conv.id ? null : cur))
       releaseHeldUnread(conv.id)
     } catch (err) {
-      pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.renameFailed'), body: err instanceof Error ? err.message : String(err) })
+      pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.renameFailed'), body: err instanceof Error ? err.message : String(err) })
     } finally {
       setRenamePendingId((cur) => (cur === conv.id ? null : cur))
     }
@@ -958,7 +962,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const nextPinned = !conv.pinned
     try {
       await conversationsApi.patch(conv.id, { pinned: nextPinned })
-      pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conv.title || t('conv.labelWithId', { id: conv.id }) })
+      pushNotice({ type: 'notification', level: 'success', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle') })
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.pinFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }
@@ -1176,21 +1180,16 @@ export function SidebarConversationList({ store, background, viewedConversationI
           <ConversationBatchBar className="sidebar-batch-bar" batch={batch} exitTitle={t('shell.agents.exitBulk')} />
           {batch.selectedIds.size > 0 && (
             <div className="sidebar-batch-quick-actions">
-              {batchPinnableSelected.length > 0 && (
+              {batchPinTargets.length > 0 && (
                 <Button
                   size="xs"
                   variant="secondary"
                   icon={batchPinTargetState ? 'pin' : 'pin-off'}
                   pending={batchQuickBusy}
                   disabled={batch.deleting || batch.archiving}
-                  onClick={() => void runBatchQuickPatch(
-                    batchPinnableSelected.filter((c) => Boolean(c.pinned) !== batchPinTargetState),
-                    { pinned: batchPinTargetState },
-                    (count) => t(batchPinTargetState ? 'shell.sidebar.batchPinCompleted' : 'shell.sidebar.batchUnpinCompleted', { count }),
-                    t('shell.sidebar.batchPinFailed'),
-                  )}
+                  onClick={() => void runBatchQuickPatch(batchPinTargets, batchPinTargetState)}
                 >
-                  {t(batchPinTargetState ? 'shell.sidebar.batchPin' : 'shell.sidebar.batchUnpin', { count: batchPinnableSelected.length })}
+                  {t(batchPinTargetState ? 'shell.sidebar.batchPin' : 'shell.sidebar.batchUnpin', { count: batchPinTargets.length })}
                 </Button>
               )}
               {batchUnreadSelected.length > 0 && (
@@ -1200,7 +1199,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
                   icon="check"
                   pending={batchQuickBusy}
                   disabled={batch.deleting || batch.archiving}
-                  onClick={() => void runBatchQuickPatch(batchUnreadSelected, { unread: false }, (count) => t('shell.sidebar.batchReadCompleted', { count }))}
+                  onClick={() => void runBatchQuickPatch(batchUnreadSelected)}
                 >
                   {t('shell.sidebar.batchRead', { count: batchUnreadSelected.length })}
                 </Button>

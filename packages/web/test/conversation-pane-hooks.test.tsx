@@ -70,10 +70,10 @@ test('useConversationPaneOutline 与 useConversationPaneActions 完整生命周�
       assert.equal(api.patches.length, 0)
       await act(async () => { await h.actions().saveTitle('  新标题  ') })
       assert.deepEqual(api.patches, [{ id: 1, body: { title: '新标题' } }])
-      assert.ok(h.notices().at(-1)!.level === 'info' && h.actions().actionPending === null)
+      assert.ok(h.notices().at(-1)!.level === 'success' && h.actions().actionPending === null)
 
       await act(async () => { await h.actions().resetContext() })
-      assert.ok(api.resets.length === 1 && h.notices().at(-1)!.level === 'info')
+      assert.ok(api.resets.length === 1 && h.notices().at(-1)!.level === 'success')
       await act(async () => { await h.actions().deleteConversation() })
       assert.ok(api.removes.length === 1 && h.notices().at(-1)!.level === 'error' && /denied/.test(String(h.notices().at(-1)!.body)))
     } finally { api.restore() }

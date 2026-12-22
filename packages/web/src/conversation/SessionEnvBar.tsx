@@ -48,11 +48,9 @@ export function SessionEnvBar({
       const saved = await conversationsApi.patch(conversation.id, { nodeId: draft.nodeId, cwd: draft.cwd.trim() })
       const next: EnvDraft = { nodeId: saved.nodeId || 'local', cwd: saved.cwd }
       setConfirmed(next); setDraft(next)
-      pushNotice({ type: 'notification', level: 'info', title: t('composer.env.savedTitle'), body: `#${conversation.id} -> ${next.nodeId}:${next.cwd}`, target: { kind: 'conversation', conversationId: conversation.id } })
+      pushNotice({ type: 'notification', level: 'success', title: t('composer.env.savedTitle') })
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      setError(msg)
-      pushNotice({ type: 'notification', level: 'error', title: t('composer.env.saveFailed'), body: msg, target: { kind: 'conversation', conversationId: conversation.id } })
+      setError(e instanceof Error ? e.message : String(e))
     } finally { setSaving(false) }
   }
 

@@ -3,7 +3,7 @@ import { Button, HelmxIcon, IconButton, getOpenOverlayCount, subscribeOverlaySta
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
-import { isBriefNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
+import { isBriefNotice, isTransientNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   useAuthenticated,
@@ -327,7 +327,7 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
         {visibleNotices.map((n) => {
           const hasBody = Boolean(n.body?.trim())
           const isBrief = isBriefNotice(n)
-          const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : n.success ? 'check' : 'info'
+          const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : n.level === 'success' ? 'check' : 'info'
           const isActionPending = pendingActionIds.has(n.id)
           const customActionButton = n.action ? (
             <Button
@@ -386,7 +386,7 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
             </Button>
           ) : null
           const actionCount = [customActionButton, dismissIndicatorButton, viewButton].filter(Boolean).length
-          const isCompact = n.level === 'info' && !hasBody && actionCount <= 1
+          const isCompact = isTransientNotice(n) && !hasBody && actionCount <= 1
           const actionsNode = actionCount > 0 ? (
               <>
                 {customActionButton}

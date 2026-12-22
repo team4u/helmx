@@ -1,5 +1,6 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { batchResultNotice } from '../lib/batch-result-notice.js'
 import type { ToastNotice } from '../lib/types.js'
 import { resolveOmniboxItemDismissAction, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
@@ -76,26 +77,36 @@ export async function executeMarkAllDoneActivityRead(
     }
   }
 
-  const failedItemIds: string[] = []
-  const tasks: Array<Promise<void>> = []
-  const pushPluginErr = (err: unknown) => pushNotice({ type: 'notification', level: 'error', title: t('shell.overview.markReadFailedTitle'), body: err instanceof Error ? err.message : String(err) })
-
+  const tasks: Array<Promise<{ failedIds: string[]; firstError?: string }>> = []
   if (convTargets.length > 0) {
-    tasks.push(
-      markConversationsRead(convTargets.map((e) => e.conv)).then((outcome) => {
-        if (outcome.rejected > 0) { pushNotice(markReadBatchNotice(outcome, t)); for (const e of convTargets) failedItemIds.push(e.itemId) }
-      }),
-    )
+    tasks.push(markConversationsRead(convTargets.map(({ conv }) => conv)).then((outcome) => {
+      const failed = new Set(outcome.failedIds)
+      return { failedIds: convTargets.filter(({ conv }) => failed.has(conv.id)).map(({ itemId }) => itemId), firstError: outcome.firstError }
+    }))
   }
-  for (const [key, g] of pluginGroups) {
-    if (g.allParam && g.items.length > 1 && !nonDoneKeys.has(key)) {
-      tasks.push(invokePluginAction(g.pluginId, g.actionId, { [g.allParam]: true }).then(() => {}, (err) => { pushPluginErr(err); for (const e of g.items) failedItemIds.push(e.itemId) }))
+  for (const [key, group] of pluginGroups) {
+    const markRead = (input: Record<string, unknown>, itemIds: string[]) =>
+      invokePluginAction(group.pluginId, group.actionId, input).then(
+        () => ({ failedIds: [] }),
+        (err: unknown) => ({ failedIds: itemIds, firstError: err instanceof Error ? err.message : String(err) }),
+      )
+    if (group.allParam && group.items.length > 1 && !nonDoneKeys.has(key)) {
+      tasks.push(markRead({ [group.allParam]: true }, group.items.map(({ itemId }) => itemId)))
     } else {
-      for (const e of g.items) {
-        tasks.push(invokePluginAction(g.pluginId, g.actionId, { [e.itemIdParam]: e.pluginItemId }).then(() => {}, (err) => { pushPluginErr(err); failedItemIds.push(e.itemId) }))
-      }
+      for (const item of group.items) tasks.push(markRead({ [item.itemIdParam]: item.pluginItemId }, [item.itemId]))
     }
   }
-  await Promise.all(tasks)
-  return failedItemIds
+  const results = await Promise.all(tasks)
+  const attempted = convTargets.length + [...pluginGroups.values()].reduce((total, group) => total + group.items.length, 0)
+  const failedIds = results.flatMap((result) => result.failedIds)
+  if (attempted > 0) {
+    const firstError = results.find((result) => result.firstError !== undefined)?.firstError
+    const fulfilled = attempted - failedIds.length
+    pushNotice(batchResultNotice(t, { fulfilled, rejected: failedIds.length, firstError }, {
+      success: t('shell.activity.markReadCompleted', { count: fulfilled }),
+      partial: t('shell.activity.markReadPartial'),
+      failure: t('shell.overview.markReadFailedTitle'),
+    }))
+  }
+  return failedIds
 }

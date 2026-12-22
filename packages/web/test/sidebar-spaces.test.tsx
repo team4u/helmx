@@ -8,7 +8,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
-import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -58,6 +58,32 @@ async function render(store: HelmxExternalStore, element: React.ReactElement): P
   mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, element))
 }
 const findRow = (needle: string): HTMLElement => getByText(document.body, needle, '.sidebar-overview-item')
+
+test.each([
+  { verb: '标为已读', failureOnly: false, title: '部分会话标为已读失败', level: 'warning' },
+  { verb: '标为已读', failureOnly: true, title: '标为已读失败', level: 'error' },
+  { verb: '置顶', failureOnly: false, title: '部分会话置顶状态更新失败', level: 'warning' },
+])('批量$verb 只报告一条实际结果（全部失败：$failureOnly）', async ({ verb, failureOnly, title, level }) => {
+  const store = makeTestStore({
+    locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
+    conversations: [conv({ id: 1, unread: true }), conv({ id: 2, unread: true })],
+  })
+  const fetchStub = stubFetchJson([
+    { match: /^\/api\/conversations\/(1|2)$/, method: 'PATCH', respond: ({ url }: RecordedFetchCall) =>
+      failureOnly || url.endsWith('/2') ? jsonOk({ error: { code: 'conflict', message: '会话已更新' } }, 409) : conv({ id: 1 }),
+    },
+  ], { fallback: {} })
+  try {
+    await render(store, e(LiveSidebar))
+    await setSidebarBatchMode(true)
+    const bar = document.querySelector('.sidebar-batch-bar')!
+    await actClick(buttonByText(bar, /^全选$/))
+    await actClick(buttonByText(document.querySelector('.sidebar-batch-quick-actions')!, new RegExp(`^${verb} \\(2\\)$`)))
+    await waitForCondition(() => store.getNotices().length > 0)
+    assert.deepEqual(store.getNotices().map((n) => [n.level, n.title]), [[level, title]])
+    assert.match(store.getNotices()[0]!.body ?? '', /会话已更新/)
+  } finally { fetchStub.restore() }
+})
 
 test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空间与设置空间跳转', async () => {
   const store = makeStore()
@@ -438,7 +464,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
     await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, /^删除会话$/))
     await flushMicrotasks()
     assert.deepEqual(bulkDeletes.map((ids) => [...ids].sort((a, b) => a - b)), [[1, 2]])
-    assert.ok(batchStore.getNotices().some((n) => n.title === '批量删除完成') && document.body.querySelector('.sidebar-batch-bar') === null)
+    assert.ok(batchStore.getNotices().some((n) => n.level === 'success' && n.title === '已删除 2 个会话') && document.body.querySelector('.sidebar-batch-bar') === null)
   } finally { fetchStub.restore() }
 
   // Full keyboard flow

@@ -22,9 +22,17 @@ import { useExternalTurnTraces } from '../use-external-turn-traces.js'
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 
+const PANE_ACTION_FEEDBACK = {
+  rename: { level: 'success', done: 'conv.pane.conversationRenamed', failed: 'conv.pane.renameFailed' },
+  reset: { level: 'success', done: 'conv.context.resetDone', failed: 'composer.compaction.resetFailed' },
+  compact: { level: 'info', done: 'conv.context.compactionSubmitted', failed: 'conv.context.compactionFailed' },
+} as const
+
+type PaneAction = keyof typeof PANE_ACTION_FEEDBACK
+
 export interface ConversationPaneActions {
   readonly actionPending: string | null
-  readonly runAction: (name: string, fn: () => Promise<unknown>, successTitle: string) => Promise<void>
+  readonly runAction: (name: PaneAction, fn: () => Promise<unknown>) => Promise<void>
   readonly saveTitle: (draft: string) => Promise<void>
   readonly toggleArchive: () => Promise<void>
   readonly resetContext: () => Promise<void>
@@ -45,20 +53,21 @@ export function useConversationPaneActions(conversationId: number, conversation:
     try { await task() } finally { inFlightRef.current = null; setActionPending(null) }
   }
 
-  const runAction = (name: string, fn: () => Promise<unknown>, successTitle: string): Promise<void> =>
+  const runAction = (name: PaneAction, fn: () => Promise<unknown>): Promise<void> =>
     withPending(name, async () => {
+      const feedback = PANE_ACTION_FEEDBACK[name]
       try {
         await fn()
-        pushNotice({ type: 'notification', level: 'info', title: successTitle, target: { kind: 'conversation', conversationId } })
+        pushNotice({ type: 'notification', level: feedback.level, title: t(feedback.done) })
       } catch (err) {
-        pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: successTitle }), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId } })
+        pushNotice({ type: 'notification', level: 'error', title: t(feedback.failed), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId } })
       }
     })
 
   const saveTitle = async (draft: string): Promise<void> => {
     const next = draft.trim()
     if (conversation !== undefined && next !== '' && next !== conversation.title) {
-      await runAction('rename', () => conversationsApi.patch(conversationId, { title: next }), t('conv.pane.conversationRenamed'))
+      await runAction('rename', () => conversationsApi.patch(conversationId, { title: next }))
     }
   }
 
@@ -69,18 +78,18 @@ export function useConversationPaneActions(conversationId: number, conversation:
       try {
         await executeSingleArchiveWithUndo({ conversation, targetArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
       } catch (err) {
-        pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: targetArchived ? t('conv.pane.archived') : t('conv.pane.restored') }), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId } })
+        pushNotice({ type: 'notification', level: 'error', title: t(targetArchived ? 'conv.row.archiveFailed' : 'conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conversationId, error: err instanceof Error ? err.message : String(err) }) })
       }
     })
   }
 
-  const resetContext = (): Promise<void> => runAction('reset', () => conversationsApi.reset(conversationId), t('conv.context.resetDone'))
+  const resetContext = (): Promise<void> => runAction('reset', () => conversationsApi.reset(conversationId))
 
   const deleteConversation = (): Promise<void> =>
     withPending('delete', async () => {
       try {
         await conversationsApi.remove(conversationId)
-        pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationDeleted'), body: t('conv.pane.conversationDeletedBody', { id: conversationId }) })
+        pushNotice({ type: 'notification', level: 'success', title: t('conv.pane.conversationDeleted', { id: conversationId }) })
       } catch (err) {
         pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.deleteFailed'), body: err instanceof Error ? err.message : String(err) })
       }
