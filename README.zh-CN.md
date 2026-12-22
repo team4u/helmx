@@ -69,6 +69,7 @@ helmx start
 | 先安全调研、人工改完方案再批准动手 | 计划模式（`Ctrl+.` / `/plan`） |
 | 把当前对话交给另一个角色，目标先过目再建会话 | `/handoff [@<角色>] <目标>`（[计划模式](docs/plugins/plan.md)） |
 | 在当前对话里直接改代码，但改动要落在隔离工作树（不派子代理） | `worktree_attach_current`（[受管工作树](docs/plugins/worktree.md)） |
+| 让当前助手规划和验收，由一名子代理负责实施与返工 | [主导执行（`/skill:lead`）](docs/plugins/workflow.md#lead) |
 | 把单个边界清晰的子任务交给独立助手 | `subagent`（[工作流手册](docs/plugins/workflow.md)） |
 | 多成员动态分工、互相审查与往返修改 | Swarm（`/skill:swarm`） |
 | 在主对话、工作树或 Swarm 中使用外部 ACP 编码代理（`claude-agent-acp` / `codex-acp` / `agy` / `grok` / 自定义 CLI） | `model: "acp/<id>/<modelId>"`（[外部 ACP 代理](docs/plugins/acp.md)） |

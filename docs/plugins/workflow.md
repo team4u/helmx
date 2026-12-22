@@ -10,6 +10,18 @@
 
 ## 快速上手
 
+<a id="lead"></a>
+
+### 主导执行（`/skill:lead`）
+
+```text
+/skill:lead 给 CSV 导出加取消功能。取消后应停止读库，补上回归测试，先不要合并。
+```
+
+当前助手保持原模型，负责制定方案、处理决策、检查改动和测试结果。它根据规划后剩余工作的难度和风险，从可用档位中选择执行模型，也可以采用你指定的模型。没有合适档位时，会提供本次可用的模型供选择。返工沿用原子会话和工作目录。
+
+只有显式调用或明确要求这种分工时才使用该技能。你继续在当前会话沟通。只需一项独立调查时可直接委派 `subagent`，需要另一角色接管后续对话时用 `/handoff`。
+
 ### 对话与 Web 入口
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
@@ -62,6 +74,7 @@ helmx workflows resume-failed --standalone
 - **`workflow_switch_model`（运行中热切换 / 原地重启切模）**：
   - 通过 `switch_model` 动作的 `exposeAsTool` 开放给有权编排的会话（叶子/`helmx` 会话在 `before_turn` 自动剥离，并在 `helmx.planning-orchestration-tools` 声明）；
   - 支持对单个后台子代理或指定 `nodeId` 的工作流原生 `agent()` 节点切换 `model`（`provider/model` 或 `tier/<id>`）与 `effort`；默认 `restart: false` 走运行中热切（`appliedMode: 'live'`，不中断在途工具，下一次 LLM 请求生效；若节点存在待审批 `AskDoc`，原子拒报 `409 ask_pending`）；仅单子代理运行支持 `restart: true`（在**同一个 `runId` 下原地中止当前回合、换模型并重启新回合**，完整保留 worktree hold 且不发假中止汇报；多步 DSL 工作流传 `restart: true` 显式报 `400` 拒绝）。
+  - 已结束的单个原生子代理可通过 `builtin:workflow.switch_model` 原地切换模型。省略 `restart` 和 `prompt`，确认返回 `appliedMode: 'idle'` 后再用 `subagent` 的 `resume` 传入最近的 `runId` 续接。切换本身不会启动任务。
 
 ### 2. 单层默认嵌套上限与三道防线（`maxSubagentDepth`）
 
@@ -96,6 +109,7 @@ sequenceDiagram
 
 ### 4. 受管技能与前端界面
 
+- **受管技能 `lead`** 与 `workflow` 一同注册和停用，分别受 Profile 技能白名单控制。`lead` 定义单执行者的协作分工，工具用法见 `workflow`。
 - **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。委派门槛、后台默认与「盲审」指引单一来源在 `SKILL.md`，`subagents.md` 只保留选项级细节：盲审用独立上下文（不 `fork`）加只含最小证据的自包含简报（diff 或提交区间、带退出码的失败命令与裁剪输出、约束），`fork` 继承父会话框架与盲点、不算盲审；确定性约束（测试、类型、lint）走 `gate` 而非按规范类别加审查 Agent。
 - **前端 5 个贡献面**：
   - `timelineRenderer` `background-report`：折叠展示后台汇报卡（完成默认折叠，失败/中止/损坏默认展开）；
@@ -183,7 +197,7 @@ helmx workflows run --preset weekly-report --wait
 | 内容 | 位置 |
 | :--- | :--- |
 | 插件入口与服务组装 | [`packages/plugins/src/workflow.ts`](../../packages/plugins/src/workflow.ts) |
-| 受管技能与参考手册 | [`packages/plugins/src/workflow/skill/SKILL.md`](../../packages/plugins/src/workflow/skill/SKILL.md)、`references/{dsl.md,subagents.md}` |
+| 受管技能与参考手册 | [`packages/plugins/src/workflow/skill/SKILL.md`](../../packages/plugins/src/workflow/skill/SKILL.md)、`references/{dsl.md,subagents.md}`、[主导执行](../../packages/plugins/src/workflow/assets/lead/SKILL.md) |
 | DSL 运行时、账本、重放与边界校验 | `packages/plugins/src/workflow/dsl/`（`types.ts`、`meta.ts`、`boundary.ts`、`journal.ts`、`worker-source.ts`、`runtime.ts`、`action-execute.ts`、`agent-execute.ts`、`agent-replay.ts`） |
 | Run 协调、仓储、恢复、可恢复性判定与工作流库 | `packages/plugins/src/workflow/runs/`（`run-repository.ts`、`run-coordinator.ts`、`recovery.ts`、`resumability.ts`、`action-bridge.ts`、`spawn-bridge.ts`、`cancellation.ts`、`dsl-driver.ts`、`subagent-driver.ts`、`library-store.ts`） |
 | 适配器与投影 | `packages/plugins/src/workflow/`（`config.ts`、`depth.ts`、`background.ts`、`steer.ts`、`subagent-dedup.ts`、`projection.ts`、`hooks.ts`、`tools.ts`、`actions.ts`、`ui.ts`） |

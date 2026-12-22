@@ -69,6 +69,7 @@ Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only
 | Research safely and review an editable plan first | Plan mode (`Ctrl+.` / `/plan`) |
 | Hand this thread to another role, with the goal reviewed before a session is created | `/handoff [@<profileId>] <goal>` ([Plan mode](docs/plugins/plan.md)) |
 | Make an isolated code change right in this conversation (no subagent) | `worktree_attach_current` ([Managed worktrees](docs/plugins/worktree.md)) |
+| Keep planning and review in this chat while one assistant implements the change | [`/skill:lead`](docs/plugins/workflow.md#lead) |
 | Delegate one bounded task to an isolated assistant | `subagent` ([Workflow manual](docs/plugins/workflow.md)) |
 | Coordinate peers with back-and-forth review & handoffs | Swarm (`/skill:swarm`) |
 | Use external ACP coding CLIs (`claude-agent-acp`, `codex-acp`, `agy`, `grok`, custom) in chat, worktrees, or Swarm | `model: "acp/<id>/<modelId>"` ([External ACP Agents](docs/plugins/acp.md)) |

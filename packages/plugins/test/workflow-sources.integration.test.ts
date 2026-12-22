@@ -186,6 +186,39 @@ it('最小内核夹具传播关闭失败、清理自管目录并保留原始启�
   assert.equal(existsSync(rolledBackDir), false)
 })
 
+it('lead 与 workflow 独立授权、共同启停，只有显式技能命令才展开正文', async (t) => {
+  const { kernel, faux } = await openTestKernel(t, 'helmx-lead-')
+  const conv = await kernel.conversations.createConversation({})
+  const visible = async () => (await kernel.scopedSkills.listAvailableForConversation(conv.profileId, conv))
+    .available.filter((skill) => skill.managedByPlugin === WORKFLOW_PLUGIN_ID).map((skill) => skill.id).sort()
+  assert.deepEqual(await visible(), ['lead', 'workflow'])
+  const { text } = await kernel.scopedSkills.loadSkillForConversation(conv.id, { skillId: 'lead' })
+  const prompts: string[] = []
+  for (const input of ['添加取消功能', '/skill:lead 添加取消功能']) {
+    faux.setResponses([(ctx) => {
+      const user = ctx.messages.filter((m) => m.role === 'user').at(-1)
+      const content = user?.content ?? ''
+      prompts.push(typeof content === 'string' ? content : content.map((part) => part.type === 'text' ? part.text : '').join(''))
+      return fauxAssistantMessage('ok')
+    }])
+    await kernel.conversations.submitInput(conv.id, input)
+    await kernel.conversations.waitForIdle(conv.id)
+  }
+  assert.equal(prompts[0], '添加取消功能')
+  assert.equal(prompts[1], `<skill id="lead">\n${text}\n</skill>\n\n添加取消功能`)
+
+  await kernel.profiles.save({ id: 'workflow-only', name: 'Workflow only', skills: ['workflow'] })
+  const restricted = await kernel.conversations.createConversation({ profileId: 'workflow-only' })
+  const submit = (id: number) => kernel.conversations.submitInput(id, '/skill:lead 添加取消功能')
+  await assertRejectsCode(() => submit(restricted.id), 'skill_not_available', 403)
+  await kernel.plugins.disable(WORKFLOW_PLUGIN_ID)
+  assert.deepEqual(await visible(), [])
+  await assertRejectsCode(() => submit(conv.id), 'skill_not_available', 403)
+  await kernel.plugins.enable(WORKFLOW_PLUGIN_ID)
+  assert.deepEqual(await visible(), ['lead', 'workflow'])
+  assert.equal((await kernel.scopedSkills.loadSkillForConversation(conv.id, { skillId: 'lead' })).text, text)
+})
+
 describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () => {
   it('workflows.save 支持三源互斥（script / 本地与远端 scriptPath / skill）、权限边界与离线 409', async (t) => {
     const { kernel, dataDir, cwd, root } = await openTestKernel(t, 'helmx-wf-sources-save-')

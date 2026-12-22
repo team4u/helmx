@@ -50,6 +50,7 @@ flowchart LR
 | 当你的任务是…… | 推荐方式 | 说明 |
 | --- | --- | --- |
 | 想先查清代码、亲自审改方案后再授权动手 | [计划模式](../plugins/plan.md)（`/plan` / `Ctrl+.`） | 只读调研、澄清问答、`AskDoc` 审批归档，批准后恢复写工具。 |
+| 希望当前助手制定方案并检查成果，由一名子代理实施 | [主导执行（`/skill:lead`）](../plugins/workflow.md#lead) | 保留当前主模型，按任务选执行模型，返工续接同一名子代理。 |
 | 边界清晰、独立运行即可回报结果的单个子任务 | [`subagent`](../plugins/workflow.md) | 默认单层派生（可通过 `maxSubagentDepth` 显式放开 2~5 层），支持运行中 `workflow_steer` 纠偏。 |
 | 分工随时调整、需要写审往返或跨分支并行协作 | [Swarm](../plugins/swarm.md)（`/skill:swarm`） | 共享 `#seq` 看板、按需招人/换模型、对等交接、自动防掉棒。 |
 | 步骤固定、要多次复用或带严格测试门禁与断点续跑 | [JavaScript 工作流](first-workflow.md) | 确定性脚本调度 `parallel` / `goal` / `gate`，调用流水支持中断续跑。 |

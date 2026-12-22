@@ -317,6 +317,14 @@ export function createWorkflowPlugin(): PluginDefinition {
               references: ['dsl.md', 'subagents.md'],
             }),
           )
+          await ctx.host.skills.ensureSkill(
+            loadManagedSkillAsset({
+              pluginId: WORKFLOW_PLUGIN_ID,
+              skillId: 'lead',
+              relativeDir: 'workflow/assets/lead',
+              missingErrorCode: 'workflow_skill_asset_missing',
+            }),
+          )
           await workflows.init()
           projection.sync()
         },
