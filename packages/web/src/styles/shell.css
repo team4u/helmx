@@ -108,7 +108,7 @@
 .screen-loading, .lazy-load-error { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .screen-loading { color: var(--fg-muted); font-size: 12.5px; }
 .screen-loading-overlay { position: fixed; top: calc(var(--helmx-window-top) + var(--helmx-window-height) / 2); left: 50%; transform: translate(-50%, -50%); z-index: var(--z-loading-overlay); flex: none; padding: 10px 16px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
-.lazy-load-error-overlay { position: fixed; inset: var(--helmx-window-top) 0 0; z-index: var(--z-error-overlay); background: var(--bg-backdrop); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.lazy-load-error-overlay { position: fixed; inset: 0; z-index: var(--z-error-overlay); background: var(--bg-backdrop); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .lazy-load-error .callout { max-width: 420px; align-items: flex-start; background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
 .lazy-load-error-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .lazy-load-error-body p { margin: 0; font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }

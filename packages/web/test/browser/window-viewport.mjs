@@ -97,6 +97,7 @@ try {
       await click('Close')
     }
     await click('Open search layout')
+    assert.deepEqual(await verticalBounds('.palette-backdrop'), { top: 0, bottom: height })
     await insideWindow('.palette-modal', top, height)
     await browser('scrollintoview', '.palette-modal button:last-child')
     await click('Result 24')
@@ -159,6 +160,7 @@ try {
       const tallerTop = top + 16
       await browser('eval', `document.documentElement.style.setProperty('--helmx-titlebar-height', '${titlebar.height + 16}px')`)
       assert.deepEqual(await verticalBounds('#root'), { top: 0, bottom: height })
+      await browser('wait', '--fn', `document.querySelector('${tabBar}').getBoundingClientRect().bottom === ${tallerTop}`)
       assert.deepEqual(await verticalBounds(tabBar), { top: 0, bottom: tallerTop })
       await insideWindow('.helmx-popover-content', tallerTop, height)
       const shifted = { ...titlebar, x: titlebar.x === 0 ? 48 : 0 }
@@ -219,7 +221,25 @@ try {
       await click('Close changelog')
     }
     await browser('wait', '--fn', `!document.querySelector('${notice}')`)
-    if (desktop) assert.deepEqual(await verticalBounds('.workspace-tab-bar'), { top: 0, bottom: 36 })
+    if (desktop) {
+      assert.deepEqual(await verticalBounds('.workspace-tab-bar'), { top: 0, bottom: 36 })
+      await browser('click', '[data-testid="workspace-activity-trigger"]')
+      await browser('wait', '.palette-modal')
+      assert.deepEqual(await verticalBounds('.palette-backdrop'), { top: 0, bottom: height })
+      assert.equal(await browser('eval', `(() => {
+        const tab = document.querySelector('.workspace-tab-bar [role="tab"]').getBoundingClientRect();
+        return document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2)?.matches('.palette-backdrop');
+      })()`), 'true')
+      await clearsControls('.palette-close-btn', titlebar, height)
+      await browser('click', '.palette-close-btn')
+      await browser('wait', '--fn', `!document.querySelector('.palette-modal')`)
+    } else if (titlebar) {
+      await browser('click', '.mobile-nav-toggle')
+      await browser('wait', '.sidebar-backdrop')
+      assert.deepEqual(await verticalBounds('.sidebar-backdrop'), { top: 0, bottom: height })
+      await browser('press', 'Escape')
+      await browser('wait', '--fn', `!document.querySelector('.sidebar-backdrop')`)
+    }
     console.log(`App update notice at ${width}×${height}: passed`)
   }
 

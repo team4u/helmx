@@ -134,6 +134,7 @@ if (noticeVersion !== null) {
         },
       }), { headers: { 'content-type': 'text/event-stream' } })
       case '/api/profiles': return Response.json([{ id: 'assistant', name: 'Assistant' }])
+      case '/api/models': return Response.json({ models: [] })
       case '/api/hub-update/status': return Response.json({ active: true, currentVersion: noticeVersion, upgradedFrom: '0.14.0', changelogAvailable: true })
       case '/api/hub-update/changelog': return Response.json({ available: false, version: noticeVersion, sections: [] })
       default: return path.startsWith('/api/') ? Response.json([]) : fetchAsset(input, options)

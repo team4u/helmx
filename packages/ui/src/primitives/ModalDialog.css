@@ -6,14 +6,16 @@
 }
 
 .helmx-modal-backdrop {
-  position: fixed; inset: var(--helmx-window-top) 0 0; background: var(--bg-backdrop);
+  position: fixed; inset: 0; background: var(--bg-backdrop);
+  /* Keep modal content below the window controls while dimming the app titlebar. */
+  border-top: var(--helmx-window-top) solid transparent;
   backdrop-filter: blur(8px) saturate(1.1); -webkit-backdrop-filter: blur(8px) saturate(1.1);
   display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px;
   z-index: var(--z-modal); overscroll-behavior: contain; box-sizing: border-box;
   animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out);
 }
 .helmx-modal-backdrop-fullscreen {
-  inset: 0; width: 100vw; padding: 0; background: var(--bg);
+  width: 100vw; border-top: 0; padding: 0; background: var(--bg);
   z-index: var(--dialog-layer-z, var(--z-dialog-top)); animation: none;
 }
 
@@ -82,7 +84,7 @@
   .helmx-modal-header-has-tools .helmx-modal-window-controls { padding-left: 0; border-left: none; }
   .helmx-modal-toolbar { padding: 5px 12px; }
   .helmx-modal-fullscreen .helmx-modal-body:not(.helmx-modal-body-flush) { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-  .helmx-modal-backdrop.helmx-modal-backdrop-mobile-fullscreen { inset: 0; padding: 0; background: var(--bg); animation: none; }
+  .helmx-modal-backdrop.helmx-modal-backdrop-mobile-fullscreen { border-top: 0; padding: 0; background: var(--bg); animation: none; }
   .helmx-modal-backdrop-mobile-fullscreen > .helmx-modal { width: 100%; height: 100%; max-width: none; border-radius: 0; box-shadow: none; animation: none; }
   .helmx-modal-backdrop-mobile-fullscreen > .helmx-modal:not(.helmx-modal-fullscreen) { max-height: none; }
   .helmx-modal-backdrop-mobile-fullscreen > .helmx-modal > .helmx-modal-header { padding-top: max(8px, env(safe-area-inset-top)); }

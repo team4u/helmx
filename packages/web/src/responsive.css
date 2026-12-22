@@ -78,7 +78,7 @@
     .helmx-sidebar { position: fixed; left: 0; top: 0; width: min(340px, calc(100vw - 24px)); min-width: 0; z-index: var(--z-mobile-drawer); transform: translateX(-100%); visibility: hidden; pointer-events: none; transition: transform 150ms ease, visibility 0s linear 150ms; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
     .sidebar-open .helmx-sidebar { transform: none; visibility: visible; pointer-events: auto; transition: transform 150ms ease, visibility 0s; }
     .helmx-sidebar:focus, .helmx-sidebar:focus-visible { outline: none; }
-    .sidebar-open .sidebar-backdrop { display: block; position: fixed; inset: var(--helmx-window-top) 0 0; z-index: var(--z-mobile-backdrop); background: var(--bg-backdrop); border: 0; cursor: pointer; }
+    .sidebar-open .sidebar-backdrop { display: block; position: fixed; inset: 0; z-index: var(--z-mobile-backdrop); background: var(--bg-backdrop); border: 0; cursor: pointer; }
     /* 44px 热区：图标视觉位置不变（中心 ≈ 26px, 23px），按钮盒向外扩。 */
     .mobile-nav-toggle { display: inline-flex; align-items: center; justify-content: center; position: fixed; top: calc(env(safe-area-inset-top) + 1px); left: max(4px, env(safe-area-inset-left)); z-index: var(--z-mobile-nav); width: 44px; height: 44px; padding: 0; border: none; background: transparent; box-shadow: none; color: var(--fg-secondary); border-radius: var(--radius-sm); }
     .mobile-nav-toggle:active { background: var(--bg-hover); }
