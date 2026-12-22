@@ -559,8 +559,11 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
       assert.equal(chips.length, 2)
 
-      await actClick(chips[0]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview'))
-      assert.deepEqual(previewCalls[0], { conversationId: 12, path: 'src/app.ts', startLine: 10, endLine: 20 })
+      const fileChip = chips[0]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview')!
+      await actClick(fileChip)
+      const { source, ...filePreview } = previewCalls[0] as { source?: HTMLElement }
+      assert.ok(source === fileChip)
+      assert.deepEqual(filePreview, { conversationId: 12, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview'))
       assert.deepEqual(openTargetCalls[0], { target: 'screen:plugin:docs/view?path=guides%2Fintro.md', opts: { split: true } })
 

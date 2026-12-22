@@ -199,11 +199,11 @@ describe('WebUI conversation UX improvements', () => {
         await actClick(pathLinks[0])
         await flushMicrotasks()
         assert.deepEqual([store.getSnapshot().activeModal, store.getSnapshot().rightStage.tabs, store.getSnapshot().rightStage.previewKey],
-          [null, [{ kind: 'file', conversationId: 1, path: 'src/app.ts', startLine: 11 }], 'file:1:src/app.ts'])
+          [{ kind: 'workspace-file', conversationId: 1, path: 'src/app.ts', startLine: 11 }, [], undefined])
         await actClick(pathLinks[2])
         await flushMicrotasks()
         assert.deepEqual([store.getSnapshot().activeModal, store.getSnapshot().rightStage.tabs, store.getSnapshot().rightStage.previewKey],
-          [null, [{ kind: 'file', conversationId: 1, path: 'src/index.ts', startLine: 42 }], 'file:1:src/index.ts'])
+          [{ kind: 'workspace-file', conversationId: 1, path: 'src/index.ts', startLine: 42 }, [], undefined])
       })
     })
   })
@@ -433,7 +433,9 @@ describe('WebUI conversation UX improvements', () => {
       await withFetchStub(async () => new Response(new Blob(['export {}\n'], { type: 'text/plain; charset=utf-8' }), {
         status: 200, headers: { 'x-helmx-resolved-path': encodeURIComponent('/repo/src/app.ts'), 'x-helmx-inside-cwd': '1', 'x-helmx-workspace-path': encodeURIComponent('src/app.ts') },
       }), async () => { await actClick(refChips[0]); await flushMicrotasks() })
-      assert.deepEqual(previewReqs[0], { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
+      const { source, ...filePreview } = previewReqs[0] as { source?: HTMLElement }
+      assert.ok(source === refChips[0])
+      assert.deepEqual(filePreview, { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
       await pickMsgMenuItem(rows[6]!, /复制消息|Copy message/)

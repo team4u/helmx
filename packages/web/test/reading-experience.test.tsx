@@ -394,8 +394,8 @@ describe('reading-experience', () => {
         const chipBtns = [...host.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
         assert.equal(chipBtns.length, 3)
         await actClick(chipBtns[1]!)
-        assert.ok(refStore.getNavSlice().rightOpen)
-        assert.deepEqual(refStore.getNavSlice().rightStage.tabs[0], { kind: 'artifact', artifactId: 'art-42', conversationId: conv.id })
+        assert.equal(refStore.getNavSlice().rightOpen, false)
+        assert.deepEqual(refStore.getNavSlice().activeModal, { kind: 'artifact-preview', artifactId: 'art-42', conversationId: conv.id })
         await withFetchStub(async () => jsonOk({ ok: true, workspacePath: 'src/main.ts', resolvedPath: 'src/main.ts', insideCwd: true, content: 'export const ok = 1\n', mime: 'text/typescript', size: 20 }), async () => {
           await actClick(chipBtns[0]!, { metaKey: true })
           await flushMacrotask(10)
