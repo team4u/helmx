@@ -351,7 +351,7 @@ export function createWorkflowHostHarness(init: {
     },
     submitConversationInput: async () => undefined,
     openTarget: (target: string, options?: { split?: boolean }) => { (options?.split === true ? log.splitScreens : log.screens).push(target) },
-    openConversationDrawer: (id: number) => { log.drawers.push(id) },
+    openConversationInSplit: (id: number) => { log.drawers.push(id) },
     openWorkbench: (options?: { tab?: string; params?: Record<string, unknown> }) => {
       log.workbenchOpens.push(true)
       if (options?.tab !== undefined) log.workbenchTabs.push(options.tab)

@@ -1,5 +1,5 @@
 /**
- * Model Center provider detail drawer extension (`MODEL_PROVIDER_DETAIL_SECTION_SLOT`) for `builtin:acp`.
+ * Model Center provider detail dialog extension (`MODEL_PROVIDER_DETAIL_SECTION_SLOT`) for `builtin:acp`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './styles.css'

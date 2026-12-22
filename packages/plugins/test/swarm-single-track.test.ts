@@ -351,7 +351,7 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   const clientCtx = makeSwarmClientCtx({
     conversationId: 10, theme: 'light',
     callAction: async (actionId) => (actionId === 'board_read' ? { groupId: 'grp_st', headSeq: 1, posts: validBoard.posts } : {}),
-    openConversationDrawer: (id) => { openedConvDrawers.push(id) },
+    openConversationInSplit: (id) => { openedConvDrawers.push(id) },
     openWorkbench: (panelId, params) => { if (panelId !== undefined) openedWorkbenches.push({ panelId, ...(params ? { params } : {}) }) },
   })
   const host = document.createElement('div')

@@ -125,9 +125,9 @@ export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
   return sectioned
     ? (
       <>
-        <div className="wf-drawer-section flex-col gap-2">{modeAndTarget}</div>
-        <div className="wf-drawer-section flex-col gap-2">{argsBlock}</div>
-        {dateRulesBlock ? <div className="wf-drawer-section flex-col gap-2">{dateRulesBlock}</div> : null}
+        <div className="wf-dialog-section flex-col gap-2">{modeAndTarget}</div>
+        <div className="wf-dialog-section flex-col gap-2">{argsBlock}</div>
+        {dateRulesBlock ? <div className="wf-dialog-section flex-col gap-2">{dateRulesBlock}</div> : null}
       </>
     )
     : <>{modeAndTarget}{argsBlock}{dateRulesBlock}</>

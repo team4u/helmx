@@ -33,7 +33,7 @@ import {
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { clickCategoryTab, fillToolbarSearch, withTestStore } = await import('./helpers/center-harness.js')
 const { SkillCard } = await import('../src/skills/SkillCard.js')
-const { SkillDetailDrawer } = await import('../src/skills/SkillDetailDrawer.js')
+const { SkillDetailDialog } = await import('../src/skills/SkillDetailDialog.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
 
 const enT = createWebTranslator('en')
@@ -45,14 +45,14 @@ const assertHas = (text: string, fragments: readonly string[]) => { for (const f
 const assertNoEmoji = (text: string) => assert.doesNotMatch(text, EMOJI_RE)
 
 const renderDrawerHtml = (props: Record<string, unknown>) =>
-  renderToString(e(HelmxExternalStoreContext.Provider, { value: makeTestStore() }, e(SkillDetailDrawer, { open: true, inline: true, onClose: () => {}, ...props } as never)))
+  renderToString(e(HelmxExternalStoreContext.Provider, { value: makeTestStore() }, e(SkillDetailDialog, { open: true, inline: true, onClose: () => {}, ...props } as never)))
 
 const renderCardHtml = (skill: SkillSummary, selected = false, store = makeTestStore()) =>
   renderToString(e(HostStoreProviders, { value: store }, e(SkillCard, { skill, selected, onSelect: () => {} })))
 
 async function withDrawer(props: Record<string, unknown>, fn: (host: HTMLElement) => void | Promise<void>): Promise<void> {
   await withMountedRoot(
-    e(HelmxExternalStoreContext.Provider, { value: makeTestStore() }, e(SkillDetailDrawer, { open: true, inline: true, onClose: () => {}, ...props } as never)),
+    e(HelmxExternalStoreContext.Provider, { value: makeTestStore() }, e(SkillDetailDialog, { open: true, inline: true, onClose: () => {}, ...props } as never)),
     async ({ host }) => fn(host),
   )
 }
@@ -214,7 +214,7 @@ test('skill-scope-model & skill-scope-api: options, target/scope normalization, 
   assert.throws(() => parseSkillReadResult('nope', createWebTranslator('zh-CN')), /core:skills\.read 输出不合法/)
 })
 
-// 2. SkillCard & SkillDetailDrawer tests
+// 2. SkillCard & SkillDetailDialog tests
 
 test('SkillCard: SSR badges/selection/locale/zero-emoji, copy pill stopPropagation, and click activation', async () => {
   const builtinHtml = renderCardHtml(mockSkills[0])
@@ -256,10 +256,10 @@ test('SkillCard: SSR badges/selection/locale/zero-emoji, copy pill stopPropagati
   })
 })
 
-test('SkillDetailDrawer: SSR/layout, frontmatter KvGrid, Rich/Source toggle, file switching, errors, empty, and race protection', async () => {
+test('SkillDetailDialog: SSR/layout, frontmatter KvGrid, Rich/Source toggle, file switching, errors, empty, and race protection', async () => {
   const ssrHtml = renderDrawerHtml({ skill: mockSkills[0], initialContent: '# Helmx CLI 技能规范\n\n这是测试用 Markdown 文档正文。' })
   assertHas(ssrHtml, [
-    'primary-drawer-content', 'primary-drawer-title', 'Helmx 命令行操作手册', 'helmx-cli', 'Built-in',
+    'helmx-modal', 'helmx-modal-title', 'Helmx 命令行操作手册', 'helmx-cli', 'Built-in',
     'skill-reader-toolbar', 'helmx-select-trigger', 'aria-label="Choose a skill file"', 'SKILL.md',
     'Rich text', 'Source', '1/3', '3 lines', 'aria-label="Copy"', 'helmx-tabs-segmented helmx-tabs-sm',
     'skill-reader-doc', 'msg-ai-body', 'Helmx CLI 技能规范</h1>', '这是测试用 Markdown 文档正文。',
@@ -408,29 +408,29 @@ const makeScopedStore = (nodeId?: string): HelmxExternalStore => makeTestStore({
 })
 
 async function withSkillCenter(store: HelmxExternalStore, fn: (host: HTMLElement) => void | Promise<void>): Promise<void> {
-  await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { inlineDrawer: true })), async ({ host }) => {
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { inlineDialog: true })), async ({ host }) => {
     await flushMacrotask()
     await fn(host)
   })
 }
 
 test('SkillCenter: SSR (en/empty/zh-CN) and interactive filtering/search/selection', async () => {
-  const enHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ skills: mockSkills, primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDrawer: true })))
+  const enHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ skills: mockSkills, primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDialog: true })))
   assertHas(enHtml, ['pane-topbar', 'Skills Center', 'screen-toolbar-bar', 'screen-toolbar', 'helmx-tab-count', 'Search skill name, ID, description or reference files', 'tabs-pill', 'All', 'Built-in', 'Shared', 'Workspace', 'Plugins', 'helmx-card-grid', 'Helmx 命令行操作手册', '工程代码审查规范'])
   assert.ok(!enHtml.includes('screen-subtitle') && !enHtml.includes('btn-primary'))
   assertNoEmoji(enHtml)
 
-  const emptyHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ skills: [], primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDrawer: true })))
+  const emptyHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ skills: [], primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDialog: true })))
   assert.ok(emptyHtml.includes('empty-state-prominent') && emptyHtml.includes('No matching skills'))
   assertNoEmoji(emptyHtml)
 
-  const zhHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ locale: 'zh-CN', skills: mockSkills, primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDrawer: true })))
+  const zhHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ locale: 'zh-CN', skills: mockSkills, primaryTarget: { kind: 'skills' } }) }, e(SkillCenter, { inlineDialog: true })))
   assertHas(zhHtml, ['技能中心', '刷新技能清单', '搜索技能名称、ID、描述或参考文件…', 'aria-label="技能分类筛选"', '全部', '内置', '插件', '共享', '工作区'])
   assert.ok(!zhHtml.includes('暂无描述') && !zhHtml.includes('Skills Center'))
   assertNoEmoji(zhHtml)
 
   const store = makeTestStore({ skills: mockSkills, primaryTarget: { kind: 'skills' } })
-  await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { inlineDrawer: true })), async ({ host }) => {
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { inlineDialog: true })), async ({ host }) => {
     await fillToolbarSearch(host, 'PostgreSQL')
     assert.ok(host.querySelectorAll('.skill-card').length === 1 && host.querySelector('.skill-card')?.textContent?.includes('数据库迁移演练'))
     await actClick(host.querySelector('.search-box-clear'), {})
@@ -479,7 +479,7 @@ test('SkillCenter: node selector, merged catalog, diagnostics, detail read, retr
         await actClick(host.querySelector('[data-skill-id="deploy-runbook"]'), {})
         assert.deepEqual(store.getPrimaryTarget(), { kind: 'skills', skillId: 'deploy-runbook', nodeId: 'code2' })
         await flushMacrotask()
-        const drawer = host.querySelector<HTMLElement>('.skill-drawer-content')!
+        const drawer = host.querySelector<HTMLElement>('.skill-detail-dialog')!
         assert.ok(drawer.textContent?.includes('Node source: code2') && !drawer.textContent?.includes('undefined') && drawer.textContent?.includes('按节点共享规程执行'))
         assert.equal(stub.calls.find((c) => c.kind === 'read')?.input.skillId, 'deploy-runbook')
         await actClick(drawer.querySelector('button[aria-label="Close"]'), {})
@@ -541,7 +541,7 @@ test('SkillCenter: node selector, merged catalog, diagnostics, detail read, retr
   )
 })
 
-test('SkillDetailDrawer & SkillCenter: bidirectional owner navigation in primary and split contexts with Hash round-trip', async () => {
+test('SkillDetailDialog & SkillCenter: bidirectional owner navigation in primary and split contexts with Hash round-trip', async () => {
   const coreSkill = makeSkill({ id: 'helmx-cli', name: 'Helmx CLI', managedByPlugin: 'core:host' })
   const pluginSkill = makeSkill({ id: 'workflow-guide', name: 'Workflow Guide', managedByPlugin: 'builtin:workflow' })
   const coreTarget = { kind: 'plugins', tab: 'core', coreOwner: 'core:host' } as const
@@ -550,13 +550,13 @@ test('SkillDetailDrawer & SkillCenter: bidirectional owner navigation in primary
 
   const opened: unknown[] = []
   await withTestStore(
-    e(SkillDetailDrawer, { skill: coreSkill, open: true, inline: true, initialContent: '# Helmx CLI', readSkill: async () => ({ text: '# Helmx CLI' }), onClose: () => {} }),
+    e(SkillDetailDialog, { skill: coreSkill, open: true, inline: true, initialContent: '# Helmx CLI', readSkill: async () => ({ text: '# Helmx CLI' }), onClose: () => {} }),
     { primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } },
     async ({ store, container, rerender }) => {
       stubStoreActions(store, { openTarget: (target) => { opened.push(target) } })
       await actClick(buttonByText(container, 'Inspect core capability'))
       assert.deepEqual(opened.at(-1), coreTarget)
-      await rerender(e(SkillDetailDrawer, { skill: pluginSkill, open: true, inline: true, initialContent: '# Workflow', readSkill: async () => ({ text: '# Workflow' }), onClose: () => {} }))
+      await rerender(e(SkillDetailDialog, { skill: pluginSkill, open: true, inline: true, initialContent: '# Workflow', readSkill: async () => ({ text: '# Workflow' }), onClose: () => {} }))
       await actClick(buttonByText(container, 'Inspect plugin'))
       assert.deepEqual(opened.at(-1), pluginTarget)
     },
@@ -580,7 +580,7 @@ test('SkillDetailDrawer & SkillCenter: bidirectional owner navigation in primary
     async () => {
       const store = makeTestStore({ skills: [coreSkill, pluginSkill], primaryTarget: primary, rightTarget: { kind: 'skills', skillId: 'helmx-cli' } })
       const { calls, real } = spyOpenTarget(store)
-      await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { isSplit: true, inlineDrawer: true })), async ({ host, rerender }) => {
+      await withMountedRoot(e(HostStoreProviders, { value: store }, e(SkillCenter, { isSplit: true, inlineDialog: true })), async ({ host, rerender }) => {
         await flushMacrotask()
         await actClick(buttonByText(host, 'Inspect core capability'))
         assert.deepEqual(calls.at(-1), { target: coreTarget, opts: { split: true } })
@@ -594,14 +594,14 @@ test('SkillDetailDrawer & SkillCenter: bidirectional owner navigation in primary
 
         const standaloneStore = makeTestStore({ primaryTarget: primary, rightTarget: { kind: 'skills', skillId: 'helmx-cli' } })
         const standaloneSpy = spyOpenTarget(standaloneStore)
-        await rerender(e(HostStoreProviders, { value: standaloneStore }, e(SkillDetailDrawer, { skill: coreSkill, open: true, isSplit: true, inline: true, initialContent: '# Helmx CLI', readSkill: async () => ({ text: '# Helmx CLI' }), onClose: () => {} })))
+        await rerender(e(HostStoreProviders, { value: standaloneStore }, e(SkillDetailDialog, { skill: coreSkill, open: true, isSplit: true, inline: true, initialContent: '# Helmx CLI', readSkill: async () => ({ text: '# Helmx CLI' }), onClose: () => {} })))
         await actClick(buttonByText(host, 'Inspect core capability'))
         assert.deepEqual(standaloneSpy.calls.at(-1), { target: coreTarget, opts: { split: true } })
         assertSplitHash(standaloneStore, coreTarget)
 
         const primaryStore = makeTestStore({ skills: [coreSkill, pluginSkill], primaryTarget: { kind: 'skills', skillId: 'workflow-guide' }, rightTarget: null })
         const primarySpy = spyOpenTarget(primaryStore)
-        await rerender(e(HostStoreProviders, { value: primaryStore }, e(SkillCenter, { inlineDrawer: true })))
+        await rerender(e(HostStoreProviders, { value: primaryStore }, e(SkillCenter, { inlineDialog: true })))
         await flushMacrotask()
         await actClick(buttonByText(host, 'Inspect plugin'))
         assert.deepEqual(primarySpy.calls.at(-1), { target: pluginTarget, opts: undefined })

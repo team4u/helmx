@@ -27,7 +27,7 @@ export function ImageLightboxModal({ src, alt, openExternalUrl, onClose, inline 
   return (
     <ModalDialog
       open
-      dockable
+      dockable allowDock={false}
       windowTitle={displayTitle}
       inline={inline}
       onClose={onClose}

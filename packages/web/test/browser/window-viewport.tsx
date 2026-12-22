@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { PluginClientContext, createPluginClientContext } from '@helmx/plugin-client'
-import { Button, DetailDrawer, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
+import { Button, Input, ModalDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
 import { MermaidPreviewModal } from '../../../plugins/src/mermaid/client/MermaidPreviewModal.tsx'
 import { MarkdownView } from '../../src/conversation/MarkdownView.js'
 import { preloadWebLocale } from '../../src/i18n/catalog.js'
@@ -74,14 +74,17 @@ function Fixture() {
       <SelectionAskBar open={selected} selectionText="Selected text" anchorRect={{ left: 48, top: 8 }} onAskSelection={() => setSelected(false)} />
       <div className="msg-ai-body" style={{ width: 300 }}><MarkdownView text={table} conversationId={1} /></div>
       {mermaid && <MermaidPreviewModal code="graph TD; A-->B" svg={diagram} onClose={() => setMermaid(false)} />}
-      <DetailDrawer open={drawer} title="Details" onClose={() => setDrawer(false)}>
+      <ModalDialog open={drawer} title="Details" size="lg" fullscreenOnMobile initialFocus="first-field" onClose={() => setDrawer(false)}
+        footer={<Button onClick={() => setDrawer(false)}>Done</Button>}>
+        <fieldset hidden disabled><Input aria-label="Unavailable field" /></fieldset>
+        <Input aria-label="Draft" />
         <Select value={choice} onChange={(event) => setChoice(event.target.value)} direction="up" aria-label="Choice"
           options={[{ value: 'first', label: 'First item' }, { value: 'second', label: 'Second item' }]} />
         <DropdownMenu>
           <DropdownMenu.Trigger asChild><Button>Open menu</Button></DropdownMenu.Trigger>
           <DropdownMenu.Content side="top" portalled><DropdownMenu.Item>Menu item</DropdownMenu.Item></DropdownMenu.Content>
         </DropdownMenu>
-      </DetailDrawer>
+      </ModalDialog>
       <ModalMinimizedBar />
     </main>
   )

@@ -1,3 +1,4 @@
+import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 /**
  * Shared `ComposerInputShell` prop-group builders and shell-wiring hooks for
  * both active `Composer` and `StandbyComposer`. Pure .ts (Fast Refresh safe).
@@ -414,9 +415,9 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
         const onPreview =
           action.kind === 'workspace' && conversationId !== undefined
-            ? () => openFilePreview({ conversationId, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}) })
+            ? (event: PreviewModifiers) => openFilePreview({ ...previewIntent(event), conversationId, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}) })
             : action.kind === 'artifact'
-              ? () => openArtifactPreview({ artifactId: action.artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
+              ? (event: PreviewModifiers) => openArtifactPreview({ ...previewIntent(event), artifactId: action.artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
               : action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined
                 ? () => openRightWorkbench({ tab: action.target, conversationId })
                 : action.kind === 'target' && action.availability === 'available'

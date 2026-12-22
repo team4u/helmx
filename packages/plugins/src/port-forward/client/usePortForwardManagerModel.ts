@@ -1,10 +1,10 @@
 /**
- * Data / action / drawer-routing state for `builtin:port-forward` manager screen (Fast Refresh friendly).
+ * Data / action / dialog routing state for `builtin:port-forward` manager screen (Fast Refresh friendly).
  */
 import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  useHostNodes, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc, usePluginLocale, useScreenDrawer,
+  useHostNodes, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc, usePluginLocale, useScreenDialog,
 } from '@helmx/plugin-client'
 import {
   PF_RULES_DOC, PF_RUNTIME_DOC, countRulesByStatus, createEmptyDraft, filterMappingRows,
@@ -13,7 +13,7 @@ import {
 } from './models.ts'
 import { pfActionFailed, pfPausedRuntimeNotice, pfRuleNotice, pfStoppedAllNotice, pfValidationErrorMessage } from './copy.ts'
 
-export type PortForwardManagerScreenProps = ScreenProps & { inlineDrawer?: boolean }
+export type PortForwardManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
 export type PortForwardBulkConfirm = 'pause' | 'stop_all'
 export type PortForwardManagerModel = ReturnType<typeof usePortForwardManagerModel>
 
@@ -34,8 +34,8 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
   const [pendingBulkConfirm, setPendingBulkConfirm] = useState<PortForwardBulkConfirm | null>(null)
 
   const nodeFilter = props.params['node'] ?? ''
-  const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
-  const { itemId: editingId, creating, open: drawerOpen } = drawer
+  const dialog = useScreenDialog({ param: 'edit', createParam: 'create', scope: props })
+  const { itemId: editingId, creating, open: dialogOpen } = dialog
 
   const rules = useMemo(() => parseRulesDoc(rawRules), [rawRules])
   const runtimeById = useMemo(() => parseRuntimeDoc(rawRuntime), [rawRuntime])
@@ -47,20 +47,20 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
 
   const baselineDraft = editingRule ? ruleToDraft(editingRule) : undefined
   const initialDraft = () => baselineDraft ?? createEmptyDraft(nodeFilter || 'local')
-  const drawerTargetKey = creating ? `create:${nodeFilter}` : editingId !== undefined ? `edit:${editingId}:${editingRule ? 'ready' : 'missing'}` : 'closed'
-  const [form, setForm] = useState(() => ({ target: drawerTargetKey, draft: initialDraft(), error: null as string | null }))
-  if (form.target !== drawerTargetKey) {
-    setForm({ target: drawerTargetKey, draft: initialDraft(), error: null })
-    if (!drawerOpen) setPendingDelete(null)
+  const dialogTargetKey = creating ? `create:${nodeFilter}` : editingId !== undefined ? `edit:${editingId}:${editingRule ? 'ready' : 'missing'}` : 'closed'
+  const [form, setForm] = useState(() => ({ target: dialogTargetKey, draft: initialDraft(), error: null as string | null }))
+  if (form.target !== dialogTargetKey) {
+    setForm({ target: dialogTargetKey, draft: initialDraft(), error: null })
+    if (!dialogOpen) setPendingDelete(null)
   }
   const { draft, error: formError } = form
   const setFormError = (error: string | null): void => setForm((current) => ({ ...current, error }))
-  const closeDrawer = (): void => { setFormError(null); drawer.close() }
-  const openCreateDrawer = (): void => {
+  const closeDialog = (): void => { setFormError(null); dialog.close() }
+  const openCreateDialog = (): void => {
     if (creating) setForm({ ...form, draft: initialDraft(), error: null })
-    drawer.openCreate()
+    dialog.openCreate()
   }
-  const openEditDrawer = (ruleId: string): void => { setFormError(null); drawer.openItem(ruleId) }
+  const openEditDialog = (ruleId: string): void => { setFormError(null); dialog.openItem(ruleId) }
   const clearNodeFilter = (): void => props.setParams({ node: undefined })
   const resetFilters = (): void => { setQuery(''); setStatusFilter('all'); if (nodeFilter !== '') clearNodeFilter() }
 
@@ -85,7 +85,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
       onSuccess: (res) => {
         const name = (res as { item?: { name?: string } } | undefined)?.item?.name ?? fallbackName
         ctx.notify(pfRuleNotice(creating ? 'created' : 'updated', name, locale))
-        closeDrawer()
+        closeDialog()
       },
     })
   }
@@ -98,7 +98,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
       key: `delete:${target.id}`,
       onSuccess: () => {
         ctx.notify(pfRuleNotice('deleted', target.name, locale))
-        if (editingId === target.id) closeDrawer()
+        if (editingId === target.id) closeDialog()
       },
     })
   }
@@ -128,7 +128,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     loading: rawRules === undefined,
     locale, nodes, allowPublicBind, rules, rows, counts, nodeFilter, query, statusFilter, filteredRows,
     setQuery, setStatusFilter, resetFilters, clearNodeFilter,
-    drawerOpen, creating, editingId, editingRule, editingRow, openCreateDrawer, openEditDrawer, closeDrawer,
+    dialogOpen, creating, editingId, editingRule, editingRow, openCreateDialog, openEditDialog, closeDialog,
     draft, patchDraft: (patch: Partial<PortForwardDraftForm>) => setForm((current) => ({ ...current, draft: { ...current.draft, ...patch } })),
     formError, draftDirty,
     canSave: !actions.pending && (creating || (editingRule !== undefined && draftDirty)),

@@ -26,14 +26,16 @@ test('ModalDialog SSR: open=false empty; open=true renders composable slots and 
   const fullHtml = renderToString(e(ModalDialog, {
     open: true, inline: true, onClose: () => {}, title: 'Keyboard Shortcuts', icon: 'terminal',
     titleExtra: e('span', { className: 'badge badge-neutral' }, 'v2'), description: 'Global and panel shortcuts.',
-    size: 'lg', flushBody: true,
+    size: 'lg', fullscreenOnMobile: true, flushBody: true,
+    meta: 'profile:reviewer', headerDetails: e('div', null, 'Managed by the hub'),
     headerActions: e('button', { type: 'button', className: 'btn btn-ghost btn-sm' }, 'Copy'),
     footer: e('button', { type: 'button', className: 'btn btn-primary btn-sm' }, 'Done'),
     className: 'custom-modal', overlayClassName: 'custom-backdrop', bodyClassName: 'custom-body',
     children: e('div', null, 'Shortcut table'),
   }))
   assertIncludesAll(fullHtml, [
-    'helmx-modal-backdrop custom-backdrop', 'helmx-modal helmx-modal-lg custom-modal', 'helmx-modal-icon',
+    'helmx-modal-backdrop helmx-modal-backdrop-mobile-fullscreen custom-backdrop', 'helmx-modal helmx-modal-lg custom-modal', 'helmx-modal-icon',
+    'helmx-modal-meta mono', 'profile:reviewer', 'Managed by the hub',
     'helmx-modal-title', 'badge badge-neutral', 'helmx-modal-desc', 'Global and panel shortcuts.',
     'helmx-modal-header-actions', 'helmx-modal-body helmx-modal-body-flush custom-body', 'helmx-modal-footer',
   ])
@@ -80,6 +82,58 @@ test('ModalDialog DOM: container focus, close button/Escape, closeDisabled, cust
       children: e('input', { ref: inputRef, type: 'text' }),
     }))
     assert.ok(document.activeElement === inputRef.current)
+  })
+})
+
+test('ModalDialog forms focus the first available field and handle submit and dismiss shortcuts', async () => {
+  let submits = 0
+  let closes = 0
+  let escapes = 0
+  const props = {
+    open: true, inline: true, initialFocus: 'first-field' as const, title: 'Edit policy',
+    onClose: () => { closes += 1 }, onSubmit: () => { submits += 1 },
+    onEscapeKeyDown: (event: KeyboardEvent) => {
+      escapes += 1
+      if (escapes === 1) event.preventDefault()
+    },
+    headerDetails: e('input', { 'aria-label': 'Header field' }),
+  }
+  await withMountedRoot(e(ModalDialog, {
+    ...props,
+    children: e(React.Fragment, null,
+      e('input', { type: 'hidden' }),
+      e('input', { readOnly: true }),
+      e('input', { disabled: true }),
+      e('div', { hidden: true }, e('input')),
+      e('button', { type: 'button', role: 'switch', id: 'first-switch', 'aria-checked': false }, 'Enable'),
+      e('textarea', { onKeyDown: (event: React.KeyboardEvent) => event.preventDefault() }),
+    ),
+  }), async ({ host, rerender }) => {
+    const field = mustQuery(host, '#first-switch')
+    assert.ok(document.activeElement === field)
+    await actKey(field, 'Escape', { isComposing: true })
+    await actKey(field, 'Escape', { keyCode: 229 })
+    await actKey(field, 'Enter', { ctrlKey: true, isComposing: true })
+    await actKey(field, 'Enter', { ctrlKey: true, shiftKey: true })
+    await actKey(mustQuery(host, 'textarea'), 'Enter', { ctrlKey: true })
+    assert.deepEqual([submits, escapes, closes], [0, 0, 0])
+    assert.equal((await actKey(field, 'Enter', { metaKey: true })).defaultPrevented, true)
+    assert.equal(submits, 1)
+    await actKey(field, 'Escape')
+    assert.deepEqual([escapes, closes], [1, 0])
+    await actKey(field, 'Escape')
+    assert.deepEqual([escapes, closes], [2, 1])
+
+    await rerender(e(ModalDialog, { ...props, open: false, children: 'read-only body' }))
+    await rerender(e(ModalDialog, { ...props, children: 'read-only body' }))
+    assert.ok(document.activeElement === host.querySelector('.helmx-modal'))
+
+    await rerender(e(ModalDialog, { ...props, children: e(ModalDialog, {
+      open: true, inline: true, onClose: () => {}, title: 'Nested editor',
+      children: e('input', { id: 'nested-field' }),
+    }) }))
+    await actKey(mustQuery(host, '#nested-field'), 'Enter', { ctrlKey: true })
+    assert.equal(submits, 1)
   })
 })
 

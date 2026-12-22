@@ -56,12 +56,12 @@ describe('conversation-right-stage-desktop', () => {
     assert.ok(!q('.helmx-panes.has-right', host!) && q('.helmx-right-pane[hidden]', host!) !== null)
     await navHash('#/c/1?right=wb/artifacts'); await waitForCondition(() => splitRatio() === '0.62')
 
-    await navHash('#/c/1?right=wb/artifacts&modal=file&conv=1&path=src/app.ts')
+    await navHash('#/c/1?right=wb/artifacts&modal=skill&conv=1&id=example')
     await waitForCondition(() => q('button[aria-label="Dock to side"]') !== null)
     await actClick(q<HTMLButtonElement>('button[aria-label="Dock to side"]')!)
     await waitForCondition(() => q('.helmx-shell.has-modal-dock', host!) !== null && q('.helmx-right-pane:not([hidden])', host!) === null)
 
-    await navHash('#/c/1?right=wb/artifacts&modal=file&conv=1&path=src/app.ts')
+    await navHash('#/c/1?right=wb/artifacts&modal=skill&conv=1&id=example')
     await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null && !q('.helmx-shell', host!)!.classList.contains('has-modal-dock'))
 
     await navHash('#/c/999?right=c/111')
@@ -163,14 +163,17 @@ describe('conversation-right-stage-desktop', () => {
     URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
 
     const fileFetches = new Map<string, number>()
-    let secondFileBody = '# Second File v1\n\nInitial content'
+    let secondFileBody = '# Second File v1\n\n[First](first.ts#L3)\n\n[Report](artifact:art-e2e-1)'
     const artifactBody = '# Artifact Report\n\nDelivered output'
     const artifactMeta = { id: 'art-e2e-1', conversationId: 1, kind: 'upload', name: 'report.md', path: 'artifacts/1/report.md', mimeType: 'text/markdown', size: artifactBody.length, createdAt: 1767225600000 }
+    const secondArtifact = { ...artifactMeta, id: 'art-e2e-2', name: 'notes.md' }
     const conv1Detail = {
       ...summary(1, undefined, 'E2E Preview Topic'), cwd: '/repo',
       entries: [
-        makeUserEntry('Check workspace previews', { id: 10, createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta] } }),
-        makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: 11, createdAt: 2000 }),
+        makeUserEntry('Check workspace previews', { id: 10, createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta, secondArtifact] } }),
+        { id: 11, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'read-first', name: 'read', arguments: { path: 'src/first.ts' } }] }] },
+        { id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'read-first', toolName: 'read', content: [{ type: 'text', text: 'const a = 1' }], isError: false }] },
+        makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: 13, createdAt: 2000 }),
       ],
     }
 
@@ -179,7 +182,8 @@ describe('conversation-right-stage-desktop', () => {
       await mountReal('#/c/1', {
         list: [summary(1, undefined, 'E2E Preview Topic'), summary(11, 1, 'Child Topic')], detailMap: { 1: conv1Detail },
         onFetch: (url) => {
-          if (url === '/api/conversations/1/artifacts') return jsonOk([artifactMeta])
+          if (url === '/api/conversations/1/artifacts') return jsonOk([artifactMeta, secondArtifact])
+          if (url.includes('/api/artifacts/art-e2e-2/content')) return new Response(new Blob(['# Further notes'], { type: 'text/markdown' }), { status: 200 })
           if (url.includes('/api/artifacts/art-e2e-1/content')) return new Response(new Blob([artifactBody], { type: 'text/markdown' }), { status: 200 })
           if (url.includes('/api/conversations/1/files/content')) {
             const p = new URL(url, 'http://localhost').searchParams.get('path') ?? ''
@@ -195,28 +199,48 @@ describe('conversation-right-stage-desktop', () => {
       const findChip = (label: string) => qa<HTMLButtonElement>('.msg-ai-body button.attachment-chip', host!).find((b) => b.textContent?.includes(label))!
       const firstChip = findChip('first.ts'), secondChip = findChip('second.ts'), artifactChip = findChip('report')
 
-      await actClick(firstChip)
+      await actClick(secondChip)
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview .attachment-chip') !== null)
+      assert.ok(!q('.helmx-right-pane:not([hidden])'))
+      const reader = q<HTMLElement>('.preview-modal-body')!
+      const go = await actKey(reader, 'g', isApplePlatform() ? { metaKey: true } : { ctrlKey: true })
+      assert.ok(go.defaultPrevented && q('.preview-modal .conversation-outline-trigger[aria-expanded="true"]'))
+      await actKey(reader, 'g', isApplePlatform() ? { metaKey: true } : { ctrlKey: true })
+      reader.scrollTop = 184
+      await actClick(q<HTMLButtonElement>('.preview-modal .attachment-chip')!)
+      await waitForCondition(() => q('.preview-modal .code-line[data-highlighted="true"]') !== null)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Back to previous document"]')!)
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview') !== null)
+      assert.equal(q<HTMLElement>('.preview-modal-body')!.scrollTop, 184)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Go forward"]')!)
+      await waitForCondition(() => q('.preview-modal .code-line[data-highlighted="true"]') !== null)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
       await waitForCondition(() => q('.helmx-right-pane [data-preview-surface="file"] .preview-modal-code .code-line[data-line="3"]', host!) !== null)
       const tabStrip = q('.right-stage-tab-bar', host!)!
       assert.ok(q('main.helmx-main-stage > .workspace-header > .workspace-tab-bar', host!) && q('.helmx-right-pane [data-preview-surface="file"] .preview-surface-toolbar', host!))
       const firstTab = q('[data-tab-key="file:1:src/first.ts"]', tabStrip)!
-      assert.ok(firstTab.getAttribute('data-preview') === 'true' && firstTab.classList.contains('is-preview'))
+      assert.ok(firstTab && !firstTab.hasAttribute('data-preview') && !q('.preview-modal'))
+      await act(async () => window.history.back())
+      await waitForCondition(() => !q('.helmx-right-pane:not([hidden])') && !q('.preview-modal') && window.location.hash === '#/c/1')
+      await act(async () => window.history.forward())
+      await waitForCondition(() => q('.right-stage-frame[data-right-frame-visible="true"] .code-line[data-highlighted="true"]') !== null)
       assert.equal(q('.helmx-right-pane .code-line[data-line="3"]', host!)?.getAttribute('data-highlighted'), 'true')
 
       await actClick(secondChip)
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview') !== null)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
       await waitForCondition(() => (q('.helmx-right-pane [data-preview-surface="file"] .artifact-markdown-preview', host!)?.textContent ?? '').includes('Second File v1'))
-      assert.ok(qa('[role="tab"]', tabStrip).length === 1 && !q('[data-tab-key="file:1:src/first.ts"]', tabStrip))
+      assert.ok(qa('[role="tab"]', tabStrip).length === 2 && q('[data-tab-key="file:1:src/first.ts"]', tabStrip))
       const secondTab = q('[data-tab-key="file:1:src/second.ts"]', tabStrip)!
-      assert.equal(secondTab.getAttribute('data-preview'), 'true')
-
       const secondTrigger = q<HTMLButtonElement>('[role="tab"]', secondTab)!
-      await act(async () => { secondTrigger.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
-      await waitForCondition(() => secondTab.getAttribute('data-preview') === null)
-      assert.equal(secondTab.classList.contains('is-preview'), false)
-
-      await actClick(artifactChip)
+      assert.equal(secondTab.getAttribute('data-preview'), null)
+      const report = qa<HTMLButtonElement>('.preview-surface-body button.attachment-chip', host!).find((b) => b.textContent?.includes('Report'))!
+      await actClick(report)
       await waitForCondition(() => (q('.helmx-right-pane [data-preview-surface="artifact"] .artifact-markdown-preview', host!)?.textContent ?? '').includes('Artifact Report'))
-      assert.ok(qa('[role="tab"]', tabStrip).length === 2 && q('[data-tab-key="artifact:art-e2e-1"]', tabStrip)?.getAttribute('data-preview') === 'true')
+      const artifactTab = q('[data-tab-key="artifact:art-e2e-1"]', tabStrip)!
+      assert.ok(qa('[role="tab"]', tabStrip).length === 3 && artifactTab.getAttribute('data-preview') === 'true')
+      await act(async () => { q('[role="tab"]', artifactTab)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
+      await waitForCondition(() => artifactTab.getAttribute('data-preview') === null)
 
       const beforeFocus = fileFetches.get('src/second.ts') ?? 0
       secondFileBody = '# Second File v2\n\nRevalidated on activate'
@@ -241,6 +265,42 @@ describe('conversation-right-stage-desktop', () => {
 
       await actClick(artifactChip)
       await waitForCondition(() => (q('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes('Artifact Report'))
+      await closeModal()
+
+      const process = q<HTMLButtonElement>('button[data-process-toggle="shell"]', host!)!
+      if (process.getAttribute('aria-expanded') === 'false') await actClick(process)
+      const group = q<HTMLButtonElement>('button[data-process-toggle="root"]', host!)!
+      if (group?.getAttribute('aria-expanded') === 'false') await actClick(group)
+      const tool = qa<HTMLButtonElement>('.helmx-timeline-row-body[aria-haspopup="dialog"]', host!).find((element) => element.textContent?.includes('read'))!
+      await actClick(tool)
+      const toolLink = q<HTMLButtonElement>('.helmx-timeline-detail .trace-path-link')!
+      await act(async () => toolLink.focus())
+      await actClick(toolLink)
+      await waitForCondition(() => q('.preview-modal .preview-modal-code') !== null)
+      await closeModal()
+      await waitForCondition(() => document.activeElement === toolLink)
+      await actClick(toolLink)
+      await waitForCondition(() => q('.preview-modal .preview-modal-code') !== null)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
+      await waitForCondition(() => !q('.preview-modal') && q('.right-stage-overlay-dialog [data-preview-surface="file"]') !== null)
+      assert.equal(q('.helmx-timeline-detail'), null)
+      await actClick(q('.right-stage-overlay-dialog .right-stage-back-btn, .right-stage-overlay-dialog .right-stage-collapse-btn'))
+      await waitForCondition(() => !q('.right-stage-overlay-dialog'))
+
+      const attachment = q<HTMLButtonElement>('.msg-attachments-wrap .attachment-chip', host!)!
+      await act(async () => attachment.focus())
+      await actClick(attachment)
+      await waitForCondition(() => q('[role="dialog"].preview-modal .preview-sequence')?.textContent?.includes('1/2') === true)
+      const moved = await actKey(q('.preview-modal .preview-modal-body')!, 'ArrowRight')
+      assert.equal(moved.defaultPrevented, true)
+      assert.match(window.location.hash, /art-e2e-2/)
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview')?.textContent?.includes('Further notes') === true)
+      await closeModal()
+      await waitForCondition(() => document.activeElement === attachment)
+      await act(async () => window.history.forward())
+      await waitForCondition(() => q<HTMLButtonElement>('button[aria-label="Go forward"]')?.disabled === false)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Go forward"]')!)
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview')?.textContent?.includes('Further notes') === true)
       await closeModal()
 
       await navHash('#/c/1?modal=file&conv=1&path=src%2Ffirst.ts&line=2')
@@ -282,9 +342,9 @@ describe('conversation-right-stage-desktop', () => {
       return { consumed: ev.defaultPrevented, dispatched: fired.slice(before) }
     }
     const openLink = async (label: string) => {
-      await actClick(qa<HTMLElement>('.msg-ai-body .attachment-chip', primaryPane()).find((a) => a.textContent?.includes(label))!)
+      await act(async () => { qa<HTMLElement>('.msg-ai-body .attachment-chip', primaryPane()).find((a) => a.textContent?.includes(label))!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })) })
       // Rich-text render and heading extraction settle asynchronously; wait for the preview body.
-      await waitForCondition(() => (q('.helmx-right-pane [data-preview-surface="file"] .artifact-markdown-preview', host!)?.textContent ?? '').includes(label === 'right.md' ? 'Section B' : 'No headings'))
+      await waitForCondition(() => (q('.right-stage-frame[data-right-frame-visible="true"] [data-preview-surface="file"] .artifact-markdown-preview', host!)?.textContent ?? '').includes(label === 'right.md' ? 'Section B' : 'No headings'))
       await flushMacrotask()
     }
     try {
@@ -299,9 +359,9 @@ describe('conversation-right-stage-desktop', () => {
       }, { waitForRightStage: false })
       await waitForCondition(() => q('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]', host!) !== null && qa('.msg-ai-body .attachment-chip', primaryPane()).length >= 2)
 
-      // Open the Markdown preview from a left-stage link: the right stage shows it, focus stays primary.
+      // Open the Markdown preview from a left-stage link: the right stage shows it, focus follows the pinned document.
       await openLink('right.md')
-      assert.deepEqual([focusedPanel(), outlineTriggerIn(rightPane()) !== null], ['primary', true])
+      assert.deepEqual([focusedPanel(), outlineTriggerIn(rightPane()) !== null], ['split', true])
 
       // Primary focused → only the primary conversation outline toggles; the right preview is untouched.
       await act(async () => primaryPane().focus())
@@ -342,8 +402,9 @@ describe('conversation-right-stage-desktop', () => {
       assert.ok(q('[data-testid="workspace-tab-split-expand-btn"]', host!) === null && q('[data-testid="workspace-tab-split-picker-btn"]', host!) === null)
       await actClick(q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', primaryPane())!)
       await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null)
+      await waitForCondition(() => qa('.msg-ai-body .attachment-chip', primaryPane()).length >= 2)
       await openLink('flat.txt')
-      assert.equal(outlineTriggerIn(rightPane()), null)
+      assert.equal(outlineTriggerIn(q('.right-stage-frame[data-right-frame-visible="true"]', rightPane())!), null)
       await act(async () => rightPane().focus())
       res = await pressG(rightPane())
       assert.deepEqual([res.consumed, res.dispatched], [false, [{ action: 'toggle-outline', panel: 'split' }]])
@@ -358,8 +419,8 @@ describe('conversation-right-stage-desktop', () => {
     const screenUi = { pluginId: 'sample', surface: 'screen', spec: { id: 'board', label: 'Sample Board', title: 'Sample Board' } }
     mockViewportWidth(true)
     await mount('#/c/1?right=wb/artifacts', { list: [...conversations, summary(2, undefined, '会话 2')], ui: [screenUi] })
-    await act(async () => storeHandle!.openFilePreview({ conversationId: 1, path: 'src/app.ts' }))
-    await act(async () => { storeHandle!.pinRightTab('file:1:src/app.ts'); storeHandle!.openArtifactPreview({ artifactId: 'art-ctx-1', conversationId: 1 }) })
+    await act(async () => storeHandle!.openFilePreview({ mode: 'preview', conversationId: 1, path: 'src/app.ts' }))
+    await act(async () => { storeHandle!.pinRightTab('file:1:src/app.ts'); storeHandle!.openArtifactPreview({ mode: 'preview', artifactId: 'art-ctx-1', conversationId: 1 }) })
     await doAndSettle(() => { storeHandle!.openTarget({ kind: 'screen', pluginId: 'sample', screenId: 'board' }, { split: true }); storeHandle!.openRightConversation(11) })
 
     const findTab = (k: string) => { const item = q(`.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="${k}"]`)!; return { tabItem: item, trigger: q<HTMLButtonElement>('[role="tab"]', item)! } }

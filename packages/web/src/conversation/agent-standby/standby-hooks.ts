@@ -1,3 +1,5 @@
+import type { HelmxStoreValue } from '../../lib/types.js'
+import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js'
 /**
  * Consolidated standby hooks and helpers: focus discipline, plugin slash commands,
  * send path, draft actions, profile/env navigation, and attachment items.
@@ -57,6 +59,7 @@ export function buildStandbyAttachmentItems(
   busy: boolean,
   t: WebMessageTranslator,
   previewUrls?: ReadonlyMap<string, string>,
+  openArtifactPreview?: HelmxStoreValue['openArtifactPreview'],
 ): ComposerAttachmentItem[] {
   return [
     ...draft.localFiles.map((att): ComposerAttachmentItem => ({
@@ -74,6 +77,7 @@ export function buildStandbyAttachmentItems(
       name: att.name,
       size: att.size,
       icon: 'paperclip',
+      ...(openArtifactPreview && draft.conversationId !== undefined ? { onPreview: (event: PreviewModifiers) => openArtifactPreview({ artifactId: att.artifactId, conversationId: draft.conversationId, siblings: draft.uploaded.map((a) => a.artifactId), ...previewIntent(event) }) } : {}),
       badge: { label: t('composer.standby.attachmentUploaded'), tone: 'ok', className: 'agent-standby-attachment-state' },
       removeDisabled: busy,
       onRemove: () => updateStandbyDraft(draftKey, { uploaded: draft.uploaded.filter((i) => i.artifactId !== att.artifactId) }),

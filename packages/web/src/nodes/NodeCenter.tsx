@@ -7,12 +7,12 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
-import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
+import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { NodeCard } from './NodeCard.js'
-import { NodeDetailDrawer } from './NodeDetailDrawer.js'
+import { NodeDetailDialog } from './NodeDetailDialog.js'
 import { buildNodeCategoryCounts, filterNodes, type NodeCategoryTab, type NodeInfo } from './node-center-model.js'
 
-export interface NodeCenterProps { isSplit?: boolean; inlineDrawer?: boolean }
+export interface NodeCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
 const CATEGORY_TABS: ReadonlyArray<NodeCategoryTab> = ['all', 'local', 'remote', 'online', 'offline']
 const CATEGORY_LABEL_KEYS: Readonly<Record<NodeCategoryTab, WebMessageKey>> = {
@@ -20,11 +20,11 @@ const CATEGORY_LABEL_KEYS: Readonly<Record<NodeCategoryTab, WebMessageKey>> = {
 }
 const parseNodeCategoryTab = createCategoryTabParser(CATEGORY_TABS)
 
-export function NodeCenter({ isSplit = false, inlineDrawer = false }: NodeCenterProps): React.JSX.Element {
+export function NodeCenter({ isSplit = false, inlineDialog = false }: NodeCenterProps): React.JSX.Element {
   const nodes = (useNodes() as NodeInfo[]) ?? []
   const { refreshNodes } = useStoreActions()
   const { t } = useWebLocale()
-  const nav = useCenterDrawerNavigation({
+  const nav = useCenterDialogNavigation({
     kind: 'nodes', isSplit, items: nodes, createId: 'new',
     readSelectedId: (target) => target.nodeId,
     buildTarget: (nodeId) => (nodeId !== undefined ? { kind: 'nodes', nodeId } : { kind: 'nodes' }),
@@ -45,7 +45,7 @@ export function NodeCenter({ isSplit = false, inlineDrawer = false }: NodeCenter
       emptyTitle={t('nodes.emptyTitle')} emptyHint={t('nodes.emptyHint')}
       {...filters.resourceProps}
       actions={<ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} title={t('nodes.connectTitle')} label={t('nodes.connect')} />}
-      overlays={<NodeDetailDrawer node={nav.isCreating ? null : nav.selectedItem} open={nav.isDrawerOpen} isNew={nav.isCreating} onClose={nav.close} onRefresh={refreshNodes} inline={inlineDrawer} />}
+      overlays={<NodeDetailDialog node={nav.isCreating ? null : nav.selectedItem} open={nav.isDialogOpen} isNew={nav.isCreating} onClose={nav.close} onRefresh={refreshNodes} inline={inlineDialog} />}
       items={filteredNodes} getItemKey={(n) => n.id}
       renderItem={(n) => <NodeCard node={n} selected={nav.selectedId === n.id} onSelect={() => nav.select(n.id)} />}
     />

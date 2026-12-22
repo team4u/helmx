@@ -156,7 +156,7 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 - **公开文档**：
   - `plan`（`ctx.sessionDoc`, `public: true, durable: false`）：按会话分片推送 `PlanSessionView`（仅当 `previousDraft.version !== draft.version` 时投影 `previousDraft`，内部锚点 `lastProposedVersion` 不对外暴露）；
   - `plan-badges`（`ctx.doc`, `public: true, durable: false`）：全局角标摘要（`warn` 等待审批 / `accent` 计划中 / `neutral` 已批准或已有草稿），上限 `MAX_PLAN_BADGE_ENTRIES = 200`，超限按时间淘汰最旧的 `neutral` 终态条目。
-- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，单行状态 + 草稿标题 + 「查看计划」；摘要行经 `DockTray` 的 `count` 槽投影，展开态仍可见草稿标题，展开区仅含可滚动计划预览；退出与版本归工具栏胶囊 / 工作台面板，不重复）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.disclosure` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略；调用自身失败只保留行左侧红叉，不出失败徽标与失败灯，非失败的审批结论徽标照常）。
+- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，单行状态 + 草稿标题 + 「查看计划」；摘要行经 `DockTray` 的 `count` 槽投影，展开态仍可见草稿标题，展开区仅含可滚动计划预览；退出与版本归工具栏胶囊 / 工作台面板，不重复）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.detail` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略；调用自身失败只保留行左侧红叉，不出失败徽标与失败灯，非失败的审批结论徽标照常）。
 
 ### 生命周期与停用语义
 

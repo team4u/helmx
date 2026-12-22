@@ -1,6 +1,6 @@
 # Magpie 网关（`builtin:magpie`）
 
-`builtin:magpie` 把本地或远端 Magpie 多协议模型网关动态接入 Helmx：自动同步 `magpie/<model>` 模型目录、按模型原生协议路由请求，并在模型供应商详情抽屉与聊天输入框状态栏实时展示各账号配额与连通诊断。
+`builtin:magpie` 把本地或远端 Magpie 多协议模型网关动态接入 Helmx：自动同步 `magpie/<model>` 模型目录、按模型原生协议路由请求，并在模型供应商详情弹窗与聊天输入框状态栏实时展示各账号配额与连通诊断。
 
 ## 为什么好用 / 适用场景
 
@@ -12,7 +12,7 @@
 
 ### 1. 在「模型与凭据」或插件设置中查看与配置
 
-1. **查看与刷新**：在「**模型与凭据**」点击 `magpie` 供应商进入详情抽屉，插件通过 `MODEL_PROVIDER_DETAIL_SECTION_SLOT` 在抽屉内直接嵌入网关连通状态、不可用诊断、各供应商实时配额及「**刷新模型目录**」按钮；这是网关状态的唯一入口（插件中心详情抽屉不再重复挂同一面板，状态卡提供「模型中心：Magpie」直达链接，配置项仍在插件抽屉）。
+1. **查看与刷新**：在「**模型与凭据**」点击 `magpie` 供应商进入详情弹窗，插件通过 `MODEL_PROVIDER_DETAIL_SECTION_SLOT` 在详情内嵌入网关连通状态、不可用诊断、各供应商实时配额及「**刷新模型目录**」按钮；这是网关状态的唯一入口（插件中心详情弹窗不再重复挂同一面板，状态卡提供「模型中心：Magpie」直达链接，配置项仍在插件详情）。
 2. **连接远端网关**：如需连接非本机回环的 Magpie 服务，在插件详情配置表单中填写 `gatewayUrl`（如 `http://host:3425`）和 `apiKey`（也可在环境变量设置 `MAGPIE_GW_URL` / `MAGPIE_ADDR`）。
 3. **随时刷新**：使用 `Mod+K` 调出命令面板执行「**刷新 Magpie 模型目录**」，或在聊天框选中 `magpie/*` 模型后点击底部额度胶囊右上角的刷新按钮。
 
@@ -62,7 +62,7 @@ helmx magpie quota --model magpie/anthropic/claude-sonnet-4-6 --json
 
 ### UI 扩展与受管技能
 
-- **Web 界面扩展**：`MODEL_PROVIDER_DETAIL_SECTION_SLOT`（`MagpieProviderDetailSection`，挂载于「模型与凭据」中 `magpie` 供应商详情抽屉，网关状态 / 诊断 / 配额的唯一面板）、`COMPOSER_STATUS_SLOT`（`MagpieComposerQuotaStatus`：直接显示主要配额窗口、重置倒计时和其他账号数。网关 / 轮询 / 刷新失败叠加在缓存读数上时标记 `data-magpie-quota-stale="true"`，警告色 + `blocked` 异常点，`magpieQuotaStaleTitle` 把最近错误写进可访问名称）与全局命令 `magpie-refresh`；不再注册重复的 `settingsPanel`。
+- **Web 界面扩展**：`MODEL_PROVIDER_DETAIL_SECTION_SLOT`（`MagpieProviderDetailSection`，挂载于「模型与凭据」中 `magpie` 供应商详情弹窗，网关状态 / 诊断 / 配额的唯一面板）、`COMPOSER_STATUS_SLOT`（`MagpieComposerQuotaStatus`：直接显示主要配额窗口、重置倒计时和其他账号数。网关 / 轮询 / 刷新失败叠加在缓存读数上时标记 `data-magpie-quota-stale="true"`，警告色 + `blocked` 异常点，`magpieQuotaStaleTitle` 把最近错误写进可访问名称）与全局命令 `magpie-refresh`；不再注册重复的 `settingsPanel`。
 - **受管技能**：服务启动时通过 `ctx.host.skills.ensureSkill` 自举 `magpie` 技能（`managedByPlugin: builtin:magpie`），覆盖网关连通排查、缓存与实况边界及脱敏规范。
 
 ## 配置、数据边界与停用语义

@@ -1,10 +1,11 @@
-/** Host standard code block (language tag, change link, fold, wrap toggle, download, copy, syntax highlight). */
+/** Host standard code block (language tag, change link, fold, wrap toggle, enlarge dialog, download, copy, syntax highlight). */
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
+import { Badge, CopyButton, HelmxIcon, IconButton, ModalDialog, PaneToolbar } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pinElementViewportTop } from '../lib/dom-scroll.js'
 import { useOptionalConversationSummary, useOptionalGroupedUi, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import { resolveCodeBlockChangeLink, resolveCodeBlockFoldState, suggestCodeDownloadFilename } from './code-block-model.js'
+import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { SyntaxCode, type CodeLineRange } from './SyntaxCode.js'
 import { useTurnTouchedFiles } from './turn-touched-files-context.js'
@@ -40,7 +41,9 @@ export function StandardCodeBlock({
   const touchedFiles = useTurnTouchedFiles()
   const bodyId = useId()
   const headerRef = useRef<HTMLDivElement>(null)
+  const enlargeRef = useRef<HTMLButtonElement>(null)
   const [internalWrapped, setInternalWrapped] = useState(false)
+  const [zoomOpen, setZoomOpen] = useState(false)
   const wrapped = controlledWrap ?? internalWrapped
 
   const suppressAutoFold = hideHeader || disableAutoFold || highlightLines !== undefined
@@ -70,13 +73,16 @@ export function StandardCodeBlock({
   // 折叠只有「预览 / 展开」两态：头部按钮在两态间来回切，折叠后始终保留前几行预览，不会收成零行。
   const isFolded = foldMode === 'preview' && foldInfo.offerCollapse
   const foldLabel = isFolded ? t('conv.codeblock.expand') : t('conv.codeblock.collapse')
+  const enlargeLabel = t('conv.codeblock.enlarge')
+  const languageLabel = language === '' ? 'text' : language
   const isOpeningChange = changeLink !== null && conversationId !== undefined && openingKey === workspaceFileRequestKey({ conversationId, path: changeLink.path })
 
-  const openChangedFile = (): void => {
+  const openChangedFile = (event: PreviewModifiers): void => {
     if (changeLink === null || conversationId === undefined) return
     const touched = changeLink.touchedFile
-    if (touched?.artifactId !== undefined && storeActions !== null) { storeActions.openArtifactPreview({ artifactId: touched.artifactId, conversationId }); return }
-    void openFile({ conversationId, path: changeLink.path, ...(touched?.startLine !== undefined ? { startLine: touched.startLine } : {}) })
+    const intent = previewIntent(event)
+    if (touched?.artifactId !== undefined && storeActions !== null) { storeActions.openArtifactPreview({ artifactId: touched.artifactId, conversationId, ...intent }); return }
+    void openFile({ conversationId, path: changeLink.path, ...(touched?.startLine !== undefined ? { startLine: touched.startLine } : {}), ...intent })
   }
 
   return (
@@ -110,6 +116,7 @@ export function StandardCodeBlock({
             <IconButton variant="ghost" size="xs" icon={isFolded ? 'chevron-down' : 'chevron-up'} className="code-block-collapse-btn" aria-expanded={!isFolded} aria-controls={bodyId} label={foldLabel} title={foldLabel} onClick={() => changeFoldMode(isFolded ? 'expanded' : 'preview')} />
           ) : null}
           <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setInternalWrapped((v) => !v)} />
+          <IconButton ref={enlargeRef} variant="ghost" size="xs" icon="maximize-2" className="code-block-enlarge-btn" aria-haspopup="dialog" label={enlargeLabel} onClick={() => setZoomOpen(true)} />
           <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
           <CopyButton text={code} className="btn btn-ghost btn-icon-xs" />
         </div>
@@ -128,6 +135,44 @@ export function StandardCodeBlock({
           <SyntaxCode code={code} language={language} showLineNumbers={showLineNumbers} highlightLines={highlightLines} wrap={wrapped} />
         )}
       </div>
+      {zoomOpen ? (
+        <ModalDialog
+          open
+          dockable allowDock={false} allowMinimize={false} fullscreenOnMobile
+          flushBody
+          size="lg"
+          icon="file-code"
+          className="code-block-zoom"
+          aria-label={t('conv.codeblock.enlargedAria', { language: languageLabel })}
+          title={<span className="code-block-zoom-title mono">{languageLabel}</span>}
+          titleExtra={foldInfo.offerCollapse ? <Badge tone="neutral" mono>{t('common.linesCount', { count: foldInfo.lineCount })}</Badge> : undefined}
+          onClose={() => setZoomOpen(false)}
+          onCloseAutoFocus={(event) => {
+            const trigger = enlargeRef.current
+            if (!trigger?.isConnected) return
+            event.preventDefault()
+            trigger.focus({ preventScroll: true })
+          }}
+          toolbar={(
+            <PaneToolbar
+              surface="transparent"
+              border="none"
+              label={t('conv.codeblock.enlargedAria', { language: languageLabel })}
+              start={<IconButton variant="ghost" size="sm" icon="wrap-text" aria-pressed={wrapped} label={wrapLabel} onClick={() => setInternalWrapped((v) => !v)} />}
+              actions={(
+                <>
+                  <IconButton variant="ghost" size="sm" icon="download" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
+                  <CopyButton text={code} label={t('common.copy')} responsiveLabel />
+                </>
+              )}
+            />
+          )}
+        >
+          <div className="code-block-zoom-body" role="region" tabIndex={0} aria-label={t('conv.codeblock.enlargedAria', { language: languageLabel })}>
+            <SyntaxCode code={code} language={language} showLineNumbers={showLineNumbers} highlightLines={highlightLines} wrap={wrapped} />
+          </div>
+        </ModalDialog>
+      ) : null}
     </div>
   )
 }

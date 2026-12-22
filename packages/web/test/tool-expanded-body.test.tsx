@@ -22,8 +22,9 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { actHover } from './helpers/dom-interactions.js'
-import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
+import { withFetchStub } from './helpers/fetch-stub.js'
 
 const e = React.createElement
 ensureHappyDom()
@@ -84,8 +85,10 @@ const store = makeTestStore({
 })
 
 const bodyUi = (tool: ToolTrace) => e(HostStoreProviders, { value: store }, e(ToolExpandedBody, { tool, conversationId: 1 }))
-const rowUi = (tool: ToolTrace, defaultOpen = false) => e(HostStoreProviders, { value: store }, e(TraceRow, { tool, conversationId: 1, defaultOpen }))
+const rowUi = (tool: ToolTrace) => e(HostStoreProviders, { value: store }, e(TraceRow, { tool, conversationId: 1 }))
 const stepGroupUi = (steps: FoldableStep[], active = false) => e(HostStoreProviders, { value: store }, e(StepGroup, { steps, active, conversationId: 1 }))
+const findDetail = () => document.querySelector<HTMLElement>('.helmx-timeline-detail[role="dialog"]')
+const closeDetail = () => actClick(findDetail()?.querySelector('button[aria-label="Close"]'))
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't1', toolName: 'bash', status: 'done', isError: false, ...overrides })
 const preLineCount = (host: HTMLElement, sel: string) => host.querySelector(sel)?.textContent?.split('\n').length ?? 0
 const ariaNameParts = (el: HTMLElement) => (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
@@ -338,7 +341,7 @@ function assertRowStructure(host: HTMLElement, expected: { title: string; elapse
   assert.notEqual(getComputedStyle(row).containerType, 'inline-size')
   const body = row.querySelector<HTMLElement>('.helmx-timeline-row-body')!
   assert.deepEqual([...body.children].map((el) => el.classList[0]), ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'])
-  assert.ok(body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') !== null)
+  assert.ok(body.querySelector('.helmx-timeline-row-chevron') === null)
   const title = body.querySelector<HTMLElement>('.helmx-timeline-row-title')!
   const summary = body.querySelector<HTMLElement>('.helmx-timeline-row-summary')!
   const trailing = body.querySelector<HTMLElement>('.helmx-timeline-row-result .helmx-timeline-row-trailing')!
@@ -363,17 +366,18 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
   await withMountedRoot(rowUi(trace({ toolName: 'bash', status: 'done', durationMs: 120, input: { command: 'ls' }, resultText: 'a\nb' })), async ({ host, rerender }) => {
     const row = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     assert.equal(row.tagName, 'BUTTON')
-    assert.equal(row.getAttribute('aria-expanded'), 'false')
+    assert.equal(row.getAttribute('aria-haspopup'), 'dialog')
     assert.deepEqual([...row.children].map((el) => el.classList[0]), ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'])
     const leading = row.querySelector('.helmx-timeline-row-leading')!
-    assert.ok(leading.firstElementChild?.classList.contains('lucide-chevron-right') && leading.children[1]?.querySelector('.lucide-check'))
+    assert.ok(leading.querySelector('.lucide-check') && !leading.querySelector('.helmx-timeline-row-chevron'))
     assert.equal(row.querySelector('.helmx-timeline-row-trailing')?.textContent, '120ms')
 
     await actClick(row)
-    assert.equal(row.getAttribute('aria-expanded'), 'true')
-    assert.ok(host.querySelector('.trace-expanded-body') && leading.firstElementChild?.classList.contains('lucide-chevron-down'))
-    await actKey(row, 'Enter'); await actClick(row)
-    assert.ok(host.querySelector('.trace-expanded-body') === null)
+    assert.ok(findDetail()?.classList.contains('helmx-modal-lg') && !host.querySelector('.trace-expanded-body'))
+    assert.match(findDetail()?.textContent ?? '', /a\nb/)
+    await closeDetail()
+    await waitForCondition(() => document.activeElement === row)
+    assert.ok(findDetail() === null)
 
     // running stopwatch / missing startedAt / done duration
     resetServerClock()
@@ -391,9 +395,10 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     await rerender(rowUi(trace({ toolName: 'subagent', input: { prompt: '保留插件的原始输入' }, resultText: '原始派工结果', toolView: { pluginId: 'builtin:workflow', spec: { id: 'subagent-view', toolNames: ['subagent'] } } })))
     assert.ok(host.querySelector('.trace-toolview'))
     await actClick(host.querySelector('button.helmx-timeline-row-body'))
-    assert.ok(host.querySelector('.trace-expanded-body') && host.querySelector('.trace-tool-body') === null)
-    assert.match(host.textContent ?? '', /保留插件的原始输入/)
-    assert.match(host.textContent ?? '', /原始派工结果/)
+    assert.ok(findDetail()?.querySelector('.trace-expanded-body') && findDetail()?.querySelector('.trace-tool-body') === null)
+    assert.match(findDetail()?.textContent ?? '', /保留插件的原始输入/)
+    assert.match(findDetail()?.textContent ?? '', /原始派工结果/)
+    await closeDetail()
 
     // single-line stats: write lines / edit +N -N / bash none
     await rerender(rowUi(trace({ toolName: 'write', input: { path: '/a', content: 'a\nb\nc' } })))
@@ -414,15 +419,15 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
   })
 
   // 2. Failed row: failure is only the left --err × (tooltip + sr label), no Failed badge, neutral summary, manual collapse preserved across running->error, never auto-expanded
-  await withHostStyles(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }), true), async ({ host, rerender }) => {
+  await withHostStyles(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } })), async ({ host, rerender }) => {
     const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.equal(btn.getAttribute('aria-expanded'), 'true')
     await actClick(btn)
-    assert.equal(btn.getAttribute('aria-expanded'), 'false')
-    await rerender(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'error', isError: true, durationMs: 250, input: { command: 'pnpm test' }, resultText: 'assertion boom' }), true))
+    await closeDetail()
+    assert.ok(findDetail() === null)
+    await rerender(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'error', isError: true, durationMs: 250, input: { command: 'pnpm test' }, resultText: 'assertion boom' })))
     const row = btn.closest<HTMLElement>('.helmx-timeline-row')!
     const icon = btn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
-    assert.deepEqual([btn.getAttribute('aria-expanded'), row.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent, host.querySelector('.trace-expanded-body'), icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null], ['false', true, null, '250ms', null, 'Failed', 'true', true])
+    assert.deepEqual([btn.getAttribute('aria-haspopup'), row.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent, host.querySelector('.trace-expanded-body'), icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null], ['dialog', true, null, '250ms', null, 'Failed', 'true', true])
     assert.deepEqual(ariaNameParts(btn), ['bash', 'Failed', 'pnpm test', '250ms'])
     const errProbe = host.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--err)' }))
     const errRgb = getComputedStyle(errProbe).color
@@ -431,17 +436,13 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     assert.equal(getComputedStyle(icon).color, errRgb)
     assert.notEqual(getComputedStyle(btn.querySelector('.helmx-timeline-row-summary')!).color, errRgb)
     await actClick(btn)
-    assert.match(host.querySelector('.trace-expanded-body')?.textContent ?? '', /assertion boom/)
+    assert.match(findDetail()?.textContent ?? '', /assertion boom/)
   })
   await withHostStyles(rowUi(trace({ key: 'tr-2', toolName: 'bash', status: 'error', isError: true, durationMs: 420, input: { command: 'exit 2' }, resultText: 'stderr detail' })), async ({ host }) => {
     const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), ariaNameParts(btn)], ['false', true, null, ['bash', 'Failed', 'exit 2', '420ms']])
+    assert.deepEqual([btn.getAttribute('aria-haspopup'), btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), ariaNameParts(btn)], ['dialog', true, null, ['bash', 'Failed', 'exit 2', '420ms']])
     await actClick(btn)
-    assert.match(host.querySelector('.trace-expanded-body')?.textContent ?? '', /stderr detail/)
-  })
-  await withMountedRoot(rowUi(trace({ key: 'tr-3', toolName: 'bash', status: 'error', isError: true, input: { command: 'exit 3' }, resultText: 'boom' }), true), async ({ host }) => {
-    // 显式 defaultOpen 的调用方仍按其意愿展开；失败本身从不强制展开
-    assert.equal(host.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
+    assert.match(findDetail()?.textContent ?? '', /stderr detail/)
   })
   await withMountedRoot(rowUi(trace({ toolName: 'ask_user', status: 'done', input: { question: '继续吗？' }, presentationMeta: { title: '继续吗？', questionCount: 1, outcome: 'error' } })), async ({ host }) => {
     // ask_user 的 error 结论同样只留红叉：不再出「失败」徽标
@@ -480,7 +481,7 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     const innerBody = innerRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     assert.equal(innerBody.getAttribute('data-outline-card-id'), null)
     await actClick(innerBody)
-    assert.ok(wrapper.parentElement!.querySelector('.trace-expanded-body') !== null)
+    assert.ok(findDetail()?.querySelector('.trace-expanded-body') !== null)
     assert.equal(innerBody.querySelector('.helmx-timeline-row-trailing')?.textContent, '2.3s')
   })
 })
@@ -504,10 +505,11 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     assert.equal(host.querySelectorAll('.trace-group-steps .helmx-timeline-row[data-error]').length, 1)
     const fBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
     const fIcon = fBtn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
-    assert.deepEqual([fBtn.getAttribute('aria-expanded'), fBtn.querySelector('.helmx-timeline-row-status'), fBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, fIcon.getAttribute('title'), ariaNameParts(fBtn)], ['false', null, '1.4s', 'Failed', ['bash', 'Failed', 'pnpm test', '1.4s']])
+    assert.deepEqual([fBtn.getAttribute('aria-haspopup'), fBtn.querySelector('.helmx-timeline-row-status'), fBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, fIcon.getAttribute('title'), ariaNameParts(fBtn)], ['dialog', null, '1.4s', 'Failed', ['bash', 'Failed', 'pnpm test', '1.4s']])
     assert.doesNotMatch(host.querySelector('.trace-group-steps')?.textContent ?? '', /exit 1/)
     await actClick(fBtn)
-    assert.match(host.querySelector('.trace-group-steps')?.textContent ?? '', /exit 1/)
+    assert.match(findDetail()?.textContent ?? '', /exit 1/)
+    await closeDetail()
     await actClick(btn)
     assert.equal(root.hasAttribute('data-error'), false)
   })
@@ -578,7 +580,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
 
     await rerender(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
-    const singleBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    const singleBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup=dialog]')!
     assert.deepEqual([singleBtn.querySelector('.helmx-timeline-row-title')?.textContent, singleBtn.querySelector('.helmx-timeline-row-status'), singleBtn.querySelector('.helmx-timeline-row-trailing')], ['Thinking', null, null])
   })
 
@@ -613,9 +615,9 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     assert.doesNotMatch(host.textContent ?? '', /failed line/)
     await actClick(repBtn)
     const childBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run .trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
-    assert.deepEqual([childBtn.getAttribute('aria-expanded'), ariaNameParts(childBtn)], ['false', ['bash', 'Failed', 'pnpm verify', '80ms']])
+    assert.deepEqual([childBtn.getAttribute('aria-haspopup'), ariaNameParts(childBtn)], ['dialog', ['bash', 'Failed', 'pnpm verify', '80ms']])
     await actClick(childBtn)
-    assert.match(host.textContent ?? '', /failed line/)
+    assert.match(findDetail()?.textContent ?? '', /failed line/)
   })
 
   await withMountedRoot(stepGroupUi([
@@ -705,7 +707,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
   })
 })
 
-test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta 透传与 IO 面板完整交互', async () => {
+test('TraceRow 插件 tool.view：replaceRow 详情桥接、presentationMeta 透传与 IO 面板完整交互', async () => {
   resetPluginClientCache()
   const received: Array<Record<string, unknown>> = []
   let cardClicks = 0
@@ -714,7 +716,7 @@ test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta �
       e(TimelineRow, {
         title: String(props['toolName']), icon: 'bot', summary: 'worker prompt excerpt',
         status: e(StatusLight, { tone: 'done', label: 'Done' }), trailing: '3.21s',
-        disclosure: props['disclosure'] as ToolViewProps['disclosure'],
+        detail: props['detail'] as ToolViewProps['detail'],
         navigation: { label: 'Open child conversation #77', onClick: () => {} },
         actions: e(TimelineRowAction, null, e('button', { type: 'button', 'aria-label': 'Copy' }, 'copy')),
       }),
@@ -723,31 +725,27 @@ test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta �
       const meta = props.presentationMeta as { workerId?: number } | undefined
       return e('div', { className: 'probe-tool-view' }, `worker:${meta?.workerId ?? 'none'}`)
     },
-    CardRow: (props: Record<string, unknown>) =>
-      e('div', { className: 'demo-card-row' },
-        e('button', { type: 'button', className: 'demo-card-nav', onClick: () => { cardClicks += 1 } }, `card:${String(props['toolName'])}`),
-        props['disclosure'] !== undefined ? e('button', {
-          type: 'button', className: 'demo-card-disclosure',
-          'aria-expanded': String((props['disclosure'] as { open: boolean }).open),
-          'aria-controls': String((props['disclosure'] as { controls: string }).controls),
-          onClick: (props['disclosure'] as { onToggle: () => void }).onToggle,
-        }, 'io') : null),
+    CardRow: (props: Record<string, unknown>) => e(TimelineRow, {
+      title: `card:${String(props['toolName'])}`,
+      detail: props['detail'] as ToolViewProps['detail'],
+      navigation: { label: 'Open business', onClick: () => { cardClicks += 1 } },
+    }),
   }, 'hash-tv-1')
 
   const makeTvStore = (locale: 'en' | 'zh-CN' = 'en') =>
     makeTestStore({ locale, plugins: [makePlugin({ id: 'demo:tv', name: 'Demo TV', clientHashes: { 'index.tsx': 'hash-tv-1' } })] })
-  const tvUi = (tool: ToolTrace, locale: 'en' | 'zh-CN' = 'en', defaultOpen = false) =>
-    e(HostStoreProviders, { value: makeTvStore(locale) }, e(TraceRow, { tool, conversationId: 7, defaultOpen }))
+  const tvUi = (tool: ToolTrace, locale: 'en' | 'zh-CN' = 'en') =>
+    e(HostStoreProviders, { value: makeTvStore(locale) }, e(TraceRow, { tool, conversationId: 7 }))
 
   try {
-    // 1. replaceRow + TimelineRow disclosure + nav + sibling action (22x22)
+    // 1. replaceRow + TimelineRow detail + nav + sibling action (22x22)
     await withHostStyles(tvUi(trace({
       key: 'sub-1', toolName: 'subagent', durationMs: 3210, input: { prompt: 'worker prompt excerpt' },
       toolView: { pluginId: 'demo:tv', spec: { id: 'rr', toolNames: ['subagent'], replaceRow: true, foldable: true, client: { module: 'index.tsx', export: 'PluginToolRow' } } },
     })), async ({ host }) => {
       const row = host.querySelector<HTMLElement>('.helmx-timeline-row')!
-      const disc = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
-      const nav = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      const disc = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      const nav = row.querySelector<HTMLButtonElement>('button.helmx-timeline-row-navigation')!
       assert.ok(disc.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING)
       assert.ok(!disc.contains(nav) && !nav.contains(disc))
       assert.equal(nav.getAttribute('aria-expanded'), null)
@@ -755,12 +753,10 @@ test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta �
       assert.ok(nav.querySelector('.helmx-timeline-row-link.lucide-external-link'))
       const actBtn = row.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button')!
       assert.deepEqual([getComputedStyle(actBtn).width, getComputedStyle(actBtn).height], ['22px', '22px'])
-      const panel = document.getElementById(disc.getAttribute('aria-controls')!)!
-      assert.equal(panel.hasAttribute('hidden'), true)
       await actClick(nav)
-      assert.equal(disc.getAttribute('aria-expanded'), 'false')
+      assert.ok(findDetail() === null)
       await actClick(disc)
-      assert.deepEqual([disc.getAttribute('aria-expanded'), panel.hasAttribute('hidden'), host.querySelector('[data-outline-card-id]')], ['true', false, null])
+      assert.ok(disc.getAttribute('aria-haspopup') === 'dialog' && findDetail() && !host.querySelector('[data-outline-card-id]'))
     })
 
     // 2. presentationMeta forwarded, siblingCalls/structuredOutput omitted (replaceRow + inline)
@@ -783,7 +779,7 @@ test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta �
       assert.equal(received.at(-1)!.presentationMeta, meta)
     })
 
-    // 3. replaceRow disclosure host IO panel (truncation, artifact, raw, zh-CN running bash override)
+    // 3. replaceRow host IO detail (truncation, artifact, raw, zh-CN running bash override)
     await withMountedRoot(tvUi(trace({
       key: 'tool:sw-1', callId: 'sw-1', toolName: 'swarm_dispatch_worker',
       input: { name: 'author', prompt: 'Line 1: audit auth\nLine 2: run tests' },
@@ -791,30 +787,28 @@ test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta �
       presentationMeta: { workerConversationId: 51, seq: 1 }, artifactRef: 'art_sw_1',
       toolView: { pluginId: 'demo:tv', spec: { id: 'sw', toolNames: ['swarm_dispatch_worker'], replaceRow: true, client: { module: 'index.tsx', export: 'CardRow' } } },
     })), async ({ host, rerender }) => {
-      await waitForCondition(() => host.querySelector('.demo-card-row') !== null)
-      const toggle = host.querySelector<HTMLButtonElement>('.demo-card-disclosure')!
-      const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!
-      await actClick(host.querySelector('.demo-card-nav'))
-      assert.deepEqual([cardClicks, toggle.getAttribute('aria-expanded')], [1, 'false'])
+      const toggle = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+      await actClick(host.querySelector('.helmx-timeline-row-navigation'))
+      assert.equal(cardClicks, 1)
+      assert.ok(findDetail() === null)
       await actClick(toggle)
-      assert.equal(panel.hidden, false)
+      const panel = findDetail()!
       assert.match(panel.textContent ?? '', /Line 1: audit auth\nLine 2: run tests/)
       assert.match(panel.textContent ?? '', /Load more preview/)
       assert.equal(buttonByText(panel, /^Open full artifact$/).title, 'art_sw_1')
       assert.equal(buttonByText(panel, 'Copy output').disabled, true)
       await actClick(panel.querySelector('.trace-raw .btn-inline'))
       assert.match(panel.textContent ?? '', /"workerConversationId": 51/)
-      await actClick(toggle)
-      assert.equal(panel.hidden, true)
+      await closeDetail()
+      assert.ok(findDetail() === null)
 
       await rerender(tvUi(trace({
         key: 'tool:b-1', callId: 'b-1', toolName: 'bash', status: 'running', input: { command: 'echo hi' },
         toolView: { pluginId: 'demo:tv', spec: { id: 'bc', toolNames: ['bash'], replaceRow: true, client: { module: 'index.tsx', export: 'CardRow' } } },
-      }), 'zh-CN', true))
-      const zhToggle = host.querySelector<HTMLButtonElement>('.demo-card-disclosure')!
-      if (zhToggle.getAttribute('aria-expanded') === 'false') await actClick(zhToggle)
-      assert.ok(host.querySelector('.trace-cmd-head') === null && host.querySelector('.trace-kv') !== null)
-      assert.match(host.textContent ?? '', /执行中，暂无输出。/)
+      }), 'zh-CN'))
+      await actClick(host.querySelector('button.helmx-timeline-row-body'))
+      assert.ok(!findDetail()?.querySelector('.trace-cmd-head') && findDetail()?.querySelector('.trace-kv'))
+      assert.match(findDetail()?.textContent ?? '', /执行中，暂无输出。/)
     })
   } finally {
     resetPluginClientCache()
@@ -899,10 +893,10 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
     SubRow: (props: Record<string, unknown>) =>
       e(TimelineRow, {
         title: String((props['input'] as { name?: string } | undefined)?.name ?? props['toolName']),
-        icon: 'bot', summary: String(props['status']), disclosure: props['disclosure'] as ToolViewProps['disclosure'],
+        icon: 'bot', summary: String(props['status']), detail: props['detail'] as ToolViewProps['detail'],
         statusLight: e(StatusLight, { status: props['status'] === 'running' ? 'working' : props['status'] === 'error' ? 'failed' : 'done', label: String(props['status']) }),
       }),
-  })
+  }, 'h1')
   const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
   const subStore = makeTestStore({
     locale: 'en',
@@ -962,10 +956,17 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       await actClick(buttonByText(host, /^View changes$/))
       assert.deepEqual(workbenchCalls[0], { tab: 'plugin:builtin:changes/changes', conversationId: 9, params: { scope: 'turn', turnEntryId: '901' } })
 
-      await actClick(host.querySelector('.turn-touched-file-chip'))
-      const previewToolbar = host.querySelector('.turn-touched-diff-panel [role="toolbar"]')!
-      await actClick(previewToolbar.querySelector('button[aria-label="View changes"]'))
+      // 桌面不再展开内联 diff：chip 打开居中 ModalDialog，详情态「查看变更」收起弹窗并带文件跳转工作台（范围保持本回合）
+      const touchedChip = host.querySelector<HTMLButtonElement>('.turn-touched-file-chip')!
+      assert.equal(touchedChip.getAttribute('aria-haspopup'), 'dialog')
+      await actClick(touchedChip)
+      const viewer = document.querySelector<HTMLElement>('.turn-touched-viewer-modal[role="dialog"]')!
+      assert.ok(viewer !== null && host.querySelector('.turn-touched-diff-panel') === null)
+      assert.match(viewer.textContent ?? '', /new line/)
+      assert.ok(viewer.querySelector('.turn-touched-viewer-pos') === null)
+      await actClick(buttonByText(viewer, /^View changes$/))
       assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 9, params: { scope: 'turn', turnEntryId: '901', file: '/abs/x.ts' } })
+      assert.ok(document.querySelector('.turn-touched-viewer-modal') === null)
     })
 
     // Decoy changes panel without capability must not expose View changes
@@ -993,8 +994,19 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       const bh = batches[0]!.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
       const bhBadge = bh.querySelector('.helmx-timeline-row-status .badge')
       // 部分失败的子任务批次：不因失败自动展开、不报红、不出失败灯，仅保留中性 1/2 真实进度
-      assert.deepEqual([bh.getAttribute('aria-expanded'), bhBadge?.textContent, bhBadge?.classList.contains('badge-neutral'), bh.closest('.helmx-timeline-row')!.hasAttribute('data-error'), batches[0]!.querySelector('.helmx-status-light'), batches[0]!.querySelector(':scope > [hidden]')?.hasAttribute('hidden')], ['false', '1/2', true, false, null, true])
+      assert.deepEqual([bh.getAttribute('aria-expanded'), bhBadge?.textContent, bhBadge?.classList.contains('badge-neutral'), bh.closest('.helmx-timeline-row')!.hasAttribute('data-error'), bh.closest('.helmx-timeline-row')!.querySelector('.helmx-status-light'), batches[0]!.querySelector(':scope > [hidden]')?.hasAttribute('hidden')], ['false', '1/2', true, false, null, true])
       assert.doesNotMatch(bh.textContent ?? '', /Parallel|failed|失败/)
+      const process = host.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')
+      if (process?.getAttribute('aria-expanded') === 'false') await actClick(process)
+      await actClick(bh)
+      const firstTask = batches[0]!.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!
+      await actClick(firstTask)
+      assert.match(findDetail()?.textContent ?? '', /Alpha/)
+      await actKey(findDetail(), 'ArrowRight')
+      assert.match(findDetail()?.textContent ?? '', /Beta/)
+      await closeDetail()
+      await waitForCondition(() => document.activeElement === firstTask)
+      await actClick(bh)
 
       assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
       const errGroupBtn = host.querySelector<HTMLButtonElement>('.trace-group:not(.trace-subtask-batch) > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
@@ -1003,9 +1015,9 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       const errChildBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
       assert.match(errChildBtn.textContent ?? '', /endpoint=\/hooks\/build/)
       await actClick(errChildBtn)
-      const rawToggles = [...host.querySelectorAll<HTMLButtonElement>('button.btn-inline')].filter((b) => b.textContent?.includes('Raw data'))
+      const rawToggles = [...findDetail()!.querySelectorAll<HTMLButtonElement>('button.btn-inline')].filter((b) => b.textContent?.includes('Raw data'))
       assert.ok(rawToggles.length >= 1 && rawToggles.every((t) => t.getAttribute('aria-expanded') === 'false'))
-      assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
+      assert.doesNotMatch(findDetail()?.textContent ?? '', /super-secret-token|sk-abc/)
     })
 
     // Default TurnTouchedFilesContext + inputKvEntries redaction
@@ -1022,14 +1034,19 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
   }
 })
 
-test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 MobileSheet 列表/详情往返', async () => {
+const touchedFileWorkbench = (workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }>) => makeTestStore({
+  locale: 'en',
+  plugins: [makePlugin({ id: 'builtin:changes', actions: ['inspect_workspace', 'inspect_workspace_file'] })],
+  uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
+  actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
+})
+
+test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情/返回、上一项下一项与安全左右键、完整文件固定意图、焦点归还）', async () => {
+  const { isSafeArrowPagingTarget, resolveAdjacentDiffFileKey } = await import('../src/conversation/turn-touched-viewer-model.js')
   const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
-  const store = makeTestStore({
-    locale: 'en',
-    plugins: [makePlugin({ id: 'builtin:changes', actions: ['inspect_workspace', 'inspect_workspace_file'] })],
-    uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
-    actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
-  })
+  const fileCalls: Array<Parameters<ReturnType<typeof makeTestStore>['actions']['openFilePreview']>[0]> = []
+  const store = touchedFileWorkbench(workbenchCalls)
+  stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
   const paths = [
     '/repo/packages/ui/src/primitives/roving-nav.ts',
@@ -1057,58 +1074,251 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
       { kind: 'text', key: 't-multi', text: 'Done.' },
     ],
   }
+  const viewerEl = () => document.querySelector<HTMLElement>('.turn-touched-viewer-modal[role="dialog"]')
+  const viewerPos = () => viewerEl()?.querySelector('.turn-touched-viewer-pos')?.textContent ?? null
+  const fileBtn = (label: string) => viewerEl()!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+
+  await withFetchStub(async () => new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 }), async () => {
+    await withStoreRoot(store, e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
+      const wrap = host.querySelector<HTMLDivElement>('.turn-touched-files-wrap')!
+      assert.equal(wrap.hasAttribute('data-single'), false)
+
+      const chips = [...host.querySelectorAll<HTMLButtonElement>('button.turn-touched-file-chip')]
+      assert.equal(chips.length, 8)
+      assert.deepEqual(chips.map((c) => c.hasAttribute('data-overflow-chip')), [false, false, false, false, false, false, true, true])
+      assert.equal(chips[0]!.querySelector('.turn-touched-path-compact')?.textContent, 'roving-nav.ts')
+      assert.equal(chips[1]!.querySelector('.turn-touched-path-compact')?.textContent, 'ui/src/index.ts')
+      assert.equal(chips[2]!.querySelector('.turn-touched-path-compact')?.textContent, 'web/src/index.ts')
+      assert.deepEqual([chips[0]!.getAttribute('aria-haspopup'), chips[0]!.getAttribute('aria-expanded')], ['dialog', 'false'])
+
+      // 桌面「全部」同样可见：打开居中 ModalDialog 列出全部 8 个文件（主文件名 + 目录副行），不再拉长时间线
+      const allBtn = host.querySelector<HTMLButtonElement>('.turn-touched-head-all-btn')!
+      await actClick(allBtn)
+      const viewer = viewerEl()
+      assert.ok(viewer !== null && host.querySelector('.turn-touched-diff-panel') === null)
+      assert.equal(allBtn.getAttribute('aria-expanded'), 'true')
+      const rows = [...viewer.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
+      assert.equal(rows.length, 8)
+      assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-name')?.textContent, 'index.ts')
+      assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-dir')?.textContent, 'packages/ui/src')
+      assert.ok(viewer.querySelector('.turn-touched-viewer-pos') === null)
+
+      // 列表钻入详情：完整路径 meta、位置 2/8，前后项均可用
+      await actClick(rows[1]!)
+      assert.match(viewer.textContent ?? '', /change-1/)
+      assert.equal(viewer.querySelector('.turn-touched-viewer-detail-path')?.textContent, 'packages/ui/src/index.ts')
+      assert.deepEqual([viewerPos(), fileBtn('Previous file').getAttribute('aria-disabled'), fileBtn('Next file').getAttribute('aria-disabled')], ['2/8', 'false', 'false'])
+
+      // 上一项/下一项按钮翻页：标题、位置与正文随之切换
+      await actClick(fileBtn('Next file'))
+      assert.deepEqual([viewerPos(), viewer.querySelector('.turn-touched-viewer-title')?.textContent], ['3/8', 'web/src/index.ts'])
+      assert.match(viewer.textContent ?? '', /change-2/)
+      assert.doesNotMatch(viewer.textContent ?? '', /change-1/)
+
+      // 左右键翻页：ArrowRight 下一项、ArrowLeft 上一项；带修饰键不劫持（浏览器/终端和弦照常）
+      const rightEv = await actKey(viewer, 'ArrowRight')
+      assert.deepEqual([rightEv.defaultPrevented, viewerPos()], [true, '4/8'])
+      const ctrlEv = await actKey(viewer, 'ArrowRight', { ctrlKey: true })
+      assert.deepEqual([ctrlEv.defaultPrevented, viewerPos()], [false, '4/8'])
+      await actKey(viewer, 'ArrowLeft')
+      assert.equal(viewerPos(), '3/8')
+
+      // 安全左右键：可编辑控件与仍可继续横向滚动的目标上让位（纯函数直测）
+      const sandbox = document.createElement('div')
+      sandbox.className = 'helmx-modal'
+      const scroller = document.createElement('div')
+      scroller.style.overflowX = 'auto'
+      Object.defineProperties(scroller, { clientWidth: { configurable: true, value: 100 }, scrollWidth: { configurable: true, value: 500 }, scrollLeft: { configurable: true, writable: true, value: 120 } })
+      const inner = document.createElement('span')
+      const input = document.createElement('input')
+      scroller.append(inner, input)
+      sandbox.append(scroller)
+      document.body.append(sandbox)
+      try {
+        // 仍可继续滚动的一侧让位原生滚动；滚到头的一侧、可编辑控件与弹窗外的目标才允许翻页
+        assert.deepEqual([isSafeArrowPagingTarget(inner, 'ArrowLeft'), isSafeArrowPagingTarget(inner, 'ArrowRight')], [false, false])
+        scroller.scrollLeft = 0
+        assert.deepEqual([isSafeArrowPagingTarget(inner, 'ArrowLeft'), isSafeArrowPagingTarget(inner, 'ArrowRight')], [true, false])
+        scroller.scrollLeft = 400
+        assert.deepEqual([isSafeArrowPagingTarget(inner, 'ArrowLeft'), isSafeArrowPagingTarget(inner, 'ArrowRight'), isSafeArrowPagingTarget(scroller, 'ArrowRight')], [false, true, true])
+        assert.deepEqual([isSafeArrowPagingTarget(input, 'ArrowRight'), isSafeArrowPagingTarget(document.body, 'ArrowRight'), isSafeArrowPagingTarget(sandbox, 'ArrowRight')], [false, false, true])
+      } finally { sandbox.remove() }
+      assert.deepEqual([resolveAdjacentDiffFileKey([], 'x', 1), resolveAdjacentDiffFileKey([{ conversationId: 12, path: '/a', displayPath: '/a', outsideCwd: false, kind: 'edit', edits: [] }], '/a', 1)], [null, null])
+
+      // 返回按钮回到列表；列表态 Esc 直接关闭并把焦点还给「全部」
+      await actClick(fileBtn('Back to file list'))
+      assert.ok(viewer.querySelector('.turn-touched-viewer-list') !== null && viewer.querySelector('.turn-touched-viewer-pos') === null)
+      await actKey(viewer, 'Escape')
+      await flushMacrotask()
+      assert.ok(viewerEl() === null)
+      assert.equal(allBtn.getAttribute('aria-expanded'), 'false')
+      assert.ok(document.activeElement === allBtn)
+
+      // 由列表钻入的详情按 Esc 先回列表，再按一次才关闭
+      await actClick(allBtn)
+      await actClick(viewerEl()!.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
+      assert.ok(viewerEl()!.querySelector('.turn-touched-viewer-detail') !== null)
+      await actKey(viewerEl()!, 'Escape')
+      assert.ok(viewerEl() !== null && viewerEl()!.querySelector('.turn-touched-viewer-list') !== null)
+      await actKey(viewerEl()!, 'Escape')
+      await flushMacrotask()
+      assert.ok(viewerEl() === null)
+
+      // 时间线 chip 直达详情：Esc 一步直关并回焦 chip；「返回文件列表」按钮仍可回到列表
+      await actClick(chips[0]!)
+      const direct = viewerEl()!
+      assert.match(direct.textContent ?? '', /change-0/)
+      assert.equal(chips[0]!.getAttribute('aria-expanded'), 'true')
+      await actKey(direct, 'Escape')
+      await flushMacrotask()
+      assert.ok(viewerEl() === null)
+      assert.ok(document.activeElement === chips[0]!)
+      await actClick(chips[0]!)
+      await actClick(viewerEl()!.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!)
+      assert.ok(viewerEl()!.querySelector('.turn-touched-viewer-list') !== null)
+      await actClick(viewerEl()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+      await flushMacrotask()
+      assert.ok(viewerEl() === null)
+
+      // 普通点击「打开文件」不传 mode 且预览保持打开（宿主文件弹窗叠于其上，关闭后仍回到 diff）；Shift 单击固定标签页并收起预览
+      await actClick(chips[0]!)
+      const directView = viewerEl()!
+      const openFileButton = buttonByText(directView, /^Open file$/)!
+      await actClick(openFileButton)
+      await waitForCondition(() => fileCalls.length === 1)
+      const { source: fileSource, onPromote: normalPromote, ...fileRequest } = fileCalls[0]!
+      assert.ok(fileSource === openFileButton && typeof normalPromote === 'function')
+      assert.deepEqual(fileRequest, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1 })
+      assert.ok(viewerEl() !== null)
+      await actClick(buttonByText(directView, /^Open file$/), { shiftKey: true })
+      await waitForCondition(() => fileCalls.length === 2)
+      const { source: pinnedSource, onPromote: pinnedPromote, ...pinnedRequest } = fileCalls[1]!
+      assert.ok(pinnedSource === openFileButton && typeof pinnedPromote === 'function')
+      assert.deepEqual(pinnedRequest, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1, mode: 'pinned' })
+      assert.ok(viewerEl() === null)
+      assert.equal(chips[0]!.getAttribute('aria-expanded'), 'false')
+
+      // 关闭按钮收起直达详情并把焦点还给触发它的 chip
+      await actClick(chips[1]!)
+      await actClick(viewerEl()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+      await flushMacrotask()
+      assert.ok(viewerEl() === null)
+      assert.ok(document.activeElement === chips[1]!)
+
+      // 「查看变更」：详情态带文件、列表态不带文件，均保持本回合范围并先收起弹窗
+      await actClick(chips[1]!)
+      await actClick(buttonByText(viewerEl()!, /^View changes$/))
+      assert.ok(viewerEl() === null)
+      assert.deepEqual(workbenchCalls[0], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/index.ts' } })
+      await actClick(allBtn)
+      await actClick(buttonByText(viewerEl()!, /^View changes$/))
+      assert.ok(viewerEl() === null)
+      assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201' } })
+    })
+  })
+
+  // 单文件回合：无「全部」入口，chip 直达详情且无翻页控件
+  const singleStore = touchedFileWorkbench([])
+  const singleTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
+    kind: 'assistant', key: 'turn:single', entryIds: [1301], live: false,
+    segments: [{ kind: 'step-group', key: 'g-single', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 'tool:e0', toolName: 'edit', input: { path: 'src/a.ts' }, presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: 'solo' }]), path: 'src/a.ts' } }) }] }],
+  }
+  await withStoreRoot(singleStore, e(AssistantTurnView, { turn: singleTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
+    assert.ok(host.querySelector('.turn-touched-head-all-btn') === null)
+    const chip = host.querySelector<HTMLButtonElement>('button.turn-touched-file-chip')!
+    await actClick(chip)
+    const viewer = viewerEl()!
+    assert.match(viewer.textContent ?? '', /solo/)
+    assert.ok(viewer.querySelector('.turn-touched-viewer-pos') === null && viewer.querySelector('button[aria-label="Back to file list"]') === null)
+    await actKey(viewer, 'ArrowRight')
+    assert.ok(viewerEl() !== null)
+    await actKey(viewer, 'Escape')
+    await flushMacrotask()
+    assert.ok(document.activeElement === chip)
+  })
+})
+
+test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 CloseWatcher 返回手势', async () => {
+  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
+  const store = touchedFileWorkbench(workbenchCalls)
+  const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
+  const paths = [
+    '/repo/packages/ui/src/primitives/roving-nav.ts',
+    '/repo/packages/ui/src/index.ts',
+    '/repo/packages/web/src/index.ts',
+    '/repo/packages/ui/src/primitives/use-disclosure.ts',
+    '/repo/packages/ui/src/primitives/TimelineRow.tsx',
+    '/repo/packages/ui/src/primitives/ExecutionCard.tsx',
+    '/repo/packages/web/src/conversation/AssistantTurn.tsx',
+    '/repo/packages/web/src/styles/timeline.css',
+  ]
+  const multiTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
+    kind: 'assistant', key: 'turn:multi-compact', entryIds: [1201], live: false,
+    segments: [
+      {
+        kind: 'step-group', key: 'g-multi', stepCount: paths.length,
+        steps: paths.map((p, idx) => ({
+          kind: 'tool',
+          tool: trace({
+            key: `tool:e${idx}`, toolName: 'edit', input: { path: p },
+            presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
+          }),
+        })),
+      },
+      { kind: 'text', key: 't-multi', text: 'Done.' },
+    ],
+  }
+  const sheetEl = () => document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')
 
   await withStoreRoot(store, e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
     const wrap = host.querySelector<HTMLDivElement>('.turn-touched-files-wrap')!
-    assert.equal(wrap.hasAttribute('data-single'), false)
-
     const chips = [...host.querySelectorAll<HTMLButtonElement>('button.turn-touched-file-chip')]
-    assert.equal(chips.length, 8)
-    assert.deepEqual(chips.map((c) => c.hasAttribute('data-overflow-chip')), [false, false, false, false, false, false, true, true])
-    assert.equal(chips[0]!.querySelector('.turn-touched-path-compact')?.textContent, 'roving-nav.ts')
-    assert.equal(chips[1]!.querySelector('.turn-touched-path-compact')?.textContent, 'ui/src/index.ts')
-    assert.equal(chips[2]!.querySelector('.turn-touched-path-compact')?.textContent, 'web/src/index.ts')
-
-    // 点击「全部」打开 MobileSheet，列出全部 8 个文件（主文件名 + 目录副行）
     const allBtn = host.querySelector<HTMLButtonElement>('.turn-touched-head-all-btn')!
-    await actClick(allBtn)
-    const sheet = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
-    assert.ok(sheet !== null)
-    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')]
-    assert.equal(rows.length, 8)
-    assert.equal(rows[1]!.querySelector('.turn-touched-sheet-row-name')?.textContent, 'index.ts')
-    assert.equal(rows[1]!.querySelector('.turn-touched-sheet-row-dir')?.textContent, 'packages/ui/src')
+    Object.defineProperty(wrap, 'clientWidth', { configurable: true, value: 390 })
 
-    // 点击文件行原地切入单文件 diff 详情，返回按钮回到列表
+    // 窄容器：点击「全部」打开 MobileSheet（而非居中 ModalDialog），列出全部 8 个文件（主文件名 + 目录副行）
+    await actClick(allBtn)
+    let sheet = sheetEl()
+    assert.ok(sheet !== null)
+    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
+    assert.equal(rows.length, 8)
+    assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-name')?.textContent, 'index.ts')
+    assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-dir')?.textContent, 'packages/ui/src')
+
+    // 点击文件行原地切入单文件 diff 详情（带翻页控件），返回按钮回到列表
     await actClick(rows[1]!)
-    assert.ok(sheet.querySelector('.turn-touched-sheet-detail') !== null)
+    assert.ok(sheet.querySelector('.turn-touched-viewer-detail') !== null)
     assert.match(sheet.textContent ?? '', /change-1/)
+    assert.equal(sheet.querySelector('.turn-touched-viewer-pos')?.textContent, '2/8')
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next file"]')!)
+    assert.equal(sheet.querySelector('.turn-touched-viewer-pos')?.textContent, '3/8')
     const backBtn = sheet.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!
     await actClick(backBtn)
-    assert.ok(sheet.querySelector('.turn-touched-sheet-list') !== null)
+    assert.ok(sheet.querySelector('.turn-touched-viewer-list') !== null)
 
     // 详情态按 Esc 返回列表而非关闭抽屉
-    await actClick(sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[2]!)
-    assert.ok(sheet.querySelector('.turn-touched-sheet-detail') !== null)
+    await actClick(sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
+    assert.ok(sheet.querySelector('.turn-touched-viewer-detail') !== null)
     await actKey(sheet, 'Escape')
-    assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') !== null)
-    assert.ok(sheet.querySelector('.turn-touched-sheet-list') !== null)
+    assert.ok(sheetEl() !== null)
+    assert.ok(sheet.querySelector('.turn-touched-viewer-list') !== null)
 
     // 从列表点 View changes 关闭抽屉并跳转变更检查器
     await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
-    assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+    assert.ok(sheetEl() === null)
     assert.deepEqual(workbenchCalls[0], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201' } })
 
-    // 窄容器宽度下直接点文件 chip：打开 MobileSheet 直达该文件 diff（而非拉长时间线）
-    Object.defineProperty(wrap, 'clientWidth', { configurable: true, value: 390 })
+    // 窄容器直接点文件 chip：打开 MobileSheet 直达该文件 diff（而非居中弹窗或拉长时间线），左右键同样翻页
     await actClick(chips[0]!)
-    const directSheet = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
+    const directSheet = sheetEl()
     assert.ok(directSheet !== null)
-    assert.ok(host.querySelector('.turn-touched-diff-panel') === null)
+    assert.ok(host.querySelector('.turn-touched-diff-panel') === null && document.querySelector('.turn-touched-viewer-modal') === null)
     assert.match(directSheet.textContent ?? '', /change-0/)
+    await actKey(directSheet, 'ArrowRight')
+    assert.equal(directSheet.querySelector('.turn-touched-viewer-pos')?.textContent, '2/8')
     await actClick(directSheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
-    assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
-    assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/primitives/roving-nav.ts' } })
+    assert.ok(sheetEl() === null)
+    assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/index.ts' } })
 
     // CloseWatcher 返回手势：列表钻入详情退两步，时间线 chip 直达一步直关
     const origCloseWatcher = (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
@@ -1139,37 +1349,37 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
       // Path A: 全部 -> 文件详情 -> 第一次返回列表 -> 第二次关抽屉（共享单个 LIFO CloseWatcher）
       await actClick(allBtn)
       assert.equal(activeWatchers().length, 1)
-      const sheetA = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
-      await actClick(sheetA.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[1]!)
-      assert.ok(sheetA.querySelector('.turn-touched-sheet-detail') !== null)
+      const sheetA = sheetEl()!
+      await actClick(sheetA.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[1]!)
+      assert.ok(sheetA.querySelector('.turn-touched-viewer-detail') !== null)
       assert.equal(activeWatchers().length, 1)
       await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') !== null)
-      assert.ok(sheetA.querySelector('.turn-touched-sheet-list') !== null)
+      assert.ok(sheetEl() !== null)
+      assert.ok(sheetA.querySelector('.turn-touched-viewer-list') !== null)
       assert.equal(activeWatchers().length, 1)
       await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+      assert.ok(sheetEl() === null)
       assert.equal(activeWatchers().length, 0)
 
       // Path B: 时间线文件 chip 直达 diff -> 一次返回直接关抽屉
       await actClick(chips[0]!)
-      assert.ok(document.querySelector('.turn-touched-sheet-detail') !== null)
+      assert.ok(document.querySelector('.turn-touched-viewer-detail') !== null)
       assert.equal(activeWatchers().length, 1)
       await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+      assert.ok(sheetEl() === null)
       assert.equal(activeWatchers().length, 0)
 
       // Path C: 直达 diff -> 点 ‹ 回列表 -> 再选文件 -> 恢复先回列表再关抽屉
       await actClick(chips[0]!)
-      const sheetC = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
+      const sheetC = sheetEl()!
       await actClick(sheetC.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!)
-      await actClick(sheetC.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[2]!)
+      await actClick(sheetC.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
       assert.equal(activeWatchers().length, 1)
       await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(sheetC.querySelector('.turn-touched-sheet-list') !== null)
+      assert.ok(sheetC.querySelector('.turn-touched-viewer-list') !== null)
       assert.equal(activeWatchers().length, 1)
       await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+      assert.ok(sheetEl() === null)
       assert.equal(activeWatchers().length, 0)
     } finally {
       if (origCloseWatcher === undefined) delete (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
@@ -1179,7 +1389,8 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
   })
 })
 
-test('StepGroup/TraceRow：紧凑容器下步骤详情改用 MobileSheet（无嵌套展开、支持上下步切换与独立工具行）', async () => {
+test.each([false, true])('StepGroup/TraceRow：步骤详情支持上下步切换、关闭回焦与独立工具行（窄栏 %s）', async (compact) => {
+  const detailClass = compact ? 'helmx-mobile-sheet' : 'helmx-modal-lg'
   const store = makeTestStore({ locale: 'en' })
   const steps: Parameters<typeof StepGroup>[0]['steps'] = [
     { kind: 'thinking', thinking: { key: 'th:1', text: 'Analyze root cause carefully.', active: false } },
@@ -1189,34 +1400,39 @@ test('StepGroup/TraceRow：紧凑容器下步骤详情改用 MobileSheet（无�
 
   await withStoreRoot(store, e(StepGroup, { steps, active: false, autoOpen: true, conversationId: 15 }), async ({ host }) => {
     const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
-    Object.defineProperty(groupEl, 'clientWidth', { configurable: true, value: 390 })
+    for (const row of groupEl.querySelectorAll('.helmx-timeline-row-container')) Object.defineProperty(row, 'clientWidth', { configurable: true, value: compact ? 390 : 800 })
 
     const rowButtons = [...groupEl.querySelectorAll<HTMLButtonElement>('.trace-group-steps button.helmx-timeline-row-body')]
     assert.equal(rowButtons.length, 3)
 
     // 点击思考步骤打开 MobileSheet，原地不插入嵌套展开体
     await actClick(rowButtons[0]!)
-    const sheet = document.querySelector<HTMLElement>('.trace-detail-sheet[role="dialog"]')!
-    assert.ok(sheet !== null && groupEl.querySelector('.trace-expanded-body') === null)
+    const sheet = findDetail()!
+    assert.ok(sheet?.classList.contains(detailClass) && groupEl.querySelector('.trace-expanded-body') === null)
     assert.match(sheet.textContent ?? '', /Analyze root cause carefully/)
-    assert.equal(sheet.querySelector('.trace-detail-sheet-pos')?.textContent, '1/3')
-    assert.equal(sheet.querySelector<HTMLButtonElement>('button[aria-label="Previous step"]')?.disabled, true)
+    assert.equal(sheet.querySelector('.helmx-timeline-detail-position')?.textContent, '1/3')
+    assert.equal(sheet.querySelector('button[aria-label="Previous step"]')?.getAttribute('aria-disabled'), 'true')
 
-    // 切到下一步（成功 bash）
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')!)
-    assert.equal(sheet.querySelector('.trace-detail-sheet-pos')?.textContent, '2/3')
+    // 方向键翻阅与顶栏按钮共用步骤顺序。
+    await actKey(sheet, 'ArrowRight')
+    assert.equal(sheet.querySelector('.helmx-timeline-detail-position')?.textContent, '2/3')
     assert.match(sheet.textContent ?? '', /all checks passed/)
 
     // 切到下一步（失败 bash）：仅左侧红叉染红，标题不整行染红
     await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')!)
-    assert.equal(sheet.querySelector('.trace-detail-sheet-pos')?.textContent, '3/3')
-    assert.equal(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')?.disabled, true)
-    assert.ok(sheet.querySelector('.trace-detail-sheet-icon-err') !== null)
+    assert.equal(sheet.querySelector('.helmx-timeline-detail-position')?.textContent, '3/3')
+    assert.equal(sheet.querySelector('button[aria-label="Next step"]')?.getAttribute('aria-disabled'), 'true')
+    assert.ok(sheet.querySelector('.trace-detail-icon-err') !== null)
     assert.match(sheet.textContent ?? '', /boom error/)
 
-    // 关闭抽屉
-    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
-    assert.ok(document.querySelector('.trace-detail-sheet[role="dialog"]') === null)
+    const copyCommand = sheet.querySelector<HTMLButtonElement>('.trace-cmd-head button')!
+    await act(async () => { copyCommand.focus() })
+    await actKey(copyCommand, 'ArrowLeft')
+    assert.match(sheet.textContent ?? '', /all checks passed/)
+    assert.ok(document.activeElement === sheet.querySelector('.helmx-timeline-detail-content'))
+    await actKey(sheet, 'Escape')
+    await waitForCondition(() => document.activeElement === rowButtons[0])
+    assert.ok(findDetail() === null)
   })
 
   // 单思考 StepGroup：点击根节点直达 MobileSheet
@@ -1225,26 +1441,26 @@ test('StepGroup/TraceRow：紧凑容器下步骤详情改用 MobileSheet（无�
   ]
   await withStoreRoot(store, e(StepGroup, { steps: singleSteps, active: false, conversationId: 16 }), async ({ host }) => {
     const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
-    Object.defineProperty(groupEl, 'clientWidth', { configurable: true, value: 380 })
+    Object.defineProperty(groupEl.querySelector('.helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 380 : 800 })
     const rootBtn = groupEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     await actClick(rootBtn)
-    const sheet = document.querySelector<HTMLElement>('.trace-detail-sheet[role="dialog"]')!
-    assert.ok(sheet !== null && groupEl.querySelector('.thinking-expanded-body') === null)
-    assert.ok(sheet.querySelector('.trace-detail-sheet-pos') === null)
+    const sheet = findDetail()!
+    assert.ok(sheet?.classList.contains(detailClass) && groupEl.querySelector('.thinking-expanded-body') === null)
+    assert.ok(sheet.querySelector('.helmx-timeline-detail-position') === null)
     assert.match(sheet.textContent ?? '', /Solo reasoning trace/)
     await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
-    assert.ok(document.querySelector('.trace-detail-sheet[role="dialog"]') === null)
+    assert.ok(findDetail() === null)
   })
 
   // 独立 TraceRow（非 StepGroup 内）：紧凑态同样弹出 MobileSheet
-  await withStoreRoot(store, e(TraceRow, { tool: trace({ key: 't:solo', toolName: 'read', input: { path: 'src/a.ts' }, resultText: 'const x = 1', status: 'done' }), conversationId: 17, defaultOpen: false }), async ({ host }) => {
+  await withStoreRoot(store, e(TraceRow, { tool: trace({ key: 't:solo', toolName: 'read', input: { path: 'src/a.ts' }, resultText: 'const x = 1', status: 'done' }), conversationId: 17 }), async ({ host }) => {
     const rowEl = host.firstElementChild as HTMLElement
-    Object.defineProperty(rowEl, 'clientWidth', { configurable: true, value: 360 })
+    Object.defineProperty(rowEl.querySelector('.helmx-timeline-row-container'), 'clientWidth', { configurable: true, value: compact ? 360 : 800 })
     await actClick(rowEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!)
-    const sheet = document.querySelector<HTMLElement>('.trace-detail-sheet[role="dialog"]')!
-    assert.ok(sheet !== null && rowEl.querySelector('.trace-expanded-body') === null)
+    const sheet = findDetail()!
+    assert.ok(sheet?.classList.contains(detailClass) && rowEl.querySelector('.trace-expanded-body') === null)
     assert.match(sheet.textContent ?? '', /const x = 1/)
     await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
-    assert.ok(document.querySelector('.trace-detail-sheet[role="dialog"]') === null)
+    assert.ok(findDetail() === null)
   })
 })

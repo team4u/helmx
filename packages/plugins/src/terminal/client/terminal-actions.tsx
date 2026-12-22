@@ -12,7 +12,7 @@ import {
 import { usePluginTranslator } from '@helmx/plugin-client'
 import { TERMINAL_COPY, type TerminalListItem, type TerminalStatusPresentation } from './types.ts'
 import { TERMINAL_INPUT_COPY, type TerminalPreferencesDoc } from './keybindings.ts'
-import { DesktopShortcutPopover } from './ShortcutDrawers.tsx'
+import { DesktopShortcutPopover } from './ShortcutDialogs.tsx'
 import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
 
 export interface TerminalActionMenuItemsProps {
@@ -143,7 +143,7 @@ export function TerminalViewportToolbarControls({
   )
 }
 
-export interface DrawerFooterProps {
+export interface TerminalDialogFooterProps {
   leading?: ReactNode
   cancelDisabled?: boolean
   onCancel: () => void
@@ -155,9 +155,9 @@ export interface DrawerFooterProps {
   secondary?: ReactNode
 }
 
-export function DrawerFooter({
+export function TerminalDialogFooter({
   leading, cancelDisabled, onCancel, primaryLabel, primaryIcon, primaryPending, primaryDisabled, onPrimary, secondary,
-}: DrawerFooterProps): ReactNode {
+}: TerminalDialogFooterProps): ReactNode {
   const t = usePluginTranslator()
   return (
     <>
@@ -213,7 +213,7 @@ export function TerminalRenameModal({ open, value, pending, inline, onChange, on
     <ModalDialog
       open={open} onClose={onClose} size="sm" title={t(TERMINAL_COPY.rename)} inline={inline}
       footer={
-        <DrawerFooter
+        <TerminalDialogFooter
           cancelDisabled={pending} onCancel={onClose}
           primaryLabel={t(TERMINAL_COPY.save)} primaryPending={pending} primaryDisabled={value.trim() === ''} onPrimary={onConfirm}
         />

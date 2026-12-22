@@ -313,7 +313,7 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null)
     await act(async () => capturedStore?.setWorkbenchOpen(false))
 
-    await act(async () => capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' }))
+    await act(async () => capturedStore?.openFilePreview({ mode: 'preview', conversationId: 1, path: 'README.md' }))
     assert.equal(capturedStore?.rightStage.previewKey, 'file:1:README.md')
     dispatchWindowKey({ key: 'Escape' })
     assert.deepEqual([capturedStore?.rightStage.previewKey, capturedStore?.rightStage.tabs.length, capturedStore?.rightStage.activeKey], [undefined, 1, 'c:2'])
@@ -488,7 +488,7 @@ describe('helmx-store-shortcuts', () => {
       assert.deepEqual([dispatchWindowKey({ key: 'Escape' }, splitInput).defaultPrevented, capturedStore?.rightOpen], [false, true])
       splitInput.blur()
 
-      await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' }) })
+      await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openFilePreview({ mode: 'preview', conversationId: 1, path: 'README.md' }) })
       await withDom('<div role="complementary" data-window-mode="docked" class="helmx-modal helmx-modal-docked"><div tabindex="0"></div></div>', (docked) => {
         const body = docked.firstElementChild as HTMLElement
         body.focus()

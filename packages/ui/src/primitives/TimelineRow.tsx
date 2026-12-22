@@ -1,5 +1,6 @@
 import { useId, useRef, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
+import { IconButton } from './Button.js'
 import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import { Tooltip } from './Tooltip.js'
@@ -10,6 +11,11 @@ export interface TimelineRowDisclosure {
   controls?: string
   label: string
   onToggle: () => void
+}
+
+export interface TimelineRowDetail {
+  label: string
+  onOpen: (trigger: HTMLButtonElement) => void
 }
 
 export interface TimelineRowNavigation {
@@ -34,9 +40,10 @@ export interface TimelineRowProps {
   trailing?: ReactNode
   actions?: ReactNode
   disclosure?: TimelineRowDisclosure
+  detail?: TimelineRowDetail
   navigation?: TimelineRowNavigation
   tooltip?: string
-  'data-process-toggle'?: 'root'
+  'data-process-toggle'?: 'root' | 'shell'
 }
 
 export interface TimelineRowActionProps {
@@ -50,9 +57,10 @@ export function TimelineRowAction({ children, className }: TimelineRowActionProp
 
 export function TimelineRow({
   title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions,
-  disclosure, navigation, tooltip, 'data-process-toggle': processToggle,
+  disclosure, detail, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const baseId = useId()
   const titleId = `${baseId}-title`
   const errorId = `${baseId}-error`
@@ -65,8 +73,14 @@ export function TimelineRow({
     .filter(Boolean)
     .join(' ')
   const handleDisclosureToggle = useDisclosureReveal(rowRef, disclosure)
-  const split = disclosure !== undefined && navigation !== undefined
-  const primaryAction = navigation?.onClick ?? (disclosure !== undefined ? handleDisclosureToggle : undefined)
+  const hasPrimary = detail !== undefined || disclosure !== undefined
+  const hasJump = hasPrimary && navigation !== undefined
+  const primaryAction = detail !== undefined ? () => {
+    const trigger = triggerRef.current
+    if (!trigger) return
+    trigger.focus({ preventScroll: true })
+    detail.onOpen(trigger)
+  } : disclosure !== undefined ? handleDisclosureToggle : navigation?.onClick
   const leading = (
     <span className="helmx-timeline-row-leading">
       {disclosure !== undefined ? <HelmxIcon name={disclosure.open ? 'chevron-down' : 'chevron-right'} size={11} className="helmx-timeline-row-chevron" /> : null}
@@ -93,21 +107,23 @@ export function TimelineRow({
     </span>
   ) : null
   const main =
-    navigation !== undefined || disclosure !== undefined ? (
+    primaryAction !== undefined ? (
       <button
+        ref={triggerRef}
         type="button"
         className="helmx-timeline-row-body"
         aria-labelledby={labelledBy}
-        title={navigation !== undefined ? navigation.label : disclosure?.label}
-        aria-expanded={split ? undefined : disclosure?.open}
-        aria-controls={split ? undefined : disclosure?.controls}
-        data-process-toggle={split ? undefined : processToggle}
+        title={detail?.label ?? disclosure?.label ?? navigation?.label}
+        aria-haspopup={detail !== undefined ? 'dialog' : undefined}
+        aria-expanded={disclosure?.open}
+        aria-controls={disclosure?.controls}
+        data-process-toggle={processToggle}
         onClick={primaryAction}
       >
-        {split ? null : leading}
+        {leading}
         {content}
         {result}
-        {navigation !== undefined ? <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" /> : null}
+        {navigation !== undefined && !hasJump ? <HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" /> : null}
       </button>
     ) : (
       <div className="helmx-timeline-row-body" aria-labelledby={labelledBy} role="group">{leading}{content}{result}</div>
@@ -119,25 +135,11 @@ export function TimelineRow({
         ref={rowRef}
         className="helmx-timeline-row"
         data-error={error ? '' : undefined}
-        data-split={split ? '' : undefined}
         data-stacked={stacked ? '' : undefined}
         onClick={primaryAction !== undefined ? (e) => { if (shouldTriggerSurfaceClick(e)) primaryAction() } : undefined}
       >
-        {split ? (
-          <button
-            type="button"
-            className="helmx-timeline-row-disclosure"
-            aria-expanded={disclosure.open}
-            aria-controls={disclosure.controls}
-            aria-labelledby={labelledBy}
-            title={disclosure.label}
-            data-process-toggle={processToggle}
-            onClick={handleDisclosureToggle}
-          >
-            {leading}
-          </button>
-        ) : null}
-        {tooltip && (navigation !== undefined || disclosure !== undefined) ? <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip> : main}
+        {tooltip && primaryAction !== undefined ? <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip> : main}
+        {hasJump ? <IconButton className="helmx-timeline-row-navigation" icon={<HelmxIcon name="external-link" size={11} className="helmx-timeline-row-link" />} size="xs" label={navigation.label} onClick={navigation.onClick} /> : null}
         {actions != null ? <div className="helmx-timeline-row-actions" onClick={(e) => e.stopPropagation()}>{actions}</div> : null}
         {statusLight != null ? <span className="helmx-timeline-row-light" id={lightId}>{statusLight}</span> : null}
       </div>

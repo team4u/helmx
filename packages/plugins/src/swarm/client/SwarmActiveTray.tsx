@@ -20,7 +20,7 @@ function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | un
       statusLabel={C.memberLiveStateLabel(item.isBlocked ? 'blocked' : 'working', locale)} title={`@${item.name}`}
       elapsed={rowTiming ? <Tooltip content={rowTiming.tooltip} className="sw-timing-tooltip"><span className={`dock-tray-elapsed sw-tray-row-elapsed shrink-0 nowrap tabular-nums${rowTiming.isWarn ? ' sw-tray-row-elapsed-warn' : ''}`}>{rowTiming.label}</span></Tooltip> : undefined}
       live={<ConversationActivityLine conversationId={item.conversationId} status={item.isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live sw-tray-row-live" />}
-      onOpen={() => ctx.openConversationDrawer(item.conversationId)} openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
+      onOpen={() => ctx.openConversationInSplit(item.conversationId)} openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
     />
   )
 }

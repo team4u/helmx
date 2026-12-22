@@ -416,8 +416,8 @@
 /* Workbench Bar, URL Drawer & Settings */
 
 .term-workbench-select { min-width: 160px; max-width: 260px; flex: 1 1 160px; }
-.term-url-drawer-toolbar, .term-url-row-actions { display: flex; align-items: center; gap: var(--space-1); }
-.term-url-drawer-search { flex: 1 1 auto; min-width: 0; }
+.term-url-dialog-toolbar, .term-url-row-actions { display: flex; align-items: center; gap: var(--space-1); }
+.term-url-dialog-search { flex: 1 1 auto; min-width: 0; }
 .term-url-row-head { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .term-url-row-url { display: block; font-size: 11px; color: var(--fg-muted); }
 .term-url-row-actions { flex-shrink: 0; }

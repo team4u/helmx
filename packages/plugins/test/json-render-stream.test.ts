@@ -58,7 +58,7 @@ function makePort(locale: Locale): PluginClientHostPort {
     submitConversationInput: forbidden,
     openTarget: forbidden,
     openAgentStandby: forbidden,
-    openConversationDrawer: forbidden,
+    openConversationInSplit: forbidden,
     openArtifactPreview: forbidden,
     openWorkspaceFile: forbidden,
     openWorkbench: forbidden,

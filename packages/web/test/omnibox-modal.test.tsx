@@ -576,7 +576,7 @@ describe('omnibox-modal', () => {
     await actKey(wsIn, 'Escape')
     assert.ok(!document.querySelector('[data-testid="omnibox-item-preview"]') && wsIn.value === 'matcher' && wsClosed === 0)
     await actClick(fileRow); await flushMacrotask(30)
-    assert.deepEqual([wsClosed, fileOpens[0]], [1, { conversationId: 1, path: 'src/omnibox/matcher.ts', mode: 'preview' }])
+    assert.deepEqual([wsClosed, fileOpens[0]], [1, { conversationId: 1, path: 'src/omnibox/matcher.ts' }])
 
     // Switching conv refreshes snapshot; disabling plugin clears rows; logout purges suggest cache
     await act(async () => { wsStore.actions.openTarget({ kind: 'conversation', conversationId: 2 }) })

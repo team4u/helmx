@@ -17,7 +17,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, artifactsApi, conversationsApi, type WorkspaceFileFetchResult } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import type { RightStageTabMode } from '../lib/right-stage-model.js'
+import type { FilePreviewRequest } from '../lib/preview-model.js'
 import { useConversationArtifacts, useConversationSummary, useStoreActions } from '../lib/store-context.js'
 import type { HelmxStoreValue } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -393,13 +393,7 @@ function useMarkdownOutlineSync(opts: {
 
 // ── Workspace File Opener ─────────────────────────────────────────────────────
 
-export interface OpenWorkspaceFileRequest {
-  readonly conversationId: number
-  readonly path: string
-  readonly startLine?: number
-  readonly endLine?: number
-  readonly mode?: RightStageTabMode
-}
+export type OpenWorkspaceFileRequest = FilePreviewRequest
 export interface OpenWorkspaceFileDeps {
   readonly openFilePreview: HelmxStoreValue['openFilePreview']
   readonly pushNotice: HelmxStoreValue['pushNotice']
@@ -430,6 +424,8 @@ export async function openWorkspaceFileVerified(
       ...(req.startLine !== undefined ? { startLine: req.startLine } : {}),
       ...(req.endLine !== undefined ? { endLine: req.endLine } : {}),
       ...(req.mode !== undefined ? { mode: req.mode } : {}),
+      ...(req.source !== undefined ? { source: req.source } : {}),
+      ...(req.onPromote !== undefined ? { onPromote: req.onPromote } : {}),
     })
     return { ok: true, path: canonicalPath }
   } catch (error: unknown) {
@@ -475,12 +471,13 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
   const { loadConversationArtifacts, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }))
-  const [view, setView] = useState<'rich' | 'source'>('rich')
+  const [viewState, setViewState] = useState<{ id: string; view: 'rich' | 'source' }>({ id: artifactId, view: 'rich' })
+  const view = viewState.id === artifactId ? viewState.view : 'rich'
+  const setView = useStableCallback((view: 'rich' | 'source') => setViewState({ id: artifactId, view }))
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
 
-  useEffect(() => { setView('rich') }, [artifactId])
   const loadArtifactsRef = useRef(loadConversationArtifacts); loadArtifactsRef.current = loadConversationArtifacts
   useEffect(() => {
     if (conversationId !== undefined && !artifactsLoaded) void loadArtifactsRef.current(conversationId)

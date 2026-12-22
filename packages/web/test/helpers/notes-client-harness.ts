@@ -27,7 +27,7 @@ export const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\
 export const NOTES_UI_STATE_OWNER = 'plugin:builtin:notes'
 
 export interface NotesClientComponents {
-  NotesLibraryScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: MarkdownEditorLoader; autoSaveDelayMs?: number }) => React.ReactElement
+  NotesLibraryScreen: (p: Partial<ScreenProps> & { inlineDialog?: boolean; editorLoader?: MarkdownEditorLoader; autoSaveDelayMs?: number }) => React.ReactElement
 }
 let components: NotesClientComponents
 const EMPTY_EDITOR_STATE: MarkdownEditorActiveState = {
@@ -452,7 +452,7 @@ export function createHarness(options: NotesHarnessOptions) {
       } : injectedFrame
       const screenNode = e(components.NotesLibraryScreen, {
         pluginId: 'builtin:notes', screenId: 'library', isSplit: options.isSplit === true, params, setParams,
-        inlineDrawer: true, editorLoader: activeEditorLoader, ...(options.autoSaveDelayMs !== undefined ? { autoSaveDelayMs: options.autoSaveDelayMs } : {}),
+        inlineDialog: true, editorLoader: activeEditorLoader, ...(options.autoSaveDelayMs !== undefined ? { autoSaveDelayMs: options.autoSaveDelayMs } : {}),
       })
       return e(UiStateProvider, { store: uiStateStore }, e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
         e(ScreenHostContext.Provider, { value: screenHostValue }, e(PluginClientHostContext.Provider, { value: port },
@@ -489,7 +489,7 @@ export function createHarness(options: NotesHarnessOptions) {
     }]
     function NotesClient(props: Partial<ScreenProps>) {
       return e(PluginClientHostContext.Provider, { value: port }, e(PluginClientContext.Provider, { value: ctx },
-        e(components.NotesLibraryScreen, { ...props, inlineDrawer: true, editorLoader: activeEditorLoader, autoSaveDelayMs: options.autoSaveDelayMs })))
+        e(components.NotesLibraryScreen, { ...props, inlineDialog: true, editorLoader: activeEditorLoader, autoSaveDelayMs: options.autoSaveDelayMs })))
     }
     seedPluginClientModule(NOTES_HOST_PLUGIN, NOTES_HOST_MODULE, { NotesLibraryScreen: NotesClient }, hash)
     const target = noteScreenTarget(params)

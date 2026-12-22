@@ -55,8 +55,8 @@ export { usePluginAction } from './ui/use-plugin-action.js'
 export type { RunPluginActionOptions, UsePluginActionOptions, UsePluginActionResult } from './ui/use-plugin-action.js'
 export { usePluginCommand } from './ui/use-plugin-command.js'
 export type { UsePluginCommandOptions } from './ui/use-plugin-command.js'
-export { useScreenDrawer } from './ui/use-screen-drawer.js'
-export type { ScreenDrawerMode, UseScreenDrawerOptions, UseScreenDrawerResult } from './ui/use-screen-drawer.js'
+export { useScreenDialog } from './ui/use-screen-dialog.js'
+export type { ScreenDialogMode, UseScreenDialogOptions, UseScreenDialogResult } from './ui/use-screen-dialog.js'
 
 // ---- Host-coupled widgets ----
 export { ModelPickerControl } from './ui/ModelPicker.js'

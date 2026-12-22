@@ -63,7 +63,7 @@ function makePluginCtx(pluginId: string, opts: { locale?: HelmxLocale; onAction?
     pluginId, callAction: async (id, inp) => (await opts.onAction?.(id, inp)) ?? {},
     fetchRoute: async () => { throw new Error('fetchRoute not used') },
     submitInput: async () => {}, openScreen: noop, openSplitScreen: noop, openAgentStandby: noop,
-    openConversationDrawer: noop, openArtifact: noop, openWorkbench: noop, closeWorkbench: noop, notify: noop,
+    openConversationInSplit: noop, openArtifact: noop, openWorkbench: noop, closeWorkbench: noop, notify: noop,
     getPluginDoc: async () => undefined, getPluginSessionDoc: async () => undefined,
     theme: 'dark', locale, translate: (text) => resolveLocalizedText(text, locale),
   }
@@ -324,7 +324,7 @@ describe('built-in plugin context menus', () => {
       await mountWithProviders(
         { ...termHarness.ctx, openSplitScreen: (t) => splitTargets.push(t) },
         e(ScreenHostContext.Provider, { value: { hosted: true, active: true, multiDocHosted: false, sidebarSlot } satisfies ScreenHostState },
-          e(TerminalWorkspaceScreen, { pluginId: TERMINAL_PLUGIN_ID, screenId: 'workspace', params: { id: 'term-run' }, setParams: noop, inlineDrawer: true, xtermCtors: createFakeXtermAddonConstructors().ctors })),
+          e(TerminalWorkspaceScreen, { pluginId: TERMINAL_PLUGIN_ID, screenId: 'workspace', params: { id: 'term-run' }, setParams: noop, inlineDialog: true, xtermCtors: createFakeXtermAddonConstructors().ctors })),
         termHarness.hostPort,
       )
       assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-list .helmx-working-set-row').length, 2)
@@ -423,7 +423,7 @@ describe('built-in plugin context menus', () => {
     const actionCalls: Array<{ actionId: string; input: unknown }> = []
     const mgrHost = await mountWithProviders(
       makePluginCtx('builtin:port-forward', { onAction: (actionId, input) => { actionCalls.push({ actionId, input }); return {} } }),
-      e(PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDrawer: true }),
+      e(PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDialog: true }),
       makeHostPort({ docs: { [`builtin:port-forward/${PF_RULES_DOC}`]: { items: rules }, [`builtin:port-forward/${PF_RUNTIME_DOC}`]: { byId: runtime } }, nodes }),
     )
     await openContextMenu(mgrHost.querySelector<HTMLElement>('[data-rule-id="pf-1"]')!, { clientX: 200, clientY: 120 })

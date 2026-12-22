@@ -20,7 +20,7 @@ export interface ProfileFormState {
   selectedSkillIds: string[]; starters: StarterFormItem[]; source: Profile | null
 }
 export interface ProfileFieldValidation { idError?: string; cwdWarning?: string; nodeWarning?: string }
-export type ProfileDrawerSectionId = 'identity' | 'guardrail' | 'system' | 'starters' | 'skills'
+export type ProfileDialogSectionId = 'identity' | 'guardrail' | 'system' | 'starters' | 'skills'
 export interface ProfileOverrideSummary { effectiveDisplay: string; sourceLabel: string; resolvedTierTarget?: string; layers: OverrideChainLayer[] }
 
 let nextStarterKey = 1
@@ -117,7 +117,7 @@ export function validateProfileFieldHints(input: {
   return out
 }
 
-export function matchProfileDrawerSections(query: string, t: WebMessageTranslator): Record<ProfileDrawerSectionId, boolean> {
+export function matchProfileDialogSections(query: string, t: WebMessageTranslator): Record<ProfileDialogSectionId, boolean> {
   const needle = query.trim()
   if (!needle) return { identity: true, guardrail: true, system: true, starters: true, skills: true }
   const m = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)

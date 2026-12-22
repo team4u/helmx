@@ -41,28 +41,28 @@ export function usePluginConfigLoader(open: boolean, pluginId: string | undefine
   return { ...state, reload }
 }
 
-interface DrawerActionsState {
+interface DialogActionsState {
   actionError: string | null; packageOp: PluginPackageOp; editingSource: boolean; sourceDraft: string
   updateDoctorReport: PluginDoctorReport | null; confirmRemoveOpen: boolean; inUseConfirm: PluginInUseConfirm | null
 }
-const INITIAL_ACTIONS: DrawerActionsState = {
+const INITIAL_ACTIONS: DialogActionsState = {
   actionError: null, packageOp: 'idle', editingSource: false, sourceDraft: '',
   updateDoctorReport: null, confirmRemoveOpen: false, inUseConfirm: null,
 }
 
-export interface PluginDrawerActionsOptions {
+export interface PluginDialogActionsOptions {
   open: boolean; plugin: PluginSummary | null; toggling: boolean; externalUpdating: boolean
   actions: HelmxStoreActions | null; locale: HelmxLocale; t: WebMessageTranslator
   onToggleEnabled: (plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => Promise<void>
   onPackageChanged?: () => void; onRemoved?: () => void
 }
 
-export function usePluginDrawerActions({
+export function usePluginDialogActions({
   open, plugin, toggling, externalUpdating, actions, locale, t, onToggleEnabled, onPackageChanged, onRemoved,
-}: PluginDrawerActionsOptions) {
-  const [state, setState] = useState<DrawerActionsState>(INITIAL_ACTIONS)
+}: PluginDialogActionsOptions) {
+  const [state, setState] = useState<DialogActionsState>(INITIAL_ACTIONS)
   const ops = useAsyncOps<'action'>()
-  const patch = (p: Partial<DrawerActionsState>) => setState((prev) => ({ ...prev, ...p }))
+  const patch = (p: Partial<DialogActionsState>) => setState((prev) => ({ ...prev, ...p }))
 
   useEffect(() => { ops.invalidate('action'); setState(INITIAL_ACTIONS) }, [open, plugin?.id, ops])
 

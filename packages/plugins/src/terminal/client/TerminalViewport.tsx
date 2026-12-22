@@ -26,8 +26,8 @@ import {
 } from './viewport-session.ts'
 import { MobileControls } from './MobileControls.tsx'
 import { SendBox } from './SendBox.tsx'
-import { DesktopMacroStrip } from './ShortcutDrawers.tsx'
-import { UrlExtractorDrawer } from './UrlExtractorDrawer.tsx'
+import { DesktopMacroStrip } from './ShortcutDialogs.tsx'
+import { UrlExtractorDialog } from './UrlExtractorDialog.tsx'
 import {
   TerminalMoreMenu, TextSelectionOverlay, ViewportMobileLinkPill, ViewportNoticePills,
   ViewportSearchPill, ViewportStatusPill, type TerminalMoreMenuProps, type TextSelectionOverlayProps,
@@ -71,7 +71,7 @@ export interface TerminalViewportProps {
   autoFocusOnActivate?: boolean
   autoFocusBlocked?: boolean
   compact?: boolean
-  inlineDrawer?: boolean
+  inlineDialog?: boolean
   controllerRef?: RefObject<TerminalViewportController | null>
   preferences?: TerminalPreferencesDoc
   shortcutsPinned?: boolean
@@ -94,7 +94,7 @@ export interface TerminalViewportProps {
 export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   const {
     terminal, active, autoFocusOnActivate = false, autoFocusBlocked = false, compact = false,
-    inlineDrawer, controllerRef, preferences, shortcutsPinned = false, processOverride = null,
+    inlineDialog, controllerRef, preferences, shortcutsPinned = false, processOverride = null,
     onProcessOverrideChange, onUnpinShortcuts, onOpenShortcutsPopover, onOpenShortcutsManager,
     onOpenShortcutsCreate, onSaveDraftAsMacro, onOpenToolbarManager, onViewportStateChange,
     onRestart, reconnectGraceMs = DEFAULT_RECONNECT_GRACE_MS,
@@ -367,7 +367,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
         onOpenKeybindingCreate={onOpenShortcutsCreate}
       />
 
-      <UrlExtractorDrawer open={snap.urlDrawerOpen} inline={inlineDrawer} terminal={terminal} urls={snap.extractedUrls} onClose={() => session.patch({ urlDrawerOpen: false })} onRefresh={session.refreshExtractedUrls} />
+      <UrlExtractorDialog open={snap.urlDrawerOpen} inline={inlineDialog} terminal={terminal} urls={snap.extractedUrls} onClose={() => session.patch({ urlDrawerOpen: false })} onRefresh={session.refreshExtractedUrls} />
     </div>
   )
 }

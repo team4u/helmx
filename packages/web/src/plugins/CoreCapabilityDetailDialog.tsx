@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react'
-import { Badge, Button, Card, CopyButton, DetailDrawer, EmptyState, HelperText, KvGrid, MonoId, SelectCard, Stack } from '@helmx/ui'
+import { Badge, Button, Card, CopyButton, ModalDialog, EmptyState, HelperText, KvGrid, MonoId, SelectCard, Stack } from '@helmx/ui'
 import { SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useOptionalWebLocale } from '../centers/center-hooks.js'
 import { CodeBlockView } from '../conversation/MarkdownView.js'
@@ -27,15 +27,15 @@ export function CoreCapabilityCard({ owner, selected, onSelect }: CoreCapability
   )
 }
 
-export interface CoreCapabilityDetailDrawerProps {
+export interface CoreCapabilityDetailDialogProps {
   owner: CoreCapabilityOwner | null; open: boolean; selectedActionId?: string
   onClose: () => void; onSelectAction?: (actionId: string | undefined) => void
   onOpenSkill?: (skillId: string) => void; inline?: boolean
 }
 
-export function CoreCapabilityDetailDrawer({
+export function CoreCapabilityDetailDialog({
   owner, open, selectedActionId, onClose, onSelectAction, onOpenSkill, inline = false,
-}: CoreCapabilityDetailDrawerProps): React.JSX.Element {
+}: CoreCapabilityDetailDialogProps): React.JSX.Element {
   const { t } = useWebLocale()
   const selectedAction = useMemo(
     () => (owner && selectedActionId ? owner.actions.find((a) => a.id === selectedActionId) ?? null : null),
@@ -44,8 +44,8 @@ export function CoreCapabilityDetailDrawer({
   const selectedCliCommand = selectedAction ? formatCoreCliCommand(selectedAction) : null
 
   return (
-    <DetailDrawer
-      open={open} inline={inline} closeWatcher={false} onClose={onClose} overlayClassName="plugin-drawer-backdrop" className="plugin-drawer-content"
+    <ModalDialog size="lg" fullscreenOnMobile
+      open={open} inline={inline} closeWatcher={false} onClose={onClose}
       title={owner?.name ?? t('plugins.core.drawerTitleFallback')}
       titleExtra={owner ? (
         <>
@@ -53,8 +53,8 @@ export function CoreCapabilityDetailDrawer({
           <Badge tone="neutral" icon="lock">{t('plugins.core.readOnly')}</Badge>
         </>
       ) : undefined}
-      meta={owner ? <MonoId value={owner.id} /> : undefined} metaClassName="text-subtle break-word"
-      belowTitle={owner ? <div className="plugin-drawer-desc">{owner.description}</div> : undefined}
+      meta={owner ? <MonoId value={owner.id} /> : undefined}
+      description={owner?.description}
       aria-label={owner ? t('plugins.core.drawerAriaSelected', { name: owner.name }) : t('plugins.core.drawerTitleFallback')}
       closeLabel={t('common.close')}
     >
@@ -155,6 +155,6 @@ export function CoreCapabilityDetailDrawer({
           </Card>
         </>
       )}
-    </DetailDrawer>
+    </ModalDialog>
   )
 }

@@ -17,7 +17,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 
 - 目标路径语法（`c/`、`a/`、`overview`、`views/`、`settings/<center>[/<sub>]`）的解析与序列化只有一份实现——叶子模块 [target-path-model.ts](../../packages/web/src/lib/target-path-model.ts)；地址栏 Hash、`right=` 帧、`WorkspaceScene` 令牌与声明式导航目标字符串（`resolveTargetString` 的 `plugins:core/<owner>`、`profiles:templates/<id>`、`models:<providerId>/defaults` 等，仅把 `<center>:` 前缀映射为 `settings/<center>/`）全部复用它，禁止再写第二套中心子路径解析；
 
-- 任意页面跳转、分屏切换、抽屉推入或关闭弹窗均必须通过 Store 导航动作完成，**严禁在组件内直接调用 `window.history.pushState` / `replaceState` 或维护第二套本地路由状态**；
+- 任意页面跳转、分屏切换、打开或关闭路由弹窗均必须通过 Store 导航动作完成，**严禁在组件内直接调用 `window.history.pushState` / `replaceState` 或维护第二套本地路由状态**；
 
 - **会话条目锚点 `conversation:<id>?entry=<entryId>`（`#/c/<id>?entry=<entryId>`，分屏帧 `right=c/<id>?entry=<id>`）**：声明式导航目标与地址栏 Hash 单向同源（协议 `parseNavigationTarget` 严格校验：`entry` 为唯一查询键且必须是正安全整数，其他键 / 重复键 / `0` / 负数 / 小数整体拒绝；URL 层对畸形锚点仅丢弃锚点并把 Hash 纠正为 `#/c/<id>`）。位置被应用时（刷新冷启动、`openTarget`、前进 / 后退与外部 URL）一次性折算为既有 `nav.highlightedEntry` 时间线滚动高亮（`openTarget` 的 `highlightEntryId` 只是同一锚点的便捷写法，同样落入可分享 Hash）；锚点留在 live target 使地址栏可复制分享，5 秒高亮消退不改写 Hash；锚点不进入标签身份（`targetByKey` / `WorkspaceScene` 令牌 / 记忆的右侧舞台均剥离），切回标签不重放已消费的高亮，常规 `conversation:<id>` 导航照常清除锚点；同会话仅换锚点按 `replace` 原地更新不压历史栈；
 - 纯解析层对不可识别的非法 Hash 统一回落到 **`#/settings/profiles`**；裸根入口 `#/`（无显式主目标、无 `?right=` 与 `?modal=`）标记 `needsHomeLanding`，待认证、目录与 SSE 就绪后由 `performHomeLanding` 优先按 `WorkspaceScene` 快照还原上次激活场景（跳过已归档或已删除会话），再按需回落到会话空间默认目标，保证冷启动与刷新还原具备完全确定性。
@@ -45,8 +45,8 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 默认上限 `MAX_RIGHT_STAGE_TABS = 12`，仅剩未保存文档和当前标签时暂时允许超出，支持斜体 `previewKey` 单槽预览复用、`mru` 保活与关闭标签时优先按 MRU 回退至来源标签）。URL 参数 `?right=` 仅在右侧舞台展开（`rightOpen`）时序列化当前激活的单一右侧标签令牌；收起右侧舞台时保持内部标签组无损并仅从 URL 清除 `?right=`。目标与右侧帧令牌统一由 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 的 `formatResolvedTargetToken` / `parseResolvedTargetToken` 与 `formatRightFrameToken` / `parseRightFrameToken` 单源编解码（含 `ssp.*` 查询参数），`WorkspaceScene` 复用同一编码契约，支持五类帧令牌：
    - **会话帧（`c/<id>`）**：右侧直接展示对应会话正文与时间线（如子代理或对照会话），不再额外挂载二级表面页签条或嵌套抽屉；
    - **工作台面板帧（`wb[@<convId>]/<tab>`）**：扁平化为独立标签页 `wb:<convId|primary>:<tab>` 直接渲染工作台面板正文；非主会话作用域的工作台标签自动前缀 `#<id> ·` 以便区分上下文；
-   - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**：桌面端行/附件/工具卡片文件点击以斜体预览标签页进入右侧舞台，支持固定与单预览槽替换（窄屏 `< 1024px` 自动降级为 `?modal=file` 深链弹窗）；
-   - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**：桌面端产物点击以斜体预览标签页进入右侧舞台（窄屏 `< 1024px` 降级为 `?modal=artifact` 深链弹窗）；
+   - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**。工作台内打开文件复用斜体预览标签。显式分屏会固定标签。
+   - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**。与文件采用相同的预览和固定方式。窄屏仍使用工作台标签，由覆盖层显示。
    - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数或 `ssp.*` 参数则随令牌一并编码）。每个屏幕帧都以自身 target 作为 `ScreenHost targetOverride` 挂载：同屏并存的两个文档标签（如两篇笔记）各自读取自己的 `params`，只有当前激活且展开的帧拥有 `ssp.*` 写入权，后台 / 收起 / 已淘汰的隐藏实例绝不把参数写进当前激活帧；未被保活挂载的文档帧仍按 `ScreenSpec.workspaceTabs.titleParam` 显示文档标题与 `itemIcon`，不会退化为页面名。
 2. **`sp.<k>=<v>` 与 `ssp.<k>=<v>` 严格隔离**：
    - `sp.*` 仅绑定到**主视图（`primaryTarget`）**的 `screen` 或 `overview`；
@@ -54,24 +54,29 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
    - 即使左右两侧同时打开同一个插件页面 `#/views/<pluginId>/<screenId>`，两者查询状态也互不覆盖、各自保真。
 3. **参数顺序锁定**：`formatLocationHash` 固定按 `primary env -> sp.* -> right -> ssp.* -> modal` 输出查询键。
 4. **URL 与 `WorkspaceScene` 刷新合并及裸 `#/` 冷启动还原**：
-   - **显式 URL 刷新**：地址栏 `primaryTarget` 始终胜出作为当前激活主标签；同时从 `WorkspaceScene` 快照恢复全部工作区标签的完整 `target`（含 `sp.*`、设置子页签/抽屉）与各自伴随右侧舞台。对当前激活主标签的右侧舞台按 URL 有无 `?right=` 精确合并：
+   - **显式 URL 刷新**：地址栏 `primaryTarget` 始终胜出作为当前激活主标签；同时从 `WorkspaceScene` 快照恢复全部工作区标签的完整 `target`（含 `sp.*`、设置子页签与详情）与各自伴随右侧舞台。对当前激活主标签的右侧舞台按 URL 有无 `?right=` 精确合并：
      - URL 携带 `?right=<frame>`：以快照中该 `tabKey` 的右侧标签组为基础，经 `openRightStageTab` 合并并激活 URL 帧，置 `collapsed = false` 展开；
      - URL 未携带 `?right=`：无损保留快照中该 `tabKey` 已存的右侧标签组并置 `collapsed = true`（尊重深链本身不强制弹开的意图，点击「工作台」或 `Mod+J` 即可一键展开全部标签）；
      - 窄屏保护（`< 1024px`）：URL 无 `?right=` 时始终维持 `collapsed = true`，避免窄屏刷新弹出意外遮罩层。
    - **裸 `#/` 冷启动（`needsHomeLanding`）**：认证、目录与 SSE 就绪后（`performHomeLanding`），优先检查 `WorkspaceScene` 快照中 `activeKey` 指向的场景；若目标有效、未被目录裁剪且（若为会话）未归档、未删除，则通过 `replace` 恢复其完整 `target` 与伴随 `rightStage`（桌面内联态且 `!saved.collapsed` 时自动展开，窄屏维持收起）；否则回落至 `defaultSpaceTarget('conversations')`。
    - **浏览器前进/后退无损语义（`applyExternalLocation`）**：历史回退或前进落到不带 `?right=` 的 URL 时，仅将当前标签右侧舞台标记为 `rightCollapsed = true`，**绝不删除已存右侧标签组**；只有显式点击标签 `×` 或菜单「全部关闭（`closeRightStage`）」才会清空右侧标签。
 
-### 2.3 三类弹窗在路由中的职责划分
+### 2.3 弹窗的路由归属
 
-为防止短期浮层污染浏览器历史栈，弹窗按可分享性明确分级（完整视觉规格见 [web-frontend.md](./web-frontend.md)）：
+弹窗按打开状态的来源划分。视觉规格见 [Web 前端规范](./web-frontend.md)。
 
 | 分类 | 具体组件 | 是否写入 Hash | 关闭与回退行为 |
 | :--- | :--- | :--- | :--- |
 | **可分享深链弹窗** | `ArtifactPreviewModal` (`modal=artifact`)、`WorkspaceFilePreviewModal` (`modal=file`)、`SkillPreviewModal` (`modal=skill`) | **写入 Hash**（携带 `id`/`conv`/`path`/`line`；`skill` 仅写 `id` 与可选 `conv`） | 推入历史记录；关闭或浏览器后退时对称关闭弹窗并回到原页面。 |
+| **页面详情弹窗** | 设置中心详情与创建表单，插件 Screen 详情与创建表单 | 设置子路径或 `sp.*` / `ssp.*` | 从列表首次打开时推入历史。插件详情切换对象时替换参数，关闭时清除详情参数。浏览器后退可返回原列表。 |
 | **瞬态 `ActiveModal`** | `OmniboxModal` (`command-palette`)、`ShortcutsModal` (`shortcuts`)、`HubChangelogModal` (`hub-changelog`) | 不写入 Hash | 由顶层 `ActiveModal` 管理；刷新不保留，`Esc` 关闭。 |
 | **组件局部 `<ModalDialog>`** | `DirectoryPickerModal`、`ImageLightboxModal` | 不写入 Hash | 归属所属业务组件内部开关状态，不进入导航路由树。 |
 
 ---
+
+**文件和产物的入口决定打开方式。** 会话、输入框和全局搜索默认打开弹窗。工作台内打开文件时复用预览标签。「在工作台打开」、文件链接的 `Shift+单击` 和全局搜索的 `Mod+Enter` 可以固定到工作台。视口宽度决定工作台以分屏或覆盖层显示。预览中的文件链接切换同一个前台弹窗，浏览器历史记录上一份文档。关闭回到来源，转入工作台时跳过临时预览路径并传递阅读状态。
+
+设置中心通过 `useCenterDialogNavigation` 读取当前面板目标，插件通过 `useScreenDialog` 读写所属 Screen 参数。调用方保留原有路径、参数和值，并为 URL 驱动的弹窗传 `closeWatcher={false}`，让浏览器负责历史回退。
 
 ## 3. 新建对话待命态（Agent Standby）与首发落库
 
@@ -221,6 +226,6 @@ flowchart LR
 侧栏会话列表的分组 / 定位当前 / 批量管理收在列表标题的单个 `···`「管理会话列表」菜单（`data-group-by-option` / `data-sidebar-action` 保留可测；筛选仍是直达图标，定位后焦点落目标行，无法定位时交还触发器）。空闲行默认单行（`.sidebar-overview-item-single`），仅在多角色未按角色分组、远程节点、等待 / 异常或有实时进展时显示第二行，本机节点与可推导的角色名不再显示。会话总览工具栏默认单行 = 状态分段 + 「筛选」Popover（项目 / 角色 / 节点 / 来源，按「全部已知卡片该维度 ≥ 2 个取值」判定有效，深链带入的无效果维度仍保留控件）+ `···` 视图菜单（分组 + 批量）+ 搜索；已生效条件用 `<ToggleChip>` 展示并可单独或一键清除（仍写回 `sp.*`，无第二套状态）；容器 `<= 680px` 搜索按需展开（`data-search-open`，空词 `Esc` 收起后按「搜索图标 → 筛选入口 → 视图菜单」回焦到第一个真正获得焦点的入口）。总览顶栏 `NewTopicButton` 与可见的同义直达入口去重：单角色时标签栏 `+` / 底栏「新建」即同义，桌面主屏非专注模式与移动端底栏可见时都隐藏（侧栏收起也隐藏）；多角色时只有侧栏会话列表的「新话题」同样可选角色，故仅在桌面侧栏展开（含 `.sidebar-new-topic-btn`）时隐藏，侧栏收起或移动端底栏可见时保留选角色入口；分屏、专注模式与底栏隐藏时一律保留。
 
 - **列表与网格单停靠点漫游**：`@helmx/ui` `useArrowItemNavigation({ itemSelector, rowSelector, rowActionSelector, orientation: 'vertical' | 'grid', roving })` 用方向键在真实可聚焦项间移动焦点；`roving: true` 时容器只保留一个 Tab 停靠点（WAI-ARIA composite：初值取 `aria-current="page"` 项，之后跟随焦点）。`<List>` 与 `<CardGrid>` 默认启用 `keyboardNav = true` 单停靠点漫游，`→` 步入行尾/卡片操作区（`tabIndex=-1`）、`←` 返回主触发器；侧栏三个空间（会话工作集 / 视图 / 设置）与会话总览卡片网格同样遵循该契约；带修饰键的事件（含 `Alt+↑/↓`）一律不拦截。
-- **弹层焦点归还**：Radix ≥ 1.3 的模态关闭只回焦 `DialogTrigger`，而 Helmx 抽屉/弹窗均为 URL 驱动无 trigger；`DialogContent` / `ModalDialog` 统一经 `useDialogFocusReturn` 记录打开前的焦点元素并在关闭时归还（消费方 `onCloseAutoFocus` 调 `preventDefault` 可接管）。
-- **抽屉首焦点与表单提交**：`DetailDrawer` 只读详情保持 `initialFocus="container"`（播报标题）；新建/编辑表单抽屉传 `initialFocus="first-field"` 自动聚焦首个可用表单控件，并通过 `onSubmit` 原生支持 `Mod+Enter` 提交（内置 `isImeComposingEvent` 输入法防误触）。
+- **弹层焦点归还**：Radix ≥ 1.3 的模态关闭只回焦 `DialogTrigger`，Helmx 的路由弹窗没有 `DialogTrigger`；`DialogContent` / `ModalDialog` 统一经 `useDialogFocusReturn` 记录打开前的焦点元素并在关闭时归还（消费方 `onCloseAutoFocus` 调 `preventDefault` 可接管）。
+- **详情弹窗首焦点与快捷提交**。`ModalDialog` 默认聚焦容器并播报标题。表单传 `initialFocus="first-field"` 聚焦正文的首个可用字段。`onSubmit` 处理 `Mod+Enter`，调用方复用保存按钮的校验和在途保护。`Esc` 与快捷提交均避开 IME 组合输入。
 - **跳转链接、可滚动区与缩放画布**：`App` 首个 Tab 停靠点是「跳到主内容」（聚焦 `<main tabIndex=-1>`）；长滚动阅读容器（`.timeline-scroll`、`.workbench-body`、`.preview-modal-body`、`.skill-reader-scroll`）与 `<ZoomPanStage>` 均为 `tabIndex={0}` + `role="region"` 停靠点，聚焦后分别支持 `PageUp`/`PageDown` 翻页与四向方向键平移。

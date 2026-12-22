@@ -134,8 +134,7 @@
     .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
     .code-line-text { padding-left: 8px; }
     .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 3px 10px; }
-    .skill-drawer-content .primary-drawer-header { padding: 10px 14px; gap: 10px; }
-    .skill-drawer-content .primary-drawer-body { padding: 10px 12px; gap: 8px; }
+    .skill-detail-dialog-body { --modal-body-pad: 12px; --modal-body-gap: 8px; }
     .skill-reader-body { min-height: 0; }
     .palette-backdrop { justify-content: flex-start; padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
     .palette-modal { max-width: none; max-height: min( calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), calc(var(--palette-vvh, 100dvh) - 16px) ); }

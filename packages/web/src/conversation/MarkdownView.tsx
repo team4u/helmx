@@ -1,3 +1,4 @@
+import { previewIntent, PreviewModeContext } from '../lib/preview-model.js'
 import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -206,7 +207,7 @@ function AttachmentChipSpan({ icon = 'file-text', label }: { icon?: HelmxIconNam
 }
 
 function KeepAliveInlineMedia({ cacheKey, fetchBlob, label, onOpenPreview }: {
-  cacheKey: string; fetchBlob: (signal: AbortSignal) => Promise<Blob>; label: string; onOpenPreview: () => void
+  cacheKey: string; fetchBlob: (signal: AbortSignal) => Promise<Blob>; label: string; onOpenPreview: (event: MouseEvent<HTMLButtonElement>) => void
 }): ReactNode {
   const { t } = useWebLocale()
   const { url, mime, loading } = useKeepAliveBlobUrl(cacheKey, fetchBlob)
@@ -441,6 +442,7 @@ function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
   conversationId: number; fileRef: WorkspaceFileRef; alt?: string; title?: string
 }): ReactNode {
   const { openFilePreview } = useStoreActions()
+  const mode = useContext(PreviewModeContext)
   const defer = useContext(DeferWorkspaceMediaContext)
   const { t } = useWebLocale()
   const label = alt || title || fileRef.path.split('/').pop() || t('common.file')
@@ -452,7 +454,7 @@ function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
         cacheKey={`${conversationId}:${fileRef.path}`}
         fetchBlob={(signal) => conversationsApi.fetchWorkspaceFileBlob(conversationId, fileRef.path, true, signal)}
         label={label}
-        onOpenPreview={() => openFilePreview({
+        onOpenPreview={(event) => openFilePreview({ ...previewIntent(event, mode),
           conversationId, path: fileRef.path,
           ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
           ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
@@ -473,7 +475,8 @@ function WorkspaceMarkdownLink({ fileRef, children }: { fileRef: ResolvedWorkspa
   const [pending, setPending] = useState(false)
   useLayoutEffect(() => () => request.current?.abort(), [fileRef.conversationId, fileRef.path])
 
-  const open = async (source: HTMLButtonElement): Promise<void> => {
+  const mode = useContext(PreviewModeContext)
+  const open = async (source: HTMLButtonElement, event: MouseEvent<HTMLButtonElement>): Promise<void> => {
     pendingWorkspaceLinks.get(openFilePreview)?.abort()
     const controller = new AbortController()
     request.current = controller
@@ -482,11 +485,11 @@ function WorkspaceMarkdownLink({ fileRef, children }: { fileRef: ResolvedWorkspa
     const isCurrent = (): boolean => {
       const nav = store?.getNavSlice()
       return source.isConnected && !isMarkdownHostHidden(source) && boundary?.isHidden() !== true &&
-        nav?.primaryTarget === origin?.primaryTarget && nav?.rightTarget === origin?.rightTarget && nav?.rightCollapsed === origin?.rightCollapsed
+        nav?.activeModal === origin?.activeModal && nav?.primaryTarget === origin?.primaryTarget && nav?.rightTarget === origin?.rightTarget && nav?.rightCollapsed === origin?.rightCollapsed
     }
     setPending(true)
     try {
-      await openWorkspaceFileVerified(fileRef, { openFilePreview, pushNotice, t, isCurrent }, controller.signal)
+      await openWorkspaceFileVerified({ ...fileRef, ...previewIntent(event, mode) }, { openFilePreview, pushNotice, t, isCurrent }, controller.signal)
     } finally {
       if (request.current === controller) {
         request.current = null
@@ -498,7 +501,7 @@ function WorkspaceMarkdownLink({ fileRef, children }: { fileRef: ResolvedWorkspa
 
   return (
     <button type="button" className="attachment-chip" aria-busy={pending || undefined}
-      title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })} onClick={(event) => { void open(event.currentTarget) }}>
+      title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })} onClick={(event) => { void open(event.currentTarget, event) }}>
       <HelmxIcon name={pending ? 'loader' : 'file-text'} size={11} className={pending ? 'spin-slow' : undefined} /><span>{children}</span>
     </button>
   )
@@ -541,7 +544,7 @@ function MarkdownAnchor({ localHref, onActivate, children, ...props }: Omit<Comp
 function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: {
   target: NonArtifactNavTarget; rawHref: string; inline: boolean; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
-  const { openTarget } = useStoreActions()
+  const { openTarget, setActiveModal } = useStoreActions()
   const groupedUi = useOptionalGroupedUi()
   const plugins = useOptionalPlugins()
   const pluginCatalogReady = usePluginCatalogReady()
@@ -564,12 +567,17 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
     )
   }
   const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
-  const dispatchOpen = (metaOrCtrl: boolean) => openTarget(rawHref, metaOrCtrl ? { tabMode: 'pinned', history: 'push' } : { split: true })
+  const dispatchOpen = (event: MouseEvent<HTMLElement>) => {
+    if (event.currentTarget.closest('.preview-key-scope, .preview-modal')) {
+      setActiveModal(null)
+    }
+    openTarget(rawHref, event.metaKey || event.ctrlKey ? { tabMode: 'pinned', history: 'push' } : { split: true })
+  }
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
   const hashHref = formatNavigationTargetHash(target)
   if (hashHref === null) {
     return (
-      <button type="button" className={linkClass} title={title} onClick={(e) => dispatchOpen(e.metaKey || e.ctrlKey)}>
+      <button type="button" className={linkClass} title={title} onClick={dispatchOpen}>
         {label}
       </button>
     )
@@ -585,7 +593,7 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
         const task = onLinkClickRef.current?.(rawHref, event)
         if (event.defaultPrevented) return task
         event.preventDefault()
-        dispatchOpen(event.metaKey || event.ctrlKey)
+        dispatchOpen(event)
       }}
     >
       {label}
@@ -612,6 +620,7 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 export const MarkdownView = memo(function MarkdownView({
   text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
+  const mode = useContext(PreviewModeContext)
   const { openArtifactPreview, openFilePreview, pushNotice } = useStoreActions()
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
@@ -624,7 +633,7 @@ export const MarkdownView = memo(function MarkdownView({
 
   const components = useMemo<Components>(() => {
     const wsCtx = conversationId !== undefined ? { conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces } : undefined
-    const openArtifact = (artifactId: string) => openArtifactPreview({ artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
+    const openArtifact = (artifactId: string, event: MouseEvent<HTMLButtonElement>) => openArtifactPreview({ artifactId, ...previewIntent(event, mode), ...(conversationId !== undefined ? { conversationId } : {}) })
 
     return {
       pre: (props) => {
@@ -654,7 +663,7 @@ export const MarkdownView = memo(function MarkdownView({
         if (desc.kind === 'artifact') {
           return (
             <InsideMarkdownLinkContext.Provider value={true}>
-              <button type="button" className="attachment-chip" title={t('conv.attachment.clickToPreviewArtifact')} onClick={() => openArtifact(desc.artifactId)}>
+              <button type="button" className="attachment-chip" title={t('conv.attachment.clickToPreviewArtifact')} onClick={(event) => openArtifact(desc.artifactId, event)}>
                 <HelmxIcon name="file-text" size={11} /><span>{children}</span>
               </button>
             </InsideMarkdownLinkContext.Provider>
@@ -731,7 +740,7 @@ export const MarkdownView = memo(function MarkdownView({
           const label = alt || title || t('conv.workbench.artifactsTab')
           return (
             <LazyMount inline scrollRootSelector=".timeline-scroll" fallback={<AttachmentChipSpan label={label} />}>
-              <KeepAliveInlineMedia cacheKey={artifactId} fetchBlob={(s) => artifactsApi.fetchBlob(artifactId, true, s)} label={label} onOpenPreview={() => openArtifact(artifactId)} />
+              <KeepAliveInlineMedia cacheKey={artifactId} fetchBlob={(s) => artifactsApi.fetchBlob(artifactId, true, s)} label={label} onOpenPreview={(event) => openArtifact(artifactId, event)} />
             </LazyMount>
           )
         }
@@ -748,7 +757,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, sourcePositions, isInlineNavigationLink])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, sourcePositions, isInlineNavigationLink])
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)

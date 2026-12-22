@@ -220,7 +220,6 @@ export {
   type SelectionAskExtracted, type UseSelectionAskOptions, type UseSelectionAskContainerProps, type UseSelectionAskResult,
 } from './primitives/use-selection-ask.js'
 export { Callout, type CalloutProps } from './callout.js'
-export { DetailDrawer, type DetailDrawerProps } from './primitives/DetailDrawer.js'
 export { DockTray, DockTrayRow, type DockTrayProps, type DockTrayRowProps } from './primitives/DockTray.js'
 export {
   ZoomPanStage,
@@ -266,8 +265,9 @@ export {
 } from './primitives/use-horizontal-overflow.js'
 export {
   TimelineRow, TimelineRowAction,
-  type TimelineRowProps, type TimelineRowDisclosure, type TimelineRowNavigation, type TimelineRowActionProps,
+  type TimelineRowProps, type TimelineRowDetail, type TimelineRowDisclosure, type TimelineRowNavigation, type TimelineRowActionProps,
 } from './primitives/TimelineRow.js'
+export { TimelineDetail, TimelineDetailRow, type TimelineDetailProps, type TimelineDetailRowProps } from './primitives/TimelineDetail.js'
 export { DISCLOSURE_SCROLLING_ATTR } from './primitives/use-disclosure-reveal.js'
 export { ExecutionCard, type ExecutionCardProps, type ExecutionCardTone } from './primitives/ExecutionCard.js'
 export { OutlineTreeRow, type OutlineTreeRowProps } from './primitives/OutlineTreeRow.js'

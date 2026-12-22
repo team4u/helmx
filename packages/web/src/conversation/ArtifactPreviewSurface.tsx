@@ -73,6 +73,7 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
 
   return (
     <PreviewShell
+      document={{ kind: 'artifact-preview', artifactId, conversationId }}
       presentation={presentation}
       preview={preview}
       title={preview.name}
@@ -82,7 +83,7 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
       fallbackSize={preview.meta?.size}
       loadingLabel={t('conv.artifact.loading')}
       errorLabel={preview.state.phase === 'error' ? t('conv.artifact.loadFailed', { message: preview.state.message }) : ''}
-      copyText={modal !== undefined ? (preview.markdown ? preview.text : undefined) : preview.text}
+      copyText={preview.text}
       onRetry={preview.retry}
       active={active}
       onReferenceToComposer={canDeliver ? handleReferenceToComposer : undefined}

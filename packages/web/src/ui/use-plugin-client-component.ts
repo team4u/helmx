@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useReducer, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { PreviewModeContext } from '../lib/preview-model.js'
+import { useContext, useEffect, useMemo, useReducer, useState, useSyncExternalStore, type ComponentType } from 'react'
 import type { ClientComponentRef, ComposerController, PluginClientContext } from '@helmx/protocol/browser'
 import { createPluginClientContext, usePluginClientHost } from '@helmx/plugin-client'
 import { errorText } from '../lib/error-text.js'
@@ -34,9 +35,10 @@ export function usePluginClientComponent<P extends object>({
   composer?: ComposerController
 }): UsePluginClientComponentResult<P> {
   const port = usePluginClientHost()
+  const previewMode = useContext(PreviewModeContext)
   const ctx = useMemo(
-    () => createPluginClientContext(port, pluginId, conversationId, composer),
-    [port, pluginId, conversationId, composer],
+    () => createPluginClientContext(port, pluginId, conversationId, composer, previewMode),
+    [port, pluginId, conversationId, composer, previewMode],
   )
   const revision = useSyncExternalStore(
     subscribePluginClientCacheInvalidation,

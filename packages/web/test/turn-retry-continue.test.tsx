@@ -152,6 +152,9 @@ test('the active failure becomes an expandable history row at the same point dur
       const action = host.querySelector<HTMLButtonElement>('button[aria-label="Continue retrying from the current progress"]')!
       assert.ok(action && getErrorRows()[0]?.textContent?.includes('2 attempts'))
       assert.equal(host.querySelectorAll('[role="alert"]').length, 1)
+      await actClick(host.querySelector('.turn-error-notice-wrap button[aria-haspopup="dialog"]'))
+      assert.match(document.querySelector('.helmx-timeline-detail')?.textContent ?? '', /provider quota exhausted/)
+      await actClick(document.querySelector('.helmx-timeline-detail button[aria-label="Close"]'))
       await actClick(action)
       await rerender(timelineEl(makeConv({ status: 'working' }), failed).element)
       assert.ok(host.querySelector('[role="alert"]') === null)
@@ -164,7 +167,7 @@ test('the active failure becomes an expandable history row at the same point dur
       const turns = buildTimelineItems(failed).filter((item): item is AssistantTurn => item.kind === 'assistant')
       assert.deepEqual(turns.flatMap((turn) => collectTurn(turn).toolNames), ['read'])
       await actClick(getErrorRows()[0]!.querySelector('button')!)
-      const detail = host.querySelector('[role="region"][aria-label="Failure details"]')
+      const detail = document.querySelector('.helmx-timeline-detail [role="region"][aria-label="Failure details"]')
       assert.deepEqual([...detail!.querySelectorAll('pre')].map((node) => node.textContent), ['GPT 502: empty reply', 'GPT 502: empty reply'])
     })
   } finally { conversationsApi.continue = originalContinue }

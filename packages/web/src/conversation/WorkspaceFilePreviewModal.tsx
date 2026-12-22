@@ -10,7 +10,7 @@ export interface WorkspaceFilePreviewModalProps extends PreviewModalChromeOption
 }
 
 export function WorkspaceFilePreviewModal({
-  conversationId, path, startLine, endLine, windowId, onWindowModeChange, onClose, inline,
+  conversationId, path, startLine, endLine, windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline,
 }: WorkspaceFilePreviewModalProps): ReactNode {
-  return <WorkspaceFilePreview conversationId={conversationId} path={path} startLine={startLine} endLine={endLine} modal={{ windowId, onWindowModeChange, onClose, inline }} />
+  return <WorkspaceFilePreview conversationId={conversationId} path={path} startLine={startLine} endLine={endLine} modal={{ windowId, onWindowModeChange, onClose, onCloseAutoFocus, inline }} />
 }

@@ -3,7 +3,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
-import { useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDrawer } from '@helmx/plugin-client'
+import { useHostNodes, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDialog } from '@helmx/plugin-client'
 import {
   ACP_AGENTS_DOC,
   ACP_STATUS_DOC,
@@ -27,7 +27,7 @@ import {
   type AcpProbeResultDto,
 } from './models.ts'
 
-export type AcpAgentsScreenProps = ScreenProps & { inlineDrawer?: boolean }
+export type AcpAgentsScreenProps = ScreenProps & { inlineDialog?: boolean }
 
 export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const ctx = usePluginContext()
@@ -52,9 +52,9 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
 
   const agentsRef = useRef(agents)
   agentsRef.current = agents
-  const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
-  const creating = drawer.creating
-  const editingId = drawer.itemId
+  const dialog = useScreenDialog({ param: 'edit', createParam: 'create', scope: props })
+  const creating = dialog.creating
+  const editingId = dialog.itemId
   const presetParam = typeof props.params?.['preset'] === 'string' ? props.params['preset'] : undefined
   const editingAgent: AcpAgentConfig | undefined = useMemo(
     () => (editingId ? agents.find((a) => a.id === editingId) : undefined),
@@ -74,7 +74,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     } else {
       setActivePresetId(undefined)
     }
-  }, [creating, editingAgent?.id, drawer.open, presetParam, localPresetId])
+  }, [creating, editingAgent?.id, dialog.open, presetParam, localPresetId])
 
   const counts = useMemo(() => {
     let enabled = 0, disabled = 0, activeExecutions = 0, warmIdleProcesses = 0
@@ -110,9 +110,9 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setDraft((prev) => applyPresetToDraft(prev, preset, agentsRef.current.map((a) => a.id)))
   }
 
-  const closeDrawer = (): void => {
+  const closeDialog = (): void => {
     setLocalPresetId(undefined)
-    drawer.close({ preset: undefined })
+    dialog.close({ preset: undefined })
   }
 
   const runProbe = async (): Promise<void> => {
@@ -162,7 +162,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     if (!built.ok) return setFormError(built.error)
     if (!(await actions.run('save', built.payload, { key: 'save' }))) return
     ctx.notify(locale === 'zh-CN' ? 'ACP 代理配置已保存' : 'ACP agent saved', 'info')
-    closeDrawer()
+    closeDialog()
   }
 
   const toggleEnabled = async (row: AcpAgentRow, nextEnabled: boolean): Promise<void> => {
@@ -195,7 +195,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setPendingDelete(null)
     if (!(await actions.run('remove', { id: target.id }, { key: `remove:${target.id}` }))) return
     ctx.notify(locale === 'zh-CN' ? `已移除 ACP 代理 ${target.name}` : `Removed ACP agent ${target.name}`, 'info')
-    if (editingId === target.id) drawer.close()
+    if (editingId === target.id) dialog.close()
   }
 
   const parkIdle = async (): Promise<void> => {
@@ -220,19 +220,19 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       setFilter('all')
       setQuery('')
     },
-    drawerOpen: drawer.open,
+    dialogOpen: dialog.open,
     creating,
     editingId,
     editingAgent,
-    openCreateDrawer: (presetId?: AcpAgentPresetId) => {
+    openCreateDialog: (presetId?: AcpAgentPresetId) => {
       setLocalPresetId(presetId)
-      drawer.openCreate({ preset: presetId })
+      dialog.openCreate({ preset: presetId })
     },
-    openEditDrawer: (id: string) => {
+    openEditDialog: (id: string) => {
       setLocalPresetId(undefined)
-      drawer.openItem(id, { preset: undefined })
+      dialog.openItem(id, { preset: undefined })
     },
-    closeDrawer,
+    closeDialog,
     activePresetId,
     applyPreset,
     draft,

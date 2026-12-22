@@ -36,5 +36,5 @@ Gate commands, foreground / CI-waiting discipline, worktree ownership, and test-
 ## 4. Web Extensions & Forked Worktrees
 
 - `timelineRenderer` is global with no scope isolation and returning `null` does not fall back to default rendering: claim entries strictly via `meta.renderer` + `kinds`, never by loose text sniffing.
-- Navigation triggered from inside a drawer must close the drawer first (`store.openTarget` handles this uniformly).
+- Route-driven details follow the owning screen target. Navigate with `store.openTarget` to update the target and dismiss its detail dialog together.
 - Spawning a `fork` subagent with a custom `cwd` can pin the parent session's bash `cwd` to that path; if a removed worktree causes bash `spawn_error`, recreating the directory (e.g. writing and then deleting a placeholder file) restores bash execution.

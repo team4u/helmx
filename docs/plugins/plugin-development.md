@@ -253,25 +253,27 @@ ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
 
 | 包 | 角色 | 典型导出（完整签名见 `.helmx/types/`） |
 | :--- | :--- | :--- |
-| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`useScreenSidebarHosted`、`ScreenSection`（支持 `persistKey` / `persistTier`）、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DetailDrawer`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`Button`、`IconButton`、`Input`、`Textarea`、`MarkdownEditor` / `preloadMarkdownEditorRuntime` / `createMarkdownEditorLoader`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`TabStrip`（含 `tab-strip-model` 辅助函数）、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**客户端 UI 状态持久化**：`UiStateScope`、`usePersistedState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
-| `@helmx/plugin-client`（`PLUGIN_CLIENT_SHARED_EXPORTS`） | 插件运行时 Hooks、插槽与宿主耦合组件（与 `@helmx/ui` 严格不相交） | **上下文与动作**：`usePluginContext`（`callAction / fetchRoute / submitInput / openScreen / openSplitScreen / openAgentStandby / openConversationDrawer / openArtifact / openWorkbench / closeWorkbench / notify / getPluginDoc / getPluginSessionDoc / theme / locale / translate / composer`）、`usePluginAction`、`usePluginLocale` / `usePluginTranslator`、`useSharedNowMs`<br>**文档与宿主切片**：`usePluginDoc` / `usePluginDocState`、`usePluginSessionDoc` / `usePluginSessionDocState`、`useConversations` / `useConversation`、`usePlugins`、`usePluginConfig`（不含 `secret: true` 字段）、`useHostModels` / `useHostNodes` / `useHostProfiles`（严格区分 `undefined` 与 `[]`）<br>**视图、时间线与输入区**：`useScreenParams`、`useScreenDrawer`、`useToolActivity`、`useTimelineToolCalls`、`usePanelShortcut`、`useComposerCommand`<br>**宿主组件与插槽**：`ModelPickerControl`、`formatModelShortName`、`resolveEffectiveThinkingLevel`、`resolveDefaultChainThinkingLevel`、`MarkdownView`、`MarkdownText`、`CodeBlockView`、`ToolCallDetails`、`PluginSlot`、`PluginScope` |
+| `@helmx/ui`（`UI_SHARED_EXPORTS`） | 独立 Quiet Surface 设计系统，零插件运行时依赖 | **外壳与布局**：`Screen`、`useScreenSidebarHosted`、`ScreenSection`（支持 `persistKey` / `persistTier`）、`ScreenToolbar`、`MasterDetail`、`BatchBar`、`DataTable`、`KvGrid`、`DockTray`、`DockTrayRow`、`ZoomPanStage`<br>**控件与表单**：`Button`、`IconButton`、`Input`、`Textarea`、`MarkdownEditor` / `preloadMarkdownEditorRuntime` / `createMarkdownEditorLoader`、`Field`、`HelperText`、`ErrorText`、`Switch`、`Checkbox`、`Select`、`MultiSelect`、`SearchBox`、`Tabs` / `TabsList` / `TabsTrigger` / `TabsContent` / `TabCount`、`SegmentedControl`、`TabStrip`（含 `tab-strip-model` 辅助函数）、`Badge`、`Kbd`、`MonoId`、`StatusLight`<br>**浮层与状态**：`Dialog` / `ModalDialog`、`Popover`（含 `PopoverHeader` / `PopoverItem` / `useListKeyboardNav`）、`Tooltip`、`DropdownMenu`、`AlertDialog` / `ConfirmDialog`、`ViewBoundary`、`Callout`、`EmptyState`、`LoadingState`<br>**客户端 UI 状态持久化**：`UiStateScope`、`usePersistedState`<br>**工具与多语言**：`HelmxIcon`、`CopyButton`、`copyToClipboard`、`UiScope`、`UiLocaleProvider` / `useUiLocale` / `useUiTranslator`、`formatTime` / `formatCompactTimestamp` / `formatDurationMs` / `formatStopwatchMs` / `formatOffsetMs` / `resolveConversationTiming` / `formatBytes` |
+| `@helmx/plugin-client`（`PLUGIN_CLIENT_SHARED_EXPORTS`） | 插件运行时 Hooks、插槽与宿主耦合组件（与 `@helmx/ui` 严格不相交） | **上下文与动作**：`usePluginContext`（`callAction / fetchRoute / submitInput / openScreen / openSplitScreen / openAgentStandby / openConversationInSplit / openArtifact / openWorkspaceFile / openWorkbench / closeWorkbench / notify / getPluginDoc / getPluginSessionDoc / theme / locale / translate / composer`）、`usePluginAction`、`usePluginLocale` / `usePluginTranslator`、`useSharedNowMs`<br>**文档与宿主切片**：`usePluginDoc` / `usePluginDocState`、`usePluginSessionDoc` / `usePluginSessionDocState`、`useConversations` / `useConversation`、`usePlugins`、`usePluginConfig`（不含 `secret: true` 字段）、`useHostModels` / `useHostNodes` / `useHostProfiles`（严格区分 `undefined` 与 `[]`）<br>**视图、时间线与输入区**：`useScreenParams`、`useScreenDialog`、`useToolActivity`、`useTimelineToolCalls`、`usePanelShortcut`、`useComposerCommand`<br>**宿主组件与插槽**：`ModelPickerControl`、`formatModelShortName`、`resolveEffectiveThinkingLevel`、`resolveDefaultChainThinkingLevel`、`MarkdownView`、`MarkdownText`、`CodeBlockView`、`ToolCallDetails`、`PluginSlot`、`PluginScope` |
+
+`ctx.openArtifact(artifactId)` 与 `ctx.openWorkspaceFile({ path })` 共享宿主的预览策略。会话里默认弹窗，工作台里默认使用可替换的预览标签。需要明确指定时传 `mode`，可选 `'modal'`、`'preview'` 和 `'pinned'`。使用 `ctx.openConversationInSplit(id)` 可直接打开分屏会话。
 
 ### UI HIG 核心守则
 
 外部微应用与内置页面遵守同一套 Quiet Surface Human Interface Guidelines（详细示例见 `plugin-dev` 技能的 `references/ui-hig.md` 与 `references/ui-patterns.md`）：
 
 1. **零 Emoji 与 Fast Refresh**：界面文案、空状态、标题与图标严禁出现 Emoji，图标统一用 `<HelmxIcon name="..." />`（lucide 线性图标名）；`.tsx` 文件只导出 React 组件与 TypeScript 类型。
-2. **三档控件高度齐平**：同一行并排控件必须使用同一档位——`md`（32px，抽屉与弹窗表单）、`sm`（28px，顶栏、`ScreenToolbar`、窄面板）、`xs`（22px，列表行尾微操作、输入区交互胶囊 `.helmx-toolbar-pill`）。
+2. **三档控件高度齐平**：同一行并排控件必须使用同一档位——`md`（32px，弹窗表单）、`sm`（28px，顶栏、`ScreenToolbar`、窄面板）、`xs`（22px，列表行尾微操作、输入区交互胶囊 `.helmx-toolbar-pill`）。
 3. **5 变体 `Button` 与唯一主按钮**：`secondary`（`Button` 默认） / `primary`（每个视觉焦点区至多 1 个，放最右） / `ghost`（`IconButton` 默认） / `danger`（不可逆操作必须套 `<ConfirmDialog danger />`） / `inline`。**禁止写 `variant="default"`**。
 4. **物理位置驱动的选型**：
-   - `Tabs(variant="underline")` + `<TabsList scrollable>` **仅用于**容器或抽屉内部分割 tab 栏；
+   - `Tabs(variant="underline")` + `<TabsList scrollable>` **仅用于**容器内的固定分隔标签栏；
    - 2-5 个互斥模式用 `SegmentedControl(size="sm")` 或 `Tabs(variant="segmented")`；
    - 多状态过滤带计数用 `Tabs(variant="pills", size="sm")` + `<TabCount>`；
    - 5+ 选项用 Radix `Select` / `MultiSelect`；**全仓严禁原生 `<select>` 与 `<input type="search">`**（搜索框一律用 `SearchBox`）。
-5. **单层 `<Screen toolbar>` 与右侧 `DetailDrawer`**：全屏视图使用唯一 `<Screen toolbar={<ScreenToolbar actions={<SearchBox variant="toolbar" size="sm" />}>}>`（左侧切换/过滤、右侧搜索，主动作放 `<Screen actions>`）；详情/创建打开右侧 `DetailDrawer`（520-560px，无左方框图标）并配 `useScreenDrawer` 同步 URL Hash；居中弹窗 `<ModalDialog>` 仅用于确认、短表单（<= 4 字段）或预览，绝不塞入管理目录。
+5. **单层 `<Screen toolbar>` 与居中详情弹窗**。筛选和搜索放到 `<ScreenToolbar>`，创建按钮放到 `<Screen actions>`。业务详情与表单使用 `<ModalDialog fullscreenOnMobile>`，复杂表单选 `size="lg"`。通过 `useScreenDialog` 同步 Hash。管理目录留在 `<Screen>`。
 6. **5 种舞台原型与工作台自适应**：`List` + `ListRow`（规则/触发器/窄面板列表）、`CardGrid` + `SelectCard`（目录网格，标签放 `children` 内用锐角 `<Badge>`）、`ScreenSection(collapsible)` + `BatchBar`（分组治理面板）、`DataTable`（窄面板 `< 560px` 内不超过 3 列）、`Screen(layout="full-bleed")` + `MasterDetail`（Diff/画布/双栏）。右侧工作台 `workbenchPanel` 可按信息密度声明 `layout: 'padded' | 'full-bleed'`、`preferredWidth: 'compact' | 'wide'`（宽面板默认 50% 分栏，配合 `@container` 随容器宽度自适应布局，无需另建独立弹窗），并可通过可选 `purpose: 'workspace-changes'` 显式声明宿主可发现的语义能力。
 
-### 完整微应用前端示例（`Screen` + `DetailDrawer`）
+### 完整微应用前端示例（`Screen` + `ModalDialog`）
 
 ```tsx
 import { useMemo, useState, type ReactNode } from 'react';
@@ -279,7 +281,7 @@ import type { ScreenProps } from '@helmx/protocol/browser';
 import {
   Badge,
   Button,
-  DetailDrawer,
+  ModalDialog,
   EmptyState,
   Field,
   Input,
@@ -295,7 +297,7 @@ import {
   usePluginAction,
   usePluginContext,
   usePluginDocState,
-  useScreenDrawer,
+  useScreenDialog,
 } from '@helmx/plugin-client';
 
 interface Item {
@@ -312,7 +314,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
   const [draft, setDraft] = useState('');
 
   const list = docState.data?.list ?? [];
-  const drawer = useScreenDrawer({
+  const dialog = useScreenDialog({
     param: 'item',
     createParam: 'create',
     hasItem: (id) => docState.status === 'loading' || list.some((it) => it.id === id),
@@ -324,7 +326,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
     return q === '' ? list : list.filter((it) => it.title.toLowerCase().includes(q));
   }, [list, query]);
 
-  const selected = drawer.itemId !== undefined ? list.find((it) => it.id === drawer.itemId) : undefined;
+  const selected = dialog.itemId !== undefined ? list.find((it) => it.id === dialog.itemId) : undefined;
 
   const handleCreate = async (): Promise<void> => {
     const title = draft.trim();
@@ -333,7 +335,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
     if (ok !== undefined) {
       setDraft('');
       ctx.notify('已添加条目');
-      drawer.close();
+      dialog.close();
     }
   };
 
@@ -342,7 +344,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
       layout="contained"
       title="Task Desk"
       actions={
-        <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>
+        <Button variant="primary" size="sm" icon="plus" onClick={() => dialog.openCreate()}>
           <span className="pane-action-label">新建</span>
         </Button>
       }
@@ -370,7 +372,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           title={list.length === 0 ? '暂无条目' : '没有匹配条目'}
           action={
             list.length === 0 ? (
-              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>
+              <Button variant="primary" size="sm" icon="plus" onClick={() => dialog.openCreate()}>
                 新建条目
               </Button>
             ) : undefined
@@ -381,23 +383,26 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           {filtered.map((item) => (
             <ListRow
               key={item.id}
-              selected={drawer.itemId === item.id}
+              selected={dialog.itemId === item.id}
               title={item.title}
               trailing={<Badge tone={item.done ? 'ok' : 'neutral'}>{item.done ? '已完成' : '待办'}</Badge>}
-              onClick={() => drawer.openItem(item.id)}
+              onSelect={() => dialog.openItem(item.id)}
             />
           ))}
         </List>
       )}
 
-      <DetailDrawer
-        {...drawer.drawerProps}
-        title={drawer.creating ? '新建条目' : (selected?.title ?? '条目详情')}
+      <ModalDialog
+        {...dialog.dialogProps}
+        fullscreenOnMobile closeWatcher={false}
+        initialFocus={dialog.creating ? 'first-field' : 'container'}
+        onSubmit={dialog.creating && !actions.pending ? () => void handleCreate() : undefined}
+        title={dialog.creating ? '新建条目' : (selected?.title ?? '条目详情')}
         footer={
-          drawer.creating ? (
+          dialog.creating ? (
             <>
               <div className="flex-1" />
-              <Button variant="ghost" size="sm" onClick={() => drawer.close()}>取消</Button>
+              <Button variant="ghost" size="sm" onClick={() => dialog.close()}>取消</Button>
               <Button
                 variant="primary"
                 size="sm"
@@ -411,7 +416,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           ) : undefined
         }
       >
-        {drawer.creating ? (
+        {dialog.creating ? (
           <Stack gap="md">
             <Field label="标题" required>
               <Input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="输入任务标题" />
@@ -422,7 +427,7 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
             <Badge tone={selected.done ? 'ok' : 'neutral'}>{selected.done ? '已完成' : '待办'}</Badge>
           </Stack>
         ) : null}
-      </DetailDrawer>
+      </ModalDialog>
     </Screen>
   );
 }
@@ -506,7 +511,7 @@ function PanelBody(): ReactNode {
 
 ### `settingsPanel` 只放真正的设置，不重复导航
 
-`ctx.ui.settingsPanel` 渲染在插件中心详情抽屉底部。插件抽屉顶部已有「打开视图 / 右屏打开」直达 `ctx.ui.screen`，因此**不要注册只含计数概览 + 「打开管理页」按钮的设置面板**（同屏重复导航）；管理页本身就是入口，模型档位、端口映射、触发器与外部 ACP 代理均只保留管理页。`settingsPanel` 仅用于真正落在插件抽屉里的设置，例如终端的本地偏好（字号、主题、按键栏）。与模型网关相关的状态 / 配额面板只挂在 `MODEL_PROVIDER_DETAIL_SECTION_SLOT`（模型中心供应商抽屉）一处，插件抽屉由宿主按清单 `providers` 自动提供「模型中心：<供应商>」链接：内核清单只投影当前激活注册（停用时 providers 为空），因此宿主在插件激活态翻转时重新读取清单并丢弃在途旧响应，初始停用的插件在同一抽屉内启用后入口即出现、停用即时消失；跳转经所属中心的 `navigate` 传递，右侧分屏内保持同面板，不替换主屏。
+`ctx.ui.settingsPanel` 渲染在插件中心详情弹窗底部。插件详情顶部已有「打开视图 / 右屏打开」直达 `ctx.ui.screen`，因此**不要注册只含计数概览 + 「打开管理页」按钮的设置面板**（同屏重复导航）；管理页本身就是入口，模型档位、端口映射、触发器与外部 ACP 代理均只保留管理页。`settingsPanel` 仅用于真正落在插件详情里的设置，例如终端的本地偏好（字号、主题、按键栏）。与模型网关相关的状态 / 配额面板只挂在 `MODEL_PROVIDER_DETAIL_SECTION_SLOT`（模型中心供应商抽屉）一处，插件详情由宿主按清单 `providers` 自动提供「模型中心：<供应商>」链接：内核清单只投影当前激活注册（停用时 providers 为空），因此宿主在插件激活态翻转时重新读取清单并丢弃在途旧响应，初始停用的插件在同一抽屉内启用后入口即出现、停用即时消失；跳转经所属中心的 `navigate` 传递，右侧分屏内保持同面板，不替换主屏。
 
 ### 插件命令、快捷键（`Ctrl+.` 等）与待命页对齐（Standby Parity）
 
@@ -802,5 +807,5 @@ helmx plugins build ~/code/my-plugin --bundle ~/dist/my-plugin-bundle
 - [插件系统设计与契约](overview.md)：内置插件分组总览、`definePlugin(ctx)` 全契约、8 大 `ctx.host` 切片与两段式停用守卫
 - [生命周期 Hook 与全界面扩展点](../architecture/extension-points.md)：4 个后端 Hook 与 10 个前端 extension surface
 - [Web 前端设计系统](../conventions/web-frontend.md)：Quiet Surface 设计体系、视图形态与组件规范
-- [Web 导航与状态管理](../conventions/web-navigation.md)：Hash 路由、待命页与 `DetailDrawer` 导航约定
+- [Web 导航与状态管理](../conventions/web-navigation.md)：Hash 路由、待命页与 `ModalDialog` 导航约定
 - [CLI 参考手册](../cli/reference.md)：`helmx plugins *` 与动态插件命令详解

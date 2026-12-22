@@ -14,10 +14,10 @@ import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
-import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
+import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { GlobalDefaultsPanel, type DefaultModelInfo } from './GlobalDefaultsPanel.js'
 import { ModelCard } from './ModelCard.js'
-import { ModelDetailDrawer, type CustomGatewayCreateInput, type ProviderSavePayload } from './ModelDetailDrawer.js'
+import { ModelDetailDialog, type CustomGatewayCreateInput, type ProviderSavePayload } from './ModelDetailDialog.js'
 import {
   buildDefaultProviders, buildMergedProviders, buildProviderCategoryCounts, buildProviderSetupSteps,
   filterProviders, isProviderFilterEligible, sortProvidersConfiguredFirst, type ProviderFilterTab, type ProviderItem,
@@ -27,12 +27,12 @@ const STATUS_TABS: ReadonlyArray<ProviderFilterTab> = ['all', 'configured']
 const parseProviderFilterTab = createCategoryTabParser(STATUS_TABS)
 
 export interface ModelCenterProps {
-  isSplit?: boolean; inlineDrawer?: boolean; providers?: ProviderItem[]
+  isSplit?: boolean; inlineDialog?: boolean; providers?: ProviderItem[]
   onSaveProvider?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
   onTestConnection?: (providerId: string, baseUrl?: string) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
 }
 
-export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: customProviders, onSaveProvider, onTestConnection }: ModelCenterProps): React.JSX.Element {
+export function ModelCenter({ isSplit = false, inlineDialog = false, providers: customProviders, onSaveProvider, onTestConnection }: ModelCenterProps): React.JSX.Element {
   const models = useModels()
   const hostModels = useHostModels()
   const modelDefaults = useModelDefaults()
@@ -85,7 +85,7 @@ export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: 
   const [defaultsQuery, setDefaultsQuery] = usePersistedState<string>('models-defaults-query', '', { tier: 'session', scopeKey: isSplit ? 'split' : 'primary', parse: parseSearchQuery })
   const filteredProviders = useMemo(() => filterProviders(providers, { query: filters.query, statusTab: filters.activeTab }), [providers, filters.query, filters.activeTab])
 
-  const nav = useCenterDrawerNavigation({
+  const nav = useCenterDialogNavigation({
     kind: 'models', isSplit, items: providers, createId: 'new',
     readSelectedId: (target) => target.providerId,
     buildTarget: (providerId) => (providerId !== undefined ? { kind: 'models', providerId } : { kind: 'models' }),
@@ -94,9 +94,9 @@ export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: 
   const isProvidersTab = centerTab === 'providers'
   const hasConfiguredProvider = providers.some((p) => p.configured)
   const centerGuideSteps = useMemo(() => buildProviderSetupSteps({
-    hasSelectedProvider: nav.isDrawerOpen || hasConfiguredProvider, providerConfigured: hasConfiguredProvider,
+    hasSelectedProvider: nav.isDialogOpen || hasConfiguredProvider, providerConfigured: hasConfiguredProvider,
     hasModelsSynced: models.some((m) => m.available && m.disabled !== true), hasDefaultModel: Boolean(defaultModelInfo?.defaultModel),
-  }, t), [nav.isDrawerOpen, hasConfiguredProvider, models, defaultModelInfo?.defaultModel, t])
+  }, t), [nav.isDialogOpen, hasConfiguredProvider, models, defaultModelInfo?.defaultModel, t])
 
   const runMutation = async (failKey: 'models.notice.saveFailed' | 'models.notice.catalogRefreshFailed', task: () => Promise<void>) => {
     try { await task() } catch (err) { notifyError(pushNotice, t(failKey), err); throw err }
@@ -196,7 +196,7 @@ export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: 
         </Stack>
       }
       overlays={
-        <ModelDetailDrawer provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDrawerOpen} onClose={nav.close} inline={inlineDrawer} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
+        <ModelDetailDialog provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDialogOpen} onClose={nav.close} inline={inlineDialog} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
       }
       customBody={!isProvidersTab ? <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsQuery} onResetSearch={() => setDefaultsQuery('')} /> : undefined}
       items={filteredProviders} getItemKey={(p) => p.id}

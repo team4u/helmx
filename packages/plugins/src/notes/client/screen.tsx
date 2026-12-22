@@ -22,7 +22,7 @@ import {
   DeleteFolderDialog, FolderNameDialog, MoveNoteDialog, RenameNoteDialog,
   type FolderDialogMode, type PendingDeleteFolder,
 } from './NoteOrganizeDialogs.tsx'
-import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
+import { VaultManagerDialog, type VaultDialogMode } from './VaultManagerDialog.tsx'
 import { isNoteSessionDirty } from './models.ts'
 import { useNotesLibraryModel, type NotesLibraryScreenProps } from './useNotesLibraryModel.ts'
 import {
@@ -51,7 +51,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const { hosted: screenHosted, mergedNavigation: mergedHostNavigation } = useScreenTabHost()
   const [externalChangesTab, setExternalChangesTab] = useState<string | null>(null)
   const [foldersPopoverOpen, setFoldersPopoverOpen] = useState(false)
-  const [vaultDrawerMode, setVaultDrawerMode] = useState<VaultDrawerMode>(null)
+  const [vaultDrawerMode, setVaultDialogMode] = useState<VaultDialogMode>(null)
   const [folderDialogMode, setFolderDialogMode] = useState<FolderDialogMode | null>(null)
   const [renameNoteTarget, setRenameNoteTarget] = useState<{ path: string; title: string } | null>(null)
   const [moveNoteTarget, setMoveNoteTarget] = useState<{ path: string; title: string } | null>(null)
@@ -228,8 +228,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     selectedPath: model.selectedPath, query: model.query, expandedDirs: model.expandedDirs,
     portalContainer,
     onSelectVault: store.selectVault,
-    onOpenLinkFolder: () => setVaultDrawerMode('link'),
-    onOpenManageVaults: () => setVaultDrawerMode('manage'),
+    onOpenLinkFolder: () => setVaultDialogMode('link'),
+    onOpenManageVaults: () => setVaultDialogMode('manage'),
     onQueryChange: store.setQuery, onSelectAllNotes: store.selectAllNotes,
     onToggleDir: store.toggleDir, onSelectFolder: store.selectFolder,
     onSelectNote: store.selectNote,
@@ -583,7 +583,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           description={model.pendingDelete !== null ? notesConfirmDeleteBody(model.pendingDelete.title, model.pendingDelete.path, model.locale) : ''}
           confirmText={t(NOTES_COPY.delete)} cancelText={t(NOTES_COPY.cancel)} danger
           pending={model.deleting || pendingDeleteAssets.status === 'loading'}
-          inline={props.inlineDrawer} onConfirm={store.confirmDelete} onCancel={() => store.requestDelete(null)}
+          inline={props.inlineDialog} onConfirm={store.confirmDelete} onCancel={() => store.requestDelete(null)}
         >
           {pendingDeleteAssets.status === 'loading' ? (
             <div className="notes-delete-assets-box flex-col gap-2">
@@ -630,7 +630,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           title={t(NOTES_COPY.discardChangesTitle)}
           description={t(NOTES_COPY.discardCloseBody)}
           confirmText={t(NOTES_COPY.discardChangesConfirm)} cancelText={t(NOTES_COPY.keepEditing)} danger
-          inline={props.inlineDrawer} onConfirm={store.confirmPendingClose} onCancel={store.cancelPendingClose}
+          inline={props.inlineDialog} onConfirm={store.confirmPendingClose} onCancel={store.cancelPendingClose}
         />
 
         <ConfirmDialog
@@ -638,31 +638,31 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onOpenChange={(open) => !open && store.cancelPendingReload()}
           title={t(NOTES_COPY.discardChangesTitle)} description={t(NOTES_COPY.discardReloadBody)}
           confirmText={t(NOTES_COPY.reloadFromDisk)} cancelText={t(NOTES_COPY.keepEditing)} danger
-          inline={props.inlineDrawer} onConfirm={store.confirmPendingReload} onCancel={store.cancelPendingReload}
+          inline={props.inlineDialog} onConfirm={store.confirmPendingReload} onCancel={store.cancelPendingReload}
         />
 
         <FolderNameDialog
-          mode={folderDialogMode} locale={model.locale} inline={props.inlineDrawer}
+          mode={folderDialogMode} locale={model.locale} inline={props.inlineDialog}
           onClose={() => setFolderDialogMode(null)} onCreateFolder={store.createFolder} onRenameFolder={store.renameFolder}
         />
         <RenameNoteDialog
-          target={renameNoteTarget} locale={model.locale} inline={props.inlineDrawer}
+          target={renameNoteTarget} locale={model.locale} inline={props.inlineDialog}
           onClose={() => setRenameNoteTarget(null)}
           onRenameNote={(notePath, title) => store.moveOrRenameNoteByPath(notePath, { title })}
         />
         <MoveNoteDialog
-          target={moveNoteTarget} folders={model.allFolders} locale={model.locale} inline={props.inlineDrawer}
+          target={moveNoteTarget} folders={model.allFolders} locale={model.locale} inline={props.inlineDialog}
           onClose={() => setMoveNoteTarget(null)} onCreateFolder={store.createFolder}
           onMoveNote={(notePath, destFolder) => store.moveOrRenameNoteByPath(notePath, { newFolder: destFolder })}
         />
         <DeleteFolderDialog
-          target={pendingDeleteFolder} locale={model.locale} inline={props.inlineDrawer} pending={deletingFolder}
+          target={pendingDeleteFolder} locale={model.locale} inline={props.inlineDialog} pending={deletingFolder}
           onClose={() => setPendingDeleteFolder(null)}
           onConfirm={(folderPath, opts) => void handleConfirmDeleteFolder(folderPath, opts)}
         />
-        <VaultManagerDrawer
+        <VaultManagerDialog
           mode={vaultDrawerMode} locale={model.locale} vaults={model.vaults} activeVaultId={model.activeVaultId}
-          inline={props.inlineDrawer} onClose={() => setVaultDrawerMode(null)} onSwitchMode={setVaultDrawerMode}
+          inline={props.inlineDialog} onClose={() => setVaultDialogMode(null)} onSwitchMode={setVaultDialogMode}
           onSelectVault={store.selectVault} onAddVault={store.addVault} onRenameVault={store.renameVault}
           onToggleAutoCommit={store.setVaultAutoCommit} onRemoveVault={store.removeVault}
         />
@@ -674,7 +674,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           selectedRev={historyDrawer.selectedRev} selectedContent={historyDrawer.selectedContent}
           currentContent={historyDrawer.currentContent} loadingHistory={historyDrawer.loadingHistory}
           loadingRevision={historyDrawer.loadingRevision} restoring={historyDrawer.restoring}
-          error={historyDrawer.error} inline={props.inlineDrawer}
+          error={historyDrawer.error} inline={props.inlineDialog}
           onSelectRev={store.selectHistoryRev} onInitGit={store.initHistoryGit} onRestore={store.restoreHistoryRev}
         />
       </div>

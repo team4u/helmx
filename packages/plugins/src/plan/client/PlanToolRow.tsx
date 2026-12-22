@@ -76,12 +76,12 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
   return (
     <TimelineRow
       title={toolTitle}
-      icon={isRunning ? 'loader' : isError ? 'x' : props.toolName === PLAN_TOOL_SAVE ? 'save' : 'list-tree'}
-      spinning={isRunning}
+      icon={isError ? 'x' : isRunning ? 'loader' : props.toolName === PLAN_TOOL_SAVE ? 'save' : 'list-tree'}
+      spinning={isRunning && !isError}
       error={isError}
       errorLabel={failedLabel}
       summary={summary}
-      disclosure={props.disclosure}
+      detail={props.detail}
       navigation={{ label: ariaLabel, onClick: () => ctx.openWorkbench(PLAN_PANEL_ID) }}
       actions={
         handoffConversationId !== undefined ? (
