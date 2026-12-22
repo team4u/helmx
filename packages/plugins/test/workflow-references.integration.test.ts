@@ -169,6 +169,25 @@ return args`, overwrite: true })
   assert.deepEqual(await runs(rejectId), [])
 })
 
+test('approved and standalone runs fill defaults from the same local schema references', async (t) => {
+  const { action, conversations, newConversation, runs, inspect, onlyAsk, answer, submitRun } = await fixture(t)
+  await action('save', { script: `export const meta = {
+    name: 'alpha', description: 'Local schema reference fixture', inputSchema: {
+      type: 'object', $defs: { count: { type: 'integer', default: 3 } },
+      properties: { count: { $ref: '#/$defs/count' } }, required: ['count'], additionalProperties: false,
+    },
+  }\nreturn args`, overwrite: true })
+  const id = await newConversation()
+  await submitRun(id, 'run', { reference: 'alpha', wait: true })
+  const ask = await onlyAsk(id)
+  assert.deepEqual(ask.initialValues, { count: 3 })
+  await answer(ask, 'run')
+  await conversations.waitForIdle(id)
+  const approved = await inspect((await runs(id))[0]!.id)
+  const standalone = (await action('run', { name: 'alpha', wait: true })) as { run: WorkflowRunSummary }
+  assert.deepEqual([approved.result, standalone.run.result], [{ count: 3 }, { count: 3 }])
+})
+
 test('a workflow without an input schema preserves non-object arguments in approval', async (t) => {
   const { action, conversations, newConversation, runs, inspect, onlyAsk, answer, submitRun } = await fixture(t)
   await action('save', { script: 'export const meta = { name: "alpha", description: "JSON argument fixture" }\nreturn args', overwrite: true })

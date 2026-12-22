@@ -7,12 +7,13 @@ import type * as React from 'react'
 import type { AskAnswers, AskKind, AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import { schemaFormErrorsFrom } from '@helmx/protocol/browser'
 import type { AskDisplayField, AskDisplaySpec } from './ask-dock/schema-model.js'
-import { coreRpc } from '../lib/api.js'
+import { ApiClientError, coreRpc } from '../lib/api.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
-import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-context.js'
+import { HelmxExternalStoreContext, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
 import { hasAnyOpenOverlay, isEditableShortcutTarget } from '../shell/shortcuts-model.js'
 import { collectSubtreeIds } from './ancestry-model.js'
@@ -290,6 +291,8 @@ export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusR
   ask: AskSpec; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void
 }): AskCardSubmission {
   const mountedRef = useRef(true)
+  const { pushNotice } = useStoreActions()
+  const { t } = useWebLocale()
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   const [submitting, setSubmitting] = useState<AskSubmitting>(null)
   const submittingRef = useRef<AskSubmitting>(submitting); submittingRef.current = submitting
@@ -314,6 +317,9 @@ export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusR
       if (kind === 'answer' && meta !== undefined && c?.status === 409 && (c.code === 'ask_state_conflict' || c.code === 'ask_already_settled')) {
         if (askSnapRef.current.askId === meta.askId && askSnapRef.current.expectedStateSeq === meta.expectedStateSeq) submitLockedRef.current = true
         if (mountedRef.current) setConflictLock(meta)
+        if (err instanceof ApiClientError && err.code === 'ask_state_conflict' && err.details?.['status'] === 'superseded') {
+          pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') })
+        }
       }
       if (mountedRef.current) {
         setError(err instanceof Error ? err.message : String(err))
@@ -323,7 +329,7 @@ export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusR
       submittingRef.current = null
       if (mountedRef.current) setSubmitting(null)
     }
-  }, [formRef, hasNextPendingAsk, onFocusReturn])
+  }, [formRef, hasNextPendingAsk, onFocusReturn, pushNotice, t])
 
   const submitAnswers = useCallback((payload: AskAnswers, decision?: string): Promise<void> => {
     if (submitLockedRef.current) return Promise.resolve()

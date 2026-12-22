@@ -195,6 +195,23 @@ describe('ask-dock', () => {
     assert.deepEqual([first.querySelector<HTMLButtonElement>('.ask-dock-submit-btn')?.disabled, first.querySelector<HTMLButtonElement>('.ask-dock-cancel-btn')?.disabled], [true, false])
   })
 
+  test('a superseded submission surfaces the outcome after the pending card disappears', async () => {
+    const reply = deferred<void>()
+    const store = makeStore({ locale: 'zh-CN', pendingAsks: [pendingAsks[0]!] })
+    fetchStub = stubFetchJson([{ match: '/api/asks/ask-root/answer', method: 'POST', respond: async () => {
+      await reply.promise
+      return jsonOk({ error: { code: 'ask_state_conflict', message: 'Stale state', details: { status: 'superseded' } } }, 409)
+    } }], { fallback: [] })
+    await renderAskDock(store, 1)
+    await actType(activeCard().querySelector<HTMLInputElement>('input.input'), 'an answer')
+    await actClick(activeCard().querySelector('.ask-dock-submit-btn'))
+    assert.equal(posts().length, 1)
+    await act(async () => { store.updateLive((snapshot) => ({ ...snapshot, pendingAsks: [] })) })
+    assert.equal(cards().length, 0)
+    await act(async () => { reply.resolve(); await settle(10) })
+    assert.ok(store.getSnapshot().notices.some((notice) => notice.title === '请求已失效，本次答复未生效。'))
+  })
+
   test('shared SchemaForm keeps native defaults and user input through field errors, and refusal skips required values', async () => {
     fetchStub = stubFetchJson([{
       match: '/api/asks/schema/answer', method: 'POST', respond: (call: RecordedFetchCall) => {

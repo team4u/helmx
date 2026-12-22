@@ -5,7 +5,7 @@
 import { availableParallelism } from 'node:os'
 import { Script } from 'node:vm'
 import {
-  activeSchemaFieldBranch, agentTypeSyntaxError, assertJsonSafe, assertSchemaCompilable, compileValidator, definePlainJsonProperty,
+  activeSchemaFieldBranch, agentTypeSyntaxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, definePlainJsonProperty,
   ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, formatValidationIssues, FORBIDDEN_JSON_KEY_SET, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
   readSchemaFieldCondition, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, validateOrThrow, type JsonSchema, type SchemaFormInputIssue,
 } from '@helmx/protocol'
@@ -56,46 +56,6 @@ export function omitUndefined<T extends object>(obj: T): T {
 const hasDefault = (prop: Record<string, unknown>): boolean =>
   Object.hasOwn(prop, 'default') && prop['default'] !== undefined
 
-/**
- * 按属性子 Schema 为一个已有值补全嵌套 `default`：对象按 `properties` 递归；数组只对已存在的对象元素按 `items.properties`
- * 逐个补全，非对象元素原样保留。绝不凭空实例化可选子对象或新增数组元素——调用方没给的结构不会被制造出来。
- */
-function completeNestedDefaults(rawProp: Record<string, unknown>, value: unknown, visited: Set<object>): unknown {
-  if (isPlainObject(value) && isPlainObject(rawProp['properties'])) return applyObjectSchemaDefaults(rawProp, value, visited)
-  const itemSchema = rawProp['items']
-  if (Array.isArray(value) && isPlainObject(itemSchema) && isPlainObject(itemSchema['properties'])) {
-    return value.map((item) => (isPlainObject(item) ? applyObjectSchemaDefaults(itemSchema, item, visited) : item))
-  }
-  return value
-}
-
-function applyObjectSchemaDefaults(
-  schemaNode: Record<string, unknown>,
-  value: Record<string, unknown>,
-  visited = new Set<object>(),
-): Record<string, unknown> {
-  const properties = schemaNode['properties']
-  if (!isPlainObject(properties) || visited.has(schemaNode)) return { ...value }
-  visited.add(schemaNode)
-  try {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value)) definePlainJsonProperty(out, k, v)
-    const forbidden = inactiveFields(schemaNode, out)
-    for (const [key, rawProp] of Object.entries(properties)) {
-      if (!isPlainObject(rawProp) || forbidden?.has(key)) continue
-      if (Object.hasOwn(out, key) && out[key] !== undefined) {
-        const completed = completeNestedDefaults(rawProp, out[key], visited)
-        if (completed !== out[key]) definePlainJsonProperty(out, key, completed)
-      } else if (hasDefault(rawProp)) {
-        definePlainJsonProperty(out, key, completeNestedDefaults(rawProp, assertJsonSafe(rawProp['default'], { path: 'default' }), visited))
-      }
-    }
-    return out
-  } finally {
-    visited.delete(schemaNode)
-  }
-}
-
 function validateSchemaPropertyDefaults(
   root: Record<string, unknown>,
   schemaNode: Record<string, unknown>,
@@ -119,10 +79,11 @@ function validateSchemaPropertyDefaults(
       }
       if (!hasDefault(rawProp)) continue
       let candidate: unknown
-      try { candidate = assertJsonSafe(rawProp['default'], { path: `${propPath}.default` }) }
-      catch (error) { return `${propPath}.default is not JSON-safe: ${errorMessageOf(error)}` }
-      candidate = completeNestedDefaults(rawProp, candidate, new Set())
-      const formIssue = schemaFormInputIssues(rawProp, candidate)[0]
+      try {
+        const jsonDefault = assertJsonSafe(rawProp['default'], { path: `${propPath}.default` })
+        candidate = applySchemaDefaults(rawProp, jsonDefault, undefined, root)
+      } catch (error) { return `${propPath}.default could not be applied: ${errorMessageOf(error)}` }
+      const formIssue = schemaFormInputIssues(rawProp, candidate, root)[0]
       if (formIssue) return `${propPath}.default${formIssue.instancePath} ${formIssue.message}`
       const subSchema: Record<string, unknown> = { ...rawProp }
       if (rootDefs !== undefined && !Object.hasOwn(subSchema, '$defs')) subSchema['$defs'] = rootDefs
@@ -210,7 +171,12 @@ export function validateWorkflowInputArgs(
   const compiled = compileWorkflowObjectSchema(schema, 'meta.inputSchema')
   if (!compiled.ok) return compiled
   const raw = args === undefined ? {} : args
-  const candidate = options?.applyDefaults !== false && isPlainObject(raw) ? applyObjectSchemaDefaults(schema, raw) : raw
+  let candidate: unknown = raw
+  try {
+    if (options?.applyDefaults !== false && isPlainObject(raw)) candidate = applySchemaDefaults(schema, raw)
+  } catch (error) {
+    return { ok: false, message: errorMessageOf(error) }
+  }
   const errors = schemaFormInputIssues(schema, candidate)
   if (errors.length > 0) return {
     ok: false, errors,
