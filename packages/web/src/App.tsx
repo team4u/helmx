@@ -471,8 +471,11 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
   useIsomorphicLayoutEffect(() => {
-    if (shellEl && toastPortalHost && !isMobileDrawerOpen && toastPortalHost.parentElement !== shellEl) shellEl.appendChild(toastPortalHost)
-  }, [shellEl, toastPortalHost, isMobileDrawerOpen])
+    const container = rightStageOverlay ?? shellEl
+    if (container && toastPortalHost && !isMobileDrawerOpen && toastPortalHost.parentElement !== container) {
+      container.appendChild(toastPortalHost)
+    }
+  }, [shellEl, toastPortalHost, isMobileDrawerOpen, rightStageOverlay])
   useEffect(() => () => { toastPortalHost?.remove() }, [toastPortalHost])
   useToastAnchor({ shell: shellEl, host: toastPortalHost, drawerOpen: isMobileDrawerOpen, rightOverlay: rightStageOverlay })
 

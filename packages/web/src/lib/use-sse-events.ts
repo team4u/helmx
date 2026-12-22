@@ -290,7 +290,7 @@ function dispatchFrameSideEffects(
       sseConnected: auth.sseConnected,
       pageActive: isPageActive(),
     })
-    if (plan.toast !== null) store.pushNotice(plan.toast)
+    if (plan.toast !== null) store.pushNotice({ ...plan.toast, source: 'event' })
     if (plan.browserNotification !== null) {
       const { title, body, tag, url, target } = plan.browserNotification
       showBrowserNotification({

@@ -93,6 +93,8 @@ export interface ToastNotice
   target?: ResolvedTarget
   action?: ToastNoticeAction
   durationMs?: number
+  success?: boolean
+  source?: 'plugin' | 'event'
 }
 
 export const matchesUiScope = (conv: ConversationScopeTarget | undefined, scope: ConversationScope | undefined): boolean =>

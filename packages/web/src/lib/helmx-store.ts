@@ -67,7 +67,6 @@ import {
   deriveNextNavPatch,
   deriveNextPrefsPatch,
   EMPTY_PENDING_ASKS,
-  ESC_ABORT_NOTICE_ID,
   type HelmxZustandState,
   type HelmxZustandStore,
 } from './store/zustand-state.js'
@@ -95,6 +94,7 @@ import {
   type ThemePreference,
   type ToastNotice,
 } from './types.js'
+import { isBriefNotice, shouldReplaceNotice } from './toast-notice-model.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
 import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
 
@@ -105,6 +105,7 @@ export type {
 }
 
 const INFO_NOTICE_DURATION_MS = 6000
+const BRIEF_NOTICE_DURATION_MS = 2500
 const NOTICE_RESUME_GRACE_MS = 800
 const MISSING_PLUGIN_DOC = Symbol('missing-plugin-doc')
 
@@ -122,6 +123,7 @@ export class HelmxExternalStore {
   private readonly bootInitialLocation: WorkspaceLocationState
   private readonly bootNeedsHomeLanding: boolean
   private readonly infoNoticeDurationMs: number
+  private readonly briefNoticeDurationMs: number
   private readonly cache: StoreCacheRetentionController
   private readonly workspaceTabs: StoreWorkspaceTabsController
   private readonly detailListenerCounts = new Map<number, number>()
@@ -159,6 +161,7 @@ export class HelmxExternalStore {
     this.bootInitialLocation = bootLocation
     this.bootNeedsHomeLanding = options?.needsHomeLanding ?? false
     this.infoNoticeDurationMs = options?.infoNoticeDurationMs ?? INFO_NOTICE_DURATION_MS
+    this.briefNoticeDurationMs = options?.infoNoticeDurationMs ?? BRIEF_NOTICE_DURATION_MS
 
     const bootScene = loadWorkspaceScene(this.uiState)
     const initialUiPreferences = loadCachedUiPreferences(this.uiState)
@@ -407,7 +410,12 @@ export class HelmxExternalStore {
   setNotices = (u: StoreUpdater<ToastNotice[]>): void => {
     const prev = this.getStateInternal().notices
     const next = applyUpdater(prev, u)
-    if (next !== prev) this.commitInternal({ notices: next })
+    if (next === prev) return
+    const retainedIds = new Set(next.map((notice) => notice.id))
+    for (const id of this.noticeTimers.keys()) {
+      if (!retainedIds.has(id)) this.clearNoticeTimer(id)
+    }
+    this.commitInternal({ notices: next })
   }
 
   settleHomeLanding = (): void => {
@@ -515,39 +523,37 @@ export class HelmxExternalStore {
     for (const e of this.noticeTimers.values()) if (e.timer) clearTimeout(e.timer)
     this.noticeTimers.clear()
   }
-  private scheduleNoticeTimer(id: string, delayMs: number): void {
-    this.clearNoticeTimer(id)
-    const entry: NoticeTimerEntry = { timer: null, remainingMs: delayMs, startedAt: Date.now() }
-    const timer = setTimeout(() => { this.noticeTimers.delete(id); this.dismissNotice(id) }, delayMs)
-    ;(timer as unknown as { unref?: () => void }).unref?.()
-    entry.timer = timer
-    this.noticeTimers.set(id, entry)
-  }
   dismissNotice = (id: string): void => {
-    this.clearNoticeTimer(id)
-    if (this.getStateInternal().notices.some((n) => n.id === id)) this.setNotices((prev) => prev.filter((n) => n.id !== id))
+    if (this.getNotices().some((notice) => notice.id === id)) {
+      this.setNotices((prev) => prev.filter((notice) => notice.id !== id))
+    }
   }
   pauseNoticeTimer = (id: string): void => {
     const entry = this.noticeTimers.get(id)
-    if (!entry?.timer) return
+    if (entry?.timer == null || entry.startedAt === null) return
     clearTimeout(entry.timer)
-    entry.timer = null
-    const elapsed = entry.startedAt !== null ? Math.max(0, Date.now() - entry.startedAt) : 0
-    entry.remainingMs = Math.max(Math.min(this.infoNoticeDurationMs, NOTICE_RESUME_GRACE_MS), entry.remainingMs - elapsed)
+    const elapsed = Math.max(0, Date.now() - entry.startedAt)
+    entry.remainingMs = Math.max(Math.min(entry.remainingMs, NOTICE_RESUME_GRACE_MS), entry.remainingMs - elapsed)
     entry.startedAt = null
+    entry.timer = null
   }
   resumeNoticeTimer = (id: string): void => {
     const entry = this.noticeTimers.get(id)
-    if (!entry || entry.timer !== null) return
-    if (!this.getStateInternal().notices.some((n) => n.id === id)) { this.noticeTimers.delete(id); return }
-    this.scheduleNoticeTimer(id, entry.remainingMs)
+    if (entry === undefined || entry.timer !== null) return
+    entry.startedAt = Date.now()
+    entry.timer = setTimeout(() => this.dismissNotice(id), entry.remainingMs)
+    ;(entry.timer as unknown as { unref?: () => void }).unref?.()
   }
   pushNotice = (notice: Omit<ToastNotice, 'id' | 'createdAt'>): void => {
     const id = `notice-${++this.noticeSequence}`
-    const isDup = (e: ToastNotice): boolean => (notice.tag !== undefined && e.tag === notice.tag) || (e.title === notice.title && e.body === notice.body)
-    for (const existing of this.getStateInternal().notices) if (isDup(existing)) this.clearNoticeTimer(existing.id)
-    this.setNotices((prev) => [...prev.filter((item) => !isDup(item)), { ...notice, id, createdAt: Date.now() }])
-    if (notice.level === 'info') this.scheduleNoticeTimer(id, notice.durationMs ?? this.infoNoticeDurationMs)
+    if (notice.level === 'info') {
+      const duration = isBriefNotice(notice) ? this.briefNoticeDurationMs : this.infoNoticeDurationMs
+      this.noticeTimers.set(id, { timer: null, remainingMs: notice.durationMs ?? duration, startedAt: null })
+    }
+    this.setNotices((prev) => [
+      ...prev.filter((existing) => !shouldReplaceNotice(existing, notice)),
+      { ...notice, id, createdAt: Date.now() },
+    ])
   }
 
   // Auth & Logout
@@ -617,9 +623,7 @@ export class HelmxExternalStore {
       this.cache.clearWindowTracking()
       this.setConversationArtifacts({})
       this.setLoadErrors({})
-      if (this.getStateInternal().notices.some((i) => i.id === ESC_ABORT_NOTICE_ID)) {
-        this.setNotices((prev) => prev.filter((i) => i.id !== ESC_ABORT_NOTICE_ID))
-      }
+      this.setNotices([])
       this.patchCatalog({
         profilesLoaded: false, assetsLoaded: false, profiles: [], models: [], modelDefaults: {},
         providers: [], credentials: [], skills: [], actions: [], pluginConfigCatalog: [], templates: [],

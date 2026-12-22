@@ -126,4 +126,22 @@ describe('notice-delivery-model', () => {
       store.dispose()
     }
   })
+
+  it('keeps distinct actions and destinations while coalescing exact repeated feedback', () => {
+    const store = new HelmxExternalStore({ primaryTarget: { kind: 'overview' }, rightFrame: null, activeModal: null })
+    try {
+      const feedback = { type: 'notification', level: 'info', title: 'Copied' } as const
+      store.pushNotice(feedback)
+      store.pushNotice(feedback)
+      store.pushNotice({ ...feedback, source: 'event' })
+      for (const entryId of [1, 2]) {
+        store.pushNotice({ ...feedback, title: 'View entry', tag: 'entry', target: { kind: 'conversation', conversationId: 10, entryId } })
+      }
+      assert.equal(store.getNotices().length, 4)
+      assert.deepEqual(store.getNotices().map((notice) => notice.target), [undefined, undefined,
+        { kind: 'conversation', conversationId: 10, entryId: 1 }, { kind: 'conversation', conversationId: 10, entryId: 2 }])
+    } finally {
+      store.dispose()
+    }
+  })
 })

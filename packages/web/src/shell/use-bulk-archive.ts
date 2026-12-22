@@ -5,7 +5,6 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { HelmxExternalStoreContext } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
 import {
-  ARCHIVE_BATCH_NOTICE_TAG,
   archiveBatchNotice,
   patchConversationsArchivedDetailed,
   resolveUndoSnapshot,
@@ -61,7 +60,6 @@ export function useBulkArchive({
         outcome.fulfilled > 0 && succeeded.length > 0
           ? {
               label: t('common.undo'),
-              icon: 'rotate-ccw',
               onAction: async () => {
                 if (undone) return
                 undone = true
@@ -79,7 +77,6 @@ export function useBulkArchive({
                   pushNotice({
                     type: 'notification',
                     level: 'warning',
-                    tag: ARCHIVE_BATCH_NOTICE_TAG,
                     title: t('shell.archive.undoMissingTitle'),
                     body: t('shell.archive.undoBatchNothingLeft'),
                   })
@@ -89,8 +86,11 @@ export function useBulkArchive({
                 const base = archiveBatchNotice(!targetArchived, undoRes.outcome, t)
                 pushNotice({
                   ...base,
-                  tag: ARCHIVE_BATCH_NOTICE_TAG,
-                  body: base.body + (skipped > 0 ? t('shell.archive.undoBatchSkippedSuffix', { skipped }) : ''),
+                  ...(skipped > 0 ? {
+                    body: base.body
+                      ? base.body + t('shell.archive.undoBatchSkippedSuffix', { skipped })
+                      : t('shell.archive.undoBatchSkipped', { skipped }),
+                  } : {}),
                 })
               },
             }

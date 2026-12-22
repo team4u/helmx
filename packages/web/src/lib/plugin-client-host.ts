@@ -179,6 +179,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         type: 'notification',
         level: tone === 'warning' ? 'warning' : tone === 'error' ? 'error' : 'info',
         title: message,
+        source: 'plugin',
         ...(opts?.body !== undefined ? { body: opts.body } : {}),
         ...(opts?.view !== undefined ? { view: opts.view } : {}),
         ...(opts?.tag !== undefined ? { tag: opts.tag } : {}),

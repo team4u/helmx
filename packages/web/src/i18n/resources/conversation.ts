@@ -467,8 +467,6 @@ export const conversationMessages = defineMessages({
   'conv.workbench.noActiveConversation': ['No active conversation context', '无活跃会话上下文'],
   'conv.workbench.panelLabel': ['Workbench {label}', '工作台 {label}'],
   'conv.workbench.tabUnavailable': ['Workbench tab missing or unavailable for this conversation', '工作台页签不存在或对当前会话不可用'],
-  'conv.row.archivedBody': ['Conversation #{id} moved to the Archived group in the sidebar', '会话 #{id} 已移入侧栏「已归档」分组'],
-  'conv.row.restoredBody': ['Conversation #{id} restored to the agent list', '会话 #{id} 已恢复至智能体列表'],
   'conv.row.archiveFailed': ['Failed to archive conversation', '归档会话失败'],
   'conv.row.restoreFailed': ['Failed to restore conversation', '恢复会话失败'],
   'conv.row.errorBody': ['Conversation #{id}: {error}', '会话 #{id}：{error}'],

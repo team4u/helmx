@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Button, HelmxIcon, IconButton } from '@helmx/ui'
+import { Button, HelmxIcon, IconButton, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
+import { isBriefNotice, selectVisibleNotices } from '../lib/toast-notice-model.js'
+import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   useAuthenticated,
   useConversations,
@@ -57,8 +59,6 @@ function isDocumentRootEventTarget(target: EventTarget | null): boolean {
   )
 }
 
-const MAX_VISIBLE_TOASTS = 4
-
 function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) {
   const authenticated = useAuthenticated()
   const conversations = useConversations()
@@ -76,16 +76,50 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
   const { t } = useWebLocale()
   const [pendingActionIds, setPendingActionIds] = useState<ReadonlySet<string>>(() => new Set())
   const pendingActionIdsRef = useRef<Set<string>>(new Set())
-  const hoveredNoticeIdsRef = useRef<Set<string>>(new Set())
+  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [deferredIds, setDeferredIds] = useState<readonly string[]>([])
   const overlayRef = useRef<HTMLDivElement | null>(null)
-
+  const runningTimersRef = useRef(new Set<string>())
+  const lastExternalFocus = useRef<HTMLElement | null>(null)
+  const overflowRef = useRef<HTMLButtonElement | null>(null)
+  const isMobile = useIsMobileViewport()
+  const engagedIds = useMemo(() => {
+    const ids = new Set(pendingActionIds)
+    if (hoveredId !== null) ids.add(hoveredId)
+    if (focusedId !== null) ids.add(focusedId)
+    return ids
+  }, [pendingActionIds, hoveredId, focusedId])
   const visibleNotices = useMemo(
-    () =>
-      (notices.length > MAX_VISIBLE_TOASTS ? notices.slice(-MAX_VISIBLE_TOASTS) : notices)
-        .slice()
-        .reverse(),
-    [notices],
+    () => selectVisibleNotices(notices, isMobile ? 1 : 2, engagedIds, deferredIds),
+    [notices, isMobile, engagedIds, deferredIds],
   )
+  const queuedCount = notices.length - visibleNotices.length
+
+  useIsomorphicLayoutEffect(() => {
+    const visible = new Set(visibleNotices.map(({ id }) => id))
+    const next = new Set(visibleNotices.filter(({ id }) => !engagedIds.has(id)).map(({ id }) => id))
+    if (hoveredId !== null && !visible.has(hoveredId)) setHoveredId(null)
+    if (focusedId !== null && !visible.has(focusedId)) setFocusedId(null)
+    for (const id of runningTimersRef.current) {
+      if (!next.has(id)) pauseNoticeTimer(id)
+    }
+    for (const id of next) resumeNoticeTimer(id)
+    runningTimersRef.current = next
+  }, [visibleNotices, engagedIds, focusedId, hoveredId, pauseNoticeTimer, resumeNoticeTimer])
+
+  useIsomorphicLayoutEffect(() => () => {
+    for (const id of runningTimersRef.current) pauseNoticeTimer(id)
+    runningTimersRef.current.clear()
+  }, [pauseNoticeTimer])
+
+  const cycleNotices = () => {
+    const visibleIds = new Set(visibleNotices.map(({ id }) => id))
+    const present = new Set(notices.map(({ id }) => id))
+    overflowRef.current?.focus({ preventScroll: true })
+    setHoveredId(null)
+    setDeferredIds([...deferredIds.filter((id) => present.has(id) && !visibleIds.has(id)), ...visibleIds])
+  }
 
   const dismissDocRefs = useMemo(
     () =>
@@ -111,58 +145,32 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
     }
   }, [authenticated, dismissDocRefs, pluginDocs, ensurePluginDoc])
 
-  const isNoticeHoveredOrFocused = useCallback((noticeId: string): boolean => {
-    if (hoveredNoticeIdsRef.current.has(noticeId)) return true
-    const overlay = overlayRef.current
-    if (typeof document === 'undefined' || overlay === null) return false
-    const active = document.activeElement
-    if (!(active instanceof Node)) return false
-    for (const candidate of overlay.querySelectorAll<HTMLElement>('.toast-item[data-notice-id]')) {
-      if (candidate.getAttribute('data-notice-id') === noticeId) {
-        return candidate.contains(active)
-      }
+  const returnFocus = useCallback(() => {
+    const enclosingDialog = overlayRef.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')
+    if (enclosingDialog && !enclosingDialog.hasAttribute('inert') && enclosingDialog.getAttribute('aria-hidden') !== 'true') {
+      enclosingDialog.focus({ preventScroll: true })
+    } else if (lastExternalFocus.current?.isConnected) {
+      lastExternalFocus.current.focus({ preventScroll: true })
     }
-    return false
   }, [])
 
-  useEffect(() => {
-    const present = new Set(notices.map((n) => n.id))
-    for (const id of hoveredNoticeIdsRef.current) {
-      if (!present.has(id)) hoveredNoticeIdsRef.current.delete(id)
-    }
-  }, [notices])
+  const trackOverflow = useCallback((node: HTMLButtonElement | null) => {
+    const previous = overflowRef.current
+    overflowRef.current = node
+    if (previous !== null && previous === document.activeElement && node === null) returnFocus()
+  }, [returnFocus])
 
   const dismissWithFocusReturn = useCallback(
     (noticeId: string, toastItem?: HTMLElement | null): void => {
-      hoveredNoticeIdsRef.current.delete(noticeId)
+      setHoveredId((id) => id === noticeId ? null : id)
+      setFocusedId((id) => id === noticeId ? null : id)
       const overlay = overlayRef.current
-      if (typeof document !== 'undefined' && overlay !== null) {
-        const active = document.activeElement
-        let item = toastItem ?? null
-        if (item === null) {
-          for (const candidate of overlay.querySelectorAll<HTMLElement>('.toast-item[data-notice-id]')) {
-            if (candidate.getAttribute('data-notice-id') === noticeId) {
-              item = candidate
-              break
-            }
-          }
-        }
-        const activeInsideItem =
-          item !== null && active instanceof Node && item.contains(active)
-        if (activeInsideItem) {
-          const enclosingDialog = overlay.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')
-          if (
-            enclosingDialog !== null &&
-            !enclosingDialog.hasAttribute('inert') &&
-            enclosingDialog.getAttribute('aria-hidden') !== 'true'
-          ) {
-            enclosingDialog.focus({ preventScroll: true })
-          }
-        }
-      }
+      const item = toastItem ?? Array.from(overlay?.querySelectorAll<HTMLElement>('.toast-item') ?? [])
+        .find((candidate) => candidate.dataset.noticeId === noticeId)
+      if (item?.contains(document.activeElement)) returnFocus()
       dismissNotice(noticeId)
     },
-    [dismissNotice],
+    [dismissNotice, returnFocus],
   )
 
   // Window-capture Escape priority: when focus or target is inside a toast item (including inside
@@ -223,8 +231,6 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
       await action.onAction()
       if (action.dismissOnClick !== false) {
         dismissWithFocusReturn(notice.id)
-      } else {
-        resumeNoticeTimer(notice.id)
       }
     } catch (err) {
       dismissWithFocusReturn(notice.id)
@@ -258,8 +264,6 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
       })
       if (ok) {
         dismissWithFocusReturn(notice.id)
-      } else if (!isNoticeHoveredOrFocused(notice.id)) {
-        resumeNoticeTimer(notice.id)
       }
     } finally {
       pendingActionIdsRef.current.delete(notice.id)
@@ -276,15 +280,19 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
       aria-live="polite"
       aria-label={t('shell.toast.region')}
       onKeyDown={handleOverlayKeyDown}
+      onFocus={(event) => {
+        const previous = event.relatedTarget
+        if (previous instanceof HTMLElement && !event.currentTarget.contains(previous)) lastExternalFocus.current = previous
+      }}
     >
       {visibleNotices.map((n) => {
         const hasBody = Boolean(n.body?.trim())
-        const isCompact = !hasBody
-        const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : 'info'
+        const isBrief = isBriefNotice(n)
+        const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : n.success ? 'check' : 'info'
         const isActionPending = pendingActionIds.has(n.id)
         const customActionButton = n.action ? (
           <Button
-            variant="secondary"
+            variant="inline"
             size="xs"
             icon={n.action.icon}
             pending={isActionPending}
@@ -307,7 +315,7 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
         const dismissIndicatorButton =
           dismissIndicatorAction !== null ? (
             <Button
-              variant="secondary"
+              variant="inline"
               size="xs"
               icon={<HelmxIcon name="check" size={11} />}
               pending={isActionPending}
@@ -324,7 +332,7 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
         const actionTarget = resolveNoticeTarget(n, conversations)
         const viewButton = actionTarget ? (
           <Button
-            variant="secondary"
+            variant="inline"
             size="xs"
             className="toast-action-btn"
             disabled={isActionPending}
@@ -337,8 +345,9 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             <HelmxIcon name="arrow-right" size={11} />
           </Button>
         ) : null
-        const actionsNode =
-          customActionButton !== null || dismissIndicatorButton !== null || viewButton !== null ? (
+        const actionCount = [customActionButton, dismissIndicatorButton, viewButton].filter(Boolean).length
+        const isCompact = n.level === 'info' && !hasBody && actionCount <= 1
+        const actionsNode = actionCount > 0 ? (
             <>
               {customActionButton}
               {dismissIndicatorButton}
@@ -355,18 +364,12 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             data-swipe-ignore="true"
             role={n.level === 'error' ? 'alert' : 'status'}
             className="toast-item"
-            onMouseEnter={() => {
-              hoveredNoticeIdsRef.current.add(n.id)
-              pauseNoticeTimer(n.id)
-            }}
-            onMouseLeave={() => {
-              hoveredNoticeIdsRef.current.delete(n.id)
-              if (!pendingActionIdsRef.current.has(n.id)) resumeNoticeTimer(n.id)
-            }}
-            onFocus={() => pauseNoticeTimer(n.id)}
+            onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHoveredId(n.id) }}
+            onPointerLeave={() => setHoveredId((id) => id === n.id ? null : id)}
+            onFocus={() => setFocusedId(n.id)}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                if (!pendingActionIdsRef.current.has(n.id)) resumeNoticeTimer(n.id)
+                setFocusedId((id) => id === n.id ? null : id)
               }
             }}
             onKeyDown={(event) => {
@@ -382,29 +385,46 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
               }
             }}
           >
-            <span className="toast-icon" aria-hidden="true">
-              <HelmxIcon name={iconName} size={14} />
-            </span>
+            {(!isCompact || actionsNode === null) && (
+              <span className="toast-icon" aria-hidden="true">
+                <HelmxIcon name={iconName} size={14} />
+              </span>
+            )}
             <div className="toast-content">
               <div className="toast-title">{n.title}</div>
               {hasBody && <div className="toast-body">{n.body}</div>}
               {!isCompact && actionsNode && <div className="toast-actions">{actionsNode}</div>}
             </div>
-            {isCompact && actionsNode ? <div className="toast-trailing">{actionsNode}</div> : null}
-            <IconButton
-              variant="ghost"
-              size="xs"
-              className="toast-close-btn"
-              icon="x"
-              disabled={isActionPending}
-              aria-label={t('shell.toast.dismiss')}
-              onClick={(event) => {
-                dismissWithFocusReturn(n.id, event.currentTarget.closest<HTMLElement>('.toast-item[data-notice-id]'))
-              }}
-            />
+            {isCompact && actionsNode && <div className="toast-trailing">{actionsNode}</div>}
+            {!isBrief && (
+              <IconButton
+                variant="ghost"
+                size="xs"
+                className="toast-close-btn"
+                icon={<HelmxIcon name="x" size={14} />}
+                disabled={isActionPending}
+                aria-label={t('shell.toast.dismiss')}
+                onClick={(event) => {
+                  dismissWithFocusReturn(n.id, event.currentTarget.closest<HTMLElement>('.toast-item[data-notice-id]'))
+                }}
+              />
+            )}
           </div>
         )
       })}
+      {queuedCount > 0 && (
+        <Button
+          ref={trackOverflow}
+          variant="secondary"
+          size="sm"
+          className="toast-overflow-btn"
+          data-swipe-ignore="true"
+          icon={<HelmxIcon name="chevron-right" size={12} />}
+          onClick={cycleNotices}
+        >
+          {t('shell.toast.more', { count: queuedCount })}
+        </Button>
+      )}
     </div>
   )
 }

@@ -68,7 +68,7 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
       await actClick(batchBarBtn(container, 'Archive (2)')!)
       await overviewSettle()
       assert.deepEqual(stub.patches.map((p) => p.id).sort(), [1, 2])
-      assert.ok(stub.patches.every((p) => p.tags?.includes(ARCHIVED_TAG)) && s.getNotices().some((n) => n.title === 'Bulk Archive completed') && container.querySelector('.overview-batch-bar') === null)
+      assert.ok(stub.patches.every((p) => p.tags?.includes(ARCHIVED_TAG)) && s.getNotices().some((n) => n.title === 'Archived 2 conversations') && container.querySelector('.overview-batch-bar') === null)
     })
   })
 

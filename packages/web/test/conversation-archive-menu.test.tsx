@@ -146,7 +146,7 @@ describe('conversation-archive-menu', () => {
     await mount('#/c/1'); await archiveMenuAction('Archive conversation')
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important', ARCHIVED_TAG] } }])
     assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
-    assert.ok(observed?.notices.some((n) => n.title === 'Conversations archived'))
+    assert.ok(observed?.notices.some((n) => n.title === 'Conversation #1 archived'))
     const localHash = `#/a/assistant?cwd=${encodeURIComponent('/tmp')}`
     assert.deepEqual(historyLog.at(-1), { method: 'replace', hash: localHash })
     assert.equal(window.location.hash, localHash)
@@ -179,7 +179,7 @@ describe('conversation-archive-menu', () => {
     await mount('#/c/1'); await archiveMenuAction('Restore conversation')
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important'] } }])
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
-    assert.ok(observed?.notices.some((n) => n.title === 'Conversations restored'))
+    assert.ok(observed?.notices.some((n) => n.title === 'Conversation #1 restored'))
   })
 
   test('总览已归档页全选批量删除（取消/确认）与批量恢复', async () => {
@@ -217,7 +217,7 @@ describe('conversation-archive-menu', () => {
     await actClick(getByRole(nextBatchBar, 'button', { name: 'Select all', exact: true })); await settle()
     await actClick(getByRole(nextBatchBar, 'button', { name: /^Restore/ })); await settle()
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/2', method: 'PATCH', body: { tags: ['keep'] } }])
-    assert.ok(observed?.notices.some((n) => n.title === 'Bulk Restore completed'))
+    assert.ok(observed?.notices.some((n) => n.title === 'Restored 1 conversation'))
   })
 
   test('SSE 非当前归档/常规改名不导航、在途切换保护、资格隐藏与非模态点击外部关闭', async () => {

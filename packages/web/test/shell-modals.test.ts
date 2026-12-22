@@ -390,10 +390,10 @@ test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix ModalDialog
       await act(async () => s1.pushNotice({ type: 'notification', level: 'info', title: 'Build finished', body: 'All green' }))
       const toastEl = container.querySelector<HTMLElement>('.toast-item')!
       assert.ok(toastEl !== null && container.querySelector('.toast-overlay[data-helmx-toast-overlay="true"]') !== null)
-      await act(async () => toastEl.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+      await act(async () => toastEl.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
       await new Promise((r) => setTimeout(r, 140))
       assert.equal(s1.getNotices().length, 1)
-      await act(async () => toastEl.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })))
+      await act(async () => toastEl.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' })))
       await waitFor(() => s1.getNotices().length === 0, { timeoutMs: 2000, intervalMs: 15 })
       assert.ok(container.querySelector('.toast-item') === null)
     })
@@ -409,7 +409,7 @@ test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix ModalDialog
       )),
       async ({ container }) => {
         await flushMacrotask(0)
-        await act(async () => s2.pushNotice({ type: 'notification', level: 'info', title: 'Configuration updated' }))
+        await act(async () => s2.pushNotice({ type: 'notification', level: 'info', title: 'Configuration updated', body: 'Changes will apply to new sessions' }))
         const closeBtn = container.querySelector<HTMLButtonElement>('.toast-overlay[data-helmx-toast-overlay="true"] .toast-close-btn')!
         assert.ok(closeBtn !== null)
         await act(async () => { closeBtn.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true })); closeBtn.click() })

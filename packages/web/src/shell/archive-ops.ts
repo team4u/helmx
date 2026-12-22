@@ -10,8 +10,6 @@ import {
 } from '../conversation/archive-model.js'
 
 export const ARCHIVE_UNDO_DURATION_MS = 7000
-export const ARCHIVE_BATCH_NOTICE_TAG = 'archive-batch'
-export const archiveSingleNoticeTag = (conversationId: number): string => `archive-single:${conversationId}`
 
 export const resolveUndoSnapshot = (
   live: ConversationSummary | undefined,
@@ -45,7 +43,7 @@ export async function executeSingleArchiveWithUndo({
   t,
 }: SingleArchiveWithUndoOptions): Promise<ConversationSummary> {
   const updated = await patchConversationArchived(getConversation?.(conversation.id) ?? conversation, targetArchived)
-  const tag = archiveSingleNoticeTag(conversation.id)
+  const tag = `archive-single:${conversation.id}`
   const target = { kind: 'conversation' as const, conversationId: conversation.id }
   const undoVerb = targetArchived ? t('shell.archive.verbArchive') : t('shell.archive.verbRestore')
   let undone = false
@@ -55,11 +53,9 @@ export async function executeSingleArchiveWithUndo({
     level: 'info',
     tag,
     durationMs: ARCHIVE_UNDO_DURATION_MS,
-    title: targetArchived ? t('conv.pane.archived') : t('conv.pane.restored'),
-    body: targetArchived ? t('conv.row.archivedBody', { id: conversation.id }) : t('conv.row.restoredBody', { id: conversation.id }),
+    title: t(targetArchived ? 'shell.archive.archivedOne' : 'shell.archive.restoredOne', { id: conversation.id }),
     action: {
       label: t('common.undo'),
-      icon: 'rotate-ccw',
       onAction: async () => {
         if (undone) return
         undone = true
@@ -137,31 +133,23 @@ export async function patchConversationsArchivedDetailed(
   return { outcome: { attempted: snapshots.length, fulfilled, rejected, firstError }, succeeded }
 }
 
-export type ArchiveBatchNotice = {
-  type: 'notification'
-  level: 'info' | 'warning' | 'error'
-  title: string
-  body: string
-  tag?: string
-  durationMs?: number
-  action?: ToastNoticeAction
-}
-
 export function archiveBatchNotice(
   archived: boolean,
   outcome: BatchArchiveOutcome,
   t: WebMessageTranslator,
   action?: ToastNoticeAction,
-): ArchiveBatchNotice {
+): Omit<ToastNotice, 'id' | 'createdAt'> {
   const verb = archived ? t('shell.archive.verbArchive') : t('shell.archive.verbRestore')
-  const actionExtra = action !== undefined ? { tag: ARCHIVE_BATCH_NOTICE_TAG, durationMs: ARCHIVE_UNDO_DURATION_MS, action } : {}
   if (outcome.rejected === 0) {
+    const singular = outcome.fulfilled === 1
     return {
       type: 'notification',
       level: 'info',
-      title: t('shell.archive.completedTitle', { verb }),
-      body: t('shell.archive.completedBody', { verb, count: outcome.fulfilled }),
-      ...actionExtra,
+      title: singular
+        ? t(archived ? 'shell.archive.archivedOneInBatch' : 'shell.archive.restoredOneInBatch')
+        : t(archived ? 'shell.archive.archivedMany' : 'shell.archive.restoredMany', { count: outcome.fulfilled }),
+      success: true,
+      ...(action !== undefined ? { durationMs: ARCHIVE_UNDO_DURATION_MS, action } : {}),
     }
   }
   const suffix = outcome.firstError !== undefined ? t('shell.archive.errorSuffix', { error: outcome.firstError }) : ''
@@ -178,6 +166,6 @@ export function archiveBatchNotice(
     level: 'warning',
     title: t('shell.archive.partialTitle', { verb }),
     body: t('shell.archive.partialBody', { fulfilled: outcome.fulfilled, rejected: outcome.rejected }) + suffix,
-    ...actionExtra,
+    ...(action !== undefined ? { action } : {}),
   }
 }

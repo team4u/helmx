@@ -660,7 +660,7 @@ export function RightStageShell({
             <DialogContent
               ref={overlayRef}
               className="right-stage-overlay-dialog" data-helmx-panel="split" data-right-mode="overlay" data-right-tab-count={rightStage.tabs.length}
-              aria-label={activeAriaLabel} aria-describedby={undefined}
+              aria-label={activeAriaLabel} aria-describedby={undefined} aria-modal="true"
               onPointerDownOutside={(event) => {
                 // The stage is a React portal sibling of the overlay. Its floating layers
                 // can disappear on click before Radix settles the original pointerdown.

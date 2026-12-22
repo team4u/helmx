@@ -424,7 +424,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
     await actClick(buttonByText(bar1, /^归档 \(2\)$/))
     await flushMicrotasks()
     assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 1, tags: ['keep', 'helmx:archived'] }, { id: 2, tags: ['helmx:archived'] }])
-    assert.ok(batchStore.getNotices().some((n) => n.title === '批量归档完成') && document.body.querySelector('.sidebar-batch-bar') === null)
+    assert.ok(batchStore.getNotices().some((n) => n.title === '已归档 2 个会话') && document.body.querySelector('.sidebar-batch-bar') === null)
 
     await setSidebarBatchMode(true)
     const bar2 = document.body.querySelector('.sidebar-batch-bar')!

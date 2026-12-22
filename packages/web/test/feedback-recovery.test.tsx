@@ -6,7 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import { createPortal } from 'react-dom'
 import * as React from 'react'
 import { act } from 'react'
@@ -17,7 +17,7 @@ import { diagnoseTurnError } from '../src/conversation/turn-error-recovery-model
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import { computeDeletionImpact } from '../src/shell/bulk-delete-ops.js'
-import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
@@ -38,7 +38,7 @@ const { ConversationConfirmDialogs } = await import('../src/conversation/convers
 const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
 const { TurnErrorNotice } = await import('../src/conversation/TimelineAuxRows.js')
 const { ApiClientError, conversationsApi } = await import('../src/lib/api.js')
-const { executeSingleArchiveWithUndo } = await import('../src/shell/archive-ops.js')
+const { archiveBatchNotice, executeSingleArchiveWithUndo } = await import('../src/shell/archive-ops.js')
 const { useTimelineEntryActions } = await import('../src/conversation/timeline-actions.js')
 
 const e = React.createElement
@@ -59,6 +59,42 @@ async function openRowMenuAndClick(host: HTMLElement, itemText: string): Promise
   await openMenuAndClick(mustQuery<HTMLButtonElement>(host, 'button[aria-haspopup="menu"]'), itemText)
   await flushMicrotasks()
 }
+
+test('mobile toast queue preserves both bulk Undo actions and only times the visible notice', async () => {
+  const mobile = mockMatchMedia((query) => query === '(max-width: 680px)')
+  const store = makeTestStore({ notices: [] })
+  const undone: number[] = []
+  try {
+    await withStoreRoot(store, e(ToastOverlay), async ({ host }) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      const body = () => mustQuery<HTMLElement>(host, '.toast-item')
+      const archive = (id: number) => archiveBatchNotice(true, { attempted: 1, fulfilled: 1, rejected: 0 }, enT, {
+        label: 'Undo',
+        onAction: () => { undone.push(id) },
+      })
+      await act(async () => { store.pushNotice(archive(1)); store.pushNotice(archive(2)) })
+      const ids = store.getNotices().map(({ id }) => id)
+      assert.deepEqual(ids.length, 2)
+      assert.equal(body().dataset.noticeId, ids[1])
+      await act(async () => vi.advanceTimersByTime(6000))
+      const more = mustQuery<HTMLButtonElement>(host, '.toast-overflow-btn')
+      assert.equal(more.textContent, '1 more')
+      await actClick(more)
+      assert.equal(body().dataset.noticeId, ids[0])
+      await act(async () => vi.advanceTimersByTime(6000))
+      await actClick(mustQuery<HTMLButtonElement>(host, '.toast-custom-action-btn'))
+      assert.deepEqual(undone, [1])
+      assert.equal(body().dataset.noticeId, ids[1])
+      await actClick(mustQuery<HTMLButtonElement>(host, '.toast-custom-action-btn'))
+      assert.deepEqual(undone, [1, 2])
+      assert.equal(host.querySelector('.toast-overlay'), null)
+    })
+  } finally {
+    vi.useRealTimers()
+    store.dispose()
+    mobile.restore()
+  }
+})
 
 test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focus steal, double-click guard, and deleted/changed warnings', async () => {
   // 1) Single archive Undo with concurrent tag addition & double-click guard

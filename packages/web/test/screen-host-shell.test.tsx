@@ -288,19 +288,18 @@ describe('screen-host-shell', () => {
     assert.ok((host.querySelector<HTMLElement>('.toast-overlay[role="region"]')!.getAttribute('aria-label') ?? '').trim().length > 0)
     const errToast = host.querySelector<HTMLElement>('[data-notice-id="n-err"].toast-item[data-level="error"][role="alert"]')!
     const warnToast = host.querySelector<HTMLElement>('[data-notice-id="n-warn"].toast-item[data-level="warning"][role="status"]')!
-    assert.ok(errToast.getAttribute('data-compact') === 'true' && warnToast.getAttribute('data-compact') === 'true')
+    assert.ok(!errToast.hasAttribute('data-compact') && !warnToast.hasAttribute('data-compact'))
     for (const el of [errToast, warnToast]) assert.ok(!el.classList.contains('callout') && !el.classList.contains('callout-error') && !el.classList.contains('callout-warn'))
     assert.deepEqual([...host.querySelectorAll('.toast-item')].map((el) => el.getAttribute('data-notice-id')), ['n-warn', 'n-err'])
 
     const openedTargets: unknown[] = [], dismissedIds: string[] = []
-    const viewStore = makeTestStore({
-      notices: [
+    const targetNotices: ToastNotice[] = [
         { id: 'n-view', type: 'notification', level: 'info', title: '应用 demo-1 已就绪', body: 'x'.repeat(200), createdAt: 3000, view: 'screen:demo-desk/main?app=demo-1' },
         { id: 'n-conv', type: 'notification', level: 'info', title: 'explicit target', createdAt: 3100, target: { kind: 'conversation', conversationId: 42 } },
         { id: 'n-legacy', type: 'notification', level: 'info', title: 'legacy only', createdAt: 3150, conversationId: 42 } as unknown as ToastNotice,
         { id: 'n-bad', type: 'notification', level: 'info', title: 'broken target', createdAt: 3200, view: 'not-a-target' },
-      ],
-    })
+    ]
+    const viewStore = makeTestStore({ notices: targetNotices.slice(0, 2) })
     stubStoreActions(viewStore, { openTarget: (t) => openedTargets.push(t), dismissNotice: (id) => dismissedIds.push(id) })
     host = await mount(<HostStoreProviders value={viewStore}><ToastOverlay /></HostStoreProviders>)
     const viewToast = host.querySelector<HTMLElement>('[data-notice-id="n-view"]')!
@@ -316,6 +315,7 @@ describe('screen-host-shell', () => {
 
     await actClick(convToast.querySelector<HTMLButtonElement>('.toast-action-btn')!)
     assert.deepEqual(openedTargets[1], { kind: 'conversation', conversationId: 42 })
+    await act(async () => viewStore.setNotices(targetNotices.slice(2)))
     assert.ok(host.querySelector('[data-notice-id="n-legacy"] .toast-action-btn') === null && host.querySelector('[data-notice-id="n-bad"] .toast-action-btn') === null)
     await actClick(host.querySelector<HTMLButtonElement>('[data-notice-id="n-bad"] .toast-close-btn')!)
     assert.equal(dismissedIds[2], 'n-bad')
@@ -324,7 +324,15 @@ describe('screen-host-shell', () => {
       notices: [1, 2, 3, 4, 5].map((n) => ({ id: `n-${n}`, type: 'notification', level: 'info' as const, title: `通知 ${n}`, createdAt: 4000 + n })),
     })
     host = await mount(<HostStoreProviders value={stackStore}><ToastOverlay /></HostStoreProviders>)
-    assert.deepEqual([...host.querySelectorAll('.toast-item')].map((el) => el.getAttribute('data-notice-id')), ['n-5', 'n-4', 'n-3', 'n-2'])
+    const renderedIds = () => [...host.querySelectorAll('.toast-item')].map((el) => el.getAttribute('data-notice-id'))
+    assert.deepEqual(renderedIds(), ['n-5', 'n-4'])
+    assert.equal(host.querySelector('.toast-close-btn'), null)
+    const overflow = host.querySelector<HTMLButtonElement>('.toast-overflow-btn')!
+    assert.equal(overflow.textContent, '3 more')
+    await actClick(overflow)
+    assert.deepEqual(renderedIds(), ['n-3', 'n-2'])
+    await actClick(overflow)
+    assert.deepEqual(renderedIds(), ['n-1', 'n-5'])
 
     let toggleCount = 0
     for (const [collapsed, btnSel] of [[false, '.desktop-sidebar-collapse-btn'], [true, '.desktop-sidebar-expand-btn']] as const) {
