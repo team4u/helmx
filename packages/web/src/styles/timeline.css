@@ -266,7 +266,7 @@
 .context-divider-label > span, .model-boundary-label > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .context-divider-summary { display: flex; justify-content: center; container-type: inline-size; }
 .context-divider-summary > .helmx-timeline-row-container, .fork-context-boundary > .helmx-timeline-row-container { container-type: normal; width: auto; flex: 0 1 auto; }
-.trace-expanded-body.context-divider-expanded { font-family: inherit; max-height: min(460px, 56vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: auto; }
+.trace-expanded-body.context-divider-expanded { font-family: inherit; }
 .context-divider-expanded .msg-ai-body { font-size: var(--reading-secondary-font-size, 13.5px); line-height: 1.6; }
 .context-divider-expanded .msg-ai-body :is(h1, h2, h3, h4) { margin: 12px 0 6px; }
 .context-divider-expanded .msg-ai-body :is(p, ul, ol) { margin: 0 0 8px; }

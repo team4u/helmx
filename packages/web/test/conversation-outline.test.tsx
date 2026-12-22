@@ -12,7 +12,7 @@ import {
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { actClick, actKey, actType, flushMacrotask, makeRect, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, flushMacrotask, makeRect, mockMatchMedia, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
@@ -286,9 +286,14 @@ describe('conversation-outline', () => {
     let loadEarlierCalls = 0
     await withPane(makeConv(23), entries, { detailExtra: { nextCursor: 'older' }, panel: 'primary', storeOpts: { actionOverrides: { loadEarlierEntries: async () => { loadEarlierCalls += 1 } } } }, async (host) => {
       assert.deepEqual([host.querySelector<HTMLElement>('.msg-md-table-scroll')?.tabIndex, host.querySelector<HTMLElement>('.code-block-pre')?.tabIndex], [0, 0])
-      const discs = [...host.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')]
-      await act(async () => { discs.forEach((b) => b.click()) })
-      assert.deepEqual([host.querySelector<HTMLElement>('.thinking-expanded-body')?.tabIndex, host.querySelector<HTMLElement>('.context-divider-expanded')?.tabIndex], [0, 0])
+      for (const button of host.querySelectorAll<HTMLButtonElement>('button.helmx-timeline-row-body[aria-expanded="false"]')) await actClick(button)
+      for (const trigger of host.querySelectorAll<HTMLButtonElement>('button.helmx-timeline-row-body[aria-haspopup="dialog"]')) {
+        await actClick(trigger)
+        const detail = document.querySelector<HTMLElement>('.helmx-timeline-detail')!
+        assert.equal(detail.querySelector<HTMLElement>('[role="region"]')?.tabIndex, 0)
+        await actKey(detail, 'Escape')
+        await waitForCondition(() => document.activeElement === trigger)
+      }
 
       await withScrollSpy(async () => {
         await actClick(host.querySelector<HTMLAnchorElement>('a[href^="#"]')!)

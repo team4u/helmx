@@ -16,6 +16,9 @@ const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeli
 const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
 const e = React.createElement
 
+const findDetail = () => document.querySelector('.helmx-timeline-detail[role="dialog"]')
+const closeDetail = () => actClick(findDetail()?.querySelector('button:has(.lucide-x)'))
+
 const makeTurn = (segments: AssistantTurn['segments'], overrides: Partial<AssistantTurn> = {}): AssistantTurn => ({
   kind: 'assistant', key: 'turn:1', entryIds: [1], segments, live: false, ...overrides,
 })
@@ -175,13 +178,13 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
 
     const first = tool()
     await actClick(first)
-    assert.equal(first.getAttribute('aria-expanded'), 'true')
-    assert.match(viewport.querySelector('.trace-cmd-head')?.textContent ?? '', /echo cmd-1/)
-    assert.match(viewport.querySelector('pre')?.textContent ?? '', /after disclosure scroll/)
+    assert.equal(first.getAttribute('aria-haspopup'), 'dialog')
+    assert.match(findDetail()?.querySelector('.trace-cmd-head')?.textContent ?? '', /echo cmd-1/)
+    assert.match(findDetail()?.querySelector('pre')?.textContent ?? '', /after disclosure scroll/)
     height = 700
     await update('after disclosure scroll\nnew line')
     assert.equal(top, 440)
-    assert.match(viewport.querySelector('pre')?.textContent ?? '', /new line/)
+    assert.match(findDetail()?.querySelector('pre')?.textContent ?? '', /new line/)
 
     await actClick(host.querySelector('button[aria-label="Show full execution list"]'))
     assert.ok(!viewport.classList.contains('trace-process-limited') && tool() === first)
@@ -191,9 +194,11 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
     const completed = [user, ...[1, 2, 3, 4].flatMap((index) => [call(index), result(index)])]
     await rerender(renderTimelineTree({ ...working, status: 'idle' }, completed))
     assert.equal(group.getAttribute('aria-expanded'), 'true')
-    assert.ok(tool() === first && first.getAttribute('aria-expanded') === 'true')
+    assert.ok(tool() === first && findDetail())
     assert.equal(viewport.querySelectorAll('button.helmx-timeline-row-body').length, 4)
-    assert.match(viewport.querySelector('pre')?.textContent ?? '', /finished-1/)
+    assert.match(findDetail()?.querySelector('pre')?.textContent ?? '', /finished-1/)
+    await closeDetail()
+    if (group.getAttribute('aria-expanded') === 'false') await actClick(group)
     await actClick(group)
     assert.equal(group.getAttribute('aria-expanded'), 'false')
     await rerender(renderTimelineTree(working, completed, { live: { conversationId: 1, text: '', tools: [], updatedAt: 3 } }))
@@ -237,7 +242,7 @@ test.each([
       await actEvent(viewport, new WheelEvent('wheel', { deltaY: -1, bubbles: true }))
     } else if (action === 'close-output') {
       await actClick(tool)
-      await actClick(tool)
+      await closeDetail()
     } else {
       if (action === 'keep-output') await actClick(tool)
       await scrollTo(80)
@@ -257,8 +262,8 @@ test.each([
     await rerender(renderTimelineTree({ ...working, status: 'idle' }, [...entries, result]))
     assert.equal(group.getAttribute('aria-expanded'), String(staysOpen))
     if (action === 'keep-output') {
-      assert.match(viewport.querySelector('pre')?.textContent ?? '', /ok/)
-      await actClick(tool)
+      assert.match(findDetail()?.querySelector('pre')?.textContent ?? '', /ok/)
+      await closeDetail()
       assert.equal(group.getAttribute('aria-expanded'), 'false')
     }
   })
@@ -281,15 +286,17 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       ]
       const initialThinking = { conversationId: 1, text: '', thinking: '先检查配置。', tools: [], updatedAt: toolStartedAt }
       await rerender(renderTimelineTree(waitingConv, [userEntry], { locale: 'zh-CN', live: initialThinking }))
-      const groupToggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
-      assert.equal(groupToggle.getAttribute('aria-expanded'), 'true')
-      assert.equal(host.querySelector('.thinking-expanded-body')?.textContent, '先检查配置。')
+      const thinking = host.querySelector<HTMLButtonElement>('.trace-process-group button[aria-haspopup="dialog"]')!
+      assert.ok(!thinking.querySelector('.helmx-timeline-row-chevron') && !findDetail())
+      await actClick(thinking)
+      assert.equal(findDetail()?.querySelector('.thinking-expanded-body')?.textContent, '先检查配置。')
       assert.ok(host.querySelector('.msg-ai-block > :last-child.msg-live-indicator') !== null)
       await rerender(renderTimelineTree(waitingConv, [userEntry], { locale: 'zh-CN', live: { ...initialThinking, thinking: '先检查配置。再执行命令。', updatedAt: toolStartedAt + 1 } }))
-      assert.equal(host.querySelector('.thinking-expanded-body')?.textContent, '先检查配置。再执行命令。')
+      assert.equal(findDetail()?.querySelector('.thinking-expanded-body')?.textContent, '先检查配置。再执行命令。')
+      await closeDetail()
 
       await rerender(renderTimelineTree(waitingConv, liveEntries, { locale: 'zh-CN', live: { conversationId: 1, text: '正在处理', tools: [{ callId: 'call_run', toolName: 'bash', status: 'running' }], updatedAt: now - 5_000 } }))
-      assert.ok(host.querySelector('[data-process-toggle="root"]') === groupToggle)
+      const groupToggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
       assert.equal(groupToggle.getAttribute('aria-expanded'), 'true')
       const toolRight = host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? ''
       assert.ok(/\b7s\b/.test(toolRight) && !/7\.\ds/.test(toolRight))

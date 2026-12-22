@@ -50,11 +50,6 @@ export function btwTrayOpenAria(question: string, locale: HelmxLocale = DEFAULT_
 export const btwJoinSelectedCountLabel = (count: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   locale === 'zh-CN' ? `${count} 条要点` : `${count} ${count === 1 ? 'point' : 'points'}`
 
-export function btwJoinToggleAria(fromProfileId: string | undefined, open: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  const subject = fromProfileId ? `@${fromProfileId}` : resolveLocalizedText(BTW_COPY.joinCardTitle, locale)
-  return locale === 'zh-CN' ? `${open ? '收起' : '展开'}旁问回灌 · ${subject}` : `${open ? 'Collapse' : 'Expand'} peer assist from ${subject}`
-}
-
 export type BtwActionVerb = 'ask' | 'stop' | 'dismiss' | 'keep' | 'join'
 
 const ACTION_FAIL_PREFIX: Readonly<Record<BtwActionVerb, LocalizedText>> = {

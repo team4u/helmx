@@ -195,7 +195,6 @@ export function parseBackgroundReportEntry(entry: TimelineRendererProps['entry']
   }
 }
 
-export const isBackgroundReportDefaultOpen = (view: BackgroundReportParse): boolean => view.invalid || view.status === 'failed' || view.status === 'aborted'
 export const backgroundReportPreview = (view: BackgroundReportView, maxChars = 120): string =>
   (view.status === 'failed' || view.status === 'aborted') && view.error?.trim() ? extractCleanPreviewLine(view.error, maxChars) : view.hasResult ? summarizeJsonPreview(view.result, maxChars) : ''
 

@@ -489,17 +489,17 @@ describe('ask-dock', () => {
     // ask_user TraceRow & ToolExpandedBody chronological outcomes
     const askTool = (key: string, callId: string, extra: Record<string, unknown>) => ({ key, toolName: 'ask_user', callId, status: 'done' as const, isError: false, ...extra })
     await withMountedRoot(e(TestStoreProvider, { value: makeStore() }, e('div', null,
-      e(TraceRow, { conversationId: 1, defaultOpen: false, tool: askTool('t1', 'c1', { status: 'running', input: { questions: [{ id: 'db', question: 'Pick engine' }] } }) }),
-      e(TraceRow, { conversationId: 1, defaultOpen: false, tool: askTool('t2', 'c2', { presentationMeta: { title: 'Clarifying Questions', questionCount: 1, outcome: 'answered', items: [{ id: 'db', question: 'Engine?', answer: 'sqlite (SQLite)' }] } }) }),
-      e(TraceRow, { conversationId: 1, defaultOpen: false, tool: askTool('t3', 'c3', { presentationMeta: { title: 'Optional Note', questionCount: 1, outcome: 'cancelled' } }) }),
-      e(TraceRow, { conversationId: 1, defaultOpen: false, tool: askTool('t4', 'c4', { presentationMeta: { title: 'Old Prompt', questionCount: 1, outcome: 'superseded' } }) }),
+      e(TraceRow, { conversationId: 1, tool: askTool('t1', 'c1', { status: 'running', input: { questions: [{ id: 'db', question: 'Pick engine' }] } }) }),
+      e(TraceRow, { conversationId: 1, tool: askTool('t2', 'c2', { presentationMeta: { title: 'Clarifying Questions', questionCount: 1, outcome: 'answered', items: [{ id: 'db', question: 'Engine?', answer: 'sqlite (SQLite)' }] } }) }),
+      e(TraceRow, { conversationId: 1, tool: askTool('t3', 'c3', { presentationMeta: { title: 'Optional Note', questionCount: 1, outcome: 'cancelled' } }) }),
+      e(TraceRow, { conversationId: 1, tool: askTool('t4', 'c4', { presentationMeta: { title: 'Old Prompt', questionCount: 1, outcome: 'superseded' } }) }),
       e(ToolExpandedBody, { conversationId: 1, tool: askTool('t5', 'c5', { presentationMeta: { title: 'Database Choice', questionCount: 1, outcome: 'answered', items: [{ id: 'db', question: 'Engine?', answer: 'sqlite (SQLite)' }] } }) }),
     )), async ({ host }) => {
       const rows = [...host.querySelectorAll<HTMLButtonElement>('button.helmx-timeline-row-body')]
       assert.match(rows[0]!.textContent ?? '', /Question.*Pick engine.*Awaiting reply/)
       assert.match(rows[1]!.textContent ?? '', /Engine\? → sqlite \(SQLite\).*Replied/)
       await actClick(rows[1])
-      const body = rows[1]!.closest('.helmx-timeline-row-container')!.nextElementSibling!.querySelector('.trace-expanded-body')!
+      const body = document.querySelector('.helmx-timeline-detail .trace-expanded-body')!
       assert.ok(body.querySelector('.ask-user-tool-head') === null && body.querySelector('.trace-raw-toggle') === null)
       assert.match(body.querySelector('.ask-user-tool-items')?.textContent ?? '', /Engine\?.*sqlite \(SQLite\)/)
       assert.match(rows[2]!.textContent ?? '', /Optional Note.*Skipped/)

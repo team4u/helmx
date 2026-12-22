@@ -34,12 +34,12 @@ const expectFailedMark = (host: HTMLElement, label: string, msg?: string) => {
   assert.equal(mustQuery<HTMLElement>(row, '.helmx-sr-only').textContent, label, msg)
   assert.ok(lightOf(host) === null && host.querySelector('.badge-err') === null && host.querySelector('.lucide-bot, .lucide-network') === null, `${msg ?? ''}: no failed light/badge or tinted business icon`)
 }
-const toggleExpand = async (host: HTMLElement): Promise<HTMLButtonElement> => {
-  const toggle = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
-  await actClick(toggle)
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-  return toggle
+const receiptDialog = () => document.querySelector<HTMLElement>('.helmx-timeline-detail[role="dialog"]')
+const openReceipt = async (host: HTMLElement) => {
+  const trigger = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[aria-haspopup="dialog"]')
+  assert.ok(!trigger.querySelector('.helmx-timeline-row-chevron'))
+  await actClick(trigger)
+  assert.ok(receiptDialog() && !host.querySelector('.sw-receipt-expanded'))
 }
 const mountTool = (props: Partial<ToolViewProps>, fn: (m: SwarmMountHandle) => Promise<void> | void, opts?: SwarmMountOptions) =>
   h.withMount(e(h.components.SwarmToolView, toolViewProps(props)), fn, opts)
@@ -347,7 +347,7 @@ describe('swarm-client-interactions', () => {
     }, { conversations, serverNowMs: NOW })
   })
 
-  test('SwarmBoardReportCard：26px 单行轨迹与左侧 chevron 原地折叠展开、MarkdownView 渲染、活跃成员页脚与右侧跳转工作台', async () => {
+  test('SwarmBoardReportCard：整行打开独立详情、MarkdownView 渲染、活跃成员页脚与右侧跳转工作台', async () => {
     const enEntry = makeReceiptEntry(10, {
       fromSeq: 5, toSeq: 5, postCount: 1, activeWorkingMembers: ['slow'],
       posts: [makeBoardPost(5, {
@@ -361,27 +361,19 @@ describe('swarm-client-interactions', () => {
       assert.doesNotMatch(headerText, /Swarm report|协同汇总|Still working/)
       assert.ok(host.querySelector('.sw-receipt-pill, .helmx-timeline-row[data-error], .helmx-timeline-row-actions, .sw-receipt-expanded') === null)
 
-      const toggleBtn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
-      const navBtn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-      const firstSvg = toggleBtn.querySelector('.helmx-timeline-row-leading')?.firstElementChild
-      assert.ok(navBtn.getAttribute('aria-expanded') === null && firstSvg?.classList.contains('helmx-timeline-row-chevron') && firstSvg.classList.contains('lucide-chevron-right'))
-      assert.equal(toggleBtn.contains(navBtn) || navBtn.contains(toggleBtn), false)
-      const bodyWrap = host.querySelector<HTMLElement>(`#${CSS.escape(toggleBtn.getAttribute('aria-controls')!)}`)!
-      assert.ok(bodyWrap.hasAttribute('hidden'))
-
-      await toggleExpand(host)
-      assert.ok(toggleBtn.querySelector('.helmx-timeline-row-chevron')?.classList.contains('lucide-chevron-down') && !bodyWrap.hasAttribute('hidden'))
-
-      const expanded = host.querySelector<HTMLElement>('.sw-receipt-expanded')!
+      const navBtn = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-navigation')
+      assert.ok(navBtn.querySelector('.lucide-external-link'))
+      await actClick(navBtn)
+      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 5 } }])
+      assert.ok(!receiptDialog())
+      await openReceipt(host)
+      const expanded = mustQuery<HTMLElement>(receiptDialog()!, '.sw-receipt-expanded')
       const mdBody = expanded.querySelector<HTMLElement>('.sw-receipt-post-md')!
       assert.deepEqual([mdBody.querySelector('strong')?.textContent, mdBody.querySelector('code')?.textContent], ['Fast slice', 'auth.ts'])
       assert.match(expanded.querySelector('.sw-panel-post-worktree')?.textContent ?? '', /helmx\/fast/)
       assert.match(expanded.querySelector('.sw-receipt-post-refs')?.textContent ?? '', /#2/)
       assert.match(expanded.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /Still working: @slow/)
       assert.doesNotMatch(expanded.textContent ?? '', /No wake|Woke/)
-      assert.ok(navBtn.querySelector('.lucide-external-link') !== null)
-      await actClick(navBtn)
-      assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 5 } }])
     })
 
     await mountReport(makeReceiptEntry(100, {
@@ -390,12 +382,12 @@ describe('swarm-client-interactions', () => {
     }), async ({ host }) => {
       expectMatches(host.textContent ?? '', [/看板消息/, /审阅/])
       assert.doesNotMatch(host.textContent ?? '', /协同汇总/)
-      await toggleExpand(host)
-      assert.match(host.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /仍在执行：@slow/)
+      await openReceipt(host)
+      assert.match(receiptDialog()?.querySelector('.sw-receipt-active-footer')?.textContent ?? '', /仍在执行：@slow/)
     }, { ctx: { locale: 'zh-CN' } })
   })
 
-  test('SwarmBoardReportCard：blocker/stall 默认折叠并保留错误样式、多条合并截断、idleCatchup 与空回执回退', async () => {
+  test('SwarmBoardReportCard：blocker/stall 默认仅显示帖子摘要、多条合并截断、idleCatchup 与空回执回退', async () => {
     await mountReport(makeReceiptEntry(101, {
       fromSeq: 4, toSeq: 5, postCount: 2, activeWorkingMembers: [],
       posts: [
@@ -403,20 +395,20 @@ describe('swarm-client-interactions', () => {
         makeBoardPost(5, { from: 'verifier', to: ['coordinator'], kind: 'comment', wake: false, body: 'Standing by.', createdAt: 1100 }),
       ],
     }), async ({ host }) => {
-      assert.ok(host.querySelector('.helmx-timeline-row[data-error]') !== null && host.querySelector('.sw-receipt-expanded') === null)
+      assert.ok(host.querySelector('.helmx-timeline-row[data-error]') === null && receiptDialog() === null)
       assert.match(host.querySelector('.helmx-timeline-row-badges')?.textContent ?? '', /受阻/)
       assert.match(host.querySelector('.helmx-timeline-row-secondary')?.textContent ?? '', /@author/)
       assert.match(host.textContent ?? '', /2 条/)
-      await toggleExpand(host)
-      assert.match(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /Integration DB unreachable\./)
+      await openReceipt(host)
+      assert.match(receiptDialog()?.querySelector('.sw-receipt-expanded')?.textContent ?? '', /Integration DB unreachable\./)
     }, { ctx: { locale: 'zh-CN' } })
 
     await mountReport(makeReceiptEntry(102, {
       fromSeq: 6, toSeq: 6, postCount: 1,
       posts: [makeBoardPost(6, { from: 'system', to: ['coordinator'], kind: 'stall', refs: [5], body: 'All workers idle without wake.', createdAt: 1200 })],
     }), ({ host }) => {
-      assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'false')
-      assert.ok(host.querySelector('.sw-receipt-expanded, .helmx-timeline-row[data-error]') === null)
+      assert.equal(host.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-haspopup'), 'dialog')
+      assert.ok(!receiptDialog() && !host.querySelector('.helmx-timeline-row[data-error]'))
     })
 
     await mountReport(makeReceiptEntry(103, {
@@ -424,17 +416,17 @@ describe('swarm-client-interactions', () => {
       posts: [makeBoardPost(22, { from: 'slow', to: ['coordinator'], kind: 'done', wake: false, body: 'Long truncated content…', bodyTruncated: true, createdAt: T0 + 19_000 })],
     }), async ({ host }) => {
       expectMatches(host.textContent ?? '', [/全员空闲/, /22 条/])
-      await toggleExpand(host)
-      expectMatches(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', [/已省略更早的 2 条消息，可打开工作台查看完整记录/, /正文已截断，可打开工作台查看全文/, /未唤醒/])
+      await openReceipt(host)
+      expectMatches(receiptDialog()?.querySelector('.sw-receipt-expanded')?.textContent ?? '', [/已省略更早的 2 条消息，可打开工作台查看完整记录/, /正文已截断，可打开工作台查看全文/, /未唤醒/])
     }, { ctx: { locale: 'zh-CN' } })
 
     await mountReport(makeReceiptEntry(104, { fromSeq: 8, toSeq: 8, postCount: 1 }), async ({ host }) => {
-      await toggleExpand(host)
-      assert.match(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /No board post details recorded\./)
+      await openReceipt(host)
+      assert.match(receiptDialog()?.querySelector('.sw-receipt-expanded')?.textContent ?? '', /No board post details recorded\./)
     })
   })
 
-  test('SwarmBoardWakeupCard：成员唤醒折叠轨迹卡原地展开交接正文并支持跳转工作台', async () => {
+  test('SwarmBoardWakeupCard：成员唤醒详情显示交接正文并支持跳转工作台', async () => {
     const entry = makeReceiptEntry(105, {
       renderer: 'swarm:board-wakeup', workerName: 'verifier', fromSeq: 2, toSeq: 3, postCount: 2,
       posts: [
@@ -445,19 +437,20 @@ describe('swarm-client-interactions', () => {
     await h.withMount(e(h.components.SwarmBoardWakeupCard, { conversationId: 52, entry }), async ({ host, spy }) => {
       expectMatches(host.textContent ?? '', [/Swarm wakeup/, /@author -> @verifier/, /2 posts/])
       assert.ok(host.querySelector('.sw-receipt-pill') === null)
-      await toggleExpand(host)
-      const postEls = host.querySelectorAll('.sw-receipt-expanded .sw-receipt-post')
+      await openReceipt(host)
+      const postEls = receiptDialog()!.querySelectorAll('.sw-receipt-expanded .sw-receipt-post')
       assert.equal(postEls.length, 2)
       assert.match(postEls[0]!.querySelector('.sw-receipt-post-md')?.textContent ?? '', /Ready for verification on auth refresh\./)
       assert.doesNotMatch(postEls[0]!.querySelector('.sw-receipt-post-head')?.textContent ?? '', /Woke|No wake/)
       assert.match(postEls[0]!.querySelector('.sw-panel-post-worktree')?.textContent ?? '', /helmx\/author/)
       assert.match(postEls[1]!.querySelector('.sw-receipt-post-head')?.textContent ?? '', /Woke/)
-      await clickSel(host, 'button.helmx-timeline-row-body')
+      await actClick(receiptDialog()!.querySelector('button:has(.lucide-x)'))
+      await clickSel(host, 'button.helmx-timeline-row-navigation')
       assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 3 } }])
     }, { ctx: { conversationId: 52 } })
   })
 
-  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 同样默认折叠并保留错误样式', async () => {
+  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 时保留受阻类型', async () => {
     h.setStubState({ docs: { index: coordinatorIndexFixture() } })
     const entry1 = makeReceiptEntry(106, {
       fromSeq: 1, toSeq: 2, postCount: 2,
@@ -475,8 +468,8 @@ describe('swarm-client-interactions', () => {
       assert.match(host.querySelector('.helmx-timeline-row-badges')?.textContent ?? '', /Delivered ×2/)
       assert.match(host.querySelector('.helmx-timeline-row-trailing')?.textContent ?? '', /#1–#3/)
       assert.match(host.textContent ?? '', /3 posts/)
-      await toggleExpand(host)
-      const memberBtns = [...host.querySelectorAll<HTMLButtonElement>('.sw-receipt-member-btn')]
+      await openReceipt(host)
+      const memberBtns = [...receiptDialog()!.querySelectorAll<HTMLButtonElement>('.sw-receipt-member-btn')]
       assert.equal(memberBtns.length, 3)
       await actClick(memberBtns[1]!)
       assert.deepEqual(spy.openConversationDrawerCalls, [52])
@@ -487,8 +480,8 @@ describe('swarm-client-interactions', () => {
       posts: [makeBoardPost(4, { from: 'verifier', to: ['coordinator'], kind: 'blocker', refs: [3], body: 'Tests failed.', createdAt: T0 + 4_000 })],
     })
     await mountReport(entry1, ({ host }) => {
-      assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'false')
-      assert.ok(host.querySelector('.sw-receipt-expanded') === null && host.querySelector('.helmx-timeline-row[data-error]') !== null)
+      assert.equal(host.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-haspopup'), 'dialog')
+      assert.ok(receiptDialog() === null && host.querySelector('.helmx-timeline-row[data-error]') === null)
       assert.equal(host.querySelector('.helmx-timeline-row-badges .badge')?.textContent, '受阻')
     }, { entries: [entry1, blockerEntry], ctx: { locale: 'zh-CN' } })
   })
@@ -502,10 +495,11 @@ describe('swarm-client-interactions', () => {
     await h.withMount(e(h.components.SwarmSilentExitNudgeCard, { conversationId: 51, entry: nudgeEntry }), async ({ host, spy }) => {
       expectMatches(host.textContent ?? '', [/看板回帖提醒/, /@author/, /#2/])
       assert.doesNotMatch(host.textContent ?? '', /<swarm_silent_exit_nudge/)
-      await toggleExpand(host)
-      assert.match(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /swarm_board_post/)
+      await openReceipt(host)
+      assert.match(receiptDialog()?.querySelector('.sw-receipt-expanded')?.textContent ?? '', /swarm_board_post/)
       assert.doesNotMatch(host.textContent ?? '', /<swarm_silent_exit_nudge/)
-      await clickSel(host, 'button.helmx-timeline-row-body')
+      await actClick(receiptDialog()!.querySelector('button:has(.lucide-x)'))
+      await clickSel(host, 'button.helmx-timeline-row-navigation')
       assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 2 } }])
     }, { ctx: { conversationId: 51, locale: 'zh-CN' } })
   })

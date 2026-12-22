@@ -180,7 +180,6 @@ export const SW_RECEIPT_BODY_TRUNCATED = L('Message truncated — open workbench
 export const SW_RECEIPT_EMPTY = L('No board post details recorded.', '未包含消息正文详情。')
 export const SW_PILL_OPEN_WORKBENCH = L('Open swarm workbench', '打开协同工作台')
 export const swReceiptCountCompact = (n: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${n} posts`, `${n} 条`)
-export const swReceiptToggleLabel = (title: string, open: boolean, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${open ? 'Collapse' : 'Expand'} ${title}`, `${open ? '收起' : '展开'} ${title}`)
 export const swReceiptActiveWorkers = (members: readonly string[], locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => {
   const list = members.map((m) => `@${m}`).join(', ')
   return T(locale, `Still working: ${list}`, `仍在执行：${list}`)

@@ -100,7 +100,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
       title={title} icon={isError ? 'x' : facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'} stacked={facts.model !== undefined}
       error={isError} errorLabel={failedLabel} badges={dispatchStandbyBadge} summary={displaySummary}
       secondary={facts.model !== undefined ? <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} /> : undefined}
-      disclosure={props.disclosure} navigation={navigation}
+      detail={props.detail} navigation={navigation}
       status={seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : undefined}
       statusLight={isError ? undefined : <StatusLight tone={lightTone} label={lightLabel} />}
       trailing={elapsedMs !== undefined ? formatDurationMs(elapsedMs) : undefined}

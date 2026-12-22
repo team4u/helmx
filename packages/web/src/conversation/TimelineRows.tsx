@@ -1,15 +1,14 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Dialog, DialogTitle, HelmxIcon, IconButton, MobileSheet,
-  StatusLight, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
+  Badge, Button, HelmxIcon, IconButton,
+  StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { isCompactTimelineContainer } from './compact-timeline.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
 import { ToolExpandedBody, ToolIoBody, ToolRawBody } from './ToolExpandedBody.js'
@@ -93,222 +92,105 @@ const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.rep
 function useDisclosureOverride(opts: { defaultOpen: boolean; shortcutToggle?: ProcessShortcutCommand }) {
   const [override, setOverride] = useState<boolean | null>(null)
   const [prevSeq, setPrevSeq] = useState<number | undefined>(opts.shortcutToggle?.seq)
-  const [shortcutExpandSeq, setShortcutExpandSeq] = useState<number | null>(null)
 
   if (opts.shortcutToggle !== undefined && opts.shortcutToggle.seq !== prevSeq) {
     setPrevSeq(opts.shortcutToggle.seq)
     setOverride(opts.shortcutToggle.open)
-    setShortcutExpandSeq(opts.shortcutToggle.open ? opts.shortcutToggle.seq : null)
   }
 
   const open = override ?? opts.defaultOpen
-  const openedByCurrentShortcut = Boolean(opts.shortcutToggle?.open && shortcutExpandSeq === opts.shortcutToggle.seq)
-  const toggle = () => { setShortcutExpandSeq(null); setOverride(!open) }
-  return { open, toggle, override, setOverride, openedByCurrentShortcut }
+  return { open, toggle: () => setOverride(!open), setOverride }
 }
 
-// Release the parent hold when a detail closes or its row is removed.
-function useOpenDetailRegistration(open: boolean, register: (() => () => void) | undefined) {
-  useIsomorphicLayoutEffect(() => {
-    if (open) return register?.()
-  }, [open, register])
+interface DetailSelection {
+  key: string
+  trigger: HTMLButtonElement
 }
+
+type OpenStepDetail = (key: string, trigger: HTMLButtonElement) => void
 
 function foldableStepKey(step: FoldableStep): string {
   return step.kind === 'thinking' ? step.thinking.key : step.tool.key
 }
 
-function getPreferredTrigger(root: HTMLElement | null): HTMLElement | null {
-  if (!root) return null
-  return root.querySelector<HTMLElement>('button.helmx-timeline-row-body, button, [tabindex="0"]') ?? root
+function TraceDetailBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
+  const toolView = tool.toolView?.spec as ToolViewSpec | undefined
+  if (toolView?.replaceRow === true) return <ToolIoBody tool={tool} conversationId={conversationId} />
+  if (toolView !== undefined) return <ToolRawBody tool={tool} conversationId={conversationId} />
+  return <ToolExpandedBody tool={tool} conversationId={conversationId} />
 }
 
-function TraceDetailBody({
-  tool,
-  conversationId,
-  bounded,
-  replaceRow,
-  hasToolView,
-}: {
-  tool: ToolTrace
+function TraceDetails({ steps, selected, onSelect, conversationId }: {
+  steps: ReadonlyArray<FoldableStep>
+  selected: DetailSelection | null
+  onSelect: (selection: DetailSelection | null) => void
   conversationId: number
-  bounded: boolean
-  replaceRow: boolean
-  hasToolView: boolean
-}): ReactNode {
-  if (replaceRow) return <ToolIoBody tool={tool} conversationId={conversationId} />
-  if (hasToolView) return <ToolRawBody tool={tool} conversationId={conversationId} />
-  return <ToolExpandedBody tool={tool} conversationId={conversationId} bounded={bounded} />
-}
-
-function TraceDetailSheet({
-  open,
-  onClose,
-  returnFocusRef,
-  heading,
-  headerActions,
-  stepKey,
-  children,
-}: {
-  open: boolean
-  onClose: () => void
-  returnFocusRef: RefObject<HTMLElement | null>
-  heading: ReactNode
-  headerActions?: ReactNode
-  stepKey?: string
-  children: ReactNode
-}): ReactNode {
-  const contentRef = useRef<HTMLDivElement | null>(null)
-  useIsomorphicLayoutEffect(() => {
-    if (!open || stepKey === undefined) return
-    const scroller = contentRef.current?.closest<HTMLElement>('.helmx-mobile-sheet-body')
-    if (scroller) scroller.scrollTop = 0
-  }, [open, stepKey])
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <MobileSheet
-        className="trace-detail-sheet"
-        heading={heading}
-        headerActions={headerActions}
-        onCloseAutoFocus={(event) => {
-          const target = returnFocusRef.current
-          if (target?.isConnected) {
-            event.preventDefault()
-            target.focus({ preventScroll: true })
-          }
-        }}
-      >
-        <div ref={contentRef} className="trace-detail-sheet-content">
-          <div key={stepKey}>{children}</div>
-        </div>
-      </MobileSheet>
-    </Dialog>
-  )
-}
-
-function TraceSheetHeading({ step }: { step: FoldableStep }): ReactNode {
-  const { t } = useWebLocale()
-  if (step.kind === 'thinking') {
-    const active = step.thinking.active === true
-    return (
-      <>
-        {active ? <HelmxIcon name="loader" size={14} className="spin trace-detail-sheet-icon" aria-hidden="true" /> : null}
-        <DialogTitle className="helmx-modal-title trace-detail-sheet-title">
-          {active ? t('status.thinking') : t('conv.thinking.label')}
-        </DialogTitle>
-      </>
-    )
-  }
-  const tool = step.tool
-  const line = toolLinePresentation(tool)
-  const isAskUserRow = tool.toolView === undefined && tool.toolName === 'ask_user'
-  const askMeta = isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined
-  const isRunning = tool.status === 'running'
-  const rowFailed = line.error || (isAskUserRow && askMeta?.outcome === 'error')
-  const iconName = isAskUserRow
-    ? (isRunning ? 'loader' : rowFailed ? 'x' : askMeta?.outcome === 'answered' ? 'check' : 'message-circle')
-    : line.icon
-  const iconSpin = isAskUserRow ? isRunning : Boolean(line.spinning)
-  const title = isAskUserRow ? t('conv.ask.questionRowTitle') : line.title
-  const elapsed = renderToolElapsed(tool)
-  return (
-    <>
-      {iconName ? (
-        <HelmxIcon
-          name={iconName}
-          size={14}
-          className={`trace-detail-sheet-icon${iconSpin ? ' spin' : ''}${rowFailed ? ' trace-detail-sheet-icon-err' : ''}`}
-          aria-hidden="true"
-        />
-      ) : null}
-      <DialogTitle className={`helmx-modal-title trace-detail-sheet-title${isAskUserRow ? '' : ' mono'}`} title={title}>
-        {title}
-      </DialogTitle>
-      {elapsed !== undefined ? <span className="trace-detail-sheet-elapsed tabular-nums">{elapsed}</span> : null}
-    </>
-  )
-}
-
-export const TraceRow = memo(function TraceRow({
-  tool,
-  conversationId,
-  defaultOpen,
-  onInspect,
-  registerOpenDetail,
-  bounded = false,
-  compactDetailKey,
-  onOpenCompactDetail,
-}: {
-  tool: ToolTrace
-  conversationId: number
-  defaultOpen: boolean
-  onInspect?: () => void
-  registerOpenDetail?: () => () => void
-  bounded?: boolean
-  compactDetailKey?: string | null
-  onOpenCompactDetail?: (stepKey: string, trigger: HTMLElement | null) => void
 }) {
-  const rowRef = useRef<HTMLDivElement | null>(null)
-  const localSheetReturnRef = useRef<HTMLElement | null>(null)
+  const { t } = useWebLocale()
+  const index = selected === null ? -1 : steps.findIndex((step) => foldableStepKey(step) === selected.key)
+  const step = steps[index]
+  useEffect(() => {
+    if (step === undefined && selected !== null) onSelect(null)
+  }, [step, selected, onSelect])
+  if (step === undefined || selected === null) return null
+
+  const line = step.kind === 'tool' ? toolLinePresentation(step.tool) : undefined
+  const isAsk = step.kind === 'tool' && step.tool.toolView === undefined && step.tool.toolName === 'ask_user'
+  const ask = isAsk ? parseAskUserToolMeta(step.tool.presentationMeta) : undefined
+  const running = step.kind === 'thinking' ? step.thinking.active === true : step.tool.status === 'running'
+  const failed = line?.error === true || ask?.outcome === 'error'
+  const title = step.kind === 'thinking' ? t(running ? 'status.thinking' : 'conv.thinking.label') : isAsk ? t('conv.ask.questionRowTitle') : line!.title
+  const iconName = failed ? 'x' : running ? 'loader' : isAsk ? ask?.outcome === 'answered' ? 'check' : 'message-circle' : line?.icon
+  const elapsed = step.kind === 'tool' ? renderToolElapsed(step.tool) : undefined
+
+  return (
+    <TimelineDetail
+      trigger={selected.trigger}
+      onClose={() => onSelect(null)}
+      title={title}
+      icon={iconName ? <HelmxIcon name={iconName} size={14} className={failed ? 'trace-detail-icon-err' : running ? 'spin-slow' : undefined} aria-hidden="true" /> : undefined}
+      meta={failed || elapsed !== undefined ? <span className="trace-detail-meta tabular-nums">{failed ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}{elapsed}</span> : undefined}
+      navigation={steps.length > 1 ? {
+        index, count: steps.length,
+        previousLabel: t('conv.exec.prevStep'), nextLabel: t('conv.exec.nextStep'),
+        onChange: (nextIndex) => onSelect({ ...selected, key: foldableStepKey(steps[nextIndex]!) }),
+      } : undefined}
+    >
+      {step.kind === 'thinking' ? (
+        <ThinkingBody key={selected.key} text={step.thinking.text} conversationId={conversationId} active={running} />
+      ) : (
+        <div key={selected.key} className="trace-expanded-body"><TraceDetailBody tool={step.tool} conversationId={conversationId} /></div>
+      )}
+    </TimelineDetail>
+  )
+}
+
+export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDetail }: {
+  tool: ToolTrace
+  conversationId: number
+  onOpenDetail?: OpenStepDetail
+}) {
+  const [selected, setSelected] = useState<DetailSelection | null>(null)
+  const { t } = useWebLocale()
   const line = toolLinePresentation(tool)
   const rowFailed = line.error
-  const [userOverride, setUserOverride] = useState<boolean | null>(null)
-  const [localSheetOpen, setLocalSheetOpen] = useState(false)
-  const open = userOverride ?? defaultOpen
-  const isCompactSheetOpen = (onOpenCompactDetail !== undefined && compactDetailKey === tool.key) || (onOpenCompactDetail === undefined && localSheetOpen)
-  const ariaOpen = open || isCompactSheetOpen
-  useOpenDetailRegistration(userOverride === true, registerOpenDetail)
-  const ioPanelId = useId()
-  const { t } = useWebLocale()
-
   const toolView = tool.toolView
   const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
   const elapsed = renderToolElapsed(tool)
-  // 失败只在左侧红叉表达：不出失败徽标，摘要与耗时保持中性，展开体仍承载完整诊断。
   const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
   const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
   const toolViewSpec = toolView?.spec as ToolViewSpec | undefined
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
-  const disclosure = {
-    open: ariaOpen,
-    controls: ioPanelId,
-    label: t(ariaOpen ? 'conv.tool.hideIoAria' : 'conv.tool.showIoAria', { name: tool.toolName }),
-    onToggle: () => {
-      if (isCompactTimelineContainer(rowRef.current)) {
-        const trigger = getPreferredTrigger(rowRef.current)
-        if (onOpenCompactDetail !== undefined) {
-          onInspect?.()
-          onOpenCompactDetail(tool.key, trigger)
-        } else {
-          if (!localSheetOpen) {
-            onInspect?.()
-            localSheetReturnRef.current = trigger
-          }
-          setLocalSheetOpen((v) => !v)
-        }
-        return
-      }
-      if (!open) onInspect?.()
-      setUserOverride(!open)
+  const detail = {
+    label: t('conv.tool.showIoAria', { name: tool.toolName }),
+    onOpen: (trigger: HTMLButtonElement) => {
+      if (onOpenDetail !== undefined) onOpenDetail(tool.key, trigger)
+      else setSelected({ key: tool.key, trigger })
     },
   }
-
-  const standaloneSheet = onOpenCompactDetail === undefined && localSheetOpen ? (
-    <TraceDetailSheet
-      open={localSheetOpen}
-      onClose={() => setLocalSheetOpen(false)}
-      returnFocusRef={localSheetReturnRef}
-      stepKey={tool.key}
-      heading={<TraceSheetHeading step={{ kind: 'tool', tool }} />}
-    >
-      <div className="trace-expanded-body">
-        <TraceDetailBody tool={tool} conversationId={conversationId} bounded={false} replaceRow={replaceRow} hasToolView={toolView !== undefined} />
-      </div>
-    </TraceDetailSheet>
-  ) : null
+  const standaloneDetail = selected !== null ? <TraceDetails steps={[{ kind: 'tool', tool }]} selected={selected} onSelect={setSelected} conversationId={conversationId} /> : null
 
   if (isAskUserRow) {
     const isRunning = tool.status === 'running'
@@ -316,26 +198,23 @@ export const TraceRow = memo(function TraceRow({
     const outcome = !isRunning && !askFailed && askMeta ? ASK_OUTCOME_BADGE[askMeta.outcome] : undefined
     const title = t('conv.ask.questionRowTitle')
     return (
-      <div ref={rowRef}>
+      <div>
         <TimelineRow
           title={title}
-          icon={isRunning ? 'loader' : askFailed ? 'x' : askMeta?.outcome === 'answered' ? 'check' : 'message-circle'}
-          spinning={isRunning}
+          icon={askFailed ? 'x' : isRunning ? 'loader' : askMeta?.outcome === 'answered' ? 'check' : 'message-circle'}
+          spinning={isRunning && !askFailed}
           error={askFailed}
           errorLabel={askFailed ? t('status.failed') : undefined}
           summary={formatAskUserInlineSummary(askMeta, toolSummaryText(tool.toolName, tool.input))}
-          disclosure={{ ...disclosure, label: title }}
+          detail={{ ...detail, label: title }}
           status={
-            isRunning ? <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
+            isRunning && !askFailed ? <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
               : outcome ? <Badge tone={outcome.tone}>{t(outcome.key)}</Badge>
               : !askFailed && settledStatus ? <Badge tone="neutral">{settledStatus}</Badge> : undefined
           }
           trailing={elapsed}
         />
-        <div id={ioPanelId} hidden={!open}>
-          {open ? <div className="trace-expanded-body"><ToolExpandedBody tool={tool} conversationId={conversationId} bounded={bounded} /></div> : null}
-        </div>
-        {standaloneSheet}
+        {standaloneDetail}
       </div>
     )
   }
@@ -346,18 +225,18 @@ export const TraceRow = memo(function TraceRow({
       spec={toolView.spec}
       conversationId={conversationId}
       label={t('conv.tool.viewLabel', { name: tool.toolName })}
-      slotProps={{ ...buildToolViewProps(tool, conversationId), ...(replaceRow ? { disclosure } : {}) }}
+      slotProps={{ ...buildToolViewProps(tool, conversationId), ...(replaceRow ? { detail } : {}) }}
     />
   ) : null
 
   return (
-    <div ref={rowRef} {...(outlineCardId !== undefined ? { 'data-outline-card-id': outlineCardId } : {})}>
+    <div {...(outlineCardId !== undefined ? { 'data-outline-card-id': outlineCardId } : {})}>
       {replaceRow ? view : (
         <>
           <TimelineRow
             {...line}
             errorLabel={rowFailed ? t('status.failed') : undefined}
-            disclosure={disclosure}
+            detail={detail}
             status={
               !rowFailed && stats ? (
                 <span className="trace-row-stats" title={stats.title}>
@@ -372,14 +251,7 @@ export const TraceRow = memo(function TraceRow({
           {view !== null ? <div className="trace-toolview">{view}</div> : null}
         </>
       )}
-      <div id={ioPanelId} hidden={!open}>
-        {open ? (
-          <div className="trace-expanded-body">
-            <TraceDetailBody tool={tool} conversationId={conversationId} bounded={bounded} replaceRow={replaceRow} hasToolView={toolView !== undefined} />
-          </div>
-        ) : null}
-      </div>
-      {standaloneSheet}
+      {standaloneDetail}
     </div>
   )
 })
@@ -391,21 +263,13 @@ function RepeatedToolRunRow({
   conversationId,
   open,
   onToggle,
-  onInspect,
-  registerOpenDetail,
-  bounded,
-  compactDetailKey,
-  onOpenCompactDetail,
+  onOpenDetail,
 }: {
   node: ToolRunNode
   conversationId: number
   open: boolean
   onToggle: () => void
-  onInspect: () => void
-  registerOpenDetail: () => () => void
-  bounded: boolean
-  compactDetailKey?: string | null
-  onOpenCompactDetail?: (stepKey: string, trigger: HTMLElement | null) => void
+  onOpenDetail: OpenStepDetail
 }): ReactNode {
   const { t } = useWebLocale()
   const { toolName, tools, summary } = node
@@ -436,12 +300,7 @@ function RepeatedToolRunRow({
                 key={tool.key}
                 tool={tool}
                 conversationId={conversationId}
-                defaultOpen={false}
-                onInspect={onInspect}
-                registerOpenDetail={registerOpenDetail}
-                bounded={bounded}
-                compactDetailKey={compactDetailKey}
-                onOpenCompactDetail={onOpenCompactDetail}
+                onOpenDetail={onOpenDetail}
               />
             ))}
           </div>
@@ -467,6 +326,8 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   const { t } = useWebLocale()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const bodyId = useId()
+  const [selected, setSelected] = useState<DetailSelection | null>(null)
+  const steps = useMemo(() => tools.map((tool): FoldableStep => ({ kind: 'tool', tool })), [tools])
   const runningCount = useMemo(
     () => (activeToolCallIds?.size ? tools.filter((tool) => tool.status === 'running' || (tool.callId !== undefined && activeToolCallIds.has(tool.callId))).length : summary.runningCount),
     [tools, summary.runningCount, activeToolCallIds],
@@ -508,9 +369,10 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
       />
       <div id={bodyId} hidden={!open}>
         <div className="trace-group-steps">
-          {tools.map((tool) => <TraceRow key={tool.key} tool={tool} conversationId={conversationId} defaultOpen={false} />)}
+          {tools.map((tool) => <TraceRow key={tool.key} tool={tool} conversationId={conversationId} onOpenDetail={(key, trigger) => setSelected({ key, trigger })} />)}
         </div>
       </div>
+      <TraceDetails steps={steps} selected={selected} onSelect={setSelected} conversationId={conversationId} />
     </div>
   )
 })
@@ -533,56 +395,31 @@ export const StepGroup = memo(function StepGroup({
   onInspect?: () => void
 }) {
   const { t } = useWebLocale()
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const sheetReturnRef = useRef<HTMLElement | null>(null)
   const bodyId = useId()
   const [full, setFull] = useState(false)
   const [reading, setReading] = useState(false)
-  const [openDetails, setOpenDetails] = useState(0)
-  const [sheetStepKey, setSheetStepKey] = useState<string | null>(null)
-  const registerOpenDetail = useCallback(() => {
-    setOpenDetails((count) => count + 1)
-    return () => setOpenDetails((count) => count - 1)
-  }, [])
+  const [selected, setSelected] = useState<DetailSelection | null>(null)
   const first = steps[0]
-  const singleThinking = steps.length === 1 && first?.kind === 'thinking' && first.thinking.responseDurationMs === undefined ? first.thinking : undefined
-  const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({
-    defaultOpen: autoOpen || full || reading || openDetails > 0 || (!singleThinking && sheetStepKey !== null),
-    shortcutToggle,
-  })
-  // Keep the live list structure after settlement so an inspected row stays mounted.
+  const singleThinking = steps.length === 1 && first?.kind === 'thinking' ? first.thinking : undefined
+  const { open, toggle } = useDisclosureOverride({ defaultOpen: autoOpen || full || reading || selected !== null, shortcutToggle })
+  // Live rows keep their keys when repeated calls settle, including the detail's focus origin.
   const [hasLiveList, setHasLiveList] = useState(autoOpen)
   if (autoOpen && !hasLiveList) setHasLiveList(true)
   const desc = useMemo(() => describeStepGroup(steps, t), [steps, t])
-  const title = singleThinking ? t('conv.thinking.label') : desc.title
-  const disclosureOpen = singleThinking && sheetStepKey === singleThinking.key ? true : open
-  const disclosureLabel = singleThinking ? t(disclosureOpen ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking') : title
+  const title = desc.title
   const summary = desc.stepSummary
   const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
   const scroll = useStepGroupScroll({
-    enabled: open && !full,
+    enabled: open && !full && singleThinking === undefined,
     live: autoOpen || active,
     steps,
     onInspect: () => onInspect?.(),
     onReadingChange: setReading,
   })
   const inspectRow = scroll.inspect
-  const openCompactDetail = useCallback((stepKey: string, trigger: HTMLElement | null) => {
-    scroll.inspect()
-    sheetReturnRef.current = trigger
-    setSheetStepKey(stepKey)
-  }, [scroll.inspect])
-
-  const activeSheetIndex = sheetStepKey !== null ? steps.findIndex((step) => foldableStepKey(step) === sheetStepKey) : -1
-  const activeSheetStep = activeSheetIndex >= 0 ? steps[activeSheetIndex] : undefined
-
-  const handleRootToggle = () => {
-    if (singleThinking && isCompactTimelineContainer(rootRef.current)) {
-      if (sheetStepKey === singleThinking.key) setSheetStepKey(null)
-      else openCompactDetail(singleThinking.key, getPreferredTrigger(rootRef.current))
-      return
-    }
-    toggle()
+  const openStepDetail: OpenStepDetail = (key, trigger) => {
+    inspectRow()
+    setSelected({ key, trigger })
   }
 
   // Keep manual choices for repeated historical calls when their details unmount.
@@ -602,18 +439,23 @@ export const StepGroup = memo(function StepGroup({
     setRunOverrides((prev) => new Map(prev).set(node.key, !(prev.get(node.key) ?? node.summary.runningCount > 0)))
   }
 
-  const sheetTool = activeSheetStep?.kind === 'tool' ? activeSheetStep.tool : undefined
-  const sheetToolView = sheetTool?.toolView
-  const sheetReplaceRow = (sheetToolView?.spec as ToolViewSpec | undefined)?.replaceRow === true
+  const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
+  const details = <TraceDetails key="detail" steps={steps} selected={selected} onSelect={setSelected} conversationId={conversationId} />
+  if (singleThinking !== undefined) return (
+    <div className="trace-group trace-process-group">
+      <ThinkingRow active={singleThinking.active} tooltip={timing} trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined} onOpen={(trigger) => openStepDetail(singleThinking.key, trigger)} />
+      {details}
+    </div>
+  )
 
   return (
-    <div ref={rootRef} className="trace-group trace-process-group">
+    <div className="trace-group trace-process-group">
       <TimelineRow
         title={title}
-        disclosure={{ open: disclosureOpen, controls: bodyId, label: disclosureLabel, onToggle: handleRootToggle }}
+        disclosure={{ open, controls: bodyId, label: title, onToggle: toggle }}
         data-process-toggle="root"
-        tooltip={buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)}
-        status={!disclosureOpen && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
+        tooltip={timing}
+        status={!open && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
         trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined}
         actions={open ? (
           <TimelineRowAction>
@@ -640,11 +482,11 @@ export const StepGroup = memo(function StepGroup({
       >
         {open ? (
           <div className="trace-group-steps" ref={scroll.contentRef}>
-            {singleThinking ? <ThinkingBody text={singleThinking.text} active={singleThinking.active === true} conversationId={conversationId} label={title} /> : nodes.map((node) => node.kind === 'thinking'
-              ? <ThinkingRow key={node.key} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} onInspect={inspectRow} registerOpenDetail={registerOpenDetail} compactDetailKey={sheetStepKey} onOpenCompactDetail={openCompactDetail} stepKey={node.key} />
+            {nodes.map((node) => node.kind === 'thinking'
+              ? <ThinkingRow key={node.key} active={node.thinking.active} onOpen={(trigger) => openStepDetail(node.key, trigger)} />
               : node.kind === 'tool-run'
-                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} onInspect={inspectRow} registerOpenDetail={registerOpenDetail} bounded={!full} compactDetailKey={sheetStepKey} onOpenCompactDetail={openCompactDetail} />
-                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} onInspect={inspectRow} registerOpenDetail={registerOpenDetail} bounded={!full} compactDetailKey={sheetStepKey} onOpenCompactDetail={openCompactDetail} />)}
+                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} onOpenDetail={openStepDetail} />
+                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} onOpenDetail={openStepDetail} />)}
           </div>
         ) : null}
       </div>
@@ -653,165 +495,40 @@ export const StepGroup = memo(function StepGroup({
           <Button size="xs" variant="ghost" icon="arrow-down" onClick={scroll.followLatest}>{t('conv.exec.latest')}</Button>
         </div>
       ) : null}
-      {activeSheetStep !== undefined ? (
-        <TraceDetailSheet
-          open
-          onClose={() => setSheetStepKey(null)}
-          returnFocusRef={sheetReturnRef}
-          stepKey={foldableStepKey(activeSheetStep)}
-          heading={<TraceSheetHeading step={activeSheetStep} />}
-          headerActions={steps.length > 1 ? (
-            <>
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="chevron-up"
-                label={t('conv.exec.prevStep')}
-                disabled={activeSheetIndex <= 0}
-                onClick={() => { const prev = steps[activeSheetIndex - 1]; if (prev) setSheetStepKey(foldableStepKey(prev)) }}
-              />
-              <span className="trace-detail-sheet-pos mono tabular-nums">{`${activeSheetIndex + 1}/${steps.length}`}</span>
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="chevron-down"
-                label={t('conv.exec.nextStep')}
-                disabled={activeSheetIndex >= steps.length - 1}
-                onClick={() => { const next = steps[activeSheetIndex + 1]; if (next) setSheetStepKey(foldableStepKey(next)) }}
-              />
-            </>
-          ) : undefined}
-        >
-          {activeSheetStep.kind === 'thinking' ? (
-            <ThinkingBody
-              text={activeSheetStep.thinking.text}
-              active={activeSheetStep.thinking.active === true}
-              conversationId={conversationId}
-              label={activeSheetStep.thinking.active ? t('status.thinking') : t('conv.thinking.label')}
-              inSheet
-            />
-          ) : (
-            <div className="trace-expanded-body">
-              <TraceDetailBody
-                tool={activeSheetStep.tool}
-                conversationId={conversationId}
-                bounded={false}
-                replaceRow={sheetReplaceRow}
-                hasToolView={sheetToolView !== undefined}
-              />
-            </div>
-          )}
-        </TraceDetailSheet>
-      ) : null}
+      {details}
     </div>
   )
 })
 
-export function ThinkingRow({
-  text,
-  conversationId,
-  active = false,
-  defaultOpen = false,
-  shortcutToggle,
-  onInspect,
-  registerOpenDetail,
-  stepKey,
-  compactDetailKey,
-  onOpenCompactDetail,
-}: {
-  text: string
-  conversationId?: number
+function ThinkingRow({ active = false, tooltip, trailing, onOpen }: {
   active?: boolean
-  defaultOpen?: boolean
-  shortcutToggle?: ProcessShortcutCommand
-  onInspect?: () => void
-  registerOpenDetail?: () => () => void
-  stepKey?: string
-  compactDetailKey?: string | null
-  onOpenCompactDetail?: (stepKey: string, trigger: HTMLElement | null) => void
+  tooltip?: string
+  trailing?: string
+  onOpen: (trigger: HTMLButtonElement) => void
 }) {
-  const rowRef = useRef<HTMLDivElement | null>(null)
-  const bodyId = useId()
   const { t } = useWebLocale()
-  const { open, toggle, override } = useDisclosureOverride({ defaultOpen: active || defaultOpen, shortcutToggle })
-  const isSheetOpen = stepKey !== undefined && onOpenCompactDetail !== undefined && compactDetailKey === stepKey
-  const ariaOpen = open || isSheetOpen
-  useOpenDetailRegistration(override === true, registerOpenDetail)
-  const label = active ? t('status.thinking') : t('conv.thinking.label')
-  const toggleLabel = t(ariaOpen ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking')
-
-  const handleToggle = () => {
-    if (stepKey !== undefined && onOpenCompactDetail !== undefined && isCompactTimelineContainer(rowRef.current)) {
-      onInspect?.()
-      onOpenCompactDetail(stepKey, getPreferredTrigger(rowRef.current))
-      return
-    }
-    if (!open) onInspect?.()
-    toggle()
-  }
-
-  return (
-    <div ref={rowRef} className="trace-group">
-      <TimelineRow
-        title={label}
-        icon={active ? 'loader' : undefined}
-        spinning={active}
-        disclosure={{ open: ariaOpen, controls: bodyId, label: toggleLabel, onToggle: handleToggle }}
-      />
-      <div id={bodyId} hidden={!open}>
-        {open ? <ThinkingBody text={text} active={active} conversationId={conversationId} label={label} /> : null}
-      </div>
-    </div>
-  )
+  const title = t(active ? 'status.thinking' : 'conv.thinking.label')
+  return <TimelineRow title={title} icon={active ? 'loader' : undefined} spinning={active} detail={{ label: title, onOpen }} tooltip={tooltip} trailing={trailing} />
 }
 
-function ThinkingBody({
-  text,
-  active,
-  conversationId,
-  label,
-  inSheet = false,
-}: {
-  text: string
-  active: boolean
-  conversationId?: number
-  label: string
-  inSheet?: boolean
-}) {
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  const stickToBottomRef = useRef(true)
-
-  useEffect(() => { if (active) stickToBottomRef.current = true }, [active])
-  useEffect(() => {
-    const el = bodyRef.current
-    if (!active || !stickToBottomRef.current || !el) return
-    const scroller = inSheet ? el.closest<HTMLElement>('.helmx-mobile-sheet-body') : el
-    if (scroller) scroller.scrollTop = scroller.scrollHeight
-  }, [text, active, inSheet])
-
-  useEffect(() => {
-    if (!inSheet) return
-    const scroller = bodyRef.current?.closest<HTMLElement>('.helmx-mobile-sheet-body')
-    if (!scroller) return
-    const onScroll = () => {
-      stickToBottomRef.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24
-    }
-    scroller.addEventListener('scroll', onScroll, { passive: true })
-    return () => scroller.removeEventListener('scroll', onScroll)
-  }, [inSheet, active])
+function ThinkingBody({ text, active, conversationId }: { text: string; active: boolean; conversationId?: number }) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const stickToBottom = useRef(true)
+  useIsomorphicLayoutEffect(() => {
+    if (!active) return
+    const scroll = bodyRef.current?.closest<HTMLElement>('.helmx-modal-body, .helmx-mobile-sheet-body')
+    if (!scroll) return
+    const onScroll = () => { stickToBottom.current = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 24 }
+    scroll.addEventListener('scroll', onScroll, { passive: true })
+    return () => scroll.removeEventListener('scroll', onScroll)
+  }, [active])
+  useIsomorphicLayoutEffect(() => {
+    const scroll = bodyRef.current?.closest<HTMLElement>('.helmx-modal-body, .helmx-mobile-sheet-body')
+    if (active && stickToBottom.current && scroll) scroll.scrollTop = scroll.scrollHeight
+  }, [text, active])
 
   return (
-    <div
-      ref={bodyRef}
-      tabIndex={inSheet ? undefined : 0}
-      role={inSheet ? undefined : 'region'}
-      aria-label={inSheet ? undefined : label}
-      className="trace-expanded-body selectable thinking-expanded-body"
-      onScroll={inSheet ? undefined : () => {
-        const el = bodyRef.current
-        if (el) stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
-      }}
-    >
+    <div ref={bodyRef} className="trace-expanded-body selectable thinking-expanded-body">
       <MarkdownView text={text} conversationId={conversationId} streaming={active} />
     </div>
   )
