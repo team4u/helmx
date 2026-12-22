@@ -21,11 +21,13 @@ import {
 } from './activity-model.js'
 import { collectViewedConversationIds } from './attention-model.js'
 import { collectViewedScreenTargets } from './screen-status-model.js'
+import { useAttentionTrees } from './use-attention-indicator.js'
 
 /** 全局活动聚合（纯函数 `buildGlobalActivitySummary` 的订阅外壳），供顶栏/底栏状态灯与命令面板 `activity` Scope 共用。 */
 export function useGlobalActivity(): GlobalActivitySummary {
   const { authenticated } = useAuthConnection()
   const conversations = useConversations()
+  const attentionTrees = useAttentionTrees()
   const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
   const { profiles } = useProfilesSlice()
   const plugins = usePlugins()
@@ -73,8 +75,8 @@ export function useGlobalActivity(): GlobalActivitySummary {
         openTabTargetsByKey: workspaceTabs.targetByKey,
         locale,
         t,
-      }),
-    [conversations, snapshot.byConversation, profiles, plugins, groupedUi.screens, pluginDocs, viewedConversationIds, viewedScreenTargets, openTabKeys, workspaceTabs.targetByKey, locale, t],
+      }, attentionTrees),
+    [attentionTrees, conversations, snapshot.byConversation, profiles, plugins, groupedUi.screens, pluginDocs, viewedConversationIds, viewedScreenTargets, openTabKeys, workspaceTabs.targetByKey, locale, t],
   )
 
   return summary

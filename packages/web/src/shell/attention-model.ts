@@ -26,17 +26,17 @@ export interface GlobalAttentionIndicator {
 }
 
 export interface AttentionTreeAggregate {
-  root: ConversationSummary
-  members: ConversationSummary[]
-  hasError: boolean
-  hasWaiting: boolean
-  hasMachineActive: boolean
-  bucket: AttentionBucket | null
-  representative: ConversationSummary
-  backgroundActive: boolean
-  backgroundSummary: string
-  activeDescendantCount: number
-  targetConversationId: number
+  readonly root: ConversationSummary
+  readonly members: ReadonlyArray<ConversationSummary>
+  readonly hasError: boolean
+  readonly hasWaiting: boolean
+  readonly hasMachineActive: boolean
+  readonly bucket: AttentionBucket | null
+  readonly representative: ConversationSummary
+  readonly backgroundActive: boolean
+  readonly backgroundSummary: string
+  readonly activeDescendantCount: number
+  readonly targetConversationId: number
 }
 
 export interface MobileNavScreenEntry {
@@ -63,14 +63,14 @@ const isWaitingForHuman = (c: Pick<ConversationSummary, 'status' | 'pendingAskCo
 const isMachineActive = (c: Pick<ConversationSummary, 'id' | 'status'>, bg: ConversationBackgroundIndex): boolean =>
   c.status === 'working' || bg.get(c.id)?.active === true
 
-export function aggregateAttentionTrees(input: {
+interface AttentionTreeInput {
   conversations: ReadonlyArray<ConversationSummary>
   background: ConversationBackgroundIndex
   profiles: ReadonlyArray<Profile>
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-  viewedConversationIds?: ReadonlySet<number>
-}): AttentionTreeAggregate[] {
-  const viewed = input.viewedConversationIds ?? EMPTY_VIEWED
+}
+
+export function collectAttentionTrees(input: AttentionTreeInput): ReadonlyArray<AttentionTreeAggregate> {
   const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
   const enabledPluginIds = collectEnabledPluginIds(input.plugins)
   const trees = new Map<number, ConversationSummary[]>()
@@ -107,7 +107,7 @@ export function aggregateAttentionTrees(input: {
         ? 'needs_attention'
         : hasMachineActive
           ? 'running'
-          : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread === true && !viewed.has(root.id)
+          : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread === true
             ? 'unread_done'
             : null
 
@@ -139,14 +139,25 @@ export function aggregateAttentionTrees(input: {
   return out
 }
 
-export function buildAttentionModel(input: {
-  conversations: ReadonlyArray<ConversationSummary>
-  background: ConversationBackgroundIndex
-  profiles: ReadonlyArray<Profile>
-  plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-  viewedConversationIds?: ReadonlySet<number>
-}): GlobalAttentionIndicator {
-  const viewed = input.viewedConversationIds ?? EMPTY_VIEWED
+type AttentionViewInput = AttentionTreeInput & { viewedConversationIds?: ReadonlySet<number> }
+
+export function aggregateAttentionTrees(input: AttentionViewInput): ReadonlyArray<AttentionTreeAggregate> {
+  const trees = collectAttentionTrees(input)
+  const viewed = input.viewedConversationIds
+  return viewed?.size ? trees.map((tree) => resolveViewedAttentionBucket(tree, viewed) === tree.bucket ? tree : { ...tree, bucket: null }) : trees
+}
+
+export function resolveViewedAttentionBucket(tree: AttentionTreeAggregate, viewed: ReadonlySet<number>): AttentionBucket | null {
+  return tree.bucket === 'unread_done' && viewed.has(tree.root.id) ? null : tree.bucket
+}
+
+export function buildAttentionModel(input: AttentionViewInput): GlobalAttentionIndicator {
+  return summarizeAttentionTrees(collectAttentionTrees(input), input.background, input.viewedConversationIds)
+}
+
+export function summarizeAttentionTrees(
+  trees: ReadonlyArray<AttentionTreeAggregate>, background: ConversationBackgroundIndex, viewed: ReadonlySet<number> = EMPTY_VIEWED,
+): GlobalAttentionIndicator {
   let needsAttentionCount = 0
   let runningCount = 0
   let unreadDoneCount = 0
@@ -154,7 +165,8 @@ export function buildAttentionModel(input: {
   let toneRank = 0
   let tone: StatusLightTone | null = null
 
-  for (const { root, members } of aggregateAttentionTrees(input)) {
+  for (const { root, members, bucket: treeBucket } of trees) {
+    if (treeBucket === null) continue
     let hasError = false
     let hasWaiting = false
     let hasMachineActive = false
@@ -164,7 +176,7 @@ export function buildAttentionModel(input: {
       if (m.status === 'error') hasError = true
       if (isWaitingForHuman(m)) hasWaiting = true
       if (m.status === 'working') hasWorking = true
-      if (isMachineActive(m, input.background)) hasMachineActive = true
+      if (isMachineActive(m, background)) hasMachineActive = true
     }
     const isAuto = root.ownedBy === 'helmx'
     const bucket: AttentionBucket | null =

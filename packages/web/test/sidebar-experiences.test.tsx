@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
@@ -78,6 +78,26 @@ function stubConvPatch(onPatch?: (id: number, body: Record<string, unknown>) => 
   }], { fallback: {} })
   return { patches, restore: stub.restore }
 }
+
+test('date grouping rolls over when the sidebar updates across local midnight', async () => {
+  const beforeMidnight = new Date(2025, 7, 1, 23, 59).getTime()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(beforeMidnight)
+  window.localStorage.setItem(SIDEBAR_GROUP_BY_STORAGE_KEY, 'date')
+  try {
+    const store = makeTestStore({
+      profiles: DEFAULT_PROFILES,
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv({ id: 1, status: 'idle', createdAt: beforeMidnight, updatedAt: beforeMidnight })],
+    })
+    const container = await renderList(store)
+    const group = () => findRowByTitle(container, '会话 1').closest<HTMLElement>('[data-group-key]')?.dataset.groupKey
+    assert.equal(group(), 'date:today')
+
+    clock.mockReturnValue(new Date(2025, 7, 2, 0, 1).getTime())
+    await act(async () => { store.actions.setActiveModal({ kind: 'command-palette' }) })
+    assert.equal(group(), 'date:yesterday')
+  } finally { clock.mockRestore() }
+})
 
 test('pinning via row menu, project & date grouping, and trimmed duplicate meta + honest running status', async () => {
   const { patches, restore } = stubConvPatch()

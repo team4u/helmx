@@ -2,6 +2,7 @@ import {
   Component,
   createContext,
   lazy,
+  memo,
   Suspense,
   useCallback,
   useContext,
@@ -31,7 +32,7 @@ import {
 } from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
-import { RightStageShell, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
+import { RightStageShell, type RightStageShellProps, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { standbyDraftKey } from './conversation/conversation-stores.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
@@ -42,10 +43,14 @@ import {
   useActiveModal,
   useAuthConnection,
   useFocusMode,
+  useFocusedPanel,
   useGroupedUi,
   useHasRememberedRightConversations,
   useHomeLandingPending,
-  useLocationTargets,
+  useHelmxSelector,
+  usePrimaryTarget,
+  useRightMaximized,
+  useRightOpen,
   useRightStage,
   useRememberedRightDrafts,
   useSidebarCollapsed,
@@ -181,8 +186,8 @@ function VersionWatcherMount({ bus, initialEntry }: { bus: VersionBannerBus; ini
   return null
 }
 
-function MobileNavToggleButton({ toggleRef, sidebarOpen, isDrawerViewport, mobileSidebarId, onToggle }: {
-  toggleRef: RefObject<HTMLButtonElement | null>; sidebarOpen: boolean; isDrawerViewport: boolean; mobileSidebarId: string; onToggle: () => void
+function MobileNavToggleButton({ toggleRef, sidebarOpen, mobileSidebarId, onToggle }: {
+  toggleRef: RefObject<HTMLButtonElement | null>; sidebarOpen: boolean; mobileSidebarId: string; onToggle: () => void
 }) {
   const { t } = useWebLocale()
   const attn = useMobileNavAttention()
@@ -195,8 +200,8 @@ function MobileNavToggleButton({ toggleRef, sidebarOpen, isDrawerViewport, mobil
       icon={<HelmxIcon name="menu" />}
       title={label}
       aria-label={label}
-      aria-expanded={isDrawerViewport ? sidebarOpen : undefined}
-      aria-controls={isDrawerViewport ? mobileSidebarId : undefined}
+      aria-expanded={sidebarOpen}
+      aria-controls={mobileSidebarId}
       onClick={onToggle}
     >
       {attn.tone !== null && <StatusLight tone={attn.tone} size="sm" decorative className="mobile-nav-dot" />}
@@ -204,9 +209,42 @@ function MobileNavToggleButton({ toggleRef, sidebarOpen, isDrawerViewport, mobil
   )
 }
 
+const PrimaryStage = memo(function PrimaryStage() {
+  const primaryTarget = usePrimaryTarget()
+  const homeLandingPending = useHomeLandingPending()
+  const { t } = useWebLocale()
+  return (
+    <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
+      {homeLandingPending ? (
+        <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>
+          <div className="home-landing-skeleton-bar" />
+          <div className="home-landing-skeleton-body">
+            <div className="home-landing-skeleton-line home-landing-skeleton-line-title" />
+            <div className="home-landing-skeleton-line home-landing-skeleton-line-wide" />
+            <div className="home-landing-skeleton-line home-landing-skeleton-line-short" />
+          </div>
+        </div>
+      ) : (
+        <>
+          <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null} />
+          <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
+          {renderPaneTarget(primaryTarget, { panel: 'primary' })}
+        </>
+      )}
+    </Suspense>
+  )
+})
+
+function WorkspaceRightStage(props: Omit<RightStageShellProps, 'activeConversationId'>) {
+  const primaryConversationId = useHelmxSelector(({ nav }) => nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined)
+  return <RightStageShell {...props} activeConversationId={primaryConversationId} />
+}
+
 function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?: number }) {
   const { authReady, authError, authenticated } = useAuthConnection()
-  const { primaryTarget, rightOpen, rightMaximized, focusedPanel } = useLocationTargets()
+  const rightOpen = useRightOpen()
+  const rightMaximized = useRightMaximized()
+  const focusedPanel = useFocusedPanel()
   const focusMode = useFocusMode()
   const homeLandingPending = useHomeLandingPending()
   const sidebarCollapsed = useSidebarCollapsed()
@@ -447,8 +485,6 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   }
   if (!authenticated) return <AuthGate />
 
-  const primaryConversationId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
-
   return (
     <ModalWindowProvider registry={modalWindowRegistry} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
       <div
@@ -469,8 +505,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           if (e.target instanceof Element && !e.target.closest('.sidebar-plugin-slot') && e.target.closest('.nav-item')) closeMobileSidebarFromNavigation()
         }}
       >
-        {!focusMode && (
-          <MobileNavToggleButton toggleRef={mobileNavToggleRef} sidebarOpen={sidebarOpen} isDrawerViewport={isDrawerViewport} mobileSidebarId={MOBILE_SIDEBAR_ID} onToggle={toggleMobileSidebar} />
+        {isDrawerViewport && !focusMode && (
+          <MobileNavToggleButton toggleRef={mobileNavToggleRef} sidebarOpen={sidebarOpen} mobileSidebarId={MOBILE_SIDEBAR_ID} onToggle={toggleMobileSidebar} />
         )}
         <a className="helmx-skip-link" href="#helmx-main" onClick={(e) => { e.preventDefault(); mainStageRef.current?.focus({ preventScroll: true }) }}>
           {t('shell.nav.skipToMain')}
@@ -515,24 +551,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
                 hideTopbarTabCount={showMobileBottomNav}
                 portalContainer={shellEl}
               >
-                <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
-                  {homeLandingPending ? (
-                    <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>
-                      <div className="home-landing-skeleton-bar" />
-                      <div className="home-landing-skeleton-body">
-                        <div className="home-landing-skeleton-line home-landing-skeleton-line-title" />
-                        <div className="home-landing-skeleton-line home-landing-skeleton-line-wide" />
-                        <div className="home-landing-skeleton-line home-landing-skeleton-line-short" />
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <ConversationWindowStage activeConversationId={primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : null} />
-                      <ScreenWindowStage activeScreenTarget={primaryTarget.kind === 'screen' ? primaryTarget : null} />
-                      {renderPaneTarget(primaryTarget, { panel: 'primary' })}
-                    </>
-                  )}
-                </Suspense>
+                <PrimaryStage />
               </MobileWorkspaceTabControls>
             </div>
             {showInlineRightStage && !rightMaximized && (
@@ -552,7 +571,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
                 onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
                 onFocusCapture={showInlineRightStage ? focusSplit : undefined}
               >
-                <RightStageShell inline={isInlineRightStage} activeConversationId={primaryConversationId} renderTargetPane={renderRightTargetPane} />
+                <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} />
               </div>
             )}
           </div>
