@@ -141,18 +141,19 @@ export function canConfigureSessionEnv(entries: ReadonlyArray<EnvSubtitleEntry> 
   return !entries.slice(start).some((e) => CONVERSATIONAL_ENTRY_KINDS.has(e.kind) || (e.kind === 'pi.reset' && resetHandoffText(e).trim() !== ''))
 }
 
-export interface EnvSubtitleInput { profileId: string; nodeId?: string; cwd: string; segments?: number; compact?: boolean }
+export interface EnvSubtitleInput { profileLabel: string; nodeId?: string; cwd: string; segments?: number; compact?: boolean }
 
 export function formatEnvSubtitle(input: EnvSubtitleInput, t: WebMessageTranslator): { text: string; tooltip: string } {
   const nodeId = input.nodeId || 'local'
-  const tooltip = t('composer.env.subtitleTooltip', { profileId: input.profileId, nodeId, cwd: input.cwd || t('composer.env.notSet') })
+  const { profileLabel } = input
+  const tooltip = t('composer.env.subtitleTooltip', { profileLabel, nodeId, cwd: input.cwd || t('composer.env.notSet') })
   if (input.compact === true) return { text: nodeId === 'local' ? '' : `@${nodeId}`, tooltip }
   const parts = input.cwd.split(/[\\/]+/).filter(Boolean)
   const tail = (parts.length > 0 ? parts : [input.cwd]).slice(-(input.segments ?? 2)).join('/')
   const text =
     nodeId === 'local'
-      ? (tail ? `${input.profileId} · ${tail}` : input.profileId)
-      : (tail ? `${input.profileId} · @${nodeId}:${tail}` : `${input.profileId} · @${nodeId}`)
+      ? (tail ? `${profileLabel} · ${tail}` : profileLabel)
+      : (tail ? `${profileLabel} · @${nodeId}:${tail}` : `${profileLabel} · @${nodeId}`)
   return { text, tooltip }
 }
 

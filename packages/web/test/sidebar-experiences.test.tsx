@@ -260,8 +260,8 @@ test('hover preview tooltip preserves button title attribute and shows conversat
   assert.equal(container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="预览测试会话"]')!.getAttribute('title'), '预览测试会话')
   const row = findRowByTitle(container, '预览测试会话')
   await actHover(row)
-  await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-card') !== null, 1500)
-  const card = document.body.querySelector('.sidebar-hover-preview-card')!
+  await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-tooltip .conversation-preview-card') !== null, 1500)
+  const card = document.body.querySelector('.sidebar-hover-preview-tooltip .conversation-preview-card')!
   assert.ok(card.textContent?.includes('#50') && card.textContent?.includes('/repo/preview') && card.textContent?.includes('anthropic/claude-sonnet-4'))
 })
 
@@ -357,8 +357,8 @@ test('idle rows are single-line; role label only when ambiguous; remote node kep
 
   // 悬停预览：本机不再是常驻信息，远程节点仍可见
   await actHover(localRow)
-  await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-card') !== null, 1500)
-  assert.ok(!document.body.querySelector('.sidebar-hover-preview-card')!.textContent!.includes('本机'))
+  await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-tooltip .conversation-preview-card') !== null, 1500)
+  assert.ok(!document.body.querySelector('.sidebar-hover-preview-tooltip .conversation-preview-card')!.textContent!.includes('本机'))
 })
 
 test('desktop double-click sequence: preceding clicks never mutate wrong conversation even on unread_done or cross-row rename', async () => {

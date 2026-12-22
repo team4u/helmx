@@ -240,9 +240,9 @@ describe('conversation-outline', () => {
     await withPane(timeConv, [qEntry(1, '第一轮', createdAt), aEntry(2, [{ type: 'text', text: '回答。' }], { timestamp: createdAt + 1000, durationMs: 4200 }), qEntry(3, '第二轮', createdAt + 10_000)], { storeOpts: { locale: 'zh-CN' } }, async (host) => {
       const titleBtn = host.querySelector<HTMLButtonElement>('.pane-title-btn')!
       await actClick(titleBtn)
-      const meta = document.querySelector<HTMLElement>('.pane-title-popover-meta')?.textContent ?? ''
-      const tm = /累计运行\s*1m(\d{2})s/.exec(meta), cm = /当前运行\s*(\d{2})s/.exec(meta)
-      assert.ok(/创建时间/.test(meta) && /2026-11-10 14:00:00/.test(meta) && /已结算轮次/.test(meta) && tm && cm)
+      const meta = document.querySelector<HTMLElement>('.conversation-title-popover')?.textContent ?? ''
+      const tm = /累计\s*1m(\d{2})s/.exec(meta), cm = /当前运行\s*(\d{2})s/.exec(meta)
+      assert.ok(/创建于/.test(meta) && /2026-11-10 14:00:00/.test(meta) && /2 轮/.test(meta) && tm && cm)
       const curSec = Number(cm[1]), totSec = 60 + Number(tm[1])
       assert.ok(curSec >= 10 && curSec < 30 && totSec === 65 + curSec)
       await actClick(titleBtn)

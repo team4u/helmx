@@ -18,6 +18,7 @@ import {
   mountDomRoot,
   setNativeControlValue,
   waitForCondition,
+  withMockClipboard,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
@@ -192,9 +193,9 @@ describe('timeline-workbench-ux', () => {
   })
 
   test('ConversationPane 顶栏、标题 Popover、分屏按钮顺序，以及父会话/分叉（含已删除源）/右侧舞台血缘导航', async () => {
-    const conv = makeConv(42, { title: '端到端联调主会话', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/app/repo', ownedBy: 'helmx' })
+    const conv = makeConv(42, { title: '端到端联调主会话', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/projects/.helmx-worktrees/helm-12345678', ownedBy: 'helmx' })
     const baseStore = makeTestStore({
-      profiles: [{ id: 'coder', name: 'Coder', tags: [] }],
+      profiles: [{ id: 'coder', name: 'Build Assistant', tags: [] }],
       conversations: [conv],
       conversationDetails: detailsMap([conv]),
       conversationArtifacts: { 42: [makeArtifact('spill-only', 'spill', 'tool-out.txt')] },
@@ -209,9 +210,20 @@ describe('timeline-workbench-ux', () => {
     assert.equal(workbenchBtn.getAttribute('aria-pressed'), 'false')
     assert.equal(workbenchBtn.getAttribute('data-badge-tone'), null)
 
-    await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
-    const popText = document.body.querySelector('.pane-title-popover')!.textContent ?? ''
-    for (const pat of [/#42/, /gpu-box-1/, /\/srv\/app\/repo/, /helmx/]) assert.match(popText, pat)
+    const titleButton = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')!
+    assert.match(ui.host.querySelector('.env-subtitle-full')?.textContent ?? '', /^Build Assistant · @gpu-box-1:/)
+    await actClick(titleButton)
+    const popover = document.body.querySelector('.conversation-title-popover')!
+    assert.equal(popover.querySelector('.conversation-preview-id')?.textContent, '#42')
+    assert.equal(popover.querySelector('.conversation-preview-facts')?.textContent, 'Build Assistant · @gpu-box-1')
+    assert.equal(popover.querySelector('.conversation-title-directory-leaf')?.textContent, '/helm-12345678')
+    assert.match(popover.querySelector('.conversation-title-footer')?.textContent ?? '', /Ownership Helmx/)
+    await withMockClipboard(async (clipboard) => {
+      const copy = popover.querySelector<HTMLButtonElement>('button[aria-label="Copy working directory"]')!
+      await actClick(copy)
+      assert.equal(clipboard.lastText(), conv.cwd)
+      assert.equal(copy.getAttribute('data-copied'), 'true')
+    })
 
     await actClick(workbenchBtn)
     assert.equal(baseStore.getRightOpen(), true)
@@ -257,7 +269,7 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(storeRel.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
 
     // 已删除分叉源（有/无 entryId）
-    const orphanWithEntry = makeConv(43, { title: '孤立分叉', forkedFrom: { conversationId: 41, entryId: 9 } })
+    const orphanWithEntry = makeConv(43, { title: '孤立分叉', profileId: 'unlisted-agent', forkedFrom: { conversationId: 41, entryId: 9 } })
     const orphanNoEntry = makeConv(45, { title: '无锚点孤立分叉', forkedFrom: { conversationId: 41 } })
     const orphanStore = makeTestStore({
       conversations: [orphanWithEntry, orphanNoEntry],
@@ -274,6 +286,8 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(orphanStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 43 })
     const tBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')!
     await actClick(tBtn)
+    assert.match(ui.host.querySelector('.env-subtitle-full')?.textContent ?? '', /^unlisted-agent · /)
+    assert.equal(document.body.querySelector('.pane-title-popover .conversation-preview-facts')?.textContent, 'unlisted-agent · @local')
     assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /#41 · entry #9 \(deleted\)/)
     await act(async () => { orphanStore.setLocale('zh-CN') })
     assert.equal(delLabel.textContent, '分叉自 #41（已删除）')

@@ -1,50 +1,56 @@
 /** Title group of the conversation top bar: parent/fork links, rename input or metadata popover, env subtitle. */
-import { useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { ConversationForkSource, ConversationSummary } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
+import { Button, CopyButton, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
-import type { ReactNode } from 'react'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs, resolveConversationTiming } from '../../lib/format.js'
 import { isImeComposing } from '../../lib/ime.js'
 import { formatEnvSubtitle } from '../composer-model.js'
+import { ConversationPreviewCard, ConversationPreviewRow } from '../ConversationPreviewCard.js'
 import { conversationDurationNeedsLiveClock } from '../conversation-duration-model.js'
 
-function ConversationTitleTimingMeta({ conversation }: { conversation: ConversationSummary }) {
+function ConversationTitleFacts({ conversation, profileLabel, nodeId }: { conversation: ConversationSummary; profileLabel: string; nodeId: string }) {
   const { t } = useWebLocale()
   const nowMs = useSharedNowMs(conversationDurationNeedsLiveClock(conversation))
   const timing = resolveConversationTiming(conversation, nowMs)
-  const createdText = formatFullTimestamp(conversation.createdAt)
+  const facts = [profileLabel, `@${nodeId}`]
+  if (conversation.completionSeq > 0) facts.push(t('conv.preview.turns', { count: conversation.completionSeq }))
+  if (timing.totalRunMs !== undefined && timing.totalRunMs > 0) {
+    const duration = timing.currentRunMs !== undefined ? formatStopwatchMs(timing.totalRunMs) : formatDurationMs(timing.totalRunMs)
+    facts.push(t('conv.pane.metaTotalRun', { duration }))
+  }
+  if (timing.currentRunMs !== undefined) facts.push(t('conv.pane.metaCurrentRun', { duration: formatStopwatchMs(timing.currentRunMs) }))
   return (
     <>
-      {createdText !== '' ? <><span className="kv-key">{t('conv.pane.metaCreatedAt')}</span><span className="kv-val mono tabular-nums">{createdText}</span></> : null}
-      {timing.totalRunMs !== undefined && timing.totalRunMs > 0 ? (
-        <><span className="kv-key">{t('conv.pane.metaTotalRun')}</span><span className="kv-val mono tabular-nums">{timing.currentRunMs !== undefined ? formatStopwatchMs(timing.totalRunMs) : formatDurationMs(timing.totalRunMs)}</span></>
-      ) : null}
-      {timing.currentRunMs !== undefined ? <><span className="kv-key">{t('conv.pane.metaCurrentRun')}</span><span className="kv-val mono tabular-nums">{formatStopwatchMs(timing.currentRunMs)}</span></> : null}
-      {timing.waitingMs !== undefined ? <><span className="kv-key">{t('status.awaitingApproval')}</span><span className="kv-val mono tabular-nums pane-title-meta-warn">{formatStopwatchMs(timing.waitingMs)}</span></> : null}
-      {conversation.completionSeq > 0 ? <><span className="kv-key">{t('conv.pane.metaSettledTurns')}</span><span className="kv-val mono tabular-nums">{conversation.completionSeq}</span></> : null}
+      {facts.join(' · ')}
+      {timing.waitingMs !== undefined && <> · <span className="pane-title-meta-warn">{t('status.awaitingApproval')} {formatStopwatchMs(timing.waitingMs)}</span></>}
     </>
   )
 }
 
 export interface ConversationTitleGroupProps {
   leading?: ReactNode
-  conversation: ConversationSummary; currentNodeId: string; renaming: boolean; titleDraft: string
+  conversation: ConversationSummary; profileLabel: string; currentNodeId: string; renaming: boolean; titleDraft: string
   onTitleDraftChange: (next: string) => void; onRenameCommit: () => void; onRenameCancel: () => void
   parentConversationId?: number; hideParentLink?: boolean; parentTitle: string; onOpenParent: () => void
   forkedFrom?: ConversationForkSource; hideForkLink?: boolean; forkSourceTitle?: string; onOpenForkSource?: () => void
 }
 
 export function ConversationTitleGroup({
-  leading, conversation, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
+  leading, conversation, profileLabel, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
   parentConversationId, hideParentLink = false, parentTitle, onOpenParent, forkedFrom, hideForkLink = false, forkSourceTitle, onOpenForkSource,
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
   const [metaOpen, setMetaOpen] = useState(false)
+  const popoverRef = useRef<HTMLDivElement>(null)
   const titleText = conversation.title === '' ? t('conv.labelWithId', { id: conversation.id }) : conversation.title
-  const envSubtitle = formatEnvSubtitle({ profileId: conversation.profileId, nodeId: currentNodeId, cwd: conversation.cwd }, t)
-  const envSubtitleCompact = formatEnvSubtitle({ profileId: conversation.profileId, nodeId: currentNodeId, cwd: conversation.cwd, compact: true }, t)
+  const env = { profileLabel, nodeId: currentNodeId, cwd: conversation.cwd }
+  const envSubtitle = formatEnvSubtitle(env, t)
+  const envSubtitleCompact = formatEnvSubtitle({ ...env, compact: true }, t)
+  const createdText = formatFullTimestamp(conversation.createdAt)
+  const copyDirectoryLabel = t('conv.pane.copyDirectory')
+  const cwdLeafIndex = conversation.cwd.search(/[/\\][^/\\]+[/\\]*$/)
   const resolvedForkedFrom = forkedFrom ?? conversation.forkedFrom
   const forkSourceExists = forkSourceTitle !== undefined
   const parentFallback = parentConversationId !== undefined ? t('conv.labelWithId', { id: parentConversationId }) : ''
@@ -90,40 +96,60 @@ export function ConversationTitleGroup({
             <button type="button" className="pane-title pane-title-btn" title={titleText}>{titleText}</button>
           </PopoverTrigger>
           <PopoverContent
-            align="start" sideOffset={6} portalled className="pane-title-popover"
+            ref={popoverRef}
+            align="start" sideOffset={6} collisionPadding={8} portalled className="pane-title-popover conversation-title-popover"
+            aria-label={titleText}
+            onOpenAutoFocus={(event) => { event.preventDefault(); popoverRef.current?.focus({ preventScroll: true }) }}
             onCloseAutoFocus={(event) => {
               const active = document.activeElement
               if (active !== null && active !== document.body && active !== document.documentElement) event.preventDefault()
             }}
           >
-            <div className="pane-title-popover-heading">{titleText}</div>
-            <div className="kv-grid pane-title-popover-meta">
-              <span className="kv-key">{t('conv.pane.metaConversationId')}</span><span className="kv-val mono">#{conversation.id}</span>
-              {parentMetaText !== null ? (
-                <>
-                  <span className="kv-key">{t('conv.pane.metaParentConversation')}</span>
-                  <span className="kv-val">
-                    <Button variant="inline" size="xs" className="pane-title-meta-link" title={t('conv.pane.openParent', { title: parentTitle })} aria-label={t('conv.pane.openParent', { title: parentTitle })} onClick={() => { setMetaOpen(false); onOpenParent() }}>{parentMetaText}</Button>
-                  </span>
-                </>
-              ) : null}
-              {forkMetaText !== null ? (
-                <>
-                  <span className="kv-key">{t('conv.pane.metaForkedFrom')}</span>
-                  <span className="kv-val mono">
-                    {forkSourceExists && onOpenForkSource !== undefined ? (
-                      <Button variant="inline" size="xs" className="pane-title-meta-link mono" title={t('conv.pane.openForkSource', { title: forkSourceTitle })} aria-label={t('conv.pane.openForkSource', { title: forkSourceTitle })} onClick={() => { setMetaOpen(false); onOpenForkSource() }}>{forkMetaText}</Button>
-                    ) : forkMetaText}
-                  </span>
-                </>
-              ) : null}
-              <span className="kv-key">{t('conv.pane.metaAgents')}</span><span className="kv-val">{conversation.profileId}</span>
-              <span className="kv-key">{t('conv.pane.metaNode')}</span><span className="kv-val mono">{currentNodeId}</span>
-              <span className="kv-key">{t('common.workingDirectory')}</span><span className="kv-val mono">{conversation.cwd || t('conv.pane.cwdNotSet')}</span>
-              {conversation.ownedBy !== undefined ? <><span className="kv-key">{t('conv.pane.metaOwnership')}</span><span className="kv-val mono">{conversation.ownedBy}</span></> : null}
-              {conversation.model !== '' ? <><span className="kv-key">{t('common.model')}</span><span className="kv-val mono">{conversation.model}</span></> : null}
-              <ConversationTitleTimingMeta conversation={conversation} />
-            </div>
+            <ConversationPreviewCard
+              title={titleText}
+              idText={`#${conversation.id}`}
+              facts={<ConversationTitleFacts conversation={conversation} profileLabel={profileLabel} nodeId={currentNodeId} />}
+            >
+              {conversation.model !== '' && (
+                <ConversationPreviewRow label={t('common.model')}>
+                  <div className="mono truncate" title={conversation.model}>{conversation.model}</div>
+                </ConversationPreviewRow>
+              )}
+              <ConversationPreviewRow
+                label={t('conv.preview.directory')}
+                action={conversation.cwd !== '' && <CopyButton text={conversation.cwd} ariaLabel={copyDirectoryLabel} title={copyDirectoryLabel} className="btn btn-ghost btn-icon-xs" />}
+              >
+                {conversation.cwd !== '' ? (
+                  <div className="conversation-title-directory mono" title={conversation.cwd}>
+                    {cwdLeafIndex > 0 ? (
+                      <><span className="truncate">{conversation.cwd.slice(0, cwdLeafIndex)}</span><span className="conversation-title-directory-leaf truncate">{conversation.cwd.slice(cwdLeafIndex)}</span></>
+                    ) : <span className="truncate">{conversation.cwd}</span>}
+                  </div>
+                ) : t('conv.pane.cwdNotSet')}
+              </ConversationPreviewRow>
+              {parentMetaText !== null && (
+                <ConversationPreviewRow label={t('conv.pane.metaParentConversation')}>
+                  <Button variant="inline" size="xs" className="pane-title-meta-link" title={t('conv.pane.openParent', { title: parentTitle })} aria-label={t('conv.pane.openParent', { title: parentTitle })} onClick={() => { setMetaOpen(false); onOpenParent() }}>
+                    <span className="truncate">{parentMetaText}</span>
+                  </Button>
+                </ConversationPreviewRow>
+              )}
+              {forkMetaText !== null && (
+                <ConversationPreviewRow label={t('conv.pane.metaForkedFrom')}>
+                  {forkSourceExists && onOpenForkSource !== undefined ? (
+                    <Button variant="inline" size="xs" className="pane-title-meta-link mono" title={t('conv.pane.openForkSource', { title: forkSourceTitle })} aria-label={t('conv.pane.openForkSource', { title: forkSourceTitle })} onClick={() => { setMetaOpen(false); onOpenForkSource() }}>
+                      <span className="truncate">{forkMetaText}</span>
+                    </Button>
+                  ) : <span className="mono">{forkMetaText}</span>}
+                </ConversationPreviewRow>
+              )}
+              {(createdText !== '' || conversation.ownedBy !== undefined) && (
+                <div className="conversation-title-footer">
+                  {createdText !== '' && <span>{t('conv.pane.metaCreatedAt')} <time className="mono tabular-nums" dateTime={new Date(conversation.createdAt).toISOString()}>{createdText}</time></span>}
+                  {conversation.ownedBy !== undefined && <span>{t('conv.pane.metaOwnership')} {t(conversation.ownedBy === 'human' ? 'conv.pane.ownerHuman' : 'conv.pane.ownerHelmx')}</span>}
+                </div>
+              )}
+            </ConversationPreviewCard>
           </PopoverContent>
         </Popover>
       )}

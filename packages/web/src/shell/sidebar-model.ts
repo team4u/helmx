@@ -206,7 +206,7 @@ export function buildConversationHoverPreview(input: {
     modelText: baseModel && thinking ? `${baseModel} (${thinking})` : baseModel,
     cwd: overviewProjectKey(conv),
     ...(subCount > 0 ? { subCountText: t('shell.sidebar.previewSubCount', { count: subCount }) } : {}),
-    ...(conv.completionSeq > 0 ? { turnsText: t('shell.sidebar.previewTurns', { count: conv.completionSeq }) } : {}),
+    ...(conv.completionSeq > 0 ? { turnsText: t('conv.preview.turns', { count: conv.completionSeq }) } : {}),
     updatedText: formatFullTimestamp(conv.updatedAt),
     snippetText: extractCachedConversationSnippet(detail, live),
   }

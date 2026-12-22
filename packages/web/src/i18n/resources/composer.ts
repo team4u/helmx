@@ -154,7 +154,7 @@ export const composerMessages = defineMessages({
   'composer.env.lockedHint': ['Locked after the first message is sent', '首条消息发送后锁定'],
   'composer.env.errorRequired': ['Enter the working directory on the target node (absolute path)', '请填写目标节点上的工作目录（绝对路径）'],
   'composer.env.errorAbsolute': ['Working directory must be an absolute path (POSIX / or Windows drive letter)', '工作目录必须是绝对路径（POSIX / 或 Windows 盘符开头）'],
-  'composer.env.subtitleTooltip': ['Agent: {profileId} · Node: {nodeId} · Working directory: {cwd}', '智能体：{profileId} · 节点：{nodeId} · 工作目录：{cwd}'],
+  'composer.env.subtitleTooltip': ['Agent: {profileLabel} · Node: {nodeId} · Working directory: {cwd}', '智能体：{profileLabel} · 节点：{nodeId} · 工作目录：{cwd}'],
   'composer.env.notSet': ['(not set)', '(未设置)'],
   'composer.env.nodeUnknownOption': ['{nodeId} (unknown)', '{nodeId}（未知）'],
   'composer.standby.envNodeAria': ['New conversation execution node', '新会话执行节点'],

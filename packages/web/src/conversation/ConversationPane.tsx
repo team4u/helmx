@@ -154,7 +154,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
       <header ref={headerRef} className="pane-topbar conversation-topbar">
         <ConversationTitleGroup
           leading={hostNavigation.leading}
-          conversation={conversation} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}
+          conversation={conversation} profileLabel={profile?.name?.trim() || conversation.profileId} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}
           onTitleDraftChange={setTitleDraft} onRenameCommit={() => { setRenaming(false); void actions.saveTitle(titleDraft) }}
           onRenameCancel={() => setRenaming(false)} parentConversationId={parentConversationId} hideParentLink={isSplit === true}
           parentTitle={parentTitle} onOpenParent={() => { if (parentConversationId !== undefined) openTarget({ kind: 'conversation', conversationId: parentConversationId }, isSplit ? { split: true } : undefined) }}

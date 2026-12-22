@@ -52,27 +52,27 @@ test('envDraftOnNodeChange, envDraftError, and formatEnvSubtitle (POSIX / Window
     assert.equal(envDraftError(d, enT), null)
   }
 
-  assert.deepEqual(formatEnvSubtitle({ profileId: 'assistant', nodeId: 'local', cwd: '/root/code/helm' }, enT), {
-    text: 'assistant · code/helm', tooltip: 'Agent: assistant · Node: local · Working directory: /root/code/helm',
+  assert.deepEqual(formatEnvSubtitle({ profileLabel: 'Personal Assistant', nodeId: 'local', cwd: '/root/code/helm' }, enT), {
+    text: 'Personal Assistant · code/helm', tooltip: 'Agent: Personal Assistant · Node: local · Working directory: /root/code/helm',
   })
-  assert.deepEqual(formatEnvSubtitle({ profileId: 'assistant', nodeId: 'gpu-box', cwd: '/home/user/code/helmx' }, enT), {
+  assert.deepEqual(formatEnvSubtitle({ profileLabel: 'assistant', nodeId: 'gpu-box', cwd: '/home/user/code/helmx' }, enT), {
     text: 'assistant · @gpu-box:code/helmx', tooltip: 'Agent: assistant · Node: gpu-box · Working directory: /home/user/code/helmx',
   })
-  assert.deepEqual(formatEnvSubtitle({ profileId: 'p', nodeId: 'gpu-box', cwd: '/x/y', compact: true }, enT), {
+  assert.deepEqual(formatEnvSubtitle({ profileLabel: 'p', nodeId: 'gpu-box', cwd: '/x/y', compact: true }, enT), {
     text: '@gpu-box', tooltip: 'Agent: p · Node: gpu-box · Working directory: /x/y',
   })
-  assert.equal(formatEnvSubtitle({ profileId: 'p', cwd: '' }, enT).tooltip, 'Agent: p · Node: local · Working directory: (not set)')
+  assert.equal(formatEnvSubtitle({ profileLabel: 'p', cwd: '' }, enT).tooltip, 'Agent: p · Node: local · Working directory: (not set)')
 
   for (const [opts, expectedText] of [
-    [{ profileId: 'assistant', cwd: '/root/code/helm' }, 'assistant · code/helm'],
-    [{ profileId: 'assistant', nodeId: 'local', cwd: '' }, 'assistant'],
-    [{ profileId: 'assistant', nodeId: 'gpu-box', cwd: '' }, 'assistant · @gpu-box'],
-    [{ profileId: 'p', cwd: '/a/b/c/d', segments: 3 }, 'p · b/c/d'],
-    [{ profileId: 'p', nodeId: 'win-node', cwd: 'C:\\Users\\dev\\work\\helmx' }, 'p · @win-node:work/helmx'],
-    [{ profileId: 'p', cwd: 'C:\\a/b/c' }, 'p · b/c'],
-    [{ profileId: 'p', cwd: '/' }, 'p · /'],
-    [{ profileId: 'p', nodeId: 'win', cwd: 'C:\\' }, 'p · @win:C:'],
-    [{ profileId: 'p', nodeId: 'local', cwd: '/x/y', compact: true }, ''],
+    [{ profileLabel: 'assistant', cwd: '/root/code/helm' }, 'assistant · code/helm'],
+    [{ profileLabel: 'assistant', nodeId: 'local', cwd: '' }, 'assistant'],
+    [{ profileLabel: 'assistant', nodeId: 'gpu-box', cwd: '' }, 'assistant · @gpu-box'],
+    [{ profileLabel: 'p', cwd: '/a/b/c/d', segments: 3 }, 'p · b/c/d'],
+    [{ profileLabel: 'p', nodeId: 'win-node', cwd: 'C:\\Users\\dev\\work\\helmx' }, 'p · @win-node:work/helmx'],
+    [{ profileLabel: 'p', cwd: 'C:\\a/b/c' }, 'p · b/c'],
+    [{ profileLabel: 'p', cwd: '/' }, 'p · /'],
+    [{ profileLabel: 'p', nodeId: 'win', cwd: 'C:\\' }, 'p · @win:C:'],
+    [{ profileLabel: 'p', nodeId: 'local', cwd: '/x/y', compact: true }, ''],
   ] as const) assert.equal(formatEnvSubtitle(opts, enT).text, expectedText)
 })
 

@@ -1,0 +1,10 @@
+.conversation-preview-card { display: flex; flex-direction: column; gap: 4px; line-height: 1.4; }
+.conversation-preview-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.conversation-preview-pin { flex-shrink: 0; align-self: center; color: var(--accent); }
+.conversation-preview-title { flex: 1; font-size: 12px; font-weight: 600; color: var(--fg); }
+.conversation-preview-id { flex-shrink: 0; font-size: 10.5px; color: var(--fg-muted); }
+.conversation-preview-status { font-size: 11px; color: var(--fg-secondary); }
+.conversation-preview-facts { font-size: 11px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.conversation-preview-row { display: flex; align-items: baseline; gap: 6px; font-size: 11px; }
+.conversation-preview-key { flex-shrink: 0; color: var(--fg-muted); font-size: 10.5px; }
+.conversation-preview-value { flex: 1; min-width: 0; color: var(--fg-secondary); }

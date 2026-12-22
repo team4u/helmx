@@ -38,6 +38,7 @@ import {
 } from '@helmx/ui'
 import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
+import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -239,29 +240,16 @@ function SidebarHoverPreviewContent({
   const preview = buildConversationHoverPreview({ card, statusText, detail: cached.detail, live: cached.live, t })
   const facts = [preview.profileLabel, preview.nodeLabel, preview.turnsText, preview.subCountText].filter(Boolean)
   return (
-    <div className="sidebar-hover-preview-card">
-      <div className="sidebar-hover-preview-head">
-        {preview.pinned && <HelmxIcon name="pin" size={11} className="sidebar-hover-preview-pin" />}
-        <span className="sidebar-hover-preview-title">{preview.title}</span>
-        <span className="sidebar-hover-preview-id mono tabular-nums">{preview.idText}</span>
-      </div>
-      {preview.statusText && <div className="sidebar-hover-preview-status">{preview.statusText}</div>}
-      {facts.length > 0 && <div className="sidebar-hover-preview-facts tabular-nums">{facts.join(' · ')}</div>}
+    <ConversationPreviewCard title={preview.title} idText={preview.idText} pinned={preview.pinned} status={preview.statusText} facts={facts.join(' · ')}>
       {preview.modelText && (
-        <div className="sidebar-hover-preview-row">
-          <span className="sidebar-hover-preview-key">{t('common.model')}</span>
-          <span className="sidebar-hover-preview-val mono">{preview.modelText}</span>
-        </div>
+        <ConversationPreviewRow label={t('common.model')}><div className="mono truncate">{preview.modelText}</div></ConversationPreviewRow>
       )}
       {preview.cwd && (
-        <div className="sidebar-hover-preview-row">
-          <span className="sidebar-hover-preview-key">{t('shell.sidebar.previewDirectory')}</span>
-          <span className="sidebar-hover-preview-val mono">{preview.cwd}</span>
-        </div>
+        <ConversationPreviewRow label={t('conv.preview.directory')}><div className="mono truncate">{preview.cwd}</div></ConversationPreviewRow>
       )}
       {preview.snippetText && (
         <div className="sidebar-hover-preview-snippet">
-          <span className="sidebar-hover-preview-key">{t('shell.sidebar.previewLatest')}</span>
+          <span className="conversation-preview-key">{t('shell.sidebar.previewLatest')}</span>
           <span>{preview.snippetText}</span>
         </div>
       )}
@@ -270,7 +258,7 @@ function SidebarHoverPreviewContent({
           {t('shell.overview.updatedAt', { time: preview.updatedText })}
         </div>
       )}
-    </div>
+    </ConversationPreviewCard>
   )
 }
 
