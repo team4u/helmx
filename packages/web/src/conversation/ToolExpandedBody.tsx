@@ -1,4 +1,4 @@
-/** Host built-in tool expanded bodies (under Quiet Surface 26px trace rows). */
+/** Input, output, and structured diagnostics for built-in tool details. */
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, HelmxIcon, KvGrid, type BadgeTone } from '@helmx/ui'
@@ -36,7 +36,7 @@ import {
 import { useToolResultFullText, type ToolResultFullTextState } from './use-tool-result-full-text.js'
 import { resolveWorkspaceFileRef } from './workspace-file-url.js'
 
-export interface ToolBodyProps { tool: ToolTrace; conversationId: number; resultFetch: ToolResultFullTextState; bounded?: boolean }
+export interface ToolBodyProps { tool: ToolTrace; conversationId: number; resultFetch: ToolResultFullTextState }
 
 const DIFF_FOLD_ROWS = 32
 const WRITE_PREVIEW_LINES = 12
@@ -387,10 +387,10 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   )
 }
 
-function BashToolBody({ tool, resultFetch, bounded }: ToolBodyProps): ReactNode {
+function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => bashBodyData(tool), [tool])
-  const [expanded, setExpanded] = useState(tool.status === 'running' && !bounded)
+  const [expanded, setExpanded] = useState(tool.status === 'running')
   const outputRef = useRef<HTMLPreElement>(null)
   const followOutput = useRef(true)
   const failed = tool.status === 'error' || tool.isError
@@ -427,7 +427,7 @@ function BashToolBody({ tool, resultFetch, bounded }: ToolBodyProps): ReactNode 
           <pre
             ref={outputRef}
             tabIndex={0}
-            className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}
+            className={`code-block-pre${failed ? ' trace-error-pre' : ''}${tool.status === 'running' ? ' trace-live-output' : ''}`}
             onScroll={(event) => {
               const element = event.currentTarget
               followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24
@@ -515,8 +515,8 @@ export function ToolIoBody({ tool, conversationId }: { tool: ToolTrace; conversa
   return (<div className="trace-tool-body"><GenericToolBody tool={tool} conversationId={conversationId} resultFetch={resultFetch} /><ArtifactEntry tool={tool} conversationId={conversationId} /></div>)
 }
 
-export function ToolExpandedBody({ tool, conversationId, bounded }: { tool: ToolTrace; conversationId: number; bounded?: boolean }): ReactNode {
+export function ToolExpandedBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
   const resultFetch = useToolResultFullText(tool, conversationId)
   const Body = Object.hasOwn(TOOL_BODY_MAP, tool.toolName) ? TOOL_BODY_MAP[tool.toolName]! : GenericToolBody
-  return (<div className="trace-tool-body"><Body tool={tool} conversationId={conversationId} resultFetch={resultFetch} bounded={bounded} /><ArtifactEntry tool={tool} conversationId={conversationId} /></div>)
+  return (<div className="trace-tool-body"><Body tool={tool} conversationId={conversationId} resultFetch={resultFetch} /><ArtifactEntry tool={tool} conversationId={conversationId} /></div>)
 }

@@ -2,9 +2,9 @@
  * Auxiliary timeline rows: ContextDivider, ForkContextBoundary, PluginCard,
  * TimelineQueuedHead, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
-import { useId, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineRow } from '@helmx/ui'
+import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -62,10 +62,8 @@ export function TimelineQueuedHead({ mode, submissionId, conversation, onPromote
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
   const { t } = useWebLocale()
-  const [open, setOpen] = useState(false)
-  const bodyId = useId()
   const expandable = item.divider === 'reset' ? item.handoff : item.summary
-  const expandLabel = item.divider === 'reset' ? t('conv.divider.handoffSummary') : t('conv.divider.compactionSummary')
+  const title = item.divider === 'reset' ? t('conv.divider.handoffSummary') : t('conv.divider.compactionSummary')
   return (
     <div className="context-divider-wrap">
       <div className="context-divider">
@@ -85,22 +83,13 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
         </span>
       </div>
       {expandable !== undefined ? (
-        <>
-          <div className="context-divider-summary">
-            <TimelineRow
-              title={open ? t('conv.divider.collapse', { label: expandLabel }) : t('conv.divider.expand', { label: expandLabel })}
-              disclosure={{ open, controls: bodyId, label: expandLabel, onToggle: () => setOpen((v) => !v) }}
-            />
-          </div>
-          <div id={bodyId} hidden={!open}>
-            {open ? (
-              <div tabIndex={0} role="region" aria-label={expandLabel} className="trace-expanded-body trace-expanded-body-flush context-divider-expanded">
-                <div className="trace-section-label">{expandLabel}</div>
-                <MarkdownView text={expandable} conversationId={conversationId} />
-              </div>
-            ) : null}
-          </div>
-        </>
+        <div className="context-divider-summary">
+          <TimelineDetailRow title={title}>
+            <div className="trace-expanded-body context-divider-expanded">
+              <MarkdownView text={expandable} conversationId={conversationId} />
+            </div>
+          </TimelineDetailRow>
+        </div>
       ) : null}
     </div>
   )
@@ -183,37 +172,31 @@ export function PluginCard({
 
 export function TurnFailureHistoryRow({ failure }: { failure: TurnFailureSegment }) {
   const { t } = useWebLocale()
-  const [open, setOpen] = useState(false)
-  const detailId = useId()
   const message = failure.attempts.at(-1)?.message ?? t('conv.turnFailed.fallback')
+  const title = t('conv.turnFailed.details')
   return (
-    <>
-      <TimelineRow title={message.replace(/\s+/g, ' ')} icon="x" error errorLabel={t('conv.turnFailed.label')}
-        trailing={failure.attempts.length > 1 ? t('conv.turnFailed.attemptCount', { count: failure.attempts.length }) : undefined}
-        disclosure={{ open, controls: detailId, label: t('conv.turnFailed.details'), onToggle: () => setOpen((value) => !value) }} />
-      <TurnFailureDetails id={detailId} failure={failure} open={open} />
-    </>
+    <TimelineDetailRow title={message.replace(/\s+/g, ' ')} icon="x" error errorLabel={t('conv.turnFailed.label')}
+      trailing={failure.attempts.length > 1 ? t('conv.turnFailed.attemptCount', { count: failure.attempts.length }) : undefined}
+      detailTitle={title}>
+      <TurnFailureDetails failure={failure} />
+    </TimelineDetailRow>
   )
 }
 
-function TurnFailureDetails({ id, failure, open }: { id: string; failure: TurnFailureSegment; open: boolean }) {
+function TurnFailureDetails({ failure }: { failure: TurnFailureSegment }) {
   const { t } = useWebLocale()
   return (
-    <div id={id} hidden={!open}>
-      {open ? (
-        <div className="trace-expanded-body trace-expanded-body-flush" role="region" aria-label={t('conv.turnFailed.details')}>
-          {failure.attempts.map((attempt) => {
-            const meta = [formatFullTimestamp(attempt.time), attempt.model && assistantModelFullLabel(attempt.model, t),
-              attempt.durationMs !== undefined ? formatDurationMs(attempt.durationMs) : undefined].filter(Boolean).join(' · ')
-            return (
-              <Stack key={attempt.key} gap="xs">
-                {meta ? <span className="trace-section-label">{meta}</span> : null}
-                <pre className="selectable break-word">{attempt.message ?? t('conv.turnFailed.fallback')}</pre>
-              </Stack>
-            )
-          })}
-        </div>
-      ) : null}
+    <div className="trace-expanded-body">
+      {failure.attempts.map((attempt) => {
+        const meta = [formatFullTimestamp(attempt.time), attempt.model && assistantModelFullLabel(attempt.model, t),
+          attempt.durationMs !== undefined ? formatDurationMs(attempt.durationMs) : undefined].filter(Boolean).join(' · ')
+        return (
+          <Stack key={attempt.key} gap="xs">
+            {meta ? <span className="trace-section-label">{meta}</span> : null}
+            <pre className="selectable break-word">{attempt.message ?? t('conv.turnFailed.fallback')}</pre>
+          </Stack>
+        )
+      })}
     </div>
   )
 }
@@ -230,8 +213,6 @@ export interface TurnErrorNoticeProps {
 export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEdit, onContinueTurn, onClearTurnError }: TurnErrorNoticeProps) {
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
-  const [detailsOpen, setDetailsOpen] = useState(false)
-  const detailsId = useId()
   const [busyAction, setBusyAction] = useState<'retry' | 'ignore' | 'compact' | null>(null)
   const inFlightRef = useRef(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -277,13 +258,11 @@ export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEd
       <Callout tone="err" title={t('conv.turnFailed.label')}>
         <Stack direction="vertical" gap="sm">
           <div className="selectable break-word" role="alert">{diagnosis.rawError ?? t('conv.turnFailed.fallback')}</div>
-          {failure && failure.attempts.length > 1 ? (
-            <div>
-              <Button variant="inline" size="xs" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>
-                {t('conv.turnFailed.details')} · {t('conv.turnFailed.attemptCount', { count: failure.attempts.length })}
-              </Button>
-              <TurnFailureDetails id={detailsId} failure={failure} open={detailsOpen} />
-            </div>
+          {failure && failure.attempts.length > 0 ? (
+            <TimelineDetailRow title={t('conv.turnFailed.details')}
+              trailing={failure.attempts.length > 1 ? t('conv.turnFailed.attemptCount', { count: failure.attempts.length }) : undefined}>
+              <TurnFailureDetails failure={failure} />
+            </TimelineDetailRow>
           ) : null}
           {diagnosis.hintKey !== undefined ? <div className="turn-error-hint">{t(diagnosis.hintKey, diagnosis.hintParams)}</div> : null}
           <Stack direction="horizontal" gap="sm" wrap>

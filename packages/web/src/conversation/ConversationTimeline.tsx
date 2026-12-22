@@ -201,8 +201,12 @@ export function ConversationTimeline({
       if (detail.panel !== (root.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel') ?? 'primary')) return
       const targetTurnKey = latestProcessTurnKeyRef.current
       if (!targetTurnKey) return
-      const toggles = scroll.innerRef.current?.querySelector<HTMLElement>('[data-latest-process-turn="true"]')?.querySelectorAll<HTMLElement>('[data-process-toggle="root"]')
-      const anyOpen = toggles !== undefined && Array.from(toggles).some((el) => el.getAttribute('aria-expanded') === 'true')
+      const turn = scroll.innerRef.current?.querySelector('[data-latest-process-turn="true"]')
+      const shell = turn?.querySelector('[data-process-toggle="shell"]')
+      const groups = turn?.querySelectorAll('[data-process-toggle="root"]')
+      const anyOpen = shell?.getAttribute('aria-expanded') !== 'false' && (groups?.length
+        ? Array.from(groups).some((group) => group.getAttribute('aria-expanded') === 'true')
+        : shell?.getAttribute('aria-expanded') === 'true')
       setProcessToggle({ turnKey: targetTurnKey, command: { open: !anyOpen, seq: ++processToggleSeqRef.current } })
     }
     window.addEventListener('helmx:shortcut', onShortcut)

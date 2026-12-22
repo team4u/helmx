@@ -294,14 +294,16 @@ describe('btw-client-interactions', () => {
       for (const s of ['Peer assist', '@reviewer', '2 points', 'Focus on item 1']) assert.ok(host.textContent?.includes(s), s)
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
 
-      await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-expanded="false"]'))
-      assert.ok(host.querySelector('button[aria-expanded="true"]') && host.textContent?.includes('Invert lock order A->B') && host.textContent?.includes('#88'))
-
-      await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[title="Open side thread"]'))
+      const trigger = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[aria-haspopup="dialog"]')
+      await actClick(trigger)
+      const dialog = mustQuery<HTMLElement>(document.body, '.helmx-timeline-detail[role="dialog"]')
+      assert.ok(!trigger.querySelector('.helmx-timeline-row-chevron') && dialog.textContent?.includes('Invert lock order A->B') && dialog.textContent?.includes('#88'))
+      await actClick(mustQuery<HTMLButtonElement>(dialog, 'button[aria-label="Close"]'))
+      await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-navigation[title="Open side thread"]'))
       assert.deepEqual(cardCtx.openConversationDrawerCalls, [88])
 
       await rerender(renderCard({ ...joinEntry, data: { ...joinEntry.data, meta: { ...joinEntry.data.meta, dismissed: true } } }))
-      assert.ok(host.querySelector('button.helmx-timeline-row-body[title="Open side thread"]') === null)
+      assert.ok(host.querySelector('button.helmx-timeline-row-navigation[title="Open side thread"]') === null)
     })
   })
 })

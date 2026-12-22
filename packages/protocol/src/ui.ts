@@ -502,15 +502,14 @@ export interface TimelineRendererProps {
   conversationId: number
 }
 
-export interface ToolViewDisclosure {
-  open: boolean
-  controls: string
+export interface ToolViewDetail {
   label: string
-  onToggle: () => void
+  onOpen: (trigger: HTMLButtonElement) => void
 }
 
 export interface ToolViewProps {
-  disclosure?: ToolViewDisclosure
+  /** Forward to TimelineRow.detail when replacing the host tool row. */
+  detail?: ToolViewDetail
   callId: string
   toolName: string
   input?: unknown
@@ -710,7 +709,7 @@ export const UI_SHARED_EXPORTS = [
   'resolveKeyboardContextMenuPoint', 'resolveContextMenuPoint', 'useContextMenuTrigger',
   'AlertDialog', 'AlertDialogPortal', 'AlertDialogOverlay', 'AlertDialogContent', 'AlertDialogTitle', 'AlertDialogDescription', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogTrigger',
   'ConfirmDialog', 'KeepAliveBoundary', 'useKeepAliveBoundary', 'useKeepAliveCleanup',
-  'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'ModelBadge', 'ExecutionCard',
+  'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'TimelineDetail', 'TimelineDetailRow', 'ModelBadge', 'ExecutionCard',
   'STATUS_LIGHT_TONES', 'STATUS_LIGHT_PRIORITY', 'normalizeStatusLightTone', 'isKnownStatusLightStatus',
   'Button', 'IconButton', 'SplitButton', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
   'MarkdownEditor', 'MarkdownFrontmatterCard', 'extractMarkdownFrontmatter', 'composeMarkdownWithFrontmatter',

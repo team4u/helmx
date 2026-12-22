@@ -18,10 +18,6 @@
   border-radius: var(--radius-xs);
 }
 .trace-process-limited:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
-.trace-process-limited :is(.thinking-expanded-body, .trace-tool-body .code-block-pre, .trace-tool-body .trace-diff, .trace-raw-body .code-block-pre) {
-  max-height: none;
-  overscroll-behavior-y: auto;
-}
 .trace-process-latest { display: flex; justify-content: flex-end; padding-inline-end: 8px; }
 @container (max-width: 520px) {
   .trace-process-limited { max-height: min(240px, 30dvh); }
@@ -31,7 +27,6 @@
 }
 .trace-repeat-count { font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; color: var(--fg-muted); }
 .trace-expanded-body { container-type: inline-size; margin: 3px 0 8px 13px; padding: 10px 12px; border-left: 2px solid var(--border-strong); background: color-mix(in srgb, var(--bg-subtle) 78%, transparent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-family: var(--font-mono); font-size: 11.5px; display: flex; flex-direction: column; gap: 6px; overflow-x: auto; }
-.trace-expanded-body.trace-expanded-body-flush { margin-left: 0; }
 .trace-expanded-body.thinking-expanded-body { font-family: inherit; color: var(--fg-muted); width: auto; max-width: 100%; max-height: min(420px, 52vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: auto; box-sizing: border-box; }
 .thinking-expanded-body .msg-ai-body { --prose-link: var(--fg-muted); color: var(--fg-muted); font-size: 13.5px; line-height: 1.6; }
 .thinking-expanded-body .msg-ai-body { width: 100%; max-width: 100%; }
@@ -102,25 +97,18 @@
 @media (pointer: coarse) {
   .trace-raw .btn-inline, .trace-diff-more, .trace-out-foot .btn-inline { min-height: var(--control-h-md); }
 }
-@media (min-width: 861px) {
-  .trace-detail-sheet { width: 100%; max-width: 560px; max-height: min(80vh, 680px); }
-}
-.trace-detail-sheet-icon { flex-shrink: 0; color: var(--fg-muted); }
-.trace-detail-sheet-icon-err { color: var(--err); }
-.trace-detail-sheet-title { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
-.trace-detail-sheet-elapsed, .trace-detail-sheet-pos { flex-shrink: 0; font-size: 11px; color: var(--fg-muted); }
-.trace-detail-sheet-content { min-width: 0; }
-.trace-detail-sheet .trace-expanded-body,
-.trace-detail-sheet .thinking-expanded-body {
+.trace-detail-icon-err { color: var(--err); }
+.trace-detail-meta { flex: none; font-size: 11px; color: var(--fg-muted); }
+.helmx-timeline-detail .trace-expanded-body {
   margin: 0;
-  padding: 2px 6px 6px;
+  padding: 0;
   border-left: none;
   background: transparent;
   border-radius: 0;
   max-height: none;
   overflow: visible;
 }
-.trace-detail-sheet :is(.trace-tool-body > .code-block-pre, .trace-tool-body .trace-code-sec .code-block-pre, .trace-raw-body .code-block-pre, .trace-tool-body .trace-diff, .tool-call-details .code-block-pre) {
+.helmx-timeline-detail :is(.trace-tool-body > .code-block-pre, .trace-tool-body .trace-code-sec .code-block-pre, .trace-raw-body .code-block-pre, .trace-tool-body .trace-diff, .tool-call-details .code-block-pre):not(.trace-live-output) {
   max-height: none;
   overflow-y: visible;
   overflow-x: auto;
