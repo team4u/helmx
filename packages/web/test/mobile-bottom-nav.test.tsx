@@ -584,16 +584,15 @@ describe('mobile-bottom-nav', () => {
     assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
     assert.ok(document.activeElement === document.querySelector<HTMLElement>('.shortcuts-modal') || document.querySelector('.shortcuts-modal')?.contains(document.activeElement) === true)
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
-    assert.ok(document.activeElement === navToggle)
+    // 弹窗关闭后的焦点归还排在后续宏任务里（Windows runner 上更慢），等它真正落回汉堡按钮再断言。
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null && document.activeElement === navToggle)
 
     await actClick(navToggle)
     await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
     await openMenuAndClick(drawerAside().querySelector('.rail-more-toggle'), 'Version & updates')
     await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null)
     await actKey(document.querySelector<HTMLElement>('.hub-changelog-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.hub-changelog-modal') === null)
-    assert.ok(document.activeElement === navToggle)
+    await waitForCondition(() => document.querySelector('.hub-changelog-modal') === null && document.activeElement === navToggle)
 
     // 抽屉内搜索按钮同样经汉堡按钮闭环。
     await actClick(navToggle)
@@ -601,8 +600,7 @@ describe('mobile-bottom-nav', () => {
     await actClick(drawerAside().querySelector<HTMLElement>('.rail-search-btn')!)
     await waitForCondition(() => document.querySelector('.palette-modal') !== null)
     await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.palette-modal') === null)
-    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null && document.activeElement === navToggle)
+    await waitForCondition(() => document.querySelector('.palette-modal') === null && host.querySelector('.helmx-shell.sidebar-open') === null && document.activeElement === navToggle)
   })
   test('short landscape viewport hides the bottom nav: drawer rail tools menu still closes the drawer and returns focus to the hamburger', async () => {
     setMobileViewport(390, 400, true)
@@ -621,8 +619,8 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
-    assert.ok(document.activeElement === navToggle)
+    // 弹窗关闭后的焦点归还排在后续宏任务里（Windows runner 上更慢），等它真正落回汉堡按钮再断言。
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null && document.activeElement === navToggle)
   })
   test('mobile New opens the last created role in its default environment, and each notice leads back to the environment draft just displaced (three directories)', async () => {
     setMobileViewport(390, 844, true)
