@@ -2,6 +2,33 @@
 
 本文件保留最近 5 个版本。更早的变更请查阅 [GitHub Releases](https://github.com/team4u/helmx/releases)。
 
+## v0.15.0 (2026-12-23)
+
+### 破坏性变更
+
+- **审批与提问统一为 JSON Schema 表单**。`AskDoc` 不再使用 `fields` 五种控件，改为一份根为 `object` 的 `inputSchema`、可选的 `initialValues` 预填值和 `decisions` 选项（每项含 `value`、`label`、`validateAnswers`）。答复是原生 JSON 对象 `answers` 加稳定选项值 `decision`；HTTP `POST /api/asks/:id/answer`、`core:asks.answer` 与 `channel.answerAsk` 统一接收 `{ answers, decision?, expectedStateSeq? }`，CLI 改用 `helmx asks answer <id> --answers <json> --decision <value>`。宿主按 Schema 补默认值并校验，错误带字段路径，修正后可重新提交同一请求。`ask_user` 一个工具两种互斥入参：`questions` 简便提问维持文本结果，`inputSchema` 表单入口返回结构化 `{ outcome, answers }`。简单题支持逐题和数字键选择；复杂表单在移动端可从审批卡打开底部弹层，关闭后保留草稿；无法完整投影的 Schema 以 JSON 编辑。外部渠道与插件需要同步调整。[审批渠道契约](https://github.com/team4u/helmx/blob/v0.15.0/docs/architecture/ask-doc-channels.md)
+- **工作流改为 `@` 引用，`/workflow:` 命令移除**。在输入框任意位置输入 `@` 选择「工作流」分组，或按名称和描述搜索；一条消息可引用多个定义，用于提问、比较、讨论修改或运行，引用本身不启动工作流。「绑定新会话」把同样的引用放进待命草稿，首次发送时才创建会话。请求运行时，助手结合上下文预填参数，确认卡按定义的参数 Schema 展示默认值和预填值，你可补充必填项或修改后选择「确认并运行」；服务端校验提交的最终值，失败时在原卡片修正，批准只授权这一次启动。`run`、`run_graph` 与 `SubagentWorkflow` 共用启动确认；审批期间定义内容或执行环境改变需重新申请，获批后断点恢复沿用已确认的快照。CLI 新增 `helmx workflows run --reference <name>`，`--confirm` 已移除。工作流库的参数表单保留供手动运行和排查。[工作流手册](https://github.com/team4u/helmx/blob/v0.15.0/docs/plugins/workflow.md#对话与-web-入口)
+- **业务详情抽屉统一迁移为居中弹窗**。设置中心的对象详情与创建表单、工作流定义 / 预设 / 运行、终端新建 / 快捷宏 / 链接提取、ACP 代理、角色与节点详情不再从右侧滑出，改为居中弹窗；手机上铺满视口，跨断点保留同一份表单。深链、首焦点与 `Mod+Enter` 快捷提交沿用。插件侧 `DetailDrawer` 与 `useScreenDrawer` 已移除，改用 `ModalDialog fullscreenOnMobile` 与 `useScreenDialog`。[Web 前端规范](https://github.com/team4u/helmx/blob/v0.15.0/docs/conventions/web-frontend.md)
+- **Hub 重启后的挂起审批**。请求可声明 `cancelOnRestart: true`，重启后以 `superseded` 结算；计划审批、ACP 权限审批与提问已采用。其余挂起请求重启后仍可读取和答复，会话摘要恢复待审批计数与时间。
+
+### 对话与阅读
+
+- **工具详情可点开**。点击 Bash、Read、Edit 或思考等单项步骤打开详情，手机使用底部弹层，同组有多项时可切换上一项和下一项；任务行的跳转按钮直达子会话或工作台。计划、步骤、工作流派工与切换模型、Swarm 协同工具在详情中展示该次调用的业务事实（计划正文与审批结论、步骤清单快照、运行进度、派工指令与读板消息），完整输出和截断诊断由宿主提供。
+- **执行过程收进页脚**。回答完成后，思考与工具调用收进页脚的「执行过程 · 耗时」入口，桌面在回复下方展开，手机打开底部弹层；运行中和待处理的过程仍显示在正文区域。`Ctrl+O` 照常展开或收起最近一轮。
+- **回合变更预览与放大**。点击回合底部的变更文件查看本回合的 Diff，「打开完整文件」查看内容或进入变更工作台继续对照。代码块、Markdown 表格和 Mermaid 图表提供放大入口，多张图片附件可在同组内切换。
+- **文件和附件预览统一**。会话、输入框和全局搜索默认打开预览弹窗；「在工作台打开」、文件链接的 `Shift+单击` 和全局搜索的 `Mod+Enter` 可固定到工作台。在弹窗内打开另一份文档后可用返回按钮回到上一份和原阅读位置。工作台宽度达到 1024px 后与会话并排，窄屏使用覆盖层，收起工作台保留标签和阅读位置。
+- **分叉来源只在标题浮层**。分叉来源不再占用顶栏，父会话与分叉血缘统一归入可点击的标题浮层；会话标题弹窗精简为目录、轮次、归属与耗时。
+- **浮动提示统一**。桌面在可见顶部工具栏下方靠右，手机在工具栏下方居中；同一动作从不同入口执行时结果反馈一致。成功一句话显示对象或数量，警告写明部分失败或跳过的原因，错误保留可用的诊断；问题能在表单或弹窗内处理时直接在那里显示一次。桌面默认显示两条、手机一条，「还有 N 条」可依次查看；限时撤销和需要处理的警错优先，排队、被遮挡、悬停或执行动作时暂停自动关闭。桌面应用的全局通知放在窗口导航下方。
+- **其他**：同名连续工具调用不再合并分组，逐条显示；模态遮罩覆盖应用顶栏；减少工作区标签切换的同步渲染；修复侧栏更新时的日期分组、从工具详情打开文件时的来源焦点。
+
+### 插件与扩展
+
+- **`toolView.detailClient`**：插件可为工具调用注册详情正文组件，接收 `ToolDetailProps` 从 `input` 与 `presentationMeta` 读取业务事实，跳转前调用 `onClose()`；容器、移动端面板、连续浏览、原始输入输出与截断诊断由宿主提供。`replaceRow` 行改为透传 `props.detail`。[扩展点契约](https://github.com/team4u/helmx/blob/v0.15.0/docs/architecture/extension-points.md)
+- **输入框资源引用通用化**。`composerCompleter` 候选可携带 `ContextReference`，宿主按数据源分组、在草稿中插入引用并保留其他正文，随普通消息提交后经 `helmx.context-resolver` 能力向提供方请求内容（可返回 `readMoreHint` 供按需读取）；原生工具、`run_action` 与进程令牌可在 `context.turnReferences` 读取当前回合的结构化引用。`ctx.composerIntent` 已移除。
+- **预览与分屏接口**。`ctx.openArtifact` 与 `ctx.openWorkspaceFile` 共享宿主预览策略，可用 `mode: 'modal' | 'preview' | 'pinned'` 明确指定；`ctx.openConversationInSplit(id)` 直接打开分屏会话；`openAgentStandby(profileId, { references })` 可把引用合并到待命草稿。
+- **计划审批绑定提交版本**。审批期间修改草稿标题或正文会作废旧审批并保留计划模式，需重新提交；保存相同内容保留原审批。批准后只归档并执行已提交的版本。
+- **AskDoc 修复**：并行审批共用会话水位，挂起集合变化时在同一事务中推进；默认值支持文档内 `$ref`；CAS 冲突时答复方收到 `details.status: "superseded"`，原创建调用得到 `status: 'superseded'`；审批卡已失效时明确提示。按控件承载能力显示声明式动作错误，设置中心操作并发与错误诊断、工作流批量恢复与首次运行反馈修复。
+
 ## v0.14.1 (2026-12-22)
 
 ### 桌面应用
