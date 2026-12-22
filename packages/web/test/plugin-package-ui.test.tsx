@@ -9,7 +9,7 @@ import { renderToString } from 'react-dom/server'
 import type { PluginInstallResult, PluginRemoveResult, PluginSummary, PluginUpdateResult } from '@helmx/protocol'
 import { withApiStubs } from './helpers/fetch-stub.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { makePlugin } from './helpers/fixtures.js'
+import { deferred, makePlugin } from './helpers/fixtures.js'
 import { ApiClientError, pluginsApi } from '../src/lib/api.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
@@ -169,6 +169,71 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
       assert.ok(removedCb === 0 && container.querySelector('.helmx-modal') !== null)
     })
   })
+})
+
+test('PluginDetailDialog：更新与启停互斥，延迟更新结算后恢复按钮', async () => {
+  const gate = deferred<PluginUpdateResult>()
+  let updates = 0
+  let toggles = 0
+  await withApiStubs(pluginsApi, {
+    getConfig: emptyConfig,
+    update: async () => { updates++; return gate.promise },
+  }, () => withMountedRoot(drawerEl({ onToggleEnabled: async () => { toggles++ } }), async ({ container }) => {
+    const update = buttonByText(container, 'Update plugin')
+    const enable = buttonByText(container, 'Enable plugin')
+    await act(async () => {
+      update.click()
+      enable.click()
+    })
+    assert.equal(updates, 1)
+    assert.equal(toggles, 0)
+    assert.ok(enable.disabled)
+    assert.ok(buttonByText(container, 'Updating').disabled)
+
+    await act(async () => gate.resolve(updateResult('my-plugin')))
+    assert.equal(buttonByText(container, 'Update plugin').disabled, false)
+    await actClick(enable)
+    assert.equal(toggles, 1)
+  }))
+})
+
+test('PluginDetailDialog：延迟停用期间拦截更新按钮和快捷提交，保留强制停用确认', async () => {
+  const gate = deferred<void>()
+  const forceFlags: Array<boolean | undefined> = []
+  let updates = 0
+  const plugin = makeManagedPlugin({ enabled: true })
+  await withApiStubs(pluginsApi, {
+    getConfig: emptyConfig,
+    update: async () => { updates++; return updateResult(plugin.id) },
+  }, () => withMountedRoot(drawerEl({
+    plugin,
+    onToggleEnabled: async (_plugin, _enabled, options) => {
+      forceFlags.push(options?.force)
+      if (!options?.force) await gate.promise
+    },
+  }), async ({ container }) => {
+    await actClick(buttonByText(container, 'Change source'))
+    const update = buttonByText(container, 'Update plugin')
+    const disable = buttonByText(container, 'Disable plugin')
+    await act(async () => {
+      disable.click()
+      update.click()
+    })
+    assert.ok(update.disabled)
+    await actKey(container.querySelector('input[aria-label="Change source"]'), 'Enter', { ctrlKey: true })
+    assert.equal(updates, 0)
+
+    await act(async () => gate.reject(new ApiClientError('plugin_in_use', 'Plugin is in use', 409, {
+      usages: [{ kind: 'cron_job', id: 'nightly', label: 'Nightly job' }],
+    })))
+    const confirmation = container.querySelector('.callout-warn')!
+    assert.match(confirmation.textContent ?? '', /Nightly job/)
+    await actClick(buttonByText(confirmation, 'Force disable'))
+    assert.deepEqual(forceFlags, [undefined, true])
+    assert.ok(container.querySelector('.callout-warn') === null)
+    await actClick(update)
+    assert.equal(updates, 1)
+  }))
 })
 
 test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与键盘快捷键', async () => {

@@ -10,9 +10,10 @@ import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 import { ApiClientError, coreRpc, pluginsApi } from '../src/lib/api.js'
+import { applyEventFrame } from '../src/lib/live-state.js'
 import { actClick, actType, buttonByText, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
-import { makePlugin } from './helpers/fixtures.js'
+import { deferred, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const React = (await import('react')).default
@@ -208,6 +209,53 @@ test('PluginCenter 启停按错误码反馈，列表通知和详情确认各自�
     assert.ok(host.querySelector('.callout-error') === null)
     const success = store.getNotices().at(-1)
     assert.deepEqual([success?.level, success?.title, success?.body], ['success', 'Disabled Active', undefined])
+  }))
+})
+
+test.each(['summary first', 'response first'] as const)('PluginCenter 启用失败仅显示一次并保留持久诊断（%s）', async (order) => {
+  const plugin = makePlugin({ id: 'ext-broken', enabled: false, status: 'disabled' })
+  const message = 'Service startup timed out'
+  const summaryFirst = order === 'summary first'
+  const code = summaryFirst ? 'plugin_execution_failed' : 'service_start_failed'
+  const failure = summaryFirst
+    ? new ApiClientError('plugin_enable_failed', `Failed to enable plugin ${plugin.id}: ${message}`, 500)
+    : new ApiClientError(code, message, 500)
+  const failed = makePlugin({ ...plugin, status: 'failed', error: { code, message, stage: 'enable' } })
+  const store = makeTestStore({ plugins: [plugin], primaryTarget: { kind: 'plugins', pluginId: plugin.id } })
+  store.updateLive((state) => ({ ...state, seq: 0 }))
+  const gate = deferred<PluginSummary[]>()
+  const publish = (summary: PluginSummary) => act(async () => {
+    store.updateLive((state) => applyEventFrame(state, {
+      seq: state.seq + 1, event: { type: 'plugin.changed', plugin: summary, ui: [] },
+    }))
+  })
+
+  await withApiStubs(pluginsApi, {
+    getConfig: async () => ({ values: {}, schema: {} }),
+    enable: async () => gate.promise,
+  }, () => withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
+    const dialog = () => host.querySelector('.helmx-modal')!
+    const assertSingleError = () => {
+      assert.equal(dialog().textContent?.split(message).length, 2)
+      assert.equal(dialog().querySelectorAll('.callout-error').length, 1)
+    }
+
+    await actClick(buttonByText(dialog(), 'Enable plugin'))
+    if (summaryFirst) await publish(failed)
+    await act(async () => gate.reject(failure))
+    assertSingleError()
+    if (!summaryFirst) await publish(failed)
+    assertSingleError()
+    assertMatches(dialog().querySelector('.callout-error')?.textContent ?? '', [/Failure stage:.*enable/, new RegExp(code)])
+    assert.equal(store.getNotices().length, 0)
+
+    await publish(plugin)
+    assert.equal(dialog().querySelectorAll('.callout-error').length, 0)
+    await publish(failed)
+    await actClick(dialog().querySelector('button[aria-label="Close"]'))
+    await actClick(host.querySelector('[data-plugin-id="ext-broken"]'))
+    assertSingleError()
+    assert.equal(dialog().querySelector('.plugin-diagnostic-message')?.textContent, message)
   }))
 })
 
