@@ -231,7 +231,6 @@ function AssistantTurnContent({
           <div className="msg-ai-process">
             <TimelineRow
               title={turn.live ? t('conv.turn.processRunning') : t('conv.turn.process')}
-              summary={t('conv.turn.processSteps', { count: presentation.processBlocks.length })}
               disclosure={{
                 open: processOpen,
                 controls: processBodyId,

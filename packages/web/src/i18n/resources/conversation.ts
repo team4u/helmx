@@ -149,7 +149,6 @@ export const conversationMessages = defineMessages({
   'conv.turn.copyReply': ['Copy reply', '复制回复'],
   'conv.turn.process': ['Execution process', '执行过程'],
   'conv.turn.processRunning': ['Running process', '执行中'],
-  'conv.turn.processSteps': ['({count})', '({count})'],
   'conv.turn.processExpand': ['Expand execution process', '展开执行过程'],
   'conv.turn.processCollapse': ['Collapse execution process', '收起执行过程'],
   'conv.message.moreActions': ['Message actions', '消息操作'],
