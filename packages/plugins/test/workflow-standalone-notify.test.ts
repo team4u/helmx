@@ -104,9 +104,15 @@ describe('standalone workflow notifications', () => {
     const started = await service.run({ preset: 'preset_quick' })
     await service.wait(started.id)
 
-    assert.deepEqual(lifecycleEvents, [`started:${started.id}:running`, `settled:${started.id}:completed`])
     const presets = service.listPresets()
     assert.equal(presets.length, 1)
     assert.deepEqual([presets[0]?.lastRun?.id, presets[0]?.lastRun?.status, presets[0]?.lastRun?.resultPreview], [started.id, 'completed', 'Synced 7 items successfully'])
+
+    const replayed = await service.run({ resumeFromRunId: started.id })
+    assert.equal(await service.wait(replayed.id), 'Synced 7 items successfully')
+    assert.deepEqual(lifecycleEvents, [
+      `started:${started.id}:running`, `settled:${started.id}:completed`,
+      `started:${replayed.id}:running`, `settled:${replayed.id}:completed`,
+    ])
   })
 })

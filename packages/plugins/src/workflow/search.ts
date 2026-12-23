@@ -11,7 +11,6 @@ import {
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type SavedWorkflowSummary, type WorkflowPresetView, type WorkflowRunSummary } from '../contracts.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, scoreSearchFields, type SearchableTextFields } from '../search-utils.js'
-import { workflowRunSubmitted } from './launch-copy.js'
 import { REDACTED_VALUE_MARKER } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 
@@ -102,15 +101,13 @@ function buildPresetConfirm(preset: WorkflowPresetView, redact: (text: string) =
   }
 }
 
-function searchRunAction(name: string, input: { name: string } | { preset: string }, confirm?: PluginSearchItemActionConfirm) {
+function searchRunAction(input: { name: string } | { preset: string }, confirm?: PluginSearchItemActionConfirm) {
   return compactObj({
     label: { en: 'Run', 'zh-CN': '运行' },
     icon: 'play',
     actionId: 'run',
     input,
     confirm,
-    successNotice: workflowRunSubmitted(name),
-    noticeLevel: 'info' as const,
   })
 }
 
@@ -137,7 +134,7 @@ function toPresetSearchItem(preset: WorkflowPresetView, score: number, redact: (
     target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodeURIComponent(preset.id)}`,
     secondaryAction:
       preset.health.status === 'ok'
-        ? searchRunAction(redact(preset.name), { preset: preset.id }, preset.confirmBeforeRun === true ? buildPresetConfirm(preset, redact) : undefined)
+        ? searchRunAction({ preset: preset.id }, preset.confirmBeforeRun === true ? buildPresetConfirm(preset, redact) : undefined)
         : undefined,
     score,
   })
@@ -169,7 +166,7 @@ function toWorkflowSearchItem(wf: SavedWorkflowSummary, score: number, redact: (
     // 一键直跑判定消费服务端投影（与无参启动同源），不在搜索侧重算 schema 启发式。
     secondaryAction:
       wf.canRunWithoutArgs === true
-        ? searchRunAction(redact(wf.name), { name: wf.name })
+        ? searchRunAction({ name: wf.name })
         : undefined,
     score,
   })

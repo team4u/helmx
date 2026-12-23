@@ -1497,35 +1497,37 @@ export class WorkflowService {
       if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
       if (carrierConversationId !== undefined) this.cancellation.assertNotCancelling(carrierConversationId)
       reserveAdmission()
-      if (isNodeRuntime) {
-        const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission())
+      let journal: { writer: JournalWriter; onRollback: (headerSaved: boolean) => Promise<void> } | undefined
+      if (!isNodeRuntime) {
+        mkdirSync(this.repo.runsDir(), { recursive: true })
+        const journalFd = openSync(journalPath, 'wx')
+        try { fsyncSync(journalFd) } finally { closeSync(journalFd) }
+        const writer = new JournalWriter(journalPath, true, 0, replayJournal === undefined ? undefined : {
+          maxBytes: MAX_JOURNAL_BYTES - (replayJournal.historyBytes ?? replayJournal.bytes),
+          maxRows: MAX_JOURNAL_ROWS - (replayJournal.historyRows ?? replayJournal.rows),
+        })
+        journal = {
+          writer,
+          onRollback: async (headerSaved) => {
+            await writer.close().catch(() => {})
+            if (!headerSaved) {
+              try { unlinkSync(journalPath) } catch { /* best-effort */ }
+            }
+          },
+        }
+      }
+      const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), journal)
+      const startedSummary = this.core.liveSummaryOf(run)
+      if (journal !== undefined) this.core.emitEventSafe('workflow.updated', { run: startedSummary })
+      await this.core.notifyRunStarted(startedSummary)
+      if (journal === undefined) {
         this.dslDriver.driveNodeScriptRun(
           run,
           compactObj({ script, args, nodeId: sourceNodeId, cwd: sourceCwd, timeoutMs: meta?.timeoutMs }),
         )
         return this.core.liveSummaryOf(run)
       }
-
-      mkdirSync(this.repo.runsDir(), { recursive: true })
-      const journalFd = openSync(journalPath, 'wx')
-      try { fsyncSync(journalFd) } finally { closeSync(journalFd) }
-      const writer = new JournalWriter(journalPath, true, 0, replayJournal === undefined ? undefined : {
-        maxBytes: MAX_JOURNAL_BYTES - (replayJournal.historyBytes ?? replayJournal.bytes),
-        maxRows: MAX_JOURNAL_ROWS - (replayJournal.historyRows ?? replayJournal.rows),
-      })
-      const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), {
-        writer,
-        onRollback: async (headerSaved) => {
-          await writer.close().catch(() => {})
-          if (!headerSaved) {
-            try { unlinkSync(journalPath) } catch { /* best-effort */ }
-          }
-        },
-      })
-      const startedSummary = this.core.liveSummaryOf(run)
-      this.core.emitEventSafe('workflow.updated', { run: startedSummary })
-      await this.core.notifyRunStarted(startedSummary)
-      this.dslDriver.driveWorkflowRun(run, parent, writer, {
+      this.dslDriver.driveWorkflowRun(run, parent, journal.writer, {
         script,
         args,
         replayEntries: replayJournal?.entries ?? [],
