@@ -8,9 +8,9 @@ import {
   PaneToolbar, SelectionAskBar, resolveLocalizedText, useSelectionAsk, type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
-import type { GitDiffFileResult, GitDiffFileStatus } from '../../contracts-types.js'
+import type { GitDiffFileStatus } from '../../contracts-types.js'
 import { CHG_COPY, chgBytesLabel, chgSpecialFileDetail, statusLabelText } from './copy.ts'
-import { formatInspectGitCommand, splitFilePath } from './diff-model.ts'
+import { formatInspectGitCommand, splitFilePath, type ChangesFileResult } from './diff-model.ts'
 
 export interface DiffTextSelection {
   readonly text: string
@@ -23,7 +23,7 @@ export interface DiffContentProps {
   status?: GitDiffFileStatus
   loading?: boolean
   error?: string
-  result?: GitDiffFileResult
+  result?: ChangesFileResult
   diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'
   baseCommit?: string
   selectedCommit?: string
@@ -36,7 +36,7 @@ export interface DiffContentProps {
 
 export interface DiffViewerProps {
   filePath?: string; missingFilePath?: string; oldPath?: string; status?: GitDiffFileStatus
-  loading?: boolean; error?: string; result?: GitDiffFileResult
+  loading?: boolean; error?: string; result?: ChangesFileResult
   diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'
   baseCommit?: string; selectedCommit?: string; fileIndex?: number; totalFiles?: number
   onPrevFile?: () => void; onNextFile?: () => void; onRetry?: () => void; onBack?: () => void
@@ -120,14 +120,19 @@ export function DiffContent(props: DiffContentProps): ReactNode {
   }
   if (result.kind === 'special_file') return wrapState(<Callout tone="warn" title={t(CHG_COPY.specialFileTitle)}><div>{chgSpecialFileDetail(result.fileKind, locale)}</div></Callout>)
   if (result.kind === 'absent') return wrapState(<EmptyState compact title={t(CHG_COPY.absentFileTitle)} />)
-  if (result.kind === 'unchanged' || hunks.length === 0) return wrapState(<EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />)
+  if (hunks.length === 0) {
+    return wrapState(result.truncated
+      ? <EmptyState compact title={t(CHG_COPY.omittedDiffTitle)} hint={t(CHG_COPY.omittedDiffHint)} />
+      : <EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />)
+  }
+  const banner = result.truncated ? CHG_COPY.partialDiffHint : result.kind === 'untracked' ? CHG_COPY.untrackedBadge : undefined
 
   return (
     <>
       <DiffView
         hunks={hunks} wrapLines={wrapLines} resetKey={currentKey} surfaceRef={surfaceRef} {...selectionAsk.containerProps}
         onJumpToLine={onJumpToLine} jumpToLineTitle={onJumpToLine !== undefined ? t(CHG_COPY.jumpToLineTitle) : undefined}
-        banner={result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : undefined}
+        banner={banner !== undefined ? <div className="chg-diff-banner">{t(banner)}</div> : undefined}
       />
       {onAskSelection !== undefined ? (
         <SelectionAskBar

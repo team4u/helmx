@@ -171,6 +171,17 @@ export function computeMultiEditDiff(
   redact: (text: string) => string,
   options?: ComputeEditDiffOptions,
 ): ToolEditDiff {
+  return buildEditDiff(original, updated, spans, redact, options)
+}
+
+function buildEditDiff(
+  original: string,
+  updated: string,
+  spans: readonly TextEditReplacedSpan[],
+  redact: (text: string) => string,
+  options?: ComputeEditDiffOptions,
+  safeText?: { original: string; updated: string },
+): ToolEditDiff {
   if (spans.length === 0) throw new Error('Edit diff precondition failed: spans must not be empty')
   let expectedDelta = 0
   for (let i = 0; i < spans.length; i += 1) {
@@ -225,8 +236,8 @@ export function computeMultiEditDiff(
 
   const firstChangedLine = rawFirstChanged === 0 ? firstLine : Math.min(rawFirstChanged, Math.max(1, countLines(updated)))
   const counts = { addedLines, removedLines, firstChangedLine }
-  const redOriginal = redact(original)
-  const redUpdated = redact(updated)
+  const redOriginal = safeText?.original ?? redact(original)
+  const redUpdated = safeText?.updated ?? redact(updated)
   if (countLines(redOriginal) !== totalLines || countLines(redUpdated) !== countLines(updated)) {
     return { rows: [], ...counts, truncated: true }
   }
@@ -297,5 +308,5 @@ export function computeTextEditDiff(
   }
   const safeOriginal = redact(normalizeDiffText(redact(rawOriginal)))
   const safeUpdated = redact(normalizeDiffText(redact(rawUpdated)))
-  return computeMultiEditDiff(original, updated, spans, (text) => text === original ? safeOriginal : safeUpdated, options)
+  return buildEditDiff(original, updated, spans, redact, options, { original: safeOriginal, updated: safeUpdated })
 }

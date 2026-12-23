@@ -9,7 +9,7 @@ import { CHG_COPY, chgTurnOptionLabel } from './copy.ts'
 import {
   buildFileCacheKey, filterFiles, parseGitDiffFileResult, parseWorkspaceInspectResult,
   parseWorktreeInspectResult, parseWorktreeListResult, resolveRepoRelativeFilePath,
-  type ChangesTargetSelection, type ManagedWorktreeSummaryView, type WorktreeInspectView,
+  type ChangesFileResult, type ChangesTargetSelection, type ManagedWorktreeSummaryView, type WorktreeInspectView,
 } from './diff-model.ts'
 import {
   ALL_COMMITTED_VALUE, MAX_FILE_CACHE_ENTRIES, SEARCH_VISIBILITY_THRESHOLD, WORKTREE_PLUGIN_ID,
@@ -44,7 +44,7 @@ export interface ChangesInspectorModel {
   activeFiles: GitDiffFileEntry[]; filteredFiles: GitDiffFileEntry[]; activeCommits: GitDiffCommitEntry[]; showSearch: boolean
   explicitFile: GitDiffFileEntry | undefined; requestedFilePath: string | undefined; isExplicitFileMissing: boolean
   selectedFileEntry: GitDiffFileEntry | undefined; activeFileCacheKey: string
-  fileLoading: boolean; fileError: string | undefined; activeFileResult: GitDiffFileResult | undefined
+  fileLoading: boolean; fileError: string | undefined; activeFileResult: ChangesFileResult | undefined
   activeDiffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'; activeBaseCommit: string | undefined; activeSelectedCommit: string | undefined
   scopeSegmentItems: Array<{ value: string; label: string }>; showCommitSelector: boolean
   commitOptions: SelectOption<string>[]; commitSelectValue: string

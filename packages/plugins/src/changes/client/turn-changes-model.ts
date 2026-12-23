@@ -4,8 +4,8 @@
  */
 import { isPosInt } from '@helmx/plugin-client'
 import type { ConversationEntry, ToolDiffRow, ToolEditDiff } from '@helmx/protocol/browser'
-import type { GitDiffFileEntry, GitDiffFileResult, GitDiffHunk, GitDiffHunkRow } from '../../contracts-types.js'
-import { asObj } from './diff-model.ts'
+import type { GitDiffFileEntry, GitDiffHunk, GitDiffHunkRow } from '../../contracts-types.js'
+import { asObj, type ChangesFileResult } from './diff-model.ts'
 
 export interface ConversationTurnChangeGroup {
   readonly turnNumber: number
@@ -13,7 +13,7 @@ export interface ConversationTurnChangeGroup {
   readonly entryIds: ReadonlyArray<number>
   readonly promptPreview?: string
   readonly files: GitDiffFileEntry[]
-  readonly fileResults: ReadonlyMap<string, GitDiffFileResult>
+  readonly fileResults: ReadonlyMap<string, ChangesFileResult>
   readonly fileOutsideCwd: ReadonlySet<string>
   readonly additions: number
   readonly deletions: number
@@ -154,15 +154,20 @@ function extractToolFileChange(msg: Record<string, unknown>, toolCalls: Readonly
   const paired = callId !== undefined ? toolCalls.get(callId) : undefined
   if (toolName === 'edit') {
     const parsed = parseEditDetails(msg['details'])
-    if (parsed !== undefined) return { rawPath: parsed.path, status: 'M' as const, additions: parsed.diff.addedLines, deletions: parsed.diff.removedLines, hunks: convertEditDiffToHunks(parsed.diff) }
+    if (parsed !== undefined) {
+      return {
+        rawPath: parsed.path, status: 'M' as const, additions: parsed.diff.addedLines, deletions: parsed.diff.removedLines,
+        hunks: convertEditDiffToHunks(parsed.diff), truncated: parsed.diff.truncated,
+      }
+    }
     const rawPath = getToolInputPath(paired?.input)
-    return rawPath !== undefined ? { rawPath, status: 'M' as const, additions: 0, deletions: 0, hunks: [] as GitDiffHunk[] } : undefined
+    return rawPath !== undefined ? { rawPath, status: 'M' as const, additions: 0, deletions: 0, hunks: [] as GitDiffHunk[], truncated: false } : undefined
   }
   const rawPath = getToolInputPath(paired?.input)
   if (rawPath === undefined) return undefined
   const content = typeof asObj(paired?.input)?.['content'] === 'string' ? (asObj(paired?.input)!['content'] as string) : ''
   const { additions, hunks } = buildWriteHunks(content)
-  return { rawPath, status: 'A' as const, additions, deletions: 0, hunks }
+  return { rawPath, status: 'A' as const, additions, deletions: 0, hunks, truncated: false }
 }
 
 interface MutableTurnBucket {
@@ -171,7 +176,7 @@ interface MutableTurnBucket {
   firstAssistantEntryId?: number
   readonly entryIds: number[]
   promptPreview?: string
-  readonly filesByPath: Map<string, { entry: GitDiffFileEntry; outsideCwd: boolean; hunks: GitDiffHunk[]; additions: number; deletions: number }>
+  readonly filesByPath: Map<string, { entry: GitDiffFileEntry; outsideCwd: boolean; hunks: GitDiffHunk[]; additions: number; deletions: number; truncated: boolean }>
 }
 
 export function extractConversationTurnChanges(entries: ReadonlyArray<ConversationEntry> | undefined, workspaceCwd?: string): ConversationTurnChangeGroup[] {
@@ -222,7 +227,7 @@ export function extractConversationTurnChanges(entries: ReadonlyArray<Conversati
       if (existing === undefined) {
         turn.filesByPath.set(norm.path, {
           entry: { path: norm.path, status: change.status, additions: change.additions, deletions: change.deletions, binary: false, untracked: change.status === 'A' },
-          outsideCwd: norm.outsideCwd, hunks: change.hunks, additions: change.additions, deletions: change.deletions,
+          outsideCwd: norm.outsideCwd, hunks: change.hunks, additions: change.additions, deletions: change.deletions, truncated: change.truncated,
         })
       } else {
         if (change.status === 'M') existing.entry.status = 'M'
@@ -232,6 +237,7 @@ export function extractConversationTurnChanges(entries: ReadonlyArray<Conversati
         existing.entry.additions = existing.additions
         existing.entry.deletions = existing.deletions
         existing.hunks = [...existing.hunks, ...change.hunks]
+        existing.truncated ||= change.truncated
       }
     }
   }
@@ -240,7 +246,7 @@ export function extractConversationTurnChanges(entries: ReadonlyArray<Conversati
     .filter((b) => b.filesByPath.size > 0)
     .map((bucket): ConversationTurnChangeGroup => {
       const files: GitDiffFileEntry[] = []
-      const fileResults = new Map<string, GitDiffFileResult>()
+      const fileResults = new Map<string, ChangesFileResult>()
       const fileOutsideCwd = new Set<string>()
       let additions = 0, deletions = 0
       for (const item of bucket.filesByPath.values()) {
@@ -250,8 +256,11 @@ export function extractConversationTurnChanges(entries: ReadonlyArray<Conversati
         if (item.outsideCwd) fileOutsideCwd.add(item.entry.path)
         fileResults.set(
           item.entry.path,
-          item.hunks.length > 0
-            ? { kind: 'diff', filePath: item.entry.path, status: item.entry.status, additions: item.additions, deletions: item.deletions, hunks: item.hunks }
+          item.hunks.length > 0 || item.truncated
+            ? {
+                kind: 'diff', filePath: item.entry.path, status: item.entry.status, additions: item.additions, deletions: item.deletions, hunks: item.hunks,
+                ...(item.truncated ? { truncated: true as const } : {}),
+              }
             : { kind: 'unchanged', filePath: item.entry.path },
         )
       }
