@@ -1,22 +1,17 @@
 /** builtin:mermaid client component: on-demand ```mermaid code-block rendering with lazy fullscreen modal. */
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Button, Callout, CopyButton, IconButton, LoadingState } from '@helmx/ui'
-import { putBoundedCacheEntry, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
-import { renderMermaidSvg } from './mermaid-loader.ts'
+import { getCachedMermaidSvg, renderMermaidPreview, retainMermaidFrame } from './mermaid-preview-render.ts'
 import { MERMAID_COPY as C } from './copy.ts'
 import './styles.css'
 
-type ModalComponent = ComponentType<{ code: string; svg: string | null; onClose: () => void }>
+type ModalComponent = ComponentType<{ code: string; onClose: () => void }>
 
 let cachedModal: ModalComponent | null = null
-const svgCache = new Map<string, string>()
 
-function cacheSvg(key: string, svg: string): void {
-  putBoundedCacheEntry(svgCache, key, svg, 200)
-}
-
-function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: string | null; onClose: () => void }): ReactNode {
+function LazyMermaidPreviewModal({ code, onClose }: { code: string; onClose: () => void }): ReactNode {
   const t = usePluginTranslator()
   const [Modal, setModal] = useState<ModalComponent | null>(() => cachedModal)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -36,7 +31,7 @@ function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: st
     return () => { active = false }
   }, [Modal, attempt])
 
-  if (Modal !== null) return <Modal code={code} svg={svg} onClose={onClose} />
+  if (Modal !== null) return <Modal code={code} onClose={onClose} />
   if (loadError !== null) {
     return (
       <Callout tone="err" title={t(C.renderFailed)}>
@@ -55,13 +50,25 @@ function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: st
 export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBlockProps): ReactNode {
   const { theme } = usePluginContext()
   const t = usePluginTranslator()
-  const [svg, setSvg] = useState<string | null>(() => svgCache.get(`${theme}:${code}`) ?? null)
+  const [id] = useState(() => `helmx-mermaid-${Math.random().toString(36).slice(2)}`)
+  const [svg, setSvg] = useState<string | null>(() => getCachedMermaidSvg(theme, code, id))
   const [error, setError] = useState<string | null>(null)
   const [zoomOpen, setZoomOpen] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
   const seqRef = useRef(0)
   const aliveRef = useRef(true)
   const prevRef = useRef({ code, retryCount })
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const visible = useRef(false)
+
+  useEffect(retainMermaidFrame, [])
+  useEffect(() => {
+    const body = bodyRef.current
+    if (body === null || typeof IntersectionObserver !== 'function') { visible.current = true; return }
+    const observer = new IntersectionObserver(([entry]) => { visible.current = entry?.isIntersecting === true })
+    observer.observe(body)
+    return () => { observer.disconnect(); visible.current = false }
+  }, [])
 
   useEffect(() => {
     aliveRef.current = true
@@ -71,9 +78,8 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
     const retryRequested = prevRef.current.retryCount !== retryCount
     prevRef.current = { code, retryCount }
 
-    const key = `${theme}:${code}`
-    const cached = svgCache.get(key)
-    if (cached) {
+    const cached = getCachedMermaidSvg(theme, code, id)
+    if (cached !== null) {
       setSvg(cached)
       setError(null)
       return () => { aliveRef.current = false }
@@ -84,10 +90,8 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const id = `helmx-mermaid-${theme}-${seq}-${Math.random().toString(36).slice(2, 8)}`
-          const rendered = await renderMermaidSvg({ theme, id, code, isStale })
+          const rendered = await renderMermaidPreview({ theme, id, code, isStale, isVisible: () => visible.current })
           if (isStale()) return
-          cacheSvg(key, rendered)
           setSvg(rendered)
           setError(null)
         } catch (err) {
@@ -96,10 +100,10 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
       })()
     }, codeChanged ? 250 : 0)
     return () => { aliveRef.current = false; clearTimeout(timer) }
-  }, [code, theme, retryCount])
+  }, [code, id, theme, retryCount])
 
   const diagramBody = (
-    <div className="mermaid-body selectable" data-swipe-ignore="">
+    <div ref={bodyRef} className="mermaid-body selectable" data-swipe-ignore="">
       {svg !== null ? (
         <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
       ) : error !== null ? (
@@ -122,7 +126,7 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
       )}
     </div>
   )
-  const modal = zoomOpen && <LazyMermaidPreviewModal code={code} svg={svg} onClose={() => setZoomOpen(false)} />
+  const modal = zoomOpen && <LazyMermaidPreviewModal code={code} onClose={() => setZoomOpen(false)} />
 
   if (chrome === 'embedded') {
     return (

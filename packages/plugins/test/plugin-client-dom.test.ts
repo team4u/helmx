@@ -2,7 +2,7 @@
  * Happy-DOM / client-bundle execution tests split from `plugin-client.test.ts`.
  */
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -117,26 +117,45 @@ function createComponentHarness<P>(initialProps: P) {
 const importFromCode = <T,>(code: string, unique = false): Promise<T> =>
   import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}${unique ? `#${Math.random()}` : ''}`) as Promise<T>
 
-function createFakeMermaidChunkController(opts: { errMsg: string; svg: string }) {
+function createFakeMermaidFrameController(opts: { errMsg: string; svg: string }) {
   const g = globalThis as Record<string, unknown>
-  const prev = g.__helmx_import_chunk
+  const prev = g.__helmx_read_client_asset
+  g.__helmx_read_client_asset = async () => { throw new Error('Unexpected request for real Mermaid assets') }
+  const connected = new Set<MessagePort>()
   const ctrl = {
     calls: 0,
     mode: 'fail' as 'fail' | 'succeed' | 'hang',
-    hangDeferred: deferred<{ default: unknown }>(),
+    hangDeferred: deferred<string>(),
     callDeferred: deferred<void>(),
     resetCall() { ctrl.callDeferred = deferred<void>() },
-    resetHang() { ctrl.mode = 'hang'; ctrl.hangDeferred = deferred<{ default: unknown }>(); ctrl.callDeferred = deferred<void>() },
-    restore() { g.__helmx_import_chunk = prev },
+    resetHang() { ctrl.mode = 'hang'; ctrl.hangDeferred = deferred<string>(); ctrl.resetCall() },
+    restore() {
+      append.mockRestore()
+      contentWindow.mockRestore()
+      for (const port of connected) port.close()
+      g.__helmx_read_client_asset = prev
+    },
   }
-  g.__helmx_import_chunk = async () => {
-    ctrl.calls += 1
-    const cur = ctrl.callDeferred
-    if (ctrl.mode === 'fail') { queueMicrotask(() => cur.resolve()); throw new Error(opts.errMsg) }
-    if (ctrl.mode === 'hang') { cur.resolve(); return ctrl.hangDeferred.promise }
-    queueMicrotask(() => cur.resolve())
-    return { default: { initialize() {}, async render() { return { svg: opts.svg } } } }
-  }
+  const contentWindow = vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue({
+    postMessage: (_message: unknown, _origin: string, [port]: MessagePort[]) => {
+      assert.ok(port)
+      connected.add(port)
+      port.onmessage = async ({ data }: MessageEvent<{ options: { id: string } }>) => {
+        ctrl.calls += 1
+        const mode = ctrl.mode
+        ctrl.callDeferred.resolve()
+        if (mode === 'fail') port.postMessage({ type: 'result', error: opts.errMsg })
+        else port.postMessage({ type: 'result', svg: mode === 'hang' ? (await ctrl.hangDeferred.promise).replaceAll('RENDER_ID', data.options.id) : opts.svg })
+      }
+    },
+  } as unknown as Window)
+  const originalAppend = document.body.append.bind(document.body)
+  const append = vi.spyOn(document.body, 'append').mockImplementation((...nodes) => {
+    originalAppend(...nodes)
+    for (const node of nodes) {
+      if (node instanceof HTMLIFrameElement) queueMicrotask(() => node.dispatchEvent(new Event('load')))
+    }
+  })
   return ctrl
 }
 
@@ -144,7 +163,7 @@ async function assertUnmountStaleGuard<P>(
   code: string,
   exportName: string,
   props: P,
-  ctrl: ReturnType<typeof createFakeMermaidChunkController>,
+  ctrl: ReturnType<typeof createFakeMermaidFrameController>,
 ) {
   const stale = createComponentHarness(props)
   try {
@@ -154,7 +173,7 @@ async function assertUnmountStaleGuard<P>(
     await ctrl.callDeferred.promise
     const before = stale.getStateUpdates()
     stale.unmount()
-    ctrl.hangDeferred.resolve({ default: { initialize() {}, async render() { return { svg: '<svg data-stale="1"></svg>' } } } })
+    ctrl.hangDeferred.resolve('<svg data-stale="1"></svg>')
     await Promise.resolve()
     await Promise.resolve()
     assert.equal(stale.getStateUpdates(), before)
@@ -220,7 +239,7 @@ export const memoKind = typeof useMemo\n`,
   }
 })
 
-test('Mermaid 编译产物按需加载布局，默认 Dagre 并支持显式 ELK', async () => {
+test('Mermaid 编译产物按需加载布局，默认 ELK 并支持显式 Dagre', async () => {
   const g = globalThis as Record<string, unknown>
   const prev = g.__helmx_import_chunk
   try {
@@ -245,10 +264,10 @@ test('Mermaid 编译产物按需加载布局，默认 Dagre 并支持显式 ELK'
     const flow = 'graph TD;\nA-->B;'
     assert.ok((await render('test-flow-default', flow)).includes('<svg'))
     assert.ok(loaded.some((n) => n.includes('mermaid.esm.min')))
-    assert.ok(loaded.some((n) => n.startsWith('dagre-')))
-    assert.ok(!loaded.some((n) => n.startsWith('elk-')))
-    assert.ok((await render('test-flow-elk', `---\nconfig:\n  layout: elk\n---\n${flow}`)).includes('<svg'))
     assert.ok(loaded.some((n) => n.startsWith('elk-')))
+    assert.ok(!loaded.some((n) => n.startsWith('dagre-')))
+    assert.ok((await render('test-flow-dagre', `---\nconfig:\n  layout: dagre\n---\n${flow}`)).includes('<svg'))
+    assert.ok(loaded.some((n) => n.startsWith('dagre-')))
     assert.ok((await render('test-pie-render', 'pie title Pets\n"Dogs" : 386\n"Cats" : 85')).includes('<svg'))
   } finally {
     g.__helmx_import_chunk = prev
@@ -257,7 +276,7 @@ test('Mermaid 编译产物按需加载布局，默认 Dagre 并支持显式 ELK'
 
 test('MermaidCodeBlock 交互态（加载/失败重试/unmount 守卫）与 chrome="embedded"', async () => {
   const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
-  const ctrl = createFakeMermaidChunkController({ errMsg: 'chunk offline', svg: '<svg data-ok="inline"></svg>' })
+  const ctrl = createFakeMermaidFrameController({ errMsg: 'chunk offline', svg: '<svg data-ok="inline"></svg>' })
   const harness = createComponentHarness({ language: 'mermaid', code: 'graph TD;\nRETRY-->TEST;' })
   try {
     const mod = await importFromCode<{ MermaidCodeBlock: (p: { language: string; code: string; chrome?: 'standalone' | 'embedded' }) => unknown }>(result.code, true)
@@ -318,9 +337,8 @@ test('MermaidCodeBlock 交互态（加载/失败重试/unmount 守卫）与 chro
 test('MermaidPreviewModal：独立按需加载、失败重试、SVG 归一化、ZoomPanStage/PaneToolbar 缩放与源码切换及 unmount 守卫', async () => {
   const modalResult = await pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx')
   assert.doesNotMatch(modalResult.code, /mermaidAPI|getRegisteredDiagramsMetadata/)
-  assert.match(modalResult.code, /__helmx_import_chunk/)
 
-  const ctrl = createFakeMermaidChunkController({
+  const ctrl = createFakeMermaidFrameController({
     errMsg: 'modal chunk failed',
     svg: '<svg id="m1" width="100%" style="max-width: 524px; background: transparent;" viewBox="0 0 524 340"><foreignObject width="120" height="40"><div style="max-width: 200px;">Node</div></foreignObject></svg>',
   })
@@ -384,6 +402,32 @@ test('MermaidPreviewModal：独立按需加载、失败重试、SVG 归一化、
     await assertUnmountStaleGuard(modalResult.code, 'MermaidPreviewModal', { code: 'graph TD;\nM1-->M3;', svg: null as string | null, onClose: () => {} }, ctrl)
   } finally {
     harness.restore()
+    ctrl.restore()
+  }
+})
+
+test('同图在途请求和缓存共享，保留各自的 SVG ID，最后一个视图卸载时回收沙箱', async () => {
+  const ctrl = createFakeMermaidFrameController({ errMsg: 'Unexpected render failure', svg: '<svg></svg>' })
+  const release: Array<() => void> = []
+  try {
+    const { renderMermaidPreview, retainMermaidFrame } = await import('../src/mermaid/client/mermaid-preview-render.js')
+    release.push(retainMermaidFrame(), retainMermaidFrame())
+    ctrl.resetHang()
+    const options = { theme: 'light' as const, code: 'graph LR; W-->X', isStale: () => false, isVisible: () => true }
+    const first = renderMermaidPreview({ ...options, id: 'preview-a' })
+    await ctrl.callDeferred.promise
+    const second = renderMermaidPreview({ ...options, id: 'preview-b' })
+    ctrl.hangDeferred.resolve('<svg id="RENDER_ID"><use href="#RENDER_ID-node"/></svg>')
+    assert.equal(await first, '<svg id="preview-a"><use href="#preview-a-node"/></svg>')
+    assert.equal(await second, '<svg id="preview-b"><use href="#preview-b-node"/></svg>')
+    assert.equal(await renderMermaidPreview({ ...options, id: 'preview-c' }), '<svg id="preview-c"><use href="#preview-c-node"/></svg>')
+    assert.equal(ctrl.calls, 1)
+    release.pop()!()
+    assert.ok(document.querySelector('iframe[title="Mermaid"]'))
+    release.pop()!()
+    assert.equal(document.querySelectorAll('iframe[title="Mermaid"]').length, 0)
+  } finally {
+    for (const dispose of release) dispose()
     ctrl.restore()
   }
 })

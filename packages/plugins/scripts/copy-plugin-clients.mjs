@@ -144,7 +144,7 @@ function makeNoopProxy() {
 }
 
 function captureClientRefs(def, pkgRoot) {
-  const refs = [];
+  const refs = [...(def.clientEntries ?? [])];
   let configState = {};
   const docStub = { get: () => ({}), set: () => {}, update: () => {}, flush: async () => {}, onChange: () => () => {} };
   const kvStub = { get: () => undefined, set: () => {}, delete: () => false, list: () => ({ items: [] }), clear: () => {}, flush: async () => {} };

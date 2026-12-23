@@ -403,9 +403,10 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
       await host.register(def, { enabled: true });
       const bundle = await host.getClientModule('builtin:mermaid', 'index.tsx');
       assert.match(bundle.code, /MermaidCodeBlock/);
-      const flowChunkName = Object.keys(bundle.chunks ?? {}).find((k) => k.includes('flowDiagram'));
+      const renderer = await host.getClientModule('builtin:mermaid', 'mermaid-loader.ts');
+      const flowChunkName = Object.keys(renderer.chunks ?? {}).find((k) => k.includes('flowDiagram'));
       assert.ok(flowChunkName, 'expected flowDiagram chunk');
-      assert.ok((await host.getClientModule('builtin:mermaid', 'index.tsx', { chunk: flowChunkName, hash: bundle.contentHash })).code.length > 0);
+      assert.ok((await host.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: flowChunkName, hash: renderer.contentHash })).code.length > 0);
 
       await host.register(notesDef, { enabled: true });
       const notesBundle = await host.getClientModule('builtin:notes', 'client.tsx');
