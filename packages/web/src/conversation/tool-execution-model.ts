@@ -164,24 +164,18 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
  */
 export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean } = {}): AssistantTurnPresentation {
   const blocks = groupTurnRenderSegments(turn.segments)
-  const lastProcessIndex = blocks.findLastIndex((block) => block.kind !== 'text')
-  const hasFailure = blocks.some((block) => block.kind === 'failure')
   const hasOpenProcess = blocks.some(hasRunningTool)
   const canPresentAnswer =
     turn.isFinalChunk !== false &&
     turn.interrupted !== true &&
-    !hasFailure &&
     !hasOpenProcess &&
     options.blocked !== true
-  const processBlocks = canPresentAnswer
-    ? blocks.slice(0, lastProcessIndex + 1)
-    : blocks
-  const answerBlocks = canPresentAnswer && lastProcessIndex < blocks.length - 1
-    ? blocks.slice(lastProcessIndex + 1).filter((block): block is Extract<TurnRenderBlock, { kind: 'text' }> => block.kind === 'text')
-    : canPresentAnswer && lastProcessIndex < 0
-      ? blocks.filter((block): block is Extract<TurnRenderBlock, { kind: 'text' }> => block.kind === 'text')
-      : []
-  const hasProcess = processBlocks.length > 0 && (processBlocks.some((block) => block.kind !== 'text') || !canPresentAnswer)
+  const answerStart = canPresentAnswer
+    ? blocks.findLastIndex((block) => block.kind !== 'text') + 1
+    : blocks.length
+  const processBlocks = blocks.slice(0, answerStart)
+  const answerBlocks = blocks.slice(answerStart).filter((block) => block.kind === 'text')
+  const hasProcess = processBlocks.length > 0
   const answerState: AssistantTurnAnswerState = turn.interrupted === true
     ? 'interrupted'
     : answerBlocks.length === 0

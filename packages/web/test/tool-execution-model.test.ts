@@ -82,11 +82,22 @@ test('presentAssistantTurn separates process text and final answer while preserv
   assert.deepEqual(mixedView.answerBlocks.map((b) => b.text), ['完成结果'])
   assert.equal(mixedView.answerState, 'complete')
 
+  const failure: AssistantSegment = { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'Provider finish_reason: error' }] }
   const failed: AssistantTurn = {
     kind: 'assistant', key: 'turn:failed', entryIds: [3], live: false,
-    segments: [text('partial', '半截输出'), { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'failed' }] }],
+    segments: [text('partial', '半截输出'), failure],
   }
-  assert.deepEqual(presentAssistantTurn(failed).answerBlocks, [])
+  const failedView = presentAssistantTurn(failed)
+  assert.deepEqual(failedView.processBlocks.map((b) => b.kind), ['text', 'failure'])
+  assert.deepEqual(failedView.answerBlocks, [])
+
+  const recovered: AssistantTurn = { ...mixed, segments: [failure, ...mixed.segments] }
+  const recoveredView = presentAssistantTurn(recovered)
+  assert.deepEqual(recoveredView.processBlocks.map((b) => b.kind), ['failure', 'text', 'step-group'])
+  assert.deepEqual(recoveredView.answerBlocks.map((b) => b.text), ['完成结果'])
+  assert.equal(recoveredView.answerState, 'complete')
+  assert.equal(presentAssistantTurn({ ...recovered, live: true }).answerState, 'provisional')
+
   assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
   assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).answerBlocks, [])
   assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).answerBlocks, [])

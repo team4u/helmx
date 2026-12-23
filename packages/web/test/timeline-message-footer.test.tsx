@@ -174,6 +174,34 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
   })
 })
 
+test('provider 重试成功后，失败保留在折叠过程，正文可独立阅读和复制', async () => {
+  const failureMessage = 'Provider finish_reason: error'
+  const reply = '重试后的完整正文'
+  const entries: ConversationEntry[] = [
+    humanAt(1, 'q', T0 - 5_000),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', errorMessage: failureMessage, content: [{ type: 'text', text: '失败尝试的半截输出' }] }] },
+    aiEntry(3, reply),
+    humanAt(4, 'q2', T0 + 60_000),
+    aiEntry(5, '下一轮回答', { at: T0 + 61_000 }),
+  ]
+  await withMockClipboard(async ({ copied }) => {
+    await withMountedRoot(tree(conv(), entries), async ({ host }) => {
+      const [recovered] = turnBlocks(host)
+      assert.ok(recovered)
+      const process = recovered.querySelector<HTMLElement>('.msg-ai-process-body')
+      assert.ok(process?.hidden)
+      assert.ok(process.textContent?.includes(failureMessage))
+      assert.ok(!process.textContent?.includes(reply))
+      const answer = [...recovered.querySelectorAll('p')].find((p) => p.textContent === reply)
+      assert.ok(answer && answer.closest('[hidden]') === null)
+
+      await openMenuAndClick(moreTrigger(recovered), 'Copy reply', { exact: true })
+      await flushMacrotask(0)
+      assert.deepEqual(copied, [reply])
+    })
+  })
+})
+
 test('长按仅限消息外围（页脚）：正文/已有选区不触发；同手势平台重复事件被消费，Shift+右键/选区/正文照常放行；Esc 回焦', async () => {
   const fire = async (target: Element, init: MouseEventInit) => {
     const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ...init })
