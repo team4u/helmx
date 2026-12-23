@@ -22,6 +22,11 @@ const server = await createServer({
 })
 
 const click = (name) => browser('find', 'role', 'button', 'click', '--name', name, '--exact')
+const clickAt = async (x, y) => {
+  await browser('mouse', 'move', String(x), String(y))
+  await browser('mouse', 'down', 'left')
+  await browser('mouse', 'up', 'left')
+}
 const rect = (selector) => browser('eval', `(() => {
   const { top, bottom, left, right } = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
   return { top, bottom, left, right };
@@ -82,10 +87,28 @@ try {
       assert.equal(await browser('eval', `getComputedStyle(document.querySelector('#helmx-window-titlebar')).display === 'none'`), 'true')
     }
 
+    const tabItem = (key) => `${tabBar} .helmx-tab-strip-item[data-tab-key="${key}"]`
+    const activeTab = (key) => `${tabItem(key)} [role="tab"][aria-selected="true"]`
+    const { left, right } = await rect(`${tabItem(1)} .helmx-tab-strip-close`)
+    await clickAt((left + right) / 2, tabBox.top)
+    await browser('wait', activeTab(1))
+    const nextTabLeft = (await rect(tabItem(1))).left
+    const previousTabRight = (await rect(tabItem(0))).right
+    await clickAt((nextTabLeft + previousTabRight) / 2, tabBox.top)
+    assert.equal(await browser('get', 'count', activeTab(1)), '1')
+    await click('Close Conversation tab 0')
+    assert.equal(await browser('get', 'count', tabItem(0)), '0')
+
     await click('All open tabs')
     await clearsControls('.helmx-tab-strip-popover', titlebar, height)
     await browser('scrollintoview', '.helmx-tab-strip-popover-list .helmx-tab-strip-popover-row:last-child button')
     await click('Conversation tab 24')
+    await browser('wait', activeTab(24))
+    const scrolledTab = await rect(tabItem(23))
+    const scrollport = await rect(`${tabBar} .helmx-tab-strip-list`)
+    assert.ok(scrolledTab.left >= scrollport.left && scrolledTab.right <= scrollport.right)
+    await clickAt((scrolledTab.left + scrolledTab.right) / 2, tabBox.top)
+    await browser('wait', activeTab(23))
 
     if (width <= 860) {
       await click('Open compact split preview')
@@ -134,7 +157,7 @@ try {
       await insideTitlebar(`${details} .helmx-modal-header-actions button`, titlebar)
     } else {
       const centered = await rect(details)
-      assert.equal(centered.right - centered.left, 680)
+      assert.equal(centered.right - centered.left, 960)
       assert.ok(Math.abs((centered.left + centered.right) / 2 - width / 2) < 1)
       assert.ok(Math.abs((centered.top + centered.bottom) / 2 - (top + height) / 2) < 1)
       await browser('fill', 'input[aria-label="Draft"]', 'Unsaved value')

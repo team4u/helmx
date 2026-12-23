@@ -5,7 +5,9 @@
   box-sizing: border-box; border-bottom: 1px solid var(--border); user-select: none; container-type: inline-size;
 }
 .helmx-tab-strip-workspace {
-  --tab-strip-h: 36px; --tab-strip-bg: var(--tab-rail-bg); height: var(--tab-strip-h); padding: 2px 8px 0; border-bottom: none;
+  --tab-strip-h: 36px; --tab-strip-bg: var(--tab-rail-bg);
+  --workspace-tab-top-gap: 2px; --workspace-tab-h: 33px; --workspace-tab-radius: 8px;
+  height: var(--tab-strip-h); padding: var(--workspace-tab-top-gap) 8px 0; border-bottom: none;
   background: linear-gradient(to top, var(--border) 1px, transparent 1px), var(--tab-strip-bg);
 }
 .helmx-tab-strip-panel {
@@ -22,7 +24,11 @@
 .helmx-tab-strip-trailing { gap: 4px; margin-left: 2px; }
 
 .helmx-tab-strip-list { display: flex; align-items: stretch; flex: 1 1 auto; min-width: 0; gap: 2px; }
-.helmx-tab-strip-workspace .helmx-tab-strip-list { flex: 0 1 auto; align-items: flex-end; padding: 0 6px; }
+/* Give the scrollport room for the top-edge hit area while keeping the tabs bottom-aligned. */
+.helmx-tab-strip-workspace .helmx-tab-strip-list {
+  flex: 0 1 auto; align-items: flex-end; padding: 0 6px;
+  margin-top: calc(-1 * var(--workspace-tab-top-gap));
+}
 .helmx-tab-strip-workspace .helmx-tab-strip-after-list,
 .helmx-tab-strip-workspace .helmx-tab-strip-end { padding-bottom: 1px; }
 
@@ -60,12 +66,13 @@
 
 /* 工作区 Edge 贴底页签 */
 .helmx-tab-strip-workspace .helmx-tab-strip-item {
-  align-self: flex-end; width: 200px; flex: 0 1 200px; min-width: 112px; max-width: 220px; height: 33px;
-  margin-bottom: 1px; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0;
+  align-self: flex-end; width: 200px; flex: 0 1 200px; min-width: 112px; max-width: 220px; height: var(--workspace-tab-h);
+  margin-bottom: 1px; border: 1px solid transparent; border-bottom: none;
+  border-radius: var(--workspace-tab-radius) var(--workspace-tab-radius) 0 0;
 }
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-fixed { max-width: 220px; }
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active {
-  --tab-active-border: var(--border); z-index: 2; height: 34px; margin-bottom: 0; padding-bottom: 1px;
+  --tab-active-border: var(--border); z-index: 2; height: calc(var(--workspace-tab-h) + 1px); margin-bottom: 0; padding-bottom: 1px;
   background: var(--bg); color: var(--fg); border-color: var(--tab-active-border); box-shadow: none; transition: none;
 }
 
@@ -129,6 +136,13 @@
   line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box;
 }
 .helmx-tab-strip-workspace .helmx-tab-strip-trigger { flex: 1 1 auto; gap: 7px; font-size: var(--control-font-md); text-align: left; }
+/* The item's padding box starts at the same height in both tab states. */
+.helmx-tab-strip-workspace .helmx-tab-strip-trigger::before {
+  content: ''; position: absolute; inset-inline: -1px;
+  top: calc(var(--workspace-tab-h) - max(var(--tab-strip-h), var(--helmx-window-header-min-height, 0px)));
+  bottom: calc(100% - var(--workspace-tab-radius) + 1px);
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
 .helmx-tab-strip-panel .helmx-tab-strip-trigger { font-size: var(--control-font-md); }
 .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger { padding-right: 4px; }
 .helmx-tab-strip-trigger:focus-visible { outline: none; box-shadow: none; }

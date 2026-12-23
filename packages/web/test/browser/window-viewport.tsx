@@ -16,7 +16,7 @@ const columns = Array.from({ length: 12 }, (_, i) => `Long column heading ${i + 
 const table = [columns, columns.map(() => '---'), columns].map((row) => `| ${row.join(' | ')} |`).join('\n')
 const diagram = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="30"/></svg>'
 
-const tabs = Array.from({ length: 25 }, (_, index) => ({ key: String(index), label: `Conversation tab ${index}` }))
+const sampleTabs = Array.from({ length: 25 }, (_, index) => ({ key: String(index), label: `Conversation tab ${index}` }))
 
 function Fixture() {
   const [showConversationHeader, setShowConversationHeader] = useState(false)
@@ -27,6 +27,12 @@ function Fixture() {
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const [choice, setChoice] = useState('first')
   const [activeTab, setActiveTab] = useState('0')
+  const [tabs, setTabs] = useState(sampleTabs)
+  const closeTab = (key: string) => {
+    const remaining = tabs.filter((tab) => tab.key !== key)
+    setTabs(remaining)
+    if (key === activeTab) setActiveTab(remaining[0]?.key ?? '')
+  }
   const [switcher, setSwitcher] = useState(false)
   const [search, setSearch] = useState(false)
   return (
@@ -35,7 +41,7 @@ function Fixture() {
         <div className="helmx-primary-pane" style={{ width: '100%', flex: '0 0 auto', height: 'auto' }}>
           <ScreenFrame title="Conversation" actions={<Button onClick={() => setShowConversationHeader(false)}>Close conversation header</Button>} />
         </div>
-      ) : <TabStrip className="workspace-tab-bar" items={tabs} activeKey={activeTab} onActivate={setActiveTab} ariaLabel="Workspace tabs" collapse="never" />}
+      ) : <TabStrip variant="workspace" className="workspace-tab-bar" items={tabs} activeKey={activeTab} onActivate={setActiveTab} onClose={closeTab} ariaLabel="Workspace tabs" collapse="never" />}
       <Button onClick={() => setShowConversationHeader(true)}>Show conversation header</Button>
       <Button onClick={() => setSplitPreview(true)}>Open compact split preview</Button>
       <Dialog open={splitPreview} onOpenChange={setSplitPreview}>
@@ -55,7 +61,7 @@ function Fixture() {
           <DialogOverlay className="helmx-modal-backdrop palette-backdrop">
             <DialogContent className="helmx-modal palette-modal" aria-describedby={undefined}>
               <DialogTitle>Search layout</DialogTitle>
-              <div className="helmx-modal-body">{tabs.map((tab) => <Button key={tab.key} onClick={() => setSearch(false)}>Result {tab.key}</Button>)}</div>
+              <div className="helmx-modal-body">{sampleTabs.map((tab) => <Button key={tab.key} onClick={() => setSearch(false)}>Result {tab.key}</Button>)}</div>
             </DialogContent>
           </DialogOverlay>
         </DialogPortal>
