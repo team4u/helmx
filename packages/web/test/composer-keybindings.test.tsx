@@ -316,6 +316,11 @@ describe('composer-keybindings', () => {
         '向 个人助理 输入首条消息', '描述任务，或用 Ctrl+V 粘贴附件', '当前模型：magpie/auto/glm-5.3 · 思考 max (Ctrl+L)\n右键临时切换（Ctrl+Shift+L）', '发送', '发送 (Enter)；会话将在首次发送时创建',
       ])
 
+      await actClick(q('button.composer-model-button', zhHost))
+      const zhPicker = q('.composer-model-popover', document.body)!
+      assert.equal(q('.composer-model-footer kbd', zhPicker)?.textContent, '↑↓ 模型 · ←→ 思考 · Enter 确认 · Shift 临时')
+      await actKey(q('input', zhPicker), 'Escape')
+
       const pickerStore = makeTestStore({
         models: [
           { id: 'faux/enabled-model', provider: 'faux', modelId: 'enabled-model', available: true, thinkingLevels: ['off'] },

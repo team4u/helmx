@@ -194,6 +194,8 @@ test('buildShortcutCatalog: i18n, plugin commands, screen-scoped section, and co
     ['conv:switch-model', 'Ctrl+L'], ['conv:switch-next-turn-model', 'Ctrl+Shift+L'], ['conv:toggle-plus-menu', 'Ctrl+;'],
   ])
   assert.equal(convEn[switchIdx + 1]?.label, 'Choose a model for the next turn')
+  assert.match(convEn[switchIdx]?.description ?? '', /↑↓.*←→.*Enter/)
+  assert.match(convEn[switchIdx + 1]?.description ?? '', /Shift\+click.*Shift\+Enter/)
   assert.equal(convEn[switchIdx + 2]?.label, 'Toggle attachments & actions menu')
   assert.ok(convEn.some((i) => i.id === 'conv:toggle-outline') && convEn.some((i) => i.keys === 'Ctrl+.' && i.label === 'Toggle Alpha mode'))
   assert.ok(!convEn.some((i) => i.keys === 'Ctrl+Alt+T') && !convEn.some((i) => i.label === 'No Shortcut Command'))

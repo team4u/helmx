@@ -264,9 +264,16 @@ test('ModelPickerControl nextTurnMode: one-turn tab, badge, clear, busy, initial
   await withPicker(slice, { ...base, nextTurnMode: { onChange: (o) => nextTurnChanges.push(o) } }, async ({ openPopover }) => {
     const popover = await openPopover()
     assert.match(popover.textContent ?? '', /tier\/coder/)
+    const hint = () => popover.querySelector('.composer-model-footer kbd')?.textContent
+    assert.equal(hint(), '↑↓ model · ←→ effort · Enter confirm · Shift temp')
+    const search = mustQuery<HTMLInputElement>(popover, '.composer-model-search-input input')
+    await actType(search, 'tier/coder')
+    assert.equal(hint(), '↑↓ select · Enter confirm · Shift temp')
+    await actType(search, '')
     const tabs = [...popover.querySelectorAll<HTMLButtonElement>('.composer-model-mode-bar [role="tab"]')]
     assert.deepEqual(tabs.map((b) => (b.textContent ?? '').trim()), ['Session', 'Temp'])
     await actClick(tabs[1])
+    assert.equal(hint(), '↑↓ select · Enter confirm')
     assert.ok(popover.getAttribute('data-mode') === 'next-turn' && /Applies to the next message only/.test(popover.querySelector('.composer-model-mode-hint')?.textContent ?? '') && popover.querySelector('.composer-model-mode-hint svg') === null)
     await actClick([...popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => (b.textContent ?? '').includes('tier/coder')))
     assert.deepEqual([nextTurnChanges, applied.length], [[{ model: 'tier/coder' }], 0])
@@ -288,6 +295,7 @@ test('ModelPickerControl nextTurnMode: one-turn tab, badge, clear, busy, initial
   }, async ({ trigger, openPopover }) => {
     assert.match(trigger.textContent ?? '', /gpt-4o-mini/)
     const popover = await openPopover()
+    assert.equal(popover.querySelector('.composer-model-footer kbd')?.textContent, '↑↓ model · ←→ effort · Enter confirm')
     assert.equal([...popover.querySelectorAll<HTMLButtonElement>('.composer-model-mode-bar [role="tab"]')].find((b) => (b.textContent ?? '').trim() === 'Temp')!.disabled, true)
     await actClick([...popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => !(b.textContent ?? '').includes('tier/') && (b.textContent ?? '').includes('claude-3-7-sonnet')))
     assert.deepEqual(initialChanges, ['anthropic/claude-3-7-sonnet'])
