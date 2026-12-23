@@ -326,6 +326,7 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
 
   // renderMermaidSvg 严格串行 & 仅主题变化时 initialize
   const initThemes: string[] = []
+  const renderOrder: string[] = []
   let active = 0
   let maxConcurrent = 0
   const rGates = [deferred(), deferred(), deferred()]
@@ -335,8 +336,10 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
       initialize(cfg: Record<string, unknown>) { initThemes.push(String(cfg['theme'])) },
       async render(id: string, code: string) {
         const i = idx++
+        renderOrder.push(id)
         maxConcurrent = Math.max(maxConcurrent, ++active)
         await rGates[i]!.promise
+        if (i === 0) setTimeout(() => renderOrder.push('browser task'), 0)
         active -= 1
         return { svg: `<svg id="${id}">${code}</svg>` }
       },
@@ -352,6 +355,7 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
     assert.equal(await rp, exp)
   }
   assert.equal(maxConcurrent, 1)
+  assert.deepEqual(renderOrder, ['r1', 'browser task', 'r2', 'r3'])
   assert.deepEqual(initThemes, ['dark', 'neutral'])
 })
 

@@ -3,6 +3,7 @@ import { PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugi
 import { MarkdownEditorHostProvider, UiLocaleProvider, type MarkdownEditorCodeBlockPreviewProps } from '@helmx/ui'
 import { CodeBlockRenderer } from '../conversation/CodeBlockRenderer.js'
 import { matchMarkdownCodeBlock } from '../conversation/codeblock-registry-model.js'
+import { LazyMount } from '../ui/LazyMount.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { createPluginClientHostPort } from './plugin-client-host.js'
 
@@ -16,7 +17,9 @@ function MarkdownEditorHostBridge({ store, children }: { store: HelmxExternalSto
   )
   const renderCodeBlockPreview = useCallback(
     ({ language, code }: MarkdownEditorCodeBlockPreviewProps) => (
-      <CodeBlockRenderer language={language} code={code} chrome="embedded" readOnlyPreview />
+      <LazyMount minHeight={80} rootMargin="0px" scrollMargin="160px 0px">
+        <CodeBlockRenderer language={language} code={code} chrome="embedded" readOnlyPreview />
+      </LazyMount>
     ),
     [],
   )

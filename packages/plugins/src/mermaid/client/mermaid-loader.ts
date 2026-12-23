@@ -69,6 +69,7 @@ export function renderMermaidSvg(options: {
   loader?: MermaidLoader
 }): Promise<string> {
   const state = getRenderQueueState()
+  let rendered = false
   const run = async (): Promise<string> => {
     if (options.isStale?.()) return ''
     const mermaid = await (options.loader ?? defaultMermaidLoader).load()
@@ -78,9 +79,12 @@ export function renderMermaidSvg(options: {
       state.initializedInstance = mermaid
       state.initializedTheme = options.theme
     }
+    rendered = true
     return (await mermaid.render(options.id, options.code)).svg
   }
-  const task = state.chain.then(run, run)
-  state.chain = task.then(() => undefined, () => undefined)
+  const task = state.chain.then(run)
+  // Deliver this SVG before giving the browser a turn between render jobs.
+  const release = (): Promise<void> | undefined => rendered ? new Promise((resolve) => setTimeout(resolve, 0)) : undefined
+  state.chain = task.then(release, release)
   return task
 }
