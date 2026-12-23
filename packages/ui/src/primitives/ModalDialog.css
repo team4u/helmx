@@ -20,16 +20,16 @@
 }
 
 .helmx-modal {
-  width: 100%; max-width: 540px; max-height: 86vh; background: var(--bg-elevated);
+  width: 100%; max-width: 600px; max-height: 90dvh; background: var(--bg-elevated);
   border: none; border-radius: var(--radius-lg); box-shadow: var(--shadow-modal);
   display: flex; flex-direction: column; min-height: 0; overflow: hidden; outline: none; box-sizing: border-box;
   animation: helmxModalEnter var(--dur-normal) var(--ease-out);
 }
 .helmx-modal-sm { max-width: 440px; }
-.helmx-modal-md { max-width: 540px; }
-.helmx-modal-lg { max-width: 680px; }
+.helmx-modal-md { max-width: 600px; }
+.helmx-modal-lg { max-width: 960px; }
 .helmx-modal-backdrop-mobile-fullscreen > .helmx-modal { container-type: inline-size; }
-.helmx-modal-backdrop-mobile-fullscreen > .helmx-modal:not(.helmx-modal-fullscreen) { max-height: min(86dvh, calc(var(--helmx-window-height) - 48px)); }
+.helmx-modal-backdrop-mobile-fullscreen > .helmx-modal:not(.helmx-modal-fullscreen) { max-height: min(90dvh, calc(var(--helmx-window-height) - 48px)); }
 .helmx-modal-fullscreen {
   width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
   border-radius: 0; border: none; box-shadow: none; animation: none; container-type: inline-size;
