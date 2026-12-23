@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import type { AssistantSegment, AssistantTurn, FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
+import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
   resolveBatchableTaskKind, summarizeToolCollection,
@@ -82,15 +82,45 @@ test('presentAssistantTurn separates process text and final answer while preserv
   assert.deepEqual(mixedView.answerBlocks.map((b) => b.text), ['完成结果'])
   assert.equal(mixedView.answerState, 'complete')
 
+  const failure: AssistantSegment = { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'Provider finish_reason: error' }] }
   const failed: AssistantTurn = {
     kind: 'assistant', key: 'turn:failed', entryIds: [3], live: false,
-    segments: [text('partial', '半截输出'), { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'failed' }] }],
+    segments: [text('partial', '半截输出'), failure],
   }
-  assert.deepEqual(presentAssistantTurn(failed).answerBlocks, [])
+  const failedView = presentAssistantTurn(failed)
+  assert.deepEqual(failedView.processBlocks.map((b) => b.kind), ['text', 'failure'])
+  assert.deepEqual(failedView.answerBlocks, [])
+
+  const recovered: AssistantTurn = { ...mixed, segments: [failure, ...mixed.segments] }
+  const recoveredView = presentAssistantTurn(recovered)
+  assert.deepEqual(recoveredView.processBlocks.map((b) => b.kind), ['failure', 'text', 'step-group'])
+  assert.deepEqual(recoveredView.answerBlocks.map((b) => b.text), ['完成结果'])
+  assert.equal(recoveredView.answerState, 'complete')
+  assert.equal(presentAssistantTurn({ ...recovered, live: true }).answerState, 'provisional')
+
   assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
   assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).answerBlocks, [])
   assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).answerBlocks, [])
   assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).answerBlocks, [])
+})
+
+test('presentAssistantTurn keeps tool-stage text in the process when retry is aborted before any new content', () => {
+  const turns = buildTimelineItems([
+    { id: 1, kind: 'helmx.input', data: { text: '检查文件', origin: 'human' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', errorMessage: 'Provider finish_reason: error', content: [] }] },
+    { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.ts' } },
+      { type: 'text', text: '正在检查文件' },
+    ] }] },
+    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: 'ok' }] },
+    { id: 5, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] },
+  ]).filter((item) => item.kind === 'assistant')
+  assert.equal(turns.length, 1)
+  const turn = turns[0]!
+  const view = presentAssistantTurn(turn)
+  assert.deepEqual(view.answerBlocks, [])
+  assert.deepEqual(view.processBlocks.map((b) => b.kind), ['failure', 'step-group', 'text'])
+  assert.equal(turn.interrupted, undefined)
 })
 
 test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution summary', () => {

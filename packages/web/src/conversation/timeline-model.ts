@@ -94,6 +94,8 @@ export interface AssistantTurn {
   live: boolean
   /** steer 分片中只有最后一个非空分片可以承担最终回答语义。 */
   isFinalChunk?: boolean
+  /** 最后一次尝试以失败或中止结算，即使未产生输出。 */
+  endedWithFailure?: true
   /** 输出以中止/失败收尾且保留了截断文本：未闭合代码块据此与「仍在生成」区分（闭合代码块不受影响）。 */
   interrupted?: boolean
   model?: AssistantModelIdentity
@@ -759,6 +761,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   if (!acc) return
   const hasSplits = acc.segments.some((s) => s.kind === 'steered-input')
   const remFailed = !live ? acc.pendingFailedAttempt : undefined
+  const interrupted = remFailed !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
   const effModelMs = remFailed?.durationMs !== undefined ? (acc.modelDurationMs ?? 0) + remFailed.durationMs : acc.modelDurationMs
   const toolWallMs = acc.hasUnanchoredToolDuration !== true ? unionDurationMs(acc.toolIntervals) : undefined
   const effToolMs = toolWallMs ?? acc.toolDurationMs
@@ -779,6 +782,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
       segments,
       live: chunkLive,
       ...(hasSplits ? { isFinalChunk: tail } : {}),
+      ...(remFailed !== undefined && tail ? { endedWithFailure: true } : {}),
       ...(interrupted && tail ? { interrupted: true } : {}),
       ...(turnModel ? { model: turnModel } : {}),
       ...(withTiming && acc.startedAt !== undefined ? { startedAt: acc.startedAt } : {}),
@@ -796,7 +800,6 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
     return foldTurnSegments(raw, isLiveChunk)
   }
 
-  const interrupted = !live && acc.pendingFailedAttempt !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
   if (!hasSplits) {
     const folded = promoteLive(acc.segments as RawSegment[], live)
     if (folded.length > 0) pushChunk(folded, live, true, true)
