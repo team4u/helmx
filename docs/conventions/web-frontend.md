@@ -95,7 +95,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ### 4.1 内容宽度与排版层级
 
-- **主时间线读取宽度**：`--conversation-max-width: 960px`，两侧基准留白 `--conversation-gutter: 24px`。
+- **主时间线读取宽度**：`--conversation-max-width: 960px`，两侧基准留白 `--conversation-gutter: 24px`。笔记阅读 / 编辑纸面与笔记流复用同一组宽度与留白令牌，不另设正文宽度。
 - **阅读与输入字号对齐**：
   - AI 回复正文与产物 Markdown 预览（`:is(.msg-ai-block, .artifact-markdown-preview) .msg-ai-body`）：**`15px / 1.7`**，标题阶梯 `1.48em / 1.26em / 1.12em / 1.02em / 0.94em / 0.88em`，行内代码 `0.88em`；
   - 人类消息气泡（`.msg-human-pill`）与待命/会话共用输入框（`.composer-textarea`）：**`15px / 1.55`**（外部接入渠道的消息附注正文为 `13.5px`），发送前后字号零跳变；
