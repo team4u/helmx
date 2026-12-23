@@ -12,6 +12,7 @@ import { hostBackendStub } from '@helmx/kernel/testing'
 import { createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
 import { putBoundedCacheEntry } from '@helmx/plugin-client/pure'
 import { createMermaidPlugin } from '../src/mermaid.js'
+import { getMermaidConfig } from '../src/mermaid/client/mermaid-theme.js'
 import { MemoryDocStore, deferred, waitFor } from './helpers/plugin-test-env.js'
 
 let dataDir: string
@@ -219,7 +220,7 @@ export const memoKind = typeof useMemo\n`,
   }
 })
 
-test('端到端执行：编译产物通过 __helmx_import_chunk 按需加载 mermaid 并渲染 Flowchart / Pie SVG', async () => {
+test('Mermaid 编译产物按需加载布局，默认 Dagre 并支持显式 ELK', async () => {
   const g = globalThis as Record<string, unknown>
   const prev = g.__helmx_import_chunk
   try {
@@ -234,14 +235,21 @@ test('端到端执行：编译产物通过 __helmx_import_chunk 按需加载 mer
     g.__helmx_import_chunk = (...args: unknown[]) => { loaded.push(String(args[3] ?? '')); return realImport(...args) }
 
     const indexMod = await importFromCode<{ MermaidCodeBlock: unknown; mermaid?: unknown }>(indexResult.code)
-    const loaderMod = await importFromCode<{ createMermaidLoader: () => { load: () => Promise<typeof import('mermaid').default> } }>(loaderResult.code)
-    assert.ok(typeof indexMod.MermaidCodeBlock === 'function' && indexMod.mermaid === undefined && typeof loaderMod.createMermaidLoader === 'function' && loaded.length === 0)
+    const loaderMod = await importFromCode<Pick<typeof import('../src/mermaid/client/mermaid-loader.js'), 'createMermaidLoader'>>(loaderResult.code)
+    assert.ok(typeof indexMod.MermaidCodeBlock === 'function' && indexMod.mermaid === undefined && loaded.length === 0)
 
     const mermaid = await loaderMod.createMermaidLoader().load()
+    // Happy DOM cannot serialize Mermaid's strictly sanitized SVG.
+    mermaid.initialize({ ...getMermaidConfig('light'), securityLevel: 'loose' })
+    const render = async (id: string, code: string) => (await mermaid.render(id, code)).svg
+    const flow = 'graph TD;\nA-->B;'
+    assert.ok((await render('test-flow-default', flow)).includes('<svg'))
     assert.ok(loaded.some((n) => n.includes('mermaid.esm.min')))
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'loose' })
-    assert.ok((await mermaid.render('test-flow-render', 'graph TD;\nA-->B;')).svg.includes('<svg'))
-    assert.ok((await mermaid.render('test-pie-render', 'pie title Pets\n"Dogs" : 386\n"Cats" : 85')).svg.includes('<svg'))
+    assert.ok(loaded.some((n) => n.startsWith('dagre-')))
+    assert.ok(!loaded.some((n) => n.startsWith('elk-')))
+    assert.ok((await render('test-flow-elk', `---\nconfig:\n  layout: elk\n---\n${flow}`)).includes('<svg'))
+    assert.ok(loaded.some((n) => n.startsWith('elk-')))
+    assert.ok((await render('test-pie-render', 'pie title Pets\n"Dogs" : 386\n"Cats" : 85')).includes('<svg'))
   } finally {
     g.__helmx_import_chunk = prev
   }

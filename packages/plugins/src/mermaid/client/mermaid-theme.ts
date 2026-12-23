@@ -26,6 +26,8 @@ export function getMermaidConfig(theme: 'light' | 'dark'): MermaidConfig {
     startOnLoad: false,
     securityLevel: 'strict',
     suppressErrorRendering: true,
+    // Keep ELK available for diagrams that opt in without paying its startup cost by default.
+    layout: 'dagre',
     fontFamily: MERMAID_FONT_FAMILY,
     fontSize: 14,
     flowchart: { htmlLabels: true, wrappingWidth: 260, useMaxWidth: true, curve: 'basis' },

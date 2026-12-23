@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { evictPluginClientCache, PluginClientError, resetPluginClientCache } from '../src/lib/plugin-client.js'
 
 type ImportChunk = (pluginId: string, moduleRef: string, contentHash: string, chunkName: string, preloads?: string[]) => Promise<Record<string, unknown>>
@@ -49,7 +50,18 @@ describe('plugin-client-chunks', () => {
     evalLogSlot.__chunkEvalLog = []
     for (const [n, m] of [['dep1.js', 'dep1'], ['dep2.js', 'dep2'], ['main.js', 'main']] as const) fx.addChunk('p', 'index.tsx', 'h1', n, m)
 
-    assert.equal((await importChunk('p', 'index.tsx', 'h1', 'main.js', ['dep1.js', 'dep1.js', 'dep2.js'])).v, 'main')
+    const fetch = globalThis.fetch
+    const depReady = deferred()
+    globalThis.fetch = async (input, init) => {
+      const response = await fetch(input, init)
+      if (String(input).includes('chunk=dep1.js')) await depReady.promise
+      return response
+    }
+    const loading = importChunk('p', 'index.tsx', 'h1', 'main.js', ['dep1.js', 'dep1.js', 'dep2.js'])
+    const requestsWhileBlocked = [...fx.fetchLog]
+    depReady.resolve()
+    assert.equal((await loading).v, 'main')
+    assert.ok(requestsWhileBlocked.some((url) => url.includes('chunk=main.js')))
     assert.equal(fx.fetchLog.length, 3)
     const names = fx.fetchLog.map((u) => decodeURIComponent(/[?&]chunk=([^&]+)/.exec(u)?.[1] ?? ''))
     assert.deepEqual([...new Set(names)].sort(), ['dep1.js', 'dep2.js', 'main.js'])
