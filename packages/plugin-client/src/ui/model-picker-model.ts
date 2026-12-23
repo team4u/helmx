@@ -326,7 +326,7 @@ export function useModelPickerState(
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [pickerScope, setPickerScope] = useState<'default' | 'nextTurn'>('default')
-  const activeNextTurnTab = nextTurnMode !== undefined && !isNextTurnDisabled && pickerScope === 'nextTurn'
+  const activeNextTurnTab = nextTurnMode !== undefined && pickerScope === 'nextTurn'
   const defaultOpenScope: 'default' | 'nextTurn' =
     hasStagedNextTurn && !isNextTurnDisabled && (nextTurnMode?.scope ?? 'nextTurn') !== 'session' ? 'nextTurn' : 'default'
   const isControlled = openProp !== undefined
@@ -376,8 +376,8 @@ export function useModelPickerState(
   )
 
   useEffect(() => {
-    if (!open || nextTurnMode === undefined || isNextTurnDisabled) setPickerScope('default')
-  }, [open, nextTurnMode, isNextTurnDisabled])
+    if (open && pickerScope === 'nextTurn' && (nextTurnMode === undefined || isNextTurnDisabled)) setOpen(false)
+  }, [open, pickerScope, nextTurnMode, isNextTurnDisabled, setOpen])
 
   const rawTiers = useMemo(() => (allowTiers ? (catalog?.modelTiers ?? EMPTY_TIERS) : EMPTY_TIERS), [allowTiers, catalog?.modelTiers])
   const filtered = useMemo(
@@ -463,7 +463,7 @@ export function useModelPickerState(
     const temporary = event.shiftKey && nextTurnMode !== undefined && presetScopeMode === undefined
     if (event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && (!temporary || event.key !== 'Enter'))) return
     const target = event.target instanceof HTMLElement ? event.target : null
-    const inModeBar = target?.closest('.composer-model-mode-bar') !== null
+    const inModeBar = target?.closest('.composer-model-mode-bar') != null
     const onOutsideButton =
       target instanceof HTMLButtonElement &&
       !target.classList.contains('composer-model-row-main') &&

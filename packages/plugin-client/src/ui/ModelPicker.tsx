@@ -7,7 +7,7 @@ import { MODEL_TIER_PREFIX, type HostModelEntry, type ModelTierCatalogEntry } fr
 import {
   Badge, Button, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, HelmxIcon, IconButton, Kbd,
   PointDropdownMenu, Popover, PopoverAnchor, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger,
-  SearchBox, SegmentedControl, resolveContextMenuPoint, resolveKeyboardContextMenuPoint,
+  SearchBox, SegmentedControl, resolveContextMenuPoint,
   useFieldControlProps, useIsomorphicLayoutEffect, useKeepAliveBoundary, type ContextMenuPoint,
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
@@ -113,7 +113,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const boundary = useKeepAliveBoundary()
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null)
   const suppressClick = useRef(false)
-  const quickFocus = useRef<'composer' | 'picker' | undefined>(undefined)
+  const quickFocus = useRef<'composer' | 'picker' | 'outside' | undefined>(undefined)
   const cancelLongPress = (): void => {
     if (longPress.current !== null) clearTimeout(longPress.current.timer)
     longPress.current = null
@@ -129,40 +129,35 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     if (boundary?.isHidden()) setQuickPoint(null)
   }, [boundary])
 
-  const openQuickMenu = (point: ContextMenuPoint): void => {
+  const openQuickMenu = (trigger: HTMLButtonElement): void => {
     cancelLongPress()
     quickFocus.current = undefined
     state.setOpen(false)
-    setQuickPoint(point)
+    const { left, top } = trigger.getBoundingClientRect()
+    setQuickPoint({ x: left, y: top })
   }
   usePanelShortcut(state.rootRef, 'toggle-next-turn-menu', () => {
     const trigger = triggerRef.current
     if (!quickEnabled || !enableShortcut || trigger === null || boundary?.isHidden() ||
       trigger.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return
     if (quickOpen) setQuickPoint(null)
-    else {
-      const point = resolveKeyboardContextMenuPoint(trigger)
-      if (point === null) return
-      openQuickMenu(point)
-    }
+    else openQuickMenu(trigger)
     return true
   }, fallbackPanel)
 
   const handleQuickContextMenu = (event: ReactMouseEvent<HTMLButtonElement>): void => {
     const point = resolveContextMenuPoint(event, { disabled: !quickEnabled })
-    if (point !== null) openQuickMenu(point)
+    if (point !== null) openQuickMenu(event.currentTarget)
   }
   const handleLongPressStart = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-    suppressClick.current = false
     if (!quickEnabled || event.pointerType !== 'touch' || !event.isPrimary) return
     cancelLongPress()
     const { clientX: x, clientY: y } = event
     const anchor = event.currentTarget
     const timer = setTimeout(() => {
-      const point = resolveKeyboardContextMenuPoint(anchor)
-      if (point === null || !anchor.isConnected) return
+      if (!anchor.isConnected) return
       suppressClick.current = true
-      openQuickMenu(point)
+      openQuickMenu(anchor)
     }, 500)
     longPress.current = { timer, x, y }
   }
@@ -222,6 +217,22 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
       ref={state.rootRef}
       data-next-turn={state.hasStagedNextTurn ? 'true' : undefined}
       data-runtime-override={hasRuntimeOverride ? 'true' : undefined}
+      onPointerDownCapture={() => { suppressClick.current = false }}
+      onKeyDownCapture={() => { suppressClick.current = false }}
+      onPointerUpCapture={(event) => {
+        if (suppressClick.current) event.preventDefault()
+      }}
+      onMouseDownCapture={(event) => {
+        // A long-press release can generate a mousedown that moves focus off the menu.
+        if (suppressClick.current) event.preventDefault()
+      }}
+      onClickCapture={(event) => {
+        if (!suppressClick.current) return
+        suppressClick.current = false
+        // Collision handling can put the portalled menu under the release click.
+        event.preventDefault()
+        event.stopPropagation()
+      }}
     >
       <Popover open={state.open} onOpenChange={state.handlePopoverOpenChange}>
         {renderTrigger !== undefined ? (
@@ -255,10 +266,6 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
               onPointerUp={cancelLongPress}
               onPointerCancel={cancelLongPress}
               onPointerLeave={cancelLongPress}
-              onClick={(event) => {
-                if (suppressClick.current && event.detail > 0) event.preventDefault()
-                suppressClick.current = false
-              }}
             >
               {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
               <span className="composer-model-summary">
@@ -472,8 +479,9 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
       <PointDropdownMenu
         point={quickOpen ? quickPoint : null} onClose={() => setQuickPoint(null)} returnFocusRef={triggerRef}
         side="top" sideOffset={8} modal={false} aria-label={copy.nextTurnMenuTitle}
+        onInteractOutside={() => { quickFocus.current = 'outside' }}
         onCloseAutoFocus={(event) => {
-          if (quickFocus.current === 'picker' || (quickFocus.current === 'composer' && onReturnFocus?.() === true)) event.preventDefault()
+          if (quickFocus.current === 'composer' ? onReturnFocus?.() === true : quickFocus.current !== undefined) event.preventDefault()
         }}
       >
         <DropdownMenuLabel>{copy.nextTurnMenuTitle}</DropdownMenuLabel>

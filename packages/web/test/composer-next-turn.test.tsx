@@ -155,9 +155,18 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.equal(pop.dataset.mode, 'next-turn')
       const search = pop.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!
       assert.ok(document.activeElement === search)
-      await actClick(findRow(pop, 'anthropic/claude-3-7-sonnet').querySelector('.composer-model-row-main'))
-      assertTempBadge(h.host)
+      await h.rerender(makeConv(1, { status: 'working' }))
+      assert.ok(document.querySelector('.composer-model-popover') === null)
       assert.deepEqual(api.patches, [])
+
+      await h.rerender(makeConv(1))
+      await rightClick()
+      const outside = document.createElement('input')
+      document.body.append(outside)
+      try {
+        await act(async () => outside.focus())
+        assert.ok(menu() === null && document.activeElement === outside)
+      } finally { outside.remove() }
     } finally { api.restore(); h.unmount() }
   })
 
@@ -207,8 +216,15 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       act(() => vi.advanceTimersByTime(500))
       assert.ok(menu() !== null)
       await touch('pointerup', 20)
-      await actClick(trigger, { detail: 1 })
+      const releaseMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      await actEvent(trigger, releaseMouseDown)
+      assert.equal(releaseMouseDown.defaultPrevented, true)
+      const otherModels = [...menu()!.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Choose another model')!
+      await actClick(otherModels, { detail: 1 })
       assert.ok(menu() !== null && document.querySelector('.composer-model-popover') === null)
+      await actEvent(otherModels, new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }))
+      await actClick(otherModels, { detail: 1 })
+      assert.equal(document.querySelector<HTMLElement>('.composer-model-popover')?.dataset.mode, 'next-turn')
     } finally { vi.useRealTimers(); h.unmount() }
   })
 

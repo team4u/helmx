@@ -86,7 +86,8 @@ export const isConversationAbortable = (c: Pick<ConversationSummary, 'status' | 
 export const hasBlockingAlertDialog = (): boolean => hasVisibleOverlay('[role="alertdialog"]')
 export const hasDialogOpen = (): boolean => hasVisibleOverlay('[role="dialog"], [role="alertdialog"]')
 export const hasNonWorkbenchDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)')
-export const hasNonModelPickerDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)')
+export const hasNonModelPickerDialogOpen = (allowRightStage = false): boolean =>
+  hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
 export const hasNonProfilePickerDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
 export const hasNonOutlinePopoverDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not([data-helmx-outline-popover="true"]):not(.right-stage-overlay-dialog)')
 export const hasNonActivityOverlayDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.helmx-tab-switcher):not(.right-stage-overlay-dialog)')

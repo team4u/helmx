@@ -198,16 +198,18 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         consume(); dispatchShortcut({ action: 'toggle-plus-menu', panel: targetPanel }); return
       }
 
+      if (keyLower === 'l' && event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
+        if (event.defaultPrevented || event.repeat || activeModal !== null || hasNonModelPickerDialogOpen(overlayRightOpen)) return
+        const targetPanel = resolveComposerShortcutPanel({ panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight })
+        if (targetPanel && dispatchShortcut({ action: 'toggle-next-turn-menu', panel: targetPanel }, true).defaultPrevented) consume()
+        return
+      }
+
       if (activeModal !== null || overlayRightOpen) return
 
-      if (keyLower === 'l' && event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (event.defaultPrevented || hasNonModelPickerDialogOpen()) return
-        if (event.shiftKey) {
-          if (!event.repeat && dispatchShortcut({ action: 'toggle-next-turn-menu', panel }, true).defaultPrevented) consume()
-        } else {
-          event.preventDefault(); dispatchShortcut({ action: 'toggle-model-picker', panel })
-        }
-        return
+      if (isCtrlOnly && keyLower === 'l') {
+        if (hasNonModelPickerDialogOpen()) return
+        event.preventDefault(); dispatchShortcut({ action: 'toggle-model-picker', panel }); return
       }
 
       if (isModShift && keyLower === 'o') {
