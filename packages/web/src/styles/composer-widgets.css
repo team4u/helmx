@@ -56,6 +56,7 @@
 .composer-model-reset > svg { flex-shrink: 0; }
 .composer-model-reset > span, .composer-model-popover .popover-item .mono { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .composer-model-footer .popover-kbd-hint { margin-left: auto; flex-shrink: 0; }
+.composer-model-shift-hint { white-space: pre; cursor: help; }
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
   .composer-model-footer .popover-kbd-hint { display: none; }
   .composer-model-popover .composer-model-row .composer-model-row-name, .composer-model-row-name-line .popover-item-meta { white-space: normal; overflow-wrap: anywhere; }

@@ -6,7 +6,7 @@ import { useEffect, useId, useMemo, useRef, type MouseEvent as ReactMouseEvent, 
 import { MODEL_TIER_PREFIX, type HostModelEntry } from '@helmx/protocol/browser'
 import {
   Badge, Button, HelmxIcon, IconButton, Kbd, Popover, PopoverAnchor, PopoverContent, PopoverHeader,
-  PopoverPortal, PopoverTrigger, SearchBox, SegmentedControl, shouldBypassContextMenu,
+  PopoverPortal, PopoverTrigger, SearchBox, SegmentedControl, Tooltip, shouldBypassContextMenu,
   useFieldControlProps, useIsomorphicLayoutEffect, useKeepAliveBoundary,
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
@@ -178,6 +178,9 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
       : hasRuntimeOverride ? copy.tempOverrideBadge : undefined
   const clearStagedLabel = stagedScope === 'session' ? copy.clearStagedSessionLabel : copy.clearNextTurnLabel
   const hasFooter = activeModeHint !== '' || shouldShowReset || state.filtered.navItems.length > 0
+  const showShiftHint = canOpenNextTurn && !state.activeNextTurnTab
+  const showThinkingHint = !isFieldVariant && !isHeaderNextTurnMode && showThinkingLevels &&
+    state.filtered.filteredModels.some((model) => model.thinkingLevels?.some((level) => level !== 'off'))
 
   const rowProps = (idx: number, isCurrent: boolean, isAgentTurn: boolean) => ({
     id: optionIdFor(idx),
@@ -453,7 +456,16 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                     <span>{isNextTurnOnly ? copy.clearNextTurnLabel : resetLabel}</span>
                   </button>
                 ) : null}
-                {state.filtered.navItems.length > 0 ? <Kbd size="sm" desktopOnly className="popover-kbd-hint">{copy.navHint}</Kbd> : null}
+                {state.filtered.navItems.length > 0 ? (
+                  <Kbd size="sm" desktopOnly className="popover-kbd-hint">
+                    {showThinkingHint ? copy.thinkingNavHint : copy.navHint}
+                    {showShiftHint ? (
+                      <Tooltip content={copy.shiftHintDetail} align="end">
+                        <span className="composer-model-shift-hint">{' · '}{copy.shiftHint}</span>
+                      </Tooltip>
+                    ) : null}
+                  </Kbd>
+                ) : null}
               </div>
             ) : null}
           </PopoverContent>

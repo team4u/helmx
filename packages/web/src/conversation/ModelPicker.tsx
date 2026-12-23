@@ -116,7 +116,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       activeThinkingLevel={conversation.thinkingLevel}
       nextTurnMode={nextTurnMode}
       runtimeOverride={isRuntimeOverride}
-      resetLabel={t('composer.model.clearOverride')}
+      resetLabel={t('composer.model.restoreDefault')}
       resetTitle={t('composer.model.clearOverride')}
       buttonTitle={buttonTitle}
       buttonAriaLabel={buttonAriaLabel}

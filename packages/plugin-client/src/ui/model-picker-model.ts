@@ -150,6 +150,9 @@ const MODEL_PICKER_COPY_ENTRIES = {
   tierRowTitle: ['Use {tier} ({model})', '使用 {tier}（{model}）'],
   listHeader: ['Model list', '模型列表'],
   navHint: ['↑↓ select · Enter confirm', '↑↓ 选择 · Enter 确认'],
+  thinkingNavHint: ['↑↓ model · ←→ effort · Enter confirm', '↑↓ 模型 · ←→ 思考 · Enter 确认'],
+  shiftHint: ['Shift temp', 'Shift 临时'],
+  shiftHintDetail: ['Shift+click or press Shift+Enter to use this model for the next turn only.', '按住 Shift 点击或按 Shift+Enter，仅下一轮生效。'],
   emptyCatalog: ['No models available; configure a provider key in Models & credentials first', '暂无可用模型；请先在「模型与凭据」配置供应商密钥'],
   openModelsCenter: ['Configure models', '前往配置模型'],
   noMatches: ['No matching models', '没有匹配的模型'],
@@ -167,7 +170,7 @@ type ModelPickerFullCopy = ScopedCopyStrings<typeof MODEL_PICKER_COPY_ENTRIES>
 type ModelPickerOptionalCopyKey =
   | 'defaultModeLabel' | 'nextTurnModeLabel' | 'nextTurnModeHint' | 'sessionModeHint'
   | 'tempOverrideBadge' | 'sessionPresetBadge' | 'clearNextTurnLabel' | 'clearStagedSessionLabel'
-  | 'modeBarAria' | 'openModelsCenter' | 'nextTurnShortcutHint'
+  | 'modeBarAria' | 'openModelsCenter' | 'nextTurnShortcutHint' | 'thinkingNavHint' | 'shiftHint' | 'shiftHintDetail'
 
 export type ModelPickerControlCopy =
   Omit<ModelPickerFullCopy, ModelPickerOptionalCopyKey> & Partial<Pick<ModelPickerFullCopy, ModelPickerOptionalCopyKey>>
