@@ -301,22 +301,20 @@ function getChunkTextDeduped(pluginId: string, moduleRef: string, contentHash: s
   const pending = chunkTextFetchCache.get(key)
   if (pending) return pending
   const run = fetchChunkText(pluginId, moduleRef, contentHash, chunkName)
-  run.then(() => {}, () => { chunkTextFetchCache.delete(key) })
+  run.then(() => {}, () => { if (chunkTextFetchCache.get(key) === run) chunkTextFetchCache.delete(key) })
   chunkTextFetchCache.set(key, run)
   return run
 }
 
-async function loadSingleChunk(pluginId: string, moduleRef: string, contentHash: string, chunkName: string): Promise<Record<string, unknown>> {
+function evaluateChunk(pluginId: string, moduleRef: string, contentHash: string, chunkName: string, code: string): Promise<Record<string, unknown>> {
   const key = `${pluginId}\0${moduleRef}\0${contentHash}\0${chunkName}`
   const pending = chunkPromiseCache.get(key)
   if (pending) return pending
   trackPluginHash(pluginId, contentHash)
-  const gen = getPluginClientCacheRevision(pluginId)
-  const run = (async () => {
-    const code = await getChunkTextDeduped(pluginId, moduleRef, contentHash, chunkName)
-    if (gen !== getPluginClientCacheRevision(pluginId)) throw invalidatedError(pluginId, `chunk ${chunkName}`)
-    return evaluateModuleCode(code)
-  })().catch((err: unknown) => { chunkPromiseCache.delete(key); throw err })
+  const run = evaluateModuleCode(code).catch((err: unknown) => {
+    if (chunkPromiseCache.get(key) === run) chunkPromiseCache.delete(key)
+    throw err
+  })
   chunkPromiseCache.set(key, run)
   return run
 }
@@ -328,15 +326,17 @@ async function loadSingleChunk(pluginId: string, moduleRef: string, contentHash:
   chunkName: string,
   preloads: string[] = [],
 ): Promise<Record<string, unknown>> => {
-  const seen = new Set<string>([chunkName])
-  const ordered = preloads.filter((p) => (seen.has(p) ? false : (seen.add(p), true)))
-  const fetches = ordered.map((p) => getChunkTextDeduped(pluginId, moduleRef, contentHash, p).then((t) => t, (err: unknown) => err as Error))
-  for (let i = 0; i < ordered.length; i++) {
-    const text = await fetches[i]
-    if (text instanceof Error) throw text
-    await loadSingleChunk(pluginId, moduleRef, contentHash, ordered[i]!)
+  const generation = getPluginClientCacheRevision(pluginId)
+  const ordered = [...new Set(preloads.filter((name) => name !== chunkName))]
+  const fetches = ordered.map((name) => getChunkTextDeduped(pluginId, moduleRef, contentHash, name))
+  const target = getChunkTextDeduped(pluginId, moduleRef, contentHash, chunkName)
+  const evaluate = async (name: string, fetched: Promise<string>): Promise<Record<string, unknown>> => {
+    const code = await fetched
+    if (generation !== getPluginClientCacheRevision(pluginId)) throw invalidatedError(pluginId, `chunk ${name}`)
+    return evaluateChunk(pluginId, moduleRef, contentHash, name, code)
   }
-  return loadSingleChunk(pluginId, moduleRef, contentHash, chunkName)
+  for (const [index, name] of ordered.entries()) await evaluate(name, fetches[index]!)
+  return evaluate(chunkName, target)
 }
 
 async function fetchModuleText(pluginId: string, moduleRef: string, expectedHash?: string): Promise<{ code: string; contentHash: string }> {
