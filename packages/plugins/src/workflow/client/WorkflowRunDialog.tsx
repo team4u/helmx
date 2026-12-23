@@ -97,7 +97,12 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     if (!displayRun) return
     launchExistingWorkflowRun(actionCtl, {
       run: displayRun, kind,
-      onSuccess: (_id, raw) => { const next = parseWorkflowRunResult(raw); ctx.notify(fmt(next?.id, locale), 'info'); onMutated?.(); if (next?.id) onSelectRun?.(next.id) },
+      onSuccess: (_id, raw) => {
+        const next = parseWorkflowRunResult(raw)
+        if (displayRun.conversationId !== undefined) ctx.notify(fmt(next?.id, locale), 'info')
+        onMutated?.()
+        if (next !== undefined) onSelectRun?.(next.id)
+      },
     })
   }
   const handleReplaySubmit = () => {
@@ -109,12 +114,12 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
       run: displayRun, kind: 'replay', args: parsed.args,
       onSuccess: (_id, raw) => {
         const replayed = parseWorkflowRunResult(raw)
-        if (replayed) ctx.notify(replayAcceptedNotice(replayed.id, locale), 'info')
+        if (displayRun.conversationId !== undefined && replayed !== undefined) ctx.notify(replayAcceptedNotice(replayed.id, locale), 'info')
         setReplayOpen(false)
         setReplayArgs('')
         setReplayError(undefined)
         onMutated?.()
-        if (replayed?.id) onSelectRun?.(replayed.id)
+        if (replayed !== undefined) onSelectRun?.(replayed.id)
       },
       onError: setReplayError,
     })

@@ -11,6 +11,7 @@ import { formatLocationHash } from './url-hash-model.js'
 
 export interface NoticeDeliveryPlan {
   toast: Omit<ToastNotice, 'id' | 'createdAt'> | null
+  dismissToast?: Omit<ToastNotice, 'id' | 'createdAt'>
   browserNotification: {
     title: string
     body?: string
@@ -78,19 +79,17 @@ export function planNotificationEventDelivery(input: {
     event.suppressWhenViewing === true &&
     isNoticeTargetCurrentlyViewed(target, input.primaryTarget, input.rightStage, input.rightCollapsed)
 
-  const toast: Omit<ToastNotice, 'id' | 'createdAt'> | null = suppressToast
-    ? null
-    : {
-        type: 'notification',
-        level: event.level,
-        title,
-        ...(body !== undefined ? { body } : {}),
-        ...(event.view !== undefined ? { view: event.view } : {}),
-        ...(event.tag !== undefined ? { tag: event.tag } : {}),
-        ...(event.view === undefined && event.conversationId !== undefined
-          ? { target: { kind: 'conversation', conversationId: event.conversationId } }
-          : {}),
-      }
+  const toast: Omit<ToastNotice, 'id' | 'createdAt'> = {
+    type: 'notification',
+    level: event.level,
+    title,
+    ...(body !== undefined ? { body } : {}),
+    ...(event.view !== undefined ? { view: event.view } : {}),
+    ...(event.tag !== undefined ? { tag: event.tag } : {}),
+    ...(event.view === undefined && event.conversationId !== undefined
+      ? { target: { kind: 'conversation', conversationId: event.conversationId } }
+      : {}),
+  }
 
   const canDeliverBrowser =
     event.browser === true &&
@@ -103,7 +102,8 @@ export function planNotificationEventDelivery(input: {
     })
 
   return {
-    toast,
+    toast: suppressToast ? null : toast,
+    ...(suppressToast && event.tag !== undefined ? { dismissToast: toast } : {}),
     browserNotification: canDeliverBrowser
       ? {
           title,

@@ -3,6 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import type { WorkflowPreset, WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
 import {
@@ -104,9 +105,55 @@ describe('standalone workflow notifications', () => {
     const started = await service.run({ preset: 'preset_quick' })
     await service.wait(started.id)
 
-    assert.deepEqual(lifecycleEvents, [`started:${started.id}:running`, `settled:${started.id}:completed`])
     const presets = service.listPresets()
     assert.equal(presets.length, 1)
     assert.deepEqual([presets[0]?.lastRun?.id, presets[0]?.lastRun?.status, presets[0]?.lastRun?.resultPreview], [started.id, 'completed', 'Synced 7 items successfully'])
+
+    const replayed = await service.run({ resumeFromRunId: started.id })
+    assert.equal(await service.wait(replayed.id), 'Synced 7 items successfully')
+    assert.deepEqual(lifecycleEvents, [
+      `started:${started.id}:running`, `settled:${started.id}:completed`,
+      `started:${replayed.id}:running`, `settled:${replayed.id}:completed`,
+    ])
+  })
+
+  it('lets only one concurrent replay with an asynchronous source take over a run', async (t) => {
+    const firstSource = deferred<string>()
+    const secondSource = deferred<string>()
+    const bothReading = deferred()
+    const startedIds: string[] = []
+    let reads = 0
+    const script = 'export const meta = { name: "replay-check", description: "t" }\nreturn "done"'
+    const service = new WorkflowService({
+      dataDir: useTempDir(t, 'helmx-wf-concurrent-replay-'),
+      kv: createMemoryKvStore(),
+      host: makeWorkflowServiceHost({
+        readSkillFile: () => {
+          if (++reads === 1) return firstSource.promise
+          bothReading.resolve()
+          return secondSource.promise
+        },
+        onRunStarted: (run) => { startedIds.push(run.id) },
+      }),
+    })
+    t.onTestFinished(async () => {
+      firstSource.resolve(script)
+      secondSource.resolve(script)
+      await service.close()
+    })
+
+    const original = await service.run({ script })
+    await service.wait(original.id)
+    const request = { resumeFromRunId: original.id, skill: { skillId: 'example', path: 'replay.js' } }
+    const first = service.run(request)
+    const second = service.run(request)
+    await bothReading.promise
+    firstSource.resolve(script)
+    const replayed = await first
+    secondSource.resolve(script)
+    await assert.rejects(second, { code: 'conflict', details: { runId: original.id, resumedByRunId: replayed.id } })
+    await service.wait(replayed.id)
+    assert.equal(service.getRun(original.id).resumedByRunId, replayed.id)
+    assert.deepEqual(startedIds, [original.id, replayed.id])
   })
 })

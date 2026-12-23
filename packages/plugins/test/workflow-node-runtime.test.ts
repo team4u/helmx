@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { createMemoryKvStore, resolveTargetExecSpawn, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import {
@@ -83,10 +84,14 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
     const dataDir = useTempDir(t, 'helmx-wf-node-rt-data-')
     const workDir = useTempDir(t, 'helmx-wf-node-rt-work-')
     writeFileSync(join(workDir, 'marker.txt'), 'hello-workspace\n', 'utf8')
+    const lifecycleEvents: string[] = []
     const service = new WorkflowService({
       dataDir, kv: createMemoryKvStore(),
       redact: (text) => text.replace(/TOP_SECRET_TOKEN/g, '[REDACTED]'),
-      host: makeNodeHost(workDir),
+      host: makeNodeHost(workDir, {
+        onRunStarted: (run) => { lifecycleEvents.push(`started:${run.id}:${run.status}`) },
+        onRunSettled: (run) => { lifecycleEvents.push(`settled:${run.id}:${run.status}`) },
+      }),
     })
     t.onTestFinished(() => service.close())
 
@@ -110,6 +115,32 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
     assert.deepEqual(await service.wait(rerun.id), result)
     await assert.rejects(() => service.run({ name: 'ops-deploy-test', nodeId: 'offline-node', cwd: workDir }), /离线/)
     await assert.rejects(() => service.run({ resumeFromRunId: started.id }), /不支持/)
+    assert.deepEqual(lifecycleEvents, [
+      `started:${started.id}:running`, `settled:${started.id}:completed`,
+      `started:${rerun.id}:running`, `settled:${rerun.id}:completed`,
+    ])
+  })
+
+  it('lets a start listener abort a Node workflow and wait for its settlement', async (t) => {
+    const dir = useTempDir(t, 'helmx-wf-node-start-abort-')
+    const releaseListener = deferred()
+    let abortFromListener: Promise<void> | undefined
+    const service: WorkflowService = new WorkflowService({
+      dataDir: dir, kv: createMemoryKvStore(),
+      host: makeNodeHost(dir, {
+        onRunStarted: (run) => {
+          abortFromListener = service.abort(run.id)
+          return Promise.race([abortFromListener, releaseListener.promise])
+        },
+      }),
+    })
+    t.onTestFinished(async () => { releaseListener.resolve(); await service.close() })
+
+    const started = await service.run({ cwd: dir, script: `export const meta = { name: "abort-on-start", runtime: "node", description: "t" }
+export default async function () { return "unexpected result" }` })
+    assert.ok(abortFromListener)
+    await abortFromListener
+    assert.equal(service.getRun(started.id).status, 'aborted')
   })
 
   it('orchestrator caches nested runtime: "node" step on replay, and node errors/aborts stay non-resumable', async (t) => {

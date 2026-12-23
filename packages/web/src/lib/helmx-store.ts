@@ -531,6 +531,10 @@ export class HelmxExternalStore {
       this.setNotices((prev) => prev.filter((notice) => notice.id !== id))
     }
   }
+  dismissMatchingNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void {
+    const existing = this.getNotices().find((item) => shouldReplaceNotice(item, notice))
+    if (existing !== undefined) this.dismissNotice(existing.id)
+  }
   pauseNoticeTimer = (id: string): void => {
     const entry = this.noticeTimers.get(id)
     if (entry?.timer == null || entry.startedAt === null) return

@@ -363,7 +363,7 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     await flushAct()
     assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' } })
     assert.deepEqual([props.params['wf'], props.params['run']], [undefined, undefined])
-    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "audit"' }])
+    assert.deepEqual(h.log.notices, [])
 
     await rerender({ run: 'wf_std_1' })
     const runDrawer = ui.container.querySelector('.wf-run-dialog')!
@@ -655,16 +655,16 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
 
     await actClick(stageRow.querySelector<HTMLButtonElement>('.wf-quick-run-btn')!)
     assert.deepEqual([h.log.actions.find((a) => a.actionId === 'run')?.input, props.params['run']], [{ preset: 'preset_stage' }, undefined])
-    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "Deploy Staging"' }])
+    assert.deepEqual(h.log.notices, [])
     await actClick(prodRow.querySelector<HTMLButtonElement>('.wf-quick-run-btn')!)
     assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 1)
     assert.deepEqual(h.log.notices, [])
     await actClick(exactButton(ui.container, 'Run preset'))
     assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'run')[1]?.input, props.params['run']], [{ preset: 'preset_prod' }, undefined])
-    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "Deploy Prod"' }])
+    assert.deepEqual(h.log.notices, [])
     await actClick(auditQuickRunBtn)
     assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'run')[2]?.input, props.params['run']], [{ name: 'audit' }, undefined])
-    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "audit"' }])
+    assert.deepEqual(h.log.notices, [])
     rejectQuickRun = true
     await actClick(auditQuickRunBtn)
     assert.deepEqual(h.log.notices, [{ tone: 'error', message: 'Run failed: Target node is offline' }])
@@ -738,6 +738,7 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.equal(rerunBtn.disabled, false)
     await actClick(rerunBtn)
     assert.deepEqual([h.log.actions.find((a) => a.actionId === 'run')?.input, props.params['run']], [{ rerunFromRunId: normalRun.id }, freshRerun.id])
+    assert.deepEqual(h.log.notices, [])
 
     await rerender({ run: normalRun.id, preset: undefined })
     const moreBtn = ui.container.querySelector<HTMLButtonElement>('.wf-run-dialog button[aria-label="More actions"]')!
@@ -753,10 +754,10 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     await flushAct()
     await actClick(exactButton(ui.container, 'Start replay'))
     assert.match(ui.container.textContent ?? '', /Checkpoint unavailable/)
-    assert.deepEqual(h.log.notices.map((n) => n.tone), ['info'])
+    assert.deepEqual(h.log.notices, [])
     await actClick(exactButton(ui.container, 'Start replay'))
     assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { resumeFromRunId: normalRun.id })
-    assert.deepEqual(h.log.notices.map((n) => n.tone), ['info', 'info'])
+    assert.deepEqual(h.log.notices, [])
 
     await rerender({ run: redactedRun.id, preset: undefined })
     const redactedDrawer = ui.container.querySelector('.wf-run-dialog')!

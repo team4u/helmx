@@ -109,19 +109,26 @@ describe('notice-delivery-model', () => {
     assert.equal(disabled.browserNotification, null)
   })
 
-  it('HelmxExternalStore.pushNotice deduplicates notices sharing the same tag', () => {
+  it('replaces a workflow notification through approval and settlement without affecting another run', () => {
     const store = new HelmxExternalStore(
       { primaryTarget: { kind: 'overview' }, rightFrame: null, activeModal: null },
       { infoNoticeDurationMs: 60_000 },
     )
+    const pushEvent = (event: NotificationEvent) => {
+      const plan = planDelivery({ event, pageActive: true })
+      assert.ok(plan.toast)
+      store.pushNotice({ ...plan.toast, source: 'event' })
+    }
+    const start: NotificationEvent = { ...WF_EVENT, title: 'Workflow started: deploy', body: 'Run wf_123', browser: false }
     try {
-      const base = { type: 'notification' as const, level: 'info' as const, view: WF_EVENT.view!, tag: WF_EVENT.tag! }
-      store.pushNotice({ ...base, title: 'Started deploy' })
-      store.pushNotice({ ...base, title: 'Workflow completed: deploy', body: 'Released v2.1.0 · 1.4s' })
-      const notices = store.getNotices()
-      assert.equal(notices.length, 1)
-      assert.equal(notices[0]?.title, 'Workflow completed: deploy')
-      assert.equal(notices[0]?.body, 'Released v2.1.0 · 1.4s')
+      pushEvent(start)
+      pushEvent({ ...start, body: 'Run wf_456', view: 'screen:builtin:workflow/library?run=wf_456', tag: 'helmx-wf-run-wf_456' })
+      pushEvent({ ...WF_EVENT, level: 'warning', title: 'Workflow awaiting approval: deploy' })
+      assert.deepEqual(store.getNotices().map(({ title }) => title), ['Workflow started: deploy', 'Workflow awaiting approval: deploy'])
+      pushEvent(WF_EVENT)
+      assert.deepEqual(store.getNotices().map(({ title, body }) => [title, body]), [
+        ['Workflow started: deploy', 'Run wf_456'], ['Workflow completed: deploy', 'Released v2.1.0 · 1.4s'],
+      ])
     } finally {
       store.dispose()
     }
