@@ -7,7 +7,7 @@ import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, ModelTierCatalogEntry } from '@helmx/protocol'
-import { actClick, actEvent, actKey, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
@@ -122,7 +122,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     } finally { api.restore(); h.unmount() }
   })
 
-  test('quick menu selects configured tiers and hands off to the full Temp picker', async () => {
+  test('right-click and shortcut open the same model picker with Temp selected', async () => {
     const api = stubApis()
     const h = await mountComposerApp(makeConv(1), [
       ...TEST_TIERS,
@@ -130,31 +130,48 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       { ...TEST_TIERS[0]!, id: 'unavailable-tier', available: false },
     ])
     const trigger = h.host.querySelector<HTMLButtonElement>('.composer-model-button')!
-    const menu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Next turn only"]')
-    const rightClick = () => actEvent(trigger, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 30 }))
-    const item = (label: string) => [...menu()!.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))
+    const picker = () => document.querySelector<HTMLElement>('.composer-model-popover')
+    const rightClick = () => actEvent(trigger, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+    const shortcut = async () => {
+      const event = new CustomEvent('helmx:shortcut', { cancelable: true, detail: { action: 'toggle-next-turn-picker', panel: 'primary' } })
+      await actEvent(window, event)
+      assert.equal(event.defaultPrevented, true)
+    }
+    const rowNames = (root: HTMLElement) => [...root.querySelectorAll('.composer-model-row-name')].map((el) => el.textContent)
     try {
+      const standard = openPopover(h.host)
+      const names = rowNames(standard)
+      assert.equal(standard.dataset.mode, 'default')
+      assert.deepEqual(names, ['tier/claude-auto', ...BASE_MODELS.map((model) => model.modelId)])
+      await actKey(standard.querySelector('input'), 'Escape')
       await rightClick()
-      const labels = [...menu()!.querySelectorAll('.helmx-dropdown-item-label')].map((el) => el.textContent)
-      assert.deepEqual(labels, ['tier/claude-auto', 'Choose another model'])
-      assert.match(item('tier/claude-auto')!.textContent ?? '', /claude-3-7-sonnet.*high/)
-      await actClick(item('tier/claude-auto'))
-      assert.ok(menu() === null)
+      const temporary = picker()!
+      assert.equal(temporary.dataset.mode, 'next-turn')
+      assert.deepEqual(rowNames(temporary), names)
+      assert.ok(document.activeElement === temporary.querySelector('input[aria-label="Search models"]'))
+      const tier = findRow(temporary, 'tier/claude-auto')
+      assert.match(tier.textContent ?? '', /claude-3-7-sonnet.*high/)
+      await actClick(tier.querySelector('.composer-model-row-main'))
+      assert.ok(picker() === null)
       assertTempBadge(h.host)
       await waitForCondition(() => document.activeElement === h.ta())
       act(() => setComposerText(h.ta(), '用档位发送'))
       await actKey(h.ta(), 'Enter')
       assert.deepEqual(api.submits[0]?.body, { text: '用档位发送', model: 'tier/claude-auto' })
 
-      const shortcut = new CustomEvent('helmx:shortcut', { cancelable: true, detail: { action: 'toggle-next-turn-menu', panel: 'primary' } })
-      await actEvent(window, shortcut)
-      assert.equal(shortcut.defaultPrevented, true)
-      await actClick(item('Choose another model'))
-      assert.ok(menu() === null)
-      const pop = document.querySelector<HTMLElement>('.composer-model-popover')!
+      await shortcut()
+      const pop = picker()!
       assert.equal(pop.dataset.mode, 'next-turn')
-      const search = pop.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!
-      assert.ok(document.activeElement === search)
+      assert.deepEqual(rowNames(pop), names)
+      assert.ok(document.activeElement === pop.querySelector('input[aria-label="Search models"]'))
+      await shortcut()
+      assert.ok(picker() === null)
+      const regular = openPopover(h.host)
+      assert.equal(regular.dataset.mode, 'default')
+      await shortcut()
+      await flushMacrotask()
+      assert.ok(picker() === regular)
+      assert.equal(regular.getAttribute('data-mode'), 'next-turn')
       await h.rerender(makeConv(1, { status: 'working' }))
       assert.ok(document.querySelector('.composer-model-popover') === null)
       assert.deepEqual(api.patches, [])
@@ -165,7 +182,9 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       document.body.append(outside)
       try {
         await act(async () => outside.focus())
-        assert.ok(menu() === null && document.activeElement === outside)
+        await flushMacrotask()
+        assert.ok(picker() === null)
+        assert.ok(document.activeElement === outside)
       } finally { outside.remove() }
     } finally { api.restore(); h.unmount() }
   })
@@ -198,33 +217,36 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     } finally { api.restore(); h.unmount() }
   })
 
-  test('touch hold opens the quick menu and cancels on movement', async () => {
+  test('touch hold opens the Temp tab and cancels on movement', async () => {
     const h = await mountComposerApp(makeConv(1), TEST_TIERS)
     const trigger = h.host.querySelector<HTMLButtonElement>('.composer-model-button')!
     const touch = (type: string, clientX: number) => actEvent(trigger, new PointerEvent(type, {
       pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true, clientX,
     }))
-    const menu = () => document.querySelector('[role="menu"][aria-label="Next turn only"]')
+    const picker = () => document.querySelector<HTMLElement>('.composer-model-popover')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       await touch('pointerdown', 20)
       await touch('pointermove', 40)
       act(() => vi.advanceTimersByTime(500))
-      assert.ok(menu() === null)
+      assert.ok(picker() === null)
       await touch('pointerup', 40)
       await touch('pointerdown', 20)
       act(() => vi.advanceTimersByTime(500))
-      assert.ok(menu() !== null)
+      assert.equal(picker()?.dataset.mode, 'next-turn')
       await touch('pointerup', 20)
       const releaseMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
       await actEvent(trigger, releaseMouseDown)
       assert.equal(releaseMouseDown.defaultPrevented, true)
-      const otherModels = [...menu()!.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Choose another model')!
-      await actClick(otherModels, { detail: 1 })
-      assert.ok(menu() !== null && document.querySelector('.composer-model-popover') === null)
-      await actEvent(otherModels, new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }))
-      await actClick(otherModels, { detail: 1 })
-      assert.equal(document.querySelector<HTMLElement>('.composer-model-popover')?.dataset.mode, 'next-turn')
+      const row = findRow(picker()!, 'anthropic/claude-opus-4-6')
+      const level = [...row.querySelectorAll('button')].find((button) => button.textContent === 'max')!
+      await actClick(level, { detail: 1 })
+      assert.equal(picker()?.dataset.mode, 'next-turn')
+      await actEvent(level, new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }))
+      await actClick(level, { detail: 1 })
+      assert.ok(picker() === null)
+      assertTempBadge(h.host)
+      assert.deepEqual(labelAndLevel(h.host), ['claude-opus-4-6', '· max'])
     } finally { vi.useRealTimers(); h.unmount() }
   })
 

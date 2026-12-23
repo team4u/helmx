@@ -232,12 +232,12 @@ describe('helmx-store-shortcuts', () => {
       ])
 
       const claimTempModel = (event: Event) => {
-        if ((event as CustomEvent<HelmxShortcutDetail>).detail.action === 'toggle-next-turn-menu') event.preventDefault()
+        if ((event as CustomEvent<HelmxShortcutDetail>).detail.action === 'toggle-next-turn-picker') event.preventDefault()
       }
       window.addEventListener('helmx:shortcut', claimTempModel)
       try {
         assert.equal(dispatchWindowKey({ key: 'L', ctrlKey: true, shiftKey: true }).defaultPrevented, true)
-        assert.deepEqual(fired.at(-1), { action: 'toggle-next-turn-menu', panel: 'split' })
+        assert.deepEqual(fired.at(-1), { action: 'toggle-next-turn-picker', panel: 'split' })
       } finally { window.removeEventListener('helmx:shortcut', claimTempModel) }
 
       await withDom('<div role="menu" class="composer-plus-menu"></div>', () => {

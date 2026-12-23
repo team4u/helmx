@@ -201,7 +201,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (keyLower === 'l' && event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
         if (event.defaultPrevented || event.repeat || activeModal !== null || hasNonModelPickerDialogOpen(overlayRightOpen)) return
         const targetPanel = resolveComposerShortcutPanel({ panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight })
-        if (targetPanel && dispatchShortcut({ action: 'toggle-next-turn-menu', panel: targetPanel }, true).defaultPrevented) consume()
+        if (targetPanel && dispatchShortcut({ action: 'toggle-next-turn-picker', panel: targetPanel }, true).defaultPrevented) consume()
         return
       }
 

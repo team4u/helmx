@@ -141,9 +141,7 @@ const MODEL_PICKER_COPY_ENTRIES = {
   sessionPresetBadge: ['Session', '会话'],
   clearNextTurnLabel: ['Clear one-turn override', '清除单轮换模'],
   clearStagedSessionLabel: ['Clear staged session model switch', '取消待切换会话模型'],
-  nextTurnMenuTitle: ['Next turn only', '仅下一轮'],
-  nextTurnMenuMore: ['Choose another model', '选择其他模型'],
-  nextTurnMenuHint: ['Right-click for next turn (Ctrl+Shift+L)', '右键临时切换（Ctrl+Shift+L）'],
+  nextTurnShortcutHint: ['Right-click for next turn (Ctrl+Shift+L)', '右键临时切换（Ctrl+Shift+L）'],
   modeBarAria: ['Model selection mode', '模型选择模式'],
   searchAria: ['Search models', '搜索模型'],
   searchPlaceholder: ['Search models…', '搜索模型…'],
@@ -169,7 +167,7 @@ type ModelPickerFullCopy = ScopedCopyStrings<typeof MODEL_PICKER_COPY_ENTRIES>
 type ModelPickerOptionalCopyKey =
   | 'defaultModeLabel' | 'nextTurnModeLabel' | 'nextTurnModeHint' | 'sessionModeHint'
   | 'tempOverrideBadge' | 'sessionPresetBadge' | 'clearNextTurnLabel' | 'clearStagedSessionLabel'
-  | 'modeBarAria' | 'openModelsCenter' | 'nextTurnMenuTitle' | 'nextTurnMenuMore' | 'nextTurnMenuHint'
+  | 'modeBarAria' | 'openModelsCenter' | 'nextTurnShortcutHint'
 
 export type ModelPickerControlCopy =
   Omit<ModelPickerFullCopy, ModelPickerOptionalCopyKey> & Partial<Pick<ModelPickerFullCopy, ModelPickerOptionalCopyKey>>
@@ -392,8 +390,9 @@ export function useModelPickerState(
   navCountRef.current = filtered.navItems.length
 
   useEffect(() => {
-    setQuery(''); setActiveLevelIndex(-1); interactedOutsideRef.current = false
-    if (!open) hoverGuard.unlock()
+    setQuery(''); setActiveLevelIndex(-1)
+    if (open) interactedOutsideRef.current = false
+    else hoverGuard.unlock()
   }, [open, hoverGuard])
   useEffect(() => {
     skipNextScrollRef.current = false

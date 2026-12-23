@@ -23,7 +23,7 @@ export const ESC_ABORT_WINDOW_MS = 1500
 
 export type HelmxShortcutAction =
   | 'toggle-model-picker'
-  | 'toggle-next-turn-menu'
+  | 'toggle-next-turn-picker'
   | 'toggle-profile-picker'
   | 'toggle-process-groups'
   | 'toggle-outline'

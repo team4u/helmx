@@ -136,9 +136,6 @@ describe('conversation-right-stage-nav', () => {
     assert.ok(q('.right-stage-overlay-dialog') === dialog)
 
     assert.equal((await actKey(model, 'L', { ctrlKey: true, shiftKey: true })).defaultPrevented, true)
-    const quickMenu = q('[role="menu"]', dialog)!
-    assert.ok(quickMenu !== null)
-    await actClick([...quickMenu.querySelectorAll('[role="menuitem"]')].at(-1))
     await waitForCondition(() => q('.composer-model-popover[data-mode="next-turn"]', dialog) !== null)
     const search = q<HTMLInputElement>('.composer-model-search-input input', dialog)!
     assert.ok(search !== null)
