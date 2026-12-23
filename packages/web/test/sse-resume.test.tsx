@@ -107,6 +107,30 @@ describe('sse-resume', () => {
     try { return await fn(h) } finally { await h.close() }
   }
 
+  test('dismisses a prior workflow toast when settlement arrives while viewing that run', async () => {
+    const pluginId = 'builtin:workflow'
+    const target = { kind: 'screen', pluginId, screenId: 'library', params: { run: 'wf_1' } } as const
+    await withSseHarness({ hash: '#/overview' }, async (h) => {
+      const stream = await h.openSnapshot({
+        plugins: [pluginSummary(pluginId)],
+        ui: [{ pluginId, surface: 'screen', spec: { id: 'library', label: 'Workflows', client: { module: 'index.tsx', export: 'Library' } } }],
+      })
+      const tagged = {
+        type: 'notification', level: 'warning', title: 'Waiting for approval',
+        tag: 'helmx-wf-run-wf_1', view: 'screen:builtin:workflow/library?run=wf_1', suppressWhenViewing: true,
+      }
+      const eventNotices = () => h.store().notices.filter((notice) => notice.source === 'event')
+      stream.send(eventFrame(2, tagged))
+      stream.send(eventFrame(3, { ...tagged, title: 'Other run', tag: 'helmx-wf-run-wf_2', view: 'screen:builtin:workflow/library?run=wf_2' }))
+      await h.waitFor(() => eventNotices().length === 2)
+      await actDo(() => h.store().openTarget(target))
+      assert.deepEqual(h.store().primaryTarget, target)
+      stream.send(eventFrame(4, { ...tagged, level: 'info', title: 'Workflow completed' }))
+      await h.waitFor(() => eventNotices().length === 1)
+      assert.equal(eventNotices()[0]?.title, 'Other run')
+    })
+  })
+
   test('applies a split snapshot only after its final frame', async () => {
     await withSseHarness(undefined, async (h) => {
       const { stream } = await h.queueStream().connected()

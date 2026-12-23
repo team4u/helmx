@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { createMemoryKvStore, resolveTargetExecSpawn, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import {
@@ -118,6 +119,28 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
       `started:${started.id}:running`, `settled:${started.id}:completed`,
       `started:${rerun.id}:running`, `settled:${rerun.id}:completed`,
     ])
+  })
+
+  it('lets a start listener abort a Node workflow and wait for its settlement', async (t) => {
+    const dir = useTempDir(t, 'helmx-wf-node-start-abort-')
+    const releaseListener = deferred()
+    let abortFromListener: Promise<void> | undefined
+    const service: WorkflowService = new WorkflowService({
+      dataDir: dir, kv: createMemoryKvStore(),
+      host: makeNodeHost(dir, {
+        onRunStarted: (run) => {
+          abortFromListener = service.abort(run.id)
+          return Promise.race([abortFromListener, releaseListener.promise])
+        },
+      }),
+    })
+    t.onTestFinished(async () => { releaseListener.resolve(); await service.close() })
+
+    const started = await service.run({ cwd: dir, script: `export const meta = { name: "abort-on-start", runtime: "node", description: "t" }
+export default async function () { return "unexpected result" }` })
+    assert.ok(abortFromListener)
+    await abortFromListener
+    assert.equal(service.getRun(started.id).status, 'aborted')
   })
 
   it('orchestrator caches nested runtime: "node" step on replay, and node errors/aborts stay non-resumable', async (t) => {

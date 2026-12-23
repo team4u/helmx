@@ -291,6 +291,7 @@ function dispatchFrameSideEffects(
       pageActive: isPageActive(),
     })
     if (plan.toast !== null) store.pushNotice({ ...plan.toast, source: 'event' })
+    if (plan.dismissToast !== undefined) store.dismissMatchingNotice({ ...plan.dismissToast, source: 'event' })
     if (plan.browserNotification !== null) {
       const { title, body, tag, url, target } = plan.browserNotification
       showBrowserNotification({

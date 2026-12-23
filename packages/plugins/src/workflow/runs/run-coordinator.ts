@@ -1098,6 +1098,21 @@ export class WorkflowService {
     }
   }
 
+  private assertResumeAvailable(runId: string): void {
+    if (this.core.active.has(runId) || this.core.settling.has(runId)) {
+      throw new HelmxError('conflict', `工作流 ${runId} 仍在运行中`, 409, { runId })
+    }
+    const existingTakeover = this.repo.getTakenOverBy(runId)
+    if (existingTakeover !== undefined || this.core.resumingLocks.has(runId)) {
+      throw new HelmxError(
+        'conflict',
+        `运行 ${runId} 已被 ${existingTakeover ?? '并发请求'} 接管续跑`,
+        409,
+        compactObj({ runId, resumedByRunId: existingTakeover }),
+      )
+    }
+  }
+
   private async launchWorkflow(
     request: WorkflowRunRequest,
     context: WorkflowLaunchContext | undefined,
@@ -1171,18 +1186,7 @@ export class WorkflowService {
       replayHeader = loaded.header
       replayDetail = loaded.detail
       assertResumeConversationMatch(replayHeader, request.conversationId)
-      if (this.core.active.has(replayHeader.id) || this.core.settling.has(replayHeader.id)) {
-        throw new HelmxError('conflict', `工作流 ${replayHeader.id} 仍在运行中`, 409, { runId: replayHeader.id })
-      }
-      const existingTakeover = this.repo.getTakenOverBy(replayHeader.id)
-      if (existingTakeover !== undefined || this.core.resumingLocks.has(replayHeader.id)) {
-        throw new HelmxError(
-          'conflict',
-          `运行 ${replayHeader.id} 已被 ${existingTakeover ?? '并发请求'} 接管续跑`,
-          409,
-          compactObj({ runId: replayHeader.id, resumedByRunId: existingTakeover }),
-        )
-      }
+      this.assertResumeAvailable(replayHeader.id)
       if (replayHeader.kind === 'subagent') {
         if (request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined) {
           throw new HelmxError('validation_error', '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId', 400)
@@ -1431,9 +1435,6 @@ export class WorkflowService {
         throw new HelmxError('workflow_definition_changed', `工作流「${launchedName}」已更新，请重新提交运行请求`, 409)
       }
       approvedSource = true
-      if (replayHeader !== undefined && (this.core.resumingLocks.has(replayHeader.id) || this.repo.getTakenOverBy(replayHeader.id) !== undefined)) {
-        throw new HelmxError('conflict', `运行 ${replayHeader.id} 已被接管续跑`, 409, { runId: replayHeader.id })
-      }
       if (isNodeRuntime && sourceNodeId !== 'local' && this.host.isNodeOnline?.(sourceNodeId) === false) {
         throw new HelmxError('node_offline', `目标节点 ${sourceNodeId} 当前离线`, 409, { nodeId: sourceNodeId })
       }
@@ -1491,7 +1492,10 @@ export class WorkflowService {
       argsRedacted: argsRedacted ? true : undefined,
     })
 
-    if (replayHeader !== undefined) this.core.resumingLocks.add(replayHeader.id)
+    if (replayHeader !== undefined) {
+      this.assertResumeAvailable(replayHeader.id)
+      this.core.resumingLocks.add(replayHeader.id)
+    }
     try {
       this.core.assertNotClosed()
       if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
@@ -1519,7 +1523,8 @@ export class WorkflowService {
       const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), journal)
       const startedSummary = this.core.liveSummaryOf(run)
       if (journal !== undefined) this.core.emitEventSafe('workflow.updated', { run: startedSummary })
-      await this.core.notifyRunStarted(startedSummary)
+      // SSE publishes immediately. Internal listeners may wait for this run to settle.
+      void this.core.notifyRunStarted(startedSummary)
       if (journal === undefined) {
         this.dslDriver.driveNodeScriptRun(
           run,
