@@ -200,9 +200,10 @@
 
 /* ---- Mode B: Quiet Surface Centered Paper Reader & Editor ---- */
 .notes-reader-body { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+/* 纸面几何与会话正文同源：宽度与左右留白共用阅读标尺，窄屏由宿主收放 --conversation-gutter。 */
 .notes-reader-paper {
-  --notes-paper-gutter: var(--conversation-gutter, 24px);
-  max-width: calc(800px + 2 * var(--notes-paper-gutter));
+  --notes-paper-gutter: var(--conversation-gutter);
+  max-width: calc(var(--conversation-max-width) + 2 * var(--notes-paper-gutter));
   box-sizing: border-box; padding: 24px var(--notes-paper-gutter) 48px; margin: 0 auto; gap: 18px;
 }
 .notes-doc-header { padding-bottom: 4px; }
@@ -264,7 +265,7 @@
   .notes-card:not(:has(.notes-card-preview, .notes-card-meta)) .notes-card-head { padding-bottom: 12px; }
   .notes-card-preview, .notes-card-meta { padding: 0 14px 12px; }
   .notes-card-more-btn { top: 12px; right: 10px; }
-  .notes-reader-paper { --notes-paper-gutter: 16px; padding: 16px var(--notes-paper-gutter) 32px; }
+  .notes-reader-paper { padding-block: 16px 32px; }
   .notes-doc-title { font-size: 20px; }
   .notes-tree-row { min-height: 36px; padding-top: 7px; padding-bottom: 7px; }
   .notes-tree-chevron { width: 28px; height: 28px; }
