@@ -4,7 +4,7 @@ import {
   Badge, Button, Callout, CopyButton, IconButton, LoadingState, ModalDialog, PaneToolbar, SegmentedControl, ZoomPanStage,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
-import { renderMermaidSvg } from './mermaid-loader.ts'
+import { getCachedMermaidSvg, renderMermaidPreview, retainMermaidFrame } from './mermaid-preview-render.ts'
 import { prepareModalMermaidSvg } from './mermaid-svg.ts'
 import { MERMAID_COPY as C, mermaidModalStatus } from './copy.ts'
 
@@ -17,10 +17,11 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
   const { theme } = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
+  const [id] = useState(() => `helmx-mermaid-modal-${Math.random().toString(36).slice(2)}`)
   const [scale, setScale] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [view, setView] = useState<'diagram' | 'source'>('diagram')
-  const [renderedSvg, setRenderedSvg] = useState<string | null>(svg ?? null)
+  const [renderedSvg, setRenderedSvg] = useState<string | null>(() => svg ?? getCachedMermaidSvg(theme, code, id))
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
@@ -39,6 +40,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     return true
   }
 
+  useEffect(retainMermaidFrame, [])
   useEffect(() => {
     if (svg) { seqRef.current += 1; setRenderedSvg(svg); setError(null) }
   }, [svg])
@@ -56,15 +58,14 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     const stale = (): boolean => cancelled || seqRef.current !== seq
     void (async () => {
       try {
-        const id = `helmx-mermaid-modal-${theme}-${seq}-${Math.random().toString(36).slice(2, 8)}`
-        const out = await renderMermaidSvg({ theme, id, code, isStale: stale })
+        const out = await renderMermaidPreview({ theme, id, code, isStale: stale, isVisible: () => true })
         if (!stale()) { setRenderedSvg(out); setError(null) }
       } catch (err) {
         if (!stale()) { setRenderedSvg(null); setError(err instanceof Error ? err.message : String(err)) }
       }
     })()
     return () => { cancelled = true }
-  }, [code, svg, theme, retryCount])
+  }, [code, id, svg, theme, retryCount])
 
   const prepared = useMemo(() => (renderedSvg !== null ? prepareModalMermaidSvg(renderedSvg) : null), [renderedSvg])
 

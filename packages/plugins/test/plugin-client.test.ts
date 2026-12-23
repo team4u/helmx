@@ -239,11 +239,14 @@ test('HTTP 端点：鉴权、304 ETag、gzip、HEAD、参数错误、停用 409�
 })
 
 test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/404/409）与 loader 并发/串行渲染', async () => {
-  const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
+  const view = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
+  assert.deepEqual(view.exports.filter((n) => n !== '__helmxClientCss'), ['MermaidCodeBlock'])
+  assert.ok(!Object.keys(view.chunks ?? {}).some((name) => name.includes('mermaid.esm.min')))
+  const result = await pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts')
   assert.ok(result.code.length > 0 && result.gzipped && result.gzipped.length < 20 * 1024)
   assert.doesNotMatch(result.code, /mermaidAPI|getRegisteredDiagramsMetadata/)
   assert.match(result.code, /__helmx_import_chunk/)
-  assert.deepEqual(result.exports.filter((n) => n !== '__helmxClientCss'), ['MermaidCodeBlock'])
+  assert.ok(result.exports.includes('renderMermaidSvg'))
 
   const chunks = result.chunks ?? {}
   const entries = Object.entries(chunks)
@@ -258,8 +261,8 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
   // HTTP Chunk 200 / gzip / immutable / 304 / 裸 hash 与其他 chunk ETag 隔离
   const { contentHash } = result
   const [flowName, pieName] = [flowEntry[0], pieEntry[0]]
-  const flowUrl = `/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx&chunk=${flowName}&hash=${contentHash}`
-  const pieUrl = `/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx&chunk=${pieName}&hash=${contentHash}`
+  const flowUrl = `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${flowName}&hash=${contentHash}`
+  const pieUrl = `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${pieName}&hash=${contentHash}`
   const r200 = await call('GET', flowUrl, { headers: { 'accept-encoding': 'gzip' } })
   assert.deepEqual(
     { st: r200.status, enc: r200.headers.get('content-encoding'), cc: r200.headers.get('cache-control'), etag: r200.headers.get('etag'), h: r200.headers.get('x-helmx-client-hash') },
@@ -271,16 +274,16 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
   assert.deepEqual({ st: r304.status, text: r304.text, etag: r304.headers.get('etag') }, { st: 304, text: '', etag: `"${contentHash}:${flowName}"` })
   assert.equal((await call('GET', flowUrl, { headers: { 'if-none-match': contentHash } })).status, 200)
   assert.equal((await call('GET', pieUrl, { headers: { 'if-none-match': `"${contentHash}:${flowName}"` } })).status, 200)
-  assert.equal((await call('GET', '/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx', { headers: { 'if-none-match': `"${contentHash}"` } })).status, 304)
-  assert.equal((await call('GET', '/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx', { headers: { 'if-none-match': contentHash } })).status, 200)
+  assert.equal((await call('GET', '/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts', { headers: { 'if-none-match': `"${contentHash}"` } })).status, 304)
+  assert.equal((await call('GET', '/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts', { headers: { 'if-none-match': contentHash } })).status, 200)
 
   for (const bad of ['../escape.js', 'a/../b.js', 'bad..js', 'noext', 'chunk.mjs', '/abs.js', 'dir/sub.js']) {
-    const r = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx&chunk=${encodeURIComponent(bad)}&hash=${contentHash}`)
+    const r = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${encodeURIComponent(bad)}&hash=${contentHash}`)
     assert.deepEqual({ st: r.status, code: JSON.parse(r.text).error?.code }, { st: 400, code: 'invalid_client_module' })
   }
-  const stale = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx&chunk=${flowName}&hash=000000000000000000000000`)
+  const stale = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=${flowName}&hash=000000000000000000000000`)
   assert.deepEqual({ st: stale.status, code: JSON.parse(stale.text).error?.code }, { st: 409, code: 'client_chunk_stale' })
-  const miss = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=index.tsx&chunk=nonexistent_chunk_404.js&hash=${contentHash}`)
+  const miss = await call('GET', `/api/plugins/builtin%3Amermaid/client.mjs?module=mermaid-loader.ts&chunk=nonexistent_chunk_404.js&hash=${contentHash}`)
   assert.deepEqual({ st: miss.status, code: JSON.parse(miss.text).error?.code }, { st: 404, code: 'client_chunk_not_found' })
 
   await pluginHost.disable('builtin:mermaid')
@@ -291,10 +294,10 @@ test('builtin:mermaid 代码分割、HTTP Chunk 端点（gzip/immutable/304/400/
     await pluginHost.enable('builtin:mermaid')
   }
 
-  assert.equal((await pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: flowName })).code, flowEntry[1].code)
-  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: '../bad.js' }), 'invalid_client_module')
-  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: flowName, hash: 'badhash' }), 'client_chunk_stale')
-  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: 'missing.js' }), 'client_chunk_not_found')
+  assert.equal((await pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: flowName })).code, flowEntry[1].code)
+  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: '../bad.js' }), 'invalid_client_module')
+  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: flowName, hash: 'badhash' }), 'client_chunk_stale')
+  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts', { chunk: 'missing.js' }), 'client_chunk_not_found')
 
   // createMermaidLoader 并发去重/失败清缓存/同步抛错重试
   const fakeMermaid = { initialize: () => {}, render: async () => ({ svg: '<svg></svg>' }) } as unknown as typeof import('mermaid').default

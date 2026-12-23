@@ -5,6 +5,7 @@ import {
   HelmxError,
   MODEL_EXECUTION_MODES,
   PLUGIN_HOOK_NAMES,
+  assertModuleRefShape,
   compareCodeUnit,
   isAbsoluteTargetPath,
   isBuiltinNamespace,
@@ -73,6 +74,13 @@ export function assertDefinition(def: PluginDefinition): void {
   }
   if (typeof def.definePlugin !== 'function') throw new HelmxError('invalid_plugin_definition', `plugin ${def.id} missing definePlugin function`, 400);
   normalizeDependencies(def);
+  if (def.clientEntries !== undefined) {
+    if (!Array.isArray(def.clientEntries) || def.clientEntries.some((ref) =>
+      !isPlainObject(ref) || typeof ref.module !== 'string' || typeof ref.export !== 'string' || !/^[A-Za-z0-9_$]+$/.test(ref.export))) {
+      throw new HelmxError('invalid_plugin_definition', `Plugin ${def.id} clientEntries must be an array of { module, export } references`, 400, { pluginId: def.id });
+    }
+    for (const ref of def.clientEntries) assertModuleRefShape(def.id, ref.module);
+  }
   for (const field of ['clientRoot', 'prebuiltClientDir'] as const) {
     const v = def[field];
     if (v !== undefined && (typeof v !== 'string' || !isAbsoluteTargetPath(v) || v.split(/[\\/]/).includes('..'))) {

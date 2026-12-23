@@ -17,7 +17,7 @@ function MarkdownEditorHostBridge({ store, children }: { store: HelmxExternalSto
   )
   const renderCodeBlockPreview = useCallback(
     ({ language, code }: MarkdownEditorCodeBlockPreviewProps) => (
-      <LazyMount minHeight={80} rootMargin="0px" scrollMargin="160px 0px">
+      <LazyMount minHeight={80} rootMargin="0px" scrollMargin="400px 0px">
         <CodeBlockRenderer language={language} code={code} chrome="embedded" readOnlyPreview />
       </LazyMount>
     ),

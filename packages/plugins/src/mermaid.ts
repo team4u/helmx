@@ -29,6 +29,7 @@ export function createMermaidPlugin(): PluginDefinition {
     icon: 'git-branch',
     version: '0.1.0',
     ...assets,
+    clientEntries: [{ module: 'mermaid-loader.ts', export: 'renderMermaidSvg' }],
     ...(assets.prebuiltClientDir === undefined ? { npmDependencies: { 'mermaid/dist/mermaid.esm.min.mjs': resolvePluginsPackageRoot() } } : {}),
     definePlugin(ctx) {
       ctx.ui.markdownCodeBlock({ id: 'mermaid-diagram', languages: ['mermaid'], client: { module: 'index.tsx', export: 'MermaidCodeBlock' } })

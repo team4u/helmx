@@ -13,6 +13,7 @@ import {
   isPlainObject,
   parseNonEmptyLocalizedText,
   pluginShortcutConflictKey,
+  type ClientComponentRef,
   type PluginBuildProvider,
   type PluginClientBundle,
   type PluginUiContribution,
@@ -30,6 +31,7 @@ import {
 } from './ui-spec-validators.js';
 
 interface PluginClientAssetsLookup {
+  clientEntries?: readonly ClientComponentRef[];
   clientRoot?: string;
   prebuiltClientDir?: string;
   epoch?: number;
@@ -208,7 +210,7 @@ export class UiRegistry {
   }
 
   getDeclaredClientModules(pluginId: string): string[] {
-    const seen = new Set<string>();
+    const seen = new Set(this.getPluginAssets?.(pluginId)?.clientEntries?.map((ref) => ref.module));
     for (const c of this.ui.get(pluginId) ?? []) {
       const spec = c.spec as Partial<Record<(typeof UI_CLIENT_REF_FIELDS)[number], { module: string }>>;
       for (const field of UI_CLIENT_REF_FIELDS) {
@@ -228,9 +230,16 @@ export class UiRegistry {
     if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
     const modules = this.getDeclaredClientModules(pluginId);
     if (modules.length === 0) { this.clientHashes.delete(pluginId); return; }
-    const compiled = await Promise.all(
-      modules.map(async (m) => [m, (await this.compileModuleChecked(pluginId, m, options, 'defining-or-idle', true)).contentHash] as const),
-    );
+    const entries = this.getPluginAssets?.(pluginId)?.clientEntries ?? [];
+    const compiled = await Promise.all(modules.map(async (module) => {
+      const bundle = await this.compileModuleChecked(pluginId, module, options, 'defining-or-idle', true);
+      for (const ref of entries) {
+        if (ref.module === module && !bundle.exports.includes(ref.export)) {
+          throw new HelmxError('invalid_client_export', `Plugin ${pluginId} module ${module} does not export "${ref.export}"`, 422, { pluginId, module, export: ref.export });
+        }
+      }
+      return [module, bundle.contentHash] as const;
+    }));
     if (options.isDisposed()) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
     this.clientHashes.set(pluginId, new Map(compiled));
   }

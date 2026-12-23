@@ -75,7 +75,7 @@ import type {
 } from './plugin-dto.js'
 import type { HelmxHostReadOnlyGitHistoryApi, ScopedFsTarget, ScopedNodeFs, TargetPathRef } from './scoped-fs.js'
 import type { KitSyncScope } from './skill-kits.js'
-import type { PluginUiContribution, PluginUiRegistry } from './ui.js'
+import type { ClientComponentRef, PluginUiContribution, PluginUiRegistry } from './ui.js'
 
 export * from './plugin-dto.js'
 
@@ -646,6 +646,8 @@ export interface PluginDefinition {
   dependencies?: ReadonlyArray<string>
   clientRoot?: string
   prebuiltClientDir?: string
+  /** Additional client entry points loaded by a plugin outside a registered UI component. */
+  clientEntries?: readonly ClientComponentRef[]
   npmDependencies?: Readonly<Record<string, string>>
   definePlugin(ctx: HelmxPluginContext): MaybePromise<void>
 }

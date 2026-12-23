@@ -116,7 +116,7 @@ export async function doctorPluginDir(dir: string, options: PluginDoctorOptions)
     }
     const resolvedDef = def;
 
-    const clientRefs: Array<{ module: string; export: string }> = [];
+    const clientRefs = [...(resolvedDef.clientEntries ?? [])];
     const screenIds: string[] = [];
     let summary: PluginSummary | undefined;
     let manifest: PluginManifestProjection | undefined;

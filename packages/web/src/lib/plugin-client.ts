@@ -361,6 +361,18 @@ async function fetchModuleText(pluginId: string, moduleRef: string, expectedHash
   return { code: await res.text(), contentHash }
 }
 
+// Sandboxed clients fetch through the host so the isolated document never receives credentials.
+;(globalThis as Record<string, unknown>).__helmx_read_client_asset = async (
+  pluginId: string, moduleRef: string, asset?: { hash: string; chunk: string },
+): Promise<{ code: string; contentHash: string }> => {
+  const generation = getPluginClientCacheRevision(pluginId)
+  const result = asset === undefined
+    ? await fetchModuleText(pluginId, moduleRef)
+    : { code: await getChunkTextDeduped(pluginId, moduleRef, asset.hash, asset.chunk), contentHash: asset.hash }
+  if (generation !== getPluginClientCacheRevision(pluginId)) throw invalidatedError(pluginId)
+  return result
+}
+
 export function loadPluginClientModule(pluginId: string, moduleRef: string, expectedHash?: string): Promise<LoadedClientModule> {
   const key = cacheKey(pluginId, moduleRef)
   const targetHash = expectedHash || undefined

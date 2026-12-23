@@ -439,7 +439,7 @@ export class PluginHost {
   private getPluginLifecycle = (id: string) => {
     const s = this.plugins.get(id);
     return s
-      ? { identity: s, enabled: isPluginStateActive(s), phase: s.phase, epoch: s.epoch, clientRoot: s.definition.clientRoot, prebuiltClientDir: s.definition.prebuiltClientDir, npmDependencies: s.definition.npmDependencies }
+      ? { identity: s, enabled: isPluginStateActive(s), phase: s.phase, epoch: s.epoch, clientRoot: s.definition.clientRoot, prebuiltClientDir: s.definition.prebuiltClientDir, clientEntries: s.definition.clientEntries, npmDependencies: s.definition.npmDependencies }
       : undefined;
   };
 
