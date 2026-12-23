@@ -370,6 +370,25 @@ describe('changes-inspector-model', () => {
     })
   })
 
+  test('turn-changes-model 聚合同一文件的省略状态并保留统计与可见差异', () => {
+    const [group] = extractConversationTurnChanges([{
+      id: 10, createdAt: 1000, kind: 'pi.tool-result', data: {}, model: [
+        { role: 'toolResult', toolName: 'edit', details: { path: 'partial.ts', diff: { addedLines: 32, removedLines: 32, truncated: true, rows: [] } } },
+        { role: 'toolResult', toolName: 'edit', details: { path: 'partial.ts', diff: { addedLines: 1, removedLines: 0, truncated: false, rows: [{ kind: 'add', newLine: 4, text: 'visible' }] } } },
+        { role: 'toolResult', toolName: 'edit', details: { path: 'omitted.ts', diff: { addedLines: 15, removedLines: 10, truncated: true, rows: [] } } },
+        { role: 'toolResult', toolName: 'edit', details: { path: 'unchanged.ts', diff: { addedLines: 0, removedLines: 0, truncated: false, rows: [] } } },
+      ],
+    }])
+    const partial = group?.fileResults.get('partial.ts')
+    assert.ok(partial?.kind === 'diff')
+    assert.deepEqual([partial.truncated, partial.additions, partial.deletions], [true, 33, 32])
+    assert.deepEqual(partial.hunks.flatMap((hunk) => hunk.rows), [{ kind: 'add', newLine: 4, text: 'visible' }])
+    assert.deepEqual(group?.fileResults.get('omitted.ts'), {
+      kind: 'diff', filePath: 'omitted.ts', status: 'M', additions: 15, deletions: 10, hunks: [], truncated: true,
+    })
+    assert.deepEqual(group?.fileResults.get('unchanged.ts'), { kind: 'unchanged', filePath: 'unchanged.ts' })
+  })
+
   test('turn-changes-model 提取每轮成功 edit/write、忽略失败/回退条目并识别工作区内外路径', () => {
     assert.deepEqual(normalizeTurnFilePath('/repo/main/src/index.ts', '/repo/main'), { path: 'src/index.ts', outsideCwd: false })
     assert.deepEqual(normalizeTurnFilePath('/etc/hosts', '/repo/main'), { path: '/etc/hosts', outsideCwd: true })

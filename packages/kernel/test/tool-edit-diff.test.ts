@@ -15,11 +15,12 @@ import {
   TOOL_DIFF_MAX_ROWS,
   TOOL_DIFF_MAX_ROW_CHARS,
   TOOL_DIFF_MAX_TEXT_CHARS,
+  TOOL_PRESENTATION_META_MAX_BYTES,
   validateOrThrow,
   type EditToolResult,
 } from '@helmx/protocol'
 import type { ExecutionTargetPort } from '@helmx/kernel'
-import { computeMultiEditDiff } from '@helmx/env-io/text-edit-diff'
+import { computeMultiEditDiff, computeTextEditDiff } from '@helmx/env-io/text-edit-diff'
 import { createEditTool } from '../src/runtime/tools.js'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../src/services/index.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
@@ -208,6 +209,48 @@ describe('computeMultiEditDiff pure function', () => {
 })
 
 describe('createEditTool local/remote diff parity, redaction, and 64 KiB budget preflight', () => {
+  it('keeps sparse edits in a large file and caps rows for a larger batch', async () => {
+    const dir = join(rootDir, 'large-edit')
+    await ensureDataDir(dir)
+    const tool = createEditTool(await makeTestToolDeps(dir))
+    const api = makeMockToolApi(dir)
+    const lines = Array.from({ length: 840 }, (_, index) => `line ${index + 1}: ${'x'.repeat(55)}`)
+    writeFileSync(join(dir, 'large.txt'), `${lines.join('\n')}\n`)
+
+    const sparse = checkSchema((await tool.execute({
+      path: 'large.txt', edits: [35, 799].map((index) => ({ oldText: lines[index]!, newText: `changed ${index + 1}` })),
+    }, api, BACKGROUND_CONTEXT)).details).diff
+    assert.deepEqual([sparse.addedLines, sparse.removedLines, sparse.firstChangedLine, sparse.truncated], [2, 2, 36, false])
+    assert.deepEqual(sparse.rows.filter((row) => row.kind === 'add'), [
+      { kind: 'add', newLine: 36, text: 'changed 36' },
+      { kind: 'add', newLine: 800, text: 'changed 800' },
+    ])
+
+    const edits = Array.from({ length: 32 }, (_, index) => {
+      const lineIndex = 9 + index * 20
+      return { oldText: lines[lineIndex]!, newText: `changed ${lineIndex + 1}` }
+    })
+    const batch = checkSchema((await tool.execute({ path: 'large.txt', edits }, api, BACKGROUND_CONTEXT)).details).diff
+    assert.deepEqual([batch.addedLines, batch.removedLines, batch.firstChangedLine, batch.truncated], [32, 32, 10, true])
+    assert.equal(batch.rows.length, TOOL_DIFF_MAX_ROWS)
+  })
+
+  it('measures the redacted metadata fields independently of display text', () => {
+    const secret = 'x'.repeat(512)
+    const redact = (text: string) => text.replaceAll(secret, '[REDACTED]')
+    const original = `before ${secret}\n`
+    const updated = `after ${secret}\n`
+    const diff = computeTextEditDiff(original, updated, redact, {
+      maxDetailsBytes: 512,
+      detailsEnvelope: { path: `/workspace/${secret}.txt`, nodeId: secret, artifactId: `artifact-${secret}` },
+    })
+    assert.equal(diff.truncated, false)
+    assert.deepEqual(diff.rows, [
+      { kind: 'remove', oldLine: 1, text: 'before [REDACTED]' },
+      { kind: 'add', newLine: 1, text: 'after [REDACTED]' },
+    ])
+  })
+
   it('local literal write ($&), error paths, SecretStash redaction, remote parity, CJK budget, and extreme-path preflight', async () => {
     const dir = join(rootDir, 'tool-all'); mkdirSync(dir, { recursive: true })
     const stash = new SecretStash(); stash.addRedaction('hunter2-super-secret')
@@ -255,7 +298,12 @@ describe('createEditTool local/remote diff parity, redaction, and 64 KiB budget 
     const origLine = '旧'.repeat(3_500); const newLine = '新'.repeat(3_500)
     writeFileSync(join(dir, 'cjk.txt'), `${origLine}\n`.repeat(4), 'utf8')
     const cjkRes = await tool.execute({ path: 'cjk.txt', oldText: origLine, newText: newLine, replaceAll: true }, makeMockToolApi(dir), BACKGROUND_CONTEXT)
-    assert.ok(Buffer.byteLength(JSON.stringify(checkSchema(cjkRes.details)), 'utf8') <= 64 * 1024)
+    const cjkDetails = checkSchema(cjkRes.details)
+    assert.ok(cjkDetails.diff.rows.some((row) => row.kind === 'remove' && row.text === origLine))
+    assert.ok(cjkDetails.diff.rows.some((row) => row.kind === 'add' && row.text === newLine))
+    assert.deepEqual([cjkDetails.diff.addedLines, cjkDetails.diff.removedLines, cjkDetails.diff.firstChangedLine], [4, 4, 1])
+    assert.equal(cjkDetails.diff.truncated, true)
+    assert.ok(Buffer.byteLength(JSON.stringify(cjkDetails), 'utf8') <= TOOL_PRESENTATION_META_MAX_BYTES)
 
     const extremePath = `/workspace/${'p'.repeat(65_600)}.txt`
     const exFiles = new Map([[extremePath, 'before\n']])

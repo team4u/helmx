@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
-import type { ConversationDetail, ConversationSummary, PluginSummary, PreviewToolbarSlotProps, ScreenProps } from '@helmx/protocol/browser'
+import type { ConversationDetail, ConversationSummary, PluginSummary, PreviewToolbarSlotProps, ScreenProps, ToolDiffRow } from '@helmx/protocol/browser'
 import type { HelmxLocale } from '@helmx/ui'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
@@ -436,6 +436,51 @@ describe('changes-client-interactions', () => {
     await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id, scope: 'committed' }, (host) => {
       assert.deepEqual(scopes(host), ['All', 'Committed', 'Uncommitted'])
     })
+  })
+
+  test('ChangesWorkbenchPanel 区分完全省略、部分省略、完整预览和无差异', async () => {
+    const conv = makeConv(1)
+    const edit = (path: string, addedLines: number, removedLines: number, truncated: boolean, rows: ToolDiffRow[] = []) => ({
+      role: 'toolResult', toolName: 'edit', details: { path, diff: { addedLines, removedLines, truncated, rows } },
+    })
+    const detail: ConversationDetail = {
+      ...conv,
+      entries: [{ id: 22, createdAt: 1000, kind: 'pi.tool-result', data: {}, model: [
+        edit('omitted.ts', 32, 32, true),
+        edit('partial.ts', 15, 10, true),
+        edit('partial.ts', 1, 0, false, [{ kind: 'add', newLine: 4, text: 'partial row' }]),
+        edit('complete.ts', 1, 0, false, [{ kind: 'add', newLine: 1, text: 'complete row' }]),
+        edit('unchanged.ts', 0, 0, false),
+      ] }],
+    }
+    const plugin = makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, status: 'active', clientHashes: { 'workbench.tsx': 'seeded' } })
+    seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
+    const store = makeTestStore({
+      conversations: [conv], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [plugin],
+      conversationDetails: { 1: detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes',
+    })
+    await withFetchStub(async () => jsonOk(detail), () => withMountedRoot(
+      makeChangesWorkbenchElement(store, conv, { scope: 'turn', file: 'omitted.ts' }),
+      async ({ host }) => {
+        await waitForCondition(() => host.querySelector('.chg-viewer-body') !== null)
+        const bodyText = () => mustQuery(host, '.chg-viewer-body').textContent ?? ''
+        const headerText = () => mustQuery(host, '.chg-viewer-head').textContent ?? ''
+        assert.match(bodyText(), /Diff content omitted/)
+        assert.match(headerText(), /\+32.*−32/)
+
+        await clickAndFlush(buttonByText(host, 'partial.ts'))
+        assert.match(bodyText(), /Some changes were omitted/)
+        assert.match(bodyText(), /partial row/)
+        assert.match(headerText(), /\+16.*−10/)
+
+        await clickAndFlush(buttonByText(host, 'complete.ts'))
+        assert.match(bodyText(), /complete row/)
+        assert.doesNotMatch(bodyText(), /omitted/)
+
+        await clickAndFlush(buttonByText(host, 'unchanged.ts'))
+        assert.match(bodyText(), /No diff in the current scope/)
+      },
+    ))
   })
 
   test('ChangesWorkbenchPanel under ScreenParamsContext: narrow <=680px pushes history, wide >680px replaces, back/scope clear file', async () => {

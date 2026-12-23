@@ -39,6 +39,8 @@ export interface WorktreeInspectView {
   summary: GitDiffSummary; files: GitDiffFileEntry[]; filesTruncated: boolean
 }
 
+export type ChangesFileResult = GitDiffFileResult & { truncated?: true }
+
 export type ChangesTargetSelection =
   | { kind: 'worktree'; worktreeId: string }
   | { kind: 'workspace'; conversationId: number; terminalId?: undefined }
