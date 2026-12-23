@@ -7,8 +7,9 @@ import { describe, test } from 'vitest'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { PluginClientContext, PluginClientHostContext } from '@helmx/plugin-client'
+import { PluginClientContext, PluginClientHostContext, type MarkdownViewProps } from '@helmx/plugin-client'
 import { setBuiltinClientStub } from './helpers/builtin-clients.js'
+import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 import {
   CAPTURED_IDEA_ISO, EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS,
   SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, activeSurface, buttonByText,
@@ -422,6 +423,63 @@ describe('notes-client-interactions', () => {
       await clickAndSettle(buttonByText(stageHost, 'Done'))
       assert.equal(harness.logs.actions.find((a) => a.actionId === 'save')?.input['expectedSha256'], 'sha-overview-4')
     })
+  })
+
+  test('refreshes a renamed heading in place and keeps Markdown section and list controls working', async () => {
+    const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
+    const store = makeTestStore({ localePreference: 'en' })
+    const markdownView = (props: MarkdownViewProps) => e(HelmxExternalStoreContext.Provider, { value: store }, e(MarkdownView, props))
+    const path = 'topics/overview.md'
+    const original = '## Original title\n\nSection text.\n\n- - Child item\n    - Grandchild\n\n## Background\n\nKeep this folded.'
+    const mem = createNotesMemoryActions({ notes: { [path]: makeNoteFixture(path, 'Overview', original) } })
+    try {
+      await withNotesMounted({ locale: 'en', metaRev: 1, markdownView, onAction: mem.onAction }, { path }, async ({ stageHost, rerender }) => {
+        const heading = stageHost.querySelector<HTMLElement>('h2#original-title')!
+        const background = stageHost.querySelector<HTMLElement>('h2#background')!
+        const backgroundText = background.nextElementSibling!
+        const collapse = 'button[aria-label="Collapse"]'
+        const controls = '.notes-document-controls'
+        const slot = heading.querySelector(controls)!
+        const copyLink = slot.querySelector('button[aria-label="Copy section link"]')!
+        assert.equal(slot.querySelectorAll('button').length, 2)
+        await actClick(background.querySelector(collapse))
+        assert.ok(backgroundText.hasAttribute('data-note-folded'))
+
+        const updated = original.replace('Original title', 'Updated title')
+        mem.noteStore[path] = makeNoteFixture(path, 'Overview', updated, { sha256: 'sha-overview-2' })
+        setBuiltinClientStub({ docs: { meta: { rev: 2 } } })
+        await rerender()
+
+        assert.ok(stageHost.querySelector('h2#updated-title') === heading)
+        assert.equal(heading.textContent, 'Updated title')
+        assert.equal(heading.querySelectorAll(controls).length, 1)
+        assert.ok(heading.querySelector(controls) === slot && slot.contains(copyLink))
+        assert.equal(slot.querySelectorAll('button').length, 2)
+        assert.ok(backgroundText.hasAttribute('data-note-folded'))
+        await withMockClipboard(async (clip) => {
+          await actClick(copyLink)
+          assert.equal(clip.copied.length, 1)
+          assert.equal(new URLSearchParams(new URL(clip.copied[0]!).hash.split('?')[1]).get('sp.anchor'), 'updated-title')
+        })
+
+        const outer = stageHost.querySelector('.notes-markdown-body > ul > li')!
+        const childList = outer.querySelector(':scope > ul')!
+        const inner = childList.querySelector(':scope > li')!
+        const grandchildList = inner.querySelector(':scope > ul')!
+        await actClick(inner.querySelector(`:scope > ${controls} > ${collapse}`))
+        assert.ok(grandchildList.hasAttribute('data-note-folded') && !childList.hasAttribute('data-note-folded'))
+        await actClick(outer.querySelector(`:scope > ${controls} > ${collapse}`))
+        assert.ok(childList.hasAttribute('data-note-folded'))
+        await actClick(outer.querySelector(`:scope > ${controls} > button[aria-label="Expand"]`))
+        assert.ok(!childList.hasAttribute('data-note-folded') && grandchildList.hasAttribute('data-note-folded'))
+
+        mem.noteStore[path] = makeNoteFixture(path, 'Overview', '## Updated title\n\nSection text.', { sha256: 'sha-overview-3' })
+        setBuiltinClientStub({ docs: { meta: { rev: 3 } } })
+        await rerender()
+        assert.equal(stageHost.querySelectorAll(`.notes-markdown-body ${controls}`).length, 1)
+        assert.ok(stageHost.querySelector(`h2#updated-title > ${controls}`) === slot)
+      })
+    } finally { store.dispose() }
   })
 
   test('Open Notes Assistant CTA: ignores derived @notes subagent and helmx-owned sessions', async () => {

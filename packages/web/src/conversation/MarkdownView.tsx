@@ -1,6 +1,6 @@
 import { previewIntent, PreviewModeContext } from '../lib/preview-model.js'
 import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
-import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
+import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { formatNavigationTargetHash, parseNavigationTarget, type ParsedNavigationTarget } from '@helmx/protocol/browser'
@@ -55,6 +55,30 @@ const MarkdownSourceContext = createContext('')
 /** 所属助手输出已中断：经 Context 传递而非 components 依赖，避免流式→中断切换时重建 `pre` 组件导致子树重挂载。 */
 const InterruptedContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
+const MarkdownBlockAccessoryContext = createContext<MarkdownViewProps['blockAccessory']>(undefined)
+
+function markdownHeadingWithAccessory(Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') {
+  return function MarkdownHeadingWithAccessory({ node: _node, children, ...props }: ComponentPropsWithoutRef<typeof Tag> & ExtraProps): ReactNode {
+    const accessory = useContext(MarkdownBlockAccessoryContext)
+    return <Tag {...props}>{children}{props.id ? accessory : null}</Tag>
+  }
+}
+
+function MarkdownListItemWithAccessory({ node, children, ...props }: ComponentPropsWithoutRef<'li'> & ExtraProps): ReactNode {
+  const accessory = useContext(MarkdownBlockAccessoryContext)
+  const hasSublist = node?.children.some((child) => child.type === 'element' && (child.tagName === 'ul' || child.tagName === 'ol'))
+  return <li {...props}>{children}{hasSublist ? accessory : null}</li>
+}
+
+const blockAccessoryComponents = {
+  h1: markdownHeadingWithAccessory('h1'),
+  h2: markdownHeadingWithAccessory('h2'),
+  h3: markdownHeadingWithAccessory('h3'),
+  h4: markdownHeadingWithAccessory('h4'),
+  h5: markdownHeadingWithAccessory('h5'),
+  h6: markdownHeadingWithAccessory('h6'),
+  li: MarkdownListItemWithAccessory,
+} satisfies Components
 
 function markdownSourceLineProps(props: object) {
   const values = props as Record<string, unknown>
@@ -618,7 +642,7 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 })
 
 export const MarkdownView = memo(function MarkdownView({
-  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
+  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, blockAccessory, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const mode = useContext(PreviewModeContext)
   const { openArtifactPreview, openFilePreview, pushNotice } = useStoreActions()
@@ -629,6 +653,7 @@ export const MarkdownView = memo(function MarkdownView({
   const onLinkClickRef = useRef(onLinkClick); onLinkClickRef.current = onLinkClick
   const resolveImageRef = useRef(resolveImage); resolveImageRef.current = resolveImage
   const hasResolveImage = resolveImage !== undefined
+  const hasBlockAccessory = blockAccessory !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   const components = useMemo<Components>(() => {
@@ -636,6 +661,7 @@ export const MarkdownView = memo(function MarkdownView({
     const openArtifact = (artifactId: string, event: MouseEvent<HTMLButtonElement>) => openArtifactPreview({ artifactId, ...previewIntent(event, mode), ...(conversationId !== undefined ? { conversationId } : {}) })
 
     return {
+      ...(hasBlockAccessory ? blockAccessoryComponents : {}),
       pre: (props) => {
         const code = <MarkdownCodeBlockPre {...props} conversationId={conversationId} />
         return sourcePositions ? <div {...markdownSourceLineProps(props)}>{code}</div> : code
@@ -757,7 +783,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, sourcePositions, isInlineNavigationLink])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, mode, openArtifactPreview, openFilePreview, pushNotice, t, hasResolveImage, hasBlockAccessory, sourcePositions, isInlineNavigationLink])
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
@@ -773,6 +799,7 @@ export const MarkdownView = memo(function MarkdownView({
     const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
       <InterruptedContext.Provider value={isInterrupted}>
+      <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
       <div className={rootClass}>
         {frontmatter !== null && frontmatter.fields.length > 0 ? (
           <MarkdownFrontmatterCard fields={frontmatter.fields} title={frontmatterTitle ?? t('conv.preview.metadataHeading')} variant={frontmatterVariant} />
@@ -788,6 +815,7 @@ export const MarkdownView = memo(function MarkdownView({
           </MarkdownSourceContext.Provider>
         ) : null}
       </div>
+      </MarkdownBlockAccessoryContext.Provider>
       </InterruptedContext.Provider>
     )
   }
@@ -818,6 +846,7 @@ export const MarkdownView = memo(function MarkdownView({
 
   return (
     <InterruptedContext.Provider value={isInterrupted}>
+    <MarkdownBlockAccessoryContext.Provider value={blockAccessory}>
     <div className={rootClass}>
       {blocks.map((block, index) => (
         <Fragment key={index}>
@@ -833,6 +862,7 @@ export const MarkdownView = memo(function MarkdownView({
         </Fragment>
       ))}
     </div>
+    </MarkdownBlockAccessoryContext.Provider>
     </InterruptedContext.Provider>
   )
 })

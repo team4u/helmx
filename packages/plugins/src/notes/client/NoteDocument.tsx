@@ -11,20 +11,27 @@ import { NOTES_COPY } from './copy.ts'
 
 interface FoldRegion { key: string; control: HTMLElement; contents: HTMLElement[]; heading?: string }
 const EMPTY_FOLDS: readonly string[] = []
+const CONTROL_SLOT_SELECTOR = ':scope > [data-note-block-controls]'
+// Markdown owns the empty slot. Only the portal may manage its children.
+const CONTROL_SLOT = <span className="notes-document-controls" data-note-block-controls="" contentEditable={false} />
 
 function readFoldRegions(root: HTMLElement): FoldRegion[] {
   const regions: FoldRegion[] = []
   for (const heading of root.querySelectorAll<HTMLElement>(DOCUMENT_HEADING_SELECTOR)) {
+    const control = heading.querySelector<HTMLElement>(CONTROL_SLOT_SELECTOR)
+    if (!control) continue
     const contents: HTMLElement[] = []
     for (let el = heading.nextElementSibling; el instanceof HTMLElement; el = el.nextElementSibling) {
       if (el.matches(DOCUMENT_HEADING_SELECTOR) && el.tagName <= heading.tagName) break
       contents.push(el)
     }
-    regions.push({ key: `h:${heading.id}`, control: heading, contents, heading: heading.id })
+    regions.push({ key: `h:${heading.id}`, control, contents, heading: heading.id })
   }
   for (const item of root.querySelectorAll<HTMLElement>('li[data-md-start-line]')) {
+    const control = item.querySelector<HTMLElement>(CONTROL_SLOT_SELECTOR)
+    if (!control) continue
     const sublists = [...item.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol')]
-    if (sublists.length > 0) regions.push({ key: `li:${item.dataset['mdStartLine']}:${item.firstChild?.textContent?.trim().slice(0, 48) ?? ''}`, control: item, contents: sublists })
+    if (sublists.length > 0) regions.push({ key: `li:${item.dataset['mdStartLine']}:${item.firstChild?.textContent?.trim().slice(0, 48) ?? ''}`, control, contents: sublists })
   }
   return regions
 }
@@ -183,13 +190,13 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
           previewFocusRef.current.focus({ preventScroll: true })
         }}>
         {note.content.trim() === '' ? <EmptyState compact title={t(NOTES_COPY.emptyBody)} /> : (
-          <NoteMarkdownView text={note.content} sourcePositions onLinkClick={clickLink} resolveImage={resolveImage} />
+          <NoteMarkdownView text={note.content} sourcePositions blockAccessory={CONTROL_SLOT} onLinkClick={clickLink} resolveImage={resolveImage} />
         )}
       </div>
-      {regions.map((region) => {
+      {regions.map((region, index) => {
         const isFolded = folded.includes(region.key)
         return createPortal(
-          <span className="notes-document-controls" data-note-block-controls="" contentEditable={false}>
+          <>
             {region.contents.length > 0 ? (
               <IconButton size="xs" icon={isFolded ? 'chevron-right' : 'chevron-down'} label={t(isFolded ? NOTES_COPY.expandSection : NOTES_COPY.collapseSection)}
                 aria-expanded={!isFolded} onMouseDown={skipFoldPointer}
@@ -199,8 +206,8 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
               <IconButton size="xs" icon="link-2" label={t(NOTES_COPY.copySectionLink)} onMouseDown={skipFoldPointer}
                 onClick={() => { if (region.heading) onCopySection(region.heading) }} />
             ) : null}
-          </span>,
-          region.control, region.key,
+          </>,
+          region.control, String(index),
         )
       })}
       {preview && readNotePreview && previewResources ? (

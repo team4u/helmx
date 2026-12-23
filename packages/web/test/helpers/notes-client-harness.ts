@@ -337,6 +337,7 @@ export interface NotesHarnessOptions {
   /** Host-injected merged navigation (narrow right-stage overlay) consumed by the frame topbar. */
   hostNavigation?: ScreenTopbarNavigationState
   wrapInActivity?: boolean; strictMode?: boolean; conversations?: ConversationSummary[]; editorLoader?: MarkdownEditorLoader
+  markdownView?: React.ComponentType<MarkdownViewProps>
   autoSaveDelayMs?: number; onAction: (actionId: string, input: Record<string, unknown>) => unknown
   onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
 }
@@ -393,7 +394,7 @@ export function createHarness(options: NotesHarnessOptions) {
     },
     openAgentStandby: (profileId: string, opts?: OpenAgentStandbyOptions) => logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
     notify: (message: string, tone: string) => logs.notices.push({ message, tone }),
-    markdown: { view: TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
+    markdown: { view: options.markdownView ?? TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
   })
   const ctx: PluginClientContextType = Object.assign(base.ctx, {
     fetchRoute, openScreen: (target: string, opts?: OpenScreenOptions) => port.openTarget(target, opts),

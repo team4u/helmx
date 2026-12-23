@@ -2,7 +2,7 @@
  * Host capability port: single injection surface between `@helmx/plugin-client` and `@helmx/web`.
  * Types and context only (Fast Refresh friendly).
  */
-import { createContext, useContext, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { createContext, useContext, type ComponentType, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import type { CardVariant } from '@helmx/ui'
 import type {
   AskSpec, CloseScreenOptions, ComposerController, ConversationDetail, ConversationLive,
@@ -26,6 +26,8 @@ export interface MarkdownViewProps {
   className?: string
   /** Attach Markdown source line ranges to rendered document blocks. */
   sourcePositions?: boolean
+  /** Child appended to anchored headings and list items with a direct sublist. Pass an empty element to host a portal. */
+  blockAccessory?: ReactElement
   /** Render matching navigation targets as prose links in this document. */
   isInlineNavigationLink?: (href: string) => boolean
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void | Promise<void>
