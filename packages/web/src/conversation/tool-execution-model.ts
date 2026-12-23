@@ -167,6 +167,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   const hasOpenProcess = blocks.some(hasRunningTool)
   const canPresentAnswer =
     turn.isFinalChunk !== false &&
+    turn.endedWithFailure !== true &&
     turn.interrupted !== true &&
     !hasOpenProcess &&
     options.blocked !== true
