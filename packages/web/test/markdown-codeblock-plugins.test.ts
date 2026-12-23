@@ -167,8 +167,20 @@ test('CodeBlockRenderer：加载失败显式诊断、clientHashes O(1) 缓存命
   } finally { resetPluginClientCache() }
 })
 
-test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入嵌入式插件预览并隔离流式帧与贡献停用', async () => {
+test('MarkdownEditorHostBridge 按可见范围挂载预览，隔离流式帧并响应贡献停用', async () => {
   resetPluginClientCache()
+  const savedObserver = globalThis.IntersectionObserver
+  const intersections = new Map<Element, (visible: boolean) => void>()
+  globalThis.IntersectionObserver = class {
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      intersections.set(target, (isIntersecting) => this.callback([
+        { target, isIntersecting } as IntersectionObserverEntry,
+      ], this as unknown as IntersectionObserver))
+    }
+    unobserve(target: Element) { intersections.delete(target) }
+    disconnect() {}
+  } as unknown as typeof IntersectionObserver
   const previewCalls: Array<Record<string, unknown>> = []
   seedPluginClientModule('builtin:bridge-diagram', 'index.tsx', {
     DiagramProbe: (p: Record<string, unknown>) => { previewCalls.push(p); return e('div', { className: 'bridge-diagram-preview' }, `PREVIEW:${String(p['code'])}`) },
@@ -180,12 +192,21 @@ test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入�
   let renders = 0
   const EditorHolder = React.memo(function EditorHolder() {
     renders += 1
-    return e(MarkdownEditor, { variant: 'document', value: 'Intro\n\n```mermaid\ngraph TD\n  A --> B\n```', onChange: () => {} })
+    return e(MarkdownEditor, { variant: 'document', value: 'Intro\n\n```mermaid\ngraph TD\n  A --> B\n```\n\n```mermaid\ngraph TD\n  C --> D\n```', onChange: () => {} })
   })
   try {
     await withStoreRoot(store, e(EditorHolder), async ({ host }) => {
-      await waitForCondition(() => host.querySelector('.bridge-diagram-preview') !== null)
-      assert.equal(host.querySelector('.bridge-diagram-preview')!.textContent, 'PREVIEW:graph TD\n  A --> B')
+      await waitForCondition(() => intersections.size === 2)
+      assert.equal(previewCalls.length, 0)
+      const [first, second] = [...host.querySelectorAll('.helmx-md-code-preview .lazy-mount')].map((target) => intersections.get(target)!)
+      await act(async () => { first!(true); second!(false) })
+      const firstPreview = host.querySelector('.bridge-diagram-preview')
+      assert.equal(firstPreview?.textContent, 'PREVIEW:graph TD\n  A --> B')
+      assert.deepEqual(previewCalls.map(({ code }) => code), ['graph TD\n  A --> B'])
+      await act(async () => second!(true))
+      const previews = host.querySelectorAll('.bridge-diagram-preview')
+      assert.ok(previews[0] === firstPreview)
+      assert.equal(previews[1]?.textContent, 'PREVIEW:graph TD\n  C --> D')
       assert.deepEqual([previewCalls[0]?.['chrome'], previewCalls[0]?.['readOnlyPreview']], ['embedded', true])
       assert.ok(host.querySelector('.helmx-md-codeblock-header') && !host.querySelector('.code-block-header'))
 
@@ -199,5 +220,8 @@ test('HostStoreProviders(MarkdownEditorHostBridge) 为 <MarkdownEditor> 注入�
       await waitForCondition(() => host.querySelector('.bridge-diagram-preview') === null)
       assert.ok(host.querySelector('.helmx-md-code-preview--hidden') && !host.querySelector('.helmx-md-codeblock-pre--collapsed'))
     })
-  } finally { resetPluginClientCache() }
+  } finally {
+    globalThis.IntersectionObserver = savedObserver
+    resetPluginClientCache()
+  }
 })
