@@ -23,6 +23,7 @@ export const ESC_ABORT_WINDOW_MS = 1500
 
 export type HelmxShortcutAction =
   | 'toggle-model-picker'
+  | 'toggle-next-turn-menu'
   | 'toggle-profile-picker'
   | 'toggle-process-groups'
   | 'toggle-outline'
@@ -269,6 +270,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     ['conv:toggle-workbench', formatModShortcut('J'), 'modals.shortcuts.item.toggleWorkbench'],
     ['conv:toggle-outline', formatModShortcut('G'), 'modals.shortcuts.item.toggleOutline'],
     ['conv:switch-model', 'Ctrl+L', 'modals.shortcuts.item.switchModel'],
+    ['conv:switch-next-turn-model', 'Ctrl+Shift+L', 'modals.shortcuts.item.switchNextTurnModel'],
     ['conv:toggle-plus-menu', 'Ctrl+;', 'modals.shortcuts.item.togglePlusMenu'],
     ['conv:toggle-process-steps', 'Ctrl+O', 'modals.shortcuts.item.toggleProcessSteps'],
     ['conv:abort-turn', 'Esc × 2', 'modals.shortcuts.item.abortTurn'],

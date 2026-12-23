@@ -313,7 +313,7 @@ describe('composer-keybindings', () => {
       const zhTa = findVisibleComposerEditor(zhHost)!
       assert.ok(zhHost.textContent?.includes('发送首条消息后创建会话') && zhHost.textContent?.includes('默认环境') && zhHost.textContent?.includes('自定义'))
       assert.deepEqual([zhTa.getAttribute('aria-label'), zhTa.placeholder, q('button.composer-model-button', zhHost)!.getAttribute('title'), q('button.btn-send', zhHost)!.getAttribute('aria-label'), q('button.btn-send', zhHost)!.getAttribute('title')], [
-        '向 个人助理 输入首条消息', '描述任务，或用 Ctrl+V 粘贴附件', '当前模型：magpie/auto/glm-5.3 · 思考 max (Ctrl+L)', '发送', '发送 (Enter)；会话将在首次发送时创建',
+        '向 个人助理 输入首条消息', '描述任务，或用 Ctrl+V 粘贴附件', '当前模型：magpie/auto/glm-5.3 · 思考 max (Ctrl+L)\n右键临时切换（Ctrl+Shift+L）', '发送', '发送 (Enter)；会话将在首次发送时创建',
       ])
 
       const pickerStore = makeTestStore({

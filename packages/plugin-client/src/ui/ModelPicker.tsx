@@ -2,16 +2,18 @@
  * Shared `ModelPickerControl` widget (composer / standby / config forms / plugin clients).
  * Exports only `ModelPickerControl` and TypeScript types (Fast Refresh compliant).
  */
-import { useId, useMemo, type MouseEvent as ReactMouseEvent } from 'react'
-import { MODEL_TIER_PREFIX, type HostModelEntry } from '@helmx/protocol/browser'
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { MODEL_TIER_PREFIX, type HostModelEntry, type ModelTierCatalogEntry } from '@helmx/protocol/browser'
 import {
-  Badge, Button, HelmxIcon, IconButton, Kbd, Popover, PopoverAnchor, PopoverContent,
-  PopoverHeader, PopoverPortal, PopoverTrigger, SearchBox, SegmentedControl, useFieldControlProps,
+  Badge, Button, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, HelmxIcon, IconButton, Kbd,
+  PointDropdownMenu, Popover, PopoverAnchor, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger,
+  SearchBox, SegmentedControl, resolveContextMenuPoint, resolveKeyboardContextMenuPoint,
+  useFieldControlProps, useIsomorphicLayoutEffect, useKeepAliveBoundary, type ContextMenuPoint,
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
 import { usePluginClientHost } from '../host-port.js'
 import {
-  EMPTY_MODELS, EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
+  EMPTY_MODELS, EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay, usePanelShortcut,
   formatModelShortName, isAgentTurnModelEntry, isAgentTurnTierEntry, resolveEffectiveThinkingLevel,
   useModelPickerState,
   type ModelPickerControlProps, type ModelPickerInitialMode, type ModelPickerNextTurnMode,
@@ -29,7 +31,8 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
     invalid, className, resetLabel, resetTitle, buttonTitle, buttonId, buttonAriaLabel, placeholderLabel,
     copy: copyOverride, popoverSide, showResetDefault = true, renderTrigger, nextTurnMode, presetScopeMode,
     runtimeOverride = false, initialMode, showThinkingLevels = true, disabled = false, pending = false,
-    onResetDefault, onOpenModelsCenter, onReturnFocus,
+    onResetDefault, onOpenModelsCenter, onReturnFocus, fallbackPanel, enableShortcut = true,
+    allowTiers = true, excludeAgentTurnModels = false,
   } = props
 
   const catalog = useHostModels()
@@ -102,6 +105,81 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
   const showLevel =
     showThinkingLevels && currentLevels.some((l) => l !== 'off') && effectiveLevel !== '' && effectiveLevel !== 'off'
 
+  const quickEnabled = !isFieldVariant && !isPresetScope && renderTrigger === undefined &&
+    nextTurnMode !== undefined && !state.isNextTurnDisabled && !disabled && !pending
+  const [quickPoint, setQuickPoint] = useState<ContextMenuPoint | null>(null)
+  const quickOpen = quickEnabled && quickPoint !== null && !state.open
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const boundary = useKeepAliveBoundary()
+  const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null)
+  const suppressClick = useRef(false)
+  const quickFocus = useRef<'composer' | 'picker' | undefined>(undefined)
+  const cancelLongPress = (): void => {
+    if (longPress.current !== null) clearTimeout(longPress.current.timer)
+    longPress.current = null
+  }
+  useEffect(() => {
+    if (!quickEnabled || state.open) {
+      cancelLongPress()
+      setQuickPoint(null)
+    }
+  }, [quickEnabled, state.open])
+  useIsomorphicLayoutEffect(() => () => {
+    cancelLongPress()
+    if (boundary?.isHidden()) setQuickPoint(null)
+  }, [boundary])
+
+  const openQuickMenu = (point: ContextMenuPoint): void => {
+    cancelLongPress()
+    quickFocus.current = undefined
+    state.setOpen(false)
+    setQuickPoint(point)
+  }
+  usePanelShortcut(state.rootRef, 'toggle-next-turn-menu', () => {
+    const trigger = triggerRef.current
+    if (!quickEnabled || !enableShortcut || trigger === null || boundary?.isHidden() ||
+      trigger.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return
+    if (quickOpen) setQuickPoint(null)
+    else {
+      const point = resolveKeyboardContextMenuPoint(trigger)
+      if (point === null) return
+      openQuickMenu(point)
+    }
+    return true
+  }, fallbackPanel)
+
+  const handleQuickContextMenu = (event: ReactMouseEvent<HTMLButtonElement>): void => {
+    const point = resolveContextMenuPoint(event, { disabled: !quickEnabled })
+    if (point !== null) openQuickMenu(point)
+  }
+  const handleLongPressStart = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    suppressClick.current = false
+    if (!quickEnabled || event.pointerType !== 'touch' || !event.isPrimary) return
+    cancelLongPress()
+    const { clientX: x, clientY: y } = event
+    const anchor = event.currentTarget
+    const timer = setTimeout(() => {
+      const point = resolveKeyboardContextMenuPoint(anchor)
+      if (point === null || !anchor.isConnected) return
+      suppressClick.current = true
+      openQuickMenu(point)
+    }, 500)
+    longPress.current = { timer, x, y }
+  }
+  const handleLongPressMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    const press = longPress.current
+    if (press !== null && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) cancelLongPress()
+  }
+  const resolveTierThinking = (tier: ModelTierCatalogEntry): string => {
+    const requested = tier.thinkingLevel || (catalog?.modelThinkingLevels?.[tier.model] ?? '').trim()
+    const levels = tier.thinkingLevels ?? modelLevelsById.get(tier.model)
+    return levels === undefined || levels.some((level) => level !== 'off')
+      ? resolveEffectiveThinkingLevel(levels ?? [requested], requested) : ''
+  }
+  const quickTiers = quickOpen && allowTiers ? tiers.filter((tier) =>
+    tier.available && tier.disabled !== true && (!excludeAgentTurnModels || !isAgentTurnTierEntry(tier, modelsById)),
+  ) : EMPTY_TIERS
+
   const customTrigger = renderTrigger?.({ open: state.open, disabled, pending })
   const hasCustomTrigger = customTrigger !== null && customTrigger !== undefined && customTrigger !== false
   const fieldProps = useFieldControlProps({
@@ -153,6 +231,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
         ) : (
           <PopoverTrigger asChild>
             <button
+              ref={triggerRef}
               id={buttonId ?? (isFieldVariant ? fieldProps.id : undefined)}
               type="button"
               role={isFieldVariant ? 'combobox' : undefined}
@@ -166,7 +245,20 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
               aria-expanded={state.open}
               aria-describedby={isFieldVariant ? fieldProps['aria-describedby'] : undefined}
               aria-label={resolvedTriggerAriaLabel}
-              title={buttonTitle}
+              title={quickEnabled && enableShortcut ? [buttonTitle, copy.nextTurnMenuHint].filter(Boolean).join('\n') : buttonTitle}
+              data-next-turn-menu={quickEnabled ? 'true' : undefined}
+              data-context-menu-open={quickOpen ? 'true' : undefined}
+              aria-keyshortcuts={quickEnabled && enableShortcut ? 'Control+Shift+L' : undefined}
+              onContextMenu={handleQuickContextMenu}
+              onPointerDown={handleLongPressStart}
+              onPointerMove={handleLongPressMove}
+              onPointerUp={cancelLongPress}
+              onPointerCancel={cancelLongPress}
+              onPointerLeave={cancelLongPress}
+              onClick={(event) => {
+                if (suppressClick.current && event.detail > 0) event.preventDefault()
+                suppressClick.current = false
+              }}
             >
               {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
               <span className="composer-model-summary">
@@ -204,6 +296,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
               ;(isCoarseTouch ? state.contentRef : state.searchInputRef).current?.focus({ preventScroll: true })
             }}
             onCloseAutoFocus={(event) => {
+              if (quickPoint !== null) { event.preventDefault(); return }
               if (state.interactedOutsideRef.current) { state.interactedOutsideRef.current = false; return }
               if (onReturnFocus?.() === true) { event.preventDefault(); return }
               const active = typeof document !== 'undefined' ? document.activeElement : null
@@ -273,19 +366,14 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                   {state.filtered.filteredTiers.map((tier, idx) => {
                     const tierRef = `${MODEL_TIER_PREFIX}/${tier.id}`
                     const isCurrent = tierRef === listEffectiveModel
-                    const rawTierLevel = tier.thinkingLevel || (catalog?.modelThinkingLevels?.[tier.model] ?? '').trim()
-                    const tierLevels = tier.thinkingLevels ?? modelLevelsById.get(tier.model)
-                    const tierPresetBadge =
-                      rawTierLevel !== '' && (tierLevels === undefined || tierLevels.some((l) => l !== 'off'))
-                        ? resolveEffectiveThinkingLevel(tierLevels ?? [rawTierLevel], rawTierLevel)
-                        : ''
+                    const tierPresetBadge = resolveTierThinking(tier)
                     return (
                       <div key={tierRef} {...rowProps(idx, isCurrent, isAgentTurnTierEntry(tier, modelsById))}>
                         <button
                           type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
                           title={formatModelPickerCopy(copy.tierRowTitle, { tier: tierRef, model: tier.model })}
                           aria-current={isCurrent ? 'true' : undefined}
-                          onClick={() => state.applySelection(tierRef, null)}
+                          onClick={(e) => state.applySelection(tierRef, null, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
                         >
                           <span className="composer-model-row-name-line">
                             <HelmxIcon name="layers" size={12} className="composer-model-tier-icon" />
@@ -316,7 +404,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                       type="button" tabIndex={-1} className="composer-model-row-main" disabled={disabled}
                       title={formatModelPickerCopy(copy.rowDefaultTitle, { model: model.id })}
                       aria-current={isCurrent ? 'true' : undefined}
-                      onClick={() => state.applySelection(model.id, null)}
+                      onClick={(e) => state.applySelection(model.id, null, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
                     >
                       <span className="composer-model-row-name-line">
                         <span className="mono composer-model-row-name">{display.name}</span>
@@ -335,7 +423,7 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
                               data-kbd-active={isKbdActive ? 'true' : undefined}
                               aria-pressed={isCurrent && level === activeRowLevel ? 'true' : undefined}
                               title={formatModelPickerCopy(copy.levelChipTitle, { model: model.id, level })}
-                              onClick={() => state.applySelection(model.id, level)}
+                              onClick={(e) => state.applySelection(model.id, level, e.shiftKey && nextTurnMode !== undefined && !isPresetScope)}
                             >
                               {level}
                             </button>
@@ -381,6 +469,35 @@ export function ModelPickerControl(props: ModelPickerControlProps) {
           </PopoverContent>
         </PopoverPortal>
       </Popover>
+      <PointDropdownMenu
+        point={quickOpen ? quickPoint : null} onClose={() => setQuickPoint(null)} returnFocusRef={triggerRef}
+        side="top" sideOffset={8} modal={false} aria-label={copy.nextTurnMenuTitle}
+        onCloseAutoFocus={(event) => {
+          if (quickFocus.current === 'picker' || (quickFocus.current === 'composer' && onReturnFocus?.() === true)) event.preventDefault()
+        }}
+      >
+        <DropdownMenuLabel>{copy.nextTurnMenuTitle}</DropdownMenuLabel>
+        {quickTiers.map((tier) => {
+          const tierRef = `${MODEL_TIER_PREFIX}/${tier.id}`
+          const thinking = resolveTierThinking(tier)
+          return (
+            <DropdownMenuItem
+              key={tierRef} icon="layers" description={formatModelShortName(tier.model)} trailing={thinking || undefined}
+              checked={nextTurnMode?.scope !== 'session' && state.stagedNextTurnModel === tierRef}
+              onSelect={() => { quickFocus.current = 'composer'; state.applySelection(tierRef, null, true) }}
+            >
+              {tierRef}
+            </DropdownMenuItem>
+          )
+        })}
+        {quickTiers.length > 0 ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem icon="chevron-right" onSelect={() => {
+          quickFocus.current = 'picker'
+          state.openNextTurnPicker()
+        }}>
+          {copy.nextTurnMenuMore}
+        </DropdownMenuItem>
+      </PointDropdownMenu>
     </span>
   )
 }

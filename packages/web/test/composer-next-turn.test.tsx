@@ -3,11 +3,11 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, ModelTierCatalogEntry } from '@helmx/protocol'
-import { actClick, actKey, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
@@ -120,6 +120,96 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const t2 = h.host.querySelector<HTMLButtonElement>('button.composer-model-button')!.title
       assert.ok(t2.includes('anthropic/claude-opus-4-6') && t2.includes('baseline: anthropic/claude-3-7-sonnet') && !t2.includes('baseline: default'))
     } finally { api.restore(); h.unmount() }
+  })
+
+  test('quick menu selects configured tiers and hands off to the full Temp picker', async () => {
+    const api = stubApis()
+    const h = await mountComposerApp(makeConv(1), [
+      ...TEST_TIERS,
+      { ...TEST_TIERS[0]!, id: 'disabled-tier', disabled: true },
+      { ...TEST_TIERS[0]!, id: 'unavailable-tier', available: false },
+    ])
+    const trigger = h.host.querySelector<HTMLButtonElement>('.composer-model-button')!
+    const menu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Next turn only"]')
+    const rightClick = () => actEvent(trigger, new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 30 }))
+    const item = (label: string) => [...menu()!.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))
+    try {
+      await rightClick()
+      const labels = [...menu()!.querySelectorAll('.helmx-dropdown-item-label')].map((el) => el.textContent)
+      assert.deepEqual(labels, ['tier/claude-auto', 'Choose another model'])
+      assert.match(item('tier/claude-auto')!.textContent ?? '', /claude-3-7-sonnet.*high/)
+      await actClick(item('tier/claude-auto'))
+      assert.ok(menu() === null)
+      assertTempBadge(h.host)
+      await waitForCondition(() => document.activeElement === h.ta())
+      act(() => setComposerText(h.ta(), '用档位发送'))
+      await actKey(h.ta(), 'Enter')
+      assert.deepEqual(api.submits[0]?.body, { text: '用档位发送', model: 'tier/claude-auto' })
+
+      const shortcut = new CustomEvent('helmx:shortcut', { cancelable: true, detail: { action: 'toggle-next-turn-menu', panel: 'primary' } })
+      await actEvent(window, shortcut)
+      assert.equal(shortcut.defaultPrevented, true)
+      await actClick(item('Choose another model'))
+      assert.ok(menu() === null)
+      const pop = document.querySelector<HTMLElement>('.composer-model-popover')!
+      assert.equal(pop.dataset.mode, 'next-turn')
+      const search = pop.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!
+      assert.ok(document.activeElement === search)
+      await actClick(findRow(pop, 'anthropic/claude-3-7-sonnet').querySelector('.composer-model-row-main'))
+      assertTempBadge(h.host)
+      assert.deepEqual(api.patches, [])
+    } finally { api.restore(); h.unmount() }
+  })
+
+  test('Shift selection stages the model and thinking without changing the session', async () => {
+    const api = stubApis()
+    const h = await mountComposerApp(makeConv(1))
+    try {
+      const pop = openPopover(h.host)
+      const row = findRow(pop, 'anthropic/claude-opus-4-6')
+      const level = [...row.querySelectorAll('button')].find((button) => button.textContent === 'max')
+      await actClick(level, { shiftKey: true })
+      assertTempBadge(h.host)
+      assert.deepEqual(labelAndLevel(h.host), ['claude-opus-4-6', '· max'])
+      await actClick(h.host.querySelector('.composer-model-next-turn-clear'))
+
+      const search = openPopover(h.host).querySelector('input[aria-label="Search models"]')
+      await actKey(search, 'ArrowDown')
+      await actKey(search, 'ArrowUp')
+      await actKey(search, 'ArrowLeft')
+      await actKey(search, 'Enter', { shiftKey: true })
+      assertTempBadge(h.host)
+      assert.deepEqual(api.patches, [])
+
+      await h.rerender(makeConv(1, { status: 'working' }))
+      const busyRow = findRow(openPopover(h.host), 'anthropic/claude-opus-4-6')
+      await actClick(busyRow.querySelector('.composer-model-row-main'), { shiftKey: true })
+      assert.deepEqual(api.patches, [])
+      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
+    } finally { api.restore(); h.unmount() }
+  })
+
+  test('touch hold opens the quick menu and cancels on movement', async () => {
+    const h = await mountComposerApp(makeConv(1), TEST_TIERS)
+    const trigger = h.host.querySelector<HTMLButtonElement>('.composer-model-button')!
+    const touch = (type: string, clientX: number) => actEvent(trigger, new PointerEvent(type, {
+      pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true, clientX,
+    }))
+    const menu = () => document.querySelector('[role="menu"][aria-label="Next turn only"]')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await touch('pointerdown', 20)
+      await touch('pointermove', 40)
+      act(() => vi.advanceTimersByTime(500))
+      assert.ok(menu() === null)
+      await touch('pointerup', 40)
+      await touch('pointerdown', 20)
+      act(() => vi.advanceTimersByTime(500))
+      assert.ok(menu() !== null)
+      await touch('pointerup', 20)
+      await actClick(trigger, { detail: 1 })
+      assert.ok(menu() !== null && document.querySelector('.composer-model-popover') === null)
+    } finally { vi.useRealTimers(); h.unmount() }
   })
 
   test('disables/clears Temp when working/pendingAsk/compacting; allows idle history edit and ownedBy=helmx', async () => {

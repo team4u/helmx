@@ -200,9 +200,14 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (activeModal !== null || overlayRightOpen) return
 
-      if (isCtrlOnly && keyLower === 'l') {
-        if (hasNonModelPickerDialogOpen()) return
-        event.preventDefault(); dispatchShortcut({ action: 'toggle-model-picker', panel }); return
+      if (keyLower === 'l' && event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.defaultPrevented || hasNonModelPickerDialogOpen()) return
+        if (event.shiftKey) {
+          if (!event.repeat && dispatchShortcut({ action: 'toggle-next-turn-menu', panel }, true).defaultPrevented) consume()
+        } else {
+          event.preventDefault(); dispatchShortcut({ action: 'toggle-model-picker', panel })
+        }
+        return
       }
 
       if (isModShift && keyLower === 'o') {

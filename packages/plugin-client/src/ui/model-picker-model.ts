@@ -141,6 +141,9 @@ const MODEL_PICKER_COPY_ENTRIES = {
   sessionPresetBadge: ['Session', '会话'],
   clearNextTurnLabel: ['Clear one-turn override', '清除单轮换模'],
   clearStagedSessionLabel: ['Clear staged session model switch', '取消待切换会话模型'],
+  nextTurnMenuTitle: ['Next turn only', '仅下一轮'],
+  nextTurnMenuMore: ['Choose another model', '选择其他模型'],
+  nextTurnMenuHint: ['Right-click for next turn (Ctrl+Shift+L)', '右键临时切换（Ctrl+Shift+L）'],
   modeBarAria: ['Model selection mode', '模型选择模式'],
   searchAria: ['Search models', '搜索模型'],
   searchPlaceholder: ['Search models…', '搜索模型…'],
@@ -166,7 +169,7 @@ type ModelPickerFullCopy = ScopedCopyStrings<typeof MODEL_PICKER_COPY_ENTRIES>
 type ModelPickerOptionalCopyKey =
   | 'defaultModeLabel' | 'nextTurnModeLabel' | 'nextTurnModeHint' | 'sessionModeHint'
   | 'tempOverrideBadge' | 'sessionPresetBadge' | 'clearNextTurnLabel' | 'clearStagedSessionLabel'
-  | 'modeBarAria' | 'openModelsCenter'
+  | 'modeBarAria' | 'openModelsCenter' | 'nextTurnMenuTitle' | 'nextTurnMenuMore' | 'nextTurnMenuHint'
 
 export type ModelPickerControlCopy =
   Omit<ModelPickerFullCopy, ModelPickerOptionalCopyKey> & Partial<Pick<ModelPickerFullCopy, ModelPickerOptionalCopyKey>>
@@ -310,7 +313,7 @@ export function useModelPickerState(
 ) {
   const {
     fallbackPanel = 'primary', open: openProp, onOpenChange, enableShortcut = true,
-    nextTurnMode, initialMode, showThinkingLevels = true, allowTiers = true,
+    nextTurnMode, presetScopeMode, initialMode, showThinkingLevels = true, allowTiers = true,
     excludeAgentTurnModels = false, disabled = false, pending = false,
     onNotice, onApply, onResetDefault, onCatalogRefreshed,
   } = props
@@ -427,10 +430,10 @@ export function useModelPickerState(
     }
   }
 
-  const commitSelection = (model: string | null, level: string | null): void => {
-    setPickerScope('default')
+  const commitSelection = (model: string | null, level: string | null, asNextTurn = activeNextTurnTab): void => {
+    if (asNextTurn && (nextTurnMode === undefined || isNextTurnDisabled)) return
     setOpen(false)
-    if (activeNextTurnTab && nextTurnMode !== undefined) {
+    if (asNextTurn && nextTurnMode !== undefined) {
       nextTurnMode.onChange(model === null ? null : { model, ...(level !== null && level !== '' ? { thinkingLevel: level } : {}) })
       return
     }
@@ -439,7 +442,13 @@ export function useModelPickerState(
     else void onApply(model, level)
   }
 
-  const applySelection = (model: string | undefined, level: string | null): void => { if (model) commitSelection(model, level) }
+  const applySelection = (model: string | undefined, level: string | null, temporary = false): void => {
+    if (model) commitSelection(model, level, activeNextTurnTab || temporary)
+  }
+  const openNextTurnPicker = (): void => {
+    setPickerScope('nextTurn')
+    setOpen(true)
+  }
   const resetDefault = (): void => commitSelection(null, null)
   const setItemRef = useCallback((index: number, node: HTMLElement | null): void => { itemRefs.current[index] = node }, [])
 
@@ -451,7 +460,8 @@ export function useModelPickerState(
 
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const temporary = event.shiftKey && nextTurnMode !== undefined && presetScopeMode === undefined
+    if (event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && (!temporary || event.key !== 'Enter'))) return
     const target = event.target instanceof HTMLElement ? event.target : null
     const inModeBar = target?.closest('.composer-model-mode-bar') !== null
     const onOutsideButton =
@@ -512,7 +522,7 @@ export function useModelPickerState(
       event.preventDefault()
       event.stopPropagation()
       const levels = activeLevelIndex >= 0 ? activeModelLevels() : null
-      applySelection(chosen.id, levels !== null ? (levels[activeLevelIndex] ?? null) : null)
+      applySelection(chosen.id, levels?.[activeLevelIndex] ?? null, temporary)
     }
   }
 
@@ -521,6 +531,6 @@ export function useModelPickerState(
     activeNextTurnTab, hasStagedNextTurn, stagedNextTurnModel, stagedNextTurnThinking, isNextTurnDisabled,
     refreshing: refreshReq.loading, query, setQuery, activeIndex, setActiveIndex, hoverItem, activeLevelIndex, setActiveLevelIndex,
     filtered, rootRef, contentRef, searchInputRef, interactedOutsideRef, setItemRef,
-    refreshCatalog, applySelection, resetDefault, handlePopoverKeyDown,
+    refreshCatalog, applySelection, openNextTurnPicker, resetDefault, handlePopoverKeyDown,
   }
 }

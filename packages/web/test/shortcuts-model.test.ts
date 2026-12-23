@@ -189,9 +189,12 @@ test('buildShortcutCatalog: i18n, plugin commands, screen-scoped section, and co
 
   const convEn = catalogWithPlugin.find((s) => s.key === 'conversation')!.items
   const switchIdx = convEn.findIndex((i) => i.id === 'conv:switch-model')
-  const toggleIdx = convEn.findIndex((i) => i.id === 'conv:toggle-plus-menu')
-  assert.ok(switchIdx >= 0 && toggleIdx === switchIdx + 1)
-  assert.ok(convEn[toggleIdx]?.keys === 'Ctrl+;' && convEn[toggleIdx]?.label === 'Toggle attachments & actions menu')
+  assert.ok(switchIdx >= 0)
+  assert.deepEqual(convEn.slice(switchIdx, switchIdx + 3).map(({ id, keys }) => [id, keys]), [
+    ['conv:switch-model', 'Ctrl+L'], ['conv:switch-next-turn-model', 'Ctrl+Shift+L'], ['conv:toggle-plus-menu', 'Ctrl+;'],
+  ])
+  assert.equal(convEn[switchIdx + 1]?.label, 'Choose a model for the next turn')
+  assert.equal(convEn[switchIdx + 2]?.label, 'Toggle attachments & actions menu')
   assert.ok(convEn.some((i) => i.id === 'conv:toggle-outline') && convEn.some((i) => i.keys === 'Ctrl+.' && i.label === 'Toggle Alpha mode'))
   assert.ok(!convEn.some((i) => i.keys === 'Ctrl+Alt+T') && !convEn.some((i) => i.label === 'No Shortcut Command'))
 

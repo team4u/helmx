@@ -196,6 +196,7 @@ export const modalsMessages = defineMessages({
   'modals.shortcuts.item.focusComposerDesc': ['Focus the active conversation composer or interactive screen input (such as a terminal)', '聚焦当前会话对话框或交互式页面输入区（如终端）'],
   'modals.shortcuts.item.toggleWorkbench': ['Toggle workbench', '展开 / 收起工作台'],
   'modals.shortcuts.item.switchModel': ['Switch model', '切换当前模型'],
+  'modals.shortcuts.item.switchNextTurnModel': ['Choose a model for the next turn', '临时切换模型'],
   'modals.shortcuts.item.togglePlusMenu': ['Toggle attachments & actions menu', '展开 / 收起附件与操作菜单'],
   'modals.shortcuts.item.toggleProcessSteps': ['Toggle process steps', '展开 / 收起过程步骤'],
   'modals.shortcuts.item.abortTurn': ['Abort running turn', '中止当前执行'],

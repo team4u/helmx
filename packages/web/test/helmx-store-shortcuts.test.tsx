@@ -231,6 +231,15 @@ describe('helmx-store-shortcuts', () => {
         { action: 'toggle-plus-menu', panel: 'split' },
       ])
 
+      const claimTempModel = (event: Event) => {
+        if ((event as CustomEvent<HelmxShortcutDetail>).detail.action === 'toggle-next-turn-menu') event.preventDefault()
+      }
+      window.addEventListener('helmx:shortcut', claimTempModel)
+      try {
+        assert.equal(dispatchWindowKey({ key: 'L', ctrlKey: true, shiftKey: true }).defaultPrevented, true)
+        assert.deepEqual(fired.at(-1), { action: 'toggle-next-turn-menu', panel: 'split' })
+      } finally { window.removeEventListener('helmx:shortcut', claimTempModel) }
+
       await withDom('<div role="menu" class="composer-plus-menu"></div>', () => {
         const n = fired.length
         assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
