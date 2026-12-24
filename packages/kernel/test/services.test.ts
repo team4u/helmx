@@ -205,7 +205,7 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
     'load_skill({ skillId: "helmx-cli", path: "references/skill-authoring.md" })',
     "the current turn's available skill descriptions", '--conversation', '--watch',
     'helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]',
-    '--node <id> [--cwd <dir>]', 'same-name priority Hub',
+    '--node <id> [--cwd <dir>]', 'managed skills > project skills > execution-node skills > Hub global skills',
     'helmx search <query> [--profile <id>] [--owned-by human|helmx] [--top-level] [--limit <n>] [--max-per-conversation <1..20>]',
     'helmx models refresh [--provider <id>] [--providers <list>] [--force]',
     '--parent-conversation-id <id>', '--instructions <text>', '--restrict-to-cwd',

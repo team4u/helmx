@@ -167,7 +167,7 @@
 | `helmx artifacts list [id]` | `--current`。列出指定会话下的产物元数据 |
 | `helmx artifacts put <filePath> [id]` | `--current`、`--name <name>`、`--mime-type <mime>`。将本地文件上传为会话产物（基于 CLI 当前工作目录解析 `<filePath>`） |
 | `helmx artifacts get <id>` | `--output <path>`。下载产物文本内容，或写入本地文件（二进制产物必须传 `--output`） |
-| `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及项目 `.helmx/skills`、`.agents/skills`，Git 工作区内包含父目录技能（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`）；两种模式均支持 `--q <keywords>` 关键词过滤（大小写不敏感、分词 AND，匹配 `id`、名称、描述、来源与托管插件） |
+| `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及项目 `.helmx/skills`、`.agents/skills`，Git 工作区内包含父目录技能。同名时依次选择托管、项目、执行节点和 Hub 全局技能（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`）；两种模式均支持 `--q <keywords>` 关键词过滤（大小写不敏感、分词 AND，匹配 `id`、名称、描述、来源与托管插件） |
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
 | `helmx skills save <id>` | `--skill-md <text>` / `--skill-md-file <path>`（二选一）、`--references <json>`、`--reference-file <rel=localPath>`（可重复）、`--input <json>`。原子写入 Hub 自定义技能 `<dataDir>/skills/<id>`（禁止伪造或覆盖 `managedByPlugin` 托管技能） |
 | `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（托管技能、共享技能与项目技能为只读） |
