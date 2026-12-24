@@ -33,7 +33,8 @@ flowchart LR
 客户端组件 `MermaidCodeBlock` 通过 `ctx.ui.markdownCodeBlock` 注册接管 `languages: ['mermaid']`：
 
 - **明暗主题与测量字体栈**：读取宿主主题（light 映射 `neutral`、dark 映射 `dark` 与暗色主题变量），启用 `securityLevel: 'strict'` 与 `suppressErrorRendering: true`。渲染配置显式注入具体字体栈 `MERMAID_FONT_FAMILY`（因 Mermaid 使用 Canvas 2D 测量文字边界框，无法解析 `var(--font-sans)` 等 CSS 变量），防止中文与英文节点宽度估算偏窄截断标签。
-- **250ms 防抖与代际丢弃**：代码内容变更时经 `250ms` 防抖后触发渲染；通过进程内全局串行渲染队列（`mermaid-loader.ts`）去重懒加载并序列化 `mermaid.render` 调用，仅在主题变化时重新执行 `mermaid.initialize`；每次渲染携带递增代际计数 `seqRef`，组件卸载或代码变化后迟到的异步结果直接丢弃。
+- **按代码块完成状态渲染**：流式输出时显示「正在生成图表…」。围栏闭合后即可出图，正文可以继续输出。生成中断且围栏未闭合时，显示中断提示并保留可复制的源码。
+- **防抖与串行队列**：已有预览的源码变化时沿用 250ms 防抖。渲染队列合并相同请求并串行调用 Mermaid。组件卸载或输入变化后丢弃迟到的结果。
 - **200 条 LRU SVG 缓存**：按 `${theme}:${code}` 键缓存已渲染 SVG（上限 `200` 条 LRU 淘汰），滚动消息列表或重新展开会话时秒开不重算。
 
 ### 2. 全屏交互预览（按需懒加载）
