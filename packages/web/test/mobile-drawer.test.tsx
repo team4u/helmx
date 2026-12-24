@@ -16,6 +16,7 @@ import {
   actSwipe,
   actTouch,
   dispatchTouch,
+  getByRole,
   openListboxAndClick,
   openMenuAndClick,
   queryAllByRole,
@@ -192,7 +193,7 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       '<div data-radix-popper-content-wrapper=""><div>Popover</div></div>',
       '<div class="helmx-workbench-view"><div class="helmx-select-popover"><div role="listbox">Select</div></div></div>',
       '<div class="right-stage-overlay-dialog" role="dialog"><div class="helmx-workbench-view"><div role="listbox">File</div></div></div>',
-      '<div role="dialog" class="helmx-modal helmx-tab-switcher mobile-workspace-tab-switcher">Tabs</div>',
+      '<div role="dialog" class="helmx-modal helmx-modal-fullscreen task-view">Tasks</div>',
     ]) {
       host.innerHTML = html
       assert.equal(hasBlockingOverlay(document), true, html)
@@ -329,7 +330,7 @@ test('useMobileDrawerSwipe hook: handles sidebar swipes and cancels on multi-tou
 
       const tabDialog = document.createElement('div')
       tabDialog.setAttribute('role', 'dialog')
-      tabDialog.className = 'helmx-modal helmx-tab-switcher mobile-workspace-tab-switcher'
+      tabDialog.className = 'helmx-modal helmx-modal-fullscreen task-view'
       container.querySelector('.test-shell')!.appendChild(tabDialog)
       try {
         await rerender(e(Harness, { sidebarOpen: false }))
@@ -363,39 +364,43 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     assert.ok(sidebar !== null && closeBtn !== null && document.activeElement === sidebar && document.activeElement !== closeBtn)
     assert.ok(document.body.querySelector('.helmx-tooltip-content') === null)
 
+    const getTaskView = (): HTMLElement | null => shell.querySelector<HTMLElement>('.task-view')
     await actSwipe(shell, [[220, 320], [198, 321], [145, 322]], 400)
-    assert.ok(!shell.classList.contains('sidebar-open') && shell.querySelector('.mobile-workspace-tab-switcher') === null && document.activeElement === toggleBtn)
+    assert.ok(!shell.classList.contains('sidebar-open') && getTaskView() === null && document.activeElement === toggleBtn)
 
     await actSwipe(stage, [[280, 320], [258, 321], [200, 322]], 700)
-    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && !shell.classList.contains('sidebar-open'))
+    assert.ok(getTaskView() === null && !shell.classList.contains('sidebar-open'))
 
     assert.ok(container.querySelector('.mobile-workspace-tab-btn') === null)
     const navTabsBtn = container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
     navTabsBtn.focus()
     await actClick(navTabsBtn)
-    const tabSwitcher = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(tabSwitcher !== null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
-    assert.ok(tabSwitcher.querySelector('h2.helmx-tab-switcher-title.sr-only') !== null && tabSwitcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
+    const taskView = getTaskView()
+    assert.ok(taskView !== null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
+    // 移动端复用同一个全屏 ModalDialog：根节点即 role=dialog（portalContainer 仍挂在 shell 内），标题 Task view，Scope 分段默认落在「已打开」
+    assert.ok(getByRole(document, 'dialog', { name: 'Task view' }) === taskView)
+    assert.ok(taskView.querySelector('[data-task-scope="activity"]') !== null && taskView.querySelector('[data-task-scope="open"]') !== null)
+    assert.ok(taskView.querySelector('[data-task-range="open"]') !== null && taskView.querySelector('[data-task-range="activity"]') === null)
 
-    // 单模式切换器：左右滑不切换内容，抽屉保持停留在标签列表
-    await actSwipe(tabSwitcher, [[280, 320], [256, 321], [195, 322]], 900)
+    // 左右滑不切换 Scope：任务视图停留在「已打开」卡片列表，抽屉也不被连带打开
+    await actSwipe(taskView, [[280, 320], [256, 321], [195, 322]], 900)
     await flushMacrotask(0)
-    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === tabSwitcher && tabSwitcher.querySelector('.helmx-tab-switcher-list') !== null)
+    assert.ok(getTaskView() === taskView && !shell.classList.contains('sidebar-open'))
+    assert.ok(taskView.querySelector('[data-task-range="open"]') !== null && taskView.querySelector('.task-view-items') !== null)
 
-    // 顶栏「活动」入口：抽屉先收起，再由 App 打开命令面板「活动」Scope，焦点落在面板输入框；空搜索 Esc 直关面板
-    await actClick(shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher [data-testid="workspace-activity-trigger"]')!)
-    await waitForCondition(() => document.querySelector('.palette-modal') !== null)
-    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && document.querySelector('.palette-modal [data-omnibox-scope="activity"][data-state="active"]') !== null)
-    assert.ok(document.activeElement === document.querySelector('.palette-modal input'))
-    await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.palette-modal') === null)
+    // 「活动」不再是二次弹窗：点击 Scope 分段在同层切到活动视图（不开命令面板、不收抽屉），再点「已打开」切回卡片列表
+    await actClick(taskView.querySelector<HTMLElement>('[data-testid="task-scope-activity"]'))
+    await waitForCondition(() => taskView.querySelector('[data-task-range="activity"]') !== null)
+    assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="open"]') === null)
+    assert.ok(document.querySelector('.palette-modal') === null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
+    assert.ok(taskView.contains(document.activeElement))
+    await actClick(taskView.querySelector<HTMLElement>('[data-testid="task-scope-open"]'))
+    await waitForCondition(() => taskView.querySelector('[data-task-range="open"]') !== null)
+    assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="activity"]') === null && taskView.querySelector('.task-view-items') !== null)
 
-    // 再经底栏「标签页」打开切换器，Esc 关闭并把焦点还给触发按钮
-    navTabsBtn.focus()
-    await actClick(navTabsBtn)
-    await actKey(shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!, 'Escape')
-    await flushMacrotask(0)
-    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && document.activeElement === navTabsBtn)
+    // Esc 关闭任务视图并把焦点还给底栏「标签页」触发按钮
+    await actKey(taskView, 'Escape')
+    await waitForCondition(() => getTaskView() === null && document.activeElement === navTabsBtn)
 
     try {
       await act(async () => { document.documentElement.setAttribute('data-helmx-keyboard-open', 'true') })
@@ -403,9 +408,9 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
       const tabBtn = container.querySelector<HTMLButtonElement>('.mobile-workspace-tab-btn')!
       tabBtn.focus()
       await actClick(tabBtn)
-      await actKey(shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!, 'Escape')
-      await flushMacrotask(0)
-      assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null && document.activeElement === tabBtn)
+      const keyboardView = getTaskView()!
+      await actKey(keyboardView, 'Escape')
+      await waitForCondition(() => getTaskView() === null && document.activeElement === tabBtn)
     } finally {
       document.documentElement.removeAttribute('data-helmx-keyboard-open')
     }
