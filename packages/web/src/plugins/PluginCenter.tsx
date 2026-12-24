@@ -97,11 +97,9 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
     togglingRef.current.add(plugin.id)
     setTogglingIds(new Set(togglingRef.current))
     const nextEnabled = targetEnabled ?? !plugin.enabled
-    const name = resolveLocalizedText(plugin.name, locale) || plugin.id
     try {
       if (nextEnabled) await pluginsApi.enable(plugin.id)
       else await pluginsApi.disable(plugin.id, options)
-      notify(pushNotice, 'success', t(nextEnabled ? 'plugins.notice.enabled' : 'plugins.notice.disabled', { name }))
     } finally {
       togglingRef.current.delete(plugin.id)
       if (ops.isMounted()) setTogglingIds(new Set(togglingRef.current))
@@ -111,6 +109,8 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   const handleListToggle = async (plugin: PluginSummary, enabled: boolean) => {
     try {
       await handleTogglePlugin(plugin, enabled)
+      const name = resolveLocalizedText(plugin.name, locale) || plugin.id
+      notify(pushNotice, 'success', t(enabled ? 'plugins.notice.enabled' : 'plugins.notice.disabled', { name }))
     } catch (err) {
       const name = resolveLocalizedText(plugin.name, locale) || plugin.id
       const detail = pluginToggleErrorText(err, t)

@@ -3,14 +3,15 @@
  * error, late-result ordering, secret-safe failures, and the user-triggered refresh. `JsonCardView` is the
  * single implementation of the card; `index.tsx` (chat code block) and the workbench panel both render it.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
+import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { Callout } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import { resolveRefreshDirective, resolveSpecAction, type ResolvedSpecDirective } from './spec-action.ts'
 import { JR_COPY, jrTr } from './copy.ts'
 import type { EvalScope } from './evaluator.ts'
-import { isSafeStateKey, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
+import { CardModalFeedbackContext, isSafeStateKey, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import {
   applyDispatchOutcome, buildInitialScope, safeActionError, scopeWith, SequenceGate, setStatus, writeState,
   type StateMap, type StatusMap,
@@ -68,7 +69,13 @@ export function JsonCardView({
   const [refreshError, setRefreshError] = useState<string | undefined>(undefined)
   const [statusMap, setStatusMap] = useState<StatusMap>({})
 
+  const inlineFeedback = useContext(CardModalFeedbackContext)
+  const [notice, setNotice] = useState<{ message: string; tone: UiNoticeLevel }>()
   const mountedRef = useRef(true)
+  const notify = useCallback((message: string, tone: UiNoticeLevel = 'info'): void => {
+    if (inlineFeedback && mountedRef.current) setNotice({ message, tone })
+    else ctx.notify(message, tone)
+  }, [ctx, inlineFeedback])
   const inflightRef = useRef(new Set<string>())
   const refreshInflightRef = useRef(false)
   const gateRef = useRef(new SequenceGate())
@@ -116,7 +123,7 @@ export function JsonCardView({
   const dispatch = useCallback(async (raw: unknown, actionScope: EvalScope, pendingKey: string, showInlineError = true): Promise<SpecActionOutcome> => {
     const live = liveRef.current
     if (live.readOnlyPreview) {
-      ctx.notify(t(JR_COPY.previewReadonly), 'info')
+      notify(t(JR_COPY.previewReadonly), 'info')
       return { ok: false, error: t(JR_COPY.previewReadonly) }
     }
     if (inflightRef.current.has(pendingKey)) return { ok: false, error: 'inflight' }
@@ -127,7 +134,7 @@ export function JsonCardView({
       if (showInlineError) fail(pendingKey, raw, actionScope, message, retainForRetry)
       else {
         if (mountedRef.current) setStatusMap((prev) => setStatus(prev, pendingKey, { pending: false, succeeded: false }))
-        ctx.notify(message, tone)
+        notify(message, tone)
       }
       return { ok: false, error: message }
     }
@@ -201,7 +208,7 @@ export function JsonCardView({
     }
     if (outcome.ok && resolved.kind === 'export' && typeof outcome.result === 'object' && outcome.result !== null) {
       const info = outcome.result as { filename: string; rowCount: number }
-      ctx.notify(jrTr(live.locale, `Exported ${info.rowCount} rows to ${info.filename}`, `已导出 ${info.rowCount} 行到 ${info.filename}`), 'success')
+      notify(jrTr(live.locale, `Exported ${info.rowCount} rows to ${info.filename}`, `已导出 ${info.rowCount} 行到 ${info.filename}`), 'success')
     }
 
     inflightRef.current.delete(pendingKey)
@@ -214,10 +221,10 @@ export function JsonCardView({
       if (next.snapshotAt !== undefined) setSnapshotAt(next.snapshotAt)
       markSucceeded(pendingKey)
       if (resolved.kind === 'action' && liveRef.current.conversationId !== undefined) {
-        ctx.notify(jrTr(liveRef.current.locale, `Action request submitted: ${resolved.actionId}`, `动作请求已提交：${resolved.actionId}`), 'info')
+        notify(jrTr(liveRef.current.locale, `Action request submitted: ${resolved.actionId}`, `动作请求已提交：${resolved.actionId}`), 'info')
       } else if (resolved.kind === 'send') {
         const current = liveRef.current
-        ctx.notify(resolved.conversationId === current.conversationId
+        notify(resolved.conversationId === current.conversationId
           ? (secret ? jrTr(current.locale, 'Card command sent', '已发送卡片指令') : jrTr(current.locale, `Card command sent: ${resolved.text}`, `已发送卡片指令：${resolved.text}`))
           : jrTr(current.locale, `Sent to conversation #${resolved.conversationId}`, `已发送到会话 #${resolved.conversationId}`), 'info')
       }
@@ -229,7 +236,7 @@ export function JsonCardView({
       return reportFailure(next.error, 'error')
     }
     return outcome
-  }, [ctx, initialStateMap, markSucceeded, fail, t])
+  }, [ctx, initialStateMap, markSucceeded, fail, notify, t])
 
   const runAction = useCallback((raw: unknown, actionScope: EvalScope, pendingKey: string, feedback?: 'inline'): void => {
     void dispatch(raw, actionScope, pendingKey, feedback === 'inline')
@@ -247,7 +254,7 @@ export function JsonCardView({
   const refresh = useCallback(async (): Promise<boolean> => {
     // Read-only preview: the workbench toolbar calls this handle directly (bypassing the primitives' disabled UI),
     // so this is the runtime gate's real entry point. Refuse with the same notice `dispatch` uses — never silent.
-    if (liveRef.current.readOnlyPreview) { ctx.notify(t(JR_COPY.previewReadonly), 'info'); return false }
+    if (liveRef.current.readOnlyPreview) { notify(t(JR_COPY.previewReadonly), 'info'); return false }
     if (refreshInflightRef.current) return false
     const resolved = resolveRefreshDirective(spec['refresh'], scope, locale)
     if (resolved === null || resolved.kind === 'invalid') return false
@@ -285,7 +292,7 @@ export function JsonCardView({
       refreshInflightRef.current = false
       if (mountedRef.current) setRefreshing(false)
     }
-  }, [ctx, locale, conversationId, scope, spec, initialStateMap])
+  }, [ctx, locale, conversationId, scope, spec, initialStateMap, notify, t])
 
   const refreshAvailable = useMemo(() => {
     const resolved = resolveRefreshDirective(spec['refresh'], scope, locale)
@@ -327,9 +334,9 @@ export function JsonCardView({
         setState(written.state)
         return true
       },
-      notify: (message, tone) => ctx.notify(message, tone),
+      notify,
     }
-  }, [scope, locale, conversationId, readOnlyPreview, refreshing, snapshotAt, statusMap, runAction, dispatch, retryActionFor, ctx])
+  }, [scope, locale, conversationId, readOnlyPreview, refreshing, snapshotAt, statusMap, runAction, dispatch, retryActionFor, notify])
   renderCtxRef.current = renderCtx
 
   if (normalized.root === null) return null
@@ -340,6 +347,9 @@ export function JsonCardView({
 
   return (
     <div className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'} data-jr-refreshing={refreshing ? 'true' : undefined}>
+      {notice && <Callout tone={notice.tone === 'error' ? 'err' : notice.tone === 'warning' ? 'warn' : notice.tone === 'success' ? 'ok' : 'info'}>
+        <span role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.message}</span>
+      </Callout>}
       {refreshError !== undefined ? (
         <Callout tone="err" title={jrTr(locale, 'Refresh failed', '刷新失败')}><span>{refreshError}</span></Callout>
       ) : null}

@@ -1,6 +1,6 @@
 /** State, dialog routing, and actions model for the `builtin:tiers` manager screen (Fast Refresh friendly). */
 import { useMemo, useState } from 'react'
-import type { ScreenProps, UiNoticeLevel } from '@helmx/protocol/browser'
+import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   useHostModels, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale,
   usePluginTranslator, useScreenDialog,
@@ -75,7 +75,6 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     loading: rawDoc === undefined,
     locale,
     actions,
-    notify: (message: string, tone: UiNoticeLevel, body?: string) => ctx.notify(message, tone, { body }),
     parsed,
     tierItems,
     filteredItems,

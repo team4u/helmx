@@ -71,7 +71,7 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                     <Checkbox checked={!parsed.hasSlots && starter.autoSend === true} disabled={disabled || parsed.hasSlots} label={t('profiles.drawer.starters.autoSend')} title={t(parsed.hasSlots ? 'profiles.drawer.starters.autoSendDisabledSlots' : 'profiles.drawer.starters.autoSendHint')} onChange={(c) => patchStarter(starter.key, { autoSend: c ? true : undefined })} />
                     <div className="profile-starter-model flex-row">
                       <label className="profile-starter-model-label text-muted nowrap" htmlFor={`starter-model-${starter.key}`}>{t('profiles.drawer.starters.modelLabel')}</label>
-                      <CenterModelPicker
+                      <CenterModelPicker inlineFeedback
                         size="sm" buttonId={`starter-model-${starter.key}`} ariaLabel={t('profiles.drawer.starters.modelLabel')}
                         placeholder={t('profiles.drawer.starters.modelDefault')} model={starter.model ?? ''} thinkingLevel={starter.thinkingLevel}
                         presetScopeMode={{ scope: starter.modelScope ?? 'nextTurn', onScopeChange: (modelScope) => patchStarter(starter.key, { modelScope }) }}

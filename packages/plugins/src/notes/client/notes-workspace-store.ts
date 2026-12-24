@@ -73,10 +73,7 @@ import {
   notesNoteMovedNotice,
   notesNoteRenamedNotice,
   notesSavedNotice,
-  notesVaultAutoCommitNotice,
   notesVaultLinkedNotice,
-  notesVaultRenamedNotice,
-  notesVaultUnlinkedNotice,
 } from './copy.ts'
 import { buildCopyableNoteMarkdown, validateClientNoteTitle, type NoteTitleValidationError } from './note-title.ts'
 import {
@@ -118,7 +115,7 @@ interface TitleRenameOptions {
 interface HistoryState {
   gitAvailable: boolean; canInitGit: boolean; initializingGit: boolean
   entries: NoteHistoryEntry[]; selectedRev: string | null; selectedContent: string | null
-  loadingHistory: boolean; loadingRevision: boolean; restoring: boolean; error: string | null
+  loadingHistory: boolean; loadingRevision: boolean; restoring: boolean; error: string | null; notice?: string
 }
 
 export interface NotesWorkspaceState {
@@ -549,24 +546,20 @@ export class NotesWorkspaceStore {
   renameVault = async (id: string, label: string): Promise<NotesVaultInfo> => {
     const updated = (await this.host.ctx.callAction('update_vault', { id, label })) as NotesVaultInfo
     await this.fetchVaults({ force: true })
-    if (this.mounted) this.host.ctx.notify(notesVaultRenamedNotice(updated.label, this.host.locale), 'success')
     return updated
   }
 
   setVaultAutoCommit = async (id: string, autoCommit: boolean): Promise<NotesVaultInfo> => {
     const updated = (await this.host.ctx.callAction('update_vault', { id, autoCommit })) as NotesVaultInfo
     await this.fetchVaults({ force: true })
-    if (this.mounted) this.host.ctx.notify(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, this.host.locale), 'success')
     return updated
   }
 
   removeVault = async (id: string): Promise<void> => {
-    const existing = this.host.vaults.find((v) => v.id === id)
     await this.host.ctx.callAction('remove_vault', { id })
     invalidateNotesVaultIndex(id)
     if (this.host.activeVaultId === id) this.selectVault(NOTES_DEFAULT_VAULT_ID)
     await this.fetchVaults({ force: true })
-    if (this.mounted) this.host.ctx.notify(notesVaultUnlinkedNotice(existing?.label ?? id, this.host.locale), 'success')
   }
 
   setQuery = (nextQuery: string): void => {
@@ -1231,7 +1224,7 @@ export class NotesWorkspaceStore {
   }
 
   // --- Folder CRUD & Sidebar Note Move/Rename ---
-  createFolder = async (folderPath: string): Promise<CreateFolderResult> => {
+  createFolder = async (folderPath: string, { announce = true } = {}): Promise<CreateFolderResult> => {
     const targetVaultId = this.host.activeVaultId
     const normalized = normalizeFolderParam(folderPath)
     const res = (await this.host.ctx.callAction('create_folder', { ...vaultActionParam(targetVaultId), path: normalized })) as CreateFolderResult
@@ -1239,7 +1232,7 @@ export class NotesWorkspaceStore {
     const createdPath = typeof res?.path === 'string' && res.path ? res.path : normalized
     this.expandDirAndAncestors(createdPath)
     this.refreshVaultIndex(targetVaultId)
-    this.host.ctx.notify(notesFolderCreatedNotice(createdPath, this.host.locale), 'success')
+    if (announce) this.host.ctx.notify(notesFolderCreatedNotice(createdPath, this.host.locale), 'success')
     return res
   }
 
@@ -1371,13 +1364,13 @@ export class NotesWorkspaceStore {
     }
   }
 
-  openHistoryForTab = async (key: string): Promise<void> => {
+  openHistoryForTab = async (key: string, notice?: string): Promise<void> => {
     const doc = this.resources(key)
     const session = this.getSession(key)
     if (!doc || !session) return
     const reqId = ++doc.historySeq
     doc.revisionSeq += 1
-    this.setState({ history: { ...INITIAL_HISTORY, loadingHistory: true } })
+    this.setState({ history: { ...INITIAL_HISTORY, loadingHistory: true, notice } })
     try {
       const result = await this.host.ctx.callAction('history', { ...vaultActionParam(session.vaultId), path: session.path, limit: 50 }) as NoteHistoryResult
       if (this.document !== doc || doc.historySeq !== reqId) return
@@ -1405,8 +1398,7 @@ export class NotesWorkspaceStore {
     this.patchHistory({ initializingGit: true, error: null })
     try {
       await this.host.ctx.callAction('init_git', vaultActionParam(session.vaultId))
-      if (this.mounted) this.host.ctx.notify(notesGitInitializedNotice(this.host.locale), 'success')
-      if (this.document === doc && doc.historySeq === reqId) await this.openHistoryForTab(session.key)
+      if (this.document === doc && doc.historySeq === reqId) await this.openHistoryForTab(session.key, notesGitInitializedNotice(this.host.locale))
     } catch (err) {
       if (this.document === doc && doc.historySeq === reqId) this.patchHistory({ error: err instanceof Error ? err.message : String(err), initializingGit: false })
     }

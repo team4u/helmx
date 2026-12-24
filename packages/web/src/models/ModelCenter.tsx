@@ -44,6 +44,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
 
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])
   const [savedDefaultOverride, setSavedDefaultOverride] = useState<DefaultModelInfo | null>(null)
+  const [createdGateway, setCreatedGateway] = useState<{ id: string; message: string } | null>(null)
   const [refreshingCatalog, setRefreshingCatalog] = useState(false)
   useEffect(() => { setSavedDefaultOverride(null) }, [modelDefaults])
 
@@ -130,7 +131,6 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
       await assetsApi.setModelFilter({ provider: providerId, disabledModels: data.models.filter((m) => !m.enabled).map((m) => m.id) })
     }
     await refreshAssets?.()
-    notify(pushNotice, 'success', t('models.notice.providerUpdated', { name: data.label || provider?.name || providerId }))
   }
 
   const handleCreateCustomGateway = async (input: CustomGatewayCreateInput) => {
@@ -138,7 +138,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
     await coreRpc.call('providers.set', { providers: [...(storeProviders ?? []), next] })
     if (input.apiKey) await assetsApi.setCredential(input.id, input.apiKey)
     await refreshAssets?.()
-    notify(pushNotice, 'success', t('models.notice.customCreated', { name: input.label || input.id }))
+    setCreatedGateway({ id: input.id, message: t('models.notice.customCreated', { name: input.label || input.id }) })
     nav.select(input.id)
   }
 
@@ -190,7 +190,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
         </Stack>
       }
       overlays={
-        <ModelDetailDialog provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDialogOpen} onClose={nav.close} inline={inlineDialog} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
+        <ModelDetailDialog provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDialogOpen} initialSuccess={createdGateway?.id === nav.selectedId ? createdGateway?.message : undefined} onClose={() => { setCreatedGateway(null); nav.close() }} inline={inlineDialog} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
       }
       customBody={!isProvidersTab ? <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsQuery} onResetSearch={() => setDefaultsQuery('')} /> : undefined}
       items={filteredProviders} getItemKey={(p) => p.id}

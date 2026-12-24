@@ -207,8 +207,8 @@ test('PluginCenter 启停按错误码反馈，列表通知和详情确认各自�
     disableError = undefined
     await actClick(buttonByText(host, 'Disable plugin')!)
     assert.ok(host.querySelector('.callout-error') === null)
-    const success = store.getNotices().at(-1)
-    assert.deepEqual([success?.level, success?.title, success?.body], ['success', 'Disabled Active', undefined])
+    assert.equal(host.querySelector('[role="dialog"] [role="status"]')?.textContent, 'Disabled Active')
+    assert.equal(store.getNotices().length, 3)
   }))
 })
 

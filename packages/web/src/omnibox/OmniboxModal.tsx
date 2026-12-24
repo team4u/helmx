@@ -3,6 +3,7 @@ import {
   Button, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal,
   DialogTitle, EmptyState, HelmxIcon, LoadingState, usePersistedState,
 } from '@helmx/ui'
+import { StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
@@ -262,7 +263,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     if (isAltLetterKey(e, 'c') && canFilterToSurface) { e.preventDefault(); if (contextOnly) handleClearContextOnly(); else handleEnableContextOnly(); return }
     if (isAltLetterKey(e, 'p')) { e.preventDefault(); if (selectedRow && canPreviewOmniboxItem(selectedRow)) { setPreviewCmd(null); setItemPreviewOpen((p) => !p) }; return }
     if ((e.key === 'F2' && isPlainKey(e)) || isAltLetterKey(e, 'r')) { if (selectedRow?.conv) { e.preventDefault(); handleStartRename(selectedRow) }; return }
-    if (isAltShiftActivityKey(e)) { e.preventDefault(); if (effectiveScope === 'activity') onClose(); else { setPreviewCmd(null); handleSelectScope('activity') }; return }
+    if (isAltShiftActivityKey(e)) { e.preventDefault(); if (effectiveScope === 'activity') close(); else { setPreviewCmd(null); handleSelectScope('activity') }; return }
     if (isAltLetterKey(e, 'm')) { e.preventDefault(); if (selectedRow && resolveOmniboxItemDismissAction(selectedRow)) void catalog.dismissItemIndicatorFromOmnibox(selectedRow); return }
     if (isAltCloseTabKey(e)) { e.preventDefault(); if (selectedRow?.workspaceTabClosable && selectedRow.workspaceTabKey) catalog.closeWorkspaceTabFromOmnibox(selectedRow.workspaceTabKey); return }
     if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && search.query === '' && contextOnly) { e.preventDefault(); handleClearContextOnly(); return }
@@ -342,7 +343,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
 
   return (
     <>
-      <Dialog open={pendingConfirmAction === null} onOpenChange={(open) => { if (!open && pendingConfirmAction === null) onClose() }}>
+      <Dialog open={pendingConfirmAction === null} onOpenChange={(open) => { if (!open && pendingConfirmAction === null) close() }}>
         <DialogPortal>
           <DialogOverlay className="helmx-modal-backdrop palette-backdrop">
             <DialogContent
@@ -378,6 +379,17 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                 onToggleItemPreview={() => { setPreviewCmd(null); setItemPreviewOpen((prev) => !prev) }}
               />
 
+              {catalog.feedback && (
+                <div className="palette-status-notice">
+                  <StatusCallout
+                    tone={catalog.feedback.level === 'error' ? 'err' : catalog.feedback.level === 'warning' ? 'warn' : catalog.feedback.level === 'success' ? 'ok' : 'info'}
+                    role={catalog.feedback.level === 'error' ? 'alert' : 'status'} breakWord
+                    action={catalog.feedback.action && <Button size="xs" onClick={() => void catalog.feedback?.action?.onAction()}>{catalog.feedback.action.label}</Button>}
+                  >
+                    {catalog.feedback.title}{catalog.feedback.body && <span className="block">{catalog.feedback.body}</span>}
+                  </StatusCallout>
+                </div>
+              )}
               <div className={`omnibox-split-body${showItemPreview ? ' has-preview' : ''}`}>
                 <div className="helmx-modal-body palette-body" ref={listRef}>
                   {previewCmd && (

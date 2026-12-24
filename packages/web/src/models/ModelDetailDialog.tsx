@@ -6,7 +6,7 @@ import {
   HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { notify, useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
+import { useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -30,7 +30,7 @@ export interface CustomGatewayCreateInput {
 }
 export interface ModelDetailDialogProps {
   provider: ProviderItem | null; isNewCustom?: boolean; existingProviderIds?: ReadonlyArray<string>
-  open: boolean; onClose: () => void; inline?: boolean; availableModels?: ModelDescriptor[]
+  initialSuccess?: string; open: boolean; onClose: () => void; inline?: boolean; availableModels?: ModelDescriptor[]
   onSave?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
   onCreateCustomGateway?: (input: CustomGatewayCreateInput) => Promise<void> | void
   onDeleteCustomGateway?: (providerId: string) => Promise<void> | void
@@ -48,11 +48,11 @@ type ProviderOpKind = 'test' | 'refresh' | 'del' | 'save' | 'default'
 type ProviderBusyFlag = 'testing' | 'refreshingCatalog' | 'deleting' | 'saving' | 'settingDefault'
 interface ProviderAsyncState {
   testing: boolean; refreshingCatalog: boolean; saving: boolean; deleting: boolean; settingDefault: boolean
-  testResult: ProviderTestResult | null; saveError: string | null
+  testResult: ProviderTestResult | null; saveError: string | null; success: string | null
 }
 const INITIAL_ASYNC: ProviderAsyncState = {
   testing: false, refreshingCatalog: false, saving: false, deleting: false, settingDefault: false,
-  testResult: null, saveError: null,
+  testResult: null, saveError: null, success: null,
 }
 
 const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): ProviderDraft =>
@@ -65,7 +65,7 @@ const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): Pr
       }
 
 export function ModelDetailDialog({
-  provider, isNewCustom = false, existingProviderIds = [], open, onClose, inline = false,
+  provider, isNewCustom = false, existingProviderIds = [], initialSuccess, open, onClose, inline = false,
   availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection, navigate,
 }: ModelDetailDialogProps): React.JSX.Element {
   const storeModels = useOptionalModels()
@@ -92,18 +92,18 @@ export function ModelDetailDialog({
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
   useEffect(() => {
-    ops.invalidate(); setConfirmDialog('none'); setAsyncState(INITIAL_ASYNC); setSubmitAttempted(false); setSelectedDefaultId('')
+    ops.invalidate(); setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
     if (!open) return
     setDraft(toInitialDraft(providerRef.current, isNewCustom))
     setCatalogView({ filter: '', expanded: false })
-  }, [open, provider?.id, isNewCustom, ops])
+  }, [open, provider?.id, isNewCustom, initialSuccess, ops])
 
   const runOp = useCallback(async (
     kind: ProviderOpKind, busy: ProviderBusyFlag,
     task: (isCurrent: () => boolean) => Promise<void>, extra?: Partial<ProviderAsyncState>,
   ): Promise<boolean> => {
     const isCurrent = ops.begin(kind)
-    setAsyncState((p) => ({ ...p, ...extra, [busy]: true, saveError: null }))
+    setAsyncState((p) => ({ ...p, ...extra, [busy]: true, saveError: null, success: null }))
     let ok = false
     try { await task(isCurrent); ok = isCurrent() }
     catch (err) { if (isCurrent()) setAsyncState((p) => ({ ...p, saveError: errorText(err) })) }
@@ -174,8 +174,8 @@ export function ModelDetailDialog({
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
         if (!isCurrent()) return
         await actions?.refreshAssets?.()
-        if (isCurrent()) notify(actions?.pushNotice, 'success', t('models.notice.providerUpdated', { name: provider.name }))
-      }
+      } else return
+      if (isCurrent()) setAsyncState((p) => ({ ...p, success: t('models.notice.providerUpdated', { name: (provider.custom && draft.customLabel.trim()) || provider.name || provider.id }) }))
     })
   }
 
@@ -192,7 +192,7 @@ export function ModelDetailDialog({
       patchDraft({ apiKey: '' })
       await actions?.refreshAssets?.()
       if (!isCurrent()) return
-      notify(actions?.pushNotice, 'success', t('models.notice.secretDeleted', { name: provider.name }))
+      setAsyncState((p) => ({ ...p, success: t('models.notice.secretDeleted', { name: provider.name }) }))
       setConfirmDialog('none')
     })
   }
@@ -206,7 +206,7 @@ export function ModelDetailDialog({
       if (!isCurrent()) return
       const err = res.errors?.[provider.id]
       if (err || res.aborted) setAsyncState((p) => ({ ...p, saveError: err || t('models.refresh.cancelled') }))
-      else notify(actions?.pushNotice, 'success', t('models.notice.catalogResynced', { name: provider.name }))
+      else setAsyncState((p) => ({ ...p, success: t('models.notice.catalogResynced', { name: provider.name }) }))
     })
   }
 
@@ -252,6 +252,7 @@ export function ModelDetailDialog({
         footer={
           <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
             <div className="flex-1">
+              {asyncState.success && !asyncState.saveError && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>}
               {asyncState.saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>}
             </div>
             <Button variant="primary" size="sm" icon="check" pending={asyncState.saving} onClick={handleSaveProvider} disabled={!isNewCustom && !provider}>
@@ -405,7 +406,7 @@ export function ModelDetailDialog({
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
                               if (!isCurrent()) return
                               await actions?.refreshAssets?.()
-                              if (isCurrent()) notify(actions?.pushNotice, 'success', t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
+                              if (isCurrent()) setAsyncState((p) => ({ ...p, success: t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }) }))
                             })}>
                             {t('models.drawer.setDefaultAction')}
                           </Button>

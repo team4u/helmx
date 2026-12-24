@@ -61,11 +61,11 @@ function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
 export interface TriggerDetailDialogProps {
   cronJob?: CronJobRow; webhook?: WebhookRow; conversations: ReadonlyArray<ConversationSummary>
   runs?: ReadonlyArray<ConversationSummary>; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
-  onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
+  notice?: string; onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
 export function TriggerDetailDialog({
-  cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, onTrigger, onClose, onRequestDelete,
+  cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, notice, onTrigger, onClose, onRequestDelete,
 }: TriggerDetailDialogProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -115,7 +115,8 @@ export function TriggerDetailDialog({
         ) : undefined
       }
     >
-      {error !== undefined ? <Callout tone="err"><span className="callout-text">{error}</span></Callout> : null}
+      {error !== undefined ? <Callout tone="err"><span className="callout-text" role="alert">{error}</span></Callout> :
+        notice !== undefined ? <Callout><span role="status">{notice}</span></Callout> : null}
 
       {cronJob ? (
         <>

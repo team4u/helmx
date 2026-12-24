@@ -193,13 +193,17 @@ describe('notes-hub-widgets', () => {
       await withMountedRoot(e(PluginClientContext.Provider, { value: baseCtx }, e(mods.PreviewSaveToNotesButton, { ...baseArt, ...ov })), ({ host }) => assert.ok(host.querySelector('[data-notes-preview-save="true"]') === null))
     }
 
-    await withMountedRoot(e(PluginClientContext.Provider, { value: baseCtx }, e(mods.PreviewSaveToNotesButton, { ...baseArt, source: { kind: 'artifact', artifactId: 'art-plan', conversationId: 7 }, name: 'plan.md' })), async ({ host, rerender }) => {
+    const feedback: Array<{ message: string; tone: string }> = []
+    const onFeedback: NonNullable<PreviewToolbarSlotProps['onFeedback']> = (message, tone) => feedback.push({ message, tone })
+    await withMountedRoot(e(PluginClientContext.Provider, { value: baseCtx }, e(mods.PreviewSaveToNotesButton, { ...baseArt, onFeedback, source: { kind: 'artifact', artifactId: 'art-plan', conversationId: 7 }, name: 'plan.md' })), async ({ host, rerender }) => {
       await flushMacrotask()
       const saveBtn = host.querySelector<HTMLButtonElement>('[data-notes-preview-save="true"]')!
       assert.match(saveBtn.textContent ?? '', /转为笔记/); assert.ok(!EMOJI_RE.test(saveBtn.textContent ?? ''))
       await actClick(saveBtn); await flushMacrotask()
       assert.deepEqual(baseCtx.actionCalls.find((c) => c.actionId === 'import')?.input, { artifactId: 'art-plan', conversationId: 7 })
-      assert.ok(baseCtx.notifyCalls[0]!.tone === 'success' && baseCtx.notifyCalls[0]!.message.includes('inbox/2026-12/plan.md'))
+      assert.equal(feedback[0]?.tone, 'success')
+      assert.match(feedback[0]?.message ?? '', /inbox\/2026-12\/plan\.md/)
+      assert.deepEqual(baseCtx.notifyCalls, [])
       await actClick(host.querySelector<HTMLButtonElement>('[data-notes-preview-open="true"]'))
       assert.deepEqual(baseCtx.openScreenCalls.map((c) => c.target), ['screen:builtin:notes/library?path=inbox%2F2026-12%2Fplan.md'])
 
