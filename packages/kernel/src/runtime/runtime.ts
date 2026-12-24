@@ -225,7 +225,7 @@ export class KernelRuntime {
       isDisabled: (providerId, modelId) => this.models.isModelDisabled(providerId, modelId),
       emitDiagnostic: this.init.emitDiagnostic,
     }))
-    this.init.setAutoCompactionDisabledModelsResolver(() => this.models.listAutoCompactionDisabledModelRefs())
+    this.init.setCompactionSettingsResolver(() => this.models.compactionSettings())
     this.init.setEnvResolver((target) => {
       const conversationId = target.conversationId as number
       if (this.store.isDeleted(conversationId)) throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })

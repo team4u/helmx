@@ -7,6 +7,7 @@ import {
   Harness,
   ROOT_CONVERSATION_ID,
   createRegistry,
+  type CompactionSettings,
   type EnvTarget as HarnessEnvTarget,
   type Registry,
   type SessionEnd,
@@ -81,7 +82,7 @@ export interface BootstrappedKernelContext {
   emitDiagnostic: KernelDiagnosticEmitter
   setModels(m: Models): void
   setCompactionModelResolver(fn: () => CompactionModelResolution): void
-  setAutoCompactionDisabledModelsResolver(fn: () => readonly string[]): void
+  setCompactionSettingsResolver(fn: () => CompactionSettings): void
   setStreamObserver(observer: ModelStreamObserver): void
   setEnvResolver(fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>): void
   redactReport(fn: (text: string) => string): void
@@ -165,7 +166,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     const registry = createRegistry()
     const modelsSlot = { current: modelsInstance }
     const compactionSlot: { current: () => CompactionModelResolution } = { current: () => ({ model: undefined, isDisabled: () => false }) }
-    const autoCompactionDisabledSlot: { current: () => readonly string[] } = { current: () => [] }
+    const compactionSettingsSlot: { current: () => CompactionSettings } = { current: () => ({}) }
     const compactionCache = new WeakMap<Models, Models>()
     const streamObserverSlot: { current?: ModelStreamObserver } = {}
     const streamCache = new WeakMap<Models, Models>()
@@ -183,12 +184,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
           ),
         env: (target, context) => envResolverSlot.current(target, context),
         registry,
-        settings: () => {
-          const disabledRefs = autoCompactionDisabledSlot.current()
-          if (disabledRefs.length === 0) return { followUpMode: 'all', steeringMode: 'all' }
-          const modelOverrides = Object.fromEntries(disabledRefs.map((ref) => [ref, { enabled: false as const }]))
-          return { followUpMode: 'all', steeringMode: 'all', compaction: { modelOverrides } }
-        },
+        settings: () => ({ followUpMode: 'all', steeringMode: 'all', compaction: compactionSettingsSlot.current() }),
         onReport: (report) => {
           const description =
             report.kind === 'extension_error' ? `extension_error(${report.extension ?? 'unknown'})`
@@ -231,7 +227,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       emitDiagnostic,
       setModels: (m) => { modelsSlot.current = m },
       setCompactionModelResolver: (fn) => { compactionSlot.current = fn },
-      setAutoCompactionDisabledModelsResolver: (fn) => { autoCompactionDisabledSlot.current = fn },
+      setCompactionSettingsResolver: (fn) => { compactionSettingsSlot.current = fn },
       setStreamObserver: (o) => { streamObserverSlot.current = o },
       setEnvResolver: (fn) => { envResolverSlot.current = fn },
       redactReport: (fn) => { redactSlot.current = fn },

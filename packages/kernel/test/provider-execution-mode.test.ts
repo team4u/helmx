@@ -18,7 +18,7 @@ import {
 } from '@helmx/protocol'
 import type { HelmxModelSourceMeta } from '../src/runtime/models.js'
 import { assertRejectsCode, useTempDir } from './helpers.js'
-import { makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
+import { extractContentText, makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 const openBare = (t: TestContext, dir?: string) => openTestRuntime(t, { dir, useFaux: false, autoResume: false })
@@ -205,6 +205,29 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     const noCompactId = await runThree('no auto compact conv', 'no-compact/agent-1')
     assert.deepEqual(noCompact, { streamCalls: 3, compactionCalls: 0 })
     assert.equal((await kernel.conversations.getConversationDetail(noCompactId, { limit: 100 })).entries.some((e) => e.kind === 'pi.compaction'), false)
+  })
+
+  it('blocks generation for native compaction at 470k tokens in a 500k window', async (t) => {
+    const kernel = await openBare(t)
+    const calls: string[] = []
+    const model = makeCustomModel('long', 'chat', { contextWindow: 500_000, maxTokens: 128_000 })
+    const provider = makeTestProvider('long', [model], (m, ctx, opts) => {
+      if (opts?.cacheRetention === 'none') {
+        calls.push('summary')
+        return emitReplyStream(m.provider, m.id, 'summary-marker')
+      }
+      const hasSummary = ctx.messages.some((msg) => extractContentText(msg.content).includes('summary-marker'))
+      calls.push(hasSummary ? 'reply after summary' : 'reply')
+      return emitReplyStream(m.provider, m.id, 'ok', { inputTokens: calls.length === 2 ? 470_000 : 100 })
+    })
+    await kernel.models.registerRuntimeProvider(provider)
+    await kernel.start()
+    const conv = await kernel.conversations.createConversation({ model: 'long/chat' })
+    for (const input of ['first turn', 'recent text '.repeat(8_000), 'continue']) {
+      await kernel.conversations.submitInput(conv.id, input)
+      await kernel.conversations.waitForIdle(conv.id)
+    }
+    assert.deepEqual(calls, ['reply', 'reply', 'summary', 'reply after summary'])
   })
 
   it('populates read-only TurnRequestContext for turns, stays undefined for stateless calls', async (t) => {

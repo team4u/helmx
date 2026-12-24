@@ -237,9 +237,29 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     assert.ok(!final.entries.some((e) => e.kind === 'pi.compaction') && !notices.some((n) => n.title === 'Current context does not need compaction'))
   })
 
+  it.for([
+    { contextWindow: 128_000, expected: 13_107 },
+    { contextWindow: 500_000, expected: 26_214 },
+    { contextWindow: 1_000_000, expected: 26_214 },
+  ])('sizes the native summary budget for a $contextWindow token window', async ({ contextWindow, expected }, t) => {
+    const k = await openTestRuntime(t, {
+      fauxOptions: { models: [{ id: 'faux-1', contextWindow, maxTokens: 128_000 }] },
+      externalSkillRoots: [],
+    })
+    await seedLargeContext(k, k.__faux)
+    const budgets: Array<number | undefined> = []
+    k.__faux.setResponses([async (_ctx, opts) => {
+      budgets.push(opts?.maxTokens)
+      return fauxAssistantMessage('summary')
+    }])
+    await k.conversations.compactConversation(1)
+    await k.conversations.waitForIdle(1)
+    assert.deepEqual(budgets, [expected])
+  })
+
   it('uses global compactionModel & compactionThinkingLevel across restarts; no silent fallback', async (t) => {
     const dir = useTempDir(t, 'helmx-compact-global-model-')
-    const fauxOptions = { models: [{ id: 'faux-1', reasoning: true, maxTokens: 16_384, contextWindow: 128_000 }, { id: 'faux-2', reasoning: true, maxTokens: 2_048, contextWindow: 128_000 }] }
+    const fauxOptions = { models: [{ id: 'faux-1', reasoning: true, maxTokens: 128_000, contextWindow: 500_000 }, { id: 'faux-2', reasoning: true, maxTokens: 2_048, contextWindow: 128_000 }] }
     const seen: Array<{ modelId: string; maxTokens?: number; reasoning?: unknown }> = []
 
     const k1 = await openRuntime(dir, { fauxOptions, externalSkillRoots: [] })

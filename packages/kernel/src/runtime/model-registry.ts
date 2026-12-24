@@ -6,6 +6,7 @@ import type { ModelsStore } from '@earendil-works/pi-ai'
 import type { Models, Provider } from '@earendil-works/pi-ai/models'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
+import type { CompactionPolicy, CompactionSettings } from '@earendil-works/pi-durable'
 import {
   HelmxError,
   MODEL_TIERS_CAPABILITY_ID,
@@ -38,7 +39,7 @@ import {
   type ModelDefaultsSnapshot,
 } from './model-config-helpers.js'
 import { probeProviderConnection } from './model-connection-test.js'
-import { buildModels, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
+import { buildModels, knownContextWindowOf, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
 
 export type { ModelDefaultsSnapshot, ResolvedModelRef }
 
@@ -98,6 +99,7 @@ export class ModelRegistry {
   private modelsRefreshAbort: AbortController | undefined
   private modelsGeneration = 0
   private alignmentEpochValue = 0
+  private compactionCache?: { epoch: number; settings: CompactionSettings }
   readonly apiKeyCache: Record<string, string> = {}
   private modelsCurrent: Models
   defaultModel: string | undefined
@@ -302,6 +304,22 @@ export class ModelRegistry {
       for (const m of this.modelsCurrent.getModels(id)) refs.push(`${id}/${m.id}`)
     }
     return refs
+  }
+
+  compactionSettings(): CompactionSettings {
+    // Harness reads settings on every task phase. Rebuild only when the catalog changes.
+    if (this.compactionCache?.epoch === this.alignmentEpoch) return this.compactionCache.settings
+    const modelOverrides: Record<string, Partial<CompactionPolicy>> = {}
+    for (const model of this.modelsCurrent.getModels()) {
+      // PI also uses 80% of the reserve for summaries. Keep native thresholds on smaller windows.
+      if ((knownContextWindowOf(model) ?? 0) >= 500_000) {
+        modelOverrides[`${model.provider}/${model.id}`] = { reserveTokens: 32_768 }
+      }
+    }
+    for (const ref of this.listAutoCompactionDisabledModelRefs()) modelOverrides[ref] = { ...modelOverrides[ref], enabled: false }
+    const settings = { modelOverrides }
+    this.compactionCache = { epoch: this.alignmentEpoch, settings }
+    return settings
   }
 
   async listModels(): Promise<ModelCatalog> {
