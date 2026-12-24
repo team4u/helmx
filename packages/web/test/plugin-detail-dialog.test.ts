@@ -66,7 +66,7 @@ test('PluginDetailDialog：SSR 元信息、能力清单、open=false、无图标
   assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:unspecified-icon', name: '自定义扩展插件', icon: undefined }) }), [/自定义扩展插件/, /custom:unspecified-icon/, /helmx-modal-title-col/, /helmx-modal-meta/, /btn-icon-sm/])
 
   const splitStore = makeTestStore({ uiContributions: [{ pluginId: 'custom:demo', surface: 'screen', spec: { id: 'main', label: '主视图', title: '主视图', client: { module: 'index.tsx', export: 'Main' } } }] })
-  assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:demo', enabled: true }) }, splitStore), [/split-toggle-btn plugin-dialog-split-btn/, /Open in split/])
+  assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:demo', enabled: true }) }, splitStore), [/plugin-screen-more-btn/, /More view actions/])
 
   const brokenHtml = renderDrawerHtml({ plugin: makePlugin({ id: 'external:broken', name: '损坏插件', enabled: false, status: 'failed', error: { code: 'plugin_load_failed', message: '入口文件 index.ts 转译失败：SyntaxError: Unexpected token', stage: 'load' } }) })
   assertMatches(brokenHtml, [/badge badge-err/, /<span>Error<\/span>/, /callout callout-error/, /Failure stage: Module loading \(load\) · Error code:/, /plugin_load_failed/, /入口文件 index\.ts 转译失败/])

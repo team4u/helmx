@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
   DropdownMenu,
@@ -15,7 +15,7 @@ import { resolveRightWorkbenchPanelIcon } from '../conversation/right-stage-view
 import { useWorkbenchTabs } from '../conversation/workbench-hooks.js'
 import type { WorkbenchTab } from '../conversation/workbench-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { activeRightStageFrame, rightStageFrameKey } from '../lib/right-stage-model.js'
+import { rightStageFrameKey } from '../lib/right-stage-model.js'
 import {
   useConversationDetail,
   useConversations,
@@ -29,8 +29,7 @@ import {
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
-import { PaneTargetMenuItems } from './PanePicker.js'
-import { isPaneGroupTab, isPaneTarget, paneLabel, PaneActionsContext, scopedRightPaneTarget, splitPaneTargets, workspacePaneTarget } from './pane-actions.js'
+import { isPaneGroupTab } from './pane-actions.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from './rail-views-preference.js'
 
 export interface SplitOpenMenuProps {
@@ -53,7 +52,7 @@ export function SplitOpenMenu({
   availableWorkbenchTabs: providedTabs,
   openWorkbenchTabIds: providedOpenIds,
   onOpenWorkbenchTab,
-  triggerIcon = 'layers',
+  triggerIcon = 'panel-right',
   triggerLabel,
   triggerTooltip,
   triggerClassName,
@@ -61,9 +60,8 @@ export function SplitOpenMenu({
   testId,
 }: SplitOpenMenuProps): ReactNode {
   const { locale, t } = useWebLocale()
-  const { primaryTarget, rightOpen } = useLocationTargets()
+  const { primaryTarget } = useLocationTargets()
   const workspace = useWorkspaceTabs()
-  const paneActions = useContext(PaneActionsContext)
   const groupActive = isPaneGroupTab(workspace.strip.activeKey)
   const rightStage = useRightStage()
   const conversations = useConversations()
@@ -139,11 +137,6 @@ export function SplitOpenMenu({
   }
 
   if (groupActive) return null
-  const activeRight = rightOpen ? activeRightStageFrame(rightStage) : undefined
-  const target = activeRight ? scopedRightPaneTarget(activeRight, convId) : workspacePaneTarget(workspace, workspace.strip.activeKey)
-  const convertTargets = paneActions && rightOpen ? splitPaneTargets(workspace, rightStage, groupedUi.screens, convId) : []
-  const closeMenu = () => setOpen(false)
-
   return (
     <DropdownMenu open={visible && open} onOpenChange={setOpen}>
       <Tooltip content={triggerTooltip ?? triggerLabel} side="bottom">
@@ -180,7 +173,7 @@ export function SplitOpenMenu({
           {showWb && showViews && <DropdownMenuSeparator />}
           {showViews && (
             <>
-              <DropdownMenuLabel>{t('common.views')}</DropdownMenuLabel>
+              <DropdownMenuLabel>{t('conv.rightStage.pages')}</DropdownMenuLabel>
               {viewItems.map((e) => (
                 <DropdownMenuItem
                   key={`view:${e.screenKey}`}
@@ -204,23 +197,6 @@ export function SplitOpenMenu({
             </>
           )}
           <DropdownMenuSeparator />
-          {paneActions && (
-            <>
-              {target && isPaneTarget(target) ? (
-                <PaneTargetMenuItems actions={paneActions} target={target} onAction={(run) => { closeMenu(); run() }} />
-              ) : (
-                <DropdownMenuItem icon="layout-grid" onSelect={() => { closeMenu(); paneActions.pick([]) }}>
-                  {paneLabel(locale, 'choose')}
-                </DropdownMenuItem>
-              )}
-              {convertTargets.length >= 2 && (
-                <DropdownMenuItem icon="columns" onSelect={() => { closeMenu(); paneActions.create(convertTargets) }}>
-                  {paneLabel(locale, 'convert')}
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-            </>
-          )}
           <DropdownMenuItem icon="search" onSelect={() => setActiveModal({ kind: 'command-palette', splitMode: true })}>
             {t('shell.split.searchAny')}
           </DropdownMenuItem>

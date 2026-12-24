@@ -1,9 +1,9 @@
-/** Action cluster of the conversation top bar: outline, workbench toggle, promote, more menu (new topic leads). */
+/** Action cluster of the conversation top bar: outline, workbench toggle, more menu (new topic leads). */
 import { useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
-  DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Tooltip, useScreenTopbarNavigation, useScreenTopbarTrailing,
+  DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, useScreenTopbarNavigation, useScreenTopbarTrailing,
 } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
@@ -19,14 +19,14 @@ export interface ConversationPaneActionsProps {
   workbench: { tabs: ReadonlyArray<WorkbenchTab>; active?: boolean }
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
-  onNewThread: () => void; onOpenWorkbench?: () => void; onRestoreRightStage?: () => void; onPromoteToPrimary?: () => void
+  onNewThread: () => void; onOpenWorkbench?: () => void; onRestoreRightStage?: () => void
   onRequestReset: () => void; onRequestDelete: () => void
 }
 
 export function ConversationPaneActions({
   conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
   outline, showOutline = true, timelineHasItems, workbench, moreOpen, onMoreOpenChange,
-  runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onPromoteToPrimary, onRequestReset, onRequestDelete,
+  runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
@@ -63,13 +63,6 @@ export function ConversationPaneActions({
         >
           <span className="pane-action-label">{t('common.workbench')}</span>
         </Button>
-      ) : null}
-      {isSplit && onPromoteToPrimary !== undefined ? (
-        <Tooltip content={t('conv.rightStage.moveToPrimaryTitle')} side="bottom">
-          <Button size="sm" variant="ghost" icon={<HelmxIcon name="external-link" size={12} />} className="right-stage-promote-btn" aria-label={t('conv.rightStage.moveToPrimary')} onClick={onPromoteToPrimary}>
-            <span className="pane-action-label">{t('conv.rightStage.moveToPrimary')}</span>
-          </Button>
-        </Tooltip>
       ) : null}
       <span className="pane-more-menu">
         <DropdownMenu open={moreOpen} onOpenChange={(next) => { if (next) { moreInteractedOutsideRef.current = false; suppressCloseFocusRef.current = false }; onMoreOpenChange(next) }}>

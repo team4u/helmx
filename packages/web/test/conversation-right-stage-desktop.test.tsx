@@ -471,12 +471,18 @@ describe('conversation-right-stage-desktop', () => {
     // 跨会话锁定、子任务父上下文、脏态守卫与左右交换
     await openConv(1); await doAndSettle(() => storeHandle!.closeRightStage())
     await doAndSettle(() => storeHandle!.openRightWorkbench({ tab: 'artifacts' }))
-    const lockBtn = q<HTMLButtonElement>('.right-stage-lock-btn', host!)!
-    await actClick(lockBtn); await waitForCondition(() => storeHandle!.rightLocked === true)
+    const openMore = async () => {
+      await act(async () => { q('.right-stage-more-btn', host!)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
+      await waitForCondition(() => q('[role="menu"]', document.body) !== null)
+      return menuItems()
+    }
+    const openSwap = async () => (await openMore()).find((item) => item.textContent?.trim() === 'Swap left and right')!
+    await actClick((await openMore()).find((item) => item.textContent?.includes('Lock right panel'))!); await waitForCondition(() => storeHandle!.rightLocked === true)
     await openConv(2); await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 2)
     assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:1:artifacts"]', host!)!.textContent?.includes('#1'))
-    assert.equal(q<HTMLButtonElement>('.right-stage-swap-btn', host!)!.disabled, true)
-    await actClick(lockBtn); await waitForCondition(() => storeHandle!.rightLocked === false)
+    assert.equal((await openSwap()).getAttribute('aria-disabled'), 'true')
+    await dismiss()
+    await actClick(q('.right-stage-lock-btn', host!)!); await waitForCondition(() => storeHandle!.rightLocked === false)
 
     await doAndSettle(() => storeHandle!.openTarget({ kind: 'conversation', conversationId: 11 }, { split: true }))
     await waitForCondition(() => q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="c:11"]', host!) !== null)
@@ -486,12 +492,13 @@ describe('conversation-right-stage-desktop', () => {
     await dismiss()
 
     await act(async () => { setConversationFormDirty('right-stage-test:11', true, 11) })
-    const dirtySwap = q<HTMLButtonElement>('.right-stage-swap-btn', host!)!
-    assert.ok(dirtySwap.disabled && /unsaved edits/.test(dirtySwap.getAttribute('aria-label') ?? ''))
+    const dirtySwap = await openSwap()
+    assert.ok(dirtySwap.getAttribute('aria-disabled') === 'true' && /unsaved edits/.test(dirtySwap.getAttribute('title') ?? ''))
+    await dismiss()
     await act(async () => { clearConversationFormDirty('right-stage-test:11') })
 
-    const swapBtn = q<HTMLButtonElement>('.right-stage-swap-btn', host!)!
-    assert.equal(swapBtn.disabled, false)
+    const swapBtn = await openSwap()
+    assert.equal(swapBtn.getAttribute('aria-disabled'), null)
     await actClick(swapBtn)
     await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
     assert.equal(storeHandle!.rightStage.tabs.some((f) => f.kind === 'conversation' && f.conversationId === 2), true)

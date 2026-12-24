@@ -35,13 +35,11 @@ describe('right-stage-merged-header', () => {
       assert.equal(q('.right-stage-tab-count-btn'), null)
       assert.equal(q('.right-stage-back-btn'), null)
       assert.equal(q('.workbench-host-topbar'), null)
-      // Lock, the single maximize toggle, collapse and the split opener all survive a narrow split;
-      // swapping with the primary pane is reached from the strip `···` menu instead.
-      for (const cls of ['right-stage-wb-picker-btn', 'right-stage-lock-btn', 'right-stage-maximize-btn', 'right-stage-collapse-btn']) {
+      assert.ok(strip.querySelector('.helmx-tab-strip-after-list .right-stage-wb-picker-btn'))
+      for (const cls of ['right-stage-more-btn', 'right-stage-maximize-btn', 'right-stage-collapse-btn']) {
         assert.ok(q(`.${cls}`, strip) !== null, `missing ${cls}`)
       }
-      // The per-tab swap action stays reachable from the strip `···` menu.
-      await act(async () => { q<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
+      await act(async () => { q<HTMLButtonElement>('.right-stage-tab-bar .right-stage-more-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
       await waitForCondition(() => q('[role="menu"]', document.body) !== null)
       assert.ok(qa('[role="menuitem"]', document.body).some((el) => /Swap left and right/.test(el.textContent ?? '')))
       await actKey(q('[role="menu"]', document.body)!, 'Escape')
@@ -85,9 +83,12 @@ describe('right-stage-merged-header', () => {
       const dialog = q('.right-stage-overlay-dialog')!
       assert.ok(q('.right-stage-back-btn', dialog) === null && q('.right-stage-tab-count-btn', dialog) === null)
       assert.equal(dialog.querySelector('.right-stage-tab-bar')!.getAttribute('data-collapse'), 'never')
-      // Overlay frames keep lock + collapse and the split opener; primary-swap and maximize are desktop-inline only.
-      assert.ok(q('.right-stage-lock-btn', dialog) !== null && q('.right-stage-collapse-btn', dialog) !== null && q('.right-stage-wb-picker-btn', dialog) !== null)
-      assert.equal(q('.right-stage-swap-btn', dialog), null)
+      // Overlay actions omit desktop-only layout controls.
+      assert.ok(q('.right-stage-more-btn', dialog) !== null && q('.right-stage-collapse-btn', dialog) !== null && q('.right-stage-wb-picker-btn', dialog) !== null)
+      await act(async () => { q('.right-stage-more-btn', dialog)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
+      await waitForCondition(() => q('[role="menu"]', dialog) !== null)
+      assert.equal(qa('[role="menuitem"]', dialog).length, 1)
+      await actKey(q('[role="menu"]', dialog)!, 'Escape')
       assert.equal(q('.right-stage-maximize-btn', dialog), null)
       assert.equal(q('.workbench-host-topbar'), null)
 

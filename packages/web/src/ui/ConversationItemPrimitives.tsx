@@ -3,6 +3,7 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Checkbox, Kbd, type PointDropdownMenuBindingProps } from '@helmx/ui'
 import type { ConversationStatusIndication } from '../overview/conversation-item-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useHelmxSelector } from '../lib/store-context.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { ConversationStatusLight } from './ConversationStatusLight.js'
@@ -30,10 +31,11 @@ export function ConversationViewActionsMenu({
   contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
   const { t } = useWebLocale()
+  const inGroup = useHelmxSelector((state) => state.locationTargets.primaryTarget.kind === 'group', () => false)
   const prependItems: RowMenuPrependItem[] = [{
     key: 'open-split',
     icon: 'panel-right',
-    label: t('shell.sidebar.openInRightSplit'),
+    label: t(inGroup ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit'),
     shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>,
     onSelect: () => onOpenSplit(targetConversationId),
   }]

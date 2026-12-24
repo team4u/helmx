@@ -1,12 +1,58 @@
 import React from 'react'
 import { resolveLocalizedText, type PluginSummary } from '@helmx/protocol/browser'
-import { Badge, Button, HelmxIcon, IconButton, SelectCard, Stack, StatusLight, Switch } from '@helmx/ui'
+import {
+  Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
+  HelmxIcon, IconButton, SelectCard, Stack, StatusLight, Switch, isSplitOpenClick,
+} from '@helmx/ui'
 import { useOptionalWebLocale } from '../centers/center-hooks.js'
 import { formatVersionTag } from '../centers/center-utils.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
-import { useOptionalGroupedUi, useOptionalStoreActions } from '../lib/store-context.js'
-import { getPluginDescription, listPluginScreens } from './plugin-card-model.js'
+import { useHelmxSelector, useOptionalGroupedUi, useOptionalStoreActions } from '../lib/store-context.js'
+import { getPluginDescription, listPluginScreens, type PluginScreenRef } from './plugin-card-model.js'
 import { isPluginFailed } from './plugin-center-model.js'
+
+export function PluginScreenActions({ screen, title, cardName }: {
+  screen: PluginScreenRef
+  title: string
+  cardName?: string
+}) {
+  const { t } = useOptionalWebLocale()
+  const actions = useOptionalStoreActions()
+  const inGroup = useHelmxSelector((state) => state.locationTargets.primaryTarget.kind === 'group', () => false)
+  if (!actions) return null
+  const target = { kind: 'screen' as const, pluginId: screen.pluginId, screenId: screen.screenId }
+  const card = cardName !== undefined
+  const size = card ? 'xs' : 'sm'
+  return (
+    <>
+      <Button
+        size={size} icon="play" className={card ? 'plugin-card-open-btn' : undefined} title={title}
+        aria-label={card ? t('plugins.card.openViewAria', { name: cardName }) : undefined}
+        onClick={(event) => {
+          event.stopPropagation()
+          actions.openTarget(target, isSplitOpenClick(event) ? { split: true } : undefined)
+        }}
+      >
+        {t('common.openView')}
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton
+            variant="ghost" size={size} icon="more" className="plugin-screen-more-btn"
+            label={card ? t('plugins.card.more', { name: cardName }) : t('plugins.drawer.more')} onClick={(event) => event.stopPropagation()}
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+            <DropdownMenuItem icon="panel-right" onSelect={() => actions.openTarget(target, { split: true })}>
+              {t(inGroup ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenu>
+    </>
+  )
+}
 
 export interface PluginCardProps {
   plugin: PluginSummary; selected: boolean; onSelect: () => void
@@ -19,7 +65,6 @@ export function PluginCard({
 }: PluginCardProps): React.JSX.Element {
   const { locale, t } = useOptionalWebLocale()
   const groupedUi = useOptionalGroupedUi()
-  const actions = useOptionalStoreActions()
   const name = resolveLocalizedText(plugin.name, locale) || plugin.id
   const description = getPluginDescription(plugin, locale, t)
   const active = isPluginSummaryActive(plugin)
@@ -53,21 +98,7 @@ export function PluginCard({
               aria-label={t('plugins.card.updateAria', { name })} onClick={(e) => { e.stopPropagation(); void onUpdate() }}
             />
           )}
-          {primaryScreen !== null && actions !== null && (
-            <>
-              <Button
-                size="xs" icon="play" className="plugin-card-open-btn" title={t('plugins.card.openViewTitle')} aria-label={t('plugins.card.openViewAria', { name })}
-                onClick={(e) => { e.stopPropagation(); actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId }) }}
-              >
-                {t('common.openView')}
-              </Button>
-              <IconButton
-                variant="secondary" size="xs" icon="columns" className="split-toggle-btn plugin-card-split-btn"
-                title={t('plugins.card.openSplitTitle')} aria-label={t('plugins.card.openSplitAria', { name })}
-                onClick={(e) => { e.stopPropagation(); actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId }, { split: true }) }}
-              />
-            </>
-          )}
+          {primaryScreen && <PluginScreenActions screen={primaryScreen} title={t('plugins.card.openViewTitle')} cardName={name} />}
           <div className="plugin-card-switch-wrap shrink-0" onClick={(e) => e.stopPropagation()}>
             <Switch
               checked={plugin.enabled} disabled={toggling || isLoadBroken} onChange={(c) => void onToggle(c)}
