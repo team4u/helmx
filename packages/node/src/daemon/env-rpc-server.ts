@@ -5,11 +5,13 @@
 import type { Duplex } from 'node:stream';
 import type {
   EnvExecOutputEvent,
+  EnvWatchEvent,
   NodeEnvRpcFunctions,
   NodePipeOpenInput,
   NodeTunnelOpenInput,
   RpcResult,
 } from '@helmx/protocol';
+import { createWatchManager } from './env-rpc-watch.js';
 import { createExecManager } from './env-rpc-exec.js';
 import { createFileRpcMethods, type FileAndReaderRpcMethods } from './env-rpc-files.js';
 import { createPipeHandler } from './env-rpc-pipe.js';
@@ -20,6 +22,7 @@ import { LocalExecutionEnv } from './local-env.js';
 
 export interface NodeEnvRpcServerOptions {
   defaultCwd: string;
+  onWatchEvent?: (event: EnvWatchEvent) => void;
   onExecOutput?: (event: EnvExecOutputEvent) => void;
   shellEnv?: Record<string, string | undefined>;
   maxOutputChunkChars?: number;
@@ -34,6 +37,8 @@ export interface NodeEnvRpcServerOptions {
 }
 
 export interface NodeEnvRpcServer extends NodeEnvRpcFunctions {
+  envWatchOpen: NonNullable<NodeEnvRpcFunctions['envWatchOpen']>;
+  envWatchStop: NonNullable<NodeEnvRpcFunctions['envWatchStop']>;
   nodeTunnelOpen(input: NodeTunnelOpenInput): Promise<RpcResult<null>>;
   nodeTunnelAbort(tunnelId: string): Promise<void>;
   nodePipeOpen(input: NodePipeOpenInput): Promise<RpcResult<null>>;
@@ -97,6 +102,7 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     };
   };
 
+  const watches = createWatchManager(leaseEnv, options.onWatchEvent);
   const readers = createReaderRegistry({ maxOpenReaders, readerIdleTtlMs, isDisposed: () => disposed });
   const execs = createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars, abortDrainGraceMs });
   const tunnels = createTunnelHandler({ openTunnelStream: options.openTunnelStream, isDisposed: () => disposed, isDraining: () => draining });
@@ -108,18 +114,18 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     detachableGraceMs: options.detachablePipeGraceMs,
   });
   const files = createFileRpcMethods({ envFor: (cwd) => cacheEntryFor(cwd).env, readers, pathUsage: options.pathUsage });
-  const pendingOperations = new Map<Promise<unknown>, 'commands' | 'tunnels' | 'pipe processes' | undefined>();
+  const pendingOperations = new Map<Promise<unknown>, 'commands' | 'tunnels' | 'pipe processes' | 'watches' | undefined>();
 
   const guardRpc = <TInput, TOutput>(
     original: (input: TInput) => Promise<RpcResult<TOutput>>,
-    drainingWhat?: 'commands' | 'tunnels' | 'pipe processes',
+    drainingWhat?: 'commands' | 'tunnels' | 'pipe processes' | 'watches',
   ): ((input: TInput) => Promise<RpcResult<TOutput>>) =>
     async (input) => {
       if (disposed) return { ok: false, error: { code: 'aborted', message: 'server disposed' } };
       if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput('RPC input must be an object');
       if (drainingWhat !== undefined && draining) return { ok: false, error: drainingRejection(drainingWhat) };
       const op = Promise.resolve().then(() =>
-        drainingWhat === undefined && disposed
+        (drainingWhat === undefined || drainingWhat === 'watches') && disposed
           ? { ok: false as const, error: { code: 'aborted' as const, message: 'server disposed' } }
           : original(input),
       );
@@ -146,12 +152,13 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
       execs.abortAll();
       tunnels.destroyAllTunnels();
       pipes.destroyAllPipes();
+      const watchSettled = await watches.closeAll();
       await Promise.allSettled(pendingOperations.keys());
       const readerSettled = await readers.closeAll();
       const envList = Array.from(envs.values(), ({ env }) => env);
       envs.clear();
       const envSettled = await Promise.allSettled(envList.map((env) => env.cleanup()));
-      const failures = [...readerSettled, ...envSettled]
+      const failures = [...watchSettled, ...readerSettled, ...envSettled]
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
         .map((r) => r.reason);
       if (failures.length === 1) throw failures[0];
@@ -162,6 +169,8 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
 
   return {
     ...guardedFiles,
+    envWatchOpen: guardRpc(watches.open, 'watches'),
+    envWatchStop: guardRpc(watches.stop),
     envExec: guardRpc(execs.execOnce, 'commands'),
     envAbortExec: async (execId) => execs.abortExec(execId),
     envCleanup: async (cwd) => {
@@ -172,6 +181,8 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
           { code: 'node_draining' },
         );
       }
+      const closed = await watches.closeAll(cwd, true);
+      for (const result of closed) if (result.status === 'rejected') throw result.reason;
       const targets = Array.from(envs.values(), ({ env }) => env).filter((env) => cwd === undefined || env.cwd === cwd);
       await Promise.all(targets.map((env) => env.cleanup().catch(() => undefined)));
     },

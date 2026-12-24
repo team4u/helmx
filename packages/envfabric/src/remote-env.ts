@@ -21,10 +21,12 @@ import {
   type TextLineReader,
   type WatchTarget,
 } from '@earendil-works/pi-durable/env'
-import { HelmxError, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
+import { HelmxError, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type EnvWatchEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
 import { ExecOutputHub } from './exec-output.js'
+import { openRemoteWatch, type StopWatch } from './remote-watch.js'
 
 export interface NodeRpcResolver {
+  subscribeWatch?(nodeId: string, rpc: NodeEnvRpcFunctions, watchId: string, sink: (event?: EnvWatchEvent) => void): (() => void) | undefined
   getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined
   waitForNodeOnline?(nodeId: string, context: Context): Promise<NodeEnvRpcFunctions | undefined>
   addOutputSink?(nodeId: string, sink: (event: EnvExecOutputEvent) => void): void
@@ -63,6 +65,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
   readonly #outputHub: ExecOutputHub
   readonly #nodeId: string
   readonly #rpcWaitTimeoutMs: number
+  readonly #watches = new Set<StopWatch>()
   #sinkRegistered = false
   #liveExecsWithOutput = 0
 
@@ -341,11 +344,13 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     )
   }
 
-  async watch(_targets: readonly WatchTarget[], _onChange: (change: FileChange) => void, _context: Context): Promise<Result<FileWatcher, FileError>> {
-    return { ok: false, error: new FileError('not_supported', 'Remote env watch is not supported over RPC') }
+  async watch(targets: readonly WatchTarget[], onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>> {
+    return openRemoteWatch(this.#resolver, this.#nodeId, this.cwd, this.#rpcWaitTimeoutMs, this.#watches,
+      ctx => this.#rpc(ctx), targets, onChange, context)
   }
 
   async cleanup(_context: Context): Promise<void> {
+    await Promise.all([...this.#watches].map(stop => stop()))
     this.#liveExecsWithOutput = 0
     if (this.#sinkRegistered) {
       this.#resolver.removeOutputSink?.(this.#nodeId, this.onEnvExecOutput)

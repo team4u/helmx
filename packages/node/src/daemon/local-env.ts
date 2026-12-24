@@ -109,6 +109,10 @@ export class LocalExecutionEnv {
     });
   }
 
+  watch(...args: Parameters<NodeExecutionEnv['watch']>) {
+    return this.#inner.watch(...args);
+  }
+
   #resolvePath(path: string): Result<string, FileError> {
     return resolveTargetPath(this.cwd, path, this.#platform);
   }

@@ -1,6 +1,9 @@
 /** Compute node and remote execution environment RPC protocol (Hub <-> BYOM node, WS + birpc). */
+import type { EnvWatchOpen, EnvWatchHandle, EnvWatchEvent } from './env-watch.js'
 import type { NodeConnectGuide } from './node-connect.js'
 import type { TargetPlatform } from './target-path.js'
+
+export * from './env-watch.js'
 
 export const DEFAULT_NODE_ID = 'local'
 export const ENV_EXEC_MAX_TIMEOUT_MS = 1_800_000
@@ -55,6 +58,7 @@ export interface NodeCapabilities {
   upgrades: boolean
   pipeProcess?: boolean
   envScanTree?: boolean
+  envWatch?: boolean
 }
 
 export type DaemonNodeCapabilities = Readonly<Required<NodeCapabilities>>
@@ -429,6 +433,8 @@ export interface NodeEnvRpcFunctions {
   envFileInfo(input: PathCwd): Rpc<RpcFileInfo>
   envListDir(input: PathCwd): Rpc<RpcFileInfo[]>
   envListFiles(input: PathCwd): Rpc<{ entries: { path: string; kind: RpcFileKind }[]; truncated: boolean }>
+  envWatchOpen?(input: EnvWatchOpen): Rpc<EnvWatchHandle>
+  envWatchStop?(input: { watchId: string }): Rpc<null>
   envScanTree(input: EnvScanTreeRequest): Rpc<EnvScanTreeResult>
   envCanonicalPath(input: PathCwd): Rpc<string>
   envExists(input: PathCwd): Rpc<boolean>
@@ -461,6 +467,7 @@ export interface NodeEnvRpcFunctions {
 
 /** Streaming event callbacks implemented on the Hub side and called by the node. */
 export interface HubEnvStreamFunctions {
+  onEnvWatchEvent?(event: EnvWatchEvent): void
   onEnvExecOutput(event: EnvExecOutputEvent): void
 }
 
