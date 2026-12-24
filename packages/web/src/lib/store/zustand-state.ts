@@ -39,6 +39,7 @@ import {
   rightStageActiveAsResolvedTarget,
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
+import type { SplitGroups } from '../split-group-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
 import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
@@ -98,6 +99,7 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
+  splitGroups: SplitGroups
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
   visiblePaneConversationIds: readonly number[]
   readingPaneTarget: ResolvedTarget | null
@@ -146,10 +148,11 @@ export function createHelmxZustandStore(options: {
   readonly initialRightMaximized?: boolean
   readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
+  readonly initialSplitGroups?: SplitGroups
 }): HelmxZustandStore {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
-  const initialRightStage =
+  const initialRightStage = options.bootLocation.primaryTarget.kind === 'group' ? EMPTY_RIGHT_STAGE :
     options.initialRightStage ??
     (options.bootLocation.rightFrame !== null
       ? openRightStageTab(EMPTY_RIGHT_STAGE, options.bootLocation.rightFrame, { mode: 'pinned' })
@@ -200,6 +203,7 @@ export function createHelmxZustandStore(options: {
     live,
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
+    splitGroups: options.initialSplitGroups ?? {},
     rightTabMeta: new Map(),
     visiblePaneConversationIds: [],
     readingPaneTarget: null,
@@ -354,6 +358,7 @@ export function deriveNextNavPatch(
 ): Partial<HelmxZustandState> | null {
   const prevNav = prev.nav
   const next: NavSlice = { ...prevNav, ...patch }
+  if (next.primaryTarget.kind === 'group') next.rightStage = EMPTY_RIGHT_STAGE
   const rightStageChanged = !isSameRightStageState(prevNav.rightStage, next.rightStage)
   if (!rightStageChanged) next.rightStage = prevNav.rightStage
   if (next.rightStage.tabs.length === 0) { next.rightCollapsed = false; next.rightLocked = false }

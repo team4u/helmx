@@ -94,13 +94,13 @@ const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { App } = await import('../src/App.js')
 
 const e = React.createElement
-const convT = (conversationId: number): ResolvedTarget => ({ kind: 'conversation', conversationId })
+const convT = (conversationId: number): Extract<ResolvedTarget, { kind: 'conversation' }> => ({ kind: 'conversation', conversationId })
 const agentT = (profileId: string, extra: Partial<Extract<ResolvedTarget, { kind: 'agent' }>> = {}): ResolvedTarget => ({
   kind: 'agent',
   profileId,
   ...extra,
 })
-const screenT = (pluginId: string, screenId: string, params?: Record<string, string>): ResolvedTarget => ({
+const screenT = (pluginId: string, screenId: string, params?: Record<string, string>): Extract<ResolvedTarget, { kind: 'screen' }> => ({
   kind: 'screen',
   pluginId,
   screenId,

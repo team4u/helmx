@@ -39,6 +39,8 @@ export type RightStageScreenFrame = Extract<ResolvedTarget, { kind: 'screen' }> 
   readonly rightStageKey?: string
 }
 
+export type RightStageTarget = Exclude<ResolvedTarget, { kind: 'group' }>
+
 export type RightStageFrame =
   /** `entryId` mirrors the primary conversation anchor (`?right=c/<id>?entry=<id>`): applied once into `highlightedEntry` on open. */
   | { kind: 'conversation'; conversationId: number; entryId?: number }
@@ -46,7 +48,7 @@ export type RightStageFrame =
   | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
   | { kind: 'artifact'; artifactId: string; conversationId?: number }
   | RightStageScreenFrame
-  | Exclude<ResolvedTarget, { kind: 'conversation' | 'screen' }>
+  | Exclude<RightStageTarget, { kind: 'conversation' | 'screen' }>
 
 export interface RightStageState {
   tabs: readonly RightStageFrame[]
@@ -474,7 +476,7 @@ export const activeRightConversationId = (stage: RightStageState): number | unde
   return a?.kind === 'conversation' ? a.conversationId : undefined
 }
 
-export const rightStageFrameAsResolvedTarget = (frame: RightStageFrame): ResolvedTarget | null => {
+export const rightStageFrameAsResolvedTarget = (frame: RightStageFrame): RightStageTarget | null => {
   if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') return null
   if (frame.kind === 'conversation') return { kind: 'conversation', conversationId: frame.conversationId, ...(frame.entryId !== undefined ? { entryId: frame.entryId } : {}) }
   if (frame.kind === 'screen') {
@@ -486,7 +488,7 @@ export const rightStageFrameAsResolvedTarget = (frame: RightStageFrame): Resolve
 
 export const canPromoteRightFrame = (frame: RightStageFrame): boolean => !isCompanion(frame)
 
-export const rightStageActiveAsResolvedTarget = (stage: RightStageState): ResolvedTarget | null => {
+export const rightStageActiveAsResolvedTarget = (stage: RightStageState): RightStageTarget | null => {
   const a = activeRightStageFrame(stage)
   return a ? rightStageFrameAsResolvedTarget(a) : null
 }

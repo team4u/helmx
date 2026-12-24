@@ -12,7 +12,7 @@ import type {
   UiPreferences,
 } from '@helmx/protocol/browser'
 import type { ModelCatalogDefaults, ModelDescriptor } from '../api.js'
-import type { RightStageState } from '../right-stage-model.js'
+import type { RightStageState, RightStageTarget } from '../right-stage-model.js'
 import type {
   ActiveModal,
   FocusedPanel,
@@ -79,7 +79,7 @@ export interface PluginsUiSlice {
 
 export interface LocationTargetsSlice {
   primaryTarget: ResolvedTarget
-  rightTarget: ResolvedTarget | null
+  rightTarget: RightStageTarget | null
   rightOpen: boolean
   rightCollapsed: boolean
   rightMaximized: boolean
