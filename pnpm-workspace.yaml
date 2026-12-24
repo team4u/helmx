@@ -7,12 +7,12 @@ allowBuilds:
   protobufjs: false
 
 minimumReleaseAgeExclude:
-  - '@earendil-works/chord@1.10.0'
-  - '@earendil-works/pi-ai@1.10.0'
-  - '@earendil-works/pi-codemode@1.10.0'
-  - '@earendil-works/pi-durable@1.10.0'
-  - '@earendil-works/pi-schema@1.10.0'
-  - '@earendil-works/pi-telemetry@1.10.0'
+  - '@earendil-works/chord@1.11.0'
+  - '@earendil-works/pi-ai@1.11.0'
+  - '@earendil-works/pi-codemode@1.11.0'
+  - '@earendil-works/pi-durable@1.11.0'
+  - '@earendil-works/pi-schema@1.11.0'
+  - '@earendil-works/pi-telemetry@1.11.0'
 
 patchedDependencies:
   '@xterm/xterm@6.1.0-beta.340': patches/@xterm__xterm@6.1.0-beta.340.patch
