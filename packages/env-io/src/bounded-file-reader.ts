@@ -1,11 +1,12 @@
 /**
  * TOCTOU-safe bounded UTF-8 file reader over any `ExecutionEnv`-shaped environment (SDK-free).
  */
-import { targetPathShape } from '@helmx/protocol'
+import { targetPathShape, type BoundedFileReadResult, type BoundedReadFailure, type ScopedFileReadOptions } from '@helmx/protocol'
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, readlinkSync, realpathSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
 const BINARY_PROBE_BYTES = 8192
+const containsNullByte = (bytes: Uint8Array): boolean => bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
 let cachedUtf8Decoder: TextDecoder | undefined
 
 export type BoundedFileIoResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }
@@ -24,6 +25,7 @@ export interface BoundedBinaryReader<TCtx> {
 
 export interface BoundedFileReaderEnv<TCtx> {
   readonly id: string
+  readScopedFile?(path: string, options: ScopedFileReadOptions, context: TCtx): Promise<BoundedFileIoResult<BoundedFileReadResult>>
   canonicalPath(path: string, context: TCtx): Promise<BoundedFileIoResult<string>>
   openBinaryReader(
     path: string,
@@ -44,20 +46,7 @@ export interface ReadFileBoundedOptions<TCtx> {
   closeContext?: TCtx
 }
 
-export type BoundedReadFailure =
-  | { stage: 'canonical' | 'open' | 'info' | 'read' | 'after_info'; code: string; message: string }
-  | { stage: 'outside_dir' }
-  | { stage: 'not_regular_file'; fileKind: string }
-  | { stage: 'size_exceeded'; size: number; maxBytes: number }
-  | { stage: 'binary_file'; size: number }
-  | { stage: 'read_exceeded'; bytesRead: number; maxBytes: number }
-  | { stage: 'file_changed'; beforeSize: number; afterSize: number; beforeMtime: number; afterMtime: number }
-  | { stage: 'size_mismatch'; bytesRead: number; stableSize: number }
-
-export type BoundedFileReadResult =
-  | { kind: 'absent' }
-  | { kind: 'refused'; failure: BoundedReadFailure }
-  | { kind: 'content'; text: string }
+export type { BoundedFileReadResult, BoundedReadFailure } from '@helmx/protocol'
 
 export const isAbsentFileError = (error: { code: string; message: string }): boolean =>
   error.code === 'not_found' || error.code === 'is_directory' || error.message.includes('EISDIR')
@@ -140,16 +129,22 @@ function verifyLocalOpenedContainment(
 
 /** Read the verified descriptor when the caller already runs on the target filesystem. */
 export function readLocalFileBounded(path: string, root: string, maxBytes: number, rejectSymlinks = false): BoundedFileReadResult {
+  return readLocalScopedFile(path, { withinDir: root, maxBytes, rejectSymlinks, requireCanonicalRoot: true })
+}
+
+export function readLocalScopedFile(path: string, options: ScopedFileReadOptions, decoder?: TextDecoder): BoundedFileReadResult {
+  const { withinDir, maxBytes, rejectSymlinks, requireCanonicalRoot, rejectBinary } = options
   try {
+    const root = realpathSync.native(withinDir)
     const real = realpathSync.native(path)
-    if (!isPathWithin(real, root) || (rejectSymlinks && !sameCanonicalPath(path, real))) return refused({ stage: 'outside_dir' })
+    if ((requireCanonicalRoot && !sameCanonicalPath(root, withinDir)) || !isPathWithin(real, root) || (rejectSymlinks && !sameCanonicalPath(path, real))) return refused({ stage: 'outside_dir' })
     const fd = openSync(real, openNoFollowFlags())
     try {
       const opened = fstatSync(fd)
       if (!opened.isFile()) return refused({ stage: 'not_regular_file', fileKind: opened.isDirectory() ? 'directory' : 'special' })
       if (opened.size > maxBytes) return refused({ stage: 'size_exceeded', size: opened.size, maxBytes })
       const verify = (): boolean => {
-        if (!sameCanonicalPath(realpathSync.native(real), real)) return false
+        if (!sameCanonicalPath(realpathSync.native(root), root) || !sameCanonicalPath(realpathSync.native(real), real)) return false
         const live = lstatSync(real)
         if (live.isSymbolicLink() || live.dev !== opened.dev || live.ino !== opened.ino) return false
         if (process.platform === 'linux') {
@@ -171,7 +166,8 @@ export function readLocalFileBounded(path: string, root: string, maxBytes: numbe
         return refused({ stage: 'file_changed', beforeSize: opened.size, afterSize: after.size, beforeMtime: opened.mtimeMs, afterMtime: after.mtimeMs })
       }
       if (bytes !== opened.size) return refused({ stage: 'size_mismatch', bytesRead: bytes, stableSize: opened.size })
-      return { kind: 'content', text: buffer.toString('utf8', 0, bytes) }
+      if (rejectBinary && containsNullByte(buffer.subarray(0, bytes))) return refused({ stage: 'binary_file', size: bytes })
+      return { kind: 'content', text: decoder === undefined ? buffer.toString('utf8', 0, bytes) : decoder.decode(buffer.subarray(0, bytes)) }
     } finally { closeSync(fd) }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
@@ -190,6 +186,17 @@ export async function readFileBounded<TCtx>(
   const closeCtx = options.closeContext ?? ctx
   const mapAbsentOrRefuse = (stage: 'canonical' | 'open', error: { code: string; message: string }): BoundedFileReadResult =>
     isAbsentFileError(error) ? { kind: 'absent' } : refused({ stage, code: error.code, message: error.message })
+
+  if (options.withinDir !== undefined && env.readScopedFile !== undefined) {
+    const { withinDir, maxBytes, requireCanonicalRoot, rejectSymlinks, rejectBinary } = options
+    const result = await env.readScopedFile(path, {
+      withinDir, maxBytes,
+      ...(requireCanonicalRoot !== undefined ? { requireCanonicalRoot } : {}),
+      ...(rejectSymlinks !== undefined ? { rejectSymlinks } : {}),
+      ...(rejectBinary !== undefined ? { rejectBinary } : {}),
+    }, ctx)
+    return result.ok ? result.value : mapAbsentOrRefuse('open', result.error)
+  }
 
   const canonical = await env.canonicalPath(path, ctx)
   if (!canonical.ok) return mapAbsentOrRefuse('canonical', canonical.error)
@@ -240,10 +247,7 @@ export async function readFileBounded<TCtx>(
       })
     }
     if (bytes.byteLength !== after.size) return refused({ stage: 'size_mismatch', bytesRead: bytes.byteLength, stableSize: after.size })
-    if (options.rejectBinary === true) {
-      const limit = Math.min(bytes.byteLength, BINARY_PROBE_BYTES)
-      for (let i = 0; i < limit; i += 1) if (bytes[i] === 0) return refused({ stage: 'binary_file', size: bytes.byteLength })
-    }
+    if (options.rejectBinary === true && containsNullByte(bytes)) return refused({ stage: 'binary_file', size: bytes.byteLength })
     if (canonicalRoot !== undefined && options.requireCanonicalRoot === true) {
       // Verify the opened coordinate again before returning data from a previously authorized directory.
       const post = await env.canonicalPath(realPath, ctx)

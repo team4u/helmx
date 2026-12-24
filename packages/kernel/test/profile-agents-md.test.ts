@@ -60,6 +60,7 @@ function fakeEnv(stages: { canonicalPath?: (p: string) => Result<string, FileErr
     calls, readLengths,
     async canonicalPath(p: string) {
       if (isSkillsRoot(p)) return { ok: false as const, error: new FileError('not_found', 'ENOENT', p) }
+      if (!p.endsWith(AGENTS_MD_FILENAME)) return { ok: true as const, value: p }
       calls.push({ op: 'canonicalPath', path: p })
       return stages.canonicalPath ? stages.canonicalPath(p) : { ok: true as const, value: p }
     },

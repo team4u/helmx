@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { testRegistryOf } from '@helmx/envfabric/testing'
 import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type BoundedFileReadResult, type RpcResult, type ScopedFileReadOptions } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary, type WorkflowSaveResult } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
@@ -114,6 +114,18 @@ async function registerVirtualRemoteNode(
           else { const d = rest.slice(0, slash); if (!children.has(d)) children.set(d, statEntry(`${prefix}${d}`, 'directory', 0, d)) }
         }
         return { ok: true as const, value: [...children.values()] }
+      },
+      envReadScopedFile: async (r: ScopedFileReadOptions & { path: string }): Promise<RpcResult<BoundedFileReadResult>> => {
+        const p = resPath(r.path)
+        const parent = posix.relative(resPath(r.withinDir), p)
+        if (parent === '..' || parent.startsWith('../')) return { ok: true, value: { kind: 'refused', failure: { stage: 'outside_dir' } } }
+        readPaths.push(p)
+        const text = files.get(p)
+        if (text === undefined) return { ok: true, value: { kind: 'absent' } }
+        const size = Buffer.byteLength(text, 'utf8')
+        return size <= r.maxBytes
+          ? { ok: true, value: { kind: 'content', text } }
+          : { ok: true, value: { kind: 'refused', failure: { stage: 'size_exceeded', size, maxBytes: r.maxBytes } } }
       },
       envOpenBinaryReader: async (r: { path: string; cwd?: string }) => {
         const p = resPath(r.path, r.cwd); readPaths.push(p); const c = files.get(p)

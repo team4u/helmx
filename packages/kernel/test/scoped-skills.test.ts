@@ -654,6 +654,12 @@ test('project skills use the nearest Git boundary, root order, and a single cano
   await assertRejectsCode(() => scoped.readScoped({ skillId: 'review-alias', conversationId: 1 }), 'not_found')
   await assertRejectsCode(() => scoped.readScoped({ skillId: 'review', path: 'references/only-lower.md', conversationId: 1 }), 'not_found')
 
+  const alias = join(base, 'workspace-alias')
+  symlinkSync(cwd, alias, 'junction')
+  const aliasedScope = { nodeId: 'local', cwd: alias }
+  assert.deepEqual((await scoped.listCatalog(aliasedScope)).skills.map(({ id }) => id), catalog.skills.map(({ id }) => id))
+  assert.match((await scoped.readScoped({ ...aliasedScope, skillId: 'repo-helmx' })).text, /Repo Helmx/)
+
   const plain = await useTempDir(t, 'helmx-plain-skills-')
   writeNodeSkill(plain, 'outside-plain-cwd', SKILL_MD('Parent', 'ignored'))
   const plainCwd = join(plain, 'nested')
@@ -720,4 +726,35 @@ test('restricted skill catalogs, reads, and kit resolution share canonical cwd a
   await assertRejectsCode(() => remoteRead('linked-helmx/kit.json'), 'skill_path_escape')
   assert.equal((await scoped.listKitSkills({ conversationId: 1 })).find(({ summary }) => summary.id === 'machine-skill')?.directory, undefined)
   assert.equal((await scoped.readScoped({ skillId: 'machine-skill', conversationId: 1 })).text, SKILL_MD('Machine', 'machine scope'))
+
+  await env.profiles.save({ id: 'locked-whitelist', restrictToCwd: true, skills: ['contained'] })
+  env.conversations.set(4, makeConv(4, { nodeId: 'remote-1', cwd: cwdAlias, profileId: 'locked-whitelist' }))
+  const coordinate = { nodeId: 'remote-1', cwd: cwdAlias }
+  assert.deepEqual((await scoped.listCatalog(coordinate, 4)).skills.map(({ id }) => id), ['contained'])
+  assert.deepEqual((await scoped.listKitSkills(coordinate, 4)).map(({ summary }) => summary.id), ['contained'])
+  assert.deepEqual(await scoped.listKitSkills({}, 4), [])
+  await assertRejectsCode(() => scoped.readScoped({ ...coordinate, skillId: 'workspace-skill' }, 4), 'skill_not_available')
+  await assertRejectsCode(() => scoped.readHubForCaller('hub-skill', 'workflows/run.js', 4), 'skill_not_available')
+})
+
+
+test('a readable skill body remains available when its reference directory cannot be indexed', async (t) => {
+  const cwd = await useTempDir(t, 'helmx-skill-reference-permissions-')
+  const body = SKILL_MD('Entry', 'readable')
+  const skillDir = writeNodeSkill(cwd, 'entry', body, { 'references/guide.md': 'guide' })
+  const env = await createSkillEnv(t, {
+    envFor: () => {
+      const real = new NodeExecutionEnv({ cwd })
+      return Object.assign(real, {
+        listDir: async (path: string, context: typeof BACKGROUND_CONTEXT) => path === join(skillDir, 'references')
+          ? { ok: false as const, error: new FileError('permission_denied', 'EACCES', path) }
+          : NodeExecutionEnv.prototype.listDir.call(real, path, context),
+      })
+    },
+  })
+  env.conversations.set(1, makeConv(1, { cwd }))
+  const catalog = await env.scopedSkills.listCatalog({ conversationId: 1 })
+  assert.deepEqual(catalog.skills.map(({ id }) => id), ['entry'])
+  assert.match(catalog.nodeUnavailable ?? '', /permission_denied/)
+  assert.deepEqual(await env.scopedSkills.loadSkillForConversation(1, { skillId: 'entry' }), { text: body })
 })

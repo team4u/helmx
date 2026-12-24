@@ -10,7 +10,7 @@ import type { CoreOperationCommands } from './index.js'
 
 export type SkillCommandsDeps = {
   readonly skills: Pick<SkillStorePort, 'list' | 'readFile' | 'saveCustomSkill' | 'deleteCustomSkill'>
-  readonly scopedSkills: Pick<ScopedSkillService, 'listCatalog' | 'readScoped'>
+  readonly scopedSkills: Pick<ScopedSkillService, 'listCatalog' | 'readScoped' | 'readHubForCaller'>
 }
 
 export function createSkillCommands(deps: SkillCommandsDeps): CoreOperationCommands<typeof SKILL_CORE_OPERATIONS> {

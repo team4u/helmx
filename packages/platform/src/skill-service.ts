@@ -146,12 +146,13 @@ export class SkillService {
       try { root = nativeRealpathSync(dir); names = readdirSync(root).sort() } catch (err) { if (isAbsent(err)) continue; throw err }
       for (const id of names) {
         try { assertSkillId(id) } catch { continue }
+        if (seenIds.has(id)) { shadowed.add(id); continue }
         const directory = this.resolveEntry(root, id, source)
         if (directory === undefined) continue
         const summary = this.summarizeDirectory(directory, id, source)
         if (summary === undefined) continue
         const canonicalKey = process.platform === 'win32' ? directory.toLowerCase() : directory
-        if (seenIds.has(id) || seenDirs.has(canonicalKey)) { shadowed.add(id); continue }
+        if (seenDirs.has(canonicalKey)) { shadowed.add(id); continue }
         seenIds.add(id)
         seenDirs.add(canonicalKey)
         entries.push({

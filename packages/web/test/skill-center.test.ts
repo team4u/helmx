@@ -167,7 +167,7 @@ test('skill-scope-model & skill-scope-api: options, target/scope normalization, 
     conversationSkillScope({ id: 3, nodeId: 'remote', cwd: '' }), conversationSkillScope({ id: 4, cwd: '' }),
   ], [
     { nodeId: 'local', cwd: '/w', conversationId: 1 }, { nodeId: 'remote', cwd: '/w', conversationId: 2 },
-    { nodeId: 'remote', conversationId: 3 }, undefined,
+    { nodeId: 'remote', conversationId: 3 }, { nodeId: 'local', conversationId: 4 },
   ])
   assert.deepEqual([
     standbySkillScope({ envCustomized: true, envNodeId: '', envCwd: '/draft' }, { nodeId: 'remote', cwd: '/profile' }),

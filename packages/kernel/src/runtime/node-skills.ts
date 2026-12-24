@@ -110,16 +110,16 @@ export function formatExpandedSkillDirectory(prefix: string, listing: string): s
 
 async function projectRoots(env: ExecutionEnv, cwd: string, restricted: boolean, reasons: string[]): Promise<SkillRoot[]> {
   if (cwd === '') return []
+  const real = await env.canonicalPath(cwd, context)
+  if (!real.ok) {
+    if (!isAbsent(real.error)) reasons.push(`无法解析会话工作目录（${real.error.code}）`)
+    return []
+  }
   if (restricted) {
-    const real = await env.canonicalPath(cwd, context)
-    if (!real.ok) {
-      if (!isAbsent(real.error)) reasons.push(`无法解析会话工作目录（${real.error.code}）`)
-      return []
-    }
     return PROJECT_SKILL_ROOTS.map((root) => ({ path: joinUnderCwd(real.value, root), sourceRoot: joinUnderCwd(cwd, root), boundary: real.value }))
   }
-  const rules = pathRulesForShape(targetPathShape(cwd))
-  const dirs = [rules.normalize(cwd)]
+  const rules = pathRulesForShape(targetPathShape(real.value))
+  const dirs = [rules.normalize(real.value)]
   while (true) {
     const dir = dirs.at(-1)!
     const parent = rules.dirname(dir)
@@ -362,7 +362,10 @@ export async function readNodeSkillFileWithMeta(
     }
     const directory = selected.entry.directory
     if (!trailingSlash && rel === 'SKILL.md') {
-      const references = options?.includeReferences === true ? (await collectNodeReferences(env, directory)).slice(0, MAX_NODE_SKILL_REFERENCES).map(redact) : []
+      let references: string[] = []
+      if (options?.includeReferences === true) {
+        try { references = (await collectNodeReferences(env, directory)).slice(0, MAX_NODE_SKILL_REFERENCES).map(redact) } catch { /* The catalog reports reference indexing failures. */ }
+      }
       return { text: selected.text, ...(references.length > 0 ? { references } : {}) }
     }
     if (!trailingSlash) {
