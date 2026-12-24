@@ -2,6 +2,54 @@
 
 本文件保留最近 5 个版本。更早的变更请查阅 [GitHub Releases](https://github.com/team4u/helmx/releases)。
 
+## v0.16.0 (2026-12-24)
+
+### 破坏性变更
+
+- **技能来源改为项目优先**。同名技能按以下顺序生效：内核与启用插件的托管技能 → 当前目录及所在 Git 仓库的父目录（逐层查 `.helmx/skills/<id>/` 与 `.agents/skills/<id>/`，越近越优先，同层 `.helmx/skills` 优先，到最近的 `.git` 为止，worktree 与子模块各有边界）→ 远端执行节点的机器级技能（`~/.helmx/skills`、`~/.agents/skills`）→ Hub 全局（`<dataDir>/skills`、`~/.agents/skills`）。此前 Hub 全局排在最前。`helmx skills list --current` 现在包含继承的父目录技能，技能详情显示生效位置与被覆盖的同名来源；项目技能目录可以是指向共享仓库的软链（含 `npx skills sync`），读取以实际目录为边界，`restrictToCwd` 会话会核验目标位于会话目录内。`core:skills.list` / `read` 新增 `conversationId` 入参，`nodeId` 改为可选。[角色、技能与长期记忆](https://github.com/team4u/helmx/blob/v0.16.0/docs/guides/profiles-skills-memory.md)
+- **笔记不再自动 Git 提交**。移除笔记本级 `autoCommit` 开关、`helmx notes add-vault --auto-commit` 与 `update-vault --auto-commit`，默认库不再在保存与回合结算后防抖提交 `.md`；`init_git` 只初始化仓库，不再提交初始基线，版本提交由你自行管理；`history` 不再返回 `autoCommit`，插件宿主端口 `readOnlyGitHistory.commitPaths` 已移除。已有仓库的历史查看与恢复不受影响。[笔记手册](https://github.com/team4u/helmx/blob/v0.16.0/docs/plugins/notes.md)
+- **`conversations grep` 默认只查当前会话的最近一段**。`--current` 默认只搜索最近一次 `/clear` 之后的记录，`--after-reset-only=false` 可查更早；显式传入会话 ID 时默认搜索全部可见历史。`core:conversations.grep` 的 `conversationIds` 改为可选，省略时检索调用方会话。[CLI 参考](https://github.com/team4u/helmx/blob/v0.16.0/docs/cli/reference.md)
+
+### 对话与模型
+
+- **临时换模更顺手**。右键或长按输入框左下角的模型按钮、按 `Ctrl+Shift+L`，直接打开选择器的「临时」标签；在选择器里按住 `Shift` 点击模型或思考等级、方向键选中后按 `Shift+Enter`，只对下一轮生效；底栏提示这两个快捷键，触屏不再触发系统长按菜单。
+- **运行中可以预选临时模型**。先把模型和思考等级选进草稿，等当前回合结束且队列清空后按 `Enter` 发送；输入与模型配置在同一事务提交，撤回或失败恢复时草稿保留。队列里仍有带模型的输入时提示先处理或撤回。
+- **重试后的回答正常展示**。失败尝试之后重试成功的正文作为最终回答独立显示；没有输出就中止的回合保留结算状态与耗时。等待状态按回合隔离，工具进度与最终回答分开，无回答的轮次自动展开执行过程。
+- **压缩后可以核对原话**。上下文压缩后，助手先用 `core:conversations.grep` 在当前会话按关键词回查原文，再用 `entry` / `get` 读取命中与前后文，核对 `input.origin` 后再归因给人类，不把摘要当作结论。[压缩后核对原话](https://github.com/team4u/helmx/blob/v0.16.0/docs/guides/daily-conversation.md#5-压缩后核对原话)
+- **长上下文模型的压缩预留加大**。已知上下文窗口达到 500,000 Token 的模型，`reserveTokens` 由 16,384 提高到 32,768，摘要输出预算提高到 26,214；更小或未知窗口沿用默认值。
+- **新建会话的环境更准确**。切换执行节点时自动填入目标节点的主目录，节点标注与实际创建环境一致；角色切换下拉只显示角色绑定的节点，不残留上次会话的节点。
+- **模型目录随上游更新**。`@earendil-works/pi-*` 与 chord 升级到 1.11.0：Anthropic 新增 `claude-opus-5-6` / `claude-sonnet-5-6`，Google / OpenRouter 等新增 `gemini-helium`；Azure / OpenAI 下线 `gpt-5*`、`o3*`，Zai 下线 `glm-4.7` / `glm-5-turbo` / `glm-5.2*` / `glm-5.3-highspeed`，Together 下线 Qwen 3.6~4 系列。
+
+### 标签组、分屏与悬浮窗
+
+- **标签组**。桌面按住 `Ctrl`（Mac `⌘`）点选多个标签后「编组」或「平铺」，也可右键标签选「加入标签组…」/「与其他标签平铺…」。标签组占一个顶层标签，支持单页 / 平铺切换，布局可选自动、左右、上下、网格、主副，拖分隔条调比例、拖窗格标题交换、临时放大后恢复。组内 `+` 添加成员，成员可换组、替换、关闭或「移到独立标签页」（会话、插件页面等可独立打开的目标，草稿原样带走）。解散把成员还原为独立标签，关闭前检查未保存草稿。窄屏只显示当前成员，宽屏恢复原布局。[使用指南](https://github.com/team4u/helmx/blob/v0.16.0/docs/guides/daily-conversation.md#标签组与悬浮窗)
+- **悬浮窗**。桌面从标签或窗格菜单「在悬浮窗中打开」：无遮罩、可拖动缩放，下方页面照常操作；页面从原标签移出，原位置提供移回入口，同一份编辑状态保留。最小化后收到底栏，点条目或向上拖出恢复；桌面同时只显示一个悬浮窗，打开另一个时前一个自动收到底栏，专注模式暂时隐藏。手机不提供悬浮窗。
+- **任务视图定位已有实例**。活动面板与任务视图点卡片会先定位这个任务已打开的悬浮窗、所在标签或分屏窗格，都没有才新打开；手机点底栏「标签页」在「活动 / 已打开」间左右滑动，6 项起显示搜索，两个范围各自记住搜索词与滚动位置；「已打开」的「更多」可恢复已关闭标签、关闭其他或全部。插件页面可通过 `activityPreview` 提供只读摘要，笔记已支持按库与路径预览正文。
+- **右侧面板与标签栏操作收口**。右栏 `+` 只负责打开内容，锁定、交换左右、转为平铺标签组并入统一「更多」；标签栏统一渲染一个「更多」，工作台与单页标签组共用成员操作。`F6` 焦点循环包含分屏窗格与悬浮窗，`Alt+W` 在组内移除当前窗格、在悬浮窗内关闭窗口，快捷键按聚焦窗格派发；工作区标签贴顶区域可点击。
+- **弹窗与提示层级**。居中弹窗档位 `md` 由 540px 放大到 600px、`lg` 由 680px 放大到 960px，桌面最大高度 90dvh，目录选择器、技能预览与更新日志不再私有覆盖宽度。模态打开期间全局提示暂停显示与计时，操作结果直接在仍打开的弹窗内显示（预览、模型、插件详情、笔记资料库、工作流等），关闭后再切回全局提示；提示层级降到模态之下，不再盖住弹窗。命令面板的撤销可用键盘完成。
+
+### 文件、笔记与图表
+
+- **会话文件实时刷新**。新增跨节点文件监听：Hub 按节点与目录复用监听句柄，节点离线或缺少能力时显式报错。会话文件的预览在保存、替换、移动或删除后原位刷新；CLI 新增 `helmx conversations file-watch [id] <path>` 按行输出 `ready` / `change` / `overflow` / `error`。[EnvFabric 架构](https://github.com/team4u/helmx/blob/v0.16.0/docs/architecture/envfabric.md)
+- **笔记目录与正文联动**。在 VS Code、Obsidian 或终端保存、移动、删除 Markdown 文件后，目录树、全文索引与反链自动更新，打开的正文随之刷新；有未保存草稿时保留本地修改并提示冲突，文件被删或移动后保留已打开内容，重连后重新核对磁盘。`notes index` / `notes read` 接受 `--live` 读取实时快照。
+- **笔记修复**。标题变更后阅读视图不再崩溃；正文宽度与左右留白与会话阅读标尺一致；移动笔记时固定来源资料库，异步完成后的反馈不会串到已切换的弹窗。
+- **Mermaid 渲染更稳更快**。围栏闭合后才渲染，流式输出时显示「正在生成图表…」，中断且未闭合时保留可复制源码；渲染移入沙箱 iframe，不阻塞页面交互；多图懒加载、预加载并行，单图冷启动更短。
+- **大文件编辑差异**。`edit` 工具对大文件的差异预览不再误判为截断，确实省略时显示截断状态而不是空白。
+
+### 工作流与运维
+
+- **独立运行通知统一**。从搜索、工作流库快速运行与启动对话框发起的运行不再弹「已提交运行请求」，统一由运行事件通知；只有绑定会话的运行才弹启动与续跑提示。正在查看目标会话时，同标签的旧提示会被撤销。
+- **续跑并发边界收紧**。审批通过后再次复核是否仍在运行或已被接管，再登记续跑锁；运行启动通知不再阻塞启动流程。
+- **Windows 节点探测放宽**。PowerShell 探测超时由 10s 放宽到 30s，避免慢主机被误报 `terminal_probe_failed`。
+- **Windows 路径拼写统一**。技能、插件构建、技能套件、工作流库与节点入口的路径身份判断统一使用原生 `realpath`，修复 8.3 短名与软链目录下「刚保存的技能不存在」「内嵌插件误报 `source_changed`」等问题。
+
+### 插件与扩展
+
+- **`PluginDefinition.clientEntries`**：声明 UI 组件之外的客户端入口 `{ module, export }`，随 UI 入口一起预编译并校验导出（内置 Mermaid 的沙箱渲染入口据此接入）。[插件开发手册](https://github.com/team4u/helmx/blob/v0.16.0/docs/plugins/plugin-development.md)
+- **弹窗内反馈与标签栏槽位**。`UiHost` 新增 `onFeedback(message, tone, body?)`，弹窗保持打开时在内部显示操作结果；`TabStrip` 新增 `containerMenuItems` 与 `beforeMenu`，容器操作与布局切换不再挤占目标标签菜单。[Web 前端规范](https://github.com/team4u/helmx/blob/v0.16.0/docs/conventions/web-frontend.md)
+- **`ScreenSpec.activityPreview`**：任务视图卡片只渲染只读摘要，不挂载完整页面。
+- **跨节点文件监听接口**。`ctx.host.scopedFs(...).watch(target, onChange, signal)` 订阅文件或目录（事件只是失效提示，消费者重新读取），节点 RPC 新增 `envWatch` / `envWatchOpen` / `envWatchStop` / `onEnvWatchEvent`。
+- **技能契约**。`SkillSummary` 新增 `sourceRoot` / `origin` / `shadowed`，`SkillOrigin.kind` 为 `managed | project | machine | hub-custom | hub-agents`；节点新增有界读取 RPC `envReadScopedFile`，远端技能正文与参考文件经路径校验后读取。
 ## v0.15.0 (2026-12-23)
 
 ### 破坏性变更
