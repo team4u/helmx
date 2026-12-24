@@ -217,7 +217,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
       </div>
 
       <TerminalCloseConfirmDialog item={actions.pendingCloseItem} pending={actions.closing} inline={props.inlineDialog} onConfirm={(item) => void actions.executeClose(item)} onClose={() => actions.setPendingCloseItem(null)} />
-      <TerminalRenameModal open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} inline={props.inlineDialog} onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)} />
+      <TerminalRenameModal open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} error={actions.renameError} inline={props.inlineDialog} onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)} />
     </div>
   )
 }

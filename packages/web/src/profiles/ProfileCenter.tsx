@@ -134,12 +134,12 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
         <>
           <ProfileDetailDialog
             profile={nav.selectedItem} isNew={nav.isCreating} open={!isTemplatesTab && nav.isDialogOpen} onClose={nav.close} inline={inlineDialog}
-            onSaved={(saved: Profile) => { notifyAndRefresh(t('profiles.notice.saved', { name: saved.name || saved.id })); nav.select(saved.id) }}
+            onSaved={(saved: Profile) => { void refreshAssets?.(); nav.select(saved.id) }}
             onDeleted={(id: string) => { notifyAndRefresh(t('profiles.notice.deleted', { id })); nav.close() }}
           />
           <TemplateDetailDialog
             template={templateNav.selectedItem} isNew={templateNav.isCreating} open={isTemplatesTab && templateNav.isDialogOpen} onClose={templateNav.close} inline={inlineDialog}
-            onSaved={(saved: PromptTemplate) => { notifyAndRefresh(t('profiles.templates.notice.saved', { label: saved.label })); templateNav.select(saved.id) }}
+            onSaved={(saved: PromptTemplate) => { void refreshAssets?.(); templateNav.select(saved.id) }}
             onDeleted={(id: string) => { notifyAndRefresh(t('profiles.templates.notice.deleted', { id })); templateNav.close() }}
           />
         </>

@@ -22,6 +22,7 @@ export { WorktreeSlots, type WorktreeSlotsProps }
 
 export interface ExecutionNodeRowProps {
   node: WorkflowNodeState; run?: WorkflowRunSummary; parentConversationId?: number; childrenNodes?: ReadonlyArray<ExecutionNode>
+  onActionFeedback?: (message: string, tone: 'info' | 'err') => void
   standalone?: boolean; depth?: number; inspectedNode?: WorkflowNodeState; inspectLoading?: boolean; inspectError?: string
   onRequestInspect?: () => void; onRetryInspect?: () => void; open?: boolean; onToggleOpen?: () => void
 }
@@ -39,7 +40,7 @@ function formatNodeOutputDisplay(value: unknown): string | undefined {
 
 export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
-  const { node, run, parentConversationId, childrenNodes = [], standalone = false, depth = 0, inspectedNode, inspectLoading, inspectError, onRequestInspect, onRetryInspect, open, onToggleOpen } = props
+  const { node, run, parentConversationId, childrenNodes = [], standalone = false, depth = 0, inspectedNode, inspectLoading, inspectError, onRequestInspect, onRetryInspect, open, onToggleOpen, onActionFeedback } = props
 
   const convId = node.conversationId, isAction = node.kind !== 'agent'
   const conv = useConversation(convId, { includeDetail: false, includeLive: false }), summary = conv.summary, pendingAsk = conv.pendingAsks[0]
@@ -72,7 +73,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     if (next && !standalone && hasSlimmedOutput) onRequestInspect?.()
   }
 
-  const actionCtl = useWorkflowAction((id) => (id === 'abort' ? COPY.abort : COPY.resume))
+  const actionCtl = useWorkflowAction((id) => (id === 'abort' ? COPY.abort : COPY.resume), onActionFeedback === undefined)
+  const onActionError = onActionFeedback ? (message: string) => onActionFeedback(message, 'err') : undefined
   const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: isAction ? 'action' : 'agent', conversationId: convId, summary, run: standalone ? run : undefined, runNode: node }, locale), [isAction, convId, summary, standalone, run, node, locale])
   const activity = !isAction && convId !== undefined && (status === 'working' || status === 'blocked')
     ? <ConversationActivityLine conversationId={convId} status={status} /> : undefined
@@ -125,7 +127,14 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
           {showResume && run ? (
             <IconButton
               variant="secondary" size="xs" icon="rotate-cw" pending={actionCtl.pendingKey === `resume:${run.id}`} disabled={actionCtl.pending} label={t(COPY.resume)} title={t(COPY.resume)}
-              onClick={() => launchExistingWorkflowRun(actionCtl, { run, kind: 'resume', onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale), 'info') })}
+              onClick={() => launchExistingWorkflowRun(actionCtl, {
+                run, kind: 'resume', onError: onActionError,
+                onSuccess: (newId) => {
+                  const message = resumeInitiatedNotice(newId, locale)
+                  if (onActionFeedback) onActionFeedback(message, 'info')
+                  else ctx.notify(message, 'info')
+                },
+              })}
             />
           ) : null}
         </>
@@ -181,14 +190,14 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               ) : null}
               {eff.error ? <Callout tone={eff.status === 'aborted' ? 'warn' : 'err'}>{eff.error}</Callout> : null}
               {showFallbackAbort && run ? (
-                <AbortRunFooter resetKey={run.id} targetName={resolvedTitle.text} kind="subagent" pending={actionCtl.pendingKey === `abort:${run.id}`} disabled={actionCtl.pending} onAbort={() => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}` })} />
+                <AbortRunFooter resetKey={run.id} targetName={resolvedTitle.text} kind="subagent" pending={actionCtl.pendingKey === `abort:${run.id}`} disabled={actionCtl.pending} onAbort={() => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}`, onError: onActionError })} />
               ) : null}
             </div>
           ) : null}
           {childrenNodes.length > 0 ? (
             <div className="wf-node-children flex-col gap-1">
               {childrenNodes.map((child) => (
-                <ExecutionNodeRow key={child.key} node={toSyntheticWorkflowNode(child)} run={child.run} parentConversationId={convId ?? parentConversationId} childrenNodes={child.children} standalone={child.run?.kind === 'subagent' && child.run !== run} depth={depth + 1} />
+                <ExecutionNodeRow key={child.key} node={toSyntheticWorkflowNode(child)} run={child.run} parentConversationId={convId ?? parentConversationId} childrenNodes={child.children} onActionFeedback={onActionFeedback} standalone={child.run?.kind === 'subagent' && child.run !== run} depth={depth + 1} />
               ))}
             </div>
           ) : null}

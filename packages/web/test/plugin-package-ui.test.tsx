@@ -127,9 +127,8 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
     await withStoreRoot(store, drawerEl({ onPackageChanged: () => { pkgChanged++ } }), async ({ container }) => {
       await actClick(buttonByText(container, 'Update plugin')!)
       assert.deepEqual([updateCalls[0], pkgChanged], [{ id: 'my-plugin', source: undefined }, 1])
-      assert.deepEqual(store.getNotices().map(({ level, title, body }) => ({ level, title, body })), [
-        { level: 'success', title: '我的外部插件: Source unchanged at 1.0.0', body: undefined },
-      ])
+      assert.equal(container.querySelector('[role="dialog"] [role="status"]')?.textContent, '我的外部插件: Source unchanged at 1.0.0')
+      assert.deepEqual(store.getNotices(), [])
 
       mode = 'changed'
       await actClick(buttonByText(container, 'Change source')!)

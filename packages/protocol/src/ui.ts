@@ -350,6 +350,7 @@ export interface PreviewToolbarSlotProps {
   readonly loaded: boolean
   readonly textExceeded?: boolean
   readonly surface: 'modal' | 'surface'
+  readonly onFeedback?: (message: string, tone: UiNoticeLevel, body?: string) => void
 }
 
 const COMMAND_TARGET_MAX_LENGTH = 512

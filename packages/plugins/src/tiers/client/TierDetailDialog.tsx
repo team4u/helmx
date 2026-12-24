@@ -1,5 +1,5 @@
 /** Detail dialog for creating or editing a single model tier (`builtin:tiers`). */
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { HostModelsSlice, UiNoticeLevel } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
@@ -20,15 +20,16 @@ export interface TierDetailDialogProps {
   existingIds: ReadonlySet<string>; starterPresets: ReadonlyArray<StarterTierPreset>; hostModels: HostModelsSlice | undefined
   pickerCopy: Partial<ModelPickerControlCopy>; dirty: boolean; saving: boolean; busy: boolean; error: string | null
   locale: 'en' | 'zh-CN'; translate: (text: LocalizedText) => string
-  onNotice: (message: string, tone: UiNoticeLevel, body?: string) => void
   onChange: (patch: Partial<TierFormDraft>) => void; onApplyPreset: (preset: StarterTierPreset) => void
   onSave: () => void; onRequestDelete: (item: TierItemView) => void; onClose: () => void
 }
 
 export function TierDetailDialog({
   open, mode, inline, draft, editingItem, existingIds, starterPresets, hostModels, pickerCopy,
-  dirty, saving, busy, error, locale, translate: t, onNotice, onChange, onApplyPreset, onSave, onRequestDelete, onClose,
+  dirty, saving, busy, error, locale, translate: t, onChange, onApplyPreset, onSave, onRequestDelete, onClose,
 }: TierDetailDialogProps): ReactNode {
+  const [notice, setNotice] = useState<{ message: string; tone: UiNoticeLevel; body?: string } | null>(null)
+  useEffect(() => { setNotice(null) }, [open, editingItem?.id])
   const missingTarget = mode === 'edit' && editingItem === undefined
   const availablePresets = mode === 'create' ? starterPresets.filter((p) => !existingIds.has(p.id)) : []
   const displayLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
@@ -70,7 +71,10 @@ export function TierDetailDialog({
       ) : (
         <div className="tiers-dialog-form">
           <Stack gap="md">
-            {error !== null && <Callout tone="err"><span>{error}</span></Callout>}
+            {error !== null && <Callout tone="err"><span role="alert">{error}</span></Callout>}
+            {notice && <Callout tone={notice.tone === 'error' ? 'err' : notice.tone === 'warning' ? 'warn' : notice.tone === 'success' ? 'ok' : 'info'}>
+              <span role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.message}{notice.body ? ` ${notice.body}` : ''}</span>
+            </Callout>}
             {availablePresets.length > 0 && (
               <div className="tiers-starter-chips flex-row gap-2 flex-wrap">
                 <span className="tiers-starter-chips-label text-muted nowrap">{t(C.starterPresetsLabel)}</span>
@@ -96,7 +100,7 @@ export function TierDetailDialog({
                 placeholderLabel={placeholder} buttonTitle={buttonTitle}
                 resetLabel={t(C.clearModel)} resetTitle={t(C.clearModel)}
                 enableShortcut={false} allowTiers={false} disabled={busy} copy={pickerCopy}
-                onNotice={onNotice}
+                onNotice={(message, tone, body) => setNotice({ message, tone, body })}
                 onApply={(model, level) => onChange({ model, thinkingLevel: level ?? '' })}
                 onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
               />

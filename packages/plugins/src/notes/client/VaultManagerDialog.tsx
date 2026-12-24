@@ -11,7 +11,7 @@ import {
 import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
-import { NOTES_COPY, notesActionFailed, notesVaultUnlinkConfirmBody } from './copy.ts'
+import { NOTES_COPY, notesActionFailed, notesVaultAutoCommitNotice, notesVaultRenamedNotice, notesVaultUnlinkedNotice, notesVaultUnlinkConfirmBody } from './copy.ts'
 
 export type VaultDialogMode = 'link' | 'manage' | null
 
@@ -52,6 +52,7 @@ export function VaultManagerDialog({
   const [linkForm, setLinkForm] = useState<LinkFormState>(INITIAL_LINK_FORM)
   const [renaming, setRenaming] = useState<{ id: string; draft: string; busy: boolean } | null>(null)
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [manageSuccess, setManageSuccess] = useState<string | undefined>(undefined)
   const [manageError, setManageError] = useState<string | undefined>(undefined)
   const [pendingUnlink, setPendingUnlink] = useState<NotesVaultInfo | null>(null)
   const [unlinkingBusy, setUnlinkingBusy] = useState(false)
@@ -79,7 +80,7 @@ export function VaultManagerDialog({
 
   useEffect(() => {
     if (mode === 'link') setLinkForm(INITIAL_LINK_FORM)
-    else if (mode === 'manage') { setRenaming(null); setManageError(undefined); setPendingUnlink(null) }
+    else if (mode === 'manage') { setRenaming(null); setManageError(undefined); setManageSuccess(undefined); setPendingUnlink(null) }
   }, [mode])
 
   const submitLink = async (): Promise<void> => {
@@ -108,8 +109,10 @@ export function VaultManagerDialog({
     if (trimmed === '') return
     setRenaming((prev) => (prev !== null ? { ...prev, busy: true } : null))
     setManageError(undefined)
+    setManageSuccess(undefined)
     try {
-      await onRenameVault(vaultId, trimmed)
+      const updated = await onRenameVault(vaultId, trimmed)
+      setManageSuccess(notesVaultRenamedNotice(updated.label, locale))
       setRenaming(null)
     } catch (err) {
       setManageError(notesActionFailed(err, locale))
@@ -121,8 +124,10 @@ export function VaultManagerDialog({
     if (onToggleAutoCommit === undefined || togglingIds.has(vaultId)) return
     setTogglingIds((prev) => new Set(prev).add(vaultId))
     setManageError(undefined)
+    setManageSuccess(undefined)
     try {
-      await onToggleAutoCommit(vaultId, nextAutoCommit)
+      const updated = await onToggleAutoCommit(vaultId, nextAutoCommit)
+      setManageSuccess(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, locale))
     } catch (err) {
       setManageError(notesActionFailed(err, locale))
     } finally {
@@ -134,7 +139,11 @@ export function VaultManagerDialog({
     if (pendingUnlink === null || unlinkingBusy) return
     setUnlinkingBusy(true)
     setManageError(undefined)
-    try { await onRemoveVault(pendingUnlink.id) }
+    setManageSuccess(undefined)
+    try {
+      await onRemoveVault(pendingUnlink.id)
+      setManageSuccess(notesVaultUnlinkedNotice(pendingUnlink.label, locale))
+    }
     catch (err) { setManageError(notesActionFailed(err, locale)) }
     finally { setPendingUnlink(null); setUnlinkingBusy(false) }
   }
@@ -209,7 +218,8 @@ export function VaultManagerDialog({
         }
       >
         <Stack gap="md">
-          {manageError !== undefined ? <Callout tone="err"><div className="break-word">{manageError}</div></Callout> : null}
+          {manageError !== undefined ? <Callout tone="err"><div className="break-word" role="alert">{manageError}</div></Callout> :
+            manageSuccess !== undefined ? <Callout tone="ok"><span role="status">{manageSuccess}</span></Callout> : null}
           <List>
             {vaults.map((vault) => {
               const displayLabel = vault.isDefault ? t(NOTES_COPY.defaultVaultLabel) : vault.label

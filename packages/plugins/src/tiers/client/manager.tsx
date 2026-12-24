@@ -157,7 +157,7 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
         starterPresets={model.starterPresets} hostModels={model.hostModels} pickerCopy={model.pickerCopy}
         dirty={model.dirty} saving={actions.pendingKey === 'save-tier'} busy={actions.pending}
         error={model.formError} locale={locale} translate={t}
-        onNotice={model.notify} onChange={model.patchDraft} onApplyPreset={model.applyPreset}
+        onChange={model.patchDraft} onApplyPreset={model.applyPreset}
         onSave={() => void model.saveTier()} onRequestDelete={model.requestDeleteTier} onClose={model.closeDialog}
       />
 

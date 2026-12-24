@@ -2,7 +2,7 @@
  * Shared render context, prop evaluators, and remote-synced state hook for builtin:json-render primitives.
  * `SpecRenderContext` is the contract every primitive consumes; the card runtime (card-runtime.ts) implements it.
  */
-import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { createContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
@@ -10,6 +10,8 @@ import type { NormalizedSpecNode } from './spec-normalize.ts'
 
 // Single source (#65 / #67-1): the key rule lives in evaluator.ts; re-exported here so existing importers keep working.
 export { isSafeStateKey } from './evaluator.ts'
+
+export const CardModalFeedbackContext = createContext(false)
 
 /** Result of an awaited declarative action; `result` is the raw host action output (for `resultKey` binding). */
 export type SpecActionOutcome = { ok: true; result?: unknown } | { ok: false; error: string }

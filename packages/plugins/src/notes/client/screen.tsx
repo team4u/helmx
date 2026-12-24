@@ -652,7 +652,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         />
         <MoveNoteDialog
           target={moveNoteTarget} folders={model.allFolders} locale={model.locale} inline={props.inlineDialog}
-          onClose={() => setMoveNoteTarget(null)} onCreateFolder={store.createFolder}
+          onClose={() => setMoveNoteTarget(null)} onCreateFolder={(path) => store.createFolder(path, { announce: false })}
           onMoveNote={(notePath, destFolder) => store.moveOrRenameNoteByPath(notePath, { newFolder: destFolder })}
         />
         <DeleteFolderDialog
@@ -674,7 +674,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           selectedRev={historyDrawer.selectedRev} selectedContent={historyDrawer.selectedContent}
           currentContent={historyDrawer.currentContent} loadingHistory={historyDrawer.loadingHistory}
           loadingRevision={historyDrawer.loadingRevision} restoring={historyDrawer.restoring}
-          error={historyDrawer.error} inline={props.inlineDialog}
+          error={historyDrawer.error} notice={historyDrawer.notice} inline={props.inlineDialog}
           onSelectRev={store.selectHistoryRev} onInitGit={store.initHistoryGit} onRestore={store.restoreHistoryRev}
         />
       </div>

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Badge, IconButton, ModalDialog, Tooltip, copyToClipboard } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
+import { CardModalFeedbackContext } from './primitive-context.ts'
 import { shellTr } from './shell-copy.ts'
 import './shell.css'
 
@@ -118,7 +119,7 @@ export function CardShell({ cardId, code, data, title, readOnlyPreview, embedded
       ) : null}
       <CardSourceDialog open={sourceOpen} onOpenChange={setSourceOpen} code={code} copy={copyData} />
       <ModalDialog open={fullscreen} onClose={() => setFullscreen(false)} title={title} size="fullscreen" dockable flushBody className="jr-shell-fullscreen-dialog">
-        <div className="jr-shell jr-shell--embedded jr-shell--fullscreen">{children}</div>
+        <div className="jr-shell jr-shell--embedded jr-shell--fullscreen"><CardModalFeedbackContext.Provider value={true}>{children}</CardModalFeedbackContext.Provider></div>
       </ModalDialog>
     </div>
   )

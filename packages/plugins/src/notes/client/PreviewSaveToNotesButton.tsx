@@ -82,7 +82,7 @@ const buildSourceKey = (source: PreviewToolbarSlotProps['source']): string =>
     : `file:${source.conversationId}:${source.resolvedPath ?? source.path}:${source.nodeId ?? ''}`
 
 export function PreviewSaveToNotesButton({
-  source, markdown, loaded, textExceeded, onImported,
+  source, markdown, loaded, textExceeded, onImported, onFeedback,
 }: PreviewSaveToNotesButtonProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -119,10 +119,14 @@ export function PreviewSaveToNotesButton({
       const raw = await ctx.callAction('import', payload, source.conversationId !== undefined ? { conversationId: source.conversationId } : {})
       const result = parseImportedNote(raw)
       if (mountedRef.current) setSaved(result)
-      ctx.notify(formatSavedNotice(result, locale), 'success')
+      const message = formatSavedNotice(result, locale)
+      if (mountedRef.current && onFeedback) onFeedback(message, 'success')
+      else ctx.notify(message, 'success')
       onImported?.(result)
     } catch (err) {
-      ctx.notify(`${t(PREVIEW_SAVE_COPY.failedPrefix)}${err instanceof Error ? err.message : String(err)}`, 'error')
+      const message = `${t(PREVIEW_SAVE_COPY.failedPrefix)}${err instanceof Error ? err.message : String(err)}`
+      if (mountedRef.current && onFeedback) onFeedback(message, 'error')
+      else ctx.notify(message, 'error')
     } finally {
       inFlightRef.current = false
       if (mountedRef.current) setPending(false)

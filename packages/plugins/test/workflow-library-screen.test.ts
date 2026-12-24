@@ -593,7 +593,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
       }
       return undefined
     },
-  }, {}, async ({ h, props, ui }) => {
+  }, {}, async ({ h, props, ui, rerender }) => {
     const fileInput = ui.container.querySelector<HTMLInputElement>('input[type="file"].sr-only')!
     assert.ok(/\.js/.test(fileInput.accept) && /\.mjs/.test(fileInput.accept))
     let clicked = false
@@ -612,7 +612,10 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
 
     await act(async () => { await triggerFileInputChange(fileInput, { name: 'local-import.mjs', size: importedScript.length, text: async () => importedScript }) })
     assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'save')[1]?.input, props.params['wf'], props.params['tab']], [{ script: importedScript }, 'local-import', undefined])
-    assert.ok(h.log.notices.some((n) => n.tone === 'success' && n.message.includes('Imported workflow local-import')) && h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
+    await rerender()
+    assert.match(ui.container.querySelector('.wf-lib-dialog [role="status"]')?.textContent ?? '', /Imported workflow local-import/)
+    assert.deepEqual(h.log.notices, [])
+    assert.ok(h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
   }, { initialTicks: 1 })
 
   let rejectQuickRun = false
@@ -738,6 +741,8 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.equal(rerunBtn.disabled, false)
     await actClick(rerunBtn)
     assert.deepEqual([h.log.actions.find((a) => a.actionId === 'run')?.input, props.params['run']], [{ rerunFromRunId: normalRun.id }, freshRerun.id])
+    await rerender()
+    assert.match(ui.container.querySelector('.wf-run-dialog [role="status"]')?.textContent ?? '', /Fresh re-run started/)
     assert.deepEqual(h.log.notices, [])
 
     await rerender({ run: normalRun.id, preset: undefined })

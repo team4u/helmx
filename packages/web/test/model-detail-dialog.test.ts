@@ -88,9 +88,9 @@ test('ModelDetailDialog SSR: cutoff, tag order, read-only endpoints, zh-CN local
   assert.ok(!renderDrawerHtml({ provider: null, isNewCustom: true }, slotStore).includes('data-probe="MagpieProviderDetailSection"') && !renderDrawerHtml({ provider: null }, slotStore).includes('data-probe="MagpieProviderDetailSection"'))
 })
 
-// 2. Interactive chips, custom gateway CRUD, keyboard, standalone toast, and SSE/switch race protection
+// 2. Interactive chips, custom gateway CRUD, keyboard, local feedback, and SSE/switch race protection
 
-test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges, custom CRUD, plugin nav, keyboard & toast', async () => {
+test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges, custom CRUD, plugin nav, keyboard & local feedback', async () => {
   const savedPayloads: ProviderModelItem[][] = []
   const provider = makeProvider({
     modelsCount: 4,
@@ -193,10 +193,8 @@ test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges
         assert.ok(delCred.classList.contains('btn-danger') && delCred.classList.contains('btn-sm') && !delCred.classList.contains('text-err'))
         await actType(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'sk-test-123456')
         await actClick(buttonByText(container, 'Save configuration')!)
-        assert.ok(!container.textContent?.includes('Configuration saved') && container.querySelector('[role="status"]') === null)
-        assert.deepEqual(store.getNotices().map(({ level, title, body }) => ({ level, title, body })), [
-          { level: 'success', title: 'Saved provider configuration for OpenAI', body: undefined },
-        ])
+        assert.equal(container.querySelector('[role="dialog"] [role="status"]')?.textContent, 'Saved provider configuration for OpenAI')
+        assert.deepEqual(store.getNotices(), [])
       })
     })
   })

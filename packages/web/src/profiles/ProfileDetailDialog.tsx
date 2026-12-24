@@ -42,6 +42,8 @@ export function ProfileDetailDialog({
   const isSystem = Boolean(profile && isSystemProfile(profile))
   const existingProfileIds = useMemo(() => profiles.map((p) => p.id), [profiles])
 
+  const [saveFeedback, setSaveFeedback] = useState<{ id: string; message: string } | null>(null)
+  useEffect(() => { if (!open) setSaveFeedback(null) }, [open])
   const editor = useResourceEditor<Profile, ProfileFormState>({
     item: profile, isNew, open, scopeKey: profile?.id ?? '', onClose,
     toDraft: (item) => createInitialForm(item, isNew),
@@ -51,7 +53,7 @@ export function ProfileDetailDialog({
     save: (draft) => saveProfileForm(draft, isNew),
     settle: settleProfileForm,
     remove: isSystem ? undefined : (item) => profilesApi.delete(item.id),
-    onSaved, onDeleted: (item) => onDeleted?.(item.id),
+    onSaved: (saved) => { setSaveFeedback({ id: saved.id, message: t('profiles.notice.saved', { name: saved.name || saved.id }) }); onSaved?.(saved) }, onDeleted: (item) => onDeleted?.(item.id),
   })
   const { draft: form, setDraft: setForm, patch } = editor
   const [skillQuery, setSkillQuery] = useState('')
@@ -91,6 +93,9 @@ export function ProfileDetailDialog({
         aria-label={titleText} closeLabel={t('common.close')} initialFocus={isSystem ? 'container' : 'first-field'}
         footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.drawer.delete')} saveLabel={t('profiles.drawer.save')} />}
       >
+        {saveFeedback !== null && !editor.busy && !editor.error && saveFeedback.id === (profile?.id ?? form.id.trim()) && (
+          <StatusCallout tone="ok" role="status">{saveFeedback.message}</StatusCallout>
+        )}
         {editor.error !== null && <StatusCallout tone="err" onRetry={!editor.busy ? () => void editor.save() : undefined} retryLabel={t('profiles.drawer.retrySave')}>{editor.error}</StatusCallout>}
 
         {settingsSearchOpen && (
@@ -113,7 +118,7 @@ export function ProfileDetailDialog({
                 <Input id="profile-form-name" placeholder={t('profiles.drawer.field.namePlaceholder')} value={form.name} onChange={(e) => patch({ name: e.target.value })} />
               </Field>
               <Field label={t('profiles.drawer.field.defaultModel')} htmlFor="profile-form-model" hint={t('profiles.drawer.modelHint')} layout="horizontal">
-                <CenterModelPicker buttonId="profile-form-model" ariaLabel={t('profiles.drawer.field.defaultModel')} placeholder={t('profiles.modelOption.followSystemDefault')} model={form.model} thinkingLevel={form.thinkingLevel} disabled={editor.busy}
+                <CenterModelPicker inlineFeedback buttonId="profile-form-model" ariaLabel={t('profiles.drawer.field.defaultModel')} placeholder={t('profiles.modelOption.followSystemDefault')} model={form.model} thinkingLevel={form.thinkingLevel} disabled={editor.busy}
                   onApply={(model, level) => patch({ model, thinkingLevel: level ?? '' })} onReset={() => patch({ model: '', thinkingLevel: '' })} />
               </Field>
               <OverrideChainStrip title={t('profiles.drawer.overrideTitle')} effectiveLabel={t('profiles.drawer.overrideEffectiveLabel')}

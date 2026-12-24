@@ -4,7 +4,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Badge, Button, ModalDialog, EmptyState, HelmxIcon, IconButton, List, ListRow, MonoId, SearchBox, Stack } from '@helmx/ui'
+import { Badge, Button, Callout, ModalDialog, EmptyState, HelmxIcon, IconButton, List, ListRow, MonoId, SearchBox, Stack } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator, usePlugins } from '@helmx/plugin-client'
 import { TERMINAL_COPY, formatErrorMessage, isPluginActive, type TerminalListItem } from './types.ts'
 import { openSafeExternalUrl, type ExtractedTerminalUrl } from './clipboard-links.ts'
@@ -26,6 +26,7 @@ export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRe
   const [query, setQuery] = useState('')
   const [forwardingUrl, setForwardingUrl] = useState<string | null>(null)
   const [forwardedPorts, setForwardedPorts] = useState<ReadonlySet<number>>(() => new Set())
+  const [forwardSuccess, setForwardSuccess] = useState<string | null>(null)
   const oneCopy = useCopyFeedback<string>(1800)
   const allCopy = useCopyFeedback<'all'>(1800)
   const { clear: clearOne } = oneCopy
@@ -33,7 +34,7 @@ export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRe
 
   useEffect(() => {
     if (!open) return
-    setQuery(''); setForwardingUrl(null); clearOne(); clearAll()
+    setQuery(''); setForwardingUrl(null); setForwardSuccess(null); clearOne(); clearAll()
   }, [open, clearOne, clearAll])
 
   const portForwardActive = useMemo(() => isPluginActive(plugins, PORT_FORWARD_PLUGIN_ID), [plugins])
@@ -46,14 +47,16 @@ export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRe
   const handlePortForward = async (item: ExtractedTerminalUrl): Promise<void> => {
     if (!isRemoteNode || !portForwardActive || item.port === undefined) return
     setForwardingUrl(item.url)
+    setForwardSuccess(null)
     try {
       await ctx.callAction('create', {
         nodeId: terminal.nodeId, listenPort: item.port, targetPort: item.port, name: `${terminal.title} :${item.port}`.slice(0, 64),
       }, { pluginId: PORT_FORWARD_PLUGIN_ID })
       setForwardedPorts((prev) => new Set(prev).add(item.port!))
-      ctx.notify(`${t(TERMINAL_COPY.portForwardCreated)}:${item.port}`, 'success')
+      setForwardSuccess(`${t(TERMINAL_COPY.portForwardCreated)}:${item.port}`)
     } catch (err) {
       ctx.notify(`${t(TERMINAL_COPY.portForwardConflict)} (${formatErrorMessage(err)})`, 'warning')
+      onClose()
       ctx.openScreen(PORT_FORWARD_MAIN_SCREEN)
     } finally {
       setForwardingUrl(null)
@@ -82,6 +85,7 @@ export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRe
     >
       <div className="term-url-drawer" data-testid="terminal-url-drawer">
         <Stack gap="md">
+          {forwardSuccess && <Callout tone="ok"><span role="status">{forwardSuccess}</span></Callout>}
           <div className="term-url-dialog-toolbar">
             <div className="term-url-dialog-search">
               <SearchBox size="sm" surface="default" value={query} placeholder={t(TERMINAL_COPY.filterLinksPlaceholder)} onChange={setQuery} />

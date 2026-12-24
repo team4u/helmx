@@ -1,5 +1,5 @@
-import { useCallback, useContext, useEffect, useMemo, type KeyboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
-import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
+import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Button,
@@ -23,6 +23,9 @@ import {
   type HelmxIconName,
   type ModalWindowMode,
 } from '@helmx/ui'
+import { StatusCallout } from '../centers/CenterPrimitives.js'
+import { errorText } from '../lib/error-text.js'
+import { MarkdownNoticeContext } from './markdown-notice-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PreviewHistoryContext, type DocumentModal } from '../lib/preview-model.js'
 import { isEditableShortcutTarget, isModModifier } from '../shell/shortcuts-model.js'
@@ -65,7 +68,7 @@ export interface PreviewControllerState {
   readonly jumpToMarkdownHeading: (headingIndex: number) => void
   readonly modalBodyRef: RefObject<HTMLDivElement | null>
   readonly markdownPreviewRef: RefObject<HTMLDivElement | null>
-  readonly download: () => void
+  readonly download: () => void | Promise<void>
 }
 
 /** Secondary preview action folded into the toolbar `...` menu (P1 stays to copy / reference / download). */
@@ -74,7 +77,7 @@ export interface PreviewSecondaryAction {
   icon: HelmxIconName
   label: string
   disabled?: boolean
-  onSelect: () => void
+  onSelect: () => void | Promise<true | string | undefined>
 }
 
 export interface PreviewShellProps {
@@ -92,7 +95,7 @@ export interface PreviewShellProps {
   loadingLabel: string
   errorLabel: string
   copyText?: string | null
-  onRetry?: () => void
+  onRetry?: () => void | Promise<true | string | undefined>
   headerBadges?: ReactNode
   secondaryActions?: ReadonlyArray<PreviewSecondaryAction>
   active?: boolean
@@ -161,9 +164,30 @@ export function PreviewShell({
 
   useEffect(() => { selectionAsk.clear(false) }, [title, loaded, preview.view, selectionAsk.clear])
 
+  const feedbackKey = JSON.stringify(source)
+  const [feedback, setFeedback] = useState<{ key: string; message: string; tone: UiNoticeLevel; body?: string; refresh?: boolean } | null>(null)
+  const showFeedback = useCallback((message: string, tone: UiNoticeLevel, body?: string) => {
+    setFeedback({ key: feedbackKey, message, tone, body })
+  }, [feedbackKey])
+  const showMarkdownNotice = useCallback<NonNullable<React.ContextType<typeof MarkdownNoticeContext>>>(
+    (notice) => showFeedback(notice.title, notice.level, notice.body), [showFeedback],
+  )
+  const visibleFeedback = feedback?.key === feedbackKey && (!feedback.refresh || preview.state.phase !== 'error') ? feedback : null
+  const handleDownload = async () => {
+    setFeedback(null)
+    try { await preview.download(); showFeedback(t('conv.preview.downloadStarted'), 'info') }
+    catch (err) { showFeedback(t('conv.artifact.downloadFailed'), 'error', errorText(err)) }
+  }
+  const handleRefresh = async (refresh: () => void | Promise<true | string | undefined>) => {
+    setFeedback(null)
+    const result = await refresh()
+    if (result === true) showFeedback(t('conv.workspaceFile.refreshed'), 'success')
+    else if (typeof result === 'string') setFeedback({ key: feedbackKey, message: t('conv.workspaceFile.refreshFailed'), tone: 'error', body: result, refresh: true })
+  }
+
   const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
-    () => ({ source, name, mime: preview.mime, markdown: preview.markdown, loaded, textExceeded, surface }),
-    [source, name, preview.mime, preview.markdown, loaded, textExceeded, surface],
+    () => ({ source, name, mime: preview.mime, markdown: preview.markdown, loaded, textExceeded, surface, onFeedback: showFeedback }),
+    [source, name, preview.mime, preview.markdown, loaded, textExceeded, surface, showFeedback],
   )
 
   const displaySize = preview.state.phase === 'loaded' ? preview.state.blob.size : fallbackSize
@@ -208,7 +232,7 @@ export function PreviewShell({
           <DropdownMenuPortal>
             <DropdownMenuContent className="pane-more-popover" align="end" aria-label={t('conv.preview.moreActions')}>
               {secondaryActions.map((action) => (
-                <DropdownMenuItem key={action.id} icon={action.icon} disabled={action.disabled} onSelect={action.onSelect}>{action.label}</DropdownMenuItem>
+                <DropdownMenuItem key={action.id} icon={action.icon} disabled={action.disabled} onSelect={() => void handleRefresh(action.onSelect)}>{action.label}</DropdownMenuItem>
               ))}
             </DropdownMenuContent>
           </DropdownMenuPortal>
@@ -243,7 +267,7 @@ export function PreviewShell({
           <span className="pane-action-label">{t('conv.preview.referenceInComposer')}</span>
         </Button>
       ) : null}
-      <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={preview.download} title={downloadTitle} aria-label={t('common.download')}>
+      <Button variant="secondary" size="sm" icon={<HelmxIcon name="download" size={12} />} onClick={() => void handleDownload()} title={downloadTitle} aria-label={t('common.download')}>
         <span className="pane-action-label">{t('common.download')}</span>
       </Button>
       {hostNavigation.trailing}
@@ -252,6 +276,12 @@ export function PreviewShell({
 
   const bodyNode = (
     <>
+      {visibleFeedback ? (
+        <StatusCallout tone={visibleFeedback.tone === 'error' ? 'err' : visibleFeedback.tone === 'warning' ? 'warn' : visibleFeedback.tone === 'success' ? 'ok' : 'info'}
+          role={visibleFeedback.tone === 'error' ? 'alert' : 'status'} breakWord>
+          {visibleFeedback.message}{visibleFeedback.body ? ` ${visibleFeedback.body}` : ''}
+        </StatusCallout>
+      ) : null}
       <div
         className={presentation.kind === 'surface' ? 'preview-modal-body preview-surface-body' : 'preview-modal-body'}
         ref={preview.modalBodyRef}
@@ -264,35 +294,37 @@ export function PreviewShell({
         {preview.state.phase === 'error' ? (
           <Callout tone="err">
             <div className="preview-modal-error-row">
-              <span className="callout-text">{errorLabel}</span>
+              <span className="callout-text" role="alert">{errorLabel}</span>
               {onRetry !== undefined ? (
-                <Button variant="secondary" size="sm" icon="rotate-cw" pending={preview.refreshing} onClick={onRetry}>{t('common.retry')}</Button>
+                <Button variant="secondary" size="sm" icon="rotate-cw" pending={preview.refreshing} onClick={() => void handleRefresh(onRetry)}>{t('common.retry')}</Button>
               ) : null}
             </div>
           </Callout>
         ) : null}
         {preview.state.phase === 'loaded' ? (
-          <FilePreviewBody
-            name={name}
-            mime={preview.mime}
-            blobUrl={preview.state.blobUrl}
-            imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
-            text={preview.text}
-            textState={preview.textState}
-            isTextLike={preview.isTextLike}
-            markdown={preview.markdown}
-            view={preview.view}
-            language={preview.language}
-            conversationId={conversationId}
-            workspaceBaseDir={workspaceBaseDir}
-            markdownPreviewRef={preview.markdownPreviewRef}
-            showLineNumbers={preview.text !== null}
-            highlightLines={highlightLines}
-            active={active}
-            hideCodeHeader
-            wrapCode={codeWrapped}
-            onLineClick={onLineClick}
-          />
+          <MarkdownNoticeContext.Provider value={showMarkdownNotice}>
+            <FilePreviewBody
+              name={name}
+              mime={preview.mime}
+              blobUrl={preview.state.blobUrl}
+              imageControls={{ ...reader.zoom, onScaleChange: (scale) => reader.setZoom((current) => ({ ...current, scale })), onOffsetChange: (offset) => reader.setZoom((current) => ({ ...current, offset })) }}
+              text={preview.text}
+              textState={preview.textState}
+              isTextLike={preview.isTextLike}
+              markdown={preview.markdown}
+              view={preview.view}
+              language={preview.language}
+              conversationId={conversationId}
+              workspaceBaseDir={workspaceBaseDir}
+              markdownPreviewRef={preview.markdownPreviewRef}
+              showLineNumbers={preview.text !== null}
+              highlightLines={highlightLines}
+              active={active}
+              hideCodeHeader
+              wrapCode={codeWrapped}
+              onLineClick={onLineClick}
+            />
+          </MarkdownNoticeContext.Provider>
         ) : null}
       </div>
       {onAskSelection !== undefined ? (

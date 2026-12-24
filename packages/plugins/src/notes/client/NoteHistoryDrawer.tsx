@@ -36,6 +36,7 @@ export interface NoteHistoryDrawerProps {
   loadingRevision: boolean
   restoring: boolean
   error?: string | null
+  notice?: string
   inline?: boolean
   onSelectRev: (rev: string) => void
   onInitGit: () => void
@@ -81,7 +82,7 @@ const formatRestoreConfirmBody = (shortRev: string, notePath: string, locale: He
 export function NoteHistoryDrawer({
   open, onClose, onCloseAutoFocus, locale, noteTitle, notePath, gitAvailable, canInitGit, initializingGit,
   entries, selectedRev, selectedContent, currentContent, loadingHistory, loadingRevision,
-  restoring, error, inline, onSelectRev, onInitGit, onRestore,
+  restoring, error, notice, inline, onSelectRev, onInitGit, onRestore,
 }: NoteHistoryDrawerProps): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [wrapLines, setWrapLines] = useState(true)
@@ -107,7 +108,8 @@ export function NoteHistoryDrawer({
   const canRestore = gitAvailable && !loadingHistory && !loadingRevision && !restoring && !!selectedRev && hasSelectedContent
   const hasVisibleDiff = diffResult.changed && diffResult.hunks.length > 0
   const showRevisionsStage = !loadingHistory && gitAvailable && entries.length > 0
-  const errorNotice = error ? <Callout tone="err"><div className="break-word">{error}</div></Callout> : null
+  const feedback = error ? <Callout tone="err"><div className="break-word" role="alert">{error}</div></Callout>
+    : notice ? <Callout tone="ok"><span role="status">{notice}</span></Callout> : null
 
   return (
     <>
@@ -190,7 +192,7 @@ export function NoteHistoryDrawer({
       >
         {showRevisionsStage ? (
           <div className="notes-history-stage flex-col flex-1 min-h-0">
-            {errorNotice !== null ? <div className="notes-history-notices flex-col gap-2 shrink-0">{errorNotice}</div> : null}
+            {feedback !== null ? <div className="notes-history-notices flex-col gap-2 shrink-0">{feedback}</div> : null}
             <div className="notes-history-diff-pane flex-col flex-1 min-w-0 min-h-0">
               {loadingRevision ? (
                 <LoadingState label={t(HISTORY_COPY.loadingRevision)} />
@@ -206,7 +208,7 @@ export function NoteHistoryDrawer({
         ) : (
           <div className="notes-history-empty-wrap">
             <Stack gap="md">
-              {errorNotice}
+              {feedback}
               {loadingHistory ? (
                 <LoadingState label={t(HISTORY_COPY.loadingHistory)} />
               ) : !gitAvailable ? (

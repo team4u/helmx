@@ -32,6 +32,7 @@ interface PanelState {
   activeTarget: string; loadedTopics: Record<string, LoadedTopic>; drafts: Record<string, TargetDraft>
   creating: CreatingTopic | null; confirmDeleteTopic: string | null; error: string | null; busy: Operation | null
   dreamStatus: DreamStatusResult | null; dreamError: string | null; dreamBusy: DreamOperation | null; dreamRefreshFailed: boolean
+  notice?: string; dreamNotice?: { text: string; tone: 'ok' | 'warn' | 'info' }
 }
 
 const emptyPanel = (profileId: string, generation: number, loading = false): PanelState => ({
@@ -208,11 +209,9 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
   const currentProfile = useRef(effectiveId)
   const panelRef = useRef(panel)
   const callAction = useRef(ctx.callAction)
-  const notifyRef = useRef(ctx.notify)
 
   currentProfile.current = effectiveId
   callAction.current = ctx.callAction
-  notifyRef.current = ctx.notify
   panelRef.current = panel
 
   const isCurrent = useCallback(
@@ -234,7 +233,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
     const targetId = effectiveId
     const token = generation.current
     const req = ++requestGen.current
-    patchPanel(targetId, token, { busy, error: null, ...extraPatch })
+    patchPanel(targetId, token, { busy, error: null, notice: undefined, ...extraPatch })
     try { await op(targetId, token, req) }
     catch (err) { if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { error: errorMessage(err) }) }
     finally { if (isCurrent(targetId, token, req)) patchPanel(targetId, token, { busy: null }) }
@@ -353,7 +352,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
   const runDreamOp = async (busy: DreamOperation, op: (targetId: string, token: number) => Promise<void>, clearError = true): Promise<void> => {
     const targetId = effectiveId
     const token = generation.current
-    patchPanel(targetId, token, { dreamBusy: busy, ...(clearError ? { dreamError: null } : {}) })
+    patchPanel(targetId, token, { dreamBusy: busy, ...(clearError ? { dreamError: null, dreamNotice: undefined } : {}) })
     try { await op(targetId, token) }
     catch (err) { if (clearError && isCurrent(targetId, token)) patchPanel(targetId, token, { dreamError: errorMessage(err) }) }
     finally { if (isCurrent(targetId, token)) patchPanel(targetId, token, { dreamBusy: null }) }
@@ -369,7 +368,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
       if (keptDirty) notice = `${notice} ${t(C.dreamDraftKept)}`
       if (!isCurrent(targetId, token)) return
       const warnTone = result.conflict || keptDirty || (!result.ran && result.reason === DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED)
-      notifyRef.current(notice, warnTone ? 'warning' : result.applied ? 'success' : 'info')
+      patchPanel(targetId, token, { dreamNotice: { text: notice, tone: warnTone ? 'warn' : result.applied ? 'ok' : 'info' } })
       await loadDreamStatus(targetId, token)
     })
   }
@@ -385,7 +384,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
     void runDreamOp('auto', async (targetId, token) => {
       await callAction.current('dream_configure', { enabled: nextEnabled })
       if (!isCurrent(targetId, token)) return
-      notifyRef.current(t(nextEnabled ? C.dreamResumedNotice : C.dreamPausedNotice), 'success')
+      patchPanel(targetId, token, { dreamNotice: { text: t(nextEnabled ? C.dreamResumedNotice : C.dreamPausedNotice), tone: 'ok' } })
       await loadDreamStatus(targetId, token)
     })
   }
@@ -417,7 +416,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         memory: fresh, topics: fresh.topics ?? prev.topics,
         drafts: prev.drafts[CORE_TARGET_VALUE]?.content === submittedText ? { ...prev.drafts, [CORE_TARGET_VALUE]: { content: fresh.content } } : prev.drafts,
       }))
-      notifyRef.current(t(C.savedNotice), 'success')
+      patchPanel(targetId, token, { notice: t(C.savedNotice) })
     })
   }
 
@@ -438,7 +437,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         const stillSame = curDraft?.content === submittedText && (curDraft?.description ?? '') === submittedDesc
         return { topics: fresh.topics ?? prev.topics, loadedTopics: { ...prev.loadedTopics, [topic]: freshLoaded }, drafts: stillSame ? { ...prev.drafts, [topic]: { ...freshLoaded } } : prev.drafts }
       })
-      notifyRef.current(t(C.topicSavedNotice), 'success')
+      patchPanel(targetId, token, { notice: t(C.topicSavedNotice) })
     })
   }
 
@@ -461,7 +460,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         loadedTopics: { ...prev.loadedTopics, [createdSlug]: freshLoaded },
         drafts: { ...prev.drafts, [createdSlug]: { ...freshLoaded } },
       }))
-      notifyRef.current(t(C.topicCreatedNotice), 'success')
+      patchPanel(targetId, token, { notice: t(C.topicCreatedNotice) })
     })
   }
 
@@ -478,7 +477,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         const { [topic]: _d, ...drafts } = prev.drafts
         return { memory: fresh, topics: fresh.topics ?? [], loadedTopics, drafts, activeTarget: prev.activeTarget === topic ? CORE_TARGET_VALUE : prev.activeTarget }
       })
-      notifyRef.current(t(C.topicDeletedNotice), 'success')
+      patchPanel(targetId, token, { notice: t(C.topicDeletedNotice) })
     }, { confirmDeleteTopic: null })
   }
 
@@ -495,6 +494,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         variant="subtle" title={t(C.sectionTitle)}
         actions={view.memory ? <Switch checked={view.memory.enabled} disabled={disabled || view.busy !== null || dreamLocksContent} onChange={handleToggle} label={t(C.switchLabel)} /> : undefined}
       >
+        {view.notice && <Callout tone="ok"><span role="status">{view.notice}</span></Callout>}
         {view.error !== null && <Callout tone="err"><ErrorText live>{view.error}</ErrorText></Callout>}
         {view.memory === null ? (
           view.busy === 'load' ? <LoadingState label={t(C.loading)} /> : view.error === null ? <HelperText>{t(C.notLoaded)}</HelperText> : (
@@ -522,7 +522,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
       {view.memory?.enabled ? (
         <MemoryDreamBlock
           targetId={effectiveId} disabled={disabled} status={view.dreamStatus} topicCount={view.topics.length}
-          error={view.dreamError} busy={view.dreamBusy} refreshFailed={view.dreamRefreshFailed} memoryBusy={view.busy !== null}
+          error={view.dreamError} notice={view.dreamNotice} busy={view.dreamBusy} refreshFailed={view.dreamRefreshFailed} memoryBusy={view.busy !== null}
           onRun={handleDreamRun} onAutoToggle={handleDreamAutoToggle} onRefreshRetry={handleDreamRefreshRetry}
         />
       ) : null}
@@ -539,7 +539,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
 
 function MemoryDreamBlock(props: {
   targetId: string; disabled: boolean; status: DreamStatusResult | null; topicCount: number; error: string | null
-  busy: DreamOperation | null; refreshFailed: boolean; memoryBusy: boolean
+  notice?: PanelState['dreamNotice']; busy: DreamOperation | null; refreshFailed: boolean; memoryBusy: boolean
   onRun: () => void; onAutoToggle: () => void; onRefreshRetry: () => void
 }): ReactNode {
   const t = usePluginTranslator()
@@ -578,7 +578,8 @@ function MemoryDreamBlock(props: {
         </Stack>
       ) : <HelperText>{t(C.dreamLoadFailed)}</HelperText>}
       {row?.lastRun?.error && <HelperText className="memory-dream-diag">{memoryDreamLastError(row.lastRun.error, locale)}</HelperText>}
-      {agentTurnModelUnsupported && (
+      {props.notice && <Callout tone={props.notice.tone}><span role="status">{props.notice.text}</span></Callout>}
+      {agentTurnModelUnsupported && props.notice?.tone !== 'warn' && (
         <Callout tone="warn" title={t(C.dreamAgentTurnUnsupportedTitle)}>
           <div className="memory-dream-unsupported-notice callout-text" role="status">{t(C.dreamAgentTurnUnsupportedNotice)}</div>
         </Callout>

@@ -51,6 +51,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const selection = parseTriggerSelection(dialog.itemId)
   const selectionRef = useRef(selection)
   selectionRef.current = selection
+  const [triggeredJob, setTriggeredJob] = useState<string | undefined>(undefined)
   const [pendingDelete, setPendingDelete] = useState<TriggerDetailSelection | null>(null)
 
   const selectedCron = selection?.kind === 'cron' ? jobs.find((job) => job.id === selection.id) : undefined
@@ -63,10 +64,16 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
     wasDialogVisibleRef.current = dialogVisible
   }, [dialogVisible])
 
-  const triggerNow = (jobId: string): void => {
+  useEffect(() => { setTriggeredJob(undefined) }, [selection?.kind, selection?.id])
+
+  const triggerNow = (jobId: string, fromDetail = false): void => {
+    if (fromDetail) setTriggeredJob(undefined)
     void actions.run('cron_trigger', { id: jobId }, {
       key: `trigger:${jobId}`,
-      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info'),
+      onSuccess: () => {
+        if (fromDetail && selectionRef.current?.kind === 'cron' && selectionRef.current.id === jobId) setTriggeredJob(jobId)
+        else ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info')
+      },
     })
   }
 
@@ -94,6 +101,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
     selectedCron, selectedWebhook, dialogVisible, selectedRuns: dialog.itemId ? runs.get(dialog.itemId) : undefined,
     openTrigger: (target: TriggerDetailSelection) => dialog.openItem(encodeTriggerSelection(target)),
     closeDialog: () => dialog.close(),
+    triggerNotice: triggeredJob !== undefined && triggeredJob === selectedCron?.id ? triggersCronTriggeredNotice(triggeredJob, locale) : undefined,
     triggerNow, pendingDelete, requestDelete: setPendingDelete, confirmDelete,
   }
 }
