@@ -261,21 +261,19 @@ export interface SkillScanIssue {
 export function rankSkillCandidates<T extends { summary: SkillSummary; directory: string }>(candidates: readonly T[]) {
   const winners = new Map<string, T>()
   const claimed = new Set<string>()
-  const keyOf = ({ directory, summary }: T) => `${summary.origin?.nodeId ?? 'local'}\0${targetPathShape(directory) === 'win32' ? directory.toLowerCase() : directory}`
-  for (const candidate of candidates) {
-    const { id } = candidate.summary
-    const key = keyOf(candidate)
-    if (winners.has(id) || claimed.has(key)) continue
-    winners.set(id, candidate)
-    claimed.add(key)
-  }
   const shadows = new Map<string, SkillOrigin[]>()
   const reported = new Map<string, Set<string>>()
+  const keyOf = ({ directory, summary }: T) => `${summary.origin?.nodeId ?? 'local'}\0${targetPathShape(directory) === 'win32' ? directory.toLowerCase() : directory}`
   for (const candidate of candidates) {
     const { id, origin } = candidate.summary
-    const winner = winners.get(id)
     const key = keyOf(candidate)
-    if (!winner || !origin || keyOf(winner) === key) continue
+    if (claimed.has(key)) continue
+    if (!winners.has(id)) {
+      winners.set(id, candidate)
+      claimed.add(key)
+      continue
+    }
+    if (!origin) continue
     let seen = reported.get(id)
     if (!seen) reported.set(id, seen = new Set())
     if (seen.has(key)) continue

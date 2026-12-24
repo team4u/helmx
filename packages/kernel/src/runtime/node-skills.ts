@@ -196,7 +196,7 @@ async function discover(env: ExecutionEnv, nodeId: string, cwd: string, options?
   const projectIssues: SkillScanIssue[] = [], machineIssues: SkillScanIssue[] = []
   const [project, machine] = await Promise.all([
     projectRoots(env, cwd, restricted, projectIssues),
-    machineRoots(env, restricted, machineIssues),
+    nodeId === 'local' ? [] : machineRoots(env, restricted, machineIssues),
   ])
   const seen = new Set<string>()
   for (const [kind, roots, issues] of [['project', project, projectIssues], ['machine', machine, machineIssues]] as const) {
@@ -282,6 +282,7 @@ async function discover(env: ExecutionEnv, nodeId: string, cwd: string, options?
 }
 
 export async function scanNodeSkillEntries(host: NodeSkillsHostPort, nodeId: string, cwd: string, options?: NodeSkillScanOptions): Promise<NodeDiscovery> {
+  if (nodeId === 'local' && cwd === '') return emptyDiscovery()
   try {
     if (nodeId !== 'local' && !host.nodeIpc.isOnline(nodeId)) {
       return { items: [nodeIssue(`目标节点 ${nodeId} 当前离线，未能读取其节点技能库。`, undefined, 'node_offline', 409)], roots: [] }

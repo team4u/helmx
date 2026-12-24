@@ -339,7 +339,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
     await actionErr(env, 'catalog', bad, 'validation_error')
   }
   const localOnly = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local' })) as { nodeId: string; cwd?: string }
-  assert.equal(localOnly.nodeId, 'local'); assert.equal(localOnly.cwd, undefined); assert.deepEqual(env.envCalls, [{ nodeId: 'local', cwd: '' }])
+  assert.equal(localOnly.nodeId, 'local'); assert.equal(localOnly.cwd, undefined); assert.deepEqual(env.envCalls, [])
 
   const catA = (await env.host.invokeAction('core:skills', 'catalog', { nodeId: 'local', cwd: wsA })) as { skills: SkillSummary[]; shadowedNodeSkillIds: string[] }
   assert.equal(catA.skills.find((s) => s.id === 'shared-name')?.name, 'Node Variant')
@@ -770,6 +770,14 @@ test('managed registration and plugin lifecycle control visibility across scoped
   assert.equal((await scoped.loadSkillForConversation(conversation.id, { skillId: id })).text, managed)
   await assertRejectsCode(() => scoped.readScoped({ ...scope, skillId: id, path: 'references/project.md' }), 'not_found')
 
+  const managedFile = join(managedDir, 'SKILL.md')
+  const retiredFile = join(managedDir, 'retired.md')
+  renameSync(managedFile, retiredFile)
+  assert.equal(await get(id), undefined)
+  await assertRejectsCode(() => scoped.readScoped({ ...scope, skillId: id }), 'skill_discovery_failed', 502)
+  await assertRejectsCode(() => scoped.listKitSkills(scope), 'skill_discovery_failed', 502)
+  renameSync(retiredFile, managedFile)
+
   await kernel.plugins.disable(pluginId)
   assert.equal((await get(id))?.managedByPlugin, undefined)
   assert.equal((await get(id))?.origin?.kind, 'project')
@@ -812,8 +820,8 @@ test('canonical claims are ranked globally and companion reads stay inside the w
   }
   await selection(projectScope, 'project', ['machine', 'hub-custom', 'hub-agents'])
   await selection(nodeScope, 'machine', ['hub-custom', 'hub-agents'])
-  assert.equal(await scoped.readForHost('shared', 'workflows/run.js'), 'machine')
-  assert.equal((await scoped.listKitSkills({})).find(({ summary }) => summary.id === 'shared')?.directory, await realpath(machine))
+  assert.equal(await scoped.readForHost('shared', 'workflows/run.js'), 'hub')
+  assert.equal((await scoped.listKitSkills({})).find(({ summary }) => summary.id === 'shared')?.directory, await realpath(hub))
   await assertRejectsCode(() => scoped.readScoped({ ...projectScope, skillId: 'shared', path: 'workflows/machine-only.js' }), 'not_found')
 
   const localScope = { nodeId: 'local', cwd }
@@ -829,7 +837,7 @@ test('canonical claims are ranked globally and companion reads stay inside the w
   const packaged = makeSkillFixtureDir(join(root, 'private-pack'), 'backing', SKILL_MD('Packaged', 'linked'), files('package'))
   symlinkSync(packaged, join(cwd, NODE_SKILLS_RELATIVE_DIR, 'a-packaged'), 'junction')
   symlinkSync(packaged, join(cwd, NODE_SKILLS_RELATIVE_DIR, 'recover'), 'junction')
-  makeSkillFixtureDir(machineRoot, 'recover', SKILL_MD('Alternative', 'different directory'), files('alternative'))
+  writeHubSkill(env.dataDir, 'recover', SKILL_MD('Alternative', 'different directory'), files('alternative'))
   const local = await scoped.listCatalog(localScope)
   const packed = local.skills.find(({ id }) => id === 'a-packaged')!
   assert.equal(packed.origin?.resolvedDirectory, (await realpath(packaged)).replace('private-pack', '[REDACTED]'))
@@ -848,7 +856,7 @@ test('canonical claims are ranked globally and companion reads stay inside the w
   await assertRejectsCode(() => offline.scopedSkills.listKitSkills(nodeScope), 'node_offline', 409)
 })
 
-test('local machine roots that coincide with the Hub libraries are scanned once', async (t) => {
+test('Hub scopes use the Hub libraries without a separate local machine scan', async (t) => {
   const homeDir = await useTempDir(t, 'helmx-shared-skill-home-')
   const dataDir = join(homeDir, '.helmx')
   const hubAgents = join(homeDir, '.agents', 'skills')
@@ -865,7 +873,41 @@ test('local machine roots that coincide with the Hub libraries are scanned once'
   } })
   const list = await env.scopedSkills.listCatalog({ nodeId: 'local', cwd })
   const skill = list.skills.find(({ id }) => id === 'same')!
-  assert.deepEqual(skill.shadowed?.map(({ kind, path }) => [kind, path]), [['machine', '~/.helmx/skills/same'], ['machine', '~/.agents/skills/same']])
-  assert.equal(localScans.filter((path) => path === hubAgents).length, 1)
+  assert.deepEqual(skill.shadowed?.map(({ kind, path }) => [kind, path]), [['hub-custom', join(dataDir, 'skills', 'same')], ['hub-agents', join(hubAgents, 'same')]])
+  assert.equal(localScans.includes(hubAgents), false)
   assert.equal(localScans.includes(join(dataDir, 'skills')), false)
+})
+
+
+test('a failed higher-priority alias claim cannot silently select a different skill bundle', async (t) => {
+  const repo = await useTempDir(t, 'helmx-skill-alias-read-')
+  const cwd = join(repo, 'app')
+  const projectAgents = join(cwd, '.agents', 'skills')
+  const high = writeNodeSkill(cwd, 'a', SKILL_MD('High', 'first'))
+  const linked = join(repo, 'linked')
+  makeSkillFixtureDir(repo, 'linked', SKILL_MD('Linked', 'middle'), { 'workflows/run.js': 'linked body' })
+  const low = writeNodeSkill(repo, 'b', SKILL_MD('Low', 'last'), { 'workflows/run.js': 'low body' })
+  mkdirSync(projectAgents, { recursive: true })
+  symlinkSync(linked, join(projectAgents, 'a'), 'junction')
+  symlinkSync(linked, join(projectAgents, 'b'), 'junction')
+  writeFileSync(join(repo, '.git'), 'gitdir: ../metadata\n')
+  let deny = true
+  const env = await createSkillEnv(t, { envFor: () => {
+    const base = new NodeExecutionEnv({ cwd })
+    return Object.assign(Object.create(base) as ExecutionEnv, {
+      openBinaryReader: async (path: string, options: { noFollow?: boolean } | undefined, context: typeof BACKGROUND_CONTEXT) =>
+        deny && path === join(high, 'SKILL.md')
+          ? { ok: false as const, error: new FileError('permission_denied', 'EACCES', path) }
+          : base.openBinaryReader(path, options, context),
+    })
+  } })
+  const scope = { nodeId: 'local', cwd }
+  const partial = await env.scopedSkills.listCatalog(scope)
+  const b = partial.skills.find(({ id }) => id === 'b')
+  assert.equal(b?.origin?.path, low)
+  assert.equal(b?.shadowed, undefined)
+  assert.match(partial.nodeUnavailable ?? '', /permission_denied/)
+  await assertRejectsCode(() => env.scopedSkills.readForHost('b', 'workflows/run.js', scope), 'node_skill_read_failed')
+  deny = false
+  assert.equal(await env.scopedSkills.readForHost('b', 'workflows/run.js', scope), 'linked body')
 })

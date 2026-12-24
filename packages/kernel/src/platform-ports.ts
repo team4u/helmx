@@ -72,7 +72,7 @@ export interface SkillReader {
   get(skillId: string): Promise<SkillSummary | undefined>
   dataSkillRoot(): string | undefined
   scanDataSkills(isActive: (owner: string) => boolean): {
-    root?: string; managed: HubSkillScanItem[]; custom: HubSkillScanItem[]; blockedDirectories: string[]; inactive: Map<string, string>
+    root?: string; managed: HubSkillScanItem[]; custom: HubSkillScanItem[]; blockedDirectories: string[]; unavailableManagedIds: Set<string>; inactive: Map<string, string>
   }
   scanExternalSkills(excludeRoots?: readonly string[]): HubSkillScanItem[]
   /** Read one file inside a skill bundle (default `SKILL.md`; traversal and symlink escapes are rejected). */

@@ -232,8 +232,13 @@ export function createMockRoutesKernel(
       ensureDefault: async () => ({ id: 'assistant' }),
       mutationEpoch: 0,
     }, defaultServiceFallback),
+    scopedSkills: {
+      listHub: async () => [],
+      readHubForCaller: async () => ({ text: '' }),
+      listCatalog: async () => ({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] }),
+      readScoped: async () => ({ text: '' }),
+    },
     skills: createProxyMock({
-      readFile: async () => '',
       saveCustomSkill: recN('skillSave', 2, async (id: string) => ({ id, name: id, references: [] })),
       deleteCustomSkill: rec1('skillDelete', ASYNC_VOID),
     }, defaultServiceFallback),

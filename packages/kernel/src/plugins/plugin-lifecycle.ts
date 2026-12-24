@@ -393,7 +393,7 @@ export function removePluginRegistries(
 
 function clearPluginRegistrations(state: PluginState, r: PluginHostRegistries & Pick<PluginLifecycleContext, 'host'>): void {
   const pluginId = state.definition.id;
-  r.host.skills?.forgetManagedOwner?.(pluginId);
+  if (r.host.skills && Object.hasOwn(r.host.skills, 'forgetManagedOwner')) r.host.skills.forgetManagedOwner?.(pluginId);
   for (const p of r.pipelines.values()) p.removeByPlugin(pluginId);
   state.hooks.clear(); state.services.length = 0; state.providers.length = 0; state.hostReleases.clear();
   removePluginRegistries(pluginId, r, state.enabled);

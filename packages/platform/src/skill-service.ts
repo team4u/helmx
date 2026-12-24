@@ -142,16 +142,18 @@ export class SkillService {
     const entry = winners.get(skillId)
     for (const item of items) {
       if (item === entry) break
-      if ('error' in item && item.error && (item.skillId === undefined || item.skillId === skillId)) throw item.cause
+      if ('error' in item && item.error && (item.skillId === undefined || item.skillId === skillId)) {
+        throw 'cause' in item ? item.cause : new HelmxError(item.error.code, item.message, item.error.status)
+      }
     }
     const shadowed = shadows.get(skillId)
     return entry && shadowed ? { ...entry, summary: { ...entry.summary, shadowed } } : entry
   }
 
   private hubWinners() {
-    const { managed, custom, blockedDirectories } = this.scanDataSkills()
+    const { managed, custom, blockedDirectories, unavailableManagedIds } = this.scanDataSkills()
     const items = [...managed, ...custom, ...this.scanExternalSkills()]
-    return { ...rankSkillCandidates(items.filter((item): item is ResolvedHubSkill => 'summary' in item &&
+    return { ...rankSkillCandidates(items.filter((item): item is ResolvedHubSkill => 'summary' in item && !unavailableManagedIds.has(item.summary.id) &&
       (item.summary.source !== 'agents' || !blockedDirectories.some((dir) => sameCanonicalPath(dir, item.directory))))), items }
   }
 
@@ -163,30 +165,39 @@ export class SkillService {
   }
 
   scanDataSkills(isActive: (owner: string) => boolean = () => true): {
-    root?: string; managed: HubScanItem[]; custom: HubScanItem[]; blockedDirectories: string[]; inactive: Map<string, string>
+    root?: string; managed: HubScanItem[]; custom: HubScanItem[]; blockedDirectories: string[]; unavailableManagedIds: Set<string>; inactive: Map<string, string>
   } {
     const rootPath = join(this.dataDir, 'skills')
     const managed: HubScanItem[] = [], custom: HubScanItem[] = [], blockedDirectories: string[] = []
     const inactive = new Map<string, string>()
+    const unavailableManagedIds = new Set([...this.declaredSkills]
+      .filter(([, owners]) => [...owners].some(isActive)).map(([id]) => id))
+    const activeIssues = new Map<string, SkillScanIssue>()
     const root = this.scanRoot(rootPath, undefined, [], (item, id, directory, claim) => {
       const declared = id !== undefined ? this.declaredSkills.get(id) : undefined
-      const active = declared && [...declared].some(isActive)
       if (directory && (claim !== undefined || declared?.size)) blockedDirectories.push(directory)
       if ('summary' in item) {
-        if (claim !== undefined && declared?.has(claim) && isActive(claim)) managed.push(item)
-        else if (claim === undefined && !declared?.size) custom.push(item)
+        if (claim !== undefined && declared?.has(claim) && isActive(claim)) {
+          managed.push(item)
+          unavailableManagedIds.delete(item.summary.id)
+        } else if (claim === undefined && !declared?.size) custom.push(item)
         else if (claim !== undefined && !isActive(claim)) inactive.set(item.summary.id, claim)
         else custom.push({ skillId: item.summary.id, message: `Unregistered skill owner in ${item.summary.origin?.path ?? item.directory}` })
-      } else if (active) {
-        managed.push(item)
+      } else if (id !== undefined && unavailableManagedIds.has(id)) {
+        activeIssues.set(id, item)
       } else if (!declared?.size) {
         custom.push(item)
-        if (id === undefined) {
-          for (const [skillId, owners] of this.declaredSkills) if ([...owners].some(isActive)) managed.push({ ...item, skillId })
-        }
       }
     })
-    return { ...(root !== undefined ? { root } : {}), managed, custom, blockedDirectories, inactive }
+    for (const id of unavailableManagedIds) {
+      const issue = activeIssues.get(id)
+      managed.push({
+        skillId: id,
+        message: issue?.message ?? `Registered managed skill '${id}' is missing or invalid in ${rootPath}`,
+        error: issue?.error ?? { code: 'skill_discovery_failed', status: 502 },
+      })
+    }
+    return { ...(root !== undefined ? { root } : {}), managed, custom, blockedDirectories, unavailableManagedIds, inactive }
   }
 
   scanExternalSkills(excludeRoots: readonly string[] = []): HubScanItem[] {

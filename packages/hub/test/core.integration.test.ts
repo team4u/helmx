@@ -226,8 +226,14 @@ test('核心协同 2：load_skill 读取与路径防护、Profile skills 白名�
   })
   writeSkill(dataDir, 'alpha-guide', '---\nname: Alpha manual\ndescription: A\n---\n# Alpha', { 'intro.md': 'Alpha quote say: only blank name single.' })
   writeSkill(dataDir, 'beta-guide', '---\nname: Beta manual\ndescription: B\n---\n# Beta')
-  await host.register({ id: 'test:managed-skill', name: 'Managed Skill Test', definePlugin() {} }, { enabled: false })
-  writeSkill(dataDir, 'managed-guide', '---\nname: hosting manual\ndescription: hosting\nmanagedByPlugin: test:managed-skill\n---\n# hosting')
+  const managedGuide = '---\nname: hosting manual\ndescription: hosting\nmanagedByPlugin: test:managed-skill\n---\n# hosting'
+  await host.register({
+    id: 'test:managed-skill', name: 'Managed Skill Test',
+    definePlugin(ctx) {
+      ctx.service({ id: 'managed-guide', start: () => ctx.host.skills.ensureSkill({ id: 'managed-guide', skillMd: managedGuide, references: {} }), stop() {} })
+    },
+  })
+  await host.disable('test:managed-skill')
 
   const defaultConv = await kernel.conversations.createConversation({ title: 'skill-default' })
   const load = (cid: number, input: { skillId: string; path?: string }) => kernel.scopedSkills.loadSkillForConversation(cid, input)
