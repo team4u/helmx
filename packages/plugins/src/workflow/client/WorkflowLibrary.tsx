@@ -274,6 +274,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const [cachedRunsById, setCachedRunsById] = useState<Record<string, WorkflowRunSummary>>({})
   const [presetDraftSeed, setPresetDraftSeed] = useState<PresetDraftSeed | undefined>(undefined)
+  const [newlySavedPreset, setNewlySavedPreset] = useState<WorkflowPresetView>()
   const [runDraftSeed, setRunDraftSeed] = useState<WorkflowRunSeed | undefined>(undefined)
   const runSeedNonce = useRef(0), importInputRef = useRef<HTMLInputElement | null>(null)
   const [confirmRunPreset, setConfirmRunPreset] = useState<WorkflowPresetView | undefined>(undefined)
@@ -294,13 +295,17 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const drawer = useScreenDialog({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
   const runDrawer = useScreenDialog({ param: 'run', hasItem: () => true, scope: props })
-  const presetDrawer = useScreenDialog({ param: 'preset', hasItem: (id) => id === NEW_PRESET_TOKEN || presetsQuery.presets === undefined || presetsQuery.presets.some((p) => p.id === id), scope: props })
+  const presetDrawer = useScreenDialog({ param: 'preset', hasItem: (id) => id === NEW_PRESET_TOKEN || id === newlySavedPreset?.id || presetsQuery.presets === undefined || presetsQuery.presets.some((p) => p.id === id), scope: props })
 
   // Strict single-active-drawer precedence: run > preset > definition.
   const selectedRunId = runDrawer.itemId
   const selectedPresetId = selectedRunId === undefined ? presetDrawer.itemId : undefined
   const isCreatingPreset = selectedPresetId === NEW_PRESET_TOKEN
-  const selectedPreset = selectedPresetId && !isCreatingPreset ? presetsQuery.presets?.find((p) => p.id === selectedPresetId) : undefined
+  const listedPreset = selectedPresetId && !isCreatingPreset ? presetsQuery.presets?.find((p) => p.id === selectedPresetId) : undefined
+  const selectedPreset = listedPreset ?? (selectedPresetId === newlySavedPreset?.id ? newlySavedPreset : undefined)
+  useEffect(() => {
+    if (newlySavedPreset && (listedPreset || (!isCreatingPreset && selectedPresetId !== newlySavedPreset.id))) setNewlySavedPreset(undefined)
+  }, [newlySavedPreset, listedPreset, isCreatingPreset, selectedPresetId])
   const selectedName = selectedRunId === undefined && selectedPresetId === undefined ? drawer.itemId : undefined
   const previousSelectedWorkflow = useRef(selectedName)
   useEffect(() => {
@@ -589,7 +594,12 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         <WorkflowPresetDialog
           preset={selectedPreset} initialDraft={isCreatingPreset ? presetDraftSeed : undefined} savedWorkflows={items ?? []} inline={props.inlineDialog}
           onClose={() => { setPresetDraftSeed(undefined); presetDrawer.close() }}
-          onSaved={(saved) => { setPresetDraftSeed(undefined); void presetsQuery.reload(); presetDrawer.openItem(saved.id, clearOthers('preset')) }}
+          onSaved={(saved) => {
+            if (isCreatingPreset) setNewlySavedPreset(saved)
+            setPresetDraftSeed(undefined)
+            void presetsQuery.reload()
+            presetDrawer.openItem(saved.id, clearOthers('preset'))
+          }}
           onDeleted={() => { setPresetDraftSeed(undefined); void presetsQuery.reload(); presetDrawer.close() }}
           onOpenRun={openRun}
         />

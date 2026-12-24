@@ -7,10 +7,10 @@ import { useId, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Callout, ExecutionCard, HelmxIcon, IconButton, KvGrid, LoadingState, ModelBadge, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
 import { ConversationActivityLine, MarkdownView, useConversation, usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import { COPY, attemptBadge, nonResumableReasonLabel, resumeInitiatedNotice, traceOpenChildLabel, worktreeBadgeTitle } from './copy.js'
+import { COPY, abortRequestedNotice, attemptBadge, nonResumableReasonLabel, resumeInitiatedNotice, traceOpenChildLabel, worktreeBadgeTitle } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
 import { AbortRunFooter, DetailBlock, ExternalExecutionSlot, MarkdownOrCode, RetryableErrorCallout, StatusDot, WorktreeSlots, type WorktreeSlotsProps } from './ExecutionPrimitives.js'
-import { launchExistingWorkflowRun, useInspectedRun, useT, useWorkflowAction } from './hooks.js'
+import { launchExistingWorkflowRun, useInspectedRun, useT, useWorkflowRunMutation } from './hooks.js'
 import {
   NODE_TO_TOOL_STATUS, canResumeSubagentRun, formatNodeStats, isActiveExecutionStatus, managedSpawnBranchShortId,
   resolveNodeStatusSnippet, resolveNodeElapsedMs, resolveNodeModelSpec, resolveNodeTitle, statusFromConversation,
@@ -73,7 +73,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
     if (next && !standalone && hasSlimmedOutput) onRequestInspect?.()
   }
 
-  const actionCtl = useWorkflowAction((id) => (id === 'abort' ? COPY.abort : COPY.resume), onActionFeedback === undefined)
+  const actionCtl = useWorkflowRunMutation(onActionFeedback !== undefined)
   const onActionError = onActionFeedback ? (message: string) => onActionFeedback(message, 'err') : undefined
   const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: isAction ? 'action' : 'agent', conversationId: convId, summary, run: standalone ? run : undefined, runNode: node }, locale), [isAction, convId, summary, standalone, run, node, locale])
   const activity = !isAction && convId !== undefined && (status === 'working' || status === 'blocked')
@@ -190,7 +190,12 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               ) : null}
               {eff.error ? <Callout tone={eff.status === 'aborted' ? 'warn' : 'err'}>{eff.error}</Callout> : null}
               {showFallbackAbort && run ? (
-                <AbortRunFooter resetKey={run.id} targetName={resolvedTitle.text} kind="subagent" pending={actionCtl.pendingKey === `abort:${run.id}`} disabled={actionCtl.pending} onAbort={() => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}`, onError: onActionError })} />
+                <AbortRunFooter resetKey={run.id} targetName={resolvedTitle.text} kind="subagent" pending={actionCtl.pendingKey === `abort:${run.id}`} disabled={actionCtl.pending}
+                  onAbort={() => void actionCtl.run('abort', { runId: run.id }, {
+                    key: `abort:${run.id}`, onError: onActionError,
+                    onSuccess: () => onActionFeedback?.(abortRequestedNotice(run.id, locale), 'info'),
+                  })}
+                />
               ) : null}
             </div>
           ) : null}
