@@ -573,7 +573,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       const r = await resolveRoot(signal)
       const resolved = await resolveExistingContained(r, rel, { allowRoot: true, rejectSymlinkLeaf: true })
       if (computeCrossOsPosixRelative(r.canonRoot, resolved.canonPath, r.shape) !== rel) throw pathEscapeError(nodeId, rel)
-      return watchScopedTarget(r.env, r.canonRoot, r.shape, resolved.canonPath, { path: rel, recursive, exclude }, onChange, signal)
+      return watchScopedTarget(deps.envFor(nodeId, r.canonRoot), r.canonRoot, r.shape, resolved.canonPath, { path: rel, recursive, exclude }, onChange, signal)
     },
 
     async stat(relPath: string, signal?: AbortSignal): Promise<ScopedFsStat> {

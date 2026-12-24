@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdir, rename, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test, vi } from 'vitest'
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
-import { waitFor } from '@helmx/test-kit'
+import { FileError, ok, type FileChange, type FileWatcher, type Result } from '@earendil-works/pi-durable/env'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
+import { createLocalExecutionEnv } from '../src/index.js'
 import { createTestFabric } from './helpers/envfabric-fixtures.js'
 
 test('scoped watches share the native handle, isolate subscriptions and cover atomic replacement', async t => {
@@ -75,4 +77,62 @@ test('environment cleanup releases one lease without interrupting other consumer
   await waitFor(() => hit.includes(2), { timeoutMs: 8000 })
   assert.ok(!hit.includes(1))
   await right.value.stop(BACKGROUND_CONTEXT)
+})
+
+test('an aborted lease does not wait for a shared open; failure callbacks can resubscribe immediately', async t => {
+  const cwd = useTempDir(t, 'helmx-watch-open-')
+  const pending = deferred<Result<FileWatcher, FileError>>()
+  const sinks: Array<(event: FileChange) => void> = []
+  const fake = vi.spyOn(NodeExecutionEnv.prototype, 'watch').mockImplementation(async (_targets, receive) => {
+    sinks.push(receive)
+    return pending.promise
+  })
+  t.onTestFinished(() => { fake.mockRestore() })
+  const fabric = createTestFabric(t)
+  const env = fabric.execution.envFor('local', cwd)
+  const subscribe = (fn: (event: FileChange) => void) => env.watch([{ path: '.' }], fn, BACKGROUND_CONTEXT)
+  const controller = new AbortController()
+  const cancelled = env.watch([{ path: '.' }], () => {}, withAbortSignal(controller.signal, BACKGROUND_CONTEXT))
+  let replacement: ReturnType<typeof subscribe> | undefined
+  const received: string[] = []
+  const first = subscribe(event => {
+    if (event.kind === 'failed') replacement = subscribe(e => received.push(e.kind))
+  })
+  const second = subscribe(() => {})
+  controller.abort()
+  const result = await cancelled
+  assert.ok(!result.ok && result.error.code === 'aborted')
+  pending.resolve(ok({ mode: 'native', stop: async () => {} }))
+  assert.ok((await first).ok && (await second).ok)
+  assert.equal(sinks.length, 1)
+  sinks[0]!({ kind: 'failed', error: new FileError('unknown', 'test disconnect') })
+  assert.ok((await replacement)?.ok)
+  assert.equal(sinks.length, 2)
+  sinks[1]!({ kind: 'overflow' })
+  assert.deepEqual(received, ['overflow'])
+})
+
+test('polling mode reconciles renamed and recreated subtrees without requiring native notifications', async t => {
+  const cwd = useTempDir(t, 'helmx-watch-poll-')
+  const env = createLocalExecutionEnv({ cwd, watch: { mode: 'polling', pollIntervalMs: 25 } })
+  const changes = new Set<string>()
+  const old = path.join(cwd, 'before')
+  const next = path.join(cwd, 'after')
+  await mkdir(old)
+  await writeFile(path.join(old, 'file.md'), 'before')
+  const watch = await env.watch([{ path: '.', recursive: true }], event => {
+    if (event.kind === 'paths') for (const p of event.paths) changes.add(p)
+  }, BACKGROUND_CONTEXT)
+  assert.ok(watch.ok)
+  t.onTestFinished(() => watch.value.stop(BACKGROUND_CONTEXT))
+  assert.equal(watch.value.mode, 'polling')
+  await rename(old, next)
+  await waitFor(() => changes.has(old) && changes.has(next))
+  changes.clear()
+  await rm(next, { recursive: true })
+  await waitFor(() => changes.has(path.join(next, 'file.md')))
+  changes.clear()
+  await mkdir(next)
+  await writeFile(path.join(next, 'file.md'), 'new')
+  await waitFor(() => changes.has(path.join(next, 'file.md')))
 })

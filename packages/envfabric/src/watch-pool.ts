@@ -16,8 +16,8 @@ export function createWatchPool(report: (msg: string) => void) {
   let disposed = false
 
   function release(key: string, entry: Entry): Promise<void> {
-    if (entries.get(key) !== entry) return Promise.resolve()
-    entries.delete(key)
+    if (entry.controller.signal.aborted) return Promise.resolve()
+    if (entries.get(key) === entry) entries.delete(key)
     entry.listeners.clear()
     entry.controller.abort()
     const task = entry.opening.then(async result => {
@@ -46,6 +46,8 @@ export function createWatchPool(report: (msg: string) => void) {
         const controller = new AbortController()
         const listeners = new Set<Listener>()
         const publish = (change: FileChange) => {
+          // A listener may synchronously resubscribe in its terminal callback.
+          if (change.kind === 'failed' && entries.get(key)?.listeners === listeners) entries.delete(key)
           for (const notify of [...listeners]) {
             try { notify(change) } catch (e) { report(`file watch listener failed: ${String(e)}`) }
           }
@@ -60,10 +62,13 @@ export function createWatchPool(report: (msg: string) => void) {
         if (change.kind === 'failed') void stop()
         listener(change.kind === 'paths' ? { kind: 'paths', paths: [...change.paths] } : change)
       }
+      let cancel!: () => void
+      const cancelled = new Promise<void>(resolve => { cancel = resolve })
       let stopped: Promise<void> | undefined
       const stop = () => {
         if (stopped) return stopped
         signal?.removeEventListener('abort', abort)
+        cancel()
         leases.delete(stop)
         shared.listeners.delete(notify)
         stopped = shared.listeners.size === 0 ? release(key, shared) : Promise.resolve()
@@ -74,7 +79,8 @@ export function createWatchPool(report: (msg: string) => void) {
       shared.listeners.add(notify)
       signal?.addEventListener('abort', abort, { once: true })
       try {
-        const result = await shared.opening
+        const result = await Promise.race([shared.opening, cancelled])
+        if (!result) return err(new FileError('aborted', 'Watch cancelled during setup'))
         if (!result.ok) { await stop(); return result }
         if (stopped || disposed) return err(new FileError('aborted', 'Watch closed during setup'))
         return ok({ get mode() { return result.value.mode }, stop })

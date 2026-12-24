@@ -30,7 +30,12 @@ export async function watchScopedTarget(
   function fail(code: string, message: string) {
     if (closed) return
     void stop()
-    notify({ kind: 'failed', error: { code, message } })
+    deliver({ kind: 'failed', error: { code, message } })
+  }
+  function deliver(event: ScopedFileChange) {
+    try { notify(event) } catch (error) {
+      process.emitWarning(`File watch listener threw: ${String(error)}`, { code: 'watch_callback_error' })
+    }
   }
   async function checkScope() {
     const result = await env.canonicalPath(absolute, context)
@@ -59,7 +64,7 @@ export async function watchScopedTarget(
         pending.clear()
         overflow = false
         await checkScope()
-        if (!closed) notify(event)
+        if (!closed) deliver(event)
       }
     } catch {
       fail('watch_invalidated', 'File watch scope could not be verified')
