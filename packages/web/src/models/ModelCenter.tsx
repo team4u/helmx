@@ -133,21 +133,26 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
     await refreshAssets?.()
   }
 
-  const handleCreateCustomGateway = async (input: CustomGatewayCreateInput) => {
+  const handleCreateCustomGateway = async (input: CustomGatewayCreateInput, isCurrent: () => boolean) => {
     const next: ProviderConfig = { id: input.id, protocol: input.protocol, baseUrl: input.baseUrl, models: input.models, ...(input.label ? { label: input.label } : {}), enabled: true }
     await coreRpc.call('providers.set', { providers: [...(storeProviders ?? []), next] })
     if (input.apiKey) await assetsApi.setCredential(input.id, input.apiKey)
     await refreshAssets?.()
-    setCreatedGateway({ id: input.id, message: t('models.notice.customCreated', { name: input.label || input.id }) })
-    nav.select(input.id)
+    const message = t('models.notice.customCreated', { name: input.label || input.id })
+    if (isCurrent()) {
+      setCreatedGateway({ id: input.id, message })
+      nav.select(input.id)
+    } else {
+      notify(pushNotice, 'success', message)
+    }
   }
 
-  const handleDeleteCustomGateway = async (providerId: string) => {
+  const handleDeleteCustomGateway = async (providerId: string, isCurrent: () => boolean) => {
     const target = providers.find((p) => p.id === providerId)
     await coreRpc.call('providers.set', { providers: (storeProviders ?? []).filter((g) => g.id !== providerId) })
     await refreshAssets?.()
     notify(pushNotice, 'success', t('models.notice.customDeleted', { name: target?.name || providerId }))
-    nav.close()
+    if (isCurrent()) nav.close()
   }
 
   return (

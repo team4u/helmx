@@ -32,8 +32,8 @@ export interface ModelDetailDialogProps {
   provider: ProviderItem | null; isNewCustom?: boolean; existingProviderIds?: ReadonlyArray<string>
   initialSuccess?: string; open: boolean; onClose: () => void; inline?: boolean; availableModels?: ModelDescriptor[]
   onSave?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
-  onCreateCustomGateway?: (input: CustomGatewayCreateInput) => Promise<void> | void
-  onDeleteCustomGateway?: (providerId: string) => Promise<void> | void
+  onCreateCustomGateway?: (input: CustomGatewayCreateInput, isCurrent: () => boolean) => Promise<void> | void
+  onDeleteCustomGateway?: (providerId: string, isCurrent: () => boolean) => Promise<void> | void
   onTestConnection?: (providerId: string, baseUrl?: string) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
   /** Center-owned navigation (keeps split / right-stage panel semantics for in-center and cross-center jumps); falls back to raw `openTarget`. */
   navigate?: (target: ResolvedTarget) => void
@@ -160,12 +160,12 @@ export function ModelDetailDialog({
     if (draftValidation.firstError !== null) { setAsyncState((p) => ({ ...p, saveError: draftValidation.firstError })); return false }
     if (isNewCustom) {
       if (!onCreateCustomGateway) return false
-      return runOp('save', 'saving', async () => {
+      return runOp('save', 'saving', async (isCurrent) => {
         await onCreateCustomGateway({
           id: draft.customId.trim().toLowerCase(), label: draft.customLabel.trim() || undefined,
           protocol: draft.customProtocol, baseUrl: draft.baseUrl.trim(),
           models: parseCustomModelIds(draft.customModelsText), apiKey: draft.apiKey.trim() || undefined,
-        })
+        }, isCurrent)
       })
     }
     if (!provider) return false
@@ -188,7 +188,7 @@ export function ModelDetailDialog({
     if (!provider) return
     if (confirmDialog === 'gateway') {
       if (provider.custom !== true || !onDeleteCustomGateway) return
-      await runOp('del', 'deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id); if (isCurrent()) setConfirmDialog('none') })
+      await runOp('del', 'deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id, isCurrent); if (isCurrent()) setConfirmDialog('none') })
       return
     }
     await runOp('del', 'deleting', async (isCurrent) => {

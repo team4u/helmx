@@ -54,10 +54,10 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
   afterEach(resetHappyDom)
 
   test('WorkspaceFileSurface: loading/Markdown/error, #L source default + Rich toggle, active pause/revalidate, focus/refresh error & StrictMode cleanup', async () => {
-    const pending = deferred<Response>()
+    const pending = deferred<void>()
     let failNext = false
     await withObjectUrlShim(async (shim) => {
-      await withFetchStub(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404) : pending.promise), async () => {
+      await withFetchStub(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404) : pending.promise.then(() => mdResp('# Guide\n\nBody text\n'))), async () => {
         const store = makeTestStore({ conversations: [conv(11, '/repo')] })
         await withStoreRoot(store, e(WorkspaceFileSurface, { conversationId: 11, path: 'docs/guide.md' }), async ({ host, rerender }) => {
           const pane = host.querySelector<HTMLElement>('.helmx-pane.preview-surface-pane[data-preview-surface="file"]')!
@@ -65,7 +65,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           assert.ok(!host.querySelector('[role="dialog"]') && !pane.querySelector('header.pane-topbar.preview-surface-topbar') && pane.querySelector('.preview-modal-loading'))
           assert.equal(topbar.querySelector('.helmx-pane-toolbar-meta .preview-surface-path')?.getAttribute('title'), 'docs/guide.md')
 
-          pending.resolve(mdResp('# Guide\n\nBody text\n')); await flush()
+          pending.resolve(); await flush()
           assert.ok(!pane.querySelector('.preview-modal-loading') && pane.querySelector('.artifact-markdown-preview'))
           // P0 start：模式 + 大纲；P1 actions：更多（刷新）+ 复制 + 下载；P2 meta：路径（体积折进 title 提示，不再常驻徽标）。
           assert.ok(topbar.querySelector('.helmx-pane-toolbar-start .helmx-tabs-segmented.helmx-tabs-sm') && topbar.querySelector('.helmx-pane-toolbar-start .conversation-outline-trigger'))
@@ -75,6 +75,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           assert.ok(topbar.querySelector('.helmx-pane-toolbar-meta .badge') === null && actions.querySelector('.badge') === null && actions.querySelector('button[aria-label="Download"]')?.getAttribute('title') === 'Download (19 B)')
           assert.equal(pane.querySelector('[data-preview-reference="true"]')?.getAttribute('draggable'), 'true')
           await refreshViaMenu()
+          assert.equal(pane.querySelector('[role="status"]')?.textContent, 'File refreshed')
 
           failNext = true
           await rerender(e(WorkspaceFileSurface, { conversationId: 11, path: 'docs/missing.md' })); await flush()

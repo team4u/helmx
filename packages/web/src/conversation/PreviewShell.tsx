@@ -170,7 +170,7 @@ export function PreviewShell({
 
   const feedbackKey = previewKey(doc)
   const [windowMode, setWindowMode] = useState<ModalWindowMode>('modal')
-  const showInlineFeedback = surface === 'modal' && active && windowMode !== 'minimized'
+  const showInlineFeedback = active && windowMode !== 'minimized'
   const feedbackScope = useMemo(() => showInlineFeedback ? { key: feedbackKey } : null, [feedbackKey, showInlineFeedback])
   const currentFeedbackScope = useRef<typeof feedbackScope>(null)
   useIsomorphicLayoutEffect(() => {
@@ -193,14 +193,22 @@ export function PreviewShell({
     setFeedback(null)
     try {
       await preview.download()
-      if (surface === 'modal') showFeedback(t('conv.preview.downloadStarted'), 'info')
-    } catch (err) { showFeedback(t('conv.artifact.downloadFailed'), 'error', errorText(err)) }
+      showFeedback(t('conv.preview.downloadStarted'), 'info')
+    } catch (err) {
+      const message = t('conv.artifact.downloadFailed')
+      if (surface === 'modal') showFeedback(message, 'error', errorText(err))
+      else notify(pushNotice, 'error', message, errorText(err))
+    }
   }
   const handleRefresh = async (refresh: () => void | Promise<true | string | undefined>) => {
     setFeedback(null)
     const result = await refresh()
-    if (result === true && surface === 'modal') showFeedback(t('conv.workspaceFile.refreshed'), 'success')
-    else if (typeof result === 'string') showFeedback(t('conv.workspaceFile.refreshFailed'), 'error', result, true)
+    if (result === true) showFeedback(t('conv.workspaceFile.refreshed'), 'success')
+    else if (typeof result === 'string') {
+      const message = t('conv.workspaceFile.refreshFailed')
+      if (surface === 'modal') showFeedback(message, 'error', result, true)
+      else notify(pushNotice, 'error', message, result)
+    }
   }
 
   const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
