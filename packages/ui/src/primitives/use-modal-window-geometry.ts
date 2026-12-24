@@ -63,8 +63,8 @@ export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDis
     if (mode === 'mini') return cornerWindowRect(entry?.miniCorner ?? 'bottom-right', bounds)
     if (mode === 'peek' && anchor) {
       const position = anchor.getBoundingClientRect()
-      const height = Math.min(460, Math.max(0, position.top - bounds.y - 4))
-      const width = Math.min(620, bounds.width)
+      const height = Math.min(entry?.hasMiniContent ? 216 : 460, Math.max(0, position.top - bounds.y - 4))
+      const width = Math.min(entry?.hasMiniContent ? 420 : 620, bounds.width)
       const x = Math.min(Math.max(position.left, bounds.x), bounds.x + bounds.width - width)
       return { x, y: Math.max(bounds.y, position.top - height - 4), width, height }
     }

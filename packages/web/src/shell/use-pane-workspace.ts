@@ -19,12 +19,14 @@ export function usePaneWorkspace() {
   const store = useHelmxExternalStore()!
   const actions = useStoreActions()
   const registry = useModalWindowRegistry()
-  const peekId = useModalWindowSnapshot().peek?.id
+  const focusMode = useFocusMode()
+  const { peek, canDock } = useModalWindowSnapshot()
+  const peekId = peek?.id
+  const canFloat = canDock && !focusMode
   const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
   const { screens } = groupedUi
   const primary = usePrimaryTarget()
-  const focusMode = useFocusMode()
   const groups = useHelmxSelector((s) => s.splitGroups)
   const workspace = useWorkspaceTabs()
   const group = primary.kind === 'group' ? groups[primary.groupId] : undefined
@@ -84,7 +86,7 @@ export function usePaneWorkspace() {
 
   const canMini = useCallback((target: RightStageFrame) => supportsMiniTask(target, screens), [screens])
   const float = useStableCallback((target: RightStageFrame, mini = false) => {
-    if (!isPaneTarget(target)) return
+    if (!canFloat || !isPaneTarget(target)) return
     const existing = store.getState().floatingPages.find((w) => keyOf(w.target) === keyOf(target))
     const mode = mini && canMini(target) ? 'mini' : 'floating'
     if (existing) {
@@ -153,8 +155,8 @@ export function usePaneWorkspace() {
     pick: (initial, groupId, replacePaneId) => setPicker({ initial, groupId, replacePaneId }),
     groups: openGroups.map(({ id, title }) => ({ id, title })),
     add: (id, target) => { void change(id, [target]); actions.activateWorkspaceTab(`group:${id}`) },
-    float, canMini,
-  }), [actions, openGroups, change, float, canMini])
+    canFloat, float, canMini,
+  }), [actions, openGroups, change, canFloat, float, canMini])
   const confirmPick = useStableCallback((targets: readonly RightStageFrame[]) => {
     if (picker?.groupId) void change(picker.groupId, targets, picker.replacePaneId)
     else paneActions.create(targets)

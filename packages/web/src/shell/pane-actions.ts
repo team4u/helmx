@@ -7,6 +7,7 @@ import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './
 export interface PaneActions {
   create: (targets: readonly RightStageFrame[]) => void
   pick: (initial: readonly RightStageFrame[], groupId?: string, replacePaneId?: string) => void
+  canFloat: boolean
   float: (target: RightStageFrame, mini?: boolean) => void
   canMini: (target: RightStageFrame) => boolean
   add: (groupId: string, target: RightStageFrame) => void

@@ -40,7 +40,7 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
       }))
     }
     pushPaneCommand('builtin:tile-panes', paneLabel(locale, 'choose'), 'layout-grid', () => paneActions.pick(currentTarget ? [currentTarget] : []), ['tile', 'pane', 'split', 'tabs', '平铺', '分屏', '标签'])
-    if (currentTarget) {
+    if (currentTarget && paneActions.canFloat) {
       pushPaneCommand('builtin:float-pane', paneLabel(locale, 'float'), 'external-link', () => paneActions.float(currentTarget), ['float', 'window', '浮窗'])
       if (paneActions.canMini(currentTarget)) {
         pushPaneCommand('builtin:mini-pane', paneLabel(locale, 'mini'), 'minimize-2', () => paneActions.float(currentTarget, true), ['mini', 'window', '小窗'])

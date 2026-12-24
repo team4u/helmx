@@ -114,8 +114,8 @@ function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneW
     onSwap={(a, b) => update(group.id, { panes: group.panes.map((p) => p.id === a ? item(b) : p.id === b ? item(a) : p) })}
     onAdd={() => paneActions.pick([], group.id)} onReplace={(id) => paneActions.pick([], group.id, id)}
     onRename={() => setRenameId(group.id)} onRemove={(id) => { void change(group.id, [], id) }}
-    onFloat={(id) => paneActions.float(item(id).target)}
-    onMini={(id) => { const target = item(id).target; if (paneActions.canMini(target)) paneActions.float(target, true) }}
+    onFloat={paneActions.canFloat ? (id) => paneActions.float(item(id).target) : undefined}
+    onMini={paneActions.canFloat ? (id) => paneActions.float(item(id).target, true) : undefined}
     renderPane={(id, visible) => <PaneSlot pane={item(id)} visible={visible} />}
   />
 }

@@ -30,6 +30,7 @@ const terminalUi: PluginUiContribution[] = [{
 
 const makePaneActions = () => ({
   create: vi.fn(), pick: vi.fn(), float: vi.fn(), add: vi.fn(),
+  canFloat: true,
   canMini: (target: RightStageFrame) => target.kind === 'conversation',
   groups: [{ id: 'existing', title: 'Morning review' }],
 })
