@@ -9,14 +9,13 @@ import {
   usePrimaryTarget, useRightStage, useRightTabMeta, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { HelmxZustandState } from '../lib/store/zustand-state.js'
-import { formatRightFrameToken } from '../lib/url-hash-model.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import type { GlobalActivityGroup } from './activity-model.js'
 import { paneLabel, scopedRightPaneTarget, workspacePaneTarget } from './pane-actions.js'
 import { usePaneHost } from './pane-host.js'
+import { taskObjectKey } from './task-locations.js'
 import { paneObjectKey } from './pane-operations.js'
-import { useGlobalActivity } from './use-global-activity.js'
-import { resolveBackgroundTabsStatusLight, resolveWorkspaceTabTarget, screenBaseKey } from './workspace-tabs-model.js'
+import { resolveBackgroundTabsStatusLight, resolveWorkspaceTabTarget } from './workspace-tabs-model.js'
 
 export interface TaskCardData {
   key: string
@@ -42,7 +41,7 @@ interface TaskSection {
 
 function card(data: Omit<TaskCardData, 'search'>, terms: readonly string[] = []): TaskCardData {
   const members = data.members?.flatMap((member) => [member.title, member.detail]) ?? []
-  const search = [data.title, data.detail, data.source, data.status, ...terms, ...members].filter(Boolean).join(' ').toLowerCase()
+  const search = [data.title, data.detail, data.source, data.status, ...terms, ...members].filter(Boolean).join(' ').toLocaleLowerCase()
   return { ...data, search }
 }
 
@@ -84,14 +83,7 @@ type OpenTasks = Pick<HelmxZustandState, 'workspaceTabs' | 'splitGroups' | 'floa
 export function buildOpenSections(input: OpenTasks, groups: readonly TabSwitcherGroup[]): TaskSection[] {
   const { workspaceTabs, splitGroups, screens, labels, describe } = input
   const tabs = workspaceTabs.strip.tabs
-  const keyOf = (frame: RightStageFrame) => {
-    const key = paneObjectKey(frame, screens)
-    // Document keys already identify the work object. Independent pages need their route parameters.
-    if (frame.kind === 'overview' || (frame.kind === 'screen' && key === screenBaseKey(frame.pluginId, frame.screenId))) {
-      return formatRightFrameToken(frame, { includeScreenParams: true })
-    }
-    return key
-  }
+  const keyOf = (frame: RightStageFrame) => taskObjectKey(frame, screens)
   // Only groups referenced by the current strip own visible tasks.
   const splitByTab = new Map<string, SplitGroup>()
   for (const { key } of tabs) {
@@ -180,8 +172,8 @@ export function useTaskSections(
   scope: 'activity' | 'open',
   activityItems: readonly OmniboxItem[],
   groups: readonly TabSwitcherGroup[],
+  activityGroups: readonly GlobalActivityGroup[],
 ): TaskSection[] {
-  const activity = useGlobalActivity()
   const workspaceTabs = useWorkspaceTabs()
   const splitGroups = useHelmxSelector((state) => state.splitGroups)
   const floatingPages = useHelmxSelector((state) => state.floatingPages)
@@ -195,7 +187,7 @@ export function useTaskSections(
   const { metadata } = usePaneHost()
   const { locale, t } = useWebLocale()
   return useMemo(() => {
-    if (scope === 'activity') return buildActivitySections(activityItems, activity.groups)
+    if (scope === 'activity') return buildActivitySections(activityItems, activityGroups)
     const primaryConversationId = primary.kind === 'conversation' ? primary.conversationId : undefined
     const screens = groupedUi.screens
     const zh = locale === 'zh-CN'
@@ -218,7 +210,7 @@ export function useTaskSections(
       }),
     }, groups)
   }, [
-    scope, activityItems, activity.groups, workspaceTabs, splitGroups, floatingPages, readingPaneTarget, rightStage,
+    scope, activityItems, activityGroups, workspaceTabs, splitGroups, floatingPages, readingPaneTarget, rightStage,
     primary, conversations, snapshot, groupedUi, rightMeta, metadata, locale, t, groups,
   ])
 }

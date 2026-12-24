@@ -150,7 +150,7 @@ export function usePaneWorkspace() {
     create: (targets) => actions.createSplitGroup(targets.filter(isPaneTarget)),
     pick: (initial, groupId, replacePaneId) => setPicker({ initial, groupId, replacePaneId }),
     groups: openGroups.map(({ id, title }) => ({ id, title })),
-    add: (id, target) => { void change(id, [target]); actions.activateWorkspaceTab(`group:${id}`) },
+    add: (id, target, ...more) => { void change(id, [target, ...more]); actions.activateWorkspaceTab(`group:${id}`) },
     canFloat, float,
   }), [actions, openGroups, change, canFloat, float])
   const confirmPick = useStableCallback((targets: readonly RightStageFrame[]) => {

@@ -123,8 +123,7 @@
     .task-source { max-width: 20cqi; }
   }
 
-  /* 按可用宽度安排两列或三列，极窄时沿用紧凑行。 */
-  @container (min-width: 520px) {
+  @container (min-width: 0px) {
     .task-view-items[data-layout='grid'] .task-grid {
       display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 360px));
       grid-auto-rows: clamp(160px, 18cqi, 200px);
@@ -158,6 +157,9 @@
     @media (hover: hover) and (pointer: fine) {
       .task-view-items[data-layout='grid'] .task-card:not(:hover, :focus-within, :has(.task-actions [aria-expanded='true'])):has(.task-actions) .task-title { padding-inline-end: 0; }
     }
+  }
+  @container (max-width: 519px) {
+    .task-view-items[data-layout='grid'] .task-grid { grid-template-columns: minmax(0, 1fr); }
   }
   @container (min-width: 892px) {
     .task-view-items[data-layout='grid'] .task-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }

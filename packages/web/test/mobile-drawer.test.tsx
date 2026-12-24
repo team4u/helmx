@@ -389,12 +389,12 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     assert.ok(taskView.querySelector('[data-task-range="open"]') !== null && taskView.querySelector('.task-view-items') !== null)
 
     // 「活动」不再是二次弹窗：点击 Scope 分段在同层切到活动视图（不开命令面板、不收抽屉），再点「已打开」切回卡片列表
-    await actClick(taskView.querySelector<HTMLElement>('[data-testid="task-scope-activity"]'))
+    await actClick(taskView.querySelector<HTMLElement>('[data-task-scope="activity"]'))
     await waitForCondition(() => taskView.querySelector('[data-task-range="activity"]') !== null)
     assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="open"]') === null)
     assert.ok(document.querySelector('.palette-modal') === null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
     assert.ok(taskView.contains(document.activeElement))
-    await actClick(taskView.querySelector<HTMLElement>('[data-testid="task-scope-open"]'))
+    await actClick(taskView.querySelector<HTMLElement>('[data-task-scope="open"]'))
     await waitForCondition(() => taskView.querySelector('[data-task-range="open"]') !== null)
     assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="activity"]') === null && taskView.querySelector('.task-view-items') !== null)
 

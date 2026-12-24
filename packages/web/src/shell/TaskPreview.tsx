@@ -36,9 +36,9 @@ function PagePreview({ target, summary }: TaskPreviewProps) {
   const { locale, t } = useWebLocale()
   const screen = target.kind === 'screen' ? screens.find(({ pluginId, spec }) => pluginId === target.pluginId && spec.id === target.screenId)?.spec : undefined
   const description = screen?.description && resolveLocalizedText(screen.description, locale)
-  const excerpt = summary?.trim() || description || (target.kind === 'file' ? target.path : undefined)
-  const fallback = <p className="task-preview-excerpt">{excerpt || (locale === 'zh-CN' ? '暂无预览' : 'No preview available')}</p>
-  if (!preview) return fallback
+  const excerpt = description || summary?.trim() || (target.kind === 'file' ? target.path : undefined)
+  const fallback = <p className="task-preview-excerpt">{excerpt}</p>
+  if (!preview) return excerpt ? fallback : null
   const conversationId = target.kind === 'workbench'
     ? target.conversationId ?? (primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
     : undefined

@@ -602,7 +602,7 @@ describe('helmx-store-shortcuts', () => {
       assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
       await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }) })
 
-      // Alt+Shift+A claimed vs unclaimed desktop Omnibox activity scope
+      // Alt+Shift+A claimed vs unclaimed task view
       const claimAct = (ev: Event) => { if ((ev as CustomEvent<{ action?: string }>).detail?.action === 'toggle-activity') ev.preventDefault() }
       window.addEventListener('helmx:shortcut', claimAct)
       try {
@@ -617,7 +617,7 @@ describe('helmx-store-shortcuts', () => {
         await act(async () => capturedStore?.setActiveModal(null))
       } finally { window.removeEventListener('helmx:shortcut', claimAct) }
       assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.activeModal, { kind: 'command-palette', initialScope: 'activity' })
+      assert.deepEqual(capturedStore?.activeModal, { kind: 'task-view' })
       await act(async () => capturedStore?.setActiveModal(null))
 
       // Alt+[/]/W/Shift+T tabs (close prior standby/screen tabs so only c/1 + c/2 remain)

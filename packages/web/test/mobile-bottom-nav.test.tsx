@@ -330,7 +330,7 @@ describe('mobile-bottom-nav', () => {
       await act(async () => { store.setLocale('zh-CN'); clearTabs() })
       assert.equal(host.querySelectorAll('.mobile-bottom-nav-label').length, 0)
       assert.deepEqual([...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((el) => el.getAttribute('title')),
-        ['会话', '已打开标签页（0）', '新建', '应用', '设置'])
+        ['会话', '任务视图 · 已打开标签页（0）', '新建', '应用', '设置'])
       await actClick(zeroTabsBtn)
       const zhView = host.querySelector<HTMLElement>('.task-view')!
       assert.ok(getByRole(document, 'dialog', { name: '任务视图' }) === zhView && zhView.textContent?.includes('暂无已打开标签页') === true)

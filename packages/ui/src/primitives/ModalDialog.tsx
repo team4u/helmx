@@ -74,6 +74,7 @@ export interface ModalDialogProps {
   closeDisabled?: boolean
   closeLabel?: string
   inline?: boolean
+  portalContainer?: HTMLElement | null
   closeWatcher?: boolean
   className?: string
   overlayClassName?: string
@@ -481,7 +482,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       <span ref={anchorRef} hidden aria-hidden="true" />
       <Dialog open={open} modal={false} overlayActive={open && isModalSurface} inline={inline} closeWatcher={closeWatcher}
         onOpenChange={(isOpen) => { if (!isOpen && isModalSurface && !closeDisabled) onClose() }}>
-        {open && <DialogPortal inline={inline}>
+        {open && <DialogPortal inline={inline} container={props.portalContainer}>
           <DockableFrameWrapper mode={effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
             fullscreenOnMobile={props.fullscreenOnMobile} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
             <div className="helmx-modal-event-scope"
@@ -556,7 +557,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
 
   return (
     <Dialog open={open} inline={inline} closeWatcher={closeWatcher} onOpenChange={(isOpen) => { if (!isOpen && !closeDisabled) onClose() }}>
-      <DialogPortal inline={inline}>
+      <DialogPortal inline={inline} container={props.portalContainer}>
         <DialogOverlay className={modalBackdropClass(size === 'fullscreen', props.fullscreenOnMobile, overlayClassName)}>
           <DialogContent
             ref={contentRef}

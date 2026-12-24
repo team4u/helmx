@@ -42,7 +42,7 @@ export const modalsMessages = defineMessages({
   'modals.palette.cmd.expandSidebar': ['Expand desktop sidebar', '展开桌面侧栏'],
   'modals.palette.cmd.collapseSidebar': ['Collapse desktop sidebar', '收起桌面侧栏'],
   'modals.palette.cmd.openOverview': ['Open conversation overview', '打开会话总览'],
-  'modals.palette.cmd.openActivity': ['Show global activity', '查看全局活动'],
+  'modals.palette.cmd.openActivity': ['Open task view', '打开任务视图'],
   'modals.palette.cmd.openAgent': ['Open agent: {name}', '打开智能体：{name}'],
   'modals.palette.cmd.openProfiles': ['Open agent profile center', '打开智能体角色中心'],
   'modals.palette.cmd.openModels': ['Open models and credentials center', '打开模型与凭证中心'],

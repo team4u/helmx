@@ -281,3 +281,5 @@ export {
   GITHUB_ALERT_KINDS, GITHUB_ALERT_ICONS, isGitHubAlertKind, GITHUB_ALERT_MARKER_RE, GITHUB_ALERT_HEADER_RE,
   matchMarkdownFenceOpen, isMarkdownFenceClose, type FenceMarkerState,
 } from './primitives/markdown-syntax.js'
+
+export { useNavigationDismiss } from './primitives/tab-group-model.js'

@@ -9,7 +9,7 @@ export interface PaneActions {
   pick: (initial: readonly RightStageFrame[], groupId?: string, replacePaneId?: string) => void
   canFloat: boolean
   float: (target: RightStageFrame) => void
-  add: (groupId: string, target: RightStageFrame) => void
+  add: (groupId: string, target: RightStageFrame, ...more: RightStageFrame[]) => void
   groups: readonly { id: string; title: string }[]
 }
 

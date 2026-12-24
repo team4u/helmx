@@ -12,7 +12,7 @@ import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, findFocusRegionIndex, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen, hasMultipleNewTopicProfiles,
-  hasNonActivityOverlayDialogOpen, hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
+  hasBlockingActivityDialog, hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
   hasNonPlusMenuOverlayOpen, hasNonProfilePickerDialogOpen, hasNonWorkbenchDialogOpen,
   isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey, isAltShiftFocusModeKey,
   isAltShiftReopenTabKey, isAltTabStepKey, isBareSlashSearchKey, isConversationAbortable,
@@ -220,7 +220,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isAltShiftActivityKey(event)) {
         if (activeModal?.kind === 'task-view') { consume(); store.navActions.setActiveModal(null); return }
-        if (activeModal !== null || hasNonActivityOverlayDialogOpen()) return
+        if (activeModal !== null || hasBlockingActivityDialog()) return
         const claimed = dispatch({ action: 'toggle-activity' }, true).defaultPrevented
         consume()
         if (!claimed) store.navActions.setActiveModal({ kind: 'task-view' })

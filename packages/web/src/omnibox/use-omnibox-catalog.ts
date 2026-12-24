@@ -88,6 +88,7 @@ export interface OmniboxCatalog {
   confirmActionPending: boolean
   confirmPendingAction: () => void
   cancelPendingAction: () => void
+  openActivityModal: () => void
   openShortcutsModal: () => void
   executeItem: (item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => void
   closeWorkspaceTabFromOmnibox: (tabKey: string) => void
@@ -455,7 +456,7 @@ export function useOmniboxCatalog({
     parsed: view.parsed, effectiveScope: view.effectiveScope, effectiveContextOnly: view.effectiveContextOnly,
     sections: view.sections, rows: view.rows, scopeCounts: view.scopeCounts, activityHighestTone,
     hasMoreLocal: view.hasMoreLocal, previewCmd, setPreviewCmd, pendingConfirmAction, confirmActionPending,
-    confirmPendingAction, cancelPendingAction, openShortcutsModal, executeItem, closeWorkspaceTabFromOmnibox,
+    confirmPendingAction, cancelPendingAction, openActivityModal, openShortcutsModal, executeItem, closeWorkspaceTabFromOmnibox,
     renameConversationFromOmnibox, toggleArchiveConversationFromOmnibox, dismissItemIndicatorFromOmnibox,
     markAllDoneActivityReadFromOmnibox, copyTextFromOmnibox, openDirectoryTarget, handleCloseAutoFocus,
   }

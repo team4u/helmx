@@ -39,7 +39,7 @@ test('task previews track live drafts including cleared text, scoped to the exac
       await rerender(render({ vault: 'work', path }))
       await React.act(() => work.setDraftContent(key, '**草稿** [链接](other.md)'))
       assert.equal(container.querySelector('strong')?.textContent, '草稿')
-      assert.equal(container.querySelector('a, textarea, [contenteditable]'), null)
+      assert.ok(container.querySelector('a, textarea, [contenteditable]') === null)
       await React.act(() => work.setDraftContent(key, ''))
       assert.equal(container.textContent, '正文为空')
       await rerender(render({ path }))

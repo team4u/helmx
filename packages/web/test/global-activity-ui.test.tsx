@@ -25,11 +25,11 @@ ensureHappyDom()
 const { ScreenFrame } = await import('@helmx/ui')
 const { mountStoreRoot } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
-const { useActiveModal } = await import('../src/lib/store-context.js')
 const { WorkspaceActivityButton } = await import('../src/shell/WorkspaceActivityButton.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
 const { MobileBottomNav } = await import('../src/shell/MobileBottomNav.js')
+const { TaskView } = await import('../src/shell/TaskView.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 
 const origInnerWidth = window.innerWidth
@@ -105,12 +105,12 @@ describe('global-activity-ui', () => {
     })
     assert.ok(trigger.classList.contains('is-active') && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.textContent?.trim() === '' && trigger.querySelector('.workspace-activity-status') !== null)
 
-    await actClick(trigger); assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' }); assert.ok(trigger.classList.contains('is-open'))
+    await actClick(trigger); assert.deepEqual(store.getActiveModal(), { kind: 'task-view' }); assert.ok(trigger.classList.contains('is-open'))
     await actClick(trigger); assert.equal(store.getActiveModal(), null)
 
     await mountWithStore(store, <WorkspaceActivityButton />, true)
     await actClick(mustQuery<HTMLButtonElement>(document, '[data-testid="workspace-activity-trigger"]'))
-    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
+    assert.deepEqual(store.getActiveModal(), { kind: 'task-view' })
 
     await act(async () => { store.actions.setActiveModal(null); store.actions.setFocusMode(true) })
     assert.ok((await mountWithStore(store, <WorkspaceTabBar />, true)).querySelector('.workspace-tab-bar') === null)
@@ -191,11 +191,11 @@ describe('global-activity-ui', () => {
       const input2 = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
       await actKey(input2, 'p', { code: 'KeyP', altKey: true }); await flushMacrotask(0)
       assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
-      await actKey(input2, 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0); assert.equal(closes, 2)
+      await actKey(input2, 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0); assert.deepEqual(store.getActiveModal(), { kind: 'task-view' })
 
       await openOmni(store)
       await actKey(mustQuery<HTMLInputElement>(document, '.palette-search-box input'), 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0)
-      assert.ok(document.querySelector('[data-omnibox-scope="activity"]')?.getAttribute('data-state') === 'active' && document.querySelector('[data-testid="omnibox-item-preview"]') === null)
+      assert.deepEqual(store.getActiveModal(), { kind: 'task-view' })
       store.dispose()
 
       // 3) Alt+M dismiss on errored child #30, Mark all read on Completed, and 409 rollback
@@ -218,6 +218,27 @@ describe('global-activity-ui', () => {
         },
       })
 
+      const tasks = await mountWithStore(dStore, <TaskView inline onClose={() => {}} />, true)
+      await flushMacrotask(20)
+      assert.deepEqual([...patches], [])
+      assert.deepEqual([...actions], [])
+      assert.ok(tasks.textContent?.includes('Finished report'))
+      assert.ok(tasks.textContent?.includes('Failed workflow'))
+      const done = mustQuery<HTMLElement>(tasks, '[data-task-key="activity-scope:conv:4"]')
+      await actClick(mustQuery<HTMLButtonElement>(done, '.task-read'))
+      await flushMacrotask(20)
+      assert.deepEqual(patches.map(({ body }) => body), [{ unread: false, expectedStateSeq: 7 }])
+      assert.equal(done.isConnected, false)
+      assert.ok(tasks.querySelector('[data-task-key="activity-scope:conv:5"]') !== null)
+      await actClick(mustQuery<HTMLButtonElement>(tasks, '.task-read-all'))
+      await flushMacrotask(20)
+      assert.equal(patches.filter((patch) => patch.body.unread === false).length, 2)
+      assert.deepEqual(actions.map(({ body }) => body), [{ input: { runId: 'wf-done-1' } }, { input: { runId: 'wf-done-2' } }])
+      assert.ok(tasks.textContent?.includes('Failed workflow') && tasks.querySelector('.task-read-all') === null)
+      assert.equal(dStore.getNotices()[0]?.level, 'success')
+      await act(async () => { for (const notice of dStore.getNotices()) dStore.actions.dismissNotice(notice.id) })
+      patches.length = 0
+      actions.length = 0
       await openOmni(dStore, 'activity', 30)
       const dInput = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
       const dPrev = mustQuery<HTMLElement>(document, '[data-testid="omnibox-item-preview"]')
@@ -257,7 +278,7 @@ describe('global-activity-ui', () => {
     })
   })
 
-  test('MobileWorkspaceTabControls: 单模式切换器顶栏右侧 PC 同款活动入口先收抽屉再开命令面板活动 Scope; MobileBottomNav; shellOmniboxModule', async () => {
+  test('MobileWorkspaceTabControls: 在同一任务视图切换已打开和活动; MobileBottomNav; shellOmniboxModule', async () => {
     setViewport(390, true)
     const store = makeTestStore({
       localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -267,16 +288,12 @@ describe('global-activity-ui', () => {
     })
     function MobileHarness() {
       const [open, setOpen] = React.useState(false)
-      const activeModal = useActiveModal()
       return (
         <>
           <MobileWorkspaceTabControls inlineDialog hideTopbarTabCount open={open} onOpenChange={setOpen}>
             <ScreenFrame title="Mobile"><div>content</div></ScreenFrame>
           </MobileWorkspaceTabControls>
           <MobileBottomNav tabSwitcherOpen={open} onOpenTabSwitcher={() => setOpen(true)} />
-          {activeModal?.kind === 'command-palette' && (
-            <OmniboxModal {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} onClose={() => store.actions.setActiveModal(null)} />
-          )}
         </>
       )
     }
@@ -288,31 +305,24 @@ describe('global-activity-ui', () => {
     assert.ok(tabsBtn.getAttribute('data-tab-count') === '1' && tabsBtn.getAttribute('data-status-tone') === 'blocked')
 
     await actClick(tabsBtn); await flushMacrotask(0)
-    const sw = mustQuery<HTMLElement>(host, '.mobile-workspace-tab-switcher')
-    // 顶栏视觉极简：左侧仅活动入口，标题/计数仅留给读屏；右侧无「⋯」菜单时只剩关闭
-    assert.ok(sw.querySelector('h2.helmx-tab-switcher-title.sr-only')?.textContent === 'Open tabs' && sw.querySelector('.helmx-tab-switcher-count.sr-only')?.textContent === '1')
-    const trigger = mustQuery<HTMLButtonElement>(sw, '.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]')
-    assert.ok(sw.querySelector('.helmx-tab-switcher-leading')!.childElementCount === 1 && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.querySelector('.workspace-activity-status') !== null)
-    assert.deepEqual([...sw.querySelectorAll('.helmx-mobile-sheet-header-actions button')].map((b) => b.getAttribute('aria-label')), ['Close'])
-
-    // 点击活动入口：抽屉先收起，再打开命令面板「活动」Scope，焦点落在面板输入框
-    await actClick(trigger); await flushMacrotask(0)
-    assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
-    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
-    const palette = mustQuery<HTMLElement>(document, '.palette-modal')
-    assert.ok(palette.querySelector('[data-omnibox-scope="activity"][data-state="active"]') !== null && palette.querySelector('[data-omnibox-id="activity-scope:conv:2"]') !== null)
-    assert.ok(document.activeElement === palette.querySelector('.palette-search-box input'))
-
-    await actKey(palette, 'Escape'); await flushMacrotask(0)
-    assert.equal(store.getActiveModal(), null)
+    const sw = mustQuery<HTMLElement>(host, '.task-view')
+    assert.ok(sw.querySelector('[data-task-range="open"]') !== null)
+    await actClick(mustQuery<HTMLElement>(sw, '[data-task-scope="activity"]'))
+    await flushMacrotask(0)
+    assert.ok(host.querySelector('.task-view') === sw && store.getActiveModal() === null)
+    assert.ok(sw.querySelector('[data-task-range="activity"]') !== null)
+    assert.ok(sw.textContent?.includes('CI Build') && sw.querySelectorAll('.task-card').length === 2)
+    await actKey(sw, 'Escape'); await flushMacrotask(0)
+    assert.ok(host.querySelector('.task-view') === null)
 
     // 0 个标签页但仍有后台活动：切换器照常可开，活动入口不丢
     await act(async () => { ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({ workspaceTabs: createEmptyWorkspaceTabsState() }) })
     await actClick(tabsBtn); await flushMacrotask(0)
-    const emptySw = mustQuery<HTMLElement>(host, '.mobile-workspace-tab-switcher')
-    assert.ok(emptySw.textContent?.includes('No open tabs') === true && emptySw.querySelector('.helmx-tab-switcher-count')?.textContent === '0')
-    await actClick(mustQuery<HTMLButtonElement>(emptySw, '[data-testid="workspace-activity-trigger"]')); await flushMacrotask(0)
-    assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null && store.getActiveModal()?.kind === 'command-palette' && document.querySelector('.palette-modal [data-omnibox-scope="activity"][data-state="active"]') !== null)
+    const emptySw = mustQuery<HTMLElement>(host, '.task-view')
+    assert.ok(emptySw.textContent?.includes('No open tabs'))
+    await actClick(mustQuery<HTMLElement>(emptySw, '[data-task-scope="activity"]'))
+    await flushMacrotask(0)
+    assert.equal(emptySw.querySelectorAll('.task-card').length, 2)
     await act(async () => { store.actions.setActiveModal(null) })
     await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
     })
