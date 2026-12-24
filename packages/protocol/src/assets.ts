@@ -63,6 +63,16 @@ export interface Profile {
   system?: string
 }
 
+export const SKILL_ORIGIN_KINDS = ['managed', 'project', 'machine', 'hub-custom', 'hub-agents'] as const
+
+export interface SkillOrigin {
+  kind: (typeof SKILL_ORIGIN_KINDS)[number]
+  nodeId: string
+  path: string
+  resolvedDirectory?: string
+  owner?: string
+}
+
 export interface SkillSummary {
   id: string
   name: string
@@ -72,6 +82,8 @@ export interface SkillSummary {
   source?: 'data' | 'agents' | 'node'
   /** Winning discovery root on the target node, before resolving entry links. */
   sourceRoot?: string
+  origin?: SkillOrigin
+  shadowed?: SkillOrigin[]
 }
 
 export interface SkillScopeTarget {
@@ -84,10 +96,11 @@ export interface ScopedSkillCatalog {
   nodeId: string
   cwd?: string
   skills: SkillSummary[]
-  /** IDs of node entries hidden by an earlier ID or canonical skill directory. */
+  /** IDs with distinct lower-priority directories on the execution node. */
   shadowedNodeSkillIds: string[]
   shadowedHubSkillIds?: string[]
   nodeUnavailable?: string
+  diagnostics?: string[]
 }
 
 /** Whether a Profile's managing owner is active (unmanaged or `core:*` is always active). */

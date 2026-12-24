@@ -43,7 +43,6 @@ export function createSkillKitsPlugin(): PluginDefinition {
       const engine = new KitSyncEngine({
         kitSync: ctx.host.kitSync,
         profiles: ctx.host.profiles,
-        skills: ctx.host.skills,
         listPlugins: () => ctx.host.listPlugins(),
         redact: (text) => ctx.host.redact(text),
         withFileLock: (path, fn) => ctx.host.withFileLock(path, fn),

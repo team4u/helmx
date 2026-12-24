@@ -1,3 +1,5 @@
+import { createEnvFabric } from '@helmx/envfabric'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { vi, test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { pluginConfigProperties } from '@helmx/protocol'
@@ -480,7 +482,10 @@ test('magpie28: 受管技能 magpie 启动自举、停用即时消失与重新�
   const fetchMock = installFetchMock(new Map([[new URL(DEFAULT_MAGPIE_ROOT).origin, { models: CATALOG, quotas: QUOTAS }]]))
   let app: Awaited<ReturnType<typeof createHelmx>> | undefined
   try {
-    app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [makeFauxProvider().provider] })
+    app = await createHelmx({
+      buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, externalSkillRoots: [],
+      execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir), model: 'faux/faux-1', providers: [makeFauxProvider().provider],
+    })
     const { kernel } = app
     assert.equal((await kernel.skills.list()).find((s) => s.id === MAGPIE_SKILL_ID)?.managedByPlugin, MAGPIE)
     const md = await kernel.skills.readFile(MAGPIE_SKILL_ID)

@@ -39,6 +39,7 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}):
     getStagingRoot: () => join(stub.dataDir, '.staging'),
     getInstalledPluginsDir: () => join(stub.dataDir, 'installed-plugins'),
     resolveLocalSkillDir: (skill, scope) => {
+      if (skill.origin?.resolvedDirectory !== undefined) return skill.origin.resolvedDirectory
       if (!skill.source || skill.source === 'data') return join(stub.dataDir, 'skills', skill.id)
       if (skill.source === 'agents') {
         for (const r of stub.externalSkillRoots ?? []) {
@@ -63,7 +64,7 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}):
     getManagedPluginRecord: (id) => stub.managedRecords?.get(id), resolvePluginSourceDir: async () => undefined,
     doctorPluginDir: async (d) => stub.doctor?.(d), buildPluginStandaloneBundle: async (o) => stub.buildStandaloneBundle?.(o),
   }
-  b.engine = new KitSyncEngine({ kitSync, profiles: b.profiles, skills: b.skills, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
+  b.engine = new KitSyncEngine({ kitSync, profiles: b.profiles, listPlugins: () => b.plugins, redact: (t) => b.stash.redact(t), withFileLock, atomicWriteFile, ...overrides })
   return b
 }
 

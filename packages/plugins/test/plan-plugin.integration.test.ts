@@ -1,3 +1,5 @@
+import { createEnvFabric } from '@helmx/envfabric'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 /**
  * builtin:plan real composition-root integration tests (`createHelmx` + `faux` provider):
  * - T3/T4: `/plan <task>`, standby inputMeta, strict 8-tool whitelist, `<available_profiles>` suppression, scope guards;
@@ -53,7 +55,10 @@ beforeAll(async () => {
       { id: 'disabled-target', contextWindow: 100_000 },
     ],
   })
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
+  const app = await createHelmx({
+      buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, externalSkillRoots: [],
+      execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir), model: 'faux/faux-1', providers: [faux.provider],
+  })
   await disableMemoryDreamSchedule(app.kernel)
   if (app.kernel.plugins.get(TITLE_PLUGIN_ID)?.enabled) await app.kernel.plugins.setConfig(TITLE_PLUGIN_ID, { autoTitle: false })
   sharedEnv = { dataDir, faux, app, close: async () => { await app.close().catch(() => {}); await cleanupDir(dataDir) } }

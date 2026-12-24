@@ -1,6 +1,6 @@
 /**
  * Kernel `load_skill` tool: reads a skill's SKILL.md or nested reference files on demand,
- * enforcing the conversation Profile's `skills` whitelist, live plugin enablement, and Hub > node priority.
+ * enforcing the conversation Profile's `skills` whitelist, live plugin enablement, and scoped skill precedence.
  */
 import type { Context } from '@earendil-works/chord/context'
 import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'

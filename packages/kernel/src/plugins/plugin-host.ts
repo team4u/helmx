@@ -624,7 +624,7 @@ export class PluginHost {
     await this.gate.drain();
     const statesSnapshot = [...this.plugins.values()];
     try {
-      await disposePlugins(this.plugins, (s) => teardownPluginState(s, { stopServices: true }, this.registries()), this.tracker, (id) => removePluginRegistries(id, this.registries()));
+      await disposePlugins(this.plugins, (s) => teardownPluginState(s, { stopServices: true }, this.lifecycleContext()), this.tracker, (id) => removePluginRegistries(id, this.registries()));
     } finally {
       this.servicesPrepared = false;
       this.servicesStarted = false;

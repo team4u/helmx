@@ -29,6 +29,7 @@ import type {
   PromptTemplate,
   ProviderConfig,
   SkillBundleAsset,
+  SkillScanIssue,
   SkillSummary,
   TemplatesChangedEvent,
 } from '@helmx/protocol'
@@ -55,14 +56,25 @@ export interface ProfileReader {
   invalidateCache(id?: string): void
 }
 
+export interface HubSkillCandidate {
+  summary: SkillSummary
+  directory: string
+  text: string
+  readFile(path?: string): string
+  listReferences(): string[]
+}
+
+type HubSkillScanItem = HubSkillCandidate | SkillScanIssue
+
 /** Skill bundle read access for the conversation runtime (scoped skills, turn context, `load_skill`). */
 export interface SkillReader {
   list(): Promise<SkillSummary[]>
   get(skillId: string): Promise<SkillSummary | undefined>
-  listResolved(untilId?: string): Promise<{
-    entries: Array<{ summary: SkillSummary; directory: string; readFile(path?: string): string }>
-    shadowedSkillIds: string[]
-  }>
+  dataSkillRoot(): string | undefined
+  scanDataSkills(isActive: (owner: string) => boolean): {
+    root?: string; managed: HubSkillScanItem[]; custom: HubSkillScanItem[]; blockedDirectories: string[]; inactive: Map<string, string>
+  }
+  scanExternalSkills(excludeRoots?: readonly string[]): HubSkillScanItem[]
   /** Read one file inside a skill bundle (default `SKILL.md`; traversal and symlink escapes are rejected). */
   readFile(skillId: string, path?: string): Promise<string>
 }
@@ -73,6 +85,7 @@ export interface ManagedSkillStore {
   ensureSkill(asset: SkillBundleAsset, options?: EnsureSkillOptions): Promise<void>
   /** Remove retired skill directories of the given active owners (disabled owners keep theirs on disk). */
   reconcileManagedOwners(activeOwners: Iterable<string>): Promise<void>
+  forgetManagedOwner(owner: string): void
 }
 
 /** Model catalog data source for boot (API key warm-up) and `ModelRegistry` rebuilds; the registry itself (Harness

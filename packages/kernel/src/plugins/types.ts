@@ -79,7 +79,7 @@ export interface PluginHostConversationBackend
 export interface PluginHostAssetBackend
   extends Omit<HelmxHostAssetApi, 'skills' | 'secrets' | 'createArtifact' | 'readArtifact' | 'kitSync'>,
     Partial<Pick<HelmxHostAssetApi, 'createArtifact' | 'readArtifact'>> {
-  skills: Pick<HelmxHostAssetApi['skills'], 'list' | 'readFile'> & { ensureSkill(asset: PluginSkillAsset, pluginId: string): Promise<void> }
+  skills: Pick<HelmxHostAssetApi['skills'], 'list' | 'readFile'> & { ensureSkill(asset: PluginSkillAsset, pluginId: string): Promise<void>; forgetManagedOwner?(pluginId: string): void }
   secrets: {
     get(pluginId: string, key: string): Promise<string | undefined>
     set(pluginId: string, key: string, value: string): Promise<void>

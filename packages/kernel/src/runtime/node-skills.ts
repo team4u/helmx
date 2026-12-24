@@ -3,12 +3,15 @@ import {
   HelmxError,
   assertSafeSkillRelativePath,
   assertSkillId,
+  isAbsoluteTargetPath,
   errorMessageOf,
   escapeXml,
   expandSkillDirectoryPrefix,
   parseSkillFrontmatter,
   pathRulesForShape,
   targetPathShape,
+  type SkillOrigin,
+  type SkillScanIssue,
   type SkillSummary,
 } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -22,7 +25,6 @@ export const MAX_NODE_SKILLS = 256
 export const MAX_NODE_SKILL_REFERENCES = 512
 export const MAX_NODE_SKILL_REFERENCE_DEPTH = 8
 export const NODE_SKILL_SCAN_CONCURRENCY = 5
-export const NODE_SKILLS_CACHE_TTL_MS = 5_000
 
 const UTF8_DECODER = new TextDecoder('utf-8')
 const IGNORED_TOP_LEVEL_NOISE_RE = /^(?:license|notice)(?:\.(?:txt|md))?$/i
@@ -34,29 +36,14 @@ export interface NodeSkillsHostPort {
   nodeIpc: { isOnline(nodeId: string): boolean }
 }
 export interface NodeSkillScanOptions {
-  machineRoots?: readonly string[]
-  shadowedIds?: ReadonlySet<string>
-  shadowedDirectories?: readonly string[]
+  hubDataRoot?: string
+  skillId?: string
   restrictToCwd?: boolean
-  cacheTtlMs?: number
-  now?: () => number
 }
-export interface ReadNodeSkillOptions extends NodeSkillScanOptions {
-  includeReferences?: boolean
-}
-
 interface SkillRoot { path: string; sourceRoot?: string; boundary?: string; requireCanonical?: boolean }
-interface NodeSkillEntry { directory: string; summary: SkillSummary }
-interface NodeDiscovery {
-  entries: NodeSkillEntry[]
-  shadowedSkillIds: Set<string>
-  reasons: string[]
-  selected?: { entry: NodeSkillEntry; text: string }
-  selectedFailure?: string
-}
-interface CachedNodeSkillScan { expiresAt: number; discovery: NodeDiscovery }
-let nodeSkillsCacheByHost = new WeakMap<NodeSkillsHostPort, Map<string, CachedNodeSkillScan>>()
-
+export interface NodeSkillEntry { directory: string; summary: SkillSummary; text?: string }
+export type NodeScanItem = NodeSkillEntry | SkillScanIssue | { reuseHubData: SkillRoot & { realRoot: string; kind: 'project' | 'machine' } }
+interface NodeDiscovery { items: NodeScanItem[]; roots: string[] }
 const context = BACKGROUND_CONTEXT
 const joinUnderCwd = (cwd: string, ...segments: string[]): string => pathRulesForShape(targetPathShape(cwd)).join(cwd, ...segments)
 const pathKey = (path: string): string => targetPathShape(path) === 'win32' ? path.toLowerCase() : path
@@ -65,27 +52,27 @@ const isAbsent = (error: { code: string; message: string }): boolean =>
 const isIgnoredDirSeg = (seg: string): boolean => seg.startsWith('.') || seg === 'node_modules' || seg === '__pycache__' || seg === 'dist'
 const compareNames = (a: { name: string }, b: { name: string }): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 
-function emptyDiscovery(): NodeDiscovery { return { entries: [], shadowedSkillIds: new Set(), reasons: [] } }
+function emptyDiscovery(): NodeDiscovery { return { items: [], roots: [] } }
 
-export function redactNodeSkillSummary(s: SkillSummary, redact: (text: string) => string): SkillSummary {
+export function redactSkillSummary(s: SkillSummary, redact: (text: string) => string): SkillSummary {
+  const origin = (o: SkillOrigin): SkillOrigin => ({
+    ...o, nodeId: redact(o.nodeId), path: redact(o.path),
+    ...(o.resolvedDirectory !== undefined ? { resolvedDirectory: redact(o.resolvedDirectory) } : {}),
+    ...(o.owner !== undefined ? { owner: redact(o.owner) } : {}),
+  })
   return {
     ...s, id: redact(s.id), name: redact(s.name), references: s.references.map(redact),
     ...(s.description !== undefined ? { description: redact(s.description) } : {}),
     ...(s.sourceRoot !== undefined ? { sourceRoot: redact(s.sourceRoot) } : {}),
+    ...(s.managedByPlugin !== undefined ? { managedByPlugin: redact(s.managedByPlugin) } : {}),
+    ...(s.origin !== undefined ? { origin: origin(s.origin) } : {}),
+    ...(s.shadowed !== undefined ? { shadowed: s.shadowed.map(origin) } : {}),
   }
 }
 
-export function invalidateNodeSkillsCache(host?: NodeSkillsHostPort, coordinate?: { nodeId?: string; cwd?: string }): void {
-  if (host === undefined) { nodeSkillsCacheByHost = new WeakMap(); return }
-  const map = nodeSkillsCacheByHost.get(host)
-  if (!map) return
-  if (coordinate === undefined) { map.clear(); return }
-  const nodeId = coordinate.nodeId ?? 'local'
-  for (const key of map.keys()) {
-    const [cachedNode, cachedCwd] = JSON.parse(key) as [string, string]
-    if (cachedNode === nodeId && (coordinate.cwd === undefined || cachedCwd === coordinate.cwd)) map.delete(key)
-  }
-}
+const nodeIssue = (message: string, skillId?: string, code = 'node_skill_read_failed', status = 502): SkillScanIssue => ({
+  message, error: { code, status }, ...(skillId !== undefined ? { skillId } : {}),
+})
 
 function formatNodeFileFailure(safePath: string, failure: BoundedReadFailure, redact: (text: string) => string): string {
   switch (failure.stage) {
@@ -108,11 +95,11 @@ export function formatExpandedSkillDirectory(prefix: string, listing: string): s
   return `<skill_files prefix="${escapeXml(prefix)}">\n${listing}\n</skill_files>`
 }
 
-async function projectRoots(env: ExecutionEnv, cwd: string, restricted: boolean, reasons: string[]): Promise<SkillRoot[]> {
+async function projectRoots(env: ExecutionEnv, cwd: string, restricted: boolean, issues: SkillScanIssue[]): Promise<SkillRoot[]> {
   if (cwd === '') return []
   const real = await env.canonicalPath(cwd, context)
   if (!real.ok) {
-    if (!isAbsent(real.error)) reasons.push(`无法解析会话工作目录（${real.error.code}）`)
+    if (!isAbsent(real.error)) issues.push(nodeIssue(`无法解析会话工作目录（${real.error.code}）：${real.error.message}`))
     return []
   }
   if (restricted) {
@@ -120,35 +107,33 @@ async function projectRoots(env: ExecutionEnv, cwd: string, restricted: boolean,
   }
   const rules = pathRulesForShape(targetPathShape(real.value))
   const dirs = [rules.normalize(real.value)]
-  while (true) {
-    const dir = dirs.at(-1)!
+  let end = 0
+  for (let dir = dirs[0]!; ; ) {
+    const marker = await env.fileInfo(rules.join(dir, '.git'), context)
+    if (!marker.ok && !isAbsent(marker.error)) {
+      issues.push(nodeIssue(`无法检查 ${rules.join(dir, '.git')}（${marker.error.code}）：${marker.error.message}`))
+      break
+    }
+    if (marker.ok && (marker.value.kind === 'directory' || marker.value.kind === 'file')) { end = dirs.length - 1; break }
     const parent = rules.dirname(dir)
     if (parent === dir) break
     dirs.push(parent)
+    dir = parent
   }
-  const markers = await Promise.all(dirs.map((dir) => env.fileInfo(rules.join(dir, '.git'), context)))
-  let end = 0
-  for (const [i, marker] of markers.entries()) {
-    if (!marker.ok && !isAbsent(marker.error)) {
-      reasons.push(`无法检查 ${dirs[i]}/.git（${marker.error.code}）：${marker.error.message}`)
-      break
-    }
-    if (marker.ok && (marker.value.kind === 'directory' || marker.value.kind === 'file')) { end = i; break }
-  }
-  return dirs.slice(0, end + 1).flatMap((dir) => PROJECT_SKILL_ROOTS.map((root) => ({ path: rules.join(dir, root) })))
+  return dirs.slice(0, end + 1).flatMap((dir) => PROJECT_SKILL_ROOTS.map((root) => ({
+    path: rules.join(dir, root), ...(dir === real.value ? { sourceRoot: joinUnderCwd(cwd, root) } : {}),
+  })))
 }
 
-async function machineRoots(env: ExecutionEnv, roots: readonly string[], restricted: boolean, reasons: string[]): Promise<SkillRoot[]> {
-  if (!restricted) return roots.map((path) => ({ path }))
-  if (roots.length === 0) return []
+async function machineRoots(env: ExecutionEnv, restricted: boolean, issues: SkillScanIssue[]): Promise<SkillRoot[]> {
   const home = await env.canonicalPath('~', context)
   if (!home.ok) {
-    if (!isAbsent(home.error)) reasons.push(`无法解析目标节点主目录（${home.error.code}）`)
+    if (!isAbsent(home.error)) issues.push(nodeIssue(`无法解析目标节点主目录（${home.error.code}）：${home.error.message}`))
     return []
   }
   // The two machine libraries are intentional catalog roots. In a restricted scope their roots cannot redirect.
-  return roots.filter((path) => DEFAULT_NODE_MACHINE_SKILL_ROOTS.some((root) => root === path)).map((sourceRoot) => ({
-    path: joinUnderCwd(home.value, sourceRoot.slice(2)), sourceRoot, requireCanonical: true,
+  return DEFAULT_NODE_MACHINE_SKILL_ROOTS.map((sourceRoot) => ({
+    path: joinUnderCwd(home.value, sourceRoot.slice(2)), sourceRoot, requireCanonical: restricted,
   }))
 }
 
@@ -159,7 +144,7 @@ async function listCanonicalDir(env: ExecutionEnv, path: string) {
     throw new Error(`列出节点技能目录 ${path} 失败（${entries.error.code}）：${entries.error.message}`)
   }
   const after = await env.canonicalPath(path, context)
-  if (!after.ok || !sameCanonicalPath(after.value, path)) return []
+  if (!after.ok || !sameCanonicalPath(after.value, path)) throw new Error(`节点技能目录 ${path} 在读取期间发生变化${!after.ok ? `（${after.error.code}）：${after.error.message}` : ''}`)
   return entries.value.sort(compareNames)
 }
 
@@ -205,188 +190,147 @@ function readNodeFile(env: ExecutionEnv, path: string, dir: string, rejectSymlin
   })
 }
 
-async function discover(
-  env: ExecutionEnv, nodeId: string, cwd: string, options: NodeSkillScanOptions | undefined, stopAtId?: string,
-): Promise<NodeDiscovery> {
+async function discover(env: ExecutionEnv, nodeId: string, cwd: string, options?: NodeSkillScanOptions): Promise<NodeDiscovery> {
   const result = emptyDiscovery()
   const restricted = options?.restrictToCwd === true
-  const [machine, project] = await Promise.all([
-    machineRoots(env, nodeId === 'local' ? [] : options?.machineRoots ?? DEFAULT_NODE_MACHINE_SKILL_ROOTS, restricted, result.reasons),
-    projectRoots(env, cwd, restricted, result.reasons),
+  const projectIssues: SkillScanIssue[] = [], machineIssues: SkillScanIssue[] = []
+  const [project, machine] = await Promise.all([
+    projectRoots(env, cwd, restricted, projectIssues),
+    machineRoots(env, restricted, machineIssues),
   ])
-  const seenRoots = new Set<string>()
-  const seenIds = new Set(options?.shadowedIds)
-  const seenDirectories = new Set(options?.shadowedDirectories?.map(pathKey))
-  const roots = [...machine, ...project]
-  const canonicalRoots = await Promise.all(roots.map((root) => env.canonicalPath(root.path, context)))
-  for (const [i, root] of roots.entries()) {
-    const canonical = canonicalRoots[i]!
-    const sourceRoot = root.sourceRoot ?? root.path
-    if (!canonical.ok) {
-      if (!isAbsent(canonical.error)) result.reasons.push(`解析节点技能目录 ${sourceRoot} 失败（${canonical.error.code}）：${canonical.error.message}`)
-      continue
-    }
-    const realRoot = canonical.value
-    if (root.requireCanonical === true && !sameCanonicalPath(realRoot, root.path)) continue
-    if (root.boundary !== undefined && !isPathWithin(realRoot, root.boundary)) continue
-    const boundary = root.requireCanonical === true ? realRoot : root.boundary
-    if (seenRoots.has(pathKey(realRoot))) continue
-    let entries: Awaited<ReturnType<typeof listCanonicalDir>>
-    try { entries = await listCanonicalDir(env, realRoot) } catch (error) { result.reasons.push(errorMessageOf(error)); continue }
-    seenRoots.add(pathKey(realRoot))
-    const candidates = entries.filter(({ kind }) => kind === 'directory' || kind === 'symlink')
-    if (candidates.length > MAX_NODE_SKILLS) {
-      result.reasons.push(`节点技能目录 ${sourceRoot} 含 ${candidates.length} 个条目，超过 ${MAX_NODE_SKILLS} 上限，未纳入该目录技能。`)
-      continue
-    }
-    // Resolve concurrently in batches, then claim IDs and directories in catalog order.
-    for (let start = 0; start < candidates.length; start += NODE_SKILL_SCAN_CONCURRENCY) {
-      const batch = candidates.slice(start, start + NODE_SKILL_SCAN_CONCURRENCY)
-      const resolved = await Promise.all(batch.map(async ({ name: id, kind }) => {
-        try { assertSkillId(id) } catch { return undefined }
-        const real = await env.canonicalPath(joinUnderCwd(realRoot, id), context)
-        if (!real.ok) return isAbsent(real.error) ? undefined : { id, failure: `解析节点技能 ${id} 失败（${real.error.code}）：${real.error.message}` }
-        const directory = real.value
-        if (boundary !== undefined && !isPathWithin(directory, boundary)) return undefined
-        if (kind === 'symlink') {
-          const info = await env.fileInfo(directory, context)
-          if (!info.ok || info.value.kind !== 'directory') return undefined
-        }
-        const mdPath = joinUnderCwd(directory, 'SKILL.md')
-        const md = await readNodeFile(env, mdPath, directory)
-        if (md.kind === 'absent') return undefined
-        if (md.kind === 'refused') return { id, failure: `节点技能 ${id} 读取失败：${formatNodeFileFailure(mdPath, md.failure, (s) => s)}` }
-        let frontmatter: ReturnType<typeof parseSkillFrontmatter>
-        try { frontmatter = parseSkillFrontmatter(md.text) } catch { return undefined }
-        return { id, directory, frontmatter, text: md.text }
-      }))
-      const visible: NodeSkillEntry[] = []
-      for (const candidate of resolved) {
-        if (!candidate) continue
-        const { id } = candidate
-        if (candidate.failure !== undefined) {
-          result.reasons.push(candidate.failure)
-          if (id === stopAtId) result.selectedFailure ??= candidate.failure
-          continue
-        }
-        const { directory, frontmatter, text } = candidate
-        if (seenIds.has(id) || seenDirectories.has(pathKey(directory))) {
-          result.shadowedSkillIds.add(id)
-          continue
-        }
-        seenIds.add(id)
-        seenDirectories.add(pathKey(directory))
-        const entry: NodeSkillEntry = { directory, summary: {
-          id, name: frontmatter.name || id, references: [], source: 'node', sourceRoot,
-          ...(frontmatter.description !== '' ? { description: frontmatter.description } : {}),
-        } }
-        if (id === stopAtId) { result.selected = { entry, text }; return result }
-        if (stopAtId === undefined) visible.push(entry)
+  const seen = new Set<string>()
+  for (const [kind, roots, issues] of [['project', project, projectIssues], ['machine', machine, machineIssues]] as const) {
+    for (const root of roots) {
+      const canonical = await env.canonicalPath(root.path, context)
+      const sourceRoot = root.sourceRoot ?? root.path
+      if (!canonical.ok) {
+        if (!isAbsent(canonical.error)) result.items.push(nodeIssue(`解析节点技能目录 ${sourceRoot} 失败（${canonical.error.code}）：${canonical.error.message}`))
+        else if (/\bELOOP\b/.test(canonical.error.message)) result.items.push({ message: `节点技能目录 ${sourceRoot} 的符号链接存在循环` })
+        continue
       }
-      await Promise.all(visible.map(async (entry) => {
-        try {
-          const refs = await collectNodeReferences(env, entry.directory)
-          if (refs.length > MAX_NODE_SKILL_REFERENCES) result.reasons.push(`节点技能 ${entry.summary.id} 含超过 ${MAX_NODE_SKILL_REFERENCES} 个 references 文件。`)
-          entry.summary.references = refs.slice(0, MAX_NODE_SKILL_REFERENCES)
-        } catch (error) { result.reasons.push(errorMessageOf(error)) }
-      }))
-      result.entries.push(...visible)
+      const realRoot = canonical.value
+      if (root.requireCanonical === true && !sameCanonicalPath(realRoot, root.path)) continue
+      if (root.boundary !== undefined && !isPathWithin(realRoot, root.boundary)) continue
+      const boundary = root.requireCanonical === true ? realRoot : root.boundary
+      if (seen.has(pathKey(realRoot))) continue
+      seen.add(pathKey(realRoot))
+      result.roots.push(realRoot)
+      if (nodeId === 'local' && options?.hubDataRoot !== undefined && sameCanonicalPath(realRoot, options.hubDataRoot)) {
+        result.items.push({ reuseHubData: { ...root, realRoot, kind } })
+        continue
+      }
+      let entries: Awaited<ReturnType<typeof listCanonicalDir>>
+      try { entries = await listCanonicalDir(env, realRoot) } catch (error) { result.items.push(nodeIssue(errorMessageOf(error))); continue }
+      const candidates = entries.filter(({ kind }) => kind === 'directory' || kind === 'symlink')
+      if (candidates.length > MAX_NODE_SKILLS) {
+        result.items.push(nodeIssue(`节点技能目录 ${sourceRoot} 含 ${candidates.length} 个条目，超过 ${MAX_NODE_SKILLS} 上限，未纳入该目录技能。`))
+        continue
+      }
+      for (let start = 0; start < candidates.length; start += NODE_SKILL_SCAN_CONCURRENCY) {
+        const batch = candidates.slice(start, start + NODE_SKILL_SCAN_CONCURRENCY)
+        const items = await Promise.all(batch.map(async ({ name: id, kind: entryKind }): Promise<NodeSkillEntry | SkillScanIssue | undefined> => {
+          try { assertSkillId(id) } catch { return undefined }
+          const path = joinUnderCwd(sourceRoot, id)
+          let directory: string | undefined
+          let md: Awaited<ReturnType<typeof readNodeFile>>
+          const issue = (message: string, error?: unknown): SkillScanIssue => ({
+            ...nodeIssue(message, id, error instanceof HelmxError ? error.code : undefined, error instanceof HelmxError ? error.status : undefined),
+            location: { nodeId, ...(directory !== undefined ? { directory } : {}) },
+          })
+          try {
+            const real = await env.canonicalPath(joinUnderCwd(realRoot, id), context)
+            if (!real.ok) {
+              if (!isAbsent(real.error)) return issue(`解析节点技能 ${path} 失败（${real.error.code}）：${real.error.message}`)
+              return entryKind === 'symlink' ? { skillId: id, message: `节点技能 ${path} 的符号链接无法解析` } : undefined
+            }
+            directory = real.value
+            if (boundary !== undefined && !isPathWithin(directory, boundary)) return undefined
+            if (entryKind === 'symlink') {
+              const info = await env.fileInfo(directory, context)
+              if (!info.ok) return isAbsent(info.error) ? undefined : issue(`检查节点技能 ${path} 失败（${info.error.code}）：${info.error.message}`)
+              if (info.value.kind !== 'directory') return undefined
+            }
+            md = await readNodeFile(env, joinUnderCwd(directory, 'SKILL.md'), directory)
+          } catch (err) { return issue(`读取节点技能 ${path} 失败：${errorMessageOf(err)}`, err) }
+          if (md.kind === 'absent') return undefined
+          if (md.kind === 'refused') {
+            const { failure } = md
+            const message = `节点技能 ${id} 读取失败：${formatNodeFileFailure(joinUnderCwd(directory, 'SKILL.md'), failure, (s) => s)}`
+            if (failure.stage === 'not_regular_file' || failure.stage === 'binary_file' ||
+              ((failure.stage === 'canonical' || failure.stage === 'open') && isAbsent(failure))) return { skillId: id, message }
+            return issue(message)
+          }
+          let frontmatter: ReturnType<typeof parseSkillFrontmatter>
+          try { frontmatter = parseSkillFrontmatter(md.text) } catch (err) {
+            return { skillId: id, message: `节点技能 ${path} 的 SKILL.md 无效：${errorMessageOf(err)}` }
+          }
+          return { directory, ...(id === options?.skillId ? { text: md.text } : {}), summary: {
+            id, name: frontmatter.name || id, references: [], source: 'node', sourceRoot,
+            origin: {
+              kind, nodeId, path,
+              ...(!sameCanonicalPath(joinUnderCwd(realRoot, id), directory) || (isAbsoluteTargetPath(sourceRoot) && !sameCanonicalPath(sourceRoot, realRoot)) ? { resolvedDirectory: directory } : {}),
+            },
+            ...(frontmatter.description !== '' ? { description: frontmatter.description } : {}),
+          } }
+        }))
+        for (const item of items) if (item !== undefined) result.items.push(item)
+      }
     }
+    result.items.push(...issues)
   }
   return result
 }
 
 export async function scanNodeSkillEntries(host: NodeSkillsHostPort, nodeId: string, cwd: string, options?: NodeSkillScanOptions): Promise<NodeDiscovery> {
-  if (nodeId === 'local' && cwd === '') return emptyDiscovery()
   try {
     if (nodeId !== 'local' && !host.nodeIpc.isOnline(nodeId)) {
-      invalidateNodeSkillsCache(host, { nodeId })
-      return { ...emptyDiscovery(), reasons: [`目标节点 ${nodeId} 当前离线，未能读取其节点技能库。`] }
+      return { items: [nodeIssue(`目标节点 ${nodeId} 当前离线，未能读取其节点技能库。`, undefined, 'node_offline', 409)], roots: [] }
     }
-    const ttl = options?.restrictToCwd === true ? 0 : options?.cacheTtlMs ?? NODE_SKILLS_CACHE_TTL_MS
-    const now = options?.now ?? Date.now
-    const key = JSON.stringify([nodeId, cwd, options?.machineRoots, [...(options?.shadowedIds ?? [])].sort(), options?.shadowedDirectories])
-    if (ttl <= 0) return discover(host.executionEnv(nodeId, cwd), nodeId, cwd, options)
-    let cache = nodeSkillsCacheByHost.get(host)
-    if (!cache) { cache = new Map(); nodeSkillsCacheByHost.set(host, cache) }
-    for (const [cachedKey, snapshot] of cache) { if (snapshot.expiresAt <= now()) cache.delete(cachedKey) }
-    const existing = cache.get(key)
-    if (existing) return existing.discovery
-    const discovery = await discover(host.executionEnv(nodeId, cwd), nodeId, cwd, options)
-    if (discovery.reasons.length === 0) cache.set(key, { expiresAt: now() + ttl, discovery })
-    return discovery
+    return await discover(host.executionEnv(nodeId, cwd), nodeId, cwd, options)
   } catch (error) {
-    return { ...emptyDiscovery(), reasons: [`发现节点技能失败（${error instanceof HelmxError ? error.code : 'unknown'}）：${errorMessageOf(error)}`] }
+    const code = error instanceof HelmxError ? error.code : 'node_skill_read_failed'
+    return { ...emptyDiscovery(), items: [nodeIssue(`发现节点技能失败（${code}）：${errorMessageOf(error)}`, undefined, code, error instanceof HelmxError ? error.status : 502)] }
   }
 }
 
-export function summarizeNodeSkillEntries(discovery: NodeDiscovery, redact: (text: string) => string) {
-  return {
-    skills: discovery.entries.map((entry) => redactNodeSkillSummary(entry.summary, redact)).sort((a, b) => a.id.localeCompare(b.id)),
-    shadowedSkillIds: [...discovery.shadowedSkillIds].map(redact).sort(),
-    reason: discovery.reasons.length > 0 ? redact([...discovery.reasons].sort().join('；')) : undefined,
-  }
+export async function listNodeSkillReferences(host: NodeSkillsHostPort, nodeId: string, cwd: string, entry: NodeSkillEntry) {
+  const references = await collectNodeReferences(host.executionEnv(nodeId, cwd), entry.directory)
+  return { references: references.slice(0, MAX_NODE_SKILL_REFERENCES), truncated: references.length > MAX_NODE_SKILL_REFERENCES }
 }
 
-export async function scanNodeSkills(host: NodeSkillsHostPort, nodeIdInput: string | undefined, cwd = '', options?: NodeSkillScanOptions) {
-  const { skills, shadowedSkillIds, reason } = summarizeNodeSkillEntries(await scanNodeSkillEntries(host, nodeIdInput ?? 'local', cwd, options), (s) => host.redact(s))
-  const collisions = shadowedSkillIds.length > 0 ? { shadowedSkillIds } : {}
-  return reason !== undefined ? { kind: 'unavailable' as const, reason, ...(skills.length > 0 ? { skills } : {}), ...collisions } : { kind: 'ok' as const, skills, ...collisions }
-}
-
-export async function readNodeSkillFileWithMeta(
-  host: NodeSkillsHostPort, nodeIdInput: string | undefined, cwd: string, skillId: string, path: string, options?: ReadNodeSkillOptions,
+export async function readSelectedNodeSkill(
+  host: NodeSkillsHostPort, nodeId: string, cwd: string, selected: NodeSkillEntry, path: string, includeReferences = false,
 ): Promise<{ text: string; references?: string[] }> {
-  const redact = (t: string): string => host.redact(t)
-  const safeSkillId = redact(skillId), safePath = redact(path), nodeId = nodeIdInput ?? 'local'
-  const details = { nodeId, skillId: safeSkillId, path: safePath }
+  const { directory, summary: { id } } = selected
+  const redact = (s: string) => host.redact(s)
+  const details = { nodeId, skillId: redact(id), path: redact(path) }
   const trailingSlash = path.endsWith('/')
-  let rel: string
-  try {
-    assertSkillId(skillId)
-    rel = assertSafeSkillRelativePath(trailingSlash ? path.slice(0, -1) : path)
-  } catch (error) { throw new HelmxError('validation_error', redact(errorMessageOf(error)), 400, details) }
-  const missing = () => new HelmxError('not_found', `skill file not found: ${safeSkillId}/${safePath}`, 404, details)
+  const rel = assertSafeSkillRelativePath(trailingSlash ? path.slice(0, -1) : path)
   const refused = (msg: string) => new HelmxError('node_skill_read_failed', redact(msg), 502, details)
   try {
-    if (nodeId === 'local' && cwd === '') throw missing()
-    if (nodeId !== 'local' && !host.nodeIpc.isOnline(nodeId)) {
-      throw new HelmxError('node_offline', `node '${nodeId}' is offline; cannot read node skill '${safeSkillId}'`, 409, details)
-    }
-    const env = host.executionEnv(nodeId, cwd)
-    const discovery = await discover(env, nodeId, cwd, options, skillId)
-    const selected = discovery.selected
-    if (!selected) {
-      if (discovery.selectedFailure !== undefined) throw refused(discovery.selectedFailure)
-      throw missing()
-    }
-    const directory = selected.entry.directory
-    if (!trailingSlash && rel === 'SKILL.md') {
+    if (!trailingSlash && rel === 'SKILL.md' && selected.text !== undefined) {
       let references: string[] = []
-      if (options?.includeReferences === true) {
-        try { references = (await collectNodeReferences(env, directory)).slice(0, MAX_NODE_SKILL_REFERENCES).map(redact) } catch { /* The catalog reports reference indexing failures. */ }
+      if (includeReferences) {
+        try { references = (await listNodeSkillReferences(host, nodeId, cwd, selected)).references.map(redact) } catch { /* The catalog reports reference indexing failures. */ }
       }
       return { text: selected.text, ...(references.length > 0 ? { references } : {}) }
     }
     if (!trailingSlash) {
       const target = joinUnderCwd(directory, rel)
-      const read = await readNodeFile(env, target, directory)
+      const read = await readNodeFile(host.executionEnv(nodeId, cwd), target, directory)
       if (read.kind === 'content') return { text: read.text }
       if (read.kind === 'refused' && !(read.failure.stage === 'not_regular_file' && read.failure.fileKind === 'directory')) {
         throw refused(formatNodeFileFailure(target, read.failure, redact))
       }
     }
     if (rel.split('/').length <= MAX_NODE_SKILL_REFERENCE_DEPTH && !rel.split('/').some(isIgnoredDirSeg)) {
-      const refs = (await collectNodeReferences(env, directory)).slice(0, MAX_NODE_SKILL_REFERENCES)
-      const expanded = expandSkillDirectoryPrefix(refs, rel)
+      const { references } = await listNodeSkillReferences(host, nodeId, cwd, selected)
+      const expanded = expandSkillDirectoryPrefix(references, rel)
       if (expanded !== undefined) return { text: formatExpandedSkillDirectory(redact(expanded.prefix), redact(expanded.listing)) }
     }
-    throw missing()
+    throw new HelmxError('not_found', `skill file not found: ${details.skillId}/${details.path}`, 404, details)
   } catch (error) {
-    if (error instanceof HelmxError) {
-      if (error.code === 'not_found') invalidateNodeSkillsCache(host, { nodeId, cwd })
-      throw error
-    }
+    if (error instanceof HelmxError) throw error
     throw refused(errorMessageOf(error))
   }
 }

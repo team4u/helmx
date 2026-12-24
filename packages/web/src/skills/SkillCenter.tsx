@@ -10,10 +10,10 @@ import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDialogNavigation, useCenterTarget } from '../ui/use-center-dialog-navigation.js'
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDialog } from './SkillDetailDialog.js'
-import { buildSkillCategoryCounts, filterSkills, skillCategoryTabLabel, skillsApi, type SkillCategoryTab } from './skill-center-model.js'
+import { buildSkillCategoryCounts, filterSkills, skillCategoryTabLabel, type SkillCategoryTab } from './skill-center-model.js'
 import type { SkillKitsTransport } from './skill-kits-api.js'
 import { readScopedSkillFile } from './skill-scope-api.js'
-import { HUB_SKILL_NODE_ID, buildSkillNodeOptions, isNodeSourceSkill, parseSkillCenterNodeId, skillCenterTarget } from './skill-scope-model.js'
+import { HUB_SKILL_NODE_ID, buildSkillNodeOptions, parseSkillCenterNodeId, skillCenterTarget } from './skill-scope-model.js'
 import { useScopedSkillCatalog, useSkillKits } from './use-scoped-skills.js'
 
 export interface SkillCenterProps { isSplit?: boolean; inlineDialog?: boolean; kitsTransport?: SkillKitsTransport }
@@ -52,21 +52,17 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
   useEffect(() => { if (shouldNormalize) nav.navigate(skillCenterTarget(nodeId, { skillId: nav.selectedId }), { history: 'replace' }) }, [shouldNormalize, nodeId, nav.navigate, nav.selectedId])
 
   const scopeOptions = useMemo(() => buildSkillNodeOptions(nodes, nodeId, t), [nodes, nodeId, t])
-  const drawerReader = useMemo(() => {
-    if (!scope) return undefined
-    return (skillId: string, path?: string) => {
-      const summary = skills.find((s) => s.id === skillId)
-      return summary && isNodeSourceSkill(summary) ? readScopedSkillFile(scope, skillId, path, t) : skillsApi.read(skillId, path)
-    }
-  }, [scope, skills, t])
+  const drawerReader = useMemo(() => scope === undefined ? undefined
+    : (skillId: string, path?: string) => readScopedSkillFile(scope, skillId, path, t), [scope, t])
 
   const selectedNodeRecord = useMemo(() => (nodeId ? nodes.find((n) => n.id === nodeId) : undefined), [nodes, nodeId])
   const shadowedIds = [...new Set([...(scopedCatalog.catalog?.shadowedHubSkillIds ?? []), ...(scopedCatalog.catalog?.shadowedNodeSkillIds ?? [])])].sort()
   const nodeUnavailable = scopedCatalog.catalog?.nodeUnavailable
+  const diagnostic = (scopedCatalog.catalog?.diagnostics ?? []).filter((message) => !nodeUnavailable?.includes(message)).join(' · ')
   const scopeLoadError = scopedCatalog.error
   const scopeLoading = scope !== undefined && scopedCatalog.loading
   const disconnectedNotice = scope !== undefined && scopeLoadError === null && nodeUnavailable === undefined && selectedNodeRecord !== undefined && !selectedNodeRecord.online
-  const hasScopeDiag = scope !== undefined && (scopeLoadError !== null || nodeUnavailable !== undefined || disconnectedNotice || shadowedIds.length > 0 || scopeLoading)
+  const hasScopeDiag = scope !== undefined && (scopeLoadError !== null || nodeUnavailable !== undefined || disconnectedNotice || shadowedIds.length > 0 || diagnostic !== '' || scopeLoading)
 
   return (
     <ResourceCenter
@@ -96,6 +92,7 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
                 </StatusCallout>
               )}
               {scopeLoadError === null && nodeUnavailable !== undefined && <StatusCallout tone="warn" role="alert">{t('skills.scope.nodeUnavailable', { reason: nodeUnavailable })}</StatusCallout>}
+              {scopeLoadError === null && diagnostic !== '' && <StatusCallout tone="warn" role="status">{diagnostic}</StatusCallout>}
               {disconnectedNotice && <StatusCallout tone="warn" role="alert">{t('skills.scope.nodeOfflineWarning', { node: selectedNodeRecord.id })}</StatusCallout>}
               {scopeLoadError === null && shadowedIds.length > 0 && <StatusCallout tone="info" role="status">{t('skills.scope.shadowed', { ids: shadowedIds.join(', ') })}</StatusCallout>}
               {scopeLoading && scopeLoadError === null && <LoadingState className="skill-scope-loading" label={t('skills.scope.loading')} />}

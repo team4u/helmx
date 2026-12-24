@@ -391,14 +391,15 @@ export function removePluginRegistries(
   if (notifyCapabilities && affected.length > 0) r.capabilityServiceRegistry.notifyChanged(affected);
 }
 
-function clearPluginRegistrations(state: PluginState, r: PluginHostRegistries): void {
+function clearPluginRegistrations(state: PluginState, r: PluginHostRegistries & Pick<PluginLifecycleContext, 'host'>): void {
   const pluginId = state.definition.id;
+  r.host.skills?.forgetManagedOwner?.(pluginId);
   for (const p of r.pipelines.values()) p.removeByPlugin(pluginId);
   state.hooks.clear(); state.services.length = 0; state.providers.length = 0; state.hostReleases.clear();
   removePluginRegistries(pluginId, r, state.enabled);
 }
 
-export async function teardownPluginState(state: PluginState, opts: { stopServices: boolean }, r: PluginHostRegistries): Promise<void> {
+export async function teardownPluginState(state: PluginState, opts: { stopServices: boolean }, r: PluginHostRegistries & Pick<PluginLifecycleContext, 'host'>): Promise<void> {
   const pluginId = state.definition.id;
   r.channelRegistry.closePluginSessions(pluginId);
   const stopErrors = opts.stopServices ? await stopServiceList(state, state.services) : [];

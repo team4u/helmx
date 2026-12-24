@@ -6,6 +6,7 @@ import {
   assertSafeSkillRelativePath,
   assertSkillId,
   compareCodeUnit,
+  formatSkillOrigin,
   isPlainObject,
   SKILL_CORE_OPERATIONS,
   SKILL_KIT_PLUGIN_MODES,
@@ -166,6 +167,14 @@ function formatKitSummaryLine(kit: SkillKitStatusSummary): string {
     ...(kit.plugins.length > 0 ? [`plugins=${kit.plugins.map((p) => `${p.id}:${p.status}${p.contentChanged ? '(changed)' : ''}`).join(',')}`] : []),
   ]
   return `${kit.skillId}${ver}${src}: ${kit.status}${parts.length > 0 ? ` (${parts.join(' | ')})` : ''}`
+}
+
+function printSkillCatalog(ctx: CommandContext, skills: SkillSummary[]): void {
+  printResult(ctx, skills)
+  for (const { id, origin, shadowed } of skills) {
+    if (origin) printText(ctx.io, `${id} source: ${formatSkillOrigin(origin)}`)
+    for (const source of shadowed ?? []) printText(ctx.io, `${id} shadowed: ${formatSkillOrigin(source)}`)
+  }
 }
 
 export function skillsCommands(): CommandSpec[] {
@@ -332,7 +341,10 @@ export function skillsCommands(): CommandSpec[] {
           if (q !== undefined && q.trim() === '') throw new CliError('--q must be a non-empty string', 'invalid_flag_value')
           const hub = await ctx.hub()
           const scope = resolveSkillScope(ctx.flags, ctx.env)
-          if (!scope) return printResult(ctx, await requestCoreRoute<SkillSummary[]>(hub, 'skills.list', q !== undefined ? { q } : {}))
+          if (!scope) {
+            const skills = await requestCoreRoute<SkillSummary[]>(hub, 'skills.list', q !== undefined ? { q } : {})
+            return ctx.json ? printResult(ctx, skills) : printSkillCatalog(ctx, skills)
+          }
           const result = assertResponseSchema<ScopedSkillCatalog>(
             CATALOG_OP.outputSchema,
             await requestCoreRoute(hub, 'skills.catalog', { ...scope, ...(q !== undefined ? { q } : {}) }),
@@ -340,9 +352,12 @@ export function skillsCommands(): CommandSpec[] {
           )
           if (ctx.json) return printResult(ctx, result)
           printText(ctx.io, result.cwd !== undefined ? `scope: node=${result.nodeId} cwd=${result.cwd}` : `scope: node=${result.nodeId}`)
-          printResult(ctx, result.skills)
+          printSkillCatalog(ctx, result.skills)
           const shadowed = [...new Set([...(result.shadowedHubSkillIds ?? []), ...result.shadowedNodeSkillIds])].sort()
           if (shadowed.length > 0) printText(ctx.io, `skill entries shadowed by higher-priority sources: ${shadowed.join(', ')}`)
+          for (const diagnostic of result.diagnostics ?? []) {
+            if (!result.nodeUnavailable?.includes(diagnostic)) printText(ctx.io, `skill discovery: ${diagnostic}`)
+          }
           if (result.nodeUnavailable !== undefined) printText(ctx.io, `node skill library unavailable: ${result.nodeUnavailable}`)
         },
       },

@@ -33,7 +33,8 @@ import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
-import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { createLocalExecutionEnv } from '@helmx/envfabric'
+import { createPluginHostBackendFixture, MemoryDocStore, ScopedSkillService } from '@helmx/kernel/testing'
 import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import {
@@ -52,6 +53,7 @@ let processTokens: ProcessTokenAuthority
 let credentials: CredentialService
 let profiles: ProfileService
 let skills: SkillService
+let scopedSkills: ScopedSkillService
 let providers: ProviderService
 let artifacts: ArtifactService
 let stash: SecretStash
@@ -95,7 +97,7 @@ const detailOf = (overrides: Partial<ConversationDetail> = {}): ConversationDeta
 
 function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
   return createHttpTestKernel({
-    dataDir, auth, processTokens, events: hub0, profiles, skills, credentials, providers, artifacts, plugins: pluginHost, stash,
+    dataDir, auth, processTokens, events: hub0, profiles, skills, scopedSkills, credentials, providers, artifacts, plugins: pluginHost, stash,
     setHubUrl: (url: string) => setHubUrlCalls.push(url),
     conversations: {
       alignProfileConversations: async () => {},
@@ -212,6 +214,17 @@ beforeAll(async () => {
       updateConversation: async (id: number) => requireConv(id),
       emitEvent: () => {},
     } as PluginHostBackend,
+  })
+  scopedSkills = new ScopedSkillService({
+    skills, profiles, getConversation: requireConv,
+    executionEnv: (_nodeId, cwd) => {
+      const env = createLocalExecutionEnv({ cwd })
+      const canonicalPath = env.canonicalPath.bind(env)
+      env.canonicalPath = (path, ctx) => canonicalPath(path === '~' ? dataDir : path, ctx)
+      return env
+    },
+    redact: (text) => stash.redact(text), isNodeRegistered: () => false, isNodeOnline: () => false,
+    listPlugins: () => pluginHost.list(),
   })
   await pluginHost.register({
     id: 'builtin:triggers', name: 'triggers',

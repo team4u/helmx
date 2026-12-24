@@ -90,6 +90,7 @@ import {
   type CleanupRegistrar,
 } from '@helmx/test-kit/node'
 import { createEnvFabric } from '@helmx/envfabric'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 
 export {
   cleanupDir,
@@ -371,7 +372,7 @@ export async function openMinimalRuntime(
   const close = () => closing ??= dispose()
   try {
     runtime = await KernelRuntime.open({
-      execution: options.execution ?? createEnvFabric,
+      execution: options.execution ?? ((ports) => withLocalSkillHome(createEnvFabric(ports), dataDir)),
       platform: createPlatform,
       buildProvider: createPluginBuildProvider(),
       dataDir,

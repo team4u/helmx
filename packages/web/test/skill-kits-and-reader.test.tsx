@@ -160,8 +160,8 @@ describe('skill-reader-model, skill-kits-api & skill-center-model', () => {
     const invalidZh = getSkillKitBadge(true, { skillId: 'bad-kit', status: 'invalid_manifest', error: 'bad json', profiles: [], templates: [], plugins: [] }, zhT)
     assert.deepEqual([invalidZh?.label, invalidZh?.tone, invalidZh?.icon, invalidZh?.needsSync], ['套件 · 清单异常', 'warn', 'alert-triangle', false])
 
-    assert.equal(buildSkillKitSyncDraft('review-suite', zhT), '/skill:review-suite 请检查并同步该技能携带的伴生角色、模板与插件依赖')
-    assert.ok(buildSkillKitSyncDraft('review-suite', enT).startsWith('/skill:review-suite '))
+    assert.equal(buildSkillKitSyncDraft('review-suite', zhT, { nodeId: 'code2' }), '请检查并同步 review-suite 的伴生套件。调用 core:skills.read、core:skills.kits_status 和 core:skills.kits_record 时使用作用域 {"nodeId":"code2"}。')
+    assert.ok(buildSkillKitSyncDraft('review-suite', enT, { conversationId: 4 }).includes('{"conversationId":4}'))
     assert.deepEqual(resolveSkillKitSyncTarget(), { kind: 'agent', profileId: 'assistant' })
   })
 })
@@ -298,7 +298,7 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         assert.equal(formatLocationHash({ primaryTarget: nextTarget, rightFrame: null, activeModal: null }), '#/a/assistant')
 
         const draft = getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
-        assert.deepEqual([draft.text, draft.sending, draft.conversationId], ['/skill:review-suite 请检查并同步该技能携带的伴生角色、模板与插件依赖', false, undefined])
+        assert.deepEqual([draft.text, draft.sending, draft.conversationId], [buildSkillKitSyncDraft('review-suite', zhT, { nodeId: 'local' }), false, undefined])
         assert.equal(fetchLog.filter((x) => x.method !== 'GET').length, 0)
 
         const standby = await mountWithStore(e(AgentStandbyPane, { profileId: 'assistant' }), { locale: 'zh-CN', primaryTarget: { kind: 'agent', profileId: 'assistant' }, profiles: [makeAssistantProfile()] })
@@ -336,6 +336,7 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
     await withFetchStub(
       async (input) => {
         const parsed = new URL(String(input), 'http://localhost')
+        if (parsed.pathname === '/api/skills/remote-kit') return jsonOk({ text: '# Remote Kit' })
         if (parsed.pathname === '/api/skills/scoped/catalog') return jsonOk({ nodeId: 'code2', skills: [nodeSkill], shadowedNodeSkillIds: [] })
         if (parsed.pathname === '/api/skills/kits') {
           seenKitUrls.push(`${parsed.pathname}${parsed.search}`)
@@ -351,6 +352,10 @@ describe('SkillCenter companion kits & assistant standby sync handoff', () => {
         await waitForCondition(() => Boolean(remote.host.querySelector('[data-skill-id="remote-kit"] [data-kit-status="uninstalled"]')))
         assert.deepEqual(seenKitUrls, ['/api/skills/kits?nodeId=code2'])
         assert.ok(remote.host.querySelector('[data-skill-id="remote-kit"]')?.textContent?.includes('Kit · Sync pending'))
+        await actClick(remote.host.querySelector('[data-skill-id="remote-kit"]'))
+        await actClick(remote.host.querySelector('.skill-dialog-kit-sync-btn'))
+        const draft = getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
+        assert.match(draft.text, /"nodeId":"code2"/)
       },
     )
 

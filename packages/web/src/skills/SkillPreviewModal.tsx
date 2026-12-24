@@ -75,7 +75,7 @@ export function SkillPreviewModal({
   }, [scope, t, readTransport])
 
   const displayTitle = skill?.name || skill?.id || skillId
-  const canOpenInCenter = skill !== null && !(skill.source === 'node' && (skill.sourceRoot !== undefined ? !skill.sourceRoot.startsWith('~/') : scope?.cwd !== undefined))
+  const canOpenInCenter = skill !== null && skill.origin?.kind !== 'project' && !(skill.origin === undefined && skill.source === 'node' && (skill.sourceRoot !== undefined ? !skill.sourceRoot.startsWith('~/') : scope?.cwd !== undefined))
   const openCenterTarget = skillCenterTarget(scope?.nodeId && scope.nodeId !== 'local' ? scope.nodeId : undefined, { skillId })
 
   return (

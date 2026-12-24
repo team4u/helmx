@@ -10,6 +10,7 @@ import {
   buildSkillKitSyncDraft, formatSkillKitAssetSummary, getSkillKitBadge, isSkillKitPendingSync,
   resolveSkillKitSyncTarget, summarizeSkillReferences, type SkillKitStatusSummary,
 } from './skill-center-model.js'
+import { skillScopeTarget } from './skill-scope-api.js'
 import type { SkillScope } from './skill-scope-model.js'
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
 
@@ -41,7 +42,7 @@ export function SkillDetailDialog({
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: target.profileId })
     const current = getStandbyDraft(draftKey)
     if (!current.sending && current.conversationId === undefined) {
-      updateStandbyDraft(draftKey, { text: buildSkillKitSyncDraft(targetSkill.id, t), templateSession: undefined })
+      updateStandbyDraft(draftKey, { text: buildSkillKitSyncDraft(targetSkill.id, t, nodeScope === undefined ? { nodeId: 'local' } : skillScopeTarget(nodeScope)), templateSession: undefined })
     }
     openStandbyWithFocus({ panel: 'primary', profileId: target.profileId }, () => actions?.openTarget(target))
   }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createPlatform } from '@helmx/platform'
 import { KernelRuntime, type KernelRuntimeOptions } from '../../src/runtime/index.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor, type CleanupRegistrar } from '../helpers.js'
@@ -39,7 +40,7 @@ export async function openRuntime(dir: string, opts: OpenRuntimeOpts = {}): Prom
   const executionFactory =
     execution ??
     ((ports) => {
-      const fabric = createEnvFabric(ports)
+      const fabric = withLocalSkillHome(createEnvFabric(ports), dir)
       createdFabric = fabric
       return fabric
     })

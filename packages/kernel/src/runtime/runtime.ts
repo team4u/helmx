@@ -115,7 +115,6 @@ export class KernelRuntime {
   readonly triggers: RuntimeTriggerDispatcher
   readonly ownership: RuntimeOwnershipManager
   private readonly svc: AssembledRuntimeServices
-  private readonly offNodeSkillsCacheInvalidation: () => void
 
   readonly documentStore: ReturnType<typeof createGlobalDocumentStore>
   readonly kvStore: ReturnType<typeof createPluginKvStore>
@@ -204,7 +203,6 @@ export class KernelRuntime {
 
     this.events.setHostDispatcher((event) => this.dispatchInternalEvent(event.type, event))
     this.nodes.bindEvents()
-    this.offNodeSkillsCacheInvalidation = this.nodes.onNodeConnectionChanged((nodeId) => this.svc.scopedSkillsSvc.invalidateNodeCache({ nodeId }))
 
     const managed: ProcessTokenHandle = this.svc.processTokens.createProcessToken()
     this.processTokenHandle = {
@@ -637,8 +635,6 @@ export class KernelRuntime {
     }
     this.closeListeners.clear()
     this.startedListeners.clear()
-    this.offNodeSkillsCacheInvalidation()
-    this.svc.scopedSkillsSvc.invalidateNodeCache()
     if (this.startPromise) await this.startPromise.catch(() => {})
     try {
       await teardownKernelRuntime({
