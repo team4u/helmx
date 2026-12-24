@@ -365,7 +365,6 @@ const READ_ONLY_GIT_HISTORY_MEMBERS: { [K in keyof NonNullable<PluginHostBackend
   listFileHistory: 'async',
   readFileRevision: 'async',
   initRepo: 'async',
-  commitPaths: 'async',
 };
 
 const SYNC_BACKEND_PORTS = [

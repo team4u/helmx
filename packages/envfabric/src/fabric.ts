@@ -361,7 +361,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     readOnlyGitHistory: createReadOnlyGitHistory({
       isOnline: (id) => execution.isOnline(id), nodePlatformOf: (id) => execution.nodePlatformOf(id),
       envFor: (id, cwd) => execution.envFor(id, cwd), scopedFs: (t) => execution.scopedFs(t),
-      withTargetLock: (t, fn, opts) => execution.withTargetLock(t, fn, opts),
     }),
   }
 

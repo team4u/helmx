@@ -40,7 +40,7 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
   }
   secrets: PluginHostBackend['secrets'] = unsupportedGroup('host.secrets', ['get', 'set', 'delete', 'addRedaction'])
   readOnlyGitHistory: NonNullable<PluginHostBackend['readOnlyGitHistory']> = unsupportedGroup(
-    'host.readOnlyGitHistory', ['detectRepo', 'listFileHistory', 'readFileRevision', 'initRepo', 'commitPaths'],
+    'host.readOnlyGitHistory', ['detectRepo', 'listFileHistory', 'readFileRevision', 'initRepo'],
   )
 
   dispatchTrigger(..._a: Args<'dispatchTrigger'>): Ret<'dispatchTrigger'> { unsupported('host.dispatchTrigger') }

@@ -14,7 +14,7 @@ import { assertRejectsCode } from './helpers/plugin-test-env.js'
 const LOCAL = 'local'
 const failingGitHost = (err: HelmxError): HelmxHostReadOnlyGitHistoryApi => {
   const reject = async (): Promise<never> => { throw err }
-  return { detectRepo: reject, listFileHistory: reject, readFileRevision: reject, initRepo: reject, commitPaths: reject }
+  return { detectRepo: reject, listFileHistory: reject, readFileRevision: reject, initRepo: reject }
 }
 
 test('git-history: detect/init/nested/unavailable/error mapping, rename tracking, non-mutating revision read, and security guards', async (t) => {

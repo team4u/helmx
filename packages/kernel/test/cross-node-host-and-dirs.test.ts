@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -93,10 +94,11 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
   assert.equal(await host.withTargetLock({ nodeId: 'local', path: repoDir }, async () => 'locked-ok'), 'locked-ok')
 
   assert.equal((await host.readOnlyGitHistory.initRepo('local', repoDir)).initialized, true)
-  const commit = await host.readOnlyGitHistory.commitPaths('local', repoDir, ['notes/demo.md'], 'init demo')
-  assert.ok(commit.committed && commit.rev)
-  assert.equal((await host.readOnlyGitHistory.listFileHistory('local', repoDir, 'notes/demo.md')).entries.length, 1)
-  assert.equal((await host.readOnlyGitHistory.readFileRevision('local', repoDir, 'notes/demo.md', commit.rev!)).content, '# v1\nline-2-edited\n')
+  execFileSync('git', ['add', 'notes/demo.md'], { cwd: repoDir })
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '-m', 'init demo'], { cwd: repoDir })
+  const [commit] = (await host.readOnlyGitHistory.listFileHistory('local', repoDir, 'notes/demo.md')).entries
+  assert.ok(commit)
+  assert.equal((await host.readOnlyGitHistory.readFileRevision('local', repoDir, 'notes/demo.md', commit.rev)).content, '# v1\nline-2-edited\n')
 
   // Disabling plugin invalidates stale handles (epoch guard)
   await runtime.plugins.disable('test:cross-node-fs')

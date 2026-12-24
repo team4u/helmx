@@ -14,7 +14,7 @@ const { MoveNoteDialog } = await import('../src/notes/client/NoteOrganizeDialogs
 const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => (await import('react-dom/client')).createRoot })
 afterEach(() => resetHappyDom())
 
-const vault = (id: string, label: string): NotesVaultInfo => ({ id, label, path: `/${id}`, nodeId: 'local', isDefault: false, exists: true, online: true, autoCommit: false })
+const vault = (id: string, label: string): NotesVaultInfo => ({ id, label, path: `/${id}`, nodeId: 'local', isDefault: false, exists: true, online: true })
 const noop = () => {}
 const button = (host: ParentNode, text: string): HTMLButtonElement => {
   const match = [...host.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent?.trim() === text)
@@ -40,7 +40,6 @@ test('Vault manage results stay with their window and concurrent vault actions k
   const host = createVaultDialogHost()
   const work = vault('work', 'Work'), personal = vault('personal', 'Personal'), archive = vault('archive', 'Archive')
   const oldRename = deferred<NotesVaultInfo>(), newRename = deferred<NotesVaultInfo>()
-  const oldToggle = deferred<NotesVaultInfo>(), newToggle = deferred<NotesVaultInfo>()
   const oldUnlink = deferred(), newUnlink = deferred()
   const calls: string[][] = []
   const render = (mode: 'manage' | null, reopened = false) => host.wrap(
@@ -48,7 +47,6 @@ test('Vault manage results stay with their window and concurrent vault actions k
       mode={mode} locale="en" inline vaults={[work, personal, archive]} activeVaultId="work"
       onClose={noop} onSwitchMode={noop} onSelectVault={noop} onAddVault={async () => work}
       onRenameVault={(id, label) => { calls.push(['rename', id, label]); return (reopened ? newRename : oldRename).promise }}
-      onToggleAutoCommit={(id, enabled) => { calls.push(['toggle', id, String(enabled)]); return (reopened ? newToggle : oldToggle).promise }}
       onRemoveVault={(id) => { calls.push(['unlink', id]); return (reopened ? newUnlink : oldUnlink).promise }}
     />,
   )
@@ -57,7 +55,6 @@ test('Vault manage results stay with their window and concurrent vault actions k
       await dom.actClick(container.querySelectorAll('button[aria-label="Rename"]')[0])
       await dom.actType(mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input'), draft)
       await dom.actClick(button(container, 'Save'))
-      await dom.actClick(container.querySelectorAll('[role="switch"]')[0])
       await dom.actClick(container.querySelectorAll('button[aria-label="Unlink"]')[1])
       await dom.actClick(button(mustQuery(container, '[role="alertdialog"]'), 'Unlink'))
     }
@@ -66,36 +63,31 @@ test('Vault manage results stay with their window and concurrent vault actions k
     await rerender(render('manage', true))
     await startActions('New draft')
     assert.deepEqual(calls, [
-      ['rename', 'work', 'Old draft'], ['toggle', 'personal', 'true'], ['unlink', 'archive'],
-      ['rename', 'work', 'New draft'], ['toggle', 'personal', 'true'], ['unlink', 'archive'],
+      ['rename', 'work', 'Old draft'], ['unlink', 'archive'],
+      ['rename', 'work', 'New draft'], ['unlink', 'archive'],
     ])
 
     await React.act(async () => {
       oldRename.resolve({ ...work, label: 'Old draft' })
-      oldToggle.reject(new Error('old toggle denied'))
       oldUnlink.resolve()
     })
     assert.deepEqual(host.notices, [
       { message: 'Renamed vault to "Old draft"', tone: 'success' },
-      { message: 'Auto-commit failed for vault "Personal": old toggle denied', tone: 'error' },
       { message: 'Unlinked vault "Archive" (files on disk were kept intact)', tone: 'success' },
     ])
     assert.equal(mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input').value, 'New draft')
     assert.ok(mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input').disabled)
-    assert.ok(mustQuery<HTMLButtonElement>(container, '[role="switch"]').disabled)
     assert.ok(mustQuery<HTMLButtonElement>(container, 'button[aria-label="Unlink"]').disabled)
-    assert.doesNotMatch(container.textContent ?? '', /old toggle denied|Renamed vault to|Unlinked vault/)
+    assert.doesNotMatch(container.textContent ?? '', /Renamed vault to|Unlinked vault/)
 
     await React.act(async () => {
       newRename.reject(new Error('rename denied'))
-      newToggle.resolve({ ...personal, autoCommit: true })
       newUnlink.reject(new Error('unlink denied'))
     })
     const alerts = [...container.querySelectorAll('[role="alert"]')].map((item) => item.textContent)
     assert.ok(alerts.includes('Rename failed for vault "Work": rename denied'))
     assert.ok(alerts.includes('Unlink failed for vault "Archive": unlink denied'))
-    assert.match(container.querySelector('.callout-ok [role="status"]')?.textContent ?? '', /Enabled auto-commit for "Personal"/)
-    assert.equal(host.notices.length, 3)
+    assert.equal(host.notices.length, 2)
     assert.equal(mustQuery<HTMLInputElement>(container, '.notes-vault-rename-row input').disabled, false)
     assert.equal(mustQuery<HTMLButtonElement>(container, 'button[aria-label="Unlink"]').disabled, false)
   })
