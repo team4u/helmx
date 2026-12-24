@@ -398,10 +398,8 @@ describe('conversation-right-stage-desktop', () => {
 
       // A right-stage panel with no outline (heading-less file) neither falls back to the primary
       // conversation nor swallows the browser key.
-      // Collapsed right stage on a conversation: restored from the conversation's own workbench
-      // toggle; the tab bar does not repeat the restore button (deduplicated desktop entries).
-      assert.ok(q('[data-testid="workspace-tab-split-expand-btn"]', host!) === null && q('[data-testid="workspace-tab-split-picker-btn"]', host!) === null)
-      await actClick(q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', primaryPane())!)
+      // The collapsed preview remains accessible independently from the conversation workbench.
+      await actClick(q<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]', host!)!)
       await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null)
       await waitForCondition(() => qa('.msg-ai-body .attachment-chip', primaryPane()).length >= 2)
       await openLink('flat.txt')

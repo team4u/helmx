@@ -785,12 +785,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env))
       resetStandbyDrafts()
 
-      // Desktop restore is deduplicated: with right tabs collapsed, a conversation restores them from
-      // its own `Workbench` toggle, so the tab bar shows neither the restore button nor the opener;
-      // any other primary target still gets the restore button, and an empty right stage keeps the opener.
+      // An overview in the right pane has its own restore control, independent of Workbench.
       await actDo(() => { store.actions.openTarget(convT(1)); store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
       assert.equal(store.getRightStage().tabs.length, 1)
-      assert.ok(host.querySelector('.workspace-tab-split-expand-btn') === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+      assert.ok(host.querySelector('.workspace-tab-split-expand-btn') !== null && host.querySelector('.workspace-tab-split-picker-btn') === null)
       await actDo(() => store.actions.openTarget({ kind: 'models' }))
       assert.ok(host.querySelector('[data-testid="workspace-tab-split-picker-btn"]') !== null && host.querySelector('.workspace-tab-split-expand-btn') === null)
       await actDo(() => { store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
@@ -932,14 +930,14 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       // Summary unknown yet → ConversationPaneLoading, no top bar: restore lives here.
       assert.ok(restoreBtn() !== null)
       await actDo(() => store.updateLive((prev) => ({ ...prev, conversations: [makeConv(1, { title: 'Loaded later' })] })))
-      assert.ok(restoreBtn() === null)
+      assert.ok(restoreBtn() !== null)
       await actDo(() => store.setLoadErrors({ 'conversation:1': 'HTTP 503' }))
       assert.ok(restoreBtn() !== null)
       await actClick(restoreBtn()!)
       assert.equal(store.getRightOpen(), true)
       await actDo(() => store.actions.collapseRightStage())
       await actDo(() => store.setLoadErrors({}))
-      assert.ok(restoreBtn() === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+      assert.ok(restoreBtn() !== null && host.querySelector('.workspace-tab-split-picker-btn') === null)
     })
   })
 

@@ -118,7 +118,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const primaryDetailFailed = useLoadError(primaryConversationId !== undefined ? `conversation:${primaryConversationId}` : undefined) !== undefined
   const hasOtherRightContent = rightStage.tabs.some((frame) => frame.kind !== 'workbench'
     || (frame.conversationId !== undefined && frame.conversationId !== primaryConversationId))
-  const conversationOwnsRestore = primarySummaryLoaded && !primaryDetailFailed && (!paneActions || !hasOtherRightContent)
+  const conversationOwnsRestore = primarySummaryLoaded && !primaryDetailFailed && !hasOtherRightContent
   const convertTargets = useMemo(
     () => paneActions && rightOpen ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryConversationId) : [],
     [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryConversationId],

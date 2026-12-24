@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode, type ScreenTabMetaUpdate } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { bindPaneShortcutScope } from '../lib/pane-shortcuts.js'
-import { rightStageFrameAsResolvedTarget, type RightStageFrame } from '../lib/right-stage-model.js'
+import { type RightStageFrame } from '../lib/right-stage-model.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
 import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
 import { useFocusMode, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePrimaryTarget, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
@@ -188,7 +188,7 @@ export function usePaneWorkspace() {
       if ('conversationId' in target && target.conversationId !== undefined) ids.add(target.conversationId)
     }
     const state = store.getState()
-    const readingPaneTarget = active ? rightStageFrameAsResolvedTarget(active.target) : null
+    const readingPaneTarget = active?.target.kind === 'conversation' || active?.target.kind === 'screen' ? active.target : null
     const unchanged = state.visiblePaneConversationIds.length === ids.size && state.visiblePaneConversationIds.every((id) => ids.has(id))
     if (!unchanged || state.readingPaneTarget !== readingPaneTarget) store.commitInternal({
       visiblePaneConversationIds: unchanged ? state.visiblePaneConversationIds : [...ids], readingPaneTarget,
