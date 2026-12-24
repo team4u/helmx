@@ -1,7 +1,7 @@
 import { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from '@helmx/plugin-client'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { SkillSummary } from '@helmx/protocol/browser'
+import { formatSkillOrigin, type SkillSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, LoadingState, PaneToolbar,
   Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger,
@@ -36,13 +36,15 @@ export function SkillProvenance({ skill, scope, onOpenOwner, className, lineClas
   const { t } = useWebLocale()
   if (!skill) return null
   const ownerTarget = skill.source === 'agents' || skill.source === 'node' ? null : resolveSkillOwnerTarget(skill.managedByPlugin)
-  const showShared = skill.source === 'agents'
-  const showNode = skill.source === 'node' && scope !== undefined
+  const showShared = skill.origin === undefined && skill.source === 'agents'
+  const showNode = skill.origin === undefined && skill.source === 'node' && scope !== undefined
   const nodeSource = skill.sourceRoot ?? scope?.cwd
   const showOwner = ownerTarget !== null && Boolean(skill.managedByPlugin)
-  if (!showShared && !showNode && !showOwner) return null
+  if (!skill.origin && !skill.shadowed?.length && !showShared && !showNode && !showOwner) return null
   const content = (
     <>
+      {skill.origin && <div className={`${lineClassName ?? ''} break-word`}>{t('skills.drawer.resolvedSource', { source: formatSkillOrigin(skill.origin) })}</div>}
+      {skill.shadowed?.map((origin, index) => <div key={index} className={`${lineClassName ?? ''} break-word`}>{t('skills.drawer.shadowedSource', { source: formatSkillOrigin(origin) })}</div>)}
       {showShared && <div className={lineClassName}>{t('skills.drawer.machineSharedRoot')}</div>}
       {showNode && scope && (
         <div className={lineClassName ? `${lineClassName} break-word` : 'break-word'} title={nodeSource ? `${scope.nodeId} ${nodeSource}` : scope.nodeId}>
@@ -142,7 +144,7 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const scrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
-  const skillKey = JSON.stringify(skill?.source === 'node' ? [skill.id, nodeScope?.nodeId, nodeScope?.cwd, nodeScope?.conversationId, skill.sourceRoot] : [skill?.id])
+  const skillKey = JSON.stringify([skill?.id, nodeScope?.nodeId, nodeScope?.cwd, nodeScope?.conversationId, skill?.origin ?? skill?.sourceRoot])
   const [selected, setSelected] = useState({ skillKey, path: '' })
   const activePath = selected.skillKey === skillKey ? selected.path : ''
   const setActivePath = (path: string) => setSelected({ skillKey, path })

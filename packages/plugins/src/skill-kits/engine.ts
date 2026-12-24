@@ -15,7 +15,7 @@ import {
   compareCodeUnit, compileValidator, formatValidationIssues, isJsonObject,
   isValidExternalPluginId, isValidModelTierId, isValidProfileId, parseModelTierRef, s,
   validateProfileInput, validatePromptTemplate,
-  type HelmxHostKitSyncApi, type HelmxHostProfilesPort, type HelmxHostSkillsPort,
+  type HelmxHostKitSyncApi, type HelmxHostProfilesPort,
   type KitsStateFile, type KitSyncScope, type ModelTierSpec, type PluginPackageRecord, type PluginSummary,
   type PortableProfileModelPreset, type PortableProfileSnapshot,
   type PortableTemplateModelPreset, type PortableTemplateSnapshot,
@@ -36,7 +36,6 @@ export const KIT_FILE_MAX_BYTES = 256 * 1024
 export interface KitSyncEngineDeps {
   readonly kitSync: HelmxHostKitSyncApi
   readonly profiles: Pick<HelmxHostProfilesPort, 'list' | 'get' | 'getSystem'>
-  readonly skills: Pick<HelmxHostSkillsPort, 'list' | 'readFile'>
   readonly listPlugins: () => ReadonlyArray<PluginSummary>
   readonly redact: (text: string) => string
   readonly withFileLock: <T>(path: string, fn: () => Promise<T>) => Promise<T>
@@ -205,12 +204,12 @@ function walkSafeSkillPath(skillDir: string, relPath: string, skillId: string, k
   return { targetReal }
 }
 
-function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: string): string {
+function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: string, allowSymlinks = false): string {
   const safeRel = assertSafeSkillRelativePath(relPath)
-  const { targetReal } = walkSafeSkillPath(skillDir, safeRel, skillId, 'file')
-  const read = readLocalFileBounded(targetReal, skillDir, KIT_FILE_MAX_BYTES, true)
+  const target = allowSymlinks ? join(skillDir, safeRel) : walkSafeSkillPath(skillDir, safeRel, skillId, 'file').targetReal
+  const read = readLocalFileBounded(target, skillDir, KIT_FILE_MAX_BYTES, !allowSymlinks)
   if (read.kind === 'content') return read.text
-  if (read.kind === 'absent') throw new KitFileNotFoundError(targetReal)
+  if (read.kind === 'absent') throw new KitFileNotFoundError(target)
   if (read.failure.stage === 'size_exceeded') {
     throw kitErr('skill_file_too_large', `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`, 413, { skillId, path: safeRel, size: read.failure.size, maxBytes: KIT_FILE_MAX_BYTES })
   }
@@ -1157,17 +1156,21 @@ export class KitSyncEngine {
   }
 
   private async bundleReferencedSkills(referencedSkillIds: ReadonlySet<string>, files: Record<string, string>, warnings: string[]): Promise<string[]> {
-    const hubSkillById = new Map((await this.deps.skills.list()).map((s) => [s.id, s]))
+    if (referencedSkillIds.size === 0) return []
+    const scope: KitSyncScope = {}
+    const hubSkillById = new Map((await this.discoverSkills(scope)).map((skill) => [skill.id, skill]))
     const includedSkillIds: string[] = []
     for (const refId of [...referencedSkillIds].sort(compareCodeUnit)) {
       const summary = hubSkillById.get(refId)
       if (!summary) { warnings.push(`referenced skill '${refId}' was not found on Hub and was omitted`); continue }
       if (summary.managedByPlugin !== undefined) continue
-      files[`references/included-skills/${refId}/SKILL.md`] = normalizeKitText(await this.deps.skills.readFile(refId, 'SKILL.md'))
-      for (const refPath of summary.references) {
+      const directory = this.deps.kitSync.resolveLocalSkillDir(summary, scope)
+      if (!directory) throw kitErr('skill_read_failed', `Hub skill '${refId}' has no resolved local directory`, 500, { skillId: refId })
+      const allowSymlinks = summary.source === 'agents' || summary.source === 'node'
+      for (const refPath of ['SKILL.md', ...summary.references]) {
         if (refPath.startsWith('helmx/')) continue
         files[assertSafeSkillRelativePath(`references/included-skills/${refId}/${refPath}`)] =
-          normalizeKitText(await this.deps.skills.readFile(refId, refPath))
+          normalizeKitText(readLocalFileInsideSkill(directory, refPath, refId, allowSymlinks))
       }
       includedSkillIds.push(refId)
     }

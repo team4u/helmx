@@ -237,6 +237,7 @@ test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets
     executionEnv: () => { throw new Error('unused') },
     redact: (t) => t,
     isNodeOnline: () => true,
+    isNodeRegistered: () => true,
     listPlugins: () => host.list(),
   })
   const assembler = new TurnContextAssembler({
@@ -367,6 +368,7 @@ test('kernel：restrictToCwd 开启时注入 workspace_boundary 边界声明（�
     executionEnv: () => { throw new Error('unused') },
     redact: (t) => t,
     isNodeOnline: () => true,
+    isNodeRegistered: () => true,
     listPlugins: () => [],
   })
   const assembler = new TurnContextAssembler({

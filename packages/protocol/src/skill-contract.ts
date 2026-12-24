@@ -1,4 +1,6 @@
 /** Pure skill bundle contracts: id validation, SKILL.md frontmatter parser, slash-invocation parser, and progressive file index formatting. */
+import type { SkillOrigin, SkillSummary } from './assets.js'
+import { targetPathShape } from './target-path.js'
 
 export const SKILL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 export const SKILL_SLASH_COMMAND_PREFIX = '/skill:' as const
@@ -246,4 +248,45 @@ export function expandSkillDirectoryPrefix(
     return formatCollapsedDirSummary(`${dir}/${sub}`, rels, rels.length > maxDir)
   })
   return { prefix, listing: [...directFiles, ...subDirLines].join('\n') }
+}
+
+export interface SkillScanIssue {
+  message: string
+  skillId?: string
+  location?: { nodeId: string; directory?: string }
+  error?: { code: string; status: number }
+}
+
+/** Identity is local to a filesystem. A losing ID claim cannot consume a directory. */
+export function rankSkillCandidates<T extends { summary: SkillSummary; directory: string }>(candidates: readonly T[]) {
+  const winners = new Map<string, T>()
+  const claimed = new Set<string>()
+  const keyOf = ({ directory, summary }: T) => `${summary.origin?.nodeId ?? 'local'}\0${targetPathShape(directory) === 'win32' ? directory.toLowerCase() : directory}`
+  for (const candidate of candidates) {
+    const { id } = candidate.summary
+    const key = keyOf(candidate)
+    if (winners.has(id) || claimed.has(key)) continue
+    winners.set(id, candidate)
+    claimed.add(key)
+  }
+  const shadows = new Map<string, SkillOrigin[]>()
+  const reported = new Map<string, Set<string>>()
+  for (const candidate of candidates) {
+    const { id, origin } = candidate.summary
+    const winner = winners.get(id)
+    const key = keyOf(candidate)
+    if (!winner || !origin || keyOf(winner) === key) continue
+    let seen = reported.get(id)
+    if (!seen) reported.set(id, seen = new Set())
+    if (seen.has(key)) continue
+    seen.add(key)
+    let list = shadows.get(id)
+    if (!list) shadows.set(id, list = [])
+    list.push(origin)
+  }
+  return { winners, shadows }
+}
+
+export function formatSkillOrigin(origin: SkillOrigin): string {
+  return `${origin.nodeId} ${origin.path}${origin.resolvedDirectory !== undefined ? ` → ${origin.resolvedDirectory}` : ''}`
 }

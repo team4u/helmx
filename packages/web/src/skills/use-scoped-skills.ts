@@ -1,3 +1,4 @@
+import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { useEffect, useRef, useState } from 'react'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { errorText } from '../lib/error-text.js'
@@ -8,6 +9,7 @@ import { fetchScopedSkillCatalog, skillScopeTarget, type ScopedSkillCatalog, typ
 import type { SkillScope } from './skill-scope-model.js'
 
 export interface ScopedSkillCatalogState { loading: boolean; catalog: ScopedSkillCatalog | null; error: string | null }
+const useActiveSkillOwners = (): string => JSON.stringify(usePlugins().filter(isPluginSummaryActive).map(({ id }) => id).sort())
 const IDLE_CATALOG: ScopedSkillCatalogState = { loading: false, catalog: null, error: null }
 
 export function useScopedSkillCatalog(
@@ -19,7 +21,8 @@ export function useScopedSkillCatalog(
   const nodeId = scope?.nodeId
   const cwd = scope?.cwd
   const conversationId = scope?.conversationId
-  const key = JSON.stringify([nodeId, cwd, conversationId, reloadSeq])
+  const activeOwners = useActiveSkillOwners()
+  const key = JSON.stringify([nodeId, cwd, conversationId, reloadSeq, activeOwners])
 
   useEffect(() => {
     const gen = ++genRef.current
@@ -47,7 +50,8 @@ export function useSkillKits(
   const nodeId = scope?.nodeId
   const cwd = scope?.cwd
   const conversationId = scope?.conversationId
-  const scopeKey = JSON.stringify([nodeId, cwd, conversationId])
+  const activeOwners = useActiveSkillOwners()
+  const scopeKey = JSON.stringify([nodeId, cwd, conversationId, activeOwners])
 
   useEffect(() => {
     const gen = ++genRef.current

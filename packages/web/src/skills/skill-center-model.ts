@@ -1,4 +1,4 @@
-import { isBuiltinNamespace, isCoreNamespace, isReservedPluginNamespace, isValidCoreOwnerId, type SkillSummary } from '@helmx/protocol/browser'
+import { isBuiltinNamespace, isCoreNamespace, isReservedPluginNamespace, isValidCoreOwnerId, type SkillScopeTarget, type SkillSummary } from '@helmx/protocol/browser'
 import type { BadgeTone } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi } from '../lib/api.js'
@@ -109,6 +109,7 @@ export function getSkillKitBadge(hasKitManifest: boolean, kitStatus: SkillKitSta
   return hasKitManifest ? { label: t('skills.kit.badge'), tone: 'neutral', icon: 'boxes', title: t('skills.kit.badgeTitle'), needsSync: false } : null
 }
 
-export const buildSkillKitSyncDraft = (skillId: string, t: WebMessageTranslator): string => t('skills.kit.syncDraftPrompt', { id: skillId })
+export const buildSkillKitSyncDraft = (skillId: string, t: WebMessageTranslator, scope: SkillScopeTarget): string =>
+  t('skills.kit.syncDraftPrompt', { id: skillId, scope: JSON.stringify(scope) })
 export const resolveSkillKitSyncTarget = (): Extract<ResolvedTarget, { kind: 'agent' }> => ({ kind: 'agent', profileId: DEFAULT_KIT_SYNC_PROFILE_ID })
 export const skillsApi = { read: (id: string, path?: string) => assetsApi.readSkill(id, path) }

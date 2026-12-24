@@ -12,7 +12,9 @@ const CATALOG_OK = {
   nodeId: 'local', cwd: '/srv/work',
   skills: [
     { id: 'helmx-cli', name: 'Helmx CLI', references: [], source: 'data' },
-    { id: 'deploy', name: 'Deploy', references: ['refs/runbook.md'], source: 'node' },
+    { id: 'deploy', name: 'Deploy', references: ['refs/runbook.md'], source: 'node',
+      origin: { kind: 'project', nodeId: 'local', path: '/srv/work/.helmx/skills/deploy', resolvedDirectory: '/srv/skills/deploy' },
+      shadowed: [{ kind: 'hub-custom', nodeId: 'local', path: '/hub/skills/deploy' }] },
   ],
   shadowedNodeSkillIds: ['demo'],
 }
@@ -72,6 +74,8 @@ test('skills list/read scoping: global, --current, --node, --node+--cwd, local g
   catalogOverride = { ...CATALOG_OK, nodeUnavailable: 'node node-a is offline' }
   assertMatches((await ok(['skills', 'list', '--current'], cur('42'))).out, [
     'scope: node=local cwd=/srv/work', 'deploy',
+    'deploy source: local /srv/work/.helmx/skills/deploy → /srv/skills/deploy',
+    'deploy shadowed: local /hub/skills/deploy',
     'skill entries shadowed by higher-priority sources: demo',
     'node skill library unavailable: node node-a is offline',
   ])

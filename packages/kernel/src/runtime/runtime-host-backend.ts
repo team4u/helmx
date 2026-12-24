@@ -111,9 +111,10 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
       directory: async (id) => profileDirectoryHelper(runtime.dataDir, id),
     },
     skills: {
-      list: () => runtime.skills.list(),
+      list: () => runtime.scopedSkills.listHub(),
       readFile: (skillId, path, options) => runtime.scopedSkills.readForHost(skillId, path, options),
       ensureSkill: (asset, pluginId) => runtime.ensurePluginSkill(asset, pluginId),
+      forgetManagedOwner: (pluginId) => runtime.skills.forgetManagedOwner(pluginId),
     },
     secrets: {
       get: (pluginId, key) => pluginSecrets.getPluginSecret(pluginId, key),

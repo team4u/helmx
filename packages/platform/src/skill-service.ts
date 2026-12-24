@@ -16,10 +16,12 @@ import {
   MAX_CUSTOM_SKILL_REFERENCES,
   MAX_SKILL_FILE_BYTES,
   parseSkillFrontmatter,
+  rankSkillCandidates,
   type CustomSkillSaveInput,
   type EnsureSkillOptions,
   type SkillBundleAsset,
   type SkillSummary,
+  type SkillScanIssue,
 } from '@helmx/protocol'
 import { atomicWriteFileSync, FileNotFoundError, isPathWithin, nativeRealpathSync, readLocalFileBounded, sameCanonicalPath, withFileLock } from '@helmx/env-io'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
@@ -30,9 +32,6 @@ const IGNORED_TOP_LEVEL_NOISE_RE = /^(?:license|notice)(?:\.(?:txt|md))?$/i
 const IGNORED_BINARY_DERIVATIVE_RE = /\.gz$/i
 const RESERVED_DIRS = new Set(['node_modules', '__pycache__', 'dist'])
 const UUID_V4_RE = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89abAB][0-9a-f]{3}-[0-9a-f]{12}'
-
-interface StatStamp { path: string; kind: 'dir' | 'file'; mtimeNs: bigint; ctimeNs: bigint; ino: bigint; size?: bigint }
-interface CachedSkillSummary { stamps: readonly StatStamp[]; summary: SkillSummary }
 
 const isErrno = (err: unknown, code: string) => (err as { code?: unknown } | undefined)?.code === code
 const isAbsent = (err: unknown): boolean => ['ENOENT', 'ENOTDIR', 'ELOOP'].some((code) => isErrno(err, code))
@@ -60,22 +59,7 @@ function ensureRealDir(dir: string): string {
   return fs.realpathSync(dir)
 }
 
-function readStamp(path: string, kind: 'dir' | 'file'): StatStamp | undefined {
-  try {
-    const st = lstatSync(path, { bigint: true })
-    if (st.isSymbolicLink() || (kind === 'dir' ? !st.isDirectory() : !st.isFile())) return undefined
-    return { path, kind, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, ino: st.ino, ...(kind === 'file' ? { size: st.size } : {}) }
-  } catch { return undefined }
-}
-
-function stampsValid(stamps: readonly StatStamp[]): boolean {
-  return stamps.every((s) => {
-    const c = readStamp(s.path, s.kind)
-    return !!c && c.mtimeNs === s.mtimeNs && c.ctimeNs === s.ctimeNs && c.ino === s.ino && c.size === s.size
-  })
-}
-
-function collectFiles(root: string, rel = '', subDirs?: StatStamp[], dir = root, ancestors = new Set<string>()): string[] {
+function collectFiles(root: string, allowSymlinks: boolean, rel = '', dir = root, ancestors = new Set<string>()): string[] {
   if (ancestors.has(dir)) return []
   ancestors.add(dir)
   let entries
@@ -91,7 +75,7 @@ function collectFiles(root: string, rel = '', subDirs?: StatStamp[], dir = root,
     try { assertSafeSkillRelativePath(relPath) } catch { continue }
     let target = join(dir, e.name)
     let isDirectory = e.isDirectory(), isFile = e.isFile()
-    if (e.isSymbolicLink() && subDirs === undefined) {
+    if (e.isSymbolicLink() && allowSymlinks) {
       try { target = nativeRealpathSync(target) } catch (err) { if (isAbsent(err)) continue; throw err }
       if (!isPathWithin(target, root)) continue
       const stat = lstatOrNull(target)
@@ -100,8 +84,7 @@ function collectFiles(root: string, rel = '', subDirs?: StatStamp[], dir = root,
     }
     if (isDirectory) {
       if (RESERVED_DIRS.has(e.name)) continue
-      if (subDirs) { const st = readStamp(target, 'dir'); if (st) subDirs.push(st) }
-      out.push(...collectFiles(root, relPath, subDirs, target, ancestors))
+      out.push(...collectFiles(root, allowSymlinks, relPath, target, ancestors))
     } else if (isFile && e.name !== 'SKILL.md') {
       if ((!rel && IGNORED_TOP_LEVEL_NOISE_RE.test(e.name)) || IGNORED_BINARY_DERIVATIVE_RE.test(e.name)) continue
       out.push(relPath)
@@ -116,66 +99,146 @@ export function defaultExternalSkillRoots(): string[] { return [join(homedir(), 
 interface ResolvedHubSkill {
   summary: SkillSummary
   directory: string
+  text: string
   readFile(path?: string): string
+  listReferences(): string[]
 }
+
+type HubScanItem = ResolvedHubSkill | (SkillScanIssue & { cause?: unknown })
 
 export class SkillService {
   private readonly declaredSkills = new Map<string, Set<string>>()
   private readonly guard: WriteGuard
-  private readonly summaryCache = new Map<string, CachedSkillSummary>()
 
   constructor(private readonly dataDir: string, private readonly externalRoots: readonly string[] = [], options: PlatformWriteOptions = {}) {
     this.guard = new WriteGuard(options)
   }
 
   async list(): Promise<SkillSummary[]> {
-    return (await this.listResolved()).entries.map(({ summary }) => summary)
-  }
-
-  async listResolved(untilId?: string): Promise<{ entries: ResolvedHubSkill[]; shadowedSkillIds: string[] }> {
-    const entries: ResolvedHubSkill[] = []
-    const seenIds = new Set<string>()
-    const seenDirs = new Set<string>()
-    const shadowed = new Set<string>()
-    const roots = [
-      { dir: join(this.dataDir, 'skills'), source: undefined },
-      ...this.externalRoots.map((dir) => ({ dir, source: 'agents' as const })),
-    ]
-    for (const { dir, source } of roots) {
-      let names: string[], root: string
-      try { root = nativeRealpathSync(dir); names = readdirSync(root).sort() } catch (err) { if (isAbsent(err)) continue; throw err }
-      for (const id of names) {
-        try { assertSkillId(id) } catch { continue }
-        if (seenIds.has(id)) { shadowed.add(id); continue }
-        const directory = this.resolveEntry(root, id, source)
-        if (directory === undefined) continue
-        const summary = this.summarizeDirectory(directory, id, source)
-        if (summary === undefined) continue
-        const canonicalKey = process.platform === 'win32' ? directory.toLowerCase() : directory
-        if (seenDirs.has(canonicalKey)) { shadowed.add(id); continue }
-        seenIds.add(id)
-        seenDirs.add(canonicalKey)
-        entries.push({
-          summary, directory,
-          readFile: (path = 'SKILL.md') => this.readFileInDirectory(directory, id, assertSafeSkillRelativePath(path), source),
-        })
-        if (id === untilId) return { entries, shadowedSkillIds: [...shadowed] }
-      }
-    }
-    return { entries: entries.sort((a, b) => a.summary.id.localeCompare(b.summary.id)), shadowedSkillIds: [...shadowed].sort() }
+    const { winners, shadows, items } = this.hubWinners()
+    const failure = items.find((item) => 'error' in item && item.error)
+    if (failure && 'cause' in failure) throw failure.cause
+    return [...winners.values()].map(({ summary, listReferences }) => ({
+      ...summary, references: listReferences(), ...(shadows.has(summary.id) ? { shadowed: shadows.get(summary.id)! } : {}),
+    })).sort((a, b) => a.id.localeCompare(b.id))
   }
 
   async get(skillId: string): Promise<SkillSummary | undefined> {
     try { assertSkillId(skillId) } catch { return undefined }
-    return (await this.listResolved(skillId)).entries.find(({ summary }) => summary.id === skillId)?.summary
+    const entry = this.resolveHubSkill(skillId)
+    return entry !== undefined ? { ...entry.summary, references: entry.listReferences() } : undefined
   }
 
   async readFile(skillId: string, path = 'SKILL.md'): Promise<string> {
     assertSkillId(skillId)
     const rel = assertSafeSkillRelativePath(path)
-    const entry = (await this.listResolved(skillId)).entries.find(({ summary }) => summary.id === skillId)
+    const entry = this.resolveHubSkill(skillId)
     if (entry === undefined) throw new FileNotFoundError(join(this.dataDir, 'skills', skillId))
-    return entry.readFile(rel)
+    return rel === 'SKILL.md' ? entry.text : entry.readFile(rel)
+  }
+
+  private resolveHubSkill(skillId: string): ResolvedHubSkill | undefined {
+    const { winners, items, shadows } = this.hubWinners()
+    const entry = winners.get(skillId)
+    for (const item of items) {
+      if (item === entry) break
+      if ('error' in item && item.error && (item.skillId === undefined || item.skillId === skillId)) throw item.cause
+    }
+    const shadowed = shadows.get(skillId)
+    return entry && shadowed ? { ...entry, summary: { ...entry.summary, shadowed } } : entry
+  }
+
+  private hubWinners() {
+    const { managed, custom, blockedDirectories } = this.scanDataSkills()
+    const items = [...managed, ...custom, ...this.scanExternalSkills()]
+    return { ...rankSkillCandidates(items.filter((item): item is ResolvedHubSkill => 'summary' in item &&
+      (item.summary.source !== 'agents' || !blockedDirectories.some((dir) => sameCanonicalPath(dir, item.directory))))), items }
+  }
+
+  dataSkillRoot(): string | undefined {
+    try { return nativeRealpathSync(join(this.dataDir, 'skills')) } catch (err) {
+      if (isAbsent(err)) return undefined
+      throw err
+    }
+  }
+
+  scanDataSkills(isActive: (owner: string) => boolean = () => true): {
+    root?: string; managed: HubScanItem[]; custom: HubScanItem[]; blockedDirectories: string[]; inactive: Map<string, string>
+  } {
+    const rootPath = join(this.dataDir, 'skills')
+    const managed: HubScanItem[] = [], custom: HubScanItem[] = [], blockedDirectories: string[] = []
+    const inactive = new Map<string, string>()
+    const root = this.scanRoot(rootPath, undefined, [], (item, id, directory, claim) => {
+      const declared = id !== undefined ? this.declaredSkills.get(id) : undefined
+      const active = declared && [...declared].some(isActive)
+      if (directory && (claim !== undefined || declared?.size)) blockedDirectories.push(directory)
+      if ('summary' in item) {
+        if (claim !== undefined && declared?.has(claim) && isActive(claim)) managed.push(item)
+        else if (claim === undefined && !declared?.size) custom.push(item)
+        else if (claim !== undefined && !isActive(claim)) inactive.set(item.summary.id, claim)
+        else custom.push({ skillId: item.summary.id, message: `Unregistered skill owner in ${item.summary.origin?.path ?? item.directory}` })
+      } else if (active) {
+        managed.push(item)
+      } else if (!declared?.size) {
+        custom.push(item)
+        if (id === undefined) {
+          for (const [skillId, owners] of this.declaredSkills) if ([...owners].some(isActive)) managed.push({ ...item, skillId })
+        }
+      }
+    })
+    return { ...(root !== undefined ? { root } : {}), managed, custom, blockedDirectories, inactive }
+  }
+
+  scanExternalSkills(excludeRoots: readonly string[] = []): HubScanItem[] {
+    const seen = [...excludeRoots]
+    const items: HubScanItem[] = []
+    for (const dir of this.externalRoots) {
+      const real = this.scanRoot(dir, 'agents', seen, (item) => items.push(item))
+      if (real) seen.push(real)
+    }
+    return items
+  }
+
+  private scanRoot(
+    path: string, source: 'agents' | undefined, excluded: readonly string[],
+    emit: (item: HubScanItem, id?: string, directory?: string, claim?: string) => void,
+  ): string | undefined {
+    let root: string, names: string[]
+    try {
+      root = nativeRealpathSync(path)
+      if (excluded.some((dir) => sameCanonicalPath(dir, root))) return root
+      names = readdirSync(root).sort()
+      if (!sameCanonicalPath(nativeRealpathSync(root), root)) throw new Error('skill root changed during discovery')
+    } catch (err) {
+      if (!isAbsent(err)) emit(this.scanIssue(path, err))
+      return undefined
+    }
+    for (const id of names) {
+      try { assertSkillId(id) } catch { continue }
+      let directory: string | undefined
+      try {
+        directory = this.resolveEntry(root, id, source)
+        if (directory === undefined) {
+          if (source === 'agents' && lstatOrNull(join(root, id))?.isSymbolicLink()) {
+            emit({ skillId: id, message: `Cannot resolve skill directory link ${join(path, id)}` }, id)
+          }
+          continue
+        }
+        const entry = this.inspectDirectory(directory, id, source, path)
+        if (entry !== undefined) emit(entry, id, directory, 'summary' in entry ? entry.summary.managedByPlugin : undefined)
+      } catch (err) { emit(this.scanIssue(join(path, id), err, id, directory), id, directory) }
+    }
+    return root
+  }
+
+  private scanIssue(path: string, err: unknown, skillId?: string, directory?: string): SkillScanIssue & { cause: unknown } {
+    return {
+      cause: err,
+      location: { nodeId: 'local', ...(directory !== undefined ? { directory } : {}) },
+      message: `Cannot inspect skill source ${path}: ${errorMessageOf(err)}`,
+      ...(skillId !== undefined ? { skillId } : {}),
+      error: err instanceof HelmxError ? { code: err.code, status: err.status } : { code: 'io_error', status: 500 },
+    }
   }
 
   private resolveEntry(root: string, id: string, source?: 'agents'): string | undefined {
@@ -236,7 +299,6 @@ export class SkillService {
         try { removeResidueDirs(listOwnResidueDirs(rootReal, skillId)) } catch (err) {
           throw customSkillCleanupError(undefined, [`removing hidden copies of '${skillId}' failed: ${errorMessageOf(err)}`])
         }
-        this.summaryCache.delete(dir)
       })
       const summary = this.summarizeInRoot(rootReal, skillId)
       if (!summary) throw new HelmxError('skill_save_failed', `failed to read saved custom skill '${skillId}' after write`, 500, { skillId })
@@ -264,7 +326,7 @@ export class SkillService {
       if (!st) {
         const residue = listOwnResidueDirs(rootReal, skillId)
         if (residue.length === 0) return failMissing()
-        this.guard.runSync(() => { removeResidueDirs(residue); this.summaryCache.delete(dir) })
+        this.guard.runSync(() => removeResidueDirs(residue))
         return
       }
       if (st.isSymbolicLink()) throw new HelmxError('skill_path_escape', `skill directory '${skillId}' is a symlink and cannot be deleted via Helmx`, 403, { skillId })
@@ -273,7 +335,6 @@ export class SkillService {
       this.guard.runSync(() => {
         rmSync(dir, { recursive: true, force: true })
         removeResidueDirs(listOwnResidueDirs(rootReal, skillId))
-        this.summaryCache.delete(dir)
       })
     })
   }
@@ -282,6 +343,10 @@ export class SkillService {
     this.guard.check()
     assertSkillId(asset.id)
     const owner = parseSkillFrontmatter(asset.skillMd).managedByPlugin
+    const declared = this.declaredSkills.get(asset.id)
+    if (owner !== undefined && declared?.size && !declared.has(owner)) {
+      throw new HelmxError('invalid_plugin_skill', `Skill '${asset.id}' already belongs to '${[...declared].join(', ')}'`, 409)
+    }
     assertByteBudget(asset.id, 'SKILL.md', asset.skillMd)
     const references = Object.entries(asset.references).map(([name, content]) => {
       const rel = assertSafeSkillRelativePath(`references/${name}`)
@@ -298,7 +363,6 @@ export class SkillService {
       writeManagedFile(join(dir, 'SKILL.md'), asset.skillMd)
       for (const { rel, content } of references) writeManagedFile(join(dir, rel), content)
       pruneUndeclaredFiles(join(dir, 'references'), new Set(references.map((r) => r.rel)), { prefix: 'references', skipHiddenAndReserved: false })
-      this.summaryCache.delete(dir)
       const owners = this.declaredSkills.get(asset.id) ?? new Set<string>()
       this.declaredSkills.set(asset.id, owners)
       if (owner !== undefined) {
@@ -316,6 +380,12 @@ export class SkillService {
       const rootReal = realpathOrNull(join(this.dataDir, 'skills'))
       if (rootReal) this.removeRetiredManagedSkills(rootReal, owners)
     })
+  }
+
+  forgetManagedOwner(owner: string): void {
+    for (const [id, owners] of this.declaredSkills) {
+      if (owners.delete(owner) && owners.size === 0) this.declaredSkills.delete(id)
+    }
   }
 
   private assertSkillMutable(skillId: string): void {
@@ -348,7 +418,6 @@ export class SkillService {
       const owner = readManagedClaim(join(dir, 'SKILL.md'))
       if (owner === undefined || !owners.has(owner) || this.declaredSkills.get(entry.name)?.has(owner)) continue
       rmSync(dir, { recursive: true, force: true })
-      this.summaryCache.delete(dir)
     }
   }
 
@@ -364,37 +433,44 @@ export class SkillService {
 
   private summarizeInRoot(skillsRoot: string, id: string, source?: 'agents'): SkillSummary | undefined {
     const dir = this.resolveEntry(skillsRoot, id, source)
-    return dir !== undefined ? this.summarizeDirectory(dir, id, source) : undefined
+    if (dir === undefined) return undefined
+    const entry = this.inspectDirectory(dir, id, source, skillsRoot)
+    return entry && 'summary' in entry ? { ...entry.summary, references: entry.listReferences() } : undefined
   }
 
-  private summarizeDirectory(dir: string, id: string, source?: 'agents'): SkillSummary | undefined {
-    const cached = this.summaryCache.get(dir)
-    if (source === undefined && cached && cached.summary.id === id && stampsValid(cached.stamps)) {
-      return { ...cached.summary, references: [...cached.summary.references] }
-    }
-    this.summaryCache.delete(dir)
+  private inspectDirectory(dir: string, id: string, source: 'agents' | undefined, sourceRoot: string): HubScanItem | undefined {
     let text: string
     try { text = this.readFileInDirectory(dir, id, 'SKILL.md', source) } catch (err) {
-      if (err instanceof FileNotFoundError || err instanceof HelmxError) return undefined
+      if (err instanceof FileNotFoundError || isAbsent(err)) return undefined
+      if (err instanceof HelmxError && err.code === 'skill_path_escape') return { skillId: id, message: err.message }
       throw err
     }
     let frontmatter: ReturnType<typeof parseSkillFrontmatter>
-    try { frontmatter = parseSkillFrontmatter(text) } catch { return undefined }
-    const { name, description, managedByPlugin } = frontmatter
-    const subDirs = source === undefined ? [] as StatStamp[] : undefined
-    const references = collectFiles(dir, '', subDirs)
-    const summary: SkillSummary = {
-      id, name: name || id,
-      ...(description ? { description } : {}),
-      ...(source === undefined && managedByPlugin !== undefined ? { managedByPlugin } : {}),
-      references,
-      ...(source !== undefined ? { source } : {}),
+    try { frontmatter = parseSkillFrontmatter(text) } catch (err) {
+      return { skillId: id, message: `Invalid SKILL.md in ${join(sourceRoot, id)}: ${errorMessageOf(err)}` }
     }
-    const dirStamp = readStamp(dir, 'dir')
-    const mdStamp = readStamp(join(dir, 'SKILL.md'), 'file')
-    if (subDirs && dirStamp && mdStamp) this.summaryCache.set(dir, { stamps: [dirStamp, mdStamp, ...subDirs], summary })
-    return { ...summary, references: [...references] }
+    const { name, description, managedByPlugin } = frontmatter
+    const owner = source === undefined ? managedByPlugin : undefined
+    const path = join(sourceRoot, id)
+    return {
+      directory: dir, text,
+      summary: {
+        id, name: name || id, references: [],
+        ...(description ? { description } : {}),
+        ...(owner !== undefined ? { managedByPlugin: owner } : {}),
+        ...(source !== undefined ? { source } : {}),
+        sourceRoot,
+        origin: {
+          kind: owner !== undefined ? 'managed' : source === 'agents' ? 'hub-agents' : 'hub-custom', nodeId: 'local', path,
+          ...(!sameCanonicalPath(path, dir) ? { resolvedDirectory: dir } : {}),
+          ...(owner !== undefined ? { owner } : {}),
+        },
+      },
+      listReferences: () => collectFiles(dir, source === 'agents'),
+      readFile: (path = 'SKILL.md') => this.readFileInDirectory(dir, id, assertSafeSkillRelativePath(path), source),
+    }
   }
+
 }
 
 function validateCustomSkillReferences(skillId: string, references: unknown): Array<{ rel: string; content: string }> {

@@ -9,13 +9,13 @@ import { readSkillForOperation, type ScopedSkillService } from '../scoped-skills
 import type { CoreOperationCommands } from './index.js'
 
 export type SkillCommandsDeps = {
-  readonly skills: Pick<SkillStorePort, 'list' | 'readFile' | 'saveCustomSkill' | 'deleteCustomSkill'>
-  readonly scopedSkills: Pick<ScopedSkillService, 'listCatalog' | 'readScoped' | 'readHubForCaller'>
+  readonly skills: Pick<SkillStorePort, 'saveCustomSkill' | 'deleteCustomSkill'>
+  readonly scopedSkills: Pick<ScopedSkillService, 'listHub' | 'listCatalog' | 'readScoped' | 'readHubForCaller'>
 }
 
 export function createSkillCommands(deps: SkillCommandsDeps): CoreOperationCommands<typeof SKILL_CORE_OPERATIONS> {
   return {
-    'skills.list': async (input) => filterSkillSummaries(await deps.skills.list(), input.q as string | undefined),
+    'skills.list': async (input) => filterSkillSummaries(await deps.scopedSkills.listHub(), input.q as string | undefined),
     'skills.catalog': async (input, caller) => {
       const catalog = await deps.scopedSkills.listCatalog(pickDefined({
         nodeId: input.nodeId as string | undefined, cwd: input.cwd as string | undefined, conversationId: input.conversationId as number | undefined,
@@ -25,7 +25,6 @@ export function createSkillCommands(deps: SkillCommandsDeps): CoreOperationComma
     },
     'skills.read': (input, caller) =>
       readSkillForOperation(
-        deps.skills,
         deps.scopedSkills,
         pickDefined({
           id: input.id as string,

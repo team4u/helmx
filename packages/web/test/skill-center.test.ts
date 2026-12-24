@@ -469,7 +469,10 @@ test('SkillCenter: node selector, merged catalog, diagnostics, detail read, retr
 
   await withSkillActions(
     {
-      catalogResponse: (input) => { assert.deepEqual(input, { nodeId: 'code2' }); return { nodeId: 'code2', skills: [scopedHubSkill, scopedNodeSkill], shadowedNodeSkillIds: ['code-review'], nodeUnavailable: '目标节点 code2 当前离线，未能读取其节点技能库。' } },
+      catalogResponse: (input) => { assert.deepEqual(input, { nodeId: 'code2' }); return { nodeId: 'code2', skills: [scopedHubSkill, { ...scopedNodeSkill,
+        origin: { kind: 'machine', nodeId: 'code2', path: '~/.agents/skills/deploy-runbook', resolvedDirectory: '/store/deploy-runbook' },
+        shadowed: [{ kind: 'hub-custom', nodeId: 'local', path: '/hub/skills/deploy-runbook' }],
+      }], shadowedNodeSkillIds: ['code-review'], nodeUnavailable: '目标节点 code2 当前离线，未能读取其节点技能库。' } },
       readResponse: (input) => { assert.deepEqual(input, { nodeId: 'code2', skillId: 'deploy-runbook' }); return { text: '# 部署规程\n\n按节点共享规程执行。' } },
     },
     async (stub) => {
@@ -484,7 +487,7 @@ test('SkillCenter: node selector, merged catalog, diagnostics, detail read, retr
         assert.deepEqual(store.getPrimaryTarget(), { kind: 'skills', skillId: 'deploy-runbook', nodeId: 'code2' })
         await flushMacrotask()
         const drawer = host.querySelector<HTMLElement>('.skill-detail-dialog')!
-        assert.ok(drawer.textContent?.includes('Node source: code2') && !drawer.textContent?.includes('undefined') && drawer.textContent?.includes('按节点共享规程执行'))
+        assert.ok(drawer.textContent?.includes('Source · code2 ~/.agents/skills/deploy-runbook → /store/deploy-runbook') && drawer.textContent?.includes('Shadowed · local /hub/skills/deploy-runbook') && !drawer.textContent?.includes('undefined') && drawer.textContent?.includes('按节点共享规程执行'))
         assert.equal(stub.calls.find((c) => c.kind === 'read')?.input.skillId, 'deploy-runbook')
         await actClick(drawer.querySelector('button[aria-label="Close"]'), {})
         assert.deepEqual(store.getPrimaryTarget(), { kind: 'skills', nodeId: 'code2' })

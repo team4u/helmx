@@ -4,10 +4,11 @@ import { dirname, join, posix } from 'node:path'
 import { describe, it, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
-import { testRegistryOf } from '@helmx/envfabric/testing'
+import { testRegistryOf, withLocalSkillHome } from '@helmx/envfabric/testing'
 import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
-import { HelmxError, type BoundedFileReadResult, type RpcResult, type ScopedFileReadOptions } from '@helmx/protocol'
+import { HelmxError, type BoundedFileReadResult, type NodeEnvRpcFunctions, type RpcResult, type ScopedFileReadOptions, type SkillKitsStatusResponse } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary, type WorkflowSaveResult } from '../src/contracts.js'
+import { createSkillKitsPlugin } from '../src/skill-kits.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
 import {
@@ -73,9 +74,9 @@ async function registerVirtualRemoteNode(
     close() { if (closed) return; closed = true; for (const fn of listeners.get('close') ?? []) fn(); listeners.clear() },
   }
   const computeDirs = () => {
-    const set = new Set<string>(['/', homeDir, ...(options.dirs ?? [])])
-    for (const p of files.keys()) {
-      for (let cur = posix.dirname(p); cur && !set.has(cur); ) { set.add(cur); const parent = posix.dirname(cur); if (parent === cur) break; cur = parent }
+    const set = new Set<string>(['/'])
+    for (const dir of [homeDir, ...(options.dirs ?? []), ...[...files.keys()].map((path) => posix.dirname(path))]) {
+      for (let cur = dir; !set.has(cur); cur = posix.dirname(cur)) set.add(cur)
     }
     return set
   }
@@ -96,7 +97,7 @@ async function registerVirtualRemoteNode(
     fakeSocket as never,
     { nodeId, token: issued.token, hostname: `${nodeId}.test`, platform: 'linux' },
     () => ({
-      nodeHostEnv: async () => ({ ok: true as const, value: { platform: 'linux', homeDir, tempDir: '/remote-tmp', env: {} } }),
+      envAbsolutePath: async ({ path, cwd }) => ({ ok: true, value: resPath(path, cwd) }),
       envCanonicalPath: async (r: { path: string; cwd?: string }) => { const p = resPath(r.path, r.cwd); return files.has(p) || computeDirs().has(p) ? { ok: true as const, value: p } : notFound(p) },
       envExists: async (r: { path: string; cwd?: string }) => { const p = resPath(r.path, r.cwd); return { ok: true as const, value: files.has(p) || computeDirs().has(p) } },
       envFileInfo: async (r: { path: string; cwd?: string }) => {
@@ -104,16 +105,12 @@ async function registerVirtualRemoteNode(
         return c !== undefined ? { ok: true as const, value: statEntry(p, 'file', Buffer.byteLength(c, 'utf8')) } : computeDirs().has(p) ? { ok: true as const, value: statEntry(p, 'directory') } : notFound(p)
       },
       envListDir: async (r: { path: string; cwd?: string }) => {
-        const p = resPath(r.path, r.cwd); if (!computeDirs().has(p)) return notFound(p)
-        const children = new Map<string, ReturnType<typeof statEntry>>()
-        const prefix = p === '/' ? '/' : `${p}/`
-        for (const [fPath, content] of files.entries()) {
-          if (!fPath.startsWith(prefix)) continue
-          const rest = fPath.slice(prefix.length), slash = rest.indexOf('/')
-          if (slash === -1) children.set(rest, statEntry(fPath, 'file', Buffer.byteLength(content, 'utf8'), rest))
-          else { const d = rest.slice(0, slash); if (!children.has(d)) children.set(d, statEntry(`${prefix}${d}`, 'directory', 0, d)) }
-        }
-        return { ok: true as const, value: [...children.values()] }
+        const p = resPath(r.path, r.cwd), dirs = computeDirs()
+        if (!dirs.has(p)) return notFound(p)
+        return { ok: true as const, value: [
+          ...[...dirs].filter((dir) => dir !== p && posix.dirname(dir) === p).map((dir) => statEntry(dir, 'directory')),
+          ...[...files].filter(([file]) => posix.dirname(file) === p).map(([file, text]) => statEntry(file, 'file', Buffer.byteLength(text, 'utf8'))),
+        ] }
       },
       envReadScopedFile: async (r: ScopedFileReadOptions & { path: string }): Promise<RpcResult<BoundedFileReadResult>> => {
         const p = resPath(r.path)
@@ -121,7 +118,9 @@ async function registerVirtualRemoteNode(
         if (parent === '..' || parent.startsWith('../')) return { ok: true, value: { kind: 'refused', failure: { stage: 'outside_dir' } } }
         readPaths.push(p)
         const text = files.get(p)
-        if (text === undefined) return { ok: true, value: { kind: 'absent' } }
+        if (text === undefined) return { ok: true, value: computeDirs().has(p)
+          ? { kind: 'refused', failure: { stage: 'not_regular_file', fileKind: 'directory' } }
+          : { kind: 'absent' } }
         const size = Buffer.byteLength(text, 'utf8')
         return size <= r.maxBytes
           ? { ok: true, value: { kind: 'content', text } }
@@ -135,10 +134,15 @@ async function registerVirtualRemoteNode(
         return { ok: true as const, value: { readerId } }
       },
       envBinaryReaderInfo: async (r: { readerId: string }) => { const e = readers.get(r.readerId); return e ? { ok: true as const, value: statEntry(e.path, 'file', e.bytes.length) } : notFound(r.readerId) },
-      envBinaryReaderRead: async (r: { readerId: string; offset: number; length: number }) => { const e = readers.get(r.readerId); return e ? { ok: true as const, value: { base64: e.bytes.subarray(r.offset, r.offset + r.length).toString('base64') } } : notFound(r.readerId) },
-      envBinaryReaderClose: async (r: { readerId: string }) => { readers.delete(r.readerId); return { ok: true as const, value: {} } },
+      envBinaryReaderRead: async ({ readerId, offset, length }) => {
+        const entry = readers.get(readerId)
+        if (!entry) return notFound(readerId)
+        const chunk = entry.bytes.subarray(offset, offset + length)
+        return { ok: true, value: { base64: chunk.toString('base64'), byteLength: chunk.byteLength } }
+      },
+      envBinaryReaderClose: async ({ readerId }) => { readers.delete(readerId); return { ok: true, value: null } },
       $close: () => readers.clear(),
-    }) as never,
+    } satisfies Partial<NodeEnvRpcFunctions> & { $close(): void }) as never,
   )
   assert.equal(reg.accepted, true)
   assert.equal(kernel.envFabric.isOnline(nodeId), true)
@@ -151,7 +155,7 @@ async function openTestKernel(t: TestContext, prefix: string, cwdDirName = 'ws')
   mkdirSync(dataDir, { recursive: true }); mkdirSync(cwd, { recursive: true })
   const open = async (plugins: Parameters<typeof openMinimalRuntime>[0], autoStart: boolean) => {
     let fabric: EnvFabric | undefined
-    const execution: EnvFabricFactory = (ports) => (fabric = createEnvFabric(ports))
+    const execution: EnvFabricFactory = (ports) => (fabric = withLocalSkillHome(createEnvFabric(ports), dataDir))
     const runtime = await openMinimalRuntime(plugins, { t, dataDir, cwd, execution, autoStart })
     assert.ok(fabric)
     fabricByKernel.set(runtime.kernel, fabric)
@@ -250,10 +254,21 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
     writeFileSync(localScriptPath, 'export const meta = { name: "local-file", description: "from local disk" }\nreturn "local"', 'utf8')
     writeFileSync(hubTrapPath, 'export const meta = { name: "trap", description: "must never be read for offline remote" }\nreturn "trap"', 'utf8')
 
+    writeSkillFiles(join(dataDir, 'skills'), 'remote-kit', {
+      'SKILL.md': skillMd('Hub copy'),
+      'helmx/kit.json': JSON.stringify({ schemaVersion: 1, version: '3.0.0' }),
+      'workflows/sync.js': 'export const meta = { name: "hub-skill-wf", description: "from Hub skill" }\nreturn "hub"',
+      'workflows/hub-only.js': 'export const meta = { name: "hub-only", description: "from Hub skill" }\nreturn "hub"',
+    })
     const remote = await registerVirtualRemoteNode(kernel, 'remote-box', {
+      '/remote-only/repo/.git': 'gitdir: /remote-only/git-meta',
+      '/remote-home/.helmx/skills/remote-kit/SKILL.md': skillMd('Machine copy'),
+      '/remote-home/.helmx/skills/remote-kit/helmx/kit.json': JSON.stringify({ schemaVersion: 1, version: '2.0.0' }),
+      '/remote-home/.helmx/skills/remote-kit/workflows/sync.js': 'export const meta = { name: "machine-skill-wf", description: "from machine skill" }\nreturn "machine"',
       '/remote-only/repo/scripts/deploy.js': 'export const meta = { name: "remote-deploy", description: "from remote node" }\nreturn "remote"',
       '/remote-only/repo/scripts/huge.js': 'export const meta = { name: "huge" }\n//' + 'x'.repeat(MAX_SCRIPT_LENGTH + 50),
       '/remote-only/repo/.helmx/skills/remote-kit/SKILL.md': skillMd('Remote Kit'),
+      '/remote-only/repo/.helmx/skills/remote-kit/helmx/kit.json': JSON.stringify({ schemaVersion: 1, version: '1.0.0' }),
       '/remote-only/repo/.helmx/skills/remote-kit/workflows/sync.js': 'export const meta = { name: "remote-skill-wf", description: "from remote ws skill" }\nreturn "rskill"',
     }, { dirs: ['/remote-only/repo'] })
 
@@ -273,6 +288,17 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
       assert.equal((await wfSave(kernel, input, { conversationId })).workflow.name, expectedName)
     }
     assert.ok(remote.readPaths.includes('/remote-only/repo/scripts/deploy.js'))
+    const catalog = await kernel.scopedSkills.listCatalog({ conversationId: remoteConv.id })
+    const skill = catalog.skills.find(({ id }) => id === 'remote-kit')!
+    assert.equal(skill.origin?.kind, 'project')
+    assert.deepEqual(skill.shadowed?.map(({ kind }) => kind), ['machine', 'hub-custom'])
+    assert.equal((await wfSave(kernel, { nodeId: 'remote-box', skill: { skillId: 'remote-kit', path: 'workflows/sync.js' } })).workflow.name, 'machine-skill-wf')
+    await assertRejectsCode(() => wfSave(kernel, { skill: { skillId: 'remote-kit', path: 'workflows/hub-only.js' } }, { conversationId: remoteConv.id }), 'not_found', 404)
+    await kernel.plugins.register(createSkillKitsPlugin())
+    for (const [scope, version] of [[{ conversationId: remoteConv.id }, '1.0.0'], [{ nodeId: 'remote-box' }, '2.0.0'], [{}, '3.0.0']] as const) {
+      const { kits } = await kernel.plugins.invokeAction('core:skills', 'kits_status', scope) as SkillKitsStatusResponse
+      assert.equal(kits.find(({ skillId }) => skillId === 'remote-kit')?.version, version)
+    }
     const savedRemoteStandalone = await wfSave(kernel, { scriptPath: '/remote-only/repo/scripts/deploy.js', nodeId: 'remote-box', overwrite: true })
     assert.deepEqual({ created: savedRemoteStandalone.created, name: savedRemoteStandalone.workflow.name }, { created: false, name: 'remote-deploy' })
 
@@ -309,8 +335,8 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
       'workflows/flaky.js': 'export const meta = { name: "Flaky Skill Flow", description: "resume" }\nconst r = await action("env.exec", { command: ["node", "-e", "process.stdout.write(String(40 + 2))"] })\nif (args?.fail) throw new Error("intentional step 2 failure")\nreturn { execOut: r.output }',
     })
     writeSkillFiles(join(cwd, '.helmx', 'skills'), 'pr-review', {
-      'SKILL.md': skillMd('Shadowed Workspace Review'),
-      'workflows/review.js': 'export const meta = { name: "Workspace Review", description: "shadowed" }\nreturn { source: "workspace-shadowed" }',
+      'SKILL.md': skillMd('Workspace Review'),
+      'workflows/review.js': 'export const meta = { name: "Workspace Review", description: "from project", inputSchema: { type: "object", required: ["branch"], properties: { branch: { type: "string" }, strict: { type: "boolean", default: true } } } }\nreturn { source: "project", branch: args.branch, strict: args.strict }',
     })
 
     await kernel.profiles.save({ id: 'restricted', name: 'Restricted', skills: ['unrelated'] })
@@ -321,7 +347,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
 
     const run = await wfRun(kernel, { conversationId: conv.id, skill: { skillId: 'pr-review', path: 'workflows/review.js' }, args: { branch: 'main' }, wait: true })
     assert.deepEqual({ status: run.status, name: run.name, skillSource: run.skillSource, result: run.result }, {
-      status: 'completed', name: 'PR Review Flow', skillSource: { skillId: 'pr-review', path: 'workflows/review.js' }, result: { source: 'hub', branch: 'main', strict: true },
+      status: 'completed', name: 'Workspace Review', skillSource: { skillId: 'pr-review', path: 'workflows/review.js' }, result: { source: 'project', branch: 'main', strict: true },
     })
 
     const bareErr = await assertRejectsCode(() => wfRun(kernel, { skill: { skillId: 'pr-review', path: 'workflows/bare.js' }, wait: true }), 'workflow_failed', 500, /export const meta/)
@@ -335,7 +361,8 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
       await assertRejectsCode(() => wfRun(kernel, { ...target, skill: { skillId: 'pr-review', path: 'workflows/restartable.js' }, wait: true }), 'skill_not_available', 403)
     }
 
-    const failedErr = await assertRejectsCode(() => wfRun(kernel, { skill: { skillId: 'pr-review', path: 'workflows/flaky.js' }, cwd, args: { fail: true }, wait: true }), 'workflow_failed', 500, /intentional step 2 failure/)
+    await assertRejectsCode(() => wfRun(kernel, { skill: { skillId: 'pr-review', path: 'workflows/flaky.js' }, cwd, wait: true }), 'not_found', 404)
+    const failedErr = await assertRejectsCode(() => wfRun(kernel, { skill: { skillId: 'pr-review', path: 'workflows/flaky.js' }, args: { fail: true }, wait: true }), 'workflow_failed', 500, /intentional step 2 failure/)
     const failedRun = await wfInspect(kernel, String((failedErr.details as { runId?: unknown } | undefined)?.runId ?? ''))
     assert.deepEqual({ status: failedRun.status, resumable: failedRun.resumable, skillSource: failedRun.skillSource }, {
       status: 'failed', resumable: true, skillSource: { skillId: 'pr-review', path: 'workflows/flaky.js' },

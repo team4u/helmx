@@ -240,6 +240,7 @@ export function assembleRuntimeServices(
     executionEnv: (nodeId, cwd) => envFabric.envFor(nodeId, cwd),
     redact,
     isNodeOnline: (nodeId) => envFabric.isOnline(nodeId),
+    isNodeRegistered: (nodeId) => late.nodes.get().hasNode(nodeId),
     listPlugins: () => runtime.listPluginsSnapshot(),
   })
 

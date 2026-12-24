@@ -1,3 +1,4 @@
+import { SKILL_ORIGIN_KINDS } from '../assets.js'
 /** Core Operation specifications for `skills` (kit sync/export delegated to `builtin:skill-kits`). */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
@@ -21,6 +22,13 @@ const SKILL_Q_FILTER = s.optional(s.string({
   minLength: 1,
   description: 'Optional case-insensitive whitespace-tokenized AND filter matching id, name, description, source, or managedByPlugin',
 }))
+const SKILL_ORIGIN_SCHEMA = s.object({
+  kind: s.enum(SKILL_ORIGIN_KINDS),
+  nodeId: s.string(),
+  path: s.string(),
+  resolvedDirectory: s.optional(s.string()),
+  owner: s.optional(s.string()),
+})
 const SKILL_SUMMARY_SCHEMA = s.object({
   id: s.string(),
   name: s.string(),
@@ -29,6 +37,8 @@ const SKILL_SUMMARY_SCHEMA = s.object({
   managedByPlugin: s.optional(s.string()),
   source: s.optional(s.enum(['data', 'agents', 'node'] as const)),
   sourceRoot: s.optional(s.string()),
+  origin: s.optional(SKILL_ORIGIN_SCHEMA),
+  shadowed: s.optional(s.array(SKILL_ORIGIN_SCHEMA)),
 })
 
 export const SKILL_KITS_STATUS_OPERATION = defineCoreOp('skills.kits_status', {
@@ -73,7 +83,7 @@ export const SKILL_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('skills.catalog', {
-    description: 'List merged skills by conversation or by explicit node and optional cwd (Hub > Hub agents > node machine > project; supports keyword filter q)',
+    description: 'List merged skills by conversation or by explicit node and optional cwd (managed > project > node machine > Hub; supports keyword filter q)',
     inputSchema: s.object({ nodeId: s.optional(NON_EMPTY), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID, q: SKILL_Q_FILTER }),
     outputSchema: s.object({
       nodeId: s.string(),
@@ -82,6 +92,7 @@ export const SKILL_CORE_OPERATIONS = [
       shadowedNodeSkillIds: s.array(s.string()),
       shadowedHubSkillIds: s.optional(s.array(s.string())),
       nodeUnavailable: s.optional(s.string()),
+      diagnostics: s.optional(s.array(s.string())),
     }),
     cli: { command: ['skills', 'list'], sharedCommand: true },
     action: { idempotent: true },

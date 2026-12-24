@@ -16,7 +16,6 @@ import type { ExecutionTargetPort } from './execution-ports.js'
 import type { PluginHost } from '../plugins/index.js'
 import type {
   ProfileCatalogPort,
-  SkillReader,
   SkillStorePort,
   TemplateStorePort,
 } from '../platform-ports.js'
@@ -71,7 +70,7 @@ export interface RuntimeHostBackendSource {
   readonly isClosing: boolean
   readonly dataDir: string
   readonly profiles: ProfileCatalogPort
-  readonly skills: Pick<SkillReader, 'list'>
+  readonly skills: Pick<SkillStorePort, 'forgetManagedOwner'>
   readonly scopedSkills: ScopedSkillService
   readonly templates: TemplateStorePort
   readonly stash: SecretStash

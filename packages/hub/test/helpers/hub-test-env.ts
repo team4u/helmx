@@ -27,7 +27,8 @@ import {
 } from '@helmx/kernel'
 import { JsonConfigFile } from '@helmx/env-io'
 import { createHubHandler, startHub } from '@helmx/hub-http'
-import { sha256hex } from '@helmx/envfabric'
+import { createEnvFabric, sha256hex } from '@helmx/envfabric'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { HelmxError, type HubActivityCounts, type PluginManagementPort } from '@helmx/protocol'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
 
@@ -163,6 +164,8 @@ export async function openHubTestEnv(options: OpenHubTestEnvOptions = {}): Promi
     const { app, kernel, faux, models } = await createHubTestApp({
       dataDir,
       cwd: cwd ?? dataDir,
+      externalSkillRoots: [],
+      execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir),
       ...appOpts,
     })
     return {
