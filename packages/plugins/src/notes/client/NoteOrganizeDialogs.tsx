@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText,
+  Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_COPY, NOTES_EDITOR_COPY, notesActionFailed, notesConfirmDeleteFolderBody, notesFolderKeptAfterMoveFailed } from './copy.ts'
@@ -43,6 +43,7 @@ export interface MoveNoteDialogProps {
   onClose: () => void
   onCreateFolder: (folderPath: string) => Promise<CreateFolderResult>
   onMoveNote: (path: string, destFolder: string) => Promise<unknown>
+  onDetachedFailure?: (message: string, createdFolder?: string) => void
 }
 
 export interface PendingDeleteFolder {
@@ -214,7 +215,7 @@ export function RenameNoteDialog({ target, locale, inline, onClose, onRenameNote
 }
 
 export function MoveNoteDialog({
-  target, folders, locale, inline, onClose, onCreateFolder, onMoveNote,
+  target, folders, locale, inline, onClose, onCreateFolder, onMoveNote, onDetachedFailure,
 }: MoveNoteDialogProps): ReactNode {
   const currentFolder = target !== null ? getParentFolder(target.path) : ''
   const [search, setSearch] = useState('')
@@ -225,6 +226,11 @@ export function MoveNoteDialog({
   const [error, setError] = useState<string | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
 
+  const currentTarget = useRef<typeof target>(null)
+  useIsomorphicLayoutEffect(() => {
+    currentTarget.current = target
+    return () => { currentTarget.current = null }
+  }, [target])
   useEffect(() => {
     if (target === null) return
     setSearch(''); setSelectedFolder(getParentFolder(target.path))
@@ -264,19 +270,22 @@ export function MoveNoteDialog({
       await onMoveNote(target.path, destFolder)
       onClose()
     } catch (err) {
+      const message = isAlreadyExistsError(err)
+        ? resolveLocalizedText(NOTES_EDITOR_COPY.titleAlreadyExistsError, locale)
+        : notesActionFailed(err, locale)
+      if (currentTarget.current !== target) {
+        onDetachedFailure?.(message, createdFolder)
+        return
+      }
       if (createdFolder !== undefined) {
         const folder = createdFolder
         setKeptFolders((current) => [...current, folder])
         setSelectedFolder(folder)
         setCreatingFolder(false)
       }
-      setError(
-        isAlreadyExistsError(err)
-          ? resolveLocalizedText(NOTES_EDITOR_COPY.titleAlreadyExistsError, locale)
-          : notesActionFailed(err, locale),
-      )
+      setError(message)
     } finally {
-      setSubmitting(false)
+      if (currentTarget.current === target) setSubmitting(false)
     }
   }
 

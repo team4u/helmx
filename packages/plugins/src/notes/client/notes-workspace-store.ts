@@ -1224,13 +1224,12 @@ export class NotesWorkspaceStore {
   }
 
   // --- Folder CRUD & Sidebar Note Move/Rename ---
-  createFolder = async (folderPath: string, { announce = true } = {}): Promise<CreateFolderResult> => {
-    const targetVaultId = this.host.activeVaultId
+  createFolder = async (folderPath: string, { announce = true, vaultId: targetVaultId = this.host.activeVaultId } = {}): Promise<CreateFolderResult> => {
     const normalized = normalizeFolderParam(folderPath)
     const res = (await this.host.ctx.callAction('create_folder', { ...vaultActionParam(targetVaultId), path: normalized })) as CreateFolderResult
     if (!this.mounted) return res
     const createdPath = typeof res?.path === 'string' && res.path ? res.path : normalized
-    this.expandDirAndAncestors(createdPath)
+    if (this.host.activeVaultId === targetVaultId) this.expandDirAndAncestors(createdPath)
     this.refreshVaultIndex(targetVaultId)
     if (announce) this.host.ctx.notify(notesFolderCreatedNotice(createdPath, this.host.locale), 'success')
     return res
@@ -1302,8 +1301,8 @@ export class NotesWorkspaceStore {
     return res
   }
 
-  moveOrRenameNoteByPath = async (notePath: string, options: { title?: string; newFolder?: string }): Promise<NoteRenameResult> => {
-    const targetVaultId = this.host.activeVaultId
+  moveOrRenameNoteByPath = async (notePath: string, options: { title?: string; newFolder?: string; vaultId?: string }): Promise<NoteRenameResult> => {
+    const targetVaultId = options.vaultId ?? this.host.activeVaultId
     const oldTabKey = makeNoteTabKey(targetVaultId, notePath)
     if (isNoteContentDirty(this.getSession(oldTabKey))) {
       const saved = this.document && await this.flushSave(this.document)
@@ -1333,7 +1332,7 @@ export class NotesWorkspaceStore {
         const updatedNote = curSess.note ? { ...curSess.note, path: res.path, title: newTitle, modifiedAt: res.modifiedAt, size: res.size } : undefined
         this.replaceHostTab(this.document!, this.rebaseDocument(curSess, res.path, updatedNote))
       }
-      this.expandDirAndAncestors(getParentFolder(res.path))
+      if (this.host.activeVaultId === targetVaultId) this.expandDirAndAncestors(getParentFolder(res.path))
       this.refreshVaultIndex(targetVaultId)
       this.host.ctx.notify(
         destFolderForNotice !== undefined ? notesNoteMovedNotice(newTitle, destFolderForNotice, this.host.locale) : notesNoteRenamedNotice(newTitle, this.host.locale),

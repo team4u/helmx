@@ -34,7 +34,7 @@ import { captureNoteViewportSnapshot, type NoteViewportSnapshot } from './viewpo
 import {
   NOTES_COPY, notesActionFailed, notesConfirmDeleteBody, notesDeleteOrphanCheckboxLabel,
   notesDeleteSharedAssetsNotice, notesDoneShortcutTitle,
-  notesEditShortcutTitle, notesNewNoteShortcutTitle, notesRemoteNodeOfflineHint,
+  notesEditShortcutTitle, notesFolderKeptAfterMoveFailed, notesNewNoteShortcutTitle, notesRemoteNodeOfflineHint,
 } from './copy.ts'
 
 export type { NotesLibraryScreenProps }
@@ -54,7 +54,12 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const [vaultDrawerMode, setVaultDialogMode] = useState<VaultDialogMode>(null)
   const [folderDialogMode, setFolderDialogMode] = useState<FolderDialogMode | null>(null)
   const [renameNoteTarget, setRenameNoteTarget] = useState<{ path: string; title: string } | null>(null)
-  const [moveNoteTarget, setMoveNoteTarget] = useState<{ path: string; title: string } | null>(null)
+  const [moveNoteTarget, setMoveNoteTarget] = useState<{ path: string; title: string; vaultId: string } | null>(null)
+  const activeMoveNote = moveNoteTarget?.vaultId === model.activeVaultId ? moveNoteTarget : null
+  useEffect(() => {
+    if (moveNoteTarget !== null && activeMoveNote === null) setMoveNoteTarget(null)
+  }, [moveNoteTarget, activeMoveNote])
+  const requestMoveNote = (path: string, title: string) => setMoveNoteTarget({ path, title, vaultId: model.activeVaultId })
   const [pendingDeleteFolder, setPendingDeleteFolder] = useState<PendingDeleteFolder | null>(null)
   const [deletingFolder, setDeletingFolder] = useState(false)
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
@@ -240,7 +245,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     onRequestRenameFolder: (dirPath: string) => setFolderDialogMode({ kind: 'rename', folderPath: dirPath }),
     onRequestDeleteFolder: (dirPath: string, noteCount: number) => void handleRequestDeleteFolder(dirPath, noteCount),
     onRequestRenameNote: (notePath: string, title: string) => setRenameNoteTarget({ path: notePath, title }),
-    onRequestMoveNote: (notePath: string, title: string) => setMoveNoteTarget({ path: notePath, title }),
+    onRequestMoveNote: requestMoveNote,
     onRequestDeleteNote: (notePath: string, title: string) => store.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
   }
 
@@ -311,7 +316,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       <DropdownMenuSeparator />
       <DropdownMenuItem icon="copy" disabled={!hasNote} onSelect={() => void store.copyNoteContent(activeNoteTabKey)}>{t(NOTES_COPY.copyContent)}</DropdownMenuItem>
       <DropdownMenuItem icon="link" onSelect={() => void store.copyNotePath(readingPath)}>{t(NOTES_COPY.copyPath)}</DropdownMenuItem>
-      <DropdownMenuItem icon="folder" disabled={!hasNote} onSelect={() => setMoveNoteTarget({ path: readingPath, title: noteTitle })}>{t(NOTES_COPY.moveNote)}</DropdownMenuItem>
+      <DropdownMenuItem icon="folder" disabled={!hasNote} onSelect={() => requestMoveNote(readingPath, noteTitle)}>{t(NOTES_COPY.moveNote)}</DropdownMenuItem>
       {activeSession?.previousDiskContent !== undefined && !docEditing ? (
         <DropdownMenuItem icon="git-compare" onSelect={() => setExternalChangesTab(activeNoteTabKey)}>{t(NOTES_COPY.externalChanges)}</DropdownMenuItem>
       ) : null}
@@ -461,7 +466,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     onRescueSearchInAllNotes: store.selectAllNotes, onCreateNote: () => void store.createNote(),
     onOpenAssistant: store.openAssistant,
     onRequestRenameNote: (notePath: string, title: string) => setRenameNoteTarget({ path: notePath, title }),
-    onRequestMoveNote: (notePath: string, title: string) => setMoveNoteTarget({ path: notePath, title }),
+    onRequestMoveNote: requestMoveNote,
     onRequestDeleteNote: (notePath: string, title: string) => store.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
   }
 
@@ -651,9 +656,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onRenameNote={(notePath, title) => store.moveOrRenameNoteByPath(notePath, { title })}
         />
         <MoveNoteDialog
-          target={moveNoteTarget} folders={model.allFolders} locale={model.locale} inline={props.inlineDialog}
-          onClose={() => setMoveNoteTarget(null)} onCreateFolder={(path) => store.createFolder(path, { announce: false })}
-          onMoveNote={(notePath, destFolder) => store.moveOrRenameNoteByPath(notePath, { newFolder: destFolder })}
+          target={activeMoveNote} folders={model.allFolders} locale={model.locale} inline={props.inlineDialog}
+          onClose={() => setMoveNoteTarget((target) => target === activeMoveNote ? null : target)}
+          onCreateFolder={(path) => store.createFolder(path, { announce: false, vaultId: activeMoveNote?.vaultId })}
+          onMoveNote={(notePath, destFolder) => store.moveOrRenameNoteByPath(notePath, { newFolder: destFolder, vaultId: activeMoveNote?.vaultId })}
+          onDetachedFailure={(message, folder) => ctx.notify(message, 'error', folder ? { body: notesFolderKeptAfterMoveFailed(folder, model.locale) } : undefined)}
         />
         <DeleteFolderDialog
           target={pendingDeleteFolder} locale={model.locale} inline={props.inlineDialog} pending={deletingFolder}
