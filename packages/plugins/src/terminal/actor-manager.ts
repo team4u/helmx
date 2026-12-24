@@ -121,6 +121,9 @@ export type { CreateTerminalInput, DuplicateTerminalInput, ReadTerminalInput, Se
 
 const DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = ['needs_attention', 'idle_hint', 'exited', 'offline']
 const MATCH_TEXT_DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = ['exited', 'offline']
+// Windows PowerShell cold start plus the PATH scans in the probe script take several seconds on loaded hosts
+// (1-6s on CI runners, with tails past 10s); the POSIX budget would report healthy nodes as `terminal_probe_failed`.
+const WINDOWS_PROBE_TIMEOUT_MS = 30_000
 
 type AgyModelProbeResult = { items: TerminalPresetModelOption[] } | { probeReason: string }
 interface AgyModelProbe {
@@ -386,7 +389,7 @@ export class TerminalManager {
     const fail = (msg: string, exitCode: number | null): never => { throw new HelmxError('terminal_probe_failed', msg, 502, { nodeId, exitCode }) }
     if (node.platform === 'win32') {
       const { args } = buildWindowsProbeScript(probeBinaries)
-      const res = await this.#opts.provider.exec(nodeId, 'powershell.exe', args, { timeoutMs: 10_000, unsetEnv: PSMUX_DEFAULT_UNSET_ENV })
+      const res = await this.#opts.provider.exec(nodeId, 'powershell.exe', args, { timeoutMs: WINDOWS_PROBE_TIMEOUT_MS, unsetEnv: PSMUX_DEFAULT_UNSET_ENV })
       const detail = res.stderr.trim()
       if (res.exitCode === null || (res.exitCode !== 0 && !res.stdout.includes('{'))) {
         fail(`Failed to probe Windows node '${nodeId}' (exitCode=${res.exitCode ?? 'null'})${detail ? `: ${detail}` : ''}`, res.exitCode)
