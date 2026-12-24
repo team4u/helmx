@@ -257,8 +257,10 @@ describe('client-containment security boundaries', { concurrent: true }, () => {
 
     const { assertEntryInsideRoot, realpathOrNull } = await import('../src/client-paths.js')
     const pluginDir = join(workDir, 'entry-nm')
-    writeFiles(pluginDir, { 'node_modules/pkg/index.tsx': 'export const x = 1;\n' })
-    assertThrowsHelmx(() => assertEntryInsideRoot('test:entry-nm', pluginDir, 'node_modules/pkg/index.tsx'), 'client_module_out_of_root')
+    writeFiles(pluginDir, { 'node_modules/pkg/index.tsx': 'export const x = 1;\n', 'index.tsx': 'export const x = 1;\n' })
+    const pluginDirReal = realpathSync.native(pluginDir)
+    assertThrowsHelmx(() => assertEntryInsideRoot('test:entry-nm', pluginDirReal, 'node_modules/pkg/index.tsx'), 'client_module_out_of_root')
+    assert.equal(assertEntryInsideRoot('test:entry-ok', pluginDirReal, 'index.tsx'), realpathSync.native(join(pluginDir, 'index.tsx')))
 
     if (process.platform !== 'win32') {
       const loopA = join(pluginDir, 'loop-a.tsx')
