@@ -9,7 +9,7 @@ import { useHelmxExternalStore } from '../src/lib/store-context.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { PaneActionsContext, type PaneActions } from '../src/shell/pane-actions.js'
 import { changeMembers, PaneEditors } from '../src/shell/pane-operations.js'
-import type { SplitGroup } from '../src/lib/split-group-model.js'
+import type { WorkspaceGroup } from '../src/lib/split-group-model.js'
 import { actClick, actKey, actType, waitForCondition } from './helpers/dom-harness.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { makePlugin } from './helpers/fixtures.js'
@@ -52,7 +52,7 @@ async function mount() {
   await waitForCondition(() => !!q('[data-document="home"]'))
 }
 
-function currentGroup(): SplitGroup {
+function currentGroup(): WorkspaceGroup {
   const target = store.getPrimaryTarget()
   assert.ok(target.kind === 'group')
   return store.getState().splitGroups[target.groupId]!
@@ -79,6 +79,29 @@ describe('workspace pane ownership', () => {
     await doAndSettle(() => store.actions.activateWorkspaceTab(`group:${group.id}`))
     assert.ok(q('.workspace-pane-slot [data-document="home"]') === home)
     assert.equal(home.value, 'unsaved draft')
+  })
+
+  test('moving live tabs into a group and ungrouping keeps the dirty editor and route intact', async () => {
+    await mount()
+    const home = q<HTMLInputElement>('[data-document="home"]')!
+    await actType(home, 'draft before grouping')
+    const homeKey = store.getWorkspaceTabs().strip.activeKey
+    await doAndSettle(() => store.actions.openTarget(doc('extra'), { tabMode: 'pinned' }))
+    const otherKey = store.getWorkspaceTabs().strip.activeKey
+    await doAndSettle(() => store.actions.activateWorkspaceTab(homeKey))
+    await doAndSettle(() => panes.move([homeKey, otherKey], 'single'))
+    const group = currentGroup()
+    assert.ok(q('.workspace-pane-slot [data-document="home"]') === home)
+    assert.equal(group.mode, 'single')
+    const groupTab = q(`[data-tab-key="group:${group.id}"]`)
+    assert.ok(groupTab?.textContent?.includes('2'))
+    await doAndSettle(() => store.actions.updateSplitGroup({ ...group, mode: 'tiled' }))
+    await waitForCondition(() => !!q('.workspace-pane-slot [data-document="extra"]'))
+    await doAndSettle(() => store.actions.dissolveGroup(group.id))
+    await waitForCondition(() => q('.screen-window-stage [data-document="home"]') === home)
+    assert.equal(home.value, 'draft before grouping')
+    assert.deepEqual(requests, [])
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, homeKey)
   })
 
   test('moving a pane transfers a live draft to a pinned tab, reuses an existing tab and retires the empty group', async () => {
@@ -293,7 +316,7 @@ describe('workspace pane ownership', () => {
 
   test('replacing with an existing object focuses it, and a delayed guard cannot close a replacement editor', async () => {
     const panes = [1, 11].map((id) => ({ id: String(id), target: conv(id) }))
-    const group: SplitGroup = { title: 'Group', panes, mode: 'tiled', layout: 'auto', focusedId: '1', id: 'group' }
+    const group: WorkspaceGroup = { title: 'Group', panes, mode: 'tiled', layout: 'auto', focusedId: '1', id: 'group' }
     const next = changeMembers(group, [conv(11)], '1', [])
     assert.deepEqual(next.panes, panes)
     assert.equal(next.focusedId, '11')

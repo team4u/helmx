@@ -76,7 +76,7 @@ import {
   type RightStageTabMode,
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
-import { newPaneId, normalizeSplitGroup, pruneSplitGroupPanes, type SplitGroup } from '../split-group-model.js'
+import { newPaneId, normalizeSplitGroup, pruneSplitGroupPanes, type WorkspaceGroup } from '../split-group-model.js'
 import { normalizeTabMru } from '../tab-mru.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import {
@@ -362,7 +362,7 @@ export class StoreWorkspaceTabsController {
   private notifyMissingSplitGroup(groupId: string): void {
     this.store.pushNotice({
       type: 'notification', level: 'warning', body: groupId,
-      title: resolveLocalizedText({ en: 'Split group not found', 'zh-CN': '找不到分屏组' }, this.store.getLocale()),
+      title: resolveLocalizedText({ en: 'Tab group not found', 'zh-CN': '找不到标签组' }, this.store.getLocale()),
     })
   }
 
@@ -633,6 +633,16 @@ export class StoreWorkspaceTabsController {
     }
     const next = this.store.getStateInternal()
     if (!next.auth.authenticated || next.homeLandingPending) return
+    if (previous.splitGroups !== next.splitGroups && this.tabs.rightMemory.size) {
+      const owners = new Set(next.workspaceTabs.strip.tabs.map((tab) => tab.key))
+      for (const group of Object.values(next.splitGroups)) {
+        for (const { target } of group.panes) {
+          const page = rightStageFrameAsResolvedTarget(target)
+          if (page) owners.add(this.tabKeyOf(page))
+        }
+      }
+      for (const key of this.tabs.rightMemory.keys()) if (!owners.has(key)) this.forgetTabRightStage(key)
+    }
     const { nav } = next
     const prev = previous.nav
     const placementChanged = nav.primaryTarget !== prev.primaryTarget || nav.rightStage !== prev.rightStage ||
@@ -1361,13 +1371,13 @@ export class StoreWorkspaceTabsController {
     this.finalizeSwapWithRightStage(frameKey)
   }
 
-  private normalizeSplitGroup(group: SplitGroup): SplitGroup | null {
+  private normalizeSplitGroup(group: WorkspaceGroup): WorkspaceGroup | null {
     const catalog = this.buildCatalog()
     const normalized = normalizeSplitGroup(group, catalog.groupedUi.screens)
     return normalized ? pruneSplitGroupPanes(normalized, (frame) => isRightStageFramePruned(frame, catalog)) : null
   }
 
-  private newGroup(targets: readonly RightStageFrame[], mode: SplitGroup['mode'], title?: string): SplitGroup {
+  private newGroup(targets: readonly RightStageFrame[], mode: WorkspaceGroup['mode'], title?: string): WorkspaceGroup {
     const id = newPaneId()
     return {
       id,
@@ -1396,12 +1406,16 @@ export class StoreWorkspaceTabsController {
     let state = this.getState()
     for (const key of keys) {
       state = detachWorkspaceTab(state, key, catalog, this.tabs.dynamicMeta)
-      this.forgetTabRightStage(key)
     }
     this.setWorkspaceTabs(state)
   }
 
-  private installGroup(group: SplitGroup, keys: readonly string[], index?: number): void {
+  private installGroup(group: WorkspaceGroup, keys: readonly string[], index?: number): void {
+    // Workbench drafts live in the mounted panel, unlike retained screen editors.
+    if (this.store.getRightStage().tabs.some((frame) => frame.kind === 'workbench' && this.isRightTabDirty(rightStageFrameKey(frame)))) {
+      this.notifyDirtyRightFrameBlocked()
+      return
+    }
     this.store.runInBatch(() => {
       const splitGroups = { ...this.store.getStateInternal().splitGroups, [group.id]: group }
       this.store.commitInternal({ splitGroups })
@@ -1413,7 +1427,7 @@ export class StoreWorkspaceTabsController {
     })
   }
 
-  groupWorkspaceTabs = (keys: readonly string[], mode: SplitGroup['mode'], groupId?: string, extra: readonly RightStageFrame[] = []): void => {
+  groupWorkspaceTabs = (keys: readonly string[], mode: WorkspaceGroup['mode'], groupId?: string, extra: readonly RightStageFrame[] = []): void => {
     if (this.disposed || !this.store.getAuthenticated()) return
     const state = this.getState()
     const existing = groupId === undefined ? undefined : this.store.getStateInternal().splitGroups[groupId]
@@ -1441,7 +1455,7 @@ export class StoreWorkspaceTabsController {
     if (extra.some((frame) => (frame.kind === 'screen' || frame.kind === 'conversation') && this.tabs.inFlight.primary.has(this.tabKeyOf(frame)))) return
     const screens = this.store.getGroupedUi().screens
     const active = ordered.findIndex((tab) => tab.key === state.strip.activeKey)
-    const candidate = existing ? changeMembers(existing, frames, undefined, screens) : this.newGroup(frames, mode)
+    const candidate = existing ? changeMembers(existing, frames, undefined, screens) : this.newGroup(frames, mode, ordered[0]?.label)
     if (!existing && active >= 0) candidate.focusedId = candidate.panes[active]!.id
     const group = this.normalizeSplitGroup(candidate)
     if (!group) return
@@ -1452,7 +1466,7 @@ export class StoreWorkspaceTabsController {
   }
 
   // Plan every promotion before changing either owner. A companion needs a group host.
-  private restorePanes(group: SplitGroup, panes: SplitGroup['panes'], remaining: SplitGroup | null, focusId: string): boolean {
+  private restorePanes(group: WorkspaceGroup, panes: WorkspaceGroup['panes'], remaining: WorkspaceGroup | null, focusId: string): boolean {
     const catalog = this.buildCatalog()
     const groupKey = `group:${group.id}`
     const state = this.getState()
@@ -1471,7 +1485,10 @@ export class StoreWorkspaceTabsController {
         return false
       }
       keys.add(key)
-      next = syncWorkspacePrimaryTarget(next, target, catalog, { mode: 'pinned', dynamicMetaByKey: this.tabs.dynamicMeta })
+      // A page already open outside the group owns its current route and parameters.
+      next = state.strip.tabs.some((tab) => tab.key === key)
+        ? pinWorkspaceTab(next, key)
+        : syncWorkspacePrimaryTarget(next, target, catalog, { mode: 'pinned', dynamicMetaByKey: this.tabs.dynamicMeta })
     }
     const active = state.strip.activeKey === groupKey
     const anchor = active ? this.tabKeyOf(focused) : state.strip.activeKey
@@ -1497,7 +1514,7 @@ export class StoreWorkspaceTabsController {
     if (group) this.restorePanes(group, group.panes, null, group.focusedId)
   }
 
-  private shrinkGroup(group: SplitGroup, remaining: SplitGroup | null): void {
+  private shrinkGroup(group: WorkspaceGroup, remaining: WorkspaceGroup | null): void {
     if (remaining?.panes.length === 1 && this.restorePanes(group, remaining.panes, null, remaining.focusedId)) return
     if (!remaining) {
       const key = `group:${group.id}`
@@ -1534,7 +1551,7 @@ export class StoreWorkspaceTabsController {
     })
   }
 
-  updateSplitGroup = (group: SplitGroup): void => {
+  updateSplitGroup = (group: WorkspaceGroup): void => {
     if (this.disposed || !this.store.getAuthenticated()) return
     const groups = this.store.getStateInternal().splitGroups
     if (!Object.hasOwn(groups, group.id)) return

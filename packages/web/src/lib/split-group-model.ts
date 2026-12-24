@@ -26,10 +26,9 @@ export interface WorkspaceGroup {
   ratios?: readonly number[]
 }
 
-export type SplitGroup = WorkspaceGroup
-export type SplitGroups = Readonly<Record<string, SplitGroup>>
+export type WorkspaceGroups = Readonly<Record<string, WorkspaceGroup>>
 
-export interface PersistedSplitGroup extends Omit<SplitGroup, 'panes'> {
+export interface PersistedWorkspaceGroup extends Omit<WorkspaceGroup, 'panes'> {
   panes: readonly { id: string; targetToken: string }[]
 }
 
@@ -54,7 +53,7 @@ function normalizePaneTarget(target: RightStageFrame, screens: RightStageScreenC
   }
 }
 
-function settleGroupPanes(group: SplitGroup, panes: readonly SplitPane[], focus = group.focusedId, maximized = group.maximizedId): SplitGroup | null {
+function settleGroupPanes(group: WorkspaceGroup, panes: readonly SplitPane[], focus = group.focusedId, maximized = group.maximizedId): WorkspaceGroup | null {
   if (panes.length === 0) return null
   const { ratios, maximizedId: _maximizedId, ...base } = group
   return {
@@ -66,7 +65,7 @@ function settleGroupPanes(group: SplitGroup, panes: readonly SplitPane[], focus 
   }
 }
 
-export function normalizeSplitGroup(group: SplitGroup, screens?: RightStageScreenCatalog): SplitGroup | null {
+export function normalizeSplitGroup(group: WorkspaceGroup, screens?: RightStageScreenCatalog): WorkspaceGroup | null {
   if (!isGroupMode(group.mode) || !isValidSplitGroupId(group.id) || !LAYOUTS.has(group.layout)) return null
   const panes: SplitPane[] = []
   const ids = new Set<string>()
@@ -91,19 +90,19 @@ export function normalizeSplitGroup(group: SplitGroup, screens?: RightStageScree
   return settleGroupPanes({ ...group, title: group.title.trim().slice(0, 256) }, panes, focus, maximized)
 }
 
-export function pruneSplitGroupPanes(group: SplitGroup, shouldPrune: (target: RightStageFrame) => boolean): SplitGroup | null {
+export function pruneSplitGroupPanes(group: WorkspaceGroup, shouldPrune: (target: RightStageFrame) => boolean): WorkspaceGroup | null {
   const panes = group.panes.filter((pane) => !shouldPrune(pane.target))
   return panes.length === group.panes.length ? group : settleGroupPanes(group, panes)
 }
 
-export function serializeSplitGroup(group: SplitGroup): PersistedSplitGroup {
+export function serializeSplitGroup(group: WorkspaceGroup): PersistedWorkspaceGroup {
   return {
     ...group,
     panes: group.panes.map(({ id, target }) => ({ id, targetToken: formatRightFrameToken(target, { includeScreenParams: true }) })),
   }
 }
 
-export function parsePersistedSplitGroup(raw: unknown): SplitGroup | null {
+export function parsePersistedSplitGroup(raw: unknown): WorkspaceGroup | null {
   if (raw === null || typeof raw !== 'object') return null
   const { id, title, mode, panes, layout, focusedId, maximizedId, ratios } = raw as Record<string, unknown>
   if (!isGroupMode(mode) || typeof id !== 'string' || typeof title !== 'string' || typeof focusedId !== 'string' || !Array.isArray(panes) || !LAYOUTS.has(layout)) return null
@@ -114,7 +113,7 @@ export function parsePersistedSplitGroup(raw: unknown): SplitGroup | null {
     if (target) decoded.push({ id: pane.id, target })
   }
   return normalizeSplitGroup({
-    id, title, mode, layout: layout as SplitGroup['layout'], focusedId, panes: decoded,
+    id, title, mode, layout: layout as WorkspaceGroup['layout'], focusedId, panes: decoded,
     ...(typeof maximizedId === 'string' ? { maximizedId } : {}),
     ...(decoded.length === panes.length && Array.isArray(ratios) ? { ratios } : {}),
   })

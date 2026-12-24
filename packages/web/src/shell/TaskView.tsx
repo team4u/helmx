@@ -14,6 +14,7 @@ import { PanePicker, PaneTargetMenuItems } from './PanePicker.js'
 import { isAltShiftActivityKey } from './shortcuts-model.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { useActivityItems } from './use-activity-items.js'
+import { useGroupTabItems } from './use-group-tab-items.js'
 import { useTaskSections, type TaskCardData } from './use-task-sections.js'
 import { useTaskTabControls } from './use-task-tab-controls.js'
 import { locateTask, taskObjectKey } from './task-locations.js'
@@ -157,7 +158,8 @@ function useTaskModel(scope: Scope, onClose: () => void, pick: PaneActions['pick
   }, [onClose])
   const controls = useTaskTabControls({ onClose, afterClose, onPick: pick })
   const sections = useTaskSections(scope, activityItems, controls.groups, activity.groups)
-  const tabsByKey = new Map(tabs.map((tab) => [tab.key, tab]))
+  const items = useGroupTabItems(tabs)
+  const tabsByKey = new Map(items.map((tab) => [tab.key, tab]))
   const activate = (card: TaskCardData) => afterClose(() => {
     if (store && card.target) locateTask(store, registry, card.target, card.tabKey)
     else if (card.tabKey) actions.activateWorkspaceTab(card.tabKey)

@@ -1,14 +1,15 @@
+import type { WorkspaceGroup } from '../lib/split-group-model.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { createContext } from 'react'
 import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { activeRightStageFrame, annotateRightStageFrame, provisionalRightStageFrame, rightStageFrameKey, type RightStageFrame, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
 import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
-export type GroupMode = 'single' | 'tiled'
+export type GroupMode = WorkspaceGroup['mode']
 
 export interface PaneActions {
   rename: (id: string) => void
-  move: (keys: readonly string[], mode: GroupMode, groupId?: string) => void
+  move: (keys: readonly string[], mode: GroupMode) => void
   join: (target: RightStageFrame, tabKey?: string) => void
   selectTabs: (initial: readonly RightStageFrame[], mode: GroupMode) => void
   create: (targets: readonly RightStageFrame[]) => void
@@ -73,6 +74,7 @@ const PANE_LABELS = {
   group: { en: 'Group', 'zh-CN': '编组' },
   join: { en: 'Add to tab group…', 'zh-CN': '加入标签组…' },
   newGroup: { en: 'New tab group…', 'zh-CN': '新建标签组…' },
+  noMatches: { en: 'No matching groups', 'zh-CN': '没有匹配的标签组' },
   transfer: { en: 'Move to another group…', 'zh-CN': '移到其他标签组…' },
   moveTabs: { en: 'Selected workspace tabs will move into the group.', 'zh-CN': '选中的工作区标签将移入组内。' },
   moveTile: { en: 'Tile with other tabs…', 'zh-CN': '与其他标签平铺…' },

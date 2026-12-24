@@ -3,7 +3,7 @@ import type { HelmxIconName, StatusLightTone, TabStripItem, TabSwitcherGroup } f
 import { useDescribePages } from './use-group-tab-items.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { type RightStageFrame } from '../lib/right-stage-model.js'
-import type { SplitGroup } from '../lib/split-group-model.js'
+import type { WorkspaceGroup } from '../lib/split-group-model.js'
 import {
   useGroupedUi, useHelmxSelector,
   usePrimaryTarget, useRightStage, useWorkspaceTabs,
@@ -83,7 +83,7 @@ export function buildOpenSections(input: OpenTasks, groups: readonly TabSwitcher
   const tabs = workspaceTabs.strip.tabs
   const keyOf = (frame: RightStageFrame) => taskObjectKey(frame, screens)
   // Only groups referenced by the current strip own visible tasks.
-  const splitByTab = new Map<string, SplitGroup>()
+  const splitByTab = new Map<string, WorkspaceGroup>()
   for (const { key } of tabs) {
     const owner = resolveWorkspaceTabTarget(workspaceTabs, key)
     const split = owner?.kind === 'group' && splitGroups[owner.groupId]

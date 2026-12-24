@@ -14,7 +14,7 @@ import {
   planSplitGroup, resizeSplitGroup, sizeSplitGroup, splitGroupGridSpan, splitGroupGridTracks,
   type SplitGroupDivider, type SplitGroupLayoutMode, type SplitGroupSizes,
 } from './split-group-layout-model.js'
-import type { SplitGroup } from '../lib/split-group-model.js'
+import type { WorkspaceGroup } from '../lib/split-group-model.js'
 import { paneLabel } from './pane-actions.js'
 import './split-group-layout.css'
 
@@ -32,9 +32,9 @@ export interface SplitGroupLayoutProps {
     icon?: ReactNode
   }[]
   title: string
-  mode: SplitGroup['mode']
+  mode: WorkspaceGroup['mode']
   canTransfer: boolean
-  onMode: (mode: SplitGroup['mode']) => void
+  onMode: (mode: WorkspaceGroup['mode']) => void
   onReorder: (id: string, index: number) => void
   onTransfer: (id: string) => void
   onDissolve: () => void
@@ -271,7 +271,7 @@ export function SplitGroupLayout({
         <>
           {!tabbed && add}
           <IconButton icon={tabbed ? 'layout-grid' : 'square'} size="sm" label={tabbed ? labels.tiled : labels.single}
-            onClick={() => onMode(tabbed ? 'tiled' : 'single')} />
+            title={tabbed ? labels.tiled : labels.single} onClick={() => onMode(tabbed ? 'tiled' : 'single')} />
           {!tabbed && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild><IconButton icon={layouts[layout]} size="sm" label={labels.layout} /></DropdownMenuTrigger>

@@ -67,7 +67,7 @@ import {
   type ResolvedScreenActivitySource,
 } from './screen-status-model.js'
 import { isValidSplitGroupId } from '../lib/target-path-model.js'
-import type { SplitGroups } from '../lib/split-group-model.js'
+import type { WorkspaceGroups } from '../lib/split-group-model.js'
 
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
 export const MAX_RECENTLY_CLOSED_WORKSPACE_TABS = 10
@@ -94,7 +94,7 @@ export interface ConversationActivityBaseline {
 }
 
 export interface WorkspaceTabsCatalog {
-  splitGroups?: SplitGroups
+  splitGroups?: WorkspaceGroups
   conversations: ReadonlyArray<ConversationSummary>
   conversationsLoaded: boolean
   background?: ConversationBackgroundIndex

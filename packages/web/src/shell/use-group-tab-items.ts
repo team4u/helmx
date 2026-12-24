@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import type { TabStripItem } from '@helmx/ui'
 import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -15,7 +15,7 @@ export function useDescribePages(primaryConversationId?: number) {
   const rightMeta = useRightTabMeta()
   const { metadata } = usePaneHost()
   const { locale, t } = useWebLocale()
-  return useMemo(() => (tabs: readonly RightStageFrame[]) => buildRightStageTabStripItems({
+  return useCallback((tabs: readonly RightStageFrame[]) => buildRightStageTabStripItems({
     rightStage: { tabs, activeKey: '', mru: [] }, conversations, groupedUi, primaryConversationId, locale, t,
     background: snapshot.byConversation,
     dynamicMetaByKey: new Map(tabs.flatMap((frame) => {

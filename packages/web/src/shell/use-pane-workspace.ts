@@ -4,7 +4,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { bindPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { type RightStageFrame } from '../lib/right-stage-model.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
-import { newPaneId, type SplitGroup, type SplitPane } from '../lib/split-group-model.js'
+import { newPaneId, type WorkspaceGroup, type SplitPane } from '../lib/split-group-model.js'
 import { useFocusMode, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePrimaryTarget, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { workspacePaneTarget, isPaneTarget, type GroupMode, type PaneActions } from './pane-actions.js'
@@ -80,7 +80,7 @@ export function usePaneWorkspace() {
       return next
     })
   }, [])
-  const update = useStableCallback((groupId: string, patch: Partial<SplitGroup>) => {
+  const update = useStableCallback((groupId: string, patch: Partial<WorkspaceGroup>) => {
     const current = store.getState().splitGroups[groupId]
     if (current) actions.updateSplitGroup({ ...current, ...patch })
   })
@@ -172,7 +172,8 @@ export function usePaneWorkspace() {
     else paneActions.add(id, joining.target)
   })
   const paneActions = useMemo<PaneActions>(() => ({
-    move: actions.groupWorkspaceTabs, rename: setRenameId, join, selectTabs,
+    move: actions.groupWorkspaceTabs,
+    rename: setRenameId, join, selectTabs,
     create: (targets) => actions.createSplitGroup(targets.filter(isPaneTarget)),
     pick: (initial, groupId, replacePaneId) => setPicker({ initial, groupId, replacePaneId }),
     groups: openGroups.map(({ id, title }) => ({ id, title })),
@@ -180,14 +181,15 @@ export function usePaneWorkspace() {
     canFloat, float,
   }), [actions, openGroups, change, canFloat, float, join, selectTabs])
   const confirmPick = useStableCallback((targets: readonly RightStageFrame[]) => {
-    if (picker?.moveTabs) {
+    if (picker?.moveTabs || (picker?.groupId && !picker.replacePaneId)) {
       const selected = new Map(targets.map((frame) => [keyOf(frame), frame]))
       const keys: string[] = []
-      for (const { key } of workspace.strip.tabs) {
+      for (const { key, fixed } of workspace.strip.tabs) {
+        if (fixed) continue
         const frame = workspacePaneTarget(workspace, key)
         if (frame && selected.delete(keyOf(frame))) keys.push(key)
       }
-      actions.groupWorkspaceTabs(keys, picker.moveTabs, undefined, [...selected.values()])
+      actions.groupWorkspaceTabs(keys, picker.moveTabs ?? 'single', picker.groupId, [...selected.values()])
     } else if (picker?.groupId) void change(picker.groupId, targets, picker.replacePaneId)
     else paneActions.create(targets)
     setPicker(undefined)

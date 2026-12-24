@@ -113,7 +113,7 @@ export function PanePicker({ initial, single, adding, moveTabs, onConfirm, onClo
           ariaLabel={paneLabel(locale, 'search')} placeholder={paneLabel(locale, 'search')} value={query}
           onChange={(value) => { setQuery(value); setLimit(PAGE_SIZE) }}
         />
-        {moveTabs && <span>{paneLabel(locale, 'moveTabs')}</span>}
+        {(moveTabs || adding) && <span>{paneLabel(locale, 'moveTabs')}</span>}
         <div className="truncate" role="status" title={selection.map((frame) => candidateByKey.get(rightStageFrameKey(frame))?.label).filter(Boolean).join(' · ')}>
           {selectedLabel}
         </div>
@@ -149,8 +149,8 @@ export function GroupMenuItems({ groupId, actions, closeMenu }: {
   return <>
     <DropdownMenuItem icon="plus" onSelect={() => { closeMenu(); actions.pick([], groupId) }}>{paneLabel(locale, 'add')}</DropdownMenuItem>
     <DropdownMenuItem icon="edit" onSelect={() => { closeMenu(); actions.rename(groupId) }}>{paneLabel(locale, 'rename')}</DropdownMenuItem>
-    <DropdownMenuItem disabled={!canDissolve} onSelect={() => { closeMenu(); store.dissolveGroup(groupId) }}>
-      {paneLabel(locale, 'dissolve')}{!canDissolve && ` · ${paneLabel(locale, 'cantDissolve')}`}
+    <DropdownMenuItem icon="layers" description={canDissolve ? undefined : paneLabel(locale, 'cantDissolve')} disabled={!canDissolve} onSelect={() => { closeMenu(); store.dissolveGroup(groupId) }}>
+      {paneLabel(locale, 'dissolve')}
     </DropdownMenuItem>
   </>
 }
@@ -163,7 +163,8 @@ export function GroupDestinationPicker({ groups, from, onSelect, onClose }: {
 }) {
   const { locale, t } = useWebLocale()
   const [query, setQuery] = useState('')
-  const matches = groups.filter(({ id, title }) => id !== from && title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const search = query.trim().toLocaleLowerCase()
+  const matches = groups.filter(({ id, title }) => id !== from && title.toLocaleLowerCase().includes(search))
   const title = paneLabel(locale, from ? 'transfer' : 'join')
   return <ModalDialog open size="sm" title={title} onClose={onClose} initialFocus="first-field" closeLabel={t('common.close')}>
     <Stack gap="sm">
@@ -172,6 +173,7 @@ export function GroupDestinationPicker({ groups, from, onSelect, onClose }: {
         {!from && <ListRow leading={<HelmxIcon name="plus" size={14} />} title={paneLabel(locale, 'newGroup')} onSelect={() => onSelect()} />}
         {matches.map(({ id, title }) => <ListRow key={id} leading={<HelmxIcon name="folder" size={14} />} title={title} onSelect={() => onSelect(id)} />)}
       </List>
+      {search && !matches.length && <EmptyState compact title={paneLabel(locale, 'noMatches')} />}
     </Stack>
   </ModalDialog>
 }

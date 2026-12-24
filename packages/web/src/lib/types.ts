@@ -14,7 +14,7 @@ import type { OmniboxScope } from '../omnibox/types.js'
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import type { ModelDescriptor } from './api.js'
 import type { RightStageFrame, RightStageState, RightStageTabMode, RightStageTarget } from './right-stage-model.js'
-import type { SplitGroup } from './split-group-model.js'
+import type { WorkspaceGroup } from './split-group-model.js'
 import type { SessionDocKey } from './session-docs.js'
 import { isValidSplitGroupId, parseTargetValue } from './target-path-model.js'
 
@@ -288,7 +288,7 @@ export interface HelmxStoreValue {
   templates: PromptTemplate[]
   primaryTarget: ResolvedTarget
   workspaceTabs: WorkspaceTabsControllerState
-  splitGroups: Readonly<Record<string, SplitGroup>>
+  splitGroups: Readonly<Record<string, WorkspaceGroup>>
   rightStage: RightStageState
   rightTarget: RightStageTarget | null
   rightOpen: boolean
@@ -334,10 +334,10 @@ export interface HelmxStoreValue {
   retrySessionDoc(key: SessionDocKey): void
   openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
   createSplitGroup(targets: readonly RightStageFrame[], title?: string): void
-  groupWorkspaceTabs(keys: readonly string[], mode: SplitGroup['mode'], groupId?: string, extra?: readonly RightStageFrame[]): void
+  groupWorkspaceTabs(keys: readonly string[], mode: WorkspaceGroup['mode'], groupId?: string, extra?: readonly RightStageFrame[]): void
   dissolveGroup(groupId: string): void
   transferGroupPane(groupId: string, paneId: string, toGroupId: string): void
-  updateSplitGroup(group: SplitGroup): void
+  updateSplitGroup(group: WorkspaceGroup): void
   moveSplitPaneToTab(paneId: string): boolean
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void
