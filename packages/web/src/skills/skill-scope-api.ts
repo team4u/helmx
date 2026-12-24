@@ -63,9 +63,9 @@ export function parseSkillReadResult(raw: unknown, t: WebMessageTranslator): { t
   return { text }
 }
 
-const scopeOpts = ({ nodeId, cwd, conversationId }: SkillScope): SkillScopeTarget =>
+export const skillScopeTarget = ({ nodeId, cwd, conversationId }: SkillScope): SkillScopeTarget =>
   conversationId !== undefined ? { conversationId } : { nodeId, ...(cwd ? { cwd } : {}) }
 export const fetchScopedSkillCatalog = (scope: SkillScope, t: WebMessageTranslator, transport: Pick<ScopedSkillTransport, 'listCatalog'> = DEFAULT_TRANSPORT): Promise<ScopedSkillCatalog> =>
-  transport.listCatalog(scopeOpts(scope)).then((raw) => parseSkillCatalogResult(raw, t))
+  transport.listCatalog(skillScopeTarget(scope)).then((raw) => parseSkillCatalogResult(raw, t))
 export const readScopedSkillFile = (scope: SkillScope, skillId: string, path: string | undefined, t: WebMessageTranslator, transport: Pick<ScopedSkillTransport, 'readFile'> = DEFAULT_TRANSPORT): Promise<{ text: string }> =>
-  transport.readFile(skillId, path || undefined, scopeOpts(scope)).then((raw) => parseSkillReadResult(raw, t))
+  transport.readFile(skillId, path || undefined, skillScopeTarget(scope)).then((raw) => parseSkillReadResult(raw, t))

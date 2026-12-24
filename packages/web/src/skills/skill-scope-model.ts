@@ -50,9 +50,8 @@ function buildScope(rawNodeId: string | undefined, rawCwd: string | undefined): 
   return nodeId !== HUB_SKILL_NODE_ID ? { nodeId } : undefined
 }
 
-export function conversationSkillScope(c: { id: number; nodeId?: string; cwd?: string }): SkillScope | undefined {
-  const scope = buildScope(c.nodeId, c.cwd)
-  return scope !== undefined ? { ...scope, conversationId: c.id } : undefined
+export function conversationSkillScope(c: { id: number; nodeId?: string; cwd?: string }): SkillScope {
+  return { ...(buildScope(c.nodeId, c.cwd) ?? { nodeId: HUB_SKILL_NODE_ID }), conversationId: c.id }
 }
 export const standbySkillScope = (
   draft: { envCustomized: boolean; envNodeId?: string; envCwd?: string },

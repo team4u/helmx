@@ -10,7 +10,7 @@ import type { ResolvedTarget } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { skillsApi } from './skill-center-model.js'
 import { parseSkillReadResult, readScopedSkillFile, type ScopedSkillTransport } from './skill-scope-api.js'
-import { skillCenterTarget, type SkillScope } from './skill-scope-model.js'
+import { conversationSkillScope, skillCenterTarget } from './skill-scope-model.js'
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
 import { useScopedSkillCatalog } from './use-scoped-skills.js'
 
@@ -41,12 +41,7 @@ export function SkillPreviewModal({
     actions.openTarget(target)
   }, [actions, onClose])
 
-  const convNodeId = conv ? (conv.nodeId || 'local') : undefined
-  const convCwd = conv?.cwd || undefined
-  const scope = useMemo<SkillScope | undefined>(() => {
-    if (conversationId === undefined || convNodeId === undefined || (convNodeId === 'local' && convCwd === undefined)) return undefined
-    return { nodeId: convNodeId, conversationId, ...(convCwd !== undefined ? { cwd: convCwd } : {}) }
-  }, [conversationId, convNodeId, convCwd])
+  const scope = useMemo(() => conv === undefined ? undefined : conversationSkillScope(conv), [conv])
 
   const scopedCatalog = useScopedSkillCatalog(scope, t, 0, catalogTransport)
   const skillsList = scope !== undefined ? (scopedCatalog.catalog?.skills ?? []) : hubSkills
@@ -57,10 +52,8 @@ export function SkillPreviewModal({
     if (conv === undefined) {
       if (!sseConnected && conversations.length === 0) catalogLoading = true
       else catalogError = t('skills.preview.conversationNotFound', { id: conversationId })
-    } else if (scope !== undefined) {
-      if (scopedCatalog.loading || (scopedCatalog.catalog === null && scopedCatalog.error === null)) catalogLoading = true
-      else if (scopedCatalog.error !== null) catalogError = t('skills.scope.loadFailed', { error: scopedCatalog.error })
-    } else if (!assetsLoaded && hubSkills.length === 0) catalogLoading = true
+    } else if (scopedCatalog.loading || (scopedCatalog.catalog === null && scopedCatalog.error === null)) catalogLoading = true
+    else if (scopedCatalog.error !== null) catalogError = t('skills.scope.loadFailed', { error: scopedCatalog.error })
   } else if (!assetsLoaded && hubSkills.length === 0) catalogLoading = true
 
   const skill = useMemo(

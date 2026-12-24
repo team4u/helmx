@@ -145,11 +145,12 @@ describe('skill-reader-model, skill-kits-api & skill-center-model', () => {
     ] as const) assert.throws(() => parseSkillKitsResponse(payload, enT), re)
     assert.throws(() => parseSkillKitsResponse({}, zhT), /core:skills\.kits_status 输出不合法/)
 
-    const calls: Array<{ nodeId?: string; cwd?: string } | undefined> = []
+    const calls: Array<Parameters<SkillKitsTransport['listKits']>[0]> = []
     const transport: SkillKitsTransport = { listKits: async (scope) => { calls.push(scope); return { kits: [] } } }
     await fetchSkillKits(undefined, enT, transport)
     await fetchSkillKits({ nodeId: 'gpu-1', cwd: '/srv/app' }, enT, transport)
-    assert.deepEqual(calls, [undefined, { nodeId: 'gpu-1', cwd: '/srv/app' }])
+    await fetchSkillKits({ conversationId: 12 }, enT, transport)
+    assert.deepEqual(calls, [undefined, { nodeId: 'gpu-1', cwd: '/srv/app' }, { conversationId: 12 }])
 
     assert.equal(getSkillKitBadge(false, undefined, zhT), null)
     assert.deepEqual([getSkillKitBadge(true, undefined, zhT)?.label, getSkillKitBadge(true, undefined, zhT)?.tone], ['套件', 'neutral'])

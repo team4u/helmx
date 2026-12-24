@@ -1138,6 +1138,7 @@
       "key": "skills.catalog",
       "http": "GET /api/skills/scoped/catalog",
       "queryParams": [
+        "conversationId",
         "cwd",
         "nodeId",
         "q"
@@ -1145,6 +1146,7 @@
       "cliCommand": "skills list",
       "cliPositionals": [],
       "inputFields": [
+        "conversationId",
         "cwd",
         "nodeId",
         "q"
@@ -1189,6 +1191,7 @@
         "id:req"
       ],
       "inputFields": [
+        "conversationId",
         "cwd",
         "id",
         "nodeId",
@@ -1202,12 +1205,14 @@
       "key": "skills.kits_status",
       "http": "GET /api/skills/kits",
       "queryParams": [
+        "conversationId",
         "cwd",
         "nodeId"
       ],
       "cliCommand": "skills kits",
       "cliPositionals": [],
       "inputFields": [
+        "conversationId",
         "cwd",
         "nodeId"
       ]
@@ -1228,6 +1233,7 @@
       "key": "skills.read",
       "http": "GET /api/skills/:id",
       "queryParams": [
+        "conversationId",
         "cwd",
         "nodeId",
         "path"
@@ -1237,6 +1243,7 @@
         "id:req"
       ],
       "inputFields": [
+        "conversationId",
         "cwd",
         "id",
         "nodeId",
@@ -1982,6 +1989,7 @@
       "qualifiedId": "builtin:skill-kits:record",
       "visibility": "internal",
       "inputFields": [
+        "conversationId",
         "cwd",
         "id",
         "nodeId",
@@ -1995,6 +2003,7 @@
       "qualifiedId": "builtin:skill-kits:status",
       "visibility": "internal",
       "inputFields": [
+        "conversationId",
         "cwd",
         "nodeId"
       ]
@@ -3355,6 +3364,7 @@
       "qualifiedId": "core:skills:catalog",
       "visibility": "public",
       "inputFields": [
+        "conversationId",
         "cwd",
         "nodeId",
         "q"
@@ -3386,6 +3396,7 @@
       "qualifiedId": "core:skills:kits_record",
       "visibility": "public",
       "inputFields": [
+        "conversationId",
         "cwd",
         "id",
         "nodeId",
@@ -3399,6 +3410,7 @@
       "qualifiedId": "core:skills:kits_status",
       "visibility": "public",
       "inputFields": [
+        "conversationId",
         "cwd",
         "nodeId"
       ]
@@ -3414,6 +3426,7 @@
       "qualifiedId": "core:skills:read",
       "visibility": "public",
       "inputFields": [
+        "conversationId",
         "cwd",
         "id",
         "nodeId",
