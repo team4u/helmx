@@ -156,10 +156,22 @@ describe('mobile-bottom-nav', () => {
 
     tabsBtn.focus()
     await actClick(tabsBtn)
-    const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(switcher !== null && tabsBtn.getAttribute('aria-pressed') === 'true')
-    await actKey(switcher, 'Escape')
-    await waitForCondition(() => host.querySelector('.mobile-workspace-tab-switcher') === null && document.activeElement === tabsBtn)
+    const taskView = host.querySelector<HTMLElement>('.task-view')!
+    assert.ok(taskView !== null && tabsBtn.getAttribute('aria-pressed') === 'true')
+    // 移动端复用全屏 ModalDialog：根 .task-view 即 role=dialog，标题 Task view，默认落在「已打开」Scope，行数从卡片读
+    assert.ok(getByRole(document, 'dialog', { name: 'Task view' }) === taskView && taskView.querySelector('[data-task-range="open"]') !== null)
+    assert.deepEqual([...taskView.querySelectorAll('.task-view-items .task-card[data-tab-key]')].map((el) => el.getAttribute('data-tab-key')).sort(), ['c/1', 'c/2'])
+    assert.ok(taskView.querySelectorAll('.task-card .task-open').length === 2 && taskView.querySelectorAll('.task-card .task-close').length === 2 && taskView.querySelector('.task-tabs-menu') !== null)
+    await actKey(taskView, 'Escape')
+    await waitForCondition(() => host.querySelector('.task-view') === null && document.activeElement === tabsBtn)
+
+    // 卡片主按钮即移动端切换入口：切到 c/2 后视图关闭，触发按钮回到未按下态
+    await actClick(tabsBtn)
+    await actClick(host.querySelector<HTMLElement>('.task-view .task-card[data-tab-key="c/2"] .task-open')!)
+    await waitForCondition(() => window.location.hash === '#/c/2' && host.querySelector('.task-view') === null)
+    assert.equal(tabsBtn.getAttribute('aria-pressed'), 'false')
+    await actHashChange('#/c/1')
+    await waitForCondition(() => window.location.hash === '#/c/1')
 
     await actClick(chatsBtn)
     await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
@@ -266,13 +278,14 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => window.location.hash === '#/a/assistant')
   })
 
-  test('short landscape viewport keeps the tab switcher in the top bar', async () => {
+  test('short landscape viewport keeps the task view trigger in the top bar', async () => {
     setMobileViewport(740, 360)
     await harness.mountApp('#/c/1', () => Boolean(harness.getHost()?.querySelector('.mobile-workspace-tab-btn')))
     const host = harness.getHost()!
     assert.ok(host.querySelector('.mobile-bottom-nav') === null)
     await actClick(host.querySelector<HTMLButtonElement>('.mobile-workspace-tab-btn')!)
-    await waitForCondition(() => host.querySelector('.mobile-workspace-tab-switcher') !== null)
+    await waitForCondition(() => host.querySelector('.task-view') !== null)
+    assert.ok(getByRole(document, 'dialog', { name: 'Task view' }) === host.querySelector('.task-view'))
   })
 
   test('MobileBottomNav + MobileWorkspaceTabControls handle 0 tabs gracefully and switch en <-> zh-CN cleanly', async () => {
@@ -304,22 +317,25 @@ describe('mobile-bottom-nav', () => {
       assert.ok(zeroTabsBtn.getAttribute('data-tab-count') === '0' && zeroTabsBtn.getAttribute('data-empty') === 'true' && zeroTabsBtn.classList.contains('is-empty') && zeroTabsBtn.querySelector('.mobile-bottom-nav-dot') === null)
 
       await actClick(zeroTabsBtn)
-      const emptySwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-      assert.ok(emptySwitcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0' && emptySwitcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null && emptySwitcher.querySelector('.helmx-tab-switcher-title') !== null)
-      assert.ok(emptySwitcher.textContent?.includes('No open tabs') === true)
-      await actKey(emptySwitcher, 'Escape')
+      const emptyView = host.querySelector<HTMLElement>('.task-view')!
+      // 0 个标签页：全屏 ModalDialog 仍可打开，Scope 分段齐全且默认落在「已打开」，行数从卡片读（无卡片）
+      assert.ok(emptyView !== null && getByRole(document, 'dialog', { name: 'Task view' }) === emptyView)
+      assert.ok(emptyView.querySelectorAll('.task-card').length === 0)
+      assert.ok(emptyView.querySelector('[data-task-scope="activity"]') !== null && emptyView.querySelector('[data-task-scope="open"]') !== null && emptyView.querySelector('[data-task-range="open"]') !== null)
+      assert.ok(emptyView.textContent?.includes('No open tabs') === true)
+      await actKey(emptyView, 'Escape')
       await flushMacrotask(0)
-      assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
+      assert.ok(host.querySelector('.task-view') === null)
 
       await act(async () => { store.setLocale('zh-CN'); clearTabs() })
       assert.equal(host.querySelectorAll('.mobile-bottom-nav-label').length, 0)
       assert.deepEqual([...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((el) => el.getAttribute('title')),
         ['会话', '已打开标签页（0）', '新建', '应用', '设置'])
       await actClick(zeroTabsBtn)
-      const zhSwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-      assert.ok(zhSwitcher.querySelector('.helmx-tab-switcher-title')?.textContent === '已打开标签页' && zhSwitcher.textContent?.includes('暂无已打开标签页') === true)
+      const zhView = host.querySelector<HTMLElement>('.task-view')!
+      assert.ok(getByRole(document, 'dialog', { name: '任务视图' }) === zhView && zhView.textContent?.includes('暂无已打开标签页') === true)
 
-      await actKey(zhSwitcher, 'Escape')
+      await actKey(zhView, 'Escape')
       await flushMacrotask(0)
       await actPointerDown(host.querySelector('[data-testid="mobile-nav-apps"]'))
       const appsMenu = await findByRole(document, 'menu')
