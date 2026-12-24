@@ -131,6 +131,25 @@ describe('workspace pane ownership', () => {
     assert.equal(second.value, 'draft in pane two')
   })
 
+  test('single mode only reports the selected conversation as visible and preserves its draft', async () => {
+    await mount()
+    await doAndSettle(() => panes.create([conv(1), conv(11)]))
+    const group = currentGroup()
+    const single = { ...group, mode: 'single' as const, focusedId: group.panes[0]!.id }
+    await doAndSettle(() => store.actions.updateSplitGroup(single))
+    await waitForCondition(() => visibleEditors().length === 1)
+    const editor = visibleEditors()[0]!
+    await actType(editor, 'retained draft')
+    assert.deepEqual(store.getState().visiblePaneConversationIds, [1])
+    await doAndSettle(() => store.actions.updateSplitGroup({ ...single, focusedId: group.panes[1]!.id }))
+    await waitForCondition(() => store.getState().visiblePaneConversationIds[0] === 11)
+    assert.deepEqual(store.getState().visiblePaneConversationIds, [11])
+    assert.equal(store.getState().readingPaneTarget, null)
+    await doAndSettle(() => store.actions.updateSplitGroup(single))
+    await waitForCondition(() => visibleEditors()[0] === editor)
+    assert.equal(editor.value, 'retained draft')
+  })
+
   test('closing a group checks its editors in order and reveals the vetoing pane', async () => {
     await mount()
     await doAndSettle(() => panes.create([doc('a'), doc('b'), doc('c')]))
@@ -142,6 +161,25 @@ describe('workspace pane ownership', () => {
     await waitForCondition(() => currentGroup().maximizedId === group.panes[1]!.id)
     assert.deepEqual(requests, ['a', 'b'])
     assert.equal(q<HTMLInputElement>('.workspace-pane-slot [data-document="b"]')?.value, 'pending')
+  })
+
+  test('a hidden member can veto group close without switching single mode to a maximized tile', async () => {
+    await mount()
+    await doAndSettle(() => panes.create([doc('a'), doc('b')]))
+    await waitForCondition(() => !!q('.workspace-pane-slot [data-document="b"]'))
+    const editor = q<HTMLInputElement>('[data-document="b"]')!
+    await actType(editor, 'pending')
+    const group = currentGroup()
+    const single = { ...group, mode: 'single' as const, focusedId: group.panes[0]!.id }
+    await doAndSettle(() => store.actions.updateSplitGroup(single))
+    await waitForCondition(() => !q('.workspace-pane-slot [data-document="b"]'))
+    veto = 'b'
+    await doAndSettle(() => store.actions.closeWorkspaceTab(`group:${group.id}`))
+    await waitForCondition(() => currentGroup().focusedId === group.panes[1]!.id)
+    assert.equal(currentGroup().maximizedId, undefined)
+    assert.deepEqual(requests, ['a', 'b'])
+    assert.ok(q('.workspace-pane-slot [data-document="b"]') === editor)
+    assert.equal(editor.value, 'pending')
   })
 
   test('the same conversation minimizes and reopens on repeat without losing its draft', async () => {
