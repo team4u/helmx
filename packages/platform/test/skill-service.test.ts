@@ -181,7 +181,7 @@ test('skills: ensureSkill bootstrap, restore, skip-unchanged mtime, read-only, b
   const viaAlias = await s2.saveCustomSkill('alias-saved', { skillMd: '---\nname: Alias\n---\nbody\n' })
   assert.deepEqual((await s2.list()).find(({ id }) => id === 'alias-saved'), viaAlias)
   assert.equal(viaAlias.sourceRoot, join(d2, 'skills'))
-  assert.deepEqual([viaAlias.origin?.path, viaAlias.origin?.resolvedDirectory], [join(d2, 'skills', 'alias-saved'), join(realRoot, 'alias-saved')])
+  assert.deepEqual([viaAlias.origin?.path, viaAlias.origin?.resolvedDirectory], [join(d2, 'skills', 'alias-saved'), realpathSync.native(join(realRoot, 'alias-saved'))])
 
   const evilDir = await freshDataDir()
   await symlink(evilDir, join(realRoot, 'linked-skill'))
@@ -424,7 +424,8 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   assert.ok(existsSync(details.previous) && existsSync(details.staging) && !existsSync(dir))
   fCrash.restore()
 
-  const skillsRoot = join(dataDir, 'skills')
+  // Residue inspection walks the canonical root (see `dir` above).
+  const skillsRoot = realpathSync.native(join(dataDir, 'skills'))
   const uuid = '3b241101-e2bb-4255-8caf-4136c566a962'
   const foreign = [
     '.demo.not-a-uuid.previous', `.demox.${uuid}.previous`,
