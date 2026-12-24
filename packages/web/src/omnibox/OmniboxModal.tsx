@@ -84,6 +84,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
 
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const feedbackActionRef = useRef<HTMLButtonElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
   const historyIdxRef = useRef(-1)
   const draftBeforeHistoryRef = useRef('')
@@ -245,6 +246,16 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     if (search.composingRef.current || isImeComposing(e)) return
     const targetEl = e.target instanceof HTMLElement ? e.target : null
     if (targetEl?.closest('.omnibox-rename-form') !== null) return
+    const feedbackAction = feedbackActionRef.current
+    if (feedbackAction !== null && targetEl === feedbackAction) {
+      if (e.key === 'Tab' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault(); inputRef.current?.focus()
+      }
+      return
+    }
+    if (feedbackAction !== null && targetEl === inputRef.current && e.key === 'Tab' && isPlainKey(e)) {
+      e.preventDefault(); feedbackAction.focus(); return
+    }
     const insidePreview = previewCmd !== null && e.target instanceof Node && previewRef.current?.contains(e.target) === true
 
     if (previewCmd !== null) {
@@ -384,7 +395,12 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                   <StatusCallout
                     tone={catalog.feedback.level === 'error' ? 'err' : catalog.feedback.level === 'warning' ? 'warn' : catalog.feedback.level === 'success' ? 'ok' : 'info'}
                     role={catalog.feedback.level === 'error' ? 'alert' : 'status'} breakWord
-                    action={catalog.feedback.action && <Button size="xs" onClick={() => void catalog.feedback?.action?.onAction()}>{catalog.feedback.action.label}</Button>}
+                    action={catalog.feedback.action && (
+                      <Button ref={feedbackActionRef} size="xs" onClick={() => {
+                        inputRef.current?.focus()
+                        void catalog.runFeedbackAction()
+                      }}>{catalog.feedback.action.label}</Button>
+                    )}
                   >
                     {catalog.feedback.title}{catalog.feedback.body && <span className="block">{catalog.feedback.body}</span>}
                   </StatusCallout>

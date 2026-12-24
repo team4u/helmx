@@ -8,6 +8,7 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import {
@@ -62,6 +63,7 @@ export interface ExecuteOmniboxItemOptions { forceSplit?: boolean; secondary?: b
 export interface OmniboxCatalog {
   close: () => void
   feedback: OmniboxFeedback | null
+  runFeedbackAction: () => Promise<void>
   activePanel: ReturnType<typeof resolveFocusedPanel>
   activeSurface: OmniboxSurfaceContext
   activeSurfaceSpec: OmniboxActiveSurfaceSpec
@@ -148,10 +150,16 @@ export function useOmniboxCatalog({
   const feedbackRef = useRef<OmniboxFeedback | null>(null)
   const openRef = useRef(true)
   const globalNotice = actions.pushNotice
+  const releaseFeedback = useCallback(() => {
+    openRef.current = false
+    const last = feedbackRef.current
+    feedbackRef.current = null
+    if (last?.action) globalNotice(last)
+  }, [globalNotice])
   useEffect(() => {
     openRef.current = true
-    return () => { openRef.current = false }
-  }, [])
+    return releaseFeedback
+  }, [releaseFeedback])
   const showFeedback = useCallback((notice: OmniboxFeedback) => {
     if (!openRef.current) { globalNotice(notice); return }
     const previous = feedbackRef.current
@@ -159,14 +167,24 @@ export function useOmniboxCatalog({
     feedbackRef.current = notice
     setFeedback(notice)
   }, [globalNotice])
-  const close = useCallback(() => {
-    openRef.current = false
-    const last = feedbackRef.current
+  const runFeedbackAction = useCallback(async () => {
+    const notice = feedbackRef.current
+    if (!notice?.action) return
     feedbackRef.current = null
-    // Keep the pending archive undo available after the palette closes.
-    if (last?.action) globalNotice(last)
+    setFeedback(null)
+    try {
+      await notice.action.onAction()
+    } catch (err) {
+      showFeedback({
+        type: 'notification', level: 'error',
+        title: t('shell.toast.actionFailedTitle', { action: notice.action.label }), body: errorText(err),
+      })
+    }
+  }, [showFeedback, t])
+  const close = useCallback(() => {
+    releaseFeedback()
     onClose()
-  }, [globalNotice, onClose])
+  }, [releaseFeedback, onClose])
   const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
   const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, activePanel, rightOpen)
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
@@ -442,7 +460,7 @@ export function useOmniboxCatalog({
   }, [])
 
   return {
-    close, feedback, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
+    close, feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
     activeConversation, scopedPluginCommands, invokePluginCommand,
     parsed: view.parsed, effectiveScope: view.effectiveScope, effectiveContextOnly: view.effectiveContextOnly,
     sections: view.sections, rows: view.rows, scopeCounts: view.scopeCounts, activityHighestTone,
