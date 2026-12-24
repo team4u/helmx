@@ -445,11 +445,8 @@ export class NotesWorkspaceStore {
   }
 
   captureReadViewport?: () => NoteViewportSnapshot | null
-  private watchStarted = false
 
   watchVault(vault: string, signal: AbortSignal): void {
-    let first = !this.watchStarted
-    this.watchStarted = true
     if (!this.host.ctx.requestChannelTicket) {
       this.setState({ watchError: resolveLocalizedText(NOTES_COPY.watchUnsupported, this.host.locale) })
       return
@@ -458,7 +455,6 @@ export class NotesWorkspaceStore {
     subscribeNotesWatch(this.host.ctx, vault, signal, (change, refreshIndex) => {
       if (signal.aborted) return
       if (change instanceof Error) {
-        first = false
         this.setState({ watchError: `${resolveLocalizedText(NOTES_COPY.watchFailed, this.host.locale)} ${change.message}` })
         return
       }
@@ -469,11 +465,11 @@ export class NotesWorkspaceStore {
       }
       const session = this.state.document
       if (session?.vaultId === vault && this.host.activeVaultId === vault) {
-        const affected = ready ? !first || !!session.error : change.overflow || change.paths.some((path) =>
+        // The initial read may have completed before coverage was established.
+        const affected = ready || change.overflow || change.paths.some((path) =>
           path === '' || session.path === path || session.path.startsWith(`${path.replace(/\/$/, '')}/`))
         if (affected) this.recheckDocument()
       }
-      first = false
     })
   }
 

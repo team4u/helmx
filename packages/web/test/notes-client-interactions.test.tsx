@@ -428,15 +428,19 @@ describe('notes-client-interactions', () => {
         assert.deepEqual(socket.sent, [{ type: 'auth', ticket: 'test-ticket' }])
         await socket.frame({ type: 'ok' })
         assert.equal(socket.closed, false)
-        const count = calls('read').length
+        mem.noteStore[path] = makeNoteFixture(path, 'Vault Overview', 'Saved before coverage.', { sha256: 'live-0' })
         await socket.frame({ type: 'ready', mode: 'native' })
+        assert.match(stageHost.textContent!, /Saved before coverage/)
+        const count = calls('read').length
         const firstIndex = calls('index').length
         const peer = createHarness({ locale: 'en', observeHost: true, onAction: mem.onAction, requestChannelTicket: ticket })
         const second = await peer.mount({ path: 'topics/linked.md' })
         try {
           assert.equal(sockets.length, 1)
+          const reads = () => peer.logs.actions.filter(a => a.actionId === 'read' && a.input['live'] === true).length
+          const beforeChange = reads()
           await socket.frame({ type: 'changed', paths: ['topics/linked.md'], tree: true, overflow: false })
-          assert.equal(peer.logs.actions.filter((a) => a.actionId === 'read' && a.input['live'] === true).length, 1)
+          assert.equal(reads(), beforeChange + 1)
           assert.equal(calls('index').length, firstIndex + 1)
           assert.equal(peer.logs.actions.filter((a) => a.actionId === 'index' && a.input['live'] === true).length, 0)
         } finally { second.unmount() }
