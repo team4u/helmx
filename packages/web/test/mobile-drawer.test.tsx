@@ -398,6 +398,19 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     await waitForCondition(() => taskView.querySelector('[data-task-range="open"]') !== null)
     assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="activity"]') === null && taskView.querySelector('.task-view-items') !== null)
 
+    const body = taskView.querySelector<HTMLElement>('.task-open') ?? taskView.querySelector<HTMLElement>('.task-view-items')!
+    const swipe = async (node: HTMLElement, x: number, y: number) => {
+      await actTouch(node, 'touchstart', [{ clientX: 180, clientY: 260 }])
+      await actTouch(node, 'touchmove', [{ clientX: x, clientY: y }])
+      await actTouch(node, 'touchend', [{ clientX: x, clientY: y }])
+    }
+    await swipe(body, 213, 401)
+    assert.ok(taskView.querySelector('[data-task-range="open"]'))
+    await swipe(body, 300, 262)
+    assert.ok(taskView.querySelector('[data-task-range="activity"]'))
+    await swipe(taskView.querySelector<HTMLElement>('.task-view-items')!, 62, 259)
+    assert.ok(taskView.querySelector('[data-task-range="open"]') && getTaskView() === taskView)
+
     // Esc 关闭任务视图并把焦点还给底栏「标签页」触发按钮
     await actKey(taskView, 'Escape')
     await waitForCondition(() => getTaskView() === null && document.activeElement === navTabsBtn)

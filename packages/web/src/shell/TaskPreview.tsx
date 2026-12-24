@@ -82,7 +82,7 @@ function ConversationPreview({ id, fallback }: { id: number; fallback?: string }
     t(tone === 'blocked' ? 'status.awaitingApproval' : tone === 'failed' ? 'status.failed' : tone === 'done' ? 'status.completed' : tone === 'working' ? 'status.running' : 'status.idle')
   const waitReason = ask ? resolveLocalizedText(ask.title, locale) : summary.doing
   const activity = selectConversationActivity(turn, live)
-  const excerpt = summary.doing || fallback
+  const excerpt = summary.doing || (!working && !compacting ? fallback : undefined)
   return (
     <div className="task-preview-conversation">
       <div className="task-preview-status">

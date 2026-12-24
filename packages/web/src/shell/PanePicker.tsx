@@ -132,11 +132,11 @@ export function PanePicker({ initial, single, onConfirm, onClose }: PanePickerPr
   )
 }
 
-export function PaneTargetMenuItems({ actions, target, onAction }: { actions: PaneActions; target: RightStageFrame; onAction: (run: () => void) => void }) {
+export function PaneTargetMenuItems({ actions, target, onAction, onPick }: { onPick?: PaneActions['pick']; actions: PaneActions; target: RightStageFrame; onAction: (run: () => void) => void }) {
   const { locale } = useWebLocale()
   return (
     <>
-      <DropdownMenuItem icon="layout-grid" onSelect={() => onAction(() => actions.pick([target]))}>
+      <DropdownMenuItem icon="layout-grid" onSelect={() => onPick ? onPick([target]) : onAction(() => actions.pick([target]))}>
         {paneLabel(locale, 'chooseTabs')}
       </DropdownMenuItem>
       {actions.groups.map((group) => (

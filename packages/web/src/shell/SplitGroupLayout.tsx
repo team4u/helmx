@@ -226,18 +226,20 @@ export function SplitGroupLayout({
               <TabCountButton ref={switcherTriggerRef} count={panes.length} ariaLabel={labels.switchPane} title={labels.switchPane}
                 aria-haspopup="dialog" aria-expanded={switcherOpen} data-state={switcherOpen ? 'open' : undefined} onClick={() => setSwitcherOpen(true)} />
             )}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild><IconButton icon={layouts[layout]} size="sm" label={labels.groupMenu} /></DropdownMenuTrigger>
-              <DropdownMenuContent portalled>
-                {layoutModes.map((mode) => (
-                  <DropdownMenuItem key={mode} icon={layouts[mode]} role="menuitemradio" aria-checked={layout === mode}
-                    checked={layout === mode} onSelect={() => onLayout(mode)}>{labels.layouts[mode]}</DropdownMenuItem>
-                ))}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem icon="edit" onSelect={onRename}>{labels.rename}</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <IconButton icon="plus" size="sm" label={labels.add} onClick={onAdd} />
+            {narrow ? <IconButton icon="edit" size="sm" label={labels.rename} onClick={onRename} /> : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild><IconButton icon={layouts[layout]} size="sm" label={labels.groupMenu} /></DropdownMenuTrigger>
+                <DropdownMenuContent portalled>
+                  {layoutModes.map((mode) => (
+                    <DropdownMenuItem key={mode} icon={layouts[mode]} role="menuitemradio" aria-checked={layout === mode}
+                      checked={layout === mode} onSelect={() => onLayout(mode)}>{labels.layouts[mode]}</DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem icon="edit" onSelect={onRename}>{labels.rename}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {!narrow && <IconButton icon="plus" size="sm" label={labels.add} onClick={onAdd} />}
           </>
         )}
       />
@@ -322,10 +324,10 @@ export function SplitGroupLayout({
                         label={isMaximized ? labels.restore : labels.maximize} onClick={() => onMaximize(isMaximized ? undefined : pane.id)} />
                     )}
                     <DropdownMenu>
-                      <DropdownMenuTrigger asChild><IconButton icon="layout-grid" size="sm" label={labels.paneMenu} /></DropdownMenuTrigger>
+                      <DropdownMenuTrigger asChild><IconButton icon={narrow ? 'more' : 'layout-grid'} size="sm" label={labels.paneMenu} /></DropdownMenuTrigger>
                       <DropdownMenuContent portalled>
                         {promote && <DropdownMenuItem icon="arrow-left" onSelect={promote}>{labels.promote}</DropdownMenuItem>}
-                        <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(pane.id)}>{labels.replace}</DropdownMenuItem>
+                        {!narrow && <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(pane.id)}>{labels.replace}</DropdownMenuItem>}
                         {pane.canMoveToTab && <DropdownMenuItem icon="arrow-up-right" onSelect={() => onMoveToTab(pane.id)}>{labels.moveToTab}</DropdownMenuItem>}
                         {!narrow && onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{paneLabel(locale, 'float')}</DropdownMenuItem>}
                         <DropdownMenuSeparator />

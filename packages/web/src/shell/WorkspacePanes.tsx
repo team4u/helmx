@@ -12,6 +12,8 @@ import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrim
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { PageFrame, FloatedPageNotice } from './PageFrame.js'
 import { PanePicker } from './PanePicker.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { PaneActionsContext } from './pane-actions.js'
 import { PaneHostContext, usePaneHost } from './pane-host.js'
 import { SplitGroupLayout } from './SplitGroupLayout.js'
@@ -165,6 +167,7 @@ function FloatingPages({ workspace }: { workspace: PaneWorkspace }) {
 
 export function WorkspacePanes({ children }: { children: ReactNode }) {
   const workspace = usePaneWorkspace()
+  const narrow = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const { paneActions, host, picker, setPicker, confirmPick, renameId, setRenameId, releaseFocus, update } = workspace
   const rename = paneActions.groups.find((g) => g.id === renameId)
   const isFloating = workspace.current?.id.startsWith('float:')
@@ -180,7 +183,7 @@ export function WorkspacePanes({ children }: { children: ReactNode }) {
       document.removeEventListener('focusin', release, true)
     }
   }, [isFloating, releaseFocus])
-  return <PaneActionsContext.Provider value={paneActions}>
+  return <PaneActionsContext.Provider value={narrow ? null : paneActions}>
     <PaneHostContext.Provider value={host}>
       <WorkspaceContext.Provider value={workspace}>
         {children}

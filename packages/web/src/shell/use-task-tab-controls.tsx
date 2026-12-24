@@ -1,5 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { DropdownMenuItem, DropdownMenuSeparator, type TabStripItem, type TabSwitcherGroup } from '@helmx/ui'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
@@ -14,7 +16,7 @@ import {
 } from '../lib/store-context.js'
 import { isSameResolvedTarget } from '../lib/types.js'
 import { PaneTargetMenuItems } from './PanePicker.js'
-import { isPaneGroupTab, paneLabel, PaneActionsContext, splitPaneTargets, workspacePaneTarget } from './pane-actions.js'
+import { type PaneActions, isPaneGroupTab, paneLabel, PaneActionsContext, splitPaneTargets, workspacePaneTarget } from './pane-actions.js'
 import {
   buildWorkspaceTabGroups,
   resolveWorkspaceTabGroupedSubtitle,
@@ -22,7 +24,8 @@ import {
   type WorkspaceTabsCatalog,
 } from './workspace-tabs-model.js'
 
-export function useTaskTabControls({ onClose, afterClose }: {
+export function useTaskTabControls({ onClose, afterClose, onPick }: {
+  onPick?: PaneActions['pick']
   onClose: () => void
   afterClose: (run: () => void) => void
 }): {
@@ -41,7 +44,9 @@ export function useTaskTabControls({ onClose, afterClose }: {
   const { profiles } = useProfilesSlice()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
-  const paneActions = useContext(PaneActionsContext)
+  const narrow = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const available = useContext(PaneActionsContext)
+  const paneActions = narrow ? null : available
   const pendingCloseKeysRef = useRef<Set<string> | null>(null)
   const { tabs, activeKey } = workspaceTabs.strip
   const tabCount = tabs.length
@@ -135,8 +140,8 @@ export function useTaskTabControls({ onClose, afterClose }: {
     () => paneActions && rightOpen ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryConversationId) : [],
     [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryConversationId],
   )
-  const canMoveActiveToRight = !groupActive && activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
-  const canExpandCollapsedRight = !groupActive && !rightOpen && rightStage.tabs.length > 0
+  const canMoveActiveToRight = !narrow && !groupActive && activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
+  const canExpandCollapsedRight = !narrow && !groupActive && !rightOpen && rightStage.tabs.length > 0
 
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
@@ -147,9 +152,9 @@ export function useTaskTabControls({ onClose, afterClose }: {
     }
     return (
       <>
-        {paneActions && paneTarget && <PaneTargetMenuItems actions={paneActions} target={paneTarget} onAction={afterClose} />}
+        {paneActions && paneTarget && <PaneTargetMenuItems actions={paneActions} target={paneTarget} onAction={afterClose} onPick={onPick} />}
         {paneActions && !paneTarget && (
-          <DropdownMenuItem icon={activeGroup ? 'plus' : 'layout-grid'} onSelect={() => afterClose(() => paneActions.pick([], activeGroup?.id))}>
+          <DropdownMenuItem icon={activeGroup ? 'plus' : 'layout-grid'} onSelect={() => (onPick ?? paneActions.pick)([], activeGroup?.id)}>
             {paneLabel(locale, activeGroup ? 'add' : 'chooseTabs')}
           </DropdownMenuItem>
         )}
@@ -179,7 +184,7 @@ export function useTaskTabControls({ onClose, afterClose }: {
         {hasClosableAll && <DropdownMenuItem onSelect={closeAnd(actions.closeAllWorkspaceTabs)}>{t('shell.tabs.closeAll')}</DropdownMenuItem>}
       </>
     )
-  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, afterClose, onClose, t, locale, paneActions, paneTarget, convertTargets, activeGroup])
+  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, afterClose, onPick, onClose, t, locale, paneActions, paneTarget, convertTargets, activeGroup])
 
   return { groups, menuItems, closeTab, subtitle }
 }

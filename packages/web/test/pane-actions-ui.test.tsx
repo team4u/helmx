@@ -9,6 +9,7 @@ import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.
 
 ensureHappyDom()
 const { withStoreRoot } = await import('./helpers/host-store.js')
+const { TaskView } = await import('../src/shell/TaskView.js')
 const { PanePicker } = await import('../src/shell/PanePicker.js')
 const { PaneActionsContext, isPaneTarget } = await import('../src/shell/pane-actions.js')
 const { SplitOpenMenu } = await import('../src/shell/SplitOpenMenu.js')
@@ -147,7 +148,7 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
   } finally { store.dispose(); media.restore() }
 })
 
-test('mobile task view opens the preselected pane picker after dismissing the view', async () => {
+test('narrow task view keeps tab controls and hides split creation', async () => {
   const media = mockMatchMedia((query) => query.includes('max-width'))
   const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1)] })
   const actions = makePaneActions()
@@ -158,12 +159,37 @@ test('mobile task view opens the preselected pane picker after dismissing the vi
   try {
     await withStoreRoot(store, <PaneActionsContext.Provider value={actions}><Switcher /></PaneActionsContext.Provider>, async () => {
       const taskView = mustQuery<HTMLElement>(document, '.task-view')
-      const more = mustQuery(taskView, '.task-tabs-menu')
-      await openMenu(more)
+      assert.ok(taskView.querySelector('.task-more, .task-float') === null)
+      await openMenu(mustQuery(taskView, '.task-tabs-menu'))
+      assert.ok(menuItem('Grid view'))
+      assert.ok(!document.querySelector('[role="menu"]')?.textContent?.includes('Tile multiple tabs'))
+    }, { tooltip: true })
+  } finally { store.dispose(); media.restore() }
+})
+
+test('canceling a preselected picker returns to the same task view and preserves the active tab', async () => {
+  const media = mockMatchMedia(() => false)
+  const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1)] })
+  const actions = makePaneActions()
+  function Switcher() {
+    const [open, setOpen] = useState(true)
+    return open && <TaskView inline initialScope="open" onClose={() => setOpen(false)} />
+  }
+  try {
+    await withStoreRoot(store, <PaneActionsContext.Provider value={actions}><Switcher /></PaneActionsContext.Provider>, async () => {
+      const taskView = mustQuery<HTMLElement>(document, '.task-view')
+      const key = store.getWorkspaceTabs().strip.activeKey
+      const search = mustQuery<HTMLInputElement>(taskView, '.task-toolbar input')
+      await actType(search, 'Topic')
+      await openMenu(mustQuery(taskView, '.task-tabs-menu'))
       await actClick(menuItem('Tile multiple tabs…'))
-      await waitForCondition(() => actions.pick.mock.calls.length === 1)
-      assert.ok(!document.querySelector('.task-view'))
-      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
+      await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 2)
+      await actClick(buttonByText(document, 'Cancel'))
+      await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
+      assert.ok(document.querySelector('.task-view') === taskView)
+      assert.equal(search.value, 'Topic')
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, key)
+      assert.equal(actions.create.mock.calls.length, 0)
     }, { tooltip: true })
   } finally { store.dispose(); media.restore() }
 })

@@ -179,6 +179,15 @@ describe('mobile-workspace-tabs', () => {
     for (const scope of ['Activity', 'Open']) {
       assert.ok([...switcher.querySelectorAll('button')].some((button) => button.textContent?.includes(scope)))
     }
+    const range = () => switcher.querySelector<HTMLElement>('.task-view-items')!
+    assert.equal(range().dataset.layout, 'list')
+    await openMenuAndClick(switcher.querySelector('.task-tabs-menu'), 'Grid view', { scope: document, exact: true })
+    assert.equal(range().dataset.layout, 'grid')
+    for (const value of ['activity', 'open']) {
+      await clickAndFlush(switcher.querySelector<HTMLElement>(`[data-task-scope="${value}"]`)!)
+      assert.equal(range().dataset.taskRange, value)
+      assert.equal(range().dataset.layout, 'grid')
+    }
     const getRowKeys = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>('.task-card[data-tab-key]')].map((el) => el.getAttribute('data-tab-key'))
     assert.deepEqual(getRowKeys(switcher), ['c/1', 'c/2', 'c/3'])
 
@@ -374,7 +383,8 @@ describe('mobile-workspace-tabs', () => {
     await flushMacrotask(0)
     const menuItems = queryAllByRole<HTMLElement>(document, 'menuitem')
     const labels = menuItems.map((el) => el.textContent?.trim())
-    for (const label of ['Move to right panel', 'Reopen closed tab', 'Close others', 'Close all']) assert.ok(labels.includes(label))
+    assert.ok(!labels.includes('Move to right panel'))
+    for (const label of ['Reopen closed tab', 'Close others', 'Close all']) assert.ok(labels.includes(label))
     assert.ok(menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')))
 
     await clickAndFlush(menuItems[labels.indexOf('Reopen closed tab')]!)
