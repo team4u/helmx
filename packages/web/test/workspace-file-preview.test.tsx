@@ -330,9 +330,10 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     await withObjectUrlShim(async (shim) => {
       await withFetchStub(async (input) => {
         const url = String(input)
-        if (url.includes('path=docs%2Fguide.md')) return new Response(new Blob(['# Guide\n\n## Section A\n\nSee [API](./api.md#L3) and [Root](../README.md)'], { type: 'text/markdown' }), { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
+        if (url.includes('path=docs%2Fguide.md')) return new Response(new Blob(['# Guide\n\n## Section A\n\nSee [API](./api.md#L3), [Root](../README.md) and [Missing](./missing.md)'], { type: 'text/markdown' }), { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
         if (url.includes('path=docs%2Fapi.md') || url.includes('path=README.md')) return new Response(new Blob(['# Target\n'], { type: 'text/markdown' }), { status: 200 })
         if (url.includes('path=src%2Findex.ts')) return new Response(new Blob(['line 1\nline 2\nline 3\nline 4\n'], { type: 'application/octet-stream' }), { status: 200 })
+        if (url.includes('path=docs%2Fmissing.md')) return jsonOk({ error: { code: 'not_found', message: 'Linked file missing' } }, 404)
         if (url.includes('path=missing.txt')) return jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404)
         if (url.includes('path=CHANGELOG.md')) return new Response('# Changelog\n\n## v0.6.0\n\n#\n\n#### Details\n\nRelease notes.\n', { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
         return new Response('not found', { status: 404 })
@@ -346,6 +347,9 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await clickAndFlush(getByRole(document, 'button', { name: 'API', selector: 'button.attachment-chip' }))
           await clickAndFlush(getByRole(document, 'button', { name: 'Root', selector: 'button.attachment-chip' }))
           assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 3, path: 'docs/api.md', startLine: 3 }, { kind: 'workspace-file', conversationId: 3, path: 'README.md' }])
+          await clickAndFlush(getByRole(document, 'button', { name: 'Missing', selector: 'button.attachment-chip' }))
+          assert.match(document.querySelector('[role="dialog"] [role="alert"]')?.textContent ?? '', /Linked file missing/)
+          assert.deepEqual([closes, opened.length, store.getNotices().length], [0, 2, 0])
 
           await clickAndFlush(document.querySelector<HTMLButtonElement>('button[aria-label*="Markdown outline"]'))
           assert.ok(document.querySelector('.conversation-outline-popover') !== null)
@@ -487,7 +491,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       })
     })
 
-    // Background error keeps body + warn stale badge; manual error notifies; recovery clears badge
+    // Background failures keep the stale preview. Manual refresh reports its result in the preview.
     await withObjectUrlShim(async () => {
       let failNext = false
       let content = '# Stable Doc\n\nOriginal paragraph'
@@ -500,11 +504,42 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await actEvent(window, new Event('focus')); await flush()
           assert.ok(/Stable Doc/.test(document.body.textContent ?? '') && /Sync failed/.test(document.body.textContent ?? '') && store.getNotices().length === 0)
           await refreshViaMenu()
-          assert.ok(store.getNotices().length === 1 && /Temporarily missing/.test(store.getNotices()[0]!.body ?? ''))
+          assert.match(document.querySelector('[role="dialog"] [role="alert"]')?.textContent ?? '', /Temporarily missing/)
+          assert.deepEqual(store.getNotices(), [])
           failNext = false
           content = '# Recovered Doc\n\nFresh content'
           await refreshViaMenu()
           assert.ok(/Recovered Doc/.test(document.body.textContent ?? '') && !/Sync failed/.test(document.body.textContent ?? ''))
+          assert.equal(document.querySelector('[role="dialog"] [role="status"]')?.textContent, 'File refreshed')
+        })
+      })
+    })
+
+    // A successful retry learns the resolved path. It should still report against the original request.
+    await withObjectUrlShim(async () => {
+      const pendingDownload = deferred<Response>()
+      let available = false
+      let downloadStarted = false
+      await withFetchStub(async (input) => {
+        if (!String(input).includes('inline=1')) { downloadStarted = true; return pendingDownload.promise }
+        return available
+          ? new Response(new Blob(['# Recovered'], { type: 'text/markdown' }), {
+            status: 200, headers: { 'x-helmx-resolved-path': encodeURIComponent('/repo/missing.md') },
+          })
+          : jsonOk({ error: { code: 'not_found', message: 'Not found' } }, 404)
+      }, async () => {
+        const store = makeTestStore({ conversations: [conv(8, '/repo')] })
+        await withMountedRoot(previewModalEl(store, { conversationId: 8, path: 'missing.md', onClose: () => {}, inline: true }), async ({ rerender }) => {
+          await waitForCondition(() => document.querySelector('.preview-modal-error-row') !== null)
+          available = true
+          await clickAndFlush(document.querySelector('.preview-modal-error-row button'))
+          assert.equal(document.querySelector('[role="dialog"] [role="status"]')?.textContent, 'File refreshed')
+          await actClick(document.querySelector('button[aria-label="Download"]'))
+          assert.equal(downloadStarted, true)
+          await rerender(e(React.Fragment))
+          await act(async () => pendingDownload.resolve(jsonOk({ error: { code: 'io_error', message: 'Download failed late' } }, 500)))
+          await waitForCondition(() => store.getNotices().length === 1)
+          assert.equal(store.getNotices()[0]?.body, 'Download failed late')
         })
       })
     })

@@ -5,7 +5,7 @@
 import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import type { ReactNode, RefObject } from 'react'
 import {
-  Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
+  Button, Callout, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, IconButton, Input, ModalDialog, StatusLight,
   formatShortcutDisplay, isImeComposingEvent, type HelmxIconName,
 } from '@helmx/ui'
@@ -204,10 +204,10 @@ export function TerminalCloseConfirmDialog({
 
 export interface TerminalRenameModalProps {
   open: boolean; value: string; pending: boolean; inline?: boolean
-  onChange: (next: string) => void; onConfirm: () => void; onClose: () => void
+  error?: string | null; onChange: (next: string) => void; onConfirm: () => void; onClose: () => void
 }
 
-export function TerminalRenameModal({ open, value, pending, inline, onChange, onConfirm, onClose }: TerminalRenameModalProps): ReactNode {
+export function TerminalRenameModal({ open, value, pending, inline, error, onChange, onConfirm, onClose }: TerminalRenameModalProps): ReactNode {
   const t = usePluginTranslator()
   return (
     <ModalDialog
@@ -219,6 +219,7 @@ export function TerminalRenameModal({ open, value, pending, inline, onChange, on
         />
       }
     >
+      {error && <Callout tone="err"><span role="alert">{error}</span></Callout>}
       <Input
         value={value}
         placeholder={t(TERMINAL_COPY.renamePlaceholder)}

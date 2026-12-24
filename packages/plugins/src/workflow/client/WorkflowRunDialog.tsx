@@ -5,15 +5,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, Callout, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot,
-  DropdownMenuSeparator, DropdownMenuTrigger, Field, IconButton, Input, LoadingState, ModalDialog, isImeComposingEvent,
+  DropdownMenuSeparator, DropdownMenuTrigger, Field, IconButton, Input, LoadingState, ModalDialog, isImeComposingEvent, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import { COPY, actionFailedNotice, libRunsConvBadge, replayAcceptedNotice, replayMetaText, rerunAcceptedNotice, resumeInitiatedNotice } from './copy.js'
+import { COPY, actionFailedNotice, abortRequestedNotice, libRunsConvBadge, replayAcceptedNotice, replayMetaText, rerunAcceptedNotice, resumeInitiatedNotice, runDiscussionStartedNotice } from './copy.js'
 import { WorkflowTimingClock } from './ElapsedClock.js'
 import { AbortConfirmDialog, RetryableErrorCallout, StatusDot } from './ExecutionPrimitives.js'
 import { WorkflowRunDetail } from './WorkflowRunDetail.js'
-import { launchExistingWorkflowRun, useAsyncRequest, useConversationsById, useLatestRef, useT, useWorkflowAction, useWorkflowRunsSignal } from './hooks.js'
+import { launchExistingWorkflowRun, useAsyncRequest, useConversationsById, useLatestRef, useT, useWorkflowRunMutation, useWorkflowRunsSignal } from './hooks.js'
 import { buildExecutionTree, canReplayWorkflowRun, canResumeWorkflowRun, resolveRunDisplayName, resolveRunDisplayStatus, type ExecutionNode } from './models.js'
 import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowArgsInput, parseWorkflowRunResult } from './parsers.js'
 
@@ -38,9 +38,23 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     return parsed
   }, { key: runId, resetKey: runId })
 
+  const runView = useMemo(() => ({ runId }), [runId])
+  const activeRunView = useRef<typeof runView | null>(null)
+  useIsomorphicLayoutEffect(() => {
+    activeRunView.current = runView
+    return () => { activeRunView.current = null }
+  }, [runView])
+  const isCurrentRun = () => activeRunView.current === runView
+
+  const [runFeedback, setRunFeedback] = useState<{ runId: string; message: string; tone: 'info' | 'err' }>()
+  const reportFeedback = (message: string, tone: 'info' | 'err') => {
+    if (isCurrentRun()) setRunFeedback({ runId, message, tone })
+    else ctx.notify(message, tone === 'err' ? 'error' : 'info')
+  }
   const [discussPending, setDiscussPending] = useState(false), [discussError, setDiscussError] = useState<string | undefined>(undefined)
   const [abortOpen, setAbortOpen] = useState(false), [replayOpen, setReplayOpen] = useState(false)
   const [replayArgs, setReplayArgs] = useState(''), [replayError, setReplayError] = useState<string | undefined>(undefined)
+  const replayOpenRef = useLatestRef(replayOpen)
   useEffect(() => {
     setDiscussError(undefined)
     setAbortOpen(false)
@@ -71,7 +85,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     void ctxRef.current.callAction('mark_read', { runId }).catch(() => { if (ackedRef.current === runId) ackedRef.current = undefined })
   }, [hasUnread, runId, ctxRef])
 
-  const actionCtl = useWorkflowAction((id) => (id === 'abort' ? COPY.abort : id === 'run' ? COPY.run : COPY.resume))
+  const actionCtl = useWorkflowRunMutation(true)
   const ownerConvId = displayRun?.conversationId ?? displayRun?.carrierConversationId
 
   const { childrenByNodeId, descendantNodes } = useMemo(() => {
@@ -88,21 +102,39 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
 
   const handleAbort = () => {
     if (!displayRun) return
+    setRunFeedback(undefined)
     void actionCtl.run('abort', { runId: displayRun.id }, {
       key: `abort:${displayRun.id}`,
-      onSuccess: (raw) => { const u = parseWorkflowRunResult(raw); if (u) runReq.setData(u); else runReq.reload(true); onMutated?.() },
+      onError: (message) => reportFeedback(message, 'err'),
+      onSuccess: (raw) => {
+        onMutated?.()
+        if (!isCurrentRun()) return ctx.notify(abortRequestedNotice(displayRun.id, locale), 'info')
+        const updated = parseWorkflowRunResult(raw)
+        if (updated?.id === runId) runReq.setData(updated)
+        else runReq.reload(true)
+      },
     })
   }
-  const runFromCurrent = (kind: 'resume' | 'rerun', fmt: (id: string | undefined, l: typeof locale) => string) => {
+  const finishLaunch = (raw: unknown, format: typeof rerunAcceptedNotice, closeReplay = false) => {
+    const nextId = parseWorkflowRunResult(raw)?.id
+    const message = format(nextId, locale)
+    onMutated?.()
+    if (!isCurrentRun()) return ctx.notify(message, 'info')
+    if (closeReplay) {
+      setReplayOpen(false)
+      setReplayArgs('')
+      setReplayError(undefined)
+    }
+    setRunFeedback({ runId: onSelectRun && nextId ? nextId : runId, message, tone: 'info' })
+    if (nextId !== undefined) onSelectRun?.(nextId)
+  }
+  const runFromCurrent = (kind: 'resume' | 'rerun', format: typeof rerunAcceptedNotice) => {
     if (!displayRun) return
+    setRunFeedback(undefined)
     launchExistingWorkflowRun(actionCtl, {
       run: displayRun, kind,
-      onSuccess: (_id, raw) => {
-        const next = parseWorkflowRunResult(raw)
-        if (displayRun.conversationId !== undefined) ctx.notify(fmt(next?.id, locale), 'info')
-        onMutated?.()
-        if (next !== undefined) onSelectRun?.(next.id)
-      },
+      onError: (message) => reportFeedback(message, 'err'),
+      onSuccess: (_id, raw) => finishLaunch(raw, format),
     })
   }
   const handleReplaySubmit = () => {
@@ -110,18 +142,14 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
     const parsed = parseWorkflowArgsInput(replayArgs, locale)
     if (!parsed.ok) return setReplayError(parsed.error)
     setReplayError(undefined)
+    setRunFeedback(undefined)
     launchExistingWorkflowRun(actionCtl, {
       run: displayRun, kind: 'replay', args: parsed.args,
-      onSuccess: (_id, raw) => {
-        const replayed = parseWorkflowRunResult(raw)
-        if (displayRun.conversationId !== undefined && replayed !== undefined) ctx.notify(replayAcceptedNotice(replayed.id, locale), 'info')
-        setReplayOpen(false)
-        setReplayArgs('')
-        setReplayError(undefined)
-        onMutated?.()
-        if (replayed !== undefined) onSelectRun?.(replayed.id)
+      onSuccess: (_id, raw) => finishLaunch(raw, replayAcceptedNotice, true),
+      onError: (message) => {
+        if (isCurrentRun() && replayOpenRef.current) setReplayError(message)
+        else reportFeedback(message, 'err')
       },
-      onError: setReplayError,
     })
   }
   const handleDiscuss = async () => {
@@ -134,10 +162,13 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
       }, { pluginId: 'core:conversations' }))
       if (createdId === undefined) throw new Error('core:conversations.create returned invalid conversation payload')
       await ctx.callAction('send', { conversationId: createdId, text: buildDiscussRunPrompt(displayRun, locale) }, { pluginId: 'core:conversations' })
-      ctx.openScreen(`conversation:${createdId}`)
+      if (isCurrentRun()) ctx.openScreen(`conversation:${createdId}`)
+      else ctx.notify(runDiscussionStartedNotice(createdId, locale), 'info')
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      setDiscussError(actionFailedNotice(t(COPY.runDrawerDiscuss), msg, locale))
+      const message = actionFailedNotice(t(COPY.runDrawerDiscuss), msg, locale)
+      if (isCurrentRun()) setDiscussError(message)
+      else ctx.notify(message, 'error')
     } finally { setDiscussPending(false) }
   }
 
@@ -173,6 +204,9 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
             <StatusDot size="sm" status={headerStatus} ariaOnly />
           </>
         }
+        toolbar={runFeedback?.runId === runId ? (
+          <Callout tone={runFeedback.tone}><span role={runFeedback.tone === 'err' ? 'alert' : 'status'}>{runFeedback.message}</span></Callout>
+        ) : undefined}
         footer={displayRun?.status === 'running' ? (
           <>
             <Button variant="danger" size="sm" icon="square" pending={actionCtl.pendingKey === `abort:${displayRun.id}`} disabled={actionCtl.pending} onClick={() => setAbortOpen(true)}>{t(COPY.abort)}</Button>
@@ -212,6 +246,7 @@ export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelect
               onRequestInspect={() => runReq.reload(true)} onRetryInspect={() => runReq.reload(true)}
               hasResult={displayRun.result !== undefined || displayRun.hasResult === true} hasResolvedResult={displayRun.result !== undefined}
               resolvedResult={displayRun.result} collapsibleResult={false} drawerMode showPhasesHeading
+              onActionFeedback={reportFeedback}
               onOpenWorkflow={onOpenWorkflow} onOpenPreset={onOpenPreset} onSelectRun={onSelectRun}
             />
           </div>

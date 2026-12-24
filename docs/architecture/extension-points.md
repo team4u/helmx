@@ -159,7 +159,7 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `ComposerScopeProps` (`conversation`, `composer`) | `required` | 会话输入区上方（`AskDock` 之上）停靠托盘（如 `builtin:steps`、`builtin:plan`、`builtin:workflow` / `builtin:swarm`） |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 多智能体总览卡片的扩展元信息条 |
-| `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
+| `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 
 ### 6.3 插件快捷键校验与待命态（Standby）功能对等
 

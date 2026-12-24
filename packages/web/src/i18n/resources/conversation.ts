@@ -407,6 +407,8 @@ export const conversationMessages = defineMessages({
   'conv.preview.referenceInComposerTitle': ['Reference in composer input', '引用到当前对话输入框'],
   'conv.preview.referencedNotice': ['Added reference to composer', '已引用到输入框'],
   'conv.preview.moreActions': ['More preview actions', '更多预览操作'],
+  'conv.preview.downloadStarted': ['Download started', '已开始下载'],
+  'conv.workspaceFile.refreshed': ['File refreshed', '文件已刷新'],
   'conv.preview.downloadWithSize': ['Download ({size})', '下载（{size}）'],
   'conv.preview.outsideCwdTextRefNotice': ['Inserted file path into composer (outside workspace cwd)', '文件在工作区外，已将路径插入输入框'],
   'conv.workspaceFile.previewAria': ['Workspace file preview: {path}', '工作区文件预览：{path}'],

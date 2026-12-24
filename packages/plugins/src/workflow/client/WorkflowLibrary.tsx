@@ -70,8 +70,8 @@ const seedDraft = (seed?: WorkflowRunSeed) => ({
   cwd: seed?.cwd ?? '', profileId: seed?.profileId ?? '', conversationId: seed?.conversationId !== undefined ? String(seed.conversationId) : '',
 })
 
-function WorkflowLibraryDialog({ item, initialRunSeed, inline, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset }: {
-  item: SavedWorkflowView; initialRunSeed?: WorkflowRunSeed; inline?: boolean; onClose: () => void
+function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onClose, onDeleted, onRunStarted, onOpenRun, onSaveAsPreset }: {
+  item: SavedWorkflowView; importNotice?: string; initialRunSeed?: WorkflowRunSeed; inline?: boolean; onClose: () => void
   onDeleted: () => void; onRunStarted: (run: WorkflowRunSummary | undefined) => void; onOpenRun: (run: WorkflowRunSummary) => void; onSaveAsPreset: (seed: PresetDraftSeed) => void
 }): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
@@ -186,6 +186,8 @@ function WorkflowLibraryDialog({ item, initialRunSeed, inline, onClose, onDelete
           </>
         }
       >
+        {importNotice && <Callout tone="ok"><span role="status">{importNotice}</span></Callout>}
+        {initialRunSeed?.argsRedacted && <Callout tone="warn"><span role="status">{t(COPY.runArgsRedactedNotice)}</span></Callout>}
         {item.metadataError ? <Callout tone="warn">{libMetadataErrorText(item.metadataError, locale)}</Callout> : null}
         {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
         <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : next === 'source' ? 'source' : 'run')}>
@@ -256,7 +258,7 @@ function WorkflowLibraryDialog({ item, initialRunSeed, inline, onClose, onDelete
 }
 
 export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactNode {
-  const ctx = usePluginContext(), { locale, t } = useT()
+  const { locale, t } = useT()
   const { items, error, loading, reload } = useWorkflowLibrary()
   const signal = useWorkflowRunsSignal(), presetsQuery = useWorkflowPresets(signal?.rev ?? 0)
   const { conversationsById } = useConversationsById()
@@ -272,10 +274,12 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const [cachedRunsById, setCachedRunsById] = useState<Record<string, WorkflowRunSummary>>({})
   const [presetDraftSeed, setPresetDraftSeed] = useState<PresetDraftSeed | undefined>(undefined)
+  const [newlySavedPreset, setNewlySavedPreset] = useState<WorkflowPresetView>()
   const [runDraftSeed, setRunDraftSeed] = useState<WorkflowRunSeed | undefined>(undefined)
   const runSeedNonce = useRef(0), importInputRef = useRef<HTMLInputElement | null>(null)
   const [confirmRunPreset, setConfirmRunPreset] = useState<WorkflowPresetView | undefined>(undefined)
   const [pendingOverwrite, setPendingOverwrite] = useState<{ script: string; name: string } | undefined>(undefined)
+  const [importedWorkflow, setImportedWorkflow] = useState<string | undefined>(undefined)
   const [localImportError, setLocalImportError] = useState<string | undefined>(undefined)
   const rawWfParam = props.params['wf']
   const rawConversationIdParam = props.params['conversationId']
@@ -291,14 +295,23 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
 
   const drawer = useScreenDialog({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
   const runDrawer = useScreenDialog({ param: 'run', hasItem: () => true, scope: props })
-  const presetDrawer = useScreenDialog({ param: 'preset', hasItem: (id) => id === NEW_PRESET_TOKEN || presetsQuery.presets === undefined || presetsQuery.presets.some((p) => p.id === id), scope: props })
+  const presetDrawer = useScreenDialog({ param: 'preset', hasItem: (id) => id === NEW_PRESET_TOKEN || id === newlySavedPreset?.id || presetsQuery.presets === undefined || presetsQuery.presets.some((p) => p.id === id), scope: props })
 
   // Strict single-active-drawer precedence: run > preset > definition.
   const selectedRunId = runDrawer.itemId
   const selectedPresetId = selectedRunId === undefined ? presetDrawer.itemId : undefined
   const isCreatingPreset = selectedPresetId === NEW_PRESET_TOKEN
-  const selectedPreset = selectedPresetId && !isCreatingPreset ? presetsQuery.presets?.find((p) => p.id === selectedPresetId) : undefined
+  const listedPreset = selectedPresetId && !isCreatingPreset ? presetsQuery.presets?.find((p) => p.id === selectedPresetId) : undefined
+  const selectedPreset = listedPreset ?? (selectedPresetId === newlySavedPreset?.id ? newlySavedPreset : undefined)
+  useEffect(() => {
+    if (newlySavedPreset && (listedPreset || (!isCreatingPreset && selectedPresetId !== newlySavedPreset.id))) setNewlySavedPreset(undefined)
+  }, [newlySavedPreset, listedPreset, isCreatingPreset, selectedPresetId])
   const selectedName = selectedRunId === undefined && selectedPresetId === undefined ? drawer.itemId : undefined
+  const previousSelectedWorkflow = useRef(selectedName)
+  useEffect(() => {
+    if (previousSelectedWorkflow.current === importedWorkflow && selectedName !== importedWorkflow) setImportedWorkflow(undefined)
+    previousSelectedWorkflow.current = selectedName
+  }, [selectedName, importedWorkflow])
   const selectedItem = selectedName !== undefined ? items?.find((i) => i.name === selectedName) : undefined
 
   const runsQuery = useWorkflowRunsQuery({
@@ -324,7 +337,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           void reload()
           return
         }
-        ctx.notify(libImportSavedNotice(parsed.workflow.name, locale), 'success')
+        setImportedWorkflow(parsed.workflow.name)
         void reload()
         void presetsQuery.reload()
         drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined, preset: undefined })
@@ -393,9 +406,8 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const execPreset = (p: WorkflowPresetView) => runQuick(`preset:${p.id}`, { preset: p.id }, () => void presetsQuery.reload())
 
   const extractRunSeed = (run: WorkflowRunSummary) => {
-    if (run.argsRedacted) ctx.notify(t(COPY.runArgsRedactedNotice), 'warning')
     const rawArgs = !run.argsRedacted ? asPlainRecord(run.args) : undefined
-    return { ...(run.nodeId ? { nodeId: run.nodeId } : {}), ...(run.cwd ? { cwd: run.cwd } : {}), ...(run.profileId ? { profileId: run.profileId } : {}), ...(rawArgs ? { args: rawArgs } : {}) }
+    return { ...(run.nodeId ? { nodeId: run.nodeId } : {}), ...(run.cwd ? { cwd: run.cwd } : {}), ...(run.profileId ? { profileId: run.profileId } : {}), ...(rawArgs ? { args: rawArgs } : {}), argsRedacted: run.argsRedacted }
   }
 
   const statusOptions = useMemo(() => [
@@ -571,7 +583,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       ) : null}
       {selectedItem ? (
         <WorkflowLibraryDialog
-          item={selectedItem} initialRunSeed={runDraftSeed ?? commandRunSeed} inline={props.inlineDialog}
+          item={selectedItem} importNotice={importedWorkflow === selectedItem.name ? libImportSavedNotice(selectedItem.name, locale) : undefined} initialRunSeed={runDraftSeed ?? commandRunSeed} inline={props.inlineDialog}
           onClose={() => { setRunDraftSeed(undefined); drawer.close() }}
           onDeleted={() => { void reload(); void presetsQuery.reload(); drawer.close() }}
           onRunStarted={(s) => { if (s) setCachedRunsById((p) => ({ ...p, [s.id]: s })); setRunDraftSeed(undefined); drawer.close() }}
@@ -582,7 +594,12 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         <WorkflowPresetDialog
           preset={selectedPreset} initialDraft={isCreatingPreset ? presetDraftSeed : undefined} savedWorkflows={items ?? []} inline={props.inlineDialog}
           onClose={() => { setPresetDraftSeed(undefined); presetDrawer.close() }}
-          onSaved={(saved) => { setPresetDraftSeed(undefined); void presetsQuery.reload(); presetDrawer.openItem(saved.id, clearOthers('preset')) }}
+          onSaved={(saved) => {
+            if (isCreatingPreset) setNewlySavedPreset(saved)
+            setPresetDraftSeed(undefined)
+            void presetsQuery.reload()
+            presetDrawer.openItem(saved.id, clearOthers('preset'))
+          }}
           onDeleted={() => { setPresetDraftSeed(undefined); void presetsQuery.reload(); presetDrawer.close() }}
           onOpenRun={openRun}
         />
@@ -598,7 +615,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             setRunDraftSeed({
               workflowName: run.savedName, mode: run.conversationId !== undefined ? 'conversation' : 'standalone',
               ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
-              ...extractRunSeed(run), ...(run.argsRedacted ? { argsRedacted: true } : {}), nonce: ++runSeedNonce.current,
+              ...extractRunSeed(run), nonce: ++runSeedNonce.current,
             })
             drawer.openItem(run.savedName, clearOthers('wf', true))
           }}

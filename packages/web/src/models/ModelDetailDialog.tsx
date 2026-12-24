@@ -3,7 +3,7 @@ import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, 
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, ConfirmDialog, ModalDialog, EmptyState, Field, HelperText,
-  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
+  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { notify, useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
@@ -30,10 +30,10 @@ export interface CustomGatewayCreateInput {
 }
 export interface ModelDetailDialogProps {
   provider: ProviderItem | null; isNewCustom?: boolean; existingProviderIds?: ReadonlyArray<string>
-  open: boolean; onClose: () => void; inline?: boolean; availableModels?: ModelDescriptor[]
+  initialSuccess?: string; open: boolean; onClose: () => void; inline?: boolean; availableModels?: ModelDescriptor[]
   onSave?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
-  onCreateCustomGateway?: (input: CustomGatewayCreateInput) => Promise<void> | void
-  onDeleteCustomGateway?: (providerId: string) => Promise<void> | void
+  onCreateCustomGateway?: (input: CustomGatewayCreateInput, isCurrent: () => boolean) => Promise<void> | void
+  onDeleteCustomGateway?: (providerId: string, isCurrent: () => boolean) => Promise<void> | void
   onTestConnection?: (providerId: string, baseUrl?: string) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
   /** Center-owned navigation (keeps split / right-stage panel semantics for in-center and cross-center jumps); falls back to raw `openTarget`. */
   navigate?: (target: ResolvedTarget) => void
@@ -48,11 +48,11 @@ type ProviderOpKind = 'test' | 'refresh' | 'del' | 'save' | 'default'
 type ProviderBusyFlag = 'testing' | 'refreshingCatalog' | 'deleting' | 'saving' | 'settingDefault'
 interface ProviderAsyncState {
   testing: boolean; refreshingCatalog: boolean; saving: boolean; deleting: boolean; settingDefault: boolean
-  testResult: ProviderTestResult | null; saveError: string | null
+  testResult: ProviderTestResult | null; saveError: string | null; success: string | null
 }
 const INITIAL_ASYNC: ProviderAsyncState = {
   testing: false, refreshingCatalog: false, saving: false, deleting: false, settingDefault: false,
-  testResult: null, saveError: null,
+  testResult: null, saveError: null, success: null,
 }
 
 const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): ProviderDraft =>
@@ -65,7 +65,7 @@ const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): Pr
       }
 
 export function ModelDetailDialog({
-  provider, isNewCustom = false, existingProviderIds = [], open, onClose, inline = false,
+  provider, isNewCustom = false, existingProviderIds = [], initialSuccess, open, onClose, inline = false,
   availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection, navigate,
 }: ModelDetailDialogProps): React.JSX.Element {
   const storeModels = useOptionalModels()
@@ -91,25 +91,31 @@ export function ModelDetailDialog({
   const hasUnsavedConnectionEdits = Boolean(!isNewCustom && provider && (draft.apiKey !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())))
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
+  useIsomorphicLayoutEffect(() => () => ops.invalidate(), [open, provider?.id, isNewCustom, ops])
   useEffect(() => {
-    ops.invalidate(); setConfirmDialog('none'); setAsyncState(INITIAL_ASYNC); setSubmitAttempted(false); setSelectedDefaultId('')
+    setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
     if (!open) return
     setDraft(toInitialDraft(providerRef.current, isNewCustom))
     setCatalogView({ filter: '', expanded: false })
-  }, [open, provider?.id, isNewCustom, ops])
+  }, [open, provider?.id, isNewCustom, initialSuccess, ops])
 
   const runOp = useCallback(async (
     kind: ProviderOpKind, busy: ProviderBusyFlag,
     task: (isCurrent: () => boolean) => Promise<void>, extra?: Partial<ProviderAsyncState>,
   ): Promise<boolean> => {
     const isCurrent = ops.begin(kind)
-    setAsyncState((p) => ({ ...p, ...extra, [busy]: true, saveError: null }))
+    setAsyncState((p) => ({ ...p, ...extra, [busy]: true, saveError: null, success: null }))
     let ok = false
     try { await task(isCurrent); ok = isCurrent() }
     catch (err) { if (isCurrent()) setAsyncState((p) => ({ ...p, saveError: errorText(err) })) }
     finally { if (isCurrent()) setAsyncState((p) => ({ ...p, [busy]: false })) }
     return ok
   }, [ops])
+
+  const reportSuccess = (isCurrent: () => boolean, message: string) => {
+    if (isCurrent()) setAsyncState((p) => ({ ...p, success: message }))
+    else notify(actions?.pushNotice, 'success', message)
+  }
 
   const patchDraft = (p: Partial<ProviderDraft>) => setDraft((prev) => ({ ...prev, ...p }))
   const setModelsEnabled = (ids: ReadonlySet<string> | null, enabled: boolean) =>
@@ -154,12 +160,12 @@ export function ModelDetailDialog({
     if (draftValidation.firstError !== null) { setAsyncState((p) => ({ ...p, saveError: draftValidation.firstError })); return false }
     if (isNewCustom) {
       if (!onCreateCustomGateway) return false
-      return runOp('save', 'saving', async () => {
+      return runOp('save', 'saving', async (isCurrent) => {
         await onCreateCustomGateway({
           id: draft.customId.trim().toLowerCase(), label: draft.customLabel.trim() || undefined,
           protocol: draft.customProtocol, baseUrl: draft.baseUrl.trim(),
           models: parseCustomModelIds(draft.customModelsText), apiKey: draft.apiKey.trim() || undefined,
-        })
+        }, isCurrent)
       })
     }
     if (!provider) return false
@@ -172,10 +178,9 @@ export function ModelDetailDialog({
         })
       } else if (draft.apiKey.trim()) {
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
-        if (!isCurrent()) return
         await actions?.refreshAssets?.()
-        if (isCurrent()) notify(actions?.pushNotice, 'success', t('models.notice.providerUpdated', { name: provider.name }))
-      }
+      } else return
+      reportSuccess(isCurrent, t('models.notice.providerUpdated', { name: (provider.custom && draft.customLabel.trim()) || provider.name || provider.id }))
     })
   }
 
@@ -183,17 +188,15 @@ export function ModelDetailDialog({
     if (!provider) return
     if (confirmDialog === 'gateway') {
       if (provider.custom !== true || !onDeleteCustomGateway) return
-      await runOp('del', 'deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id); if (isCurrent()) setConfirmDialog('none') })
+      await runOp('del', 'deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id, isCurrent); if (isCurrent()) setConfirmDialog('none') })
       return
     }
     await runOp('del', 'deleting', async (isCurrent) => {
       await coreRpc.call('credentials.delete', { id: provider.id })
-      if (!isCurrent()) return
-      patchDraft({ apiKey: '' })
+      if (isCurrent()) patchDraft({ apiKey: '' })
       await actions?.refreshAssets?.()
-      if (!isCurrent()) return
-      notify(actions?.pushNotice, 'success', t('models.notice.secretDeleted', { name: provider.name }))
-      setConfirmDialog('none')
+      reportSuccess(isCurrent, t('models.notice.secretDeleted', { name: provider.name }))
+      if (isCurrent()) setConfirmDialog('none')
     })
   }
 
@@ -201,12 +204,11 @@ export function ModelDetailDialog({
     if (!provider) return
     await runOp('refresh', 'refreshingCatalog', async (isCurrent) => {
       const res = await assetsApi.refreshModels([provider.id])
-      if (!isCurrent()) return
       await actions?.refreshAssets?.()
-      if (!isCurrent()) return
       const err = res.errors?.[provider.id]
-      if (err || res.aborted) setAsyncState((p) => ({ ...p, saveError: err || t('models.refresh.cancelled') }))
-      else notify(actions?.pushNotice, 'success', t('models.notice.catalogResynced', { name: provider.name }))
+      if (err || res.aborted) {
+        if (isCurrent()) setAsyncState((p) => ({ ...p, saveError: err || t('models.refresh.cancelled') }))
+      } else reportSuccess(isCurrent, t('models.notice.catalogResynced', { name: provider.name }))
     })
   }
 
@@ -252,6 +254,7 @@ export function ModelDetailDialog({
         footer={
           <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
             <div className="flex-1">
+              {asyncState.success && !asyncState.saveError && <StatusCallout tone="ok" role="status">{asyncState.success}</StatusCallout>}
               {asyncState.saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>}
             </div>
             <Button variant="primary" size="sm" icon="check" pending={asyncState.saving} onClick={handleSaveProvider} disabled={!isNewCustom && !provider}>
@@ -403,9 +406,8 @@ export function ModelDetailDialog({
                           <Button variant="secondary" size="sm" icon="check" pending={asyncState.settingDefault} disabled={!resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
                             onClick={() => void runOp('default', 'settingDefault', async (isCurrent) => {
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
-                              if (!isCurrent()) return
                               await actions?.refreshAssets?.()
-                              if (isCurrent()) notify(actions?.pushNotice, 'success', t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
+                              reportSuccess(isCurrent, t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
                             })}>
                             {t('models.drawer.setDefaultAction')}
                           </Button>

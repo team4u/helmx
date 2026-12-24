@@ -2,6 +2,7 @@
 import { workflowReference } from '../src/workflow/reference-model.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import type { ScreenProps } from '@helmx/protocol'
 import type { WorkflowPresetView, WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -593,7 +594,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
       }
       return undefined
     },
-  }, {}, async ({ h, props, ui }) => {
+  }, {}, async ({ h, props, ui, rerender }) => {
     const fileInput = ui.container.querySelector<HTMLInputElement>('input[type="file"].sr-only')!
     assert.ok(/\.js/.test(fileInput.accept) && /\.mjs/.test(fileInput.accept))
     let clicked = false
@@ -612,7 +613,10 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
 
     await act(async () => { await triggerFileInputChange(fileInput, { name: 'local-import.mjs', size: importedScript.length, text: async () => importedScript }) })
     assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'save')[1]?.input, props.params['wf'], props.params['tab']], [{ script: importedScript }, 'local-import', undefined])
-    assert.ok(h.log.notices.some((n) => n.tone === 'success' && n.message.includes('Imported workflow local-import')) && h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
+    await rerender()
+    assert.match(ui.container.querySelector('.wf-lib-dialog [role="status"]')?.textContent ?? '', /Imported workflow local-import/)
+    assert.deepEqual(h.log.notices, [])
+    assert.ok(h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
   }, { initialTicks: 1 })
 
   let rejectQuickRun = false
@@ -682,6 +686,37 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
   })
 })
 
+test('New preset stays open with save feedback while the preset list reloads', async () => {
+  const savedPreset = makeWfPreset('p_new', 'Nightly Audit', 'audit')
+  const slowList = deferred<{ presets: WorkflowPresetView[] }>()
+  let listCalls = 0
+  await mountLibrary({
+    onAction: (_plugin, action) => {
+      if (action === 'list') return { workflows: LIST_RAW.workflows.filter((wf) => wf.name === 'audit') }
+      if (action === 'preset_list') return ++listCalls === 1 ? { presets: [] } : slowList.promise
+      if (action === 'preset_save') return { created: true, preset: savedPreset }
+    },
+  }, { preset: '__new__' }, async ({ h, props, ui, rerender }) => {
+    const dialog = ui.container.querySelector('.wf-lib-dialog')!
+    await actSetValue(dialog.querySelector<HTMLInputElement>('input[placeholder="e.g. Deploy staging API"]')!, savedPreset.name)
+    await selectComboboxOption(ui.container, dialog.querySelector<HTMLElement>('[role="combobox"]')!, 'audit')
+    await actClick(exactButton(dialog, 'Save'))
+    assert.equal(props.params['preset'], savedPreset.id)
+    assert.equal(listCalls, 2)
+
+    const checkSavedDialog = () => {
+      const openDialog = ui.container.querySelector('.wf-lib-dialog')
+      assert.equal(openDialog?.querySelector('.helmx-modal-title')?.textContent, savedPreset.name)
+      assert.match(openDialog?.querySelector('[role="status"]')?.textContent ?? '', /Created preset "Nightly Audit"/)
+      assert.deepEqual(h.log.notices, [])
+    }
+    await rerender()
+    checkSavedDialog()
+    await act(async () => { slowList.resolve({ presets: [savedPreset] }) })
+    checkSavedDialog()
+  })
+})
+
 test('Workflow preset deletion failure remains visible on the Runs tab and can be retried', async () => {
   const preset = makeWfPreset('p_delete', 'Staging Deploy', 'release')
   let deleteCalls = 0
@@ -712,6 +747,59 @@ test('Workflow preset deletion failure remains visible on the Runs tab and can b
   })
 })
 
+test('Workflow run mutation settlement follows the originating window and run', async () => {
+  const related = makeWfRun('wf_related', 'Related run', { status: 'completed' })
+  const source = makeWfRun('wf_source', 'Source run', { status: 'completed', replayedFrom: related.id })
+  const fresh = makeWfRun('wf_fresh', 'Fresh run')
+  let pending = deferred<{ run: WorkflowRunSummary }>()
+  await mountLibrary({
+    onAction: (_plugin, action, input) => {
+      if (action === 'list') return LIST_RAW
+      if (action === 'preset_list') return { presets: [] }
+      if (action === 'run') return pending.promise
+      if (action === 'inspect') return { run: (input as { runId: string }).runId === related.id ? related : source }
+    },
+  }, { run: source.id }, async ({ h, props, ui, rerender }) => {
+    const clickRunButton = (text: string) => actClick(exactButton(ui.container.querySelector('.wf-run-dialog')!, text))
+    const switchToRelated = async () => {
+      await clickRunButton(related.id)
+      assert.equal(props.params['run'], related.id)
+      await rerender()
+    }
+    await clickRunButton('Re-run')
+    await switchToRelated()
+    await act(async () => { pending.reject(new Error('source run denied')) })
+    assert.match(h.log.notices.at(-1)?.message ?? '', /source run denied/)
+    assert.equal(h.log.notices.at(-1)?.tone, 'error')
+    assert.doesNotMatch(ui.container.querySelector('.wf-run-dialog')?.textContent ?? '', /source run denied/)
+
+    pending = deferred()
+    await rerender({ run: source.id })
+    await clickRunButton('Re-run')
+    await switchToRelated()
+    await act(async () => { pending.resolve({ run: fresh }) })
+    assert.equal(props.params['run'], related.id)
+    assert.deepEqual(h.log.notices.at(-1), { message: `Fresh re-run started (${fresh.id})`, tone: 'info' })
+
+    pending = deferred()
+    await rerender({ run: source.id })
+    await clickRunButton('Re-run')
+    await rerender({ run: undefined })
+    await rerender({ run: source.id })
+    await act(async () => { pending.reject(new Error('closed window denied')) })
+    assert.match(h.log.notices.at(-1)?.message ?? '', /closed window denied/)
+    assert.doesNotMatch(ui.container.querySelector('.wf-run-dialog')?.textContent ?? '', /closed window denied/)
+
+    pending = deferred()
+    await clickOverflowMenuItem(ui.container.querySelector('.wf-run-dialog')!, ui.container, 'More actions', 'Checkpoint replay')
+    await actClick(exactButton(ui.container, 'Start replay'))
+    await actClick(exactButton(ui.container, 'Cancel'))
+    await act(async () => { pending.reject(new Error('checkpoint denied')) })
+    assert.match(ui.container.querySelector('.wf-run-dialog [role="alert"]')?.textContent ?? '', /checkpoint denied/)
+    assert.equal(h.log.notices.length, 3)
+  })
+})
+
 test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置顶/改参重跑/同名覆盖确认）与 mark_read 边界', async () => {
   const normalRun = makeWfRun('wf_hist_1', 'Deploy Staging', { runtime: 'node', savedName: 'release', presetId: 'preset_stage', presetName: 'Deploy Staging', nodeId: 'gpu-1', cwd: '/srv/staging', status: 'completed', updatedAt: 1500, hasResult: true, result: { ok: true }, liveOutput: 'Pulling image...\nHealthy after 2 checks', args: { env: 'staging', tag: 'v1.2.3' } })
   const freshRerun = { ...normalRun, id: 'wf_fresh_2', status: 'running' as const, createdAt: 2000, updatedAt: 2000 }
@@ -738,6 +826,8 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.equal(rerunBtn.disabled, false)
     await actClick(rerunBtn)
     assert.deepEqual([h.log.actions.find((a) => a.actionId === 'run')?.input, props.params['run']], [{ rerunFromRunId: normalRun.id }, freshRerun.id])
+    await rerender()
+    assert.match(ui.container.querySelector('.wf-run-dialog [role="status"]')?.textContent ?? '', /Fresh re-run started/)
     assert.deepEqual(h.log.notices, [])
 
     await rerender({ run: normalRun.id, preset: undefined })

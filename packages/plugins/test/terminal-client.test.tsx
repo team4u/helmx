@@ -884,10 +884,27 @@ describe('builtin:terminal client frontend', () => {
             await actClick(pfBtns[0]!)
             const pfCall = harness.actionCalls.find((c) => c.pluginId === 'builtin:port-forward' && c.actionId === 'create')
             assert.deepEqual(pfCall && [(pfCall.input as { nodeId?: string }).nodeId, (pfCall.input as { listenPort?: number }).listenPort], ['gpu-1', 8080])
+            assert.match(container.querySelector('[role="dialog"] [role="status"]')?.textContent ?? '', /端口转发已就绪.*8080/)
+            assert.deepEqual(harness.notifications, [])
           }
         },
       )
     }
+
+    let closed = false
+    const pfConflict = createHarness({ locale: 'zh-CN', onAction: async () => { throw new Error('Port already in use') } })
+    await withMountedTerminal(
+      React.createElement(UrlExtractorDialog, { open: true, inline: true, terminal: remoteTerminal, urls: extracted, onClose: () => { closed = true } }),
+      pfConflict,
+      async ({ container }) => {
+        await actClick([...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('一键端口转发'))!)
+        assert.equal(closed, true)
+        assert.deepEqual(pfConflict.openScreenCalls, ['screen:builtin:port-forward/main'])
+        assert.equal(pfConflict.notifications.length, 1)
+        assert.equal(pfConflict.notifications[0]?.tone, 'warning')
+        assert.match(pfConflict.notifications[0]?.message ?? '', /Port already in use/)
+      },
+    )
   })
 
   test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; setTheme calls public clearTextureAtlas and refreshCanvas', async () => {

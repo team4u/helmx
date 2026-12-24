@@ -59,7 +59,7 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
         <TriggerDetailDialog
           cronJob={model.selectedCron} webhook={model.selectedWebhook} conversations={model.conversations} runs={model.selectedRuns}
           inline={props.inlineDialog} busy={actions.pending} pendingKey={actions.pendingKey} error={actions.error}
-          onTrigger={model.triggerNow} onClose={model.closeDialog} onRequestDelete={model.requestDelete}
+          notice={model.triggerNotice} onTrigger={(id) => model.triggerNow(id, true)} onClose={model.closeDialog} onRequestDelete={model.requestDelete}
         />
       )}
 

@@ -405,7 +405,7 @@ export interface SidebarProps {
   drawerOpen?: boolean
   sidebarRef?: RefObject<HTMLElement | null>
   portalContainer?: HTMLElement | null
-  toastPortalHost?: HTMLElement | null
+  onDrawerContent?: (node: HTMLElement | null) => void
   onCloseAutoFocus?: (event: Event) => void
   onContainerTabKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void
   onResizingChange?: (resizing: boolean) => void
@@ -417,7 +417,7 @@ export interface SidebarProps {
 
 export function Sidebar({
   onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, sidebarRef,
-  portalContainer, toastPortalHost, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
+  portalContainer, onDrawerContent, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
@@ -511,13 +511,10 @@ export function Sidebar({
     if (sidebarRef) (sidebarRef as MutableRefObject<HTMLElement | null>).current = node
   }, [sidebarRef])
 
-  // Reparent single persistent ToastOverlay host inside the open mobile drawer Dialog so toasts stay focusable.
   const assignMobileDrawerRef = useCallback((node: HTMLElement | null) => {
     assignSidebarRef(node)
-    if (!toastPortalHost) return
-    if (node) { if (toastPortalHost.parentElement !== node) node.appendChild(toastPortalHost) }
-    else if (portalContainer?.isConnected && toastPortalHost.parentElement !== portalContainer) portalContainer.appendChild(toastPortalHost)
-  }, [assignSidebarRef, toastPortalHost, portalContainer])
+    onDrawerContent?.(node)
+  }, [assignSidebarRef, onDrawerContent])
 
   const handleNavigate = onNavigateClose ?? onClose
   const openOverlay = onOpenOverlay ?? ((open: () => void) => open())

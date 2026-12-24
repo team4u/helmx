@@ -38,7 +38,9 @@ export function useRegisterFloatingLayer(ref: React.RefObject<HTMLElement | null
   }, [registry, ref])
 }
 
-const overlayStack = new Set<symbol>()
+interface OverlayEntry { content: HTMLElement | null }
+
+const overlayStack = new Set<OverlayEntry>()
 const overlayStackListeners = new Set<() => void>()
 
 export function subscribeOverlayStack(listener: () => void): () => void {
@@ -54,27 +56,43 @@ export function useHasOpenOverlay(): boolean {
   return React.useSyncExternalStore(subscribeOverlayStack, getHasOpenOverlaySnapshot, getHasOpenOverlayServerSnapshot)
 }
 
+function getTopOverlayContent(): HTMLElement | null | undefined {
+  const top = [...overlayStack].at(-1)
+  return top?.content
+}
+
+/** Undefined means no modal is open. Null means its content has yet to attach. */
+export function useTopOverlayContent(): HTMLElement | null | undefined {
+  return React.useSyncExternalStore(subscribeOverlayStack, getTopOverlayContent, () => undefined)
+}
+
 function notifyOverlayStack(): void {
   for (const listener of overlayStackListeners) listener()
 }
 
-export function useOverlayLayer(open: boolean): OverlayLayer | null {
-  const [id] = React.useState(() => Symbol('overlay-layer'))
-  const getSnapshot = React.useCallback(() => [...overlayStack].indexOf(id), [id])
+export function useOverlayLayer(open: boolean): readonly [OverlayLayer | null, (content: HTMLElement | null) => void] {
+  const [entry] = React.useState<OverlayEntry>(() => ({ content: null }))
+  const getSnapshot = React.useCallback(() => [...overlayStack].indexOf(entry), [entry])
   const index = React.useSyncExternalStore(subscribeOverlayStack, getSnapshot, () => -1)
+  const setContent = React.useCallback((content: HTMLElement | null) => {
+    if (entry.content === content) return
+    entry.content = content
+    if (overlayStack.has(entry)) notifyOverlayStack()
+  }, [entry])
 
   useIsomorphicLayoutEffect(() => {
     if (!open) return
-    overlayStack.add(id)
+    overlayStack.add(entry)
     notifyOverlayStack()
     return () => {
-      overlayStack.delete(id)
+      overlayStack.delete(entry)
       notifyOverlayStack()
     }
-  }, [id, open])
+  }, [entry, open])
 
   const base = 1000 + Math.max(index, 0) * 100
-  return open ? { overlayZIndex: base, contentZIndex: base + 1 } : null
+  const layer = open ? { overlayZIndex: base, contentZIndex: base + 1 } : null
+  return [layer, setContent]
 }
 
 export function useOverlayChildStyle(style?: React.CSSProperties): React.CSSProperties | undefined {

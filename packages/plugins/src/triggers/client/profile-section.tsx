@@ -3,7 +3,7 @@
  * Fast Refresh compliant: exports only React components and TypeScript types.
  */
 import './styles.css'
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { ProfileDetailSlotProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, Card, HelperText, HelmxIcon, List, ListRow, LoadingState, Stack, StatusLight, formatTime } from '@helmx/ui'
 import { useConversations, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -21,6 +21,7 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
   const webhooks = usePluginDoc<{ webhooks?: unknown }>('webhooks')
   const conversations = useConversations()
   const runsByTrigger = useMemo(() => indexTriggerRuns(conversations), [conversations])
+  const [notice, setNotice] = useState<string | undefined>(undefined)
   const actions = usePluginAction({
     formatError: (err, actionId) => triggersActionFailed(actionId, err instanceof Error ? err.message : String(err), locale),
   })
@@ -32,9 +33,10 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
 
   const openManager = (): void => ctx.openScreen(triggerManagerScreenTarget())
   const triggerNow = (jobId: string): void => {
+    setNotice(undefined)
     void actions.run('cron_trigger', { id: jobId }, {
       key: `trigger:${jobId}`,
-      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info'),
+      onSuccess: () => setNotice(triggersCronTriggeredNotice(jobId, locale)),
     })
   }
   const openBtn = (
@@ -45,7 +47,8 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
 
   return (
     <Card variant="subtle" data-profile-triggers-section={profileId} title={t(TRIGGERS_COPY.profileSection)} actions={hasItems ? openBtn : undefined}>
-      {actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
+      {actions.error !== undefined ? <Callout tone="err"><span className="callout-text" role="alert">{actions.error}</span></Callout> :
+        notice !== undefined ? <Callout><span role="status">{notice}</span></Callout> : null}
 
       {loading ? (
         <LoadingState label={t(TRIGGERS_COPY.settingsLoading)} />
@@ -127,5 +130,5 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
 /** Profile detail dialog slot listing cron jobs and webhooks bound to the active profile. */
 export function ProfileTriggersSection(props: ProfileDetailSlotProps): ReactNode {
   const effectiveId = props.isNew ? '' : props.profileId.trim()
-  return effectiveId === '' ? null : <ProfileTriggersSectionBody profileId={effectiveId} disabled={props.disabled} />
+  return effectiveId === '' ? null : <ProfileTriggersSectionBody key={effectiveId} profileId={effectiveId} disabled={props.disabled} />
 }

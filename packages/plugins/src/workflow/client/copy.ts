@@ -326,7 +326,9 @@ export const replayMetaText = (runId: string, convId: number | undefined, savedN
   const base = savedName !== undefined ? `${savedName} (${runId})` : runId
   return convId === undefined ? loc(l, `Replay ${base} standalone`, `独立重放 ${base}（无绑定会话）`) : loc(l, `Replay ${base} in conversation #${convId}`, `从 ${base} 重放到会话 #${convId}`)
 }
-export const replayAcceptedNotice = (id: string, l: HelmxLocale = D) => loc(l, `Checkpoint replay started (${id})`, `已启动断点重放 ${id}`)
+export const abortRequestedNotice = (id: string, l: HelmxLocale = D) => loc(l, `Abort requested (${id})`, `已请求中止 ${id}`)
+export const runDiscussionStartedNotice = (id: number, l: HelmxLocale = D) => loc(l, `Started discussion in conversation #${id}`, `已在会话 #${id} 发起讨论`)
+export const replayAcceptedNotice = (id: string | undefined, l: HelmxLocale = D) => (id ? loc(l, `Checkpoint replay started (${id})`, `已启动断点重放 ${id}`) : loc(l, 'Checkpoint replay started', '已启动断点重放'))
 export const rerunAcceptedNotice = (id: string | undefined, l: HelmxLocale = D) => (id ? loc(l, `Fresh re-run started (${id})`, `已发起全新重跑 ${id}`) : loc(l, 'Fresh re-run started', '已发起全新重跑'))
 export const presetSavedNotice = (name: string, created: boolean, l: HelmxLocale = D) => (created ? loc(l, `Created preset "${name}"`, `已创建快捷预设「${name}」`) : loc(l, `Updated preset "${name}"`, `已更新快捷预设「${name}」`))
 export const presetDeletedNotice = (name: string, l: HelmxLocale = D) => loc(l, `Deleted preset "${name}"`, `已删除快捷预设「${name}」`)

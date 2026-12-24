@@ -665,7 +665,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         />
 
         <TerminalRenameModal
-          open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} inline={props.inlineDialog}
+          open={actions.renamingItem !== null} value={actions.renameDraft} pending={actions.renaming} error={actions.renameError} inline={props.inlineDialog}
           onChange={actions.setRenameDraft} onConfirm={() => void actions.confirmRename()} onClose={() => actions.setRenamingItem(null)}
         />
       </div>

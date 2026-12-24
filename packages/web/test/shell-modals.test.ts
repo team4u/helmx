@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import * as React from 'react'
 import { act, useRef, useState } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -19,8 +19,8 @@ import {
 } from '../src/shell/sidebar-model.js'
 import { buildArchivedOverviewCards } from '../src/overview/overview-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
-import { actKey, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
-import { makeConversation, makeTestStore as makeHostTestStore, waitFor } from './helpers/fixtures.js'
+import { actKey, makeRect, withMountedRoot } from './helpers/dom-harness.js'
+import { makeConversation, makeTestStore as makeHostTestStore } from './helpers/fixtures.js'
 import type { TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -378,8 +378,8 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
   assert.ok(splitHtml.slice(start, splitHtml.indexOf('>', start)).includes('aria-current="page"'))
 })
 
-test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix ModalDialog 打开时关 Toast 不关抽屉', async () => {
-  const [{ HelmxExternalStore }, { parseLocationHash }, { ToastOverlay }, { ModalDialog }] = await Promise.all([
+test('ToastOverlay：悬停和模态窗口暂停计时，恢复后保留撤销时间', async () => {
+  const [{ HelmxExternalStore }, { parseLocationHash }, { ToastOverlay }, { ModalDialog, ConfirmDialog }] = await Promise.all([
     import('../src/lib/helmx-store.js'), import('../src/lib/url-hash-model.js'),
     import('../src/shell/ToastOverlay.js'), import('@helmx/ui'),
   ])
@@ -387,35 +387,56 @@ test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix ModalDialog
   const s1 = new HelmxExternalStore(parseLocationHash('#/c/1'), { infoNoticeDurationMs: 90 })
   try {
     await withMountedRoot(e(HostStoreProviders, { value: s1 }, e(ToastOverlay)), async ({ container }) => {
-      await act(async () => s1.pushNotice({ type: 'notification', level: 'info', title: 'Build finished', body: 'All green' }))
-      const toastEl = container.querySelector<HTMLElement>('.toast-item')!
-      assert.ok(toastEl !== null && container.querySelector('.toast-overlay[data-helmx-toast-overlay="true"]') !== null)
-      await act(async () => toastEl.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
-      await new Promise((r) => setTimeout(r, 140))
-      assert.equal(s1.getNotices().length, 1)
-      await act(async () => toastEl.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' })))
-      await waitFor(() => s1.getNotices().length === 0, { timeoutMs: 2000, intervalMs: 15 })
-      assert.ok(container.querySelector('.toast-item') === null)
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      try {
+        await act(async () => s1.pushNotice({ type: 'notification', level: 'info', title: 'Build finished', body: 'All green' }))
+        const toastEl = container.querySelector<HTMLElement>('.toast-item')!
+        assert.ok(toastEl !== null)
+        await act(async () => toastEl.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
+        await act(async () => vi.advanceTimersByTime(140))
+        assert.equal(s1.getNotices().length, 1)
+        await act(async () => toastEl.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' })))
+        await act(async () => vi.advanceTimersByTime(90))
+        assert.ok(s1.getNotices().length === 0 && container.querySelector('.toast-item') === null)
+      } finally { vi.useRealTimers() }
     })
   } finally { s1.dispose() }
 
   const s2 = new HelmxExternalStore(parseLocationHash('#/c/1'))
-  let drawerCloseCount = 0
+  function OverlayHarness({ modalOpen, confirmOpen }: { modalOpen: boolean; confirmOpen: boolean }) {
+    return e(HostStoreProviders, { value: s2 }, e(React.Fragment, null,
+      e(ModalDialog, { open: modalOpen, onClose: () => {}, title: 'Details', children: 'Body' }),
+      e(ConfirmDialog, { open: confirmOpen, onOpenChange: () => {}, title: 'Confirm', description: 'Confirm details', onConfirm: () => {} }),
+      e(ToastOverlay),
+    ))
+  }
   try {
-    await withMountedRoot(
-      e(HostStoreProviders, { value: s2 }, e(React.Fragment, null,
-        e(ModalDialog, { open: true, onClose: () => { drawerCloseCount += 1 }, title: 'Drawer title', children: e('div', null, 'Body') }),
-        e(ToastOverlay),
-      )),
-      async ({ container }) => {
-        await flushMacrotask(0)
-        await act(async () => s2.pushNotice({ type: 'notification', level: 'info', title: 'Configuration updated', body: 'Changes will apply to new sessions' }))
-        const closeBtn = container.querySelector<HTMLButtonElement>('.toast-overlay[data-helmx-toast-overlay="true"] .toast-close-btn')!
-        assert.ok(closeBtn !== null)
-        await act(async () => { closeBtn.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true })); closeBtn.click() })
-        assert.ok(s2.getNotices().length === 0 && drawerCloseCount === 0)
-      },
-    )
+    await withMountedRoot(e(OverlayHarness, { modalOpen: false, confirmOpen: false }), async ({ container, rerender }) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      try {
+        await act(async () => s2.pushNotice({
+          type: 'notification', level: 'success', title: 'Archived', durationMs: 7000,
+          action: { label: 'Undo', onAction: () => {} },
+        }))
+        await act(async () => vi.advanceTimersByTime(2000))
+        const overlay = container.querySelector<HTMLElement>('.toast-overlay')!
+        const undo = overlay.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+        await rerender(e(OverlayHarness, { modalOpen: true, confirmOpen: false }))
+        assert.ok(overlay.hidden && overlay.hasAttribute('inert') && overlay.getAttribute('aria-live') === 'off')
+        await rerender(e(OverlayHarness, { modalOpen: true, confirmOpen: true }))
+        await rerender(e(OverlayHarness, { modalOpen: true, confirmOpen: false }))
+        assert.ok(overlay.hidden && overlay.hasAttribute('inert'))
+        await act(async () => vi.advanceTimersByTime(20_000))
+        assert.equal(s2.getNotices().length, 1)
+        await rerender(e(OverlayHarness, { modalOpen: false, confirmOpen: false }))
+        assert.ok(!overlay.hidden && !overlay.hasAttribute('inert') && overlay.getAttribute('aria-live') === 'polite')
+        assert.ok(overlay.querySelector('.toast-custom-action-btn') === undo)
+        await act(async () => vi.advanceTimersByTime(4999))
+        assert.equal(s2.getNotices().length, 1)
+        await act(async () => vi.advanceTimersByTime(1))
+        assert.equal(s2.getNotices().length, 0)
+      } finally { vi.useRealTimers() }
+    })
   } finally { s2.dispose() }
 })
 

@@ -221,6 +221,7 @@ export const pluginsMessages = defineMessages({
   'plugins.diagnostics.runningQuickTest': ['Checking…', '检测中…'],
   'plugins.diagnostics.reloadPlugin': ['Reload plugin', '重载插件'],
   'plugins.diagnostics.reloadingPlugin': ['Reloading…', '重载中…'],
+  'plugins.diagnostics.reloadFailedNotice': ['Failed to reload {name}', '重载「{name}」失败'],
   'plugins.diagnostics.reloadNotice': ['Reloaded {name} ({status})', '已重载「{name}」（当前状态为 {status}）'],
   'plugins.diagnostics.quickTestDesc': ['Performs read-only checks on manifest contracts, dependency status, required fields, references, and external package doctor without triggering side effects.', '只读校验插件 Manifest 契约、依赖状态、必填配置/凭据、引用有效性及外部包静态检查，不执行外部业务动作、不读取或回显凭据明文。'],
   'plugins.diagnostics.builtinDoctorNote': ['Runs live read-only checks on runtime status, dependencies, required fields, and references. Static source audit (plugins.doctor) applies only to external packages.', '执行运行时状态、依赖、必填项与引用有效性的只读检查；源码目录静态检查（plugins.doctor）仅适用于外部插件包。'],

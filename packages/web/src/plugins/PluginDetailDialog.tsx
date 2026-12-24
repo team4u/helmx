@@ -133,6 +133,7 @@ export function PluginDetailDialog({
               </Callout>
             )}
 
+            {ops.actionSuccess && <StatusCallout tone="ok" role="status">{ops.actionSuccess}</StatusCallout>}
             {ops.actionError && <StatusCallout tone="err" selectable>{ops.actionError}</StatusCallout>}
 
             {managed && (
@@ -229,6 +230,7 @@ export function PluginDetailDialog({
                 </Stack>
                 <HelperText>{t(isExternalPlugin ? 'plugins.diagnostics.quickTestDesc' : 'plugins.diagnostics.builtinDoctorNote')}</HelperText>
                 {diagnostics.testError && <StatusCallout tone="err" selectable>{diagnostics.testError}</StatusCallout>}
+                {diagnostics.reloadSuccess && <StatusCallout tone="ok" role="status">{diagnostics.reloadSuccess}</StatusCallout>}
                 {diagnostics.reloadError && <StatusCallout tone="err" selectable>{diagnostics.reloadError}</StatusCallout>}
                 {readinessChecks && (
                   <div className="plugin-readiness-list flex-col">
