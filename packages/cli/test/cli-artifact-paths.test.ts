@@ -174,6 +174,13 @@ test('conversations file: plain/json/--current text reads, binary rejection with
   const callerDir = cli.dir
 
   assert.equal((await cli.ok(['conversations', 'file', '7', 'src/app.ts'], { cwd: callerDir })).out, 'export const ok = true\n')
+  await cli.fail(['conversations', 'file-watch', '--current', 'docs/a b.md'], 'file_not_found', { cwd: callerDir, fetch: async (input) => {
+    assert.equal(new URL(String(input)).pathname, '/api/conversations/9/files/watch')
+    assert.equal(new URL(String(input)).searchParams.get('path'), 'docs/a b.md')
+    return new Response('{"type":"ready","mode":"native"}\n{"type":"error","error":{"code":"file_not_found","message":"removed"}}\n', {
+      headers: { 'content-type': 'application/x-ndjson' },
+    })
+  } })
   assert.deepEqual(
     await cli.json(['conversations', 'file', '--current', 'docs/a b.md'], { cwd: callerDir }),
     { conversationId: 9, path: 'docs/a b.md', contentType: 'text/markdown; charset=utf-8', text: '# Title\n' },

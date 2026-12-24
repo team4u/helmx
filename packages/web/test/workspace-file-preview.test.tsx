@@ -11,7 +11,7 @@ import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
 import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { getByRole, openMenuAndClick, queryByRole } from './helpers/dom-interactions.js'
-import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { jsonOk, withFetchStub, withPreviewFetch } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -46,7 +46,7 @@ async function withFilePreviewFetch<T>(
   handler?: (url: string, headers: Headers) => Response | Promise<Response>,
 ): Promise<T> {
   const calls: Array<{ url: string; scope: string | null }> = []
-  return withFetchStub(async (input, init) => {
+  return withPreviewFetch(async (input, init) => {
     const url = String(input)
     const headers = new Headers(init?.headers)
     calls.push({ url, scope: headers.get('x-helmx-file-scope') })
@@ -326,9 +326,53 @@ describe('MarkdownView workspace file links and inline images', () => {
 })
 
 describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
+  test('ready closes the snapshot gap, overflow reloads in place and unmount cancels the watcher', async () => {
+    await withObjectUrlShim(async () => {
+      let reads = 0
+      let closed = 0
+      let connections = 0
+      let send!: (text: string) => void
+      await withFetchStub(async (input, init) => {
+        if (String(input).includes('/files/watch')) {
+          connections += 1
+          assert.equal(new Headers(init?.headers).get('x-helmx-file-scope'), 'node')
+          return new Response(new ReadableStream<Uint8Array>({
+            start(controller) { send = (text) => controller.enqueue(new TextEncoder().encode(text)) },
+            cancel() { closed += 1 },
+          }), { headers: { 'content-type': 'application/x-ndjson' } })
+        }
+        reads += 1
+        return new Response(`# Snapshot ${reads}`, { headers: { 'content-type': 'text/markdown' } })
+      }, async () => {
+        const store = makeTestStore({ conversations: [conv(8, '/repo')] })
+        await withMountedRoot(previewModalEl(store, { conversationId: 8, path: 'docs/notes.md', onClose: () => {}, inline: true }), async () => {
+          await flush()
+          const body = document.querySelector<HTMLElement>('.preview-modal-body')!
+          body.scrollTop = 180
+          send('{"type":"rea')
+          send('dy","mode":"polling"}\n')
+          await waitForCondition(() => document.body.textContent?.includes('Snapshot 2') === true)
+          send('{"type":"change"}\n{"type":"overflow"}\n')
+          await waitForCondition(() => document.body.textContent?.includes('Snapshot 3') === true)
+          assert.ok(document.querySelector('.preview-modal-body') === body)
+          assert.equal(body.scrollTop, 180)
+          assert.equal(reads, 3)
+          send('{"type":"error","error":{"code":"node_offline","message":"node disconnected"}}\n')
+          await flush()
+          assert.ok(document.querySelector('[title*="node_offline"]'))
+          await waitForCondition(() => connections === 2)
+          send('{"type":"ready","mode":"native"}\n')
+          await waitForCondition(() => document.body.textContent?.includes('Snapshot 4') === true)
+          assert.ok(document.querySelector('[title*="node_offline"]') === null)
+        })
+        assert.equal(closed, 2)
+      })
+    })
+  })
+
   test('nested markdown links, octet-stream line highlight, error callout, Esc outline-first, and CHANGELOG source/rich toggle with outline jump', async () => {
     await withObjectUrlShim(async (shim) => {
-      await withFetchStub(async (input) => {
+      await withPreviewFetch(async (input) => {
         const url = String(input)
         if (url.includes('path=docs%2Fguide.md')) return new Response(new Blob(['# Guide\n\n## Section A\n\nSee [API](./api.md#L3), [Root](../README.md) and [Missing](./missing.md)'], { type: 'text/markdown' }), { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
         if (url.includes('path=docs%2Fapi.md') || url.includes('path=README.md')) return new Response(new Blob(['# Target\n'], { type: 'text/markdown' }), { status: 200 })
@@ -450,7 +494,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     await withObjectUrlShim(async (shim) => {
       let currentContent = '# Version 1\n\nInitial body'
       let fetchCount = 0
-      await withFetchStub(async () => {
+      await withPreviewFetch(async () => {
         fetchCount += 1
         return new Response(new Blob([currentContent], { type: 'text/markdown' }), { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
       }, async () => {
@@ -495,7 +539,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     await withObjectUrlShim(async () => {
       let failNext = false
       let content = '# Stable Doc\n\nOriginal paragraph'
-      await withFetchStub(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'Temporarily missing' } }, 404) : new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 })), async () => {
+      await withPreviewFetch(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'Temporarily missing' } }, 404) : new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 })), async () => {
         const store = makeTestStore({ conversations: [conv(8, '/repo')] })
         await withMountedRoot(previewModalEl(store, { conversationId: 8, path: 'README.md', onClose: () => {}, inline: true }), async () => {
           await flush()
@@ -520,7 +564,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       const pendingDownload = deferred<Response>()
       let available = false
       let downloadStarted = false
-      await withFetchStub(async (input) => {
+      await withPreviewFetch(async (input) => {
         if (!String(input).includes('inline=1')) { downloadStarted = true; return pendingDownload.promise }
         return available
           ? new Response(new Blob(['# Recovered'], { type: 'text/markdown' }), {
@@ -548,7 +592,15 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     await withObjectUrlShim(async () => {
       let fetches = 0
       let content = '# Initial Minimized Test'
-      await withFetchStub(async () => { fetches += 1; return new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 }) }, async () => {
+      const subscriptions: AbortSignal[] = []
+      await withFetchStub(async (input, init) => {
+        if (String(input).includes('/files/watch')) {
+          subscriptions.push(init!.signal!)
+          return new Response(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'application/x-ndjson' } })
+        }
+        fetches += 1
+        return new Response(new Blob([content], { type: 'text/markdown' }), { status: 200 })
+      }, async () => {
         const store = makeTestStore({ conversations: [conv(8, '/repo', { status: 'working', completionSeq: 1 })] })
         const registry = new ModalWindowRegistry({ canDock: true })
         await withMountedRoot(
@@ -562,11 +614,13 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
             await flush()
             assert.equal(fetches, 1)
             await clickAndFlush(document.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]'))
+            assert.deepEqual(subscriptions.map((signal) => signal.aborted), [true])
             content = '# Updated While Minimized'
             await act(async () => { window.dispatchEvent(new Event('focus')); store.updateLive((p) => ({ ...p, conversations: [conv(8, '/repo', { status: 'idle', completionSeq: 2 })] })) })
             await flush()
             assert.equal(fetches, 1)
             await clickAndFlush(document.querySelector<HTMLButtonElement>('.helmx-modal-minimized-restore'))
+            assert.deepEqual(subscriptions.map((signal) => signal.aborted), [true, false])
             assert.equal(fetches, 2)
             assert.match(document.body.textContent ?? '', /Updated While Minimized/)
           },

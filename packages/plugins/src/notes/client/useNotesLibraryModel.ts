@@ -5,6 +5,7 @@ import {
   useKeepAliveCleanup,
   usePersistedState,
   useScreenTabHost,
+  useVisibleSubscription,
   type MarkdownEditorLoader,
 } from '@helmx/ui'
 import {
@@ -135,12 +136,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     if (cachedVaults.vaults && cachedVaults.vaults.length > 0) {
       return cachedVaults.vaults.map((v) => {
         const nodeId = typeof v.nodeId === 'string' && v.nodeId.trim() ? v.nodeId : 'local'
-        return { ...v, nodeId, online: isOnline(nodeId, v.online !== false), autoCommit: v.isDefault || v.autoCommit === true }
+        return { ...v, nodeId, online: isOnline(nodeId, v.online !== false) }
       })
     }
     return [
-      { id: NOTES_DEFAULT_VAULT_ID, label: 'Default Vault', nodeId: 'local', path: activeVaultId === NOTES_DEFAULT_VAULT_ID ? defaultVaultDir : '', isDefault: true, exists: true, online: true, autoCommit: true },
-      ...docVaultSources.map((src) => ({ ...src, isDefault: false, exists: true, online: isOnline(src.nodeId, true), autoCommit: src.autoCommit === true })),
+      { id: NOTES_DEFAULT_VAULT_ID, label: 'Default Vault', nodeId: 'local', path: activeVaultId === NOTES_DEFAULT_VAULT_ID ? defaultVaultDir : '', isDefault: true, exists: true, online: true },
+      ...docVaultSources.map((src) => ({ ...src, isDefault: false, exists: true, online: isOnline(src.nodeId, true) })),
     ]
   }, [cachedVaults.vaults, docVaultSources, activeVaultId, defaultVaultDir, hostNodes])
 
@@ -199,6 +200,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
   }, [store, activeVaultNodeId, activeVaultInfo?.online, activeVaultId])
 
   useEffect(() => { store.syncSelection() }, [store, activeVaultId, selectedPath, hostTabActive])
+  const subscribe = useCallback((signal: AbortSignal) => {
+    store.watchVault(activeVaultId, signal)
+  }, [store, activeVaultId])
+  useVisibleSubscription({ active: hostTabActive, subscribe })
   useEffect(() => { store.handleMetaRevChange(metaRev) }, [store, metaRev])
   useEffect(() => { if (folder) store.expandDirAndAncestors(folder) }, [store, folder])
   useEffect(() => {
@@ -296,7 +301,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
     activeVaultId, activeVaultNodeId, activeVaultOffline, folder, query,
     selectedPath: activeSession?.path ?? selectedPath,
     anchor, revision, anchorRequest: state.anchorRequest, activeSession, activeIsDirty,
-    initialLoading: cachedEntry === undefined, refreshing: state.refreshing, indexError: cachedEntry?.error, index,
+    watchError: state.watchError, initialLoading: cachedEntry === undefined, refreshing: state.refreshing, indexError: cachedEntry?.error, index,
     totalNoteCount: allNotes.length, filteredNotes, searchSnippetsByPath, globalSearchMatchCount,
     filteredTree, allFolders, expandedDirs: effectiveExpandedDirs,
     creating: state.creating, deleting: state.deleting,

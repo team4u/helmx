@@ -10,6 +10,7 @@ import type {
   DaemonNodeCapabilities,
   DaemonNodeRegisterInput,
   EnvExecOutputEvent,
+  EnvWatchEvent,
   NodeEnvRpcFunctions,
   NodeHealthSnapshot,
   NodeHeartbeatInput,
@@ -32,10 +33,11 @@ import { getNodeVersion } from './upgrader.js';
 export interface HubSideFunctions {
   register(input: DaemonNodeRegisterInput): Promise<NodeRegisterResult>;
   heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>;
+  onEnvWatchEvent(event: EnvWatchEvent): Promise<void> | void;
   onEnvExecOutput(event: EnvExecOutputEvent): Promise<void> | void;
 }
 
-const DAEMON_CAPABILITIES: DaemonNodeCapabilities = Object.freeze({ upgrades: true, pipeProcess: true, envScanTree: true });
+const DAEMON_CAPABILITIES: DaemonNodeCapabilities = Object.freeze({ upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true });
 const CONNECT_TIMEOUT_MS = 10_000;
 const REGISTER_TIMEOUT_MS = 15_000;
 const CLOSE_SETTLE_TIMEOUT_MS = 10_000;
@@ -84,7 +86,7 @@ export interface DaemonConnectionManagerDeps {
   identity: NodeIdentity;
   dataDir: string;
   installMode: NodeInstallMode;
-  envServer: Omit<NodeEnvRpcServerOptions, 'defaultCwd' | 'onExecOutput'>;
+  envServer: Omit<NodeEnvRpcServerOptions, 'defaultCwd' | 'onExecOutput' | 'onWatchEvent'>;
   reconnectBaseDelayMs: number;
   reconnectMaxDelayMs: number;
   upgradeAttemptId?: string;
@@ -213,6 +215,12 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
       defaultCwd: dataDir,
       ...envServer,
       shellEnv: baseShellEnv,
+      onWatchEvent: (event) => {
+        if (generation !== gen) return;
+        try {
+          void Promise.resolve(gen.hubRpc.onEnvWatchEvent.asEvent(event)).catch(() => onGone('watch send failed'));
+        } catch { onGone('watch send failed'); }
+      },
       onExecOutput: (event) => {
         if (generation !== gen) return;
         const fn = gen.hubRpc.onEnvExecOutput;

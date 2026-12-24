@@ -28,6 +28,7 @@ import {
   type ScopedProcessTokenHandle,
   type TargetPathRef,
 } from '@helmx/protocol';
+import { withAbortSignal } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import {
   MAX_SCOPED_ALLOW_ACTIONS,
@@ -69,6 +70,29 @@ function createControlledExecutionEnv(
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
       if (typeof value !== 'function') return value;
+      if (prop === 'watch') {
+        const watch: ExecutionEnv['watch'] = async (targets, listener, context) => {
+          deps.assertContextUsable(state, epoch, 'host.executionEnv.watch');
+          const lifetime = new AbortController();
+          const release = () => lifetime.abort();
+          const signal = context.abortSignal ? AbortSignal.any([context.abortSignal, lifetime.signal]) : lifetime.signal;
+          const forget = () => { state.hostReleases.delete(release); signal.removeEventListener('abort', forget); };
+          state.hostReleases.add(release);
+          signal.addEventListener('abort', forget, { once: true });
+          try {
+            const opened = await deps.tracker.withTask(pluginId, 'host.executionEnv.watch', () => target.watch(targets, event => {
+              if (signal.aborted) return;
+              deps.assertContextUsable(state, epoch, 'host.executionEnv.watch.onChange');
+              if (event.kind === 'failed') forget();
+              listener(event);
+            }, withAbortSignal(signal, context)));
+            if (!opened.ok) { forget(); return opened; }
+            const raw = opened.value;
+            return { ok: true, value: { get mode() { return raw.mode; }, stop(ctx) { forget(); return raw.stop(ctx); } } };
+          } catch (error) { forget(); throw error; }
+        };
+        return watch;
+      }
       const name = String(prop);
       const wrapped = (...args: unknown[]): unknown => {
         deps.assertContextUsable(state, epoch, `host.executionEnv.${name}`);
@@ -101,6 +125,23 @@ function createControlledScopedNodeFs(
   const out: Record<string, unknown> = {
     nodeId: fs.nodeId,
     rootPath: fs.rootPath,
+    watch: (...[target, onChange, signal]: Parameters<ScopedNodeFs['watch']>) => run('watch', async () => {
+      const lifetime = new AbortController();
+      const release = () => lifetime.abort();
+      const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+      const forget = () => { state.hostReleases.delete(release); combined.removeEventListener('abort', forget); };
+      state.hostReleases.add(release);
+      combined.addEventListener('abort', forget, { once: true });
+      try {
+        const watcher = await fs.watch(target, (event) => {
+          if (combined.aborted) return;
+          if (event.kind === 'failed') forget();
+          deps.assertContextUsable(state, epoch, 'host.scopedFs.watch.onChange');
+          onChange(event);
+        }, combined);
+        return { get mode() { return watcher.mode; }, stop() { forget(); return watcher.stop(); } };
+      } catch (error) { forget(); throw error; }
+    }),
     // Explicit callback security wrappers: re-verify plugin epoch inside user callbacks.
     updateTextCas: (relPath: string, updater: Parameters<ScopedNodeFs['updateTextCas']>[1], opts?: Parameters<ScopedNodeFs['updateTextCas']>[2]) =>
       run('updateTextCas', () =>
@@ -324,7 +365,6 @@ const READ_ONLY_GIT_HISTORY_MEMBERS: { [K in keyof NonNullable<PluginHostBackend
   listFileHistory: 'async',
   readFileRevision: 'async',
   initRepo: 'async',
-  commitPaths: 'async',
 };
 
 const SYNC_BACKEND_PORTS = [

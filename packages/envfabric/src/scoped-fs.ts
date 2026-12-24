@@ -3,6 +3,7 @@
  * (`createScopedNodeFs`): 0ms offline fail-fast, cross-OS path rules, canonical symlink
  * containment, atomic CAS/exclusive/binary writes, and chunked binary streaming.
  */
+import { watchScopedTarget } from './scoped-watch.js'
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import type { BinaryReader, ExecutionEnv, FileError, FileInfo, Result } from '@earendil-works/pi-durable/env'
@@ -556,6 +557,23 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
 
     async canonicalRoot(signal?: AbortSignal): Promise<string> {
       return (await resolveRoot(signal)).canonRoot
+    },
+
+    async watch(target, onChange, signal) {
+      const rel = normalizeScopedRelPath(target?.path, { allowEmpty: true })
+      if (target.path.startsWith('/')) throw new HelmxError('validation_error', 'file watch path must be relative', 400)
+      const { recursive, exclude } = target
+      if ((recursive !== undefined && typeof recursive !== 'boolean') || typeof onChange !== 'function' ||
+          (exclude !== undefined && (!exclude || typeof exclude !== 'object' || Array.isArray(exclude) ||
+            (exclude.hidden !== undefined && typeof exclude.hidden !== 'boolean') ||
+            (exclude.names !== undefined && (!Array.isArray(exclude.names) || exclude.names.length > 256 ||
+              exclude.names.some(name => typeof name !== 'string' || !name || name.length > 255 || /[\x00-\x1f/\\]/.test(name))))))) {
+        throw new HelmxError('validation_error', 'invalid file watch options', 400)
+      }
+      const r = await resolveRoot(signal)
+      const resolved = await resolveExistingContained(r, rel, { allowRoot: true, rejectSymlinkLeaf: true })
+      if (computeCrossOsPosixRelative(r.canonRoot, resolved.canonPath, r.shape) !== rel) throw pathEscapeError(nodeId, rel)
+      return watchScopedTarget(deps.envFor(nodeId, r.canonRoot), r.canonRoot, r.shape, resolved.canonPath, { path: rel, recursive, exclude }, onChange, signal)
     },
 
     async stat(relPath: string, signal?: AbortSignal): Promise<ScopedFsStat> {

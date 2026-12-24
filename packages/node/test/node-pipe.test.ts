@@ -195,13 +195,16 @@ test('DaemonConnectionManager advertises capabilities, separates detachable/bloc
 
   conn.connect();
   assert.equal(await conn.waitUntilRegistered(10_000), true);
-  assert.deepEqual(hub.registrations[0]?.capabilities, { upgrades: true, pipeProcess: true, envScanTree: true });
+  assert.deepEqual(hub.registrations[0]?.capabilities, { upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true });
 
   type DaemonRegisterArg = Parameters<HubSideFunctions['register']>[0];
-  const _valid: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true, envScanTree: true } };
-  assert.equal(_valid.capabilities.envScanTree, true);
+  const _valid: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true, envScanTree: true, envWatch: true } };
+  assert.equal(_valid.capabilities.envWatch, true);
   // @ts-expect-error omitting capabilities.envScanTree must fail compilation on daemon registration
-  const _missingEnvScanTree: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true } };
+  const _missingEnvScanTree: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux', capabilities: { upgrades: true, pipeProcess: true, envWatch: true } };
+  // @ts-expect-error daemon registrations must declare envWatch
+  const _missingWatch: DaemonRegisterArg = { ..._valid, capabilities: { upgrades: true, pipeProcess: true, envScanTree: true } };
+  void _missingWatch;
   // @ts-expect-error omitting capabilities altogether must fail compilation on daemon registration
   const _missingCapabilities: DaemonRegisterArg = { nodeId: 'n', token: 'n:s', hostname: 'h', platform: 'linux' };
   void _missingEnvScanTree;

@@ -35,6 +35,7 @@ import { createLocalExecutionEnv } from './local-host-env.js'
 import { normalizeOpenPipeProcessInput, openLocalPipeProcess } from './local-pipe.js'
 import { createReadOnlyGitHistory } from './readonly-git.js'
 import { NodeRegistry, normalizeTunnelTarget, projectNodeMetadata, type NodeConnection, type NodeMetadata, type UpgradeWaiterHandle } from './registry.js'
+import { createWatchPool } from './watch-pool.js'
 import { RemoteExecutionEnv } from './remote-env.js'
 import { scanNodeTree } from './scan-tree.js'
 import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } from './scoped-env.js'
@@ -216,15 +217,17 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   })
   const hubPlatform = (): string => options.hubPlatform?.() || process.platform
   const remoteResolver = {
+    subscribeWatch: registry.subscribeWatch.bind(registry),
     getNodeEnvRpc: (id: string) => registry.getNodeEnvRpc(id),
     waitForNodeOnline: (id: string, ctx: Context) => registry.waitForNodeOnline(id, ctx),
     addOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.addOutputSink(id, sink),
     removeOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.removeOutputSink(id, sink),
   }
+  const watches = createWatchPool(logReleaseError)
   const freshBase = (nodeId: string, cwd: string) =>
-    nodeId === 'local'
+    watches.bind(nodeId, nodeId === 'local'
       ? createLocalExecutionEnv({ cwd })
-      : new RemoteExecutionEnv(remoteResolver, { nodeId, cwd, ...(options.remoteRpcWaitTimeoutMs === undefined ? {} : { rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs }) })
+      : new RemoteExecutionEnv(remoteResolver, { nodeId, cwd, ...(options.remoteRpcWaitTimeoutMs === undefined ? {} : { rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs }) }))
 
   const isNodeTransportOpen = (nodeId: string): boolean => {
     const conn = registry.get(nodeId)
@@ -359,7 +362,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     readOnlyGitHistory: createReadOnlyGitHistory({
       isOnline: (id) => execution.isOnline(id), nodePlatformOf: (id) => execution.nodePlatformOf(id),
       envFor: (id, cwd) => execution.envFor(id, cwd), scopedFs: (t) => execution.scopedFs(t),
-      withTargetLock: (t, fn, opts) => execution.withTargetLock(t, fn, opts),
     }),
   }
 
@@ -440,6 +442,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       localTunnels.clear()
       for (const p of localPipes) p.close()
       localPipes.clear()
+      await watches.dispose()
       await registry.close()
       const entries = [...bases]
       bases.clear()

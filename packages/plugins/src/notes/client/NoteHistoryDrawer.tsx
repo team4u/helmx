@@ -50,8 +50,8 @@ const HISTORY_COPY = {
   loadingRevision: { en: 'Loading revision diff...', 'zh-CN': '正在读取版本内容...' },
   noGitTitle: { en: 'Git history is not enabled', 'zh-CN': '当前目录未启用 Git 版本历史' },
   noGitDescCanInit: {
-    en: 'Initialize a local Git repository in this vault folder to track future revisions of your notes.',
-    'zh-CN': '可在当前笔记库目录初始化本地 Git 仓库，以记录后续的笔记版本变更。',
+    en: 'Initialize a local repository here, then commit changes with Git to record revisions.',
+    'zh-CN': '可在当前笔记库目录初始化本地仓库，之后用 Git 手动提交以记录版本。',
   },
   noGitDescUnavailable: {
     en: 'Git is not available in this vault folder or on this host, so revision history cannot be read.',

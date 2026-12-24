@@ -544,6 +544,9 @@ describe('notes-client-editor', () => {
       await setWysiwygBody(stageHost, 'Draft preserved despite external 404')
       failRead404 = true; metaRev += 1; setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] }); await rerender(); await settle()
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved despite external 404')
+      assert.match(stageHost.textContent!, /moved or been deleted/)
+      await actClick(buttonByText(stageHost, 'Save as new note'))
+      assert.equal(harness.logs.actions.findLast((a) => a.actionId === 'create')?.input['content'], 'Draft preserved despite external 404')
     })
   })
 

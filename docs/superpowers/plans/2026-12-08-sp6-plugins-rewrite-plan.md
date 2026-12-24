@@ -800,7 +800,7 @@ git commit -m "test(workflow): 统一工作流测试夹具并合并重叠白盒�
 - Modify: `packages/plugins/src/notes/search-index.ts`（1,452L → ~1,080L：抽提 SQLite FTS5 prepared statement 缓存辅助与行映射器，100% 保留 `NOTES_SEARCH_INDEX_FILENAME`、`NOTES_INDEX_SCHEMA_VERSION = 1`、FTS5 检索、双向链接 `getBacklinks`、`preserveVaultIds` 离线远端节点索引保留以及 `redactSearchHit`）
 - Modify: `packages/plugins/src/notes/assets.ts`（1,425L → ~1,080L：收紧重复 MIME 嗅探表与二进制读写路径校验，100% 保留 `@helmx/plugins/src/index.ts` L158–178 导出的全部 18 个常量/函数/类型）
 - Modify: `packages/plugins/src/notes/vault.ts`（918L → ~740L）、`capture.ts`（509L → ~400L）、`sources.ts`（487L → ~380L）、`frontmatter.ts`（483L → ~390L）、`edit.ts`（480L → ~390L）、`vault-registry.ts`（364L → ~290L）
-- Keep 100% intact in contract: `notes/contracts.ts`、`notes/defaults.ts`、`notes/git-history.ts`、`notes/auto-commit.ts`、`notes/markdown-headings.ts`、`notes/markdown-links.ts`、`notes/cwd-guard.ts`、`notes/omnibox.ts`
+- Keep 100% intact in contract: `notes/contracts.ts`、`notes/defaults.ts`、`notes/git-history.ts`、`notes/markdown-headings.ts`、`notes/markdown-links.ts`、`notes/cwd-guard.ts`、`notes/omnibox.ts`
 - Test: `packages/plugins/test/notes-plugin.test.ts`、`packages/plugins/test/notes-assets.test.ts`、`packages/plugins/test/notes-search-index.test.ts`、`packages/plugins/test/notes-git-history.test.ts`、`packages/plugins/test/notes-capture.test.ts`
 
 **Interfaces:**
@@ -882,7 +882,7 @@ async function withResolvedVault<T>(
 ```
 消除 20+ 动作处理器中重复的 `registry.resolveVaultTarget(input.vault)`、节点在线性校验（`409 node_offline` / 未支持远端操作 `501 notes_remote_node_unsupported`）与索引同步样板，同时保持每个 `ctx.action` 的 `id`/`visibility`/`inputSchema`/`outputSchema` 与 2 条资产 HTTP 路由 100% 不变。
 2. 在 `packages/plugins/src/notes/search-index.ts` 中用表驱动的 prepared statement 存取封装替代重复的 `db.prepare(...)` 与结果行手工解构；在 `packages/plugins/src/notes/assets.ts` 中用魔数签名表 `MAGIC_MIME_TABLE` 合并重复的 PNG/JPEG/GIF/WEBP/PDF/SVG 嗅探分支。
-3. 收薄 `vault.ts`、`capture.ts`、`sources.ts`、`frontmatter.ts`、`edit.ts`、`vault-registry.ts` 中重复的 YAML 字段读取与路径规范化胶水，保持 `parseNoteMarkdown`、`normalizeNoteRelPath` 与 `git-history.ts` / `auto-commit.ts` 行为 100% 等价。
+3. 收薄 `vault.ts`、`capture.ts`、`sources.ts`、`frontmatter.ts`、`edit.ts`、`vault-registry.ts` 中重复的 YAML 字段读取与路径规范化胶水，保持 `parseNoteMarkdown`、`normalizeNoteRelPath` 与 `git-history.ts` 行为 100% 等价。
 
 - [ ] **Step 3: 运行全部笔记后端单测与类型检查**
 
@@ -1012,7 +1012,7 @@ export async function openNotesTestVault(prefix = 'helmx-notes-test-'): Promise<
     host: createPluginHostBackendFixture(),
     docs: new MemoryDocStore(),
   })
-  await host.register(createNotesPlugin({ autoCommitDebounceMs: 50 }))
+  await host.register(createNotesPlugin())
   await host.start()
   return {
     dataDir,
@@ -1039,7 +1039,7 @@ export async function openNotesTestVault(prefix = 'helmx-notes-test-'): Promise<
 
 - [ ] **Step 2: 迁移 `notes-plugin.test.ts` 与 `notes-assets.test.ts` 至共享夹具并表驱动化路径/MIME 边界测试**
 
-将 `notes-plugin.test.ts`（3,599L）中重复的动作错误路径、Frontmatter 解析边界、搜索排序与 `notes-assets.test.ts` 中的 MIME 嗅探/非法路径拒绝矩阵改为 `test.each`，100% 保留所有安全逃逸拒绝、远端节点离线报错、资产 HTTP 路由下载头与 Git 历史/自动提交测试。
+将 `notes-plugin.test.ts`（3,599L）中重复的动作错误路径、Frontmatter 解析边界、搜索排序与 `notes-assets.test.ts` 中的 MIME 嗅探/非法路径拒绝矩阵改为 `test.each`，100% 保留所有安全逃逸拒绝、远端节点离线报错、资产 HTTP 路由下载头与 Git 历史测试。
 
 - [ ] **Step 3: 运行全部笔记测试与卫生检查**
 

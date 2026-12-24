@@ -83,6 +83,7 @@ export interface DeleteVaultNoteWithFsDeps {
   signal?: AbortSignal
 }
 export interface ScannedVaultTreeSnapshot {
+  complete: boolean
   vaultDir: string
   entries: Array<{ relPath: string; mtimeMs: number; size: number }>
   dirs: string[]
@@ -266,7 +267,7 @@ export async function scanVaultTreeEntriesWithFs(
   options: { signal?: AbortSignal } = {},
 ): Promise<ScannedVaultTreeSnapshot> {
   const { signal } = options
-  const empty: ScannedVaultTreeSnapshot = { vaultDir: fs.rootPath, entries: [], dirs: [] }
+  const empty: ScannedVaultTreeSnapshot = { complete: false, vaultDir: fs.rootPath, entries: [], dirs: [] }
   if (signal?.aborted) return empty
   const treeResult = await scanMarkdownTree(fs, signal, { includeDirs: true })
   if (!treeResult || signal?.aborted) return empty
@@ -282,7 +283,7 @@ export async function scanVaultTreeEntriesWithFs(
   const entries = treeResult.entries
     .filter((e) => e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath))
     .map((e) => ({ relPath: e.relPath, mtimeMs: Math.round(e.mtimeMs), size: e.size }))
-  return { vaultDir: fs.rootPath, entries, dirs }
+  return { vaultDir: fs.rootPath, entries, dirs, complete: !treeResult.truncated }
 }
 
 export async function scanVaultAssetReferencesWithFs(

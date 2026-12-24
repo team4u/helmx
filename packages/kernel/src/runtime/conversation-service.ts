@@ -65,6 +65,7 @@ import {
   type ConversationServiceOptions,
   type ReadConversationFileOptions,
 } from './conversation-service/ctx.js'
+import { watchConversationFile, type FileWatchOptions } from './conversation-service/file-watch.js'
 import { assertGuardShape } from './conversation-service/guarded-mutations.js'
 import {
   collectHistoryBoundaries,
@@ -484,6 +485,9 @@ export class ConversationService {
   async search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
     const normalized = normalizeConversationSearchInput(query, options)
     return this.ctx.store.search(normalized.query, normalized.options)
+  }
+  watchConversationFile(id: number, path: string, options: FileWatchOptions): Promise<void> {
+    return watchConversationFile(this.ctx, id, path, options)
   }
   readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
     return this.ctx.readConversationFile(id, path, options)

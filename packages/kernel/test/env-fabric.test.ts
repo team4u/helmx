@@ -179,7 +179,7 @@ describe('EnvFabric node connectivity and remote execution', () => {
     const ws = new WebSocket(`${hub.baseUrl.replace(/^http/, 'ws')}/ws/node?nodeId=node-rev`)
     await new Promise<void>((resolve) => ws.once('open', () => resolve()))
     const hubRpc = createBirpc<{ register(i: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
-      { onEnvExecOutput: () => undefined },
+      { onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined },
       {
         post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
         on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch { /* noop */ } }) },

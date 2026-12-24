@@ -10,6 +10,7 @@ import {
   listenForOutlineScrollInput,
   useKeepAliveBoundary,
   useKeepAliveCleanup,
+  useVisibleSubscription,
   type ModalWindowMode,
   type ZoomPanSize,
 } from '@helmx/ui'
@@ -28,6 +29,7 @@ import {
   type MarkdownOutlineHeadingNode,
 } from './outline-model.js'
 import type { CodeLineRange } from './syntax-code-model.js'
+import { subscribeWorkspaceFile } from './workspace-file-watch.js'
 import { isOutsideCwdPath } from './workspace-file-url.js'
 
 function revokeObjectUrl(url: string): void {
@@ -511,9 +513,11 @@ export function useWorkspaceFilePreview({
 }) {
   const { openFilePreview } = useStoreActions()
   const isActive = active !== false
-  const resetKey = workspaceFileRequestKey({ conversationId, path })
+  const watchedSummary = useConversationSummary(conversationId)
+  const workspace = JSON.stringify([watchedSummary?.nodeId ?? 'local', watchedSummary?.cwd, watchedSummary?.profileId])
+  const resetKey = `${workspace}:${workspaceFileRequestKey({ conversationId, path })}`
   const { state, refreshing, refreshError, revalidate } = usePreviewBlob(resetKey, async (signal) =>
-    consumeWorkspaceFilePrefetch(openFilePreview, resetKey) ??
+    consumeWorkspaceFilePrefetch(openFilePreview, workspaceFileRequestKey({ conversationId, path })) ??
     conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }),
   )
   const initialView = startLine !== undefined ? 'source' : 'rich'
@@ -529,10 +533,18 @@ export function useWorkspaceFilePreview({
   const previousVisibility = useRef({ active: isActive, key: resetKey })
   const lastFocusAttempt = useRef(0)
   const previousSummary = useRef<WorkspaceConversationWatchSnapshot>({})
-  const watchedSummary = useConversationSummary(conversationId)
+  const [minimized, setMinimized] = useState(false)
+  const [watchError, setWatchError] = useState<string | null>(null)
+  const [watchAttempt, setWatchAttempt] = useState(0)
+  // A workspace change or manual retry starts a new subscription even for the same relative path.
+  const subscribe = useCallback((signal: AbortSignal) => {
+    setWatchError(null)
+    subscribeWorkspaceFile(conversationId, path, signal, revalidate, setWatchError)
+  }, [conversationId, path, workspace, watchAttempt, revalidate])
+  useVisibleSubscription({ active: isActive && !minimized && state.phase !== 'loading', subscribe })
 
   const refreshVisible = useStableCallback((afterFocus = false): void => {
-    if (!isActive || windowMode.current === 'minimized') return
+    if (!isActive || windowMode.current === 'minimized' || document.hidden) return
     if (afterFocus) lastFocusAttempt.current = Date.now()
     void revalidate()
   })
@@ -573,12 +585,16 @@ export function useWorkspaceFilePreview({
 
   const handleWindowModeChange = useStableCallback((mode: ModalWindowMode): void => {
     const restored = windowMode.current === 'minimized' && mode !== 'minimized'
+    setMinimized(mode === 'minimized')
     windowMode.current = mode
     onWindowModeChange?.(mode)
     if (restored) refreshVisible(true)
   })
 
-  const handleManualRefresh = revalidate
+  const handleManualRefresh = useStableCallback(() => {
+    if (watchError) setWatchAttempt((attempt) => attempt + 1)
+    return revalidate()
+  })
 
   const activeMeta = state.phase === 'loaded' ? state : undefined
   const insideCwd = activeMeta?.insideCwd ?? !isOutsideCwdPath(path)
@@ -601,7 +617,7 @@ export function useWorkspaceFilePreview({
   const download = useCallback(() => conversationsApi.downloadWorkspaceFileToBrowser(conversationId, path, fileName), [conversationId, path, fileName])
 
   return {
-    state, refreshing, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
+    state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
     view, setView, fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, mime, text, textState,
     isTextLike, markdown, language, markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading,
     highlightLines, modalBodyRef, markdownPreviewRef, handleWindowModeChange, handleManualRefresh, download,

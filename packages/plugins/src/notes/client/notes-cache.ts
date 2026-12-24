@@ -123,7 +123,7 @@ export async function ensureNotesVaults(
 export async function ensureNotesVaultIndex(
   ctx: PluginClientContext,
   vaultId: string,
-  options: { metaRev?: number; force?: boolean } = {},
+  options: { metaRev?: number; force?: boolean; live?: boolean } = {},
 ): Promise<CachedVaultIndexEntry> {
   const store = getStore()
   const { metaRev, force = false } = options
@@ -139,7 +139,7 @@ export async function ensureNotesVaultIndex(
   let promise: Promise<CachedVaultIndexEntry> | null = null
   promise = (async (): Promise<CachedVaultIndexEntry> => {
     try {
-      const res = (await ctx.callAction('index', vaultActionParam(vaultId))) as NotesIndexResult
+      const res = (await ctx.callAction('index', { ...vaultActionParam(vaultId), ...(options.live ? { live: true } : {}) })) as NotesIndexResult
       const next: CachedVaultIndexEntry = { data: res, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
       if (store.indexReqSeqByVault.get(vaultId) !== reqSeq) return store.indexByVault.get(vaultId) ?? next
       store.indexByVault.set(vaultId, next)

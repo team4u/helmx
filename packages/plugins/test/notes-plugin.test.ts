@@ -2,7 +2,7 @@
  * `builtin:notes` unit & real `KernelRuntime` integration tests:
  * parser/path/defaults, bootstrap/anti-preemption, all 25 public actions + CRUD/CAS/redaction/symlinks,
  * onTurnSettled + two-phase disable guard, HTTP /assets routes, multi-vault + restrictToCwd + completer/resolver,
- * Phase 2 FTS5/backlinks/#L/capture/Git, remote-node E2E, autoCommit, model_not_configured,
+ * Phase 2 FTS5/backlinks/#L/capture/Git, remote-node E2E, model_not_configured,
  * pagination, @ context truncation, grep, edit + Plan Mode guard, rename, folders, dual-track reconcile, agent_turn guard,
  * and real-kernel `/capture` evidence (tool-result anchors, rewound/pre-reset exclusion, invented citations dropped).
  */
@@ -370,6 +370,9 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   assert.ok(!capRead.content.startsWith('---') && capRead.content.includes(`> 来源：[对话 #${conv.id}](conversation:${conv.id}?entry=${convSum.lastEntryId})`))
 
   assert.equal((await h.invoke<InitGitResult>('init_git', { vault: 'work-docs' })).initialized, true)
+  assert.deepEqual((await h.invoke<NoteHistoryResult>('history', { vault: 'work-docs', path: 'README.md' })).entries, [])
+  await runGit(workDir, ['add', 'README.md'])
+  await runGit(workDir, ['commit', '-m', 'Rev1'])
   const wRead = await h.invoke<NoteReadResult>('read', { vault: 'work-docs', path: 'README.md' })
   await h.invoke('save', { vault: 'work-docs', path: 'README.md', content: `${wRead.content}\nRev2\n`, expectedSha256: wRead.sha256 })
   await runGit(workDir, ['add', 'README.md']); await runGit(workDir, ['commit', '-m', 'Rev2'])
@@ -476,7 +479,7 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     { nodeId: 'win-box', platform: 'win32', online: true, pathMap: [{ virtualRoot: 'D:\\Docs', backingDir: winDir }] },
     { nodeId: 'offline-boot-box', platform: 'linux', online: false },
   ])
-  const { kernel } = await openSimulatedRemoteKernel({ dataDir, simFactory: sim.factory, nodeIds: ['remote-box', 'win-box', 'offline-boot-box'], pluginOptions: { autoCommitDebounceMs: 50 } })
+  const { kernel } = await openSimulatedRemoteKernel({ dataDir, simFactory: sim.factory, nodeIds: ['remote-box', 'win-box', 'offline-boot-box'] })
   const invoke = <T = unknown>(a: string, i: Record<string, unknown> = {}, ctx?: Parameters<KernelRuntime['plugins']['invokeAction']>[3]) => kernel.plugins.invokeAction(NOTES_PLUGIN_ID, a, i, ctx) as Promise<T>
   const http = createNotesAssetsHttpHarness(kernel)
   try {
@@ -513,7 +516,7 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     assert.equal((await http.handler(new Request(`${http.routeBase}?vault=remote-kb&path=${encodeURIComponent(uploaded.path)}`, { headers: { ...http.authHeaders, 'if-none-match': getRes.headers.get('etag')! } }))).status, 304)
 
     assert.equal((await invoke<InitGitResult>('init_git', { vault: 'remote-kb' })).initialized, true)
-    assert.equal((await invoke<NoteHistoryResult>('history', { vault: 'remote-kb', path: 'topics/cluster.md' })).entries[0]!.subject, 'notes: init vault baseline')
+    assert.deepEqual((await invoke<NoteHistoryResult>('history', { vault: 'remote-kb', path: 'topics/cluster.md' })).entries, [])
 
     // Offline 0ms 409, skip offline in complete/omnibox, preserve FTS5, reconnect auto-sync
     await invoke('create', { folder: 'topics', title: 'Local Cluster', content: 'Cluster architecture local.' })
@@ -537,57 +540,28 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
   } finally { await kernel.close() }
 
   const boot0 = Date.now()
-  const { kernel: kReboot } = await openSimulatedRemoteKernel({ dataDir, simFactory: sim.factory, pluginOptions: { autoCommitDebounceMs: 50 } })
+  const { kernel: kReboot } = await openSimulatedRemoteKernel({ dataDir, simFactory: sim.factory })
   try {
     assert.ok(Date.now() - boot0 < 5_000)
     await assertRejectsCode(() => kReboot.plugins.invokeAction(NOTES_PLUGIN_ID, 'index', {}), 'node_offline', 409)
   } finally { await kReboot.close() }
 })
 
-test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_turn capture guard', async (t) => {
-  const extDir = await openNotesTestDir(t, 'helmx-notes-ac-ext-', { 'ext.md': '# Ext\n' })
-  const ext2Dir = await openNotesTestDir(t, 'helmx-notes-ac-ext2-', { 'two.md': '# Two\n' })
-  const parentRepo = await openNotesTestDir(t, 'helmx-notes-ac-parent-', { 'nested/n.md': '# Nested\n' })
-  const h = await openNotesTestVault(t, { prefix: 'helmx-notes-ac-', pluginOptions: { autoCommitDebounceMs: 60 } })
-  const http = createNotesAssetsHttpHarness(h.kernel)
+test('nested Git history, onTurnSettled index reconciliation and agent_turn capture guard', async (t) => {
+  const h = await openNotesTestVault(t)
+  assert.equal(existsSync(path.join(h.vaultDir, '.git')), false)
+  const note = await h.invoke<NoteReadResult>('create', { folder: 'topics', title: 'Direct edit', content: 'v2.\n' })
 
-  // Default vault auto-commits .md only, never assets/
-  const note = await h.invoke<NoteReadResult>('create', { folder: 'topics', title: 'Auto Commit', content: 'v1.\n' })
-  await waitFor(async () => (await h.invoke<NoteHistoryResult>('history', { path: note.path })).entries.length >= 1, { timeoutMs: 5_000, intervalMs: 30 })
-  const uploaded = (await (await http.handler(new Request(`${http.routeBase}?name=shot.png`, { method: 'POST', headers: http.authHeaders, body: PNG_1X1_BYTES }))).json()) as WriteVaultAssetResult
-  await h.invoke('save', { path: note.path, content: `v2 ![](${uploaded.path})\n`, expectedSha256: note.sha256 })
-  await waitFor(async () => (await h.invoke<NoteHistoryResult>('history', { path: note.path })).entries.length >= 2, { timeoutMs: 5_000, intervalMs: 30 })
-  assert.equal((await runGit(h.vaultDir, ['ls-files'])).includes(uploaded.path), false)
-
-  // External opt-in/off/cancel/unlink + parent repo guard
-  await h.invoke('add_vault', { path: extDir, id: 'ext-git' })
-  await h.invoke('init_git', { vault: 'ext-git' })
-  await assertRejectsCode(() => h.invoke('update_vault', { id: 'ext-git' }), 'validation_error', 400)
-  await assertRejectsCode(() => h.invoke('update_vault', { id: 'default', autoCommit: false }), 'validation_error', 400)
-  await h.invoke('update_vault', { id: 'ext-git', autoCommit: true })
-  await writeFile(path.join(extDir, 'untracked.md'), '# Untracked\n')
-  const rExt = await h.invoke<NoteReadResult>('read', { vault: 'ext-git', path: 'ext.md' })
-  await h.invoke('save', { vault: 'ext-git', path: 'ext.md', content: '# On\n', expectedSha256: rExt.sha256 })
-  await waitFor(async () => (await h.invoke<NoteHistoryResult>('history', { vault: 'ext-git', path: 'ext.md' })).entries.length >= 2, { timeoutMs: 5_000, intervalMs: 30 })
-  assert.equal((await runGit(extDir, ['ls-files'])).includes('untracked.md'), false)
-
-  await h.invoke('add_vault', { path: ext2Dir, id: 'ext-git-2', autoCommit: true })
-  await h.invoke('init_git', { vault: 'ext-git-2' })
-  const r2 = await h.invoke<NoteReadResult>('read', { vault: 'ext-git-2', path: 'two.md' })
-  await h.invoke('save', { vault: 'ext-git-2', path: 'two.md', content: '# Pending\n', expectedSha256: r2.sha256 })
-  await h.invoke('remove_vault', { id: 'ext-git-2' })
-  await new Promise((r) => setTimeout(r, 120))
-  assert.equal(await runGit(ext2Dir, ['rev-list', '--count', 'HEAD']), '1')
-
+  const parentRepo = await openNotesTestDir(t, 'helmx-notes-parent-', { 'nested/n.md': '# Nested\n' })
   await runGit(parentRepo, ['init']); await runGit(parentRepo, ['add', 'nested/n.md']); await runGit(parentRepo, ['commit', '-m', 'init'])
-  await h.invoke('add_vault', { path: path.join(parentRepo, 'nested'), id: 'nested-git', autoCommit: true })
+  await h.invoke('add_vault', { path: path.join(parentRepo, 'nested'), id: 'nested-git' })
+  await assertRejectsCode(() => h.invoke('update_vault', { id: 'nested-git' }), 'validation_error', 400)
   const rN = await h.invoke<NoteReadResult>('read', { vault: 'nested-git', path: 'n.md' })
   await h.invoke('save', { vault: 'nested-git', path: 'n.md', content: '# Up\n', expectedSha256: rN.sha256 })
-  await new Promise((r) => setTimeout(r, 120))
   const nHist = await h.invoke<NoteHistoryResult>('history', { vault: 'nested-git', path: 'n.md' })
   assert.deepEqual({ isOwnRepo: nHist.isOwnRepo, count: nHist.entries.length }, { isOwnRepo: false, count: 1 })
 
-  // Dual-track reconcile: direct kernel write/edit/delete in notes turn syncs FTS5/backlinks & autoCommits
+  // Dual-track reconcile: direct kernel write/edit/delete in notes turn syncs FTS5/backlinks
   const notesConv = await h.kernel.conversations.createConversation({ profileId: NOTES_PROFILE_ID, title: 'direct tools' })
   h.faux.setResponses([
     fauxAssistantMessage([
@@ -605,15 +579,12 @@ test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_t
     assert.ok(idx1.search({ query: 'directturnftstoken' }).some((x) => x.path === 'topics/Direct.md'))
     assert.ok(idx1.getBacklinks(NOTES_DEFAULT_VAULT_ID, 'topics/Direct.md').some((b) => b.path === note.path))
   } finally { idx1.close() }
-  await waitFor(async () => (await h.invoke<NoteHistoryResult>('history', { path: 'topics/Direct.md' })).entries.length >= 1, { timeoutMs: 5_000, intervalMs: 30 })
 
-  const headBefore = await runGit(h.vaultDir, ['rev-parse', 'HEAD'])
   h.faux.setResponses([fauxToolMsg('bash', { command: 'rm "topics/Direct.md"' }), fauxAssistantMessage('Deleted.')])
   await h.kernel.conversations.submitInput(notesConv.id, 'delete direct')
   await h.kernel.conversations.waitForIdle(notesConv.id)
   const idx2 = new NotesSearchIndex(dbPath)
   try { assert.equal(idx2.search({ query: 'directturnftstoken' }).length, 0) } finally { idx2.close() }
-  await waitFor(async () => (await runGit(h.vaultDir, ['rev-parse', 'HEAD'])) !== headBefore, { timeoutMs: 5_000, intervalMs: 30 })
 
   // agent_turn guard: capture_conversation returns 409 without explicit LLM, succeeds with explicit LLM
   const atDir = await openNotesTestDir(t, 'helmx-notes-agent-turn-')

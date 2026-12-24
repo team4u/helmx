@@ -85,6 +85,7 @@ import {
   invalidateNotesVaultIndex,
   seedNotesDocument,
 } from './notes-cache.ts'
+import { subscribeNotesWatch } from './notes-watch.ts'
 import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
 import type { NoteViewportSnapshot } from './viewport-anchor.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
@@ -120,6 +121,7 @@ interface HistoryState {
 
 export interface NotesWorkspaceState {
   document: NoteTabSession | undefined
+  watchError?: string
   refreshing: boolean
   creating: boolean
   deleting: boolean
@@ -208,6 +210,8 @@ interface DocumentResources {
   initialViewport?: NoteViewportSnapshot
   composing?: boolean
   remote?: { note: NoteReadResult; baseSha256: string | undefined }
+  recheck?: boolean
+  reloading?: boolean
   readSeq: number
   historySeq: number
   revisionSeq: number
@@ -225,10 +229,6 @@ export class NotesWorkspaceStore {
 
   private document?: DocumentResources
   private linkOpenSeq = 0
-  private selfSavesInFlight = 0
-  private selfSaveAckTimestamps: number[] = []
-  private selfSaveMetaRevConsumedInFlight = 0
-  private deferredIndexTimer: ReturnType<typeof setTimeout> | null = null
   private searchTimer: ReturnType<typeof setTimeout> | null = null
   private indexReqSeq = 0
   private deleteInspectReqSeq = 0
@@ -320,7 +320,6 @@ export class NotesWorkspaceStore {
     this.linkOpenSeq += 1
     this.searchReqSeq += 1
     this.deleteInspectReqSeq += 1
-    if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null }
     this.assetCache.disposeAll()
     // StrictMode replays setup in the same turn. Keep the session that already
@@ -384,11 +383,6 @@ export class NotesWorkspaceStore {
     doc.uploadedAssets.clear()
   }
 
-  private recordSelfMutationAck(): void {
-    if (this.selfSaveMetaRevConsumedInFlight > 0) { this.selfSaveMetaRevConsumedInFlight -= 1; return }
-    this.selfSaveAckTimestamps.push(Date.now())
-  }
-
   expandDirAndAncestors = (dirPath: string): void => {
     const ancestors = collectAncestorDirPaths(dirPath)
     if (ancestors.length === 0) return
@@ -445,24 +439,53 @@ export class NotesWorkspaceStore {
     this.prevMetaRev = metaRev
     invalidateNotesCacheForMetaRev(metaRev)
 
-    const now = Date.now()
-    this.selfSaveAckTimestamps = this.selfSaveAckTimestamps.filter((ts) => now - ts < 2000)
-    const anyEditing = this.state.document?.editing === true
-    if (anyEditing && (this.selfSavesInFlight > 0 || this.selfSaveAckTimestamps.length > 0)) {
-      if (this.selfSavesInFlight > 0) this.selfSaveMetaRevConsumedInFlight += 1
-      else this.selfSaveAckTimestamps.shift()
-      if (this.deferredIndexTimer !== null) clearTimeout(this.deferredIndexTimer)
-      this.deferredIndexTimer = setTimeout(() => {
-        this.deferredIndexTimer = null
-        if (this.mounted) void this.fetchIndex({ silent: true })
-      }, 2000)
-    } else {
-      void this.fetchVaults()
-      void this.fetchIndex({ silent: true })
-    }
+    void this.fetchVaults()
+    void this.fetchIndex({ silent: true })
+    if (this.host.hostTabActive && this.state.document?.vaultId === this.host.activeVaultId) this.recheckDocument()
+  }
 
-    const key = this.activeKey
-    if (key && !this.isNoteWriteInFlight()) void this.fetchNote(key, { silent: true })
+  captureReadViewport?: () => NoteViewportSnapshot | null
+
+  watchVault(vault: string, signal: AbortSignal): void {
+    if (!this.host.ctx.requestChannelTicket) {
+      this.setState({ watchError: resolveLocalizedText(NOTES_COPY.watchUnsupported, this.host.locale) })
+      return
+    }
+    if (this.state.watchError) this.setState({ watchError: undefined })
+    subscribeNotesWatch(this.host.ctx, vault, signal, (change, refreshIndex) => {
+      if (signal.aborted) return
+      if (change instanceof Error) {
+        this.setState({ watchError: `${resolveLocalizedText(NOTES_COPY.watchFailed, this.host.locale)} ${change.message}` })
+        return
+      }
+      if (this.state.watchError) this.setState({ watchError: undefined })
+      const ready = change.type === 'ready'
+      if (refreshIndex && (ready || change.tree || change.overflow)) {
+        void this.fetchIndex({ silent: true, force: true, live: true, vaultId: vault })
+      }
+      const session = this.state.document
+      if (session?.vaultId === vault && this.host.activeVaultId === vault) {
+        // The initial read may have completed before coverage was established.
+        const affected = ready || change.overflow || change.paths.some((path) =>
+          path === '' || session.path === path || session.path.startsWith(`${path.replace(/\/$/, '')}/`))
+        if (affected) this.recheckDocument()
+      }
+    })
+  }
+
+  private recheckDocument(): void {
+    const doc = this.document
+    if (!doc) return
+    if (this.isNoteWriteInFlight() || doc.reloading) {
+      doc.recheck = true
+      return
+    }
+    doc.recheck = false
+    void this.fetchNote(this.activeKey, { silent: true, live: true })
+  }
+
+  private drainRecheck(doc: DocumentResources): void {
+    if (this.document === doc && doc.recheck && this.mounted && this.host.hostTabActive) this.recheckDocument()
   }
 
   scheduleRemoteSearch(trimmedQuery: string, activeSearchKey: string): void {
@@ -494,12 +517,12 @@ export class NotesWorkspaceStore {
     await ensureNotesVaults(this.host.ctx, { metaRev: this.host.metaRev, sourcesKey: this.host.sourcesKey, force: opts?.force === true })
   }
 
-  fetchIndex = async (opts: { silent?: boolean; vaultId?: string; force?: boolean } = {}): Promise<void> => {
+  fetchIndex = async (opts: { silent?: boolean; live?: boolean; vaultId?: string; force?: boolean } = {}): Promise<void> => {
     const targetVaultId = opts.vaultId ?? this.host.activeVaultId
     const reqId = ++this.indexReqSeq
     if (!opts.silent) this.setState({ refreshing: true })
     try {
-      await ensureNotesVaultIndex(this.host.ctx, targetVaultId, { metaRev: this.host.metaRev, force: opts.force === true })
+      await ensureNotesVaultIndex(this.host.ctx, targetVaultId, { metaRev: this.host.metaRev, live: opts.live, force: opts.force === true })
     } finally {
       if (reqId === this.indexReqSeq) this.setState({ refreshing: false })
     }
@@ -527,13 +550,12 @@ export class NotesWorkspaceStore {
     this.host.updateParams({ vault: normalized === NOTES_DEFAULT_VAULT_ID ? undefined : normalized, folder: undefined, path: undefined, anchor: undefined, revision: undefined })
   }
 
-  addVault = async (spec: { nodeId?: string; path: string; label?: string; autoCommit?: boolean }): Promise<NotesVaultInfo> => {
+  addVault = async (spec: { nodeId?: string; path: string; label?: string }): Promise<NotesVaultInfo> => {
     const cleanNodeId = spec.nodeId?.trim()
     const created = (await this.host.ctx.callAction('add_vault', {
       path: spec.path,
       ...(cleanNodeId && cleanNodeId !== 'local' ? { nodeId: cleanNodeId } : {}),
       ...(spec.label?.trim() ? { label: spec.label.trim() } : {}),
-      ...(spec.autoCommit === true ? { autoCommit: true } : {}),
     })) as NotesVaultInfo
     await this.fetchVaults({ force: true })
     if (this.mounted) {
@@ -549,11 +571,6 @@ export class NotesWorkspaceStore {
     return updated
   }
 
-  setVaultAutoCommit = async (id: string, autoCommit: boolean): Promise<NotesVaultInfo> => {
-    const updated = (await this.host.ctx.callAction('update_vault', { id, autoCommit })) as NotesVaultInfo
-    await this.fetchVaults({ force: true })
-    return updated
-  }
 
   removeVault = async (id: string): Promise<void> => {
     await this.host.ctx.callAction('remove_vault', { id })
@@ -592,9 +609,6 @@ export class NotesWorkspaceStore {
   refresh = (): void => {
     void this.fetchVaults({ force: true })
     void this.fetchIndex({ force: true })
-    if (this.activeKey && !this.isNoteWriteInFlight()) {
-      void this.fetchNote(this.activeKey, { silent: this.state.document?.editing })
-    }
   }
 
   // --- Assets ---
@@ -679,9 +693,9 @@ export class NotesWorkspaceStore {
         if (!(await doc.save)) return false
         continue
       }
-      if (!this.state.document?.editing) return false
+      if (!this.state.document?.editing || this.state.document.error || doc.reloading || doc.composing) return false
       if (!isNoteContentDirty(this.state.document) && !(overwriteSha256 && this.state.document.saveConflict)) return true
-      doc.save = this.saveDraft(doc, overwriteSha256).finally(() => { doc.save = undefined })
+      doc.save = this.saveDraft(doc, overwriteSha256).finally(() => { doc.save = undefined; this.drainRecheck(doc) })
       if (!(await doc.save)) return false
       overwriteSha256 = undefined
     }
@@ -694,14 +708,12 @@ export class NotesWorkspaceStore {
     const { key, note, draftContent, reloadSeq, vaultId } = session
     const expectedSha256 = overwriteSha256 ?? note.sha256
     this.patchSession(key, (s) => ({ ...s, saving: true, saveConflict: false, saveError: undefined }))
-    this.selfSavesInFlight += 1
     try {
       const result = await this.host.ctx.callAction('save', {
         ...vaultActionParam(vaultId), path: note.path, content: draftContent,
         ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
       }) as NoteSaveResult
       if (this.document !== doc || this.getSession(key)?.reloadSeq !== reloadSeq) return false
-      this.recordSelfMutationAck()
       doc.remote = undefined
       const totalLines = countSavedLines(result.content)
       this.patchSession(key, (s) => ({
@@ -717,8 +729,6 @@ export class NotesWorkspaceStore {
         this.patchSession(key, (s) => ({ ...s, saving: false, saveConflict: conflict, saveError: conflict ? undefined : notesActionFailed(err, this.host.locale) }))
       }
       return false
-    } finally {
-      this.selfSavesInFlight -= 1
     }
   }
 
@@ -730,20 +740,27 @@ export class NotesWorkspaceStore {
   private flushEditingTabIfDirty(key: string): void {
     const doc = this.resources(key)
     const session = this.getSession(key)
-    if (doc && isNoteContentDirty(session) && !session?.saveConflict && session?.saveError === undefined) void this.flushSave(doc)
+    if (doc && !doc.composing && !session?.error && isNoteContentDirty(session) && !session?.saveConflict && session?.saveError === undefined) void this.flushSave(doc)
   }
 
   private reconcileRemoteIntoEditing(doc: DocumentResources, note: NoteReadResult, baseSha256: string | undefined): void {
     const key = this.activeKey
     this.patchSession(key, (s) => {
-      if (!s.editing || note.sha256 === s.note?.sha256 || this.isNoteWriteInFlight()) return s
-      if (baseSha256 !== undefined && s.note?.sha256 !== baseSha256) return s
-      if (doc.composing) { doc.remote = { note, baseSha256 }; return s }
-      if (isNoteSessionDirty(s) || doc.autosaveTimer !== undefined) {
-        this.clearAutoSaveTimer(doc)
-        return { ...s, loading: false, saveConflict: true, saveError: undefined }
-      }
+      if (!s.editing) return s
       doc.remote = undefined
+      if (note.sha256 === s.note?.sha256 && note.content === s.note?.content) {
+        if (s.error && isNoteContentDirty(s) && !s.saveConflict) this.scheduleAutoSave(doc)
+        return s.error || s.loading ? { ...s, error: undefined, loading: false } : s
+      }
+      if (baseSha256 !== undefined && s.note?.sha256 !== baseSha256) return s
+      if (doc.composing || doc.compositionTimer !== undefined) {
+        doc.remote = { note, baseSha256 }
+        return s
+      }
+      if (s.saveConflict || isNoteSessionDirty(s) || s.titleError !== undefined || doc.autosaveTimer !== undefined) {
+        this.clearAutoSaveTimer(doc)
+        return { ...s, loading: false, error: undefined, saveConflict: true, saveError: undefined }
+      }
       return { ...s, note, ...cleanSessionFields(note, true, s.initialEditFocus), reloadSeq: s.reloadSeq + 1, previousDiskContent: s.note?.content }
     })
   }
@@ -751,34 +768,61 @@ export class NotesWorkspaceStore {
   setEditorComposing = (key: string, composing: boolean): void => {
     const doc = this.resources(key)
     if (!doc) return
+    if (doc.composing === composing) return
     doc.composing = composing
     this.clearCompositionTimer(doc)
-    if (composing || !doc.remote) return
+    if (composing) { this.clearAutoSaveTimer(doc); return }
+    if (!doc.remote) {
+      const session = this.getSession(key)
+      if (isNoteContentDirty(session) && !session?.saveConflict && !session?.error) this.scheduleAutoSave(doc)
+      return
+    }
     doc.compositionTimer = setTimeout(() => {
       doc.compositionTimer = undefined
       if (this.document !== doc || !doc.remote) return
+      if (this.isNoteWriteInFlight()) {
+        doc.remote = undefined
+        doc.recheck = true
+        return
+      }
       const { note, baseSha256 } = doc.remote
       doc.remote = undefined
       this.reconcileRemoteIntoEditing(doc, note, baseSha256)
     }, 0)
   }
 
-  fetchNote = async (tabKey: string, opts: { silent?: boolean; forceResetDraft?: boolean } = {}): Promise<void> => {
+  fetchNote = async (tabKey: string, opts: { silent?: boolean; live?: boolean; forceResetDraft?: boolean } = {}): Promise<void> => {
     const doc = this.resources(tabKey)
     if (!doc) return
     const { vaultId, relPath } = parseNoteTabKey(tabKey)
     const reqId = ++doc.readSeq
-    const baseSha256 = this.getSession(tabKey)?.note?.sha256
+    const initial = this.getSession(tabKey)
+    const baseSha256 = initial?.note?.sha256
+    const canApply = (): boolean => {
+      if (this.document !== doc || doc.readSeq !== reqId) return false
+      const current = this.getSession(tabKey)
+      if (opts.silent && (this.isNoteWriteInFlight() || current?.note?.sha256 !== baseSha256)) {
+        doc.recheck = true
+        this.drainRecheck(doc)
+        return false
+      }
+      // A delayed confirmation only covers the draft visible when the reload began.
+      return !opts.forceResetDraft || (!doc.composing && initial?.draftContent === current?.draftContent && initial?.draftTitle === current?.draftTitle)
+    }
 
-    if (!opts.silent || this.getSession(tabKey)?.error !== undefined) {
-      this.patchSession(tabKey, (s) => ({ ...s, loading: opts.silent ? s.loading : true, error: undefined }))
+    if (!opts.silent && !initial?.note) {
+      this.patchSession(tabKey, (s) => ({ ...s, loading: true, error: undefined }))
     }
     try {
-      const res = (await this.host.ctx.callAction('read', { ...vaultActionParam(vaultId), path: relPath })) as NoteReadResult
-      if (this.document !== doc || doc.readSeq !== reqId) return
+      const res = (await this.host.ctx.callAction('read', { ...vaultActionParam(vaultId), path: relPath, ...(opts.live ? { live: true } : {}) })) as NoteReadResult
+      if (!canApply()) return
       if (this.getSession(tabKey)?.editing && !opts.forceResetDraft) {
         this.reconcileRemoteIntoEditing(doc, res, baseSha256)
         return
+      }
+      const session = this.getSession(tabKey)
+      if (!session?.editing && session?.note && session.note.content !== res.content) {
+        doc.initialViewport = this.captureReadViewport?.() ?? undefined
       }
       if (opts.forceResetDraft) { doc.remote = undefined; this.clearCompositionTimer(doc) }
       this.patchSession(tabKey, (s) => {
@@ -788,30 +832,30 @@ export class NotesWorkspaceStore {
         return { ...s, note: res, loading: false, error: undefined, ...(externalContent !== undefined ? { previousDiskContent: externalContent } : {}) }
       })
     } catch (err) {
-      if (this.document !== doc || doc.readSeq !== reqId) return
+      if (!canApply()) return
       this.patchSession(tabKey, (s) => {
-        if (s.editing && opts.silent) return s.loading ? { ...s, loading: false } : s
-        return { ...s, loading: false, error: err instanceof Error ? err.message : String(err), ...(opts.silent ? {} : { note: undefined }) }
+        this.clearAutoSaveTimer(doc)
+        doc.remote = undefined
+        return { ...s, loading: false, error: err instanceof Error ? err.message : String(err) }
       })
     }
   }
 
-  createNote = async (overrideFolder?: string): Promise<void> => {
+  createNote = async (overrideFolder?: string, copyContent?: string): Promise<void> => {
     if (this.state.creating) return
     this.setState({ creating: true })
-    this.flushEditingTabIfDirty(this.activeKey)
+    if (copyContent === undefined) this.flushEditingTabIfDirty(this.activeKey)
 
     const targetVaultId = this.host.activeVaultId
     const targetFolder = normalizeFolderParam(overrideFolder ?? this.host.folder)
-    this.selfSavesInFlight += 1
     try {
       const created = (await this.host.ctx.callAction('create', {
         ...vaultActionParam(targetVaultId),
         ...(targetFolder ? { folder: targetFolder } : {}),
         title: resolveLocalizedText(NOTES_COPY.defaultNewNoteTitle, this.host.locale),
+        ...(copyContent !== undefined ? { content: copyContent } : {}),
       })) as NoteReadResult
       if (!this.mounted) return
-      this.recordSelfMutationAck()
       const createdTabKey = makeNoteTabKey(targetVaultId, created.path)
       this.expandDirAndAncestors(getParentFolder(created.path))
       seedNotesDocument(createdTabKey, { note: created, editing: true, initialFocus: 'title' })
@@ -820,14 +864,19 @@ export class NotesWorkspaceStore {
     } catch (err) {
       if (this.mounted) this.host.ctx.notify(notesActionFailed(err, this.host.locale), 'error')
     } finally {
-      this.selfSavesInFlight = Math.max(0, this.selfSavesInFlight - 1)
       this.setState({ creating: false })
     }
   }
 
+  saveCopy = (): void => {
+    const session = this.state.document
+    if (!session?.note || this.document?.composing) return
+    void this.createNote('', session.editing ? session.draftContent : session.note.content)
+  }
+
   startEdit = (tabKey: string, focusTarget: 'title' | 'body' = 'body'): void => {
     const sess = this.getSession(tabKey)
-    if (!sess?.note || sess.editing) return
+    if (!sess?.note || sess.editing || sess.error) return
     const doc = this.resources(tabKey)
     if (doc) this.resetEditorResources(doc)
     this.patchSession(tabKey, (s) => ({ ...s, ...cleanSessionFields(s.note, true, focusTarget) }))
@@ -852,7 +901,7 @@ export class NotesWorkspaceStore {
     const contentDirty = isNoteContentDirty(nextSession)
     const doc = this.resources(tabKey)
     if (!doc) return
-    if (contentDirty && nextSession.editing && !nextSession.saveConflict && !doc.rename && !doc.save) this.scheduleAutoSave(doc)
+    if (contentDirty && !nextSession.error && !doc.composing && nextSession.editing && !nextSession.saveConflict && !doc.rename && !doc.save) this.scheduleAutoSave(doc)
     else this.clearAutoSaveTimer(doc)
   }
 
@@ -863,6 +912,7 @@ export class NotesWorkspaceStore {
       doc.replaceFrom ??= session.key
       doc.resolveImage = undefined
       doc.readSeq += 1
+      doc.recheck = this.isNoteWriteInFlight()
       doc.remote = undefined
       this.clearCompositionTimer(doc)
       this.closeHistory()
@@ -897,13 +947,13 @@ export class NotesWorkspaceStore {
 
   private renameTitle(doc: DocumentResources, options?: TitleRenameOptions): Promise<string | null> {
     if (doc.rename) return doc.rename
-    doc.rename = this.writeTitle(doc, options).finally(() => { doc.rename = undefined })
+    doc.rename = this.writeTitle(doc, options).finally(() => { doc.rename = undefined; this.drainRecheck(doc) })
     return doc.rename
   }
 
   private async writeTitle(doc: DocumentResources, options?: TitleRenameOptions): Promise<string | null> {
     const current = this.state.document
-    if (this.document !== doc || !current?.note || !current.editing || current.draftTitle === undefined) return null
+    if (this.document !== doc || !current?.note || !current.editing || current.draftTitle === undefined || current.error || current.saveConflict || doc.composing) return null
     const title = current.draftTitle.replace(/[\r\n]+/g, ' ').trim() || current.note.title
     if (title === current.note.title) {
       this.patchSession(current.key, (s) => s.draftTitle === title && s.titleError === undefined ? s : { ...s, draftTitle: title, titleError: undefined })
@@ -919,13 +969,11 @@ export class NotesWorkspaceStore {
     if (!session?.note || !session.editing) return null
 
     this.patchSession(session.key, (s) => ({ ...s, renamingTitle: true, titleError: undefined }))
-    this.selfSavesInFlight += 1
     try {
       const result = await this.host.ctx.callAction('rename', { ...vaultActionParam(session.vaultId), path: session.path, title }) as NoteRenameResult
       const latest = this.getSession(session.key)
       if (!this.mounted || this.document !== doc || !latest?.note) return null
       if (typeof result?.path !== 'string' || !result.path.trim()) throw new Error('Rename returned an invalid note path')
-      this.recordSelfMutationAck()
       const note = { ...latest.note, path: result.path, title: result.title, modifiedAt: result.modifiedAt, size: result.size }
       const updated = this.rebaseDocument({
         ...latest,
@@ -935,7 +983,7 @@ export class NotesWorkspaceStore {
       // Done and close must settle drafts against the final file path before the host changes tabs.
       if (!updated.completing) {
         this.replaceHostTab(doc, updated)
-        if (isNoteContentDirty(updated) && !updated.saveConflict) this.scheduleAutoSave(doc)
+        if (isNoteContentDirty(updated) && !updated.saveConflict && !updated.error) this.scheduleAutoSave(doc)
       }
       this.refreshVaultIndex(session.vaultId)
       return updated.key
@@ -946,8 +994,6 @@ export class NotesWorkspaceStore {
       const after = this.getSession(session.key)
       if (isNoteContentDirty(after) && !after?.saveConflict && !after?.completing) this.scheduleAutoSave(doc)
       return null
-    } finally {
-      this.selfSavesInFlight -= 1
     }
   }
 
@@ -960,6 +1006,7 @@ export class NotesWorkspaceStore {
   private startCompletion(doc: DocumentResources, key: string, closing: boolean, options?: CompleteEditOptions): Promise<CompleteEditResult> {
     const result = Promise.resolve().then(() => this.finishEdit(doc, options)).finally(() => {
       doc.completion = undefined
+      this.drainRecheck(doc)
       if (this.document === doc && this.state.document?.completing) this.patchSession(this.activeKey, (s) => ({ ...s, completing: false }))
     })
     doc.completion = { closing, result }
@@ -985,12 +1032,11 @@ export class NotesWorkspaceStore {
       this.setState({ document: next })
       const closing = doc.completion?.closing === true
       const replaced = !closing && this.replaceHostTab(doc, next, viewport)
-      if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
       this.refreshVaultIndex(next.vaultId)
       void this.cleanupUnusedAssetsSilently(candidates, next.key).then((count) => {
         if (count > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(current.note!.title, this.host.locale, count), 'success')
       })
-      if (!replaced && !closing) void this.fetchNote(next.key, { silent: true })
+      if (!replaced && !closing) doc.recheck = true
       return { ok: true, vaultId: next.vaultId, path: current.note.path, note: current.note }
     }
     return { ok: false }
@@ -1010,9 +1056,18 @@ export class NotesWorkspaceStore {
     const doc = this.resources(key)
     if (!doc) return
     const uploaded = [...doc.uploadedAssets]
-    this.resetEditorResources(doc)
-    void this.fetchNote(key, { forceResetDraft: true })
-    if (uploaded.length > 0) void this.cleanupUnusedAssetsSilently(uploaded, key)
+    if (doc.reloading || doc.composing || this.isNoteWriteInFlight()) return
+    doc.reloading = true
+    this.clearAutoSaveTimer(doc)
+    void this.fetchNote(key, { forceResetDraft: true }).finally(() => {
+      doc.reloading = false
+      if (this.document !== doc) return
+      if (!this.getSession(key)?.error && !isNoteSessionDirty(this.getSession(key))) {
+        this.resetEditorResources(doc)
+        if (uploaded.length > 0) void this.cleanupUnusedAssetsSilently(uploaded, key)
+      }
+      this.drainRecheck(doc)
+    })
   }
 
   requestReloadNote = (tabKey: string): void => {
@@ -1245,30 +1300,24 @@ export class NotesWorkspaceStore {
       throw new Error(notesFolderRenameDirtyBlockedError(this.host.locale))
     }
 
-    this.selfSavesInFlight += 1
-    try {
-      const res = (await this.host.ctx.callAction('rename_folder', { ...vaultActionParam(targetVaultId), path: oldNorm, newPath: newNorm })) as RenameFolderResult
-      if (!this.mounted) return res
-      this.selfSaveAckTimestamps.push(Date.now())
-      const movedMap = new Map((Array.isArray(res?.movedNotes) ? res.movedNotes : []).map((p) => [p.oldPath, p.path]))
-      const finalNewFolder = typeof res?.path === 'string' && res.path ? res.path : newNorm
+    const res = (await this.host.ctx.callAction('rename_folder', { ...vaultActionParam(targetVaultId), path: oldNorm, newPath: newNorm })) as RenameFolderResult
+    if (!this.mounted) return res
+    const movedMap = new Map((Array.isArray(res?.movedNotes) ? res.movedNotes : []).map((p) => [p.oldPath, p.path]))
+    const finalNewFolder = typeof res?.path === 'string' && res.path ? res.path : newNorm
 
-      const session = affected && this.getSession(affected.key)
-      if (session) {
-        const path = movedMap.get(session.path) ?? `${finalNewFolder}${session.path.slice(oldNorm.length)}`
-        const note = session.note ? { ...session.note, path } : undefined
-        this.replaceHostTab(this.document!, this.rebaseDocument(session, path, note))
-      }
-
-      if (this.host.folder === oldNorm) this.host.updateParams({ folder: finalNewFolder })
-      else if (this.host.folder.startsWith(prefix)) this.host.updateParams({ folder: `${finalNewFolder}${this.host.folder.slice(oldNorm.length)}` })
-      this.expandDirAndAncestors(finalNewFolder)
-      this.refreshVaultIndex(targetVaultId)
-      this.host.ctx.notify(notesFolderRenamedNotice(oldNorm, finalNewFolder, this.host.locale), 'success')
-      return res
-    } finally {
-      this.selfSavesInFlight = Math.max(0, this.selfSavesInFlight - 1)
+    const session = affected && this.getSession(affected.key)
+    if (session) {
+      const path = movedMap.get(session.path) ?? `${finalNewFolder}${session.path.slice(oldNorm.length)}`
+      const note = session.note ? { ...session.note, path } : undefined
+      this.replaceHostTab(this.document!, this.rebaseDocument(session, path, note))
     }
+
+    if (this.host.folder === oldNorm) this.host.updateParams({ folder: finalNewFolder })
+    else if (this.host.folder.startsWith(prefix)) this.host.updateParams({ folder: `${finalNewFolder}${this.host.folder.slice(oldNorm.length)}` })
+    this.expandDirAndAncestors(finalNewFolder)
+    this.refreshVaultIndex(targetVaultId)
+    this.host.ctx.notify(notesFolderRenamedNotice(oldNorm, finalNewFolder, this.host.locale), 'success')
+    return res
   }
 
   deleteFolder = async (folderPath: string, options?: { recursive?: boolean; deleteOrphanAssets?: boolean }): Promise<DeleteFolderResult> => {
@@ -1320,28 +1369,22 @@ export class NotesWorkspaceStore {
       payload = { ...vaultActionParam(targetVaultId), path: notePath, title: (options.title ?? '').replace(/[\r\n]+/g, ' ').trim() }
     }
 
-    this.selfSavesInFlight += 1
-    try {
-      const res = (await this.host.ctx.callAction('rename', payload)) as NoteRenameResult
-      if (!this.mounted) return res
-      if (typeof res?.path !== 'string' || !res.path.trim()) throw new Error('Rename returned an invalid note path')
-      this.selfSaveAckTimestamps.push(Date.now())
-      const newTitle = res.title || getNoteBasenameTitle(res.path)
-      const curSess = this.getSession(oldTabKey)
-      if (curSess && res.path !== notePath) {
-        const updatedNote = curSess.note ? { ...curSess.note, path: res.path, title: newTitle, modifiedAt: res.modifiedAt, size: res.size } : undefined
-        this.replaceHostTab(this.document!, this.rebaseDocument(curSess, res.path, updatedNote))
-      }
-      if (this.host.activeVaultId === targetVaultId) this.expandDirAndAncestors(getParentFolder(res.path))
-      this.refreshVaultIndex(targetVaultId)
-      this.host.ctx.notify(
-        destFolderForNotice !== undefined ? notesNoteMovedNotice(newTitle, destFolderForNotice, this.host.locale) : notesNoteRenamedNotice(newTitle, this.host.locale),
-        'success',
-      )
-      return res
-    } finally {
-      this.selfSavesInFlight = Math.max(0, this.selfSavesInFlight - 1)
+    const res = (await this.host.ctx.callAction('rename', payload)) as NoteRenameResult
+    if (!this.mounted) return res
+    if (typeof res?.path !== 'string' || !res.path.trim()) throw new Error('Rename returned an invalid note path')
+    const newTitle = res.title || getNoteBasenameTitle(res.path)
+    const curSess = this.getSession(oldTabKey)
+    if (curSess && res.path !== notePath) {
+      const updatedNote = curSess.note ? { ...curSess.note, path: res.path, title: newTitle, modifiedAt: res.modifiedAt, size: res.size } : undefined
+      this.replaceHostTab(this.document!, this.rebaseDocument(curSess, res.path, updatedNote))
     }
+    if (this.host.activeVaultId === targetVaultId) this.expandDirAndAncestors(getParentFolder(res.path))
+    this.refreshVaultIndex(targetVaultId)
+    this.host.ctx.notify(
+      destFolderForNotice !== undefined ? notesNoteMovedNotice(newTitle, destFolderForNotice, this.host.locale) : notesNoteRenamedNotice(newTitle, this.host.locale),
+      'success',
+    )
+    return res
   }
 
   // --- Git History Drawer ---

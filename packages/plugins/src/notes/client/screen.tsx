@@ -133,6 +133,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const historyMenuAnchor = useRef<HTMLButtonElement | null>(null)
   const pendingViewportRef = useRef<NoteViewportSnapshot | null>(null)
 
+  useEffect(() => {
+    store.captureReadViewport = () => {
+      const scroller = activeReaderContainerRef.current
+      return scroller && scroller.scrollTop > 4 ? captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true }) : null
+    }
+    return () => { store.captureReadViewport = undefined }
+  }, [store])
+
   const openFind = (): void => {
     skipDocMenuCloseAutoFocusRef.current = true
     const run = (): void => { editorHandleRef.current?.openFind({ replace: true }) }
@@ -173,9 +181,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const consumePendingViewportSnapshot = useCallback(
     (tabKey: string): NoteViewportSnapshot | null => {
       const snapshot = pendingViewportRef.current
-    pendingViewportRef.current = null
-    const initial = store.consumeInitialReadViewportSnapshot(tabKey)
-    return snapshot ?? initial
+      pendingViewportRef.current = null
+      const initial = store.consumeInitialReadViewportSnapshot(tabKey)
+      return snapshot ?? initial
   }, [store])
 
   const activeContentForDerived =
@@ -232,6 +240,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     tree: model.filteredTree, totalNoteCount: model.totalNoteCount, folder: model.folder,
     selectedPath: model.selectedPath, query: model.query, expandedDirs: model.expandedDirs,
     portalContainer,
+    onRefresh: store.refresh, refreshing: model.refreshing,
     onSelectVault: store.selectVault,
     onOpenLinkFolder: () => setVaultDialogMode('link'),
     onOpenManageVaults: () => setVaultDialogMode('manage'),
@@ -379,7 +388,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <Button
             variant="primary" size="sm" icon="check"
             title={notesDoneShortcutTitle(model.locale)} aria-label={t(NOTES_COPY.done)}
-            disabled={completingActive} pending={completingActive}
+            disabled={completingActive || !!activeSession?.error} pending={completingActive}
             onClick={() => completeEditWithViewport(activeNoteTabKey)}
           >
             <span className="pane-action-label">{t(NOTES_COPY.done)}</span>
@@ -389,7 +398,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         <Button
           variant="secondary" size="sm" icon="edit"
           title={notesEditShortcutTitle(model.locale)} aria-label={t(NOTES_COPY.edit)}
-          disabled={activeNote === undefined}
+          disabled={activeNote === undefined || !!activeSession?.error}
           onClick={() => startBodyEditWithViewport(activeNoteTabKey)}
         >
           <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
@@ -472,7 +481,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const listTopbarActions = (
     <>
-      <IconButton variant="ghost" size="sm" icon="refresh-cw" label={t(NOTES_COPY.refresh)} pending={model.refreshing} onClick={store.refresh} />
       <Button variant="secondary" size="sm" icon="notebook-pen" title={t(NOTES_COPY.openAssistantTitle)} aria-label={t(NOTES_COPY.openAssistantTitle)} onClick={store.openAssistant}>
         <span className="pane-action-label">{t(NOTES_COPY.openAssistant)}</span>
       </Button>
@@ -573,6 +581,19 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       actions={isReading ? docTopbarActions : listTopbarActions}
     >
       <div ref={assignWorkspaceRef} className="notes-workspace flex-col flex-1">
+        {model.watchError ? <Callout tone="warn">{model.watchError}</Callout> : null}
+        {activeNote && activeSession?.error ? (
+          <Callout tone="warn">
+            <Stack gap="xs" align="start">
+              <span className="break-word">{t(NOTES_COPY.diskUnavailable)} {activeSession.error}</span>
+              <Stack direction="horizontal" gap="xs" wrap>
+                <Button size="xs" icon="copy" onClick={() => void store.copyNoteContent(activeNoteTabKey)}>{t(NOTES_COPY.copyContent)}</Button>
+                <Button size="xs" icon="plus" pending={model.creating} onClick={store.saveCopy}>{t(NOTES_COPY.saveCopy)}</Button>
+                <Button size="xs" icon="refresh-cw" onClick={() => store.requestReloadNote(activeNoteTabKey)}>{t(NOTES_COPY.reloadNote)}</Button>
+              </Stack>
+            </Stack>
+          </Callout>
+        ) : null}
         {!isReading && model.indexError !== undefined && model.index !== undefined ? (
           <div className="notes-inline-banner shrink-0">
             <Callout tone="warn"><span className="break-word">{model.indexError}</span></Callout>
@@ -671,7 +692,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           mode={vaultDrawerMode} locale={model.locale} vaults={model.vaults} activeVaultId={model.activeVaultId}
           inline={props.inlineDialog} onClose={() => setVaultDialogMode(null)} onSwitchMode={setVaultDialogMode}
           onSelectVault={store.selectVault} onAddVault={store.addVault} onRenameVault={store.renameVault}
-          onToggleAutoCommit={store.setVaultAutoCommit} onRemoveVault={store.removeVault}
+          onRemoveVault={store.removeVault}
         />
         <NoteHistoryDrawer
           open={historyDrawer.open} onClose={store.closeHistory} onCloseAutoFocus={returnHistoryFocus} locale={model.locale}

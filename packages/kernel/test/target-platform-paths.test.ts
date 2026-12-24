@@ -213,7 +213,7 @@ describe('NodeManager.resolveExecTarget & live WS EnvFabric.nodePlatformOf', () 
       const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/node?nodeId=${input.nodeId}`)
       await new Promise<void>((resolve) => ws.once('open', () => resolve()))
       const rpc = createBirpc<{ register(i: NodeRegisterInput): Promise<NodeRegisterResult> }, HubConnectionLocal>(
-        { onEnvExecOutput: () => undefined },
+        { onEnvExecOutput: () => undefined, onEnvWatchEvent: () => undefined },
         {
           post: (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(d)) },
           on: (cb) => { ws.on('message', (raw) => { try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch { /* noop */ } }) },

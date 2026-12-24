@@ -24,7 +24,7 @@ describe('notes-client-multidoc', () => {
 
     await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, sidebarSlot, topbarActionsSlot, getParams, getBeforeTabClose, harness }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && getBeforeTabClose() === null && harness.logs.tabMetaUpdates.some((m) => m.icon === 'book-open'))
-      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null && buttonByText(topbarActionsSlot, 'Assistant') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null && buttonByText(topbarActionsSlot, 'Assistant') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
 
       const topicsRow = [...sidebarSlot!.querySelectorAll('.notes-tree-dir-row')].find((r) => (r.querySelector('.notes-tree-label')?.textContent ?? '') === 'topics')!
       await actClick(topicsRow.querySelector('.notes-tree-chevron'))
@@ -276,7 +276,8 @@ describe('notes-client-multidoc', () => {
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') !== null)
     })
     await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
-      await waitForCondition(() => topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null)
+      await waitForCondition(() => topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') === null && topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') === null)

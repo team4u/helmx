@@ -154,3 +154,30 @@ describe('KeepAliveBoundary & hooks', () => {
     })
   })
 })
+
+test('visible subscriptions release on Activity hide, pagehide and teardown, and reconcile once on wake', async () => {
+  const signals: AbortSignal[] = []
+  const subscribe = (signal: AbortSignal) => { signals.push(signal) }
+  function Reader({ active }: { active: boolean }) {
+    HelmxUi.useVisibleSubscription({ active, subscribe })
+    return null
+  }
+  const tree = (visible: boolean, active = true) => <KeepAliveBoundary active={visible}><Reader active={active} /></KeepAliveBoundary>
+  await withMountedRoot(tree(true), async ({ rerender, unmount }) => {
+    assert.equal(signals.length, 1)
+    window.dispatchEvent(new Event('pagehide'))
+    assert.ok(signals[0]?.aborted)
+    window.dispatchEvent(new Event('pageshow'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    assert.equal(signals.length, 2)
+    await rerender(tree(false))
+    assert.ok(signals[1]?.aborted)
+    window.dispatchEvent(new Event('pageshow'))
+    await rerender(tree(true, false))
+    assert.equal(signals.length, 2)
+    await rerender(tree(true))
+    assert.equal(signals.length, 3)
+    await unmount()
+    assert.ok(signals[2]?.aborted)
+  })
+})

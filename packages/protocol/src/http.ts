@@ -118,7 +118,7 @@ export interface ConversationGrepResponse {
 /** Single source of truth for static core CLI command paths. */
 export const CORE_CLI_COMMAND_PATHS = [
   'setup', 'login', 'status', 'doctor', 'start', 'stop', 'restart', 'service', 'update', 'events watch',
-  'conversations list', 'conversations get', 'conversations entry', 'conversations grep', 'conversations file',
+  'conversations list', 'conversations get', 'conversations entry', 'conversations grep', 'conversations file', 'conversations file-watch',
   'conversations create', 'conversations update', 'conversations runtime-model', 'conversations delete',
   'conversations reset', 'conversations compact', 'conversations fork', 'conversations watch',
   'ask', 'send', 'conversations continue', 'conversations rewrite', 'conversations withdraw', 'conversations promote', 'conversations queued-input', 'abort',
@@ -142,3 +142,20 @@ export const CORE_CLI_COMMAND_PATHS = [
 ] as const
 
 export type CoreCliCommandPath = (typeof CORE_CLI_COMMAND_PATHS)[number]
+
+/** Invalidation only. Clients reload through the authenticated file content endpoint. */
+export type ConversationFileWatchFrame =
+  | { type: 'ready'; mode: 'native' | 'polling' }
+  | { type: 'change' | 'overflow' }
+  | { type: 'error'; error: { code: string; message: string } }
+
+export function isConversationFileWatchFrame(value: unknown): value is ConversationFileWatchFrame {
+  if (!value || typeof value !== 'object' || !('type' in value)) return false
+  if (value.type === 'ready') return 'mode' in value && (value.mode === 'native' || value.mode === 'polling')
+  if (value.type === 'error' && 'error' in value) {
+    const error = value.error
+    return !!error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' &&
+      'message' in error && typeof error.message === 'string'
+  }
+  return value.type === 'change' || value.type === 'overflow'
+}

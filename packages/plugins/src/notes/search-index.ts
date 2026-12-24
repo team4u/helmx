@@ -19,9 +19,7 @@ import { compactOneLine } from '../search-utils.js'
 import { createSerialQueue } from '../shared-helpers.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
-  NOTES_MAX_SCAN_FILES,
   NOTES_PLUGIN_ID,
   type NoteSummary,
   type NotesVaultInfo,
@@ -32,12 +30,13 @@ import { extractNoteLinkOccurrences, type NoteLinkOccurrence } from './link-occu
 import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
 import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
-import { normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency } from './vault.js'
+import { normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency, scanVaultTreeEntriesWithFs } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
 export const NOTES_INDEX_SCHEMA_VERSION = 6 as const
 
 const SYNC_CONCURRENT_READS = 8
+const REMOTE_VAULT_SYNC_TTL_MS = 5000
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 100
 const MAX_SEARCH_OFFSET = 10_000
@@ -46,7 +45,6 @@ const MAX_SEARCH_QUERY_CHARS = 1000
 const SNIPPET_MAX_CHARS = 140
 const SNIPPET_LEAD_CHARS = 40
 const CANDIDATE_OVERFETCH_LIMIT = 250
-const REMOTE_VAULT_SYNC_TTL_MS = 5_000
 
 export interface NotesIndexScanCandidate {
   path: string; modifiedAt: number; size: number; mtimeMs?: number
@@ -54,6 +52,10 @@ export interface NotesIndexScanCandidate {
 }
 export interface NotesIndexReadNoteResult { content: string; size: number; modifiedAt: number; sha256: string }
 export interface NotesIndexVaultSyncHooks {
+  verifyContent?: boolean
+  complete?: boolean
+  onlyPaths?: ReadonlySet<string>
+  signal?: AbortSignal
   readNote: (relPath: string) => Promise<NotesIndexReadNoteResult | null>
   listCandidates?: () => Promise<ReadonlyArray<NotesIndexScanCandidate>>
 }
@@ -125,7 +127,7 @@ const SQL = {
   deleteVaultFiles: 'DELETE FROM note_files WHERE vault_id = ?',
   deleteVaultFts: 'DELETE FROM note_fts WHERE vault_id = ?',
   deleteVaultLinks: 'DELETE FROM note_links WHERE from_vault = ?',
-  listVaultFiles: 'SELECT rel_path, mtime_ms, size FROM note_files WHERE vault_id = ?',
+  listVaultFiles: 'SELECT rel_path, mtime_ms, size, sha256 FROM note_files WHERE vault_id = ?',
   listVaultSummaries: 'SELECT rel_path, title, excerpt, preview, modified_at, size FROM note_files WHERE vault_id = ? ORDER BY modified_at DESC, rel_path ASC',
   listDistinctVaults: 'SELECT DISTINCT vault_id FROM note_files',
   backlinks: `SELECT nf.vault_id AS vault, nf.rel_path AS path, nf.title AS title, nl.line AS line, nl.end_line AS end_line, nl.excerpt AS excerpt, nl.heading AS heading, nf.sha256 AS revision
@@ -441,8 +443,8 @@ export class NotesSearchIndex {
     this.assertOpen()
     const normVault = normalizeVaultIdParam(vaultId)
     const candidates = scannedNotes ?? (hooks.listCandidates ? await hooks.listCandidates() : [])
-    const existingRows = this.stmt(SQL.listVaultFiles).all(normVault) as Array<{ rel_path: string; mtime_ms: number; size: number }>
-    const existingByPath = new Map(existingRows.map((r) => [r.rel_path, { mtimeMs: r.mtime_ms, size: r.size }]))
+    const existingRows = this.stmt(SQL.listVaultFiles).all(normVault) as Array<{ rel_path: string; mtime_ms: number; size: number; sha256: string }>
+    const existingByPath = new Map(existingRows.map((r) => [r.rel_path, r]))
 
     const seenPaths = new Set<string>()
     const changedItems: Array<{ candidate: NotesIndexScanCandidate; relPath: string; mtimeMs: number; size: number }> = []
@@ -455,7 +457,7 @@ export class NotesSearchIndex {
       const mtimeMs = Math.round(candidate.mtimeMs ?? candidate.modifiedAt)
       const size = Math.max(0, Math.round(candidate.size))
       const existing = existingByPath.get(relPath)
-      if (existing && existing.mtimeMs === mtimeMs && existing.size === size) { skipped += 1; continue }
+      if (!hooks.verifyContent && existing && existing.mtime_ms === mtimeMs && existing.size === size) { skipped += 1; continue }
       changedItems.push({ candidate, relPath, mtimeMs, size })
     }
 
@@ -464,9 +466,14 @@ export class NotesSearchIndex {
       await runWithConcurrency(changedItems, SYNC_CONCURRENT_READS, undefined, async ({ candidate, relPath, mtimeMs, size }) => {
         const remoteFile = await hooks.readNote(relPath)
         if (remoteFile !== null) {
+          const prior = existingByPath.get(relPath)
+          if (prior && prior.sha256 === remoteFile.sha256 && prior.mtime_ms === remoteFile.modifiedAt && prior.size === remoteFile.size) {
+            skipped += 1
+            return
+          }
           toUpsert.push(prepareNoteRow(normVault, relPath, {
             content: remoteFile.content, sha256: remoteFile.sha256, modifiedAt: remoteFile.modifiedAt,
-            mtimeMs: candidate.mtimeMs ?? remoteFile.modifiedAt, size: remoteFile.size,
+            mtimeMs: remoteFile.modifiedAt, size: remoteFile.size,
           }))
         } else if (candidate.body !== undefined || candidate.searchBody !== undefined || candidate.excerpt !== undefined || candidate.title !== undefined) {
           toUpsert.push(prepareNoteRow(normVault, relPath, {
@@ -477,12 +484,15 @@ export class NotesSearchIndex {
             modifiedAt: candidate.modifiedAt, mtimeMs, size,
           }))
         } else {
-          seenPaths.delete(relPath)
+          hooks.complete = false
+          skipped += 1
         }
       })
     }
 
-    const toRemove = [...existingByPath.keys()].filter((p) => !seenPaths.has(p))
+    hooks.signal?.throwIfAborted()
+    const toRemove = hooks.complete === false ? [] : [...existingByPath.keys()].filter((p) =>
+      !seenPaths.has(p) && (!hooks.onlyPaths || hooks.onlyPaths.has(p)))
     if (toUpsert.length > 0 || toRemove.length > 0) {
       this.runInTransaction(() => {
         for (const row of toUpsert) this.writePreparedRow(row)
@@ -717,25 +727,16 @@ export function makeNotesIndexReadNoteHook(fs: ScopedNodeFs, signal?: AbortSigna
 }
 
 function makeSyncTargetFromFs(fs: ScopedNodeFs, vaultId: string, signal?: AbortSignal): NotesIndexVaultSyncTarget {
-  return {
-    id: vaultId,
+  const target: NotesIndexVaultSyncTarget = {
+    id: vaultId, signal,
     readNote: makeNotesIndexReadNoteHook(fs, signal),
     async listCandidates() {
-      let tree
-      try {
-        tree = await fs.scanTree({ ignoreDirs: [...NOTES_IGNORED_DIR_NAMES], ignoreHidden: true, extensions: ['.md'], maxEntries: NOTES_MAX_SCAN_FILES }, signal)
-      } catch (err) {
-        if (err instanceof HelmxError && err.code === 'not_found') return []
-        throw err
-      }
-      const out: NotesIndexScanCandidate[] = []
-      for (const e of tree.entries) {
-        if (e.size > NOTES_MAX_FILE_BYTES) continue
-        try { const mtime = Math.round(e.mtimeMs); out.push({ path: normalizeNoteRelPath(e.relPath), modifiedAt: mtime, mtimeMs: mtime, size: e.size }) } catch {}
-      }
-      return out
+      const tree = await scanVaultTreeEntriesWithFs(fs, { signal })
+      target.complete = tree.complete
+      return tree.entries.map(e => ({ path: e.relPath, modifiedAt: e.mtimeMs, size: e.size }))
     },
   }
+  return target
 }
 
 export type NotesIndexSyncHost = Pick<HelmxHostApi, 'scopedFs'>
@@ -743,6 +744,8 @@ export interface NotesIndexSyncDeps {
   readonly dataDir: string; readonly host: NotesIndexSyncHost; readonly listAllVaults: (signal?: AbortSignal) => Promise<NotesVaultInfo[]>
 }
 export interface NotesIndexSync {
+  run<T>(fn: (index: NotesSearchIndex) => Promise<T>): Promise<T>
+  isWatched: (id: string) => boolean
   start(): void; get(): NotesSearchIndex
   syncAllVaults(signal?: AbortSignal, opts?: { force?: boolean }): Promise<NotesVaultInfo[]>
   syncVault(vault: { id: string; nodeId: string; path: string }, signal?: AbortSignal): Promise<NotesVaultSyncChangePaths>
@@ -754,48 +757,50 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
   let searchIndex: NotesSearchIndex | null = null
   let stopped = false
   const syncQueue = createSerialQueue()
-  const lastVaultSyncMs = new Map<string, number>()
+  const lastSync = new Map<string, number>()
 
-  const get = (): NotesSearchIndex => (searchIndex ??= new NotesSearchIndex(resolveNotesIndexDbPath(dataDir)))
+  const get = (): NotesSearchIndex => {
+    if (stopped) throw new HelmxError('notes_index_closed', 'Notes search index has been closed', 500)
+    return searchIndex ??= new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
+  }
   const makeTarget = (v: { id: string; nodeId: string; path: string }, signal?: AbortSignal) =>
     makeSyncTargetFromFs(host.scopedFs({ nodeId: v.nodeId, rootPath: v.path }), v.id, signal)
 
   return {
+    isWatched: () => false,
+    run: fn => syncQueue.enqueue(async () => fn(get())),
     start() { stopped = false },
     get,
-    syncAllVaults: (signal, opts = {}) =>
-      syncQueue.enqueue(async () => {
+    syncAllVaults(signal, opts = {}) {
+      return syncQueue.enqueue(async () => {
         if (signal?.aborted || stopped) return []
         const vaults = await listAllVaults(signal)
         if (signal?.aborted || stopped) return vaults
-        const now = Date.now()
         const onlineTargets: NotesIndexVaultSyncTarget[] = []
         const preserveVaultIds: string[] = []
         for (const v of vaults) {
-          if (!v.online) { preserveVaultIds.push(v.id); continue }
+          const at = lastSync.get(v.id)
+          const fresh = at !== undefined && (this.isWatched(v.id) || (v.nodeId !== 'local' && Date.now() - at < REMOTE_VAULT_SYNC_TTL_MS))
+          if (!v.online || (!opts.force && fresh)) { preserveVaultIds.push(v.id); continue }
           if (!v.exists || !v.path) continue
-          if (v.nodeId !== 'local' && !opts.force) {
-            const lastSync = lastVaultSyncMs.get(v.id)
-            if (lastSync !== undefined && now - lastSync < REMOTE_VAULT_SYNC_TTL_MS) { preserveVaultIds.push(v.id); continue }
-          }
           onlineTargets.push(makeTarget(v, signal))
         }
         if (signal?.aborted || stopped) return vaults
         await get().syncAllVaults(onlineTargets, { preserveVaultIds })
-        const syncedAt = Date.now()
-        for (const t of onlineTargets) lastVaultSyncMs.set(t.id, syncedAt)
+        for (const target of onlineTargets) if (target.complete) this.markSynced(target.id)
         return vaults
-      }),
+      })
+    },
     syncVault: (vault, signal) =>
       syncQueue.enqueue(async () => {
         if (signal?.aborted || stopped) return { updatedPaths: [], removedPaths: [] }
         const diff = await get().syncVaultWithChanges(vault.id, makeTarget(vault, signal))
-        lastVaultSyncMs.set(vault.id, Date.now())
+        lastSync.set(vault.id, Date.now())
         return { updatedPaths: diff.updatedPaths, removedPaths: diff.removedPaths }
       }),
-    markSynced(vaultId) { lastVaultSyncMs.set(vaultId, Date.now()) },
-    invalidateSyncTtl(vaultIds) { for (const vid of vaultIds) lastVaultSyncMs.delete(vid) },
-    stop() { stopped = true; searchIndex?.close(); searchIndex = null },
+    markSynced(id) { lastSync.set(id, Date.now()) },
+    invalidateSyncTtl(ids) { for (const id of ids) lastSync.delete(id) },
+    stop() { lastSync.clear(); stopped = true; searchIndex?.close(); searchIndex = null },
   }
 }
 

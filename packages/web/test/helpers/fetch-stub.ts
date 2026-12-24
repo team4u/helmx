@@ -230,3 +230,11 @@ export async function withApiStubs<Api extends object, T>(api: Api, stubs: Parti
     Object.assign(api, methods)
   }
 }
+
+/** Keep the file invalidation channel idle in tests that drive content reads directly. */
+export function withPreviewFetch<T>(handler: FetchHandler, run: () => T | Promise<T>): Promise<T> {
+  return withFetchStub((input, init) => {
+    if (!String(input).includes('/files/watch?')) return handler(input, init)
+    return Promise.resolve(new Response(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'application/x-ndjson' } }))
+  }, run)
+}

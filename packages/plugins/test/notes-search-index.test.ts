@@ -5,18 +5,20 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import type { ScopedNodeFs } from '@helmx/protocol'
 import { extractStandardMarkdownNoteLinks, rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
-  NOTES_SEARCH_INDEX_FILENAME, NotesSearchIndex, makeNotesIndexReadNoteHook, resolveNotesIndexDbPath, toSectionCompletionItems,
+  NOTES_SEARCH_INDEX_FILENAME, NotesSearchIndex, createNotesIndexSync, makeNotesIndexReadNoteHook, resolveNotesIndexDbPath, toSectionCompletionItems,
   type NotesIndexVaultSyncTarget,
 } from '../src/notes/search-index.js'
 import { buildMarkdownSections } from '../src/notes/markdown-headings.js'
 import { buildNoteDeepLinkTarget } from '../src/notes/sources.js'
+import { deferred } from './helpers/plugin-test-env.js'
+import { createNotesVaultSync } from '../src/notes/vault-sync.js'
 import { scanVaultTreeEntriesWithFs } from '../src/notes/vault.js'
 import { openNotesFsHost, openNotesTestDir, writeTestFiles } from './helpers/notes-test-harness.js'
 
@@ -284,7 +286,7 @@ test('markdown sections and @note#section completion: nested ranges end before t
   assert.deepEqual(buildMarkdownSections('no headings\n'), [])
 
   const hit = { vault: 'work-docs', path: 'specs/api.md', title: 'api', excerpt: '', snippet: '', modifiedAt: 1, score: 900, line: 6 }
-  const vaultMap = new Map([['work-docs', { id: 'work-docs', label: 'Handbook', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true, autoCommit: false }]])
+  const vaultMap = new Map([['work-docs', { id: 'work-docs', label: 'Handbook', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true }]])
   const items = toSectionCompletionItems(hit, buildMarkdownSections(md).filter((s) => s.text.toLowerCase().includes('sub')), vaultMap, (s) => s, 50)
   assert.deepEqual(items.map((i) => [i.label, i.id, i.reference?.label, i.reference?.target]), [
     ['Sub', 'work-docs:specs/api.md#L8-L10', 'api#Sub', 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L8-L10'],
@@ -300,4 +302,87 @@ test('markdown sections and @note#section completion: nested ranges end before t
   const withRevision = toSectionCompletionItems(hit, buildMarkdownSections(md).slice(0, 1), vaultMap, (s) => s, 5, sha256Hex('x'))[0]!
   assert.equal(withRevision.reference?.target, 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L6-L16&revision=' + sha256Hex('x'))
   assert.equal(toSectionCompletionItems(hit, buildMarkdownSections(md), vaultMap, (s) => s, 1).length, 1)
+})
+
+test('vault sync reconciles explicit paths, empty directories, equal metadata, partial scans and unwatched queries', async t => {
+  const host = await openNotesFsHost(t)
+  const root = await openNotesTestDir(t, 'helmx-vault-sync-', { 'a.md': '# Alpha', 'sub/b.md': '# Bravo' })
+  const dataDir = await openNotesTestDir(t, 'helmx-vault-sync-db-', {})
+  const fs = host.fsFor(root)
+  const target = { id: 'default', nodeId: 'local', fs }
+  let scans = 0
+  let truncated = false
+  let failed = false
+  const originalScan = fs.scanTree.bind(fs)
+  const originalRead = fs.readText.bind(fs)
+  fs.scanTree = async (opts, signal) => {
+    scans++
+    const tree = await originalScan(opts, signal)
+    return truncated ? { ...tree, entries: [], truncated: true } : tree
+  }
+  fs.readText = async (p, opts) => {
+    if (failed) throw new Error('transient read failure')
+    return originalRead(p, opts)
+  }
+  const index = createNotesIndexSync({ dataDir, host: { scopedFs: () => fs }, listAllVaults: async () => [{
+    id: 'default', label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true,
+  }] })
+  t.onTestFinished(() => index.stop())
+  let watched = true
+  const sync = createNotesVaultSync(index, () => watched)
+  const file = path.join(root, 'a.md')
+  const fixed = new Date('2025-01-01')
+  await utimes(file, fixed, fixed)
+  await sync.sync(target, null)
+  assert.equal(sync.snapshot(target)?.notes.length, 2)
+  assert.deepEqual(sync.snapshot(target, 'sub')?.notes.map(n => n.path), ['sub/b.md'])
+  await writeFile(file, '# Other')
+  await utimes(file, fixed, fixed)
+  assert.deepEqual((await sync.sync(target, ['a.md', 'a.md'])).paths, ['a.md'])
+  assert.deepEqual((await sync.sync(target, ['a.md'])).paths, [])
+  assert.equal(scans, 1)
+  assert.equal(index.get().search({ query: 'Other' }).length, 1)
+  await mkdir(path.join(root, 'empty'))
+  assert.equal((await sync.sync(target, ['empty'])).tree, true)
+  assert.ok(sync.snapshot(target)?.tree.some(n => n.path === 'empty'))
+  await rm(file)
+  truncated = true
+  assert.deepEqual((await sync.sync(target, null)).paths, [])
+  truncated = false
+  failed = true
+  assert.deepEqual((await sync.sync(target, null)).paths, [])
+  assert.equal(sync.snapshot(target)?.notes.length, 2)
+  failed = false
+  assert.deepEqual((await sync.sync(target, ['a.md'])).paths, ['a.md'])
+  assert.deepEqual(sync.snapshot(target)?.notes.map(n => n.path), ['sub/b.md'])
+  const count = scans
+  await index.syncAllVaults()
+  assert.equal(scans, count)
+  sync.release(target.id)
+  assert.equal(sync.snapshot(target), undefined)
+  await writeFile(file, '# Unwatched [link](./sub/b.md)')
+  await index.syncAllVaults()
+  assert.equal(index.get().getBacklinks('default', 'sub/b.md').length, 1)
+  assert.equal(sync.snapshot(target), undefined)
+
+  const entered = deferred()
+  const resume = deferred()
+  const first = index.run(async () => {
+    entered.resolve()
+    await resume.promise
+  })
+  await entered.promise
+  const pending = sync.sync(target, null)
+  sync.release(target.id)
+  resume.resolve()
+  await Promise.all([first, pending])
+  assert.equal(sync.snapshot(target), undefined)
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(sync.sync(target, null, controller.signal), { name: 'AbortError' })
+  watched = false
+  await sync.sync(target, null)
+  assert.equal(sync.snapshot(target)?.notes.length, 2)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sync.snapshot(target), undefined)
 })
