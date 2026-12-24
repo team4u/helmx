@@ -8,8 +8,7 @@ export interface PaneActions {
   create: (targets: readonly RightStageFrame[]) => void
   pick: (initial: readonly RightStageFrame[], groupId?: string, replacePaneId?: string) => void
   canFloat: boolean
-  float: (target: RightStageFrame, mini?: boolean) => void
-  canMini: (target: RightStageFrame) => boolean
+  float: (target: RightStageFrame) => void
   add: (groupId: string, target: RightStageFrame) => void
   groups: readonly { id: string; title: string }[]
 }
@@ -74,8 +73,7 @@ const PANE_LABELS = {
   tile: { en: 'Tile panes', 'zh-CN': '平铺分屏' },
   convert: { en: 'Convert split to a group', 'zh-CN': '将当前双屏转为组' },
   tileActivity: { en: 'Tile active tasks', 'zh-CN': '平铺活动任务' },
-  float: { en: 'Open in floating window', 'zh-CN': '在浮窗中打开' },
-  mini: { en: 'Open in live mini window', 'zh-CN': '在实时小窗中打开' },
+  float: { en: 'Open in floating window', 'zh-CN': '在悬浮窗中打开' },
   search: { en: 'Search panes', 'zh-CN': '搜索分屏内容' },
   empty: { en: 'No matching panes', 'zh-CN': '没有匹配的分屏内容' },
   openTabs: { en: 'Open tabs', 'zh-CN': '已打开的标签' },

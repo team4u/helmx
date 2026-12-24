@@ -178,6 +178,12 @@
 .helmx-modal-floating-frame, .helmx-modal-mini-frame, .helmx-modal-peek-frame {
   position: fixed; z-index: calc(var(--z-floating) + 2); box-sizing: border-box;
 }
+/* Keep the snap bounds stable while allowing short summaries to use only their content height. */
+:is(.helmx-modal-mini-frame, .helmx-modal-peek-frame):not([hidden]) {
+  display: flex; flex-direction: column; pointer-events: none;
+}
+:is(.helmx-modal-mini-frame, .helmx-modal-peek-frame) .helmx-modal[data-window-mode] { pointer-events: auto; }
+.helmx-modal[data-anchor-bottom] { margin-block-start: auto; }
 .helmx-modal-mini-frame { z-index: calc(var(--z-floating) + 3); }
 .helmx-modal-peek-frame { z-index: calc(var(--z-floating) + 4); }
 :is(.helmx-modal-floating-frame, .helmx-modal-mini-frame, .helmx-modal-peek-frame) > .helmx-modal-event-scope > .helmx-modal[data-window-mode] {
@@ -189,7 +195,7 @@
 .helmx-modal-mini-frame [data-mini-drag] { cursor: grab; touch-action: none; }
 .helmx-modal-floating-frame .helmx-modal-header button { cursor: pointer; }
 .helmx-modal-floating-frame .helmx-modal[data-dragging], .helmx-modal-mini-frame .helmx-modal[data-dragging] { user-select: none; }
-.helmx-modal-floating-frame .helmx-modal[data-drop-to-shelf] { border-color: var(--accent); }
+:is(.helmx-modal-floating-frame, .helmx-modal-mini-frame) .helmx-modal[data-drop-to-shelf] { border-color: var(--accent); }
 .helmx-modal-minimized-restore[data-floatable] { touch-action: none; }
 .helmx-modal-minimized-item[data-dragging] { opacity: .55; }
 .helmx-modal-minimized-item[data-dragging] .helmx-modal-minimized-restore { cursor: grabbing; }
@@ -201,8 +207,8 @@
   font-size: var(--control-font-sm); font-weight: 600; flex-shrink: 0;
 }
 .helmx-modal-compact-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 10px; }
-.helmx-modal-mini-open {
-  position: absolute; inset: 32px 0 0;
+.helmx-modal-preview-open {
+  position: absolute; inset: 32px 0 0; cursor: pointer;
   border: 0; border-radius: var(--radius-sm); background: transparent;
 }
 .helmx-modal-peek-frame .helmx-modal-main-content > :is(.helmx-modal-header, .helmx-modal-footer) { display: none; }

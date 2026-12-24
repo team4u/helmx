@@ -14,12 +14,13 @@ import {
   planSplitGroup, resizeSplitGroup, sizeSplitGroup, splitGroupGridSpan, splitGroupGridTracks,
   type SplitGroupDivider, type SplitGroupLayoutMode, type SplitGroupSizes,
 } from './split-group-layout-model.js'
+import { paneLabel } from './pane-actions.js'
 import './split-group-layout.css'
 
 export type { SplitGroupLayoutMode } from './split-group-layout-model.js'
 
 export interface SplitGroupLayoutProps {
-  panes: readonly { id: string; title: string; statusTone?: StatusLightTone; icon?: ReactNode; canMini?: boolean }[]
+  panes: readonly { id: string; title: string; statusTone?: StatusLightTone; icon?: ReactNode }[]
   title: string
   layout: SplitGroupLayoutMode
   focusedId: string
@@ -36,7 +37,6 @@ export interface SplitGroupLayoutProps {
   onReplace: (id: string) => void
   onRemove: (id: string) => void
   onFloat?: (id: string) => void
-  onMini?: (id: string) => void
   renderPane: (id: string, visible: boolean) => ReactNode
 }
 
@@ -50,7 +50,7 @@ const copy = {
   en: {
     layouts: { auto: 'Automatic', columns: 'Columns', rows: 'Rows', grid: 'Grid', primary: 'Primary and secondary' },
     groupMenu: 'Split group actions', paneMenu: 'Pane actions', add: 'Add pane', rename: 'Rename group',
-    replace: 'Replace pane', remove: 'Remove pane', float: 'Open in floating window', mini: 'Open in mini window',
+    replace: 'Replace pane', remove: 'Remove pane',
     maximize: 'Maximize pane', restore: 'Restore layout', promote: 'Swap with primary pane',
     switchPane: 'Switch panes', search: 'Find a pane', empty: 'No panes', noMatches: 'No matching panes',
     resize: { column: 'Resize columns', row: 'Resize rows' },
@@ -60,7 +60,7 @@ const copy = {
   'zh-CN': {
     layouts: { auto: '自动布局', columns: '左右平铺', rows: '上下平铺', grid: '网格布局', primary: '主副布局' },
     groupMenu: '分屏组操作', paneMenu: '窗格操作', add: '添加窗格', rename: '重命名分屏组',
-    replace: '替换窗格', remove: '移除窗格', float: '在浮窗中打开', mini: '在实时小窗中打开',
+    replace: '替换窗格', remove: '移除窗格',
     maximize: '放大窗格', restore: '恢复布局', promote: '与主窗格交换',
     switchPane: '切换窗格', search: '查找窗格', empty: '没有窗格', noMatches: '没有匹配的窗格',
     resize: { column: '调整列宽', row: '调整行高' },
@@ -159,7 +159,7 @@ function SplitGroupSeparator({ divider, sizes, defaultShares, controls, label, h
 
 export function SplitGroupLayout({
   panes, title, layout, focusedId, maximizedId, ratios,
-  onLayout, onFocusPane, onMaximize, onRatios, onSwap, onAdd, onRename, onReplace, onRemove, onFloat, onMini, renderPane,
+  onLayout, onFocusPane, onMaximize, onRatios, onSwap, onAdd, onRename, onReplace, onRemove, onFloat, renderPane,
 }: SplitGroupLayoutProps) {
   const { locale, t } = useWebLocale()
   const labels = copy[locale]
@@ -325,8 +325,7 @@ export function SplitGroupLayout({
                       <DropdownMenuContent portalled>
                         {promote && <DropdownMenuItem icon="arrow-left" onSelect={promote}>{labels.promote}</DropdownMenuItem>}
                         <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(pane.id)}>{labels.replace}</DropdownMenuItem>
-                        {!narrow && onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{labels.float}</DropdownMenuItem>}
-                        {!narrow && onMini && pane.canMini !== false && <DropdownMenuItem icon="minimize-2" onSelect={() => onMini(pane.id)}>{labels.mini}</DropdownMenuItem>}
+                        {!narrow && onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{paneLabel(locale, 'float')}</DropdownMenuItem>}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem icon="x" onSelect={() => onRemove(pane.id)}>{labels.remove}</DropdownMenuItem>
                       </DropdownMenuContent>
