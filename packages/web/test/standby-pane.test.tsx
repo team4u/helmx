@@ -448,7 +448,7 @@ describe('standby-pane UX', () => {
     assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input', splitPane)?.value, 'C:\\work\\repo')
   })
 
-  test('standby profile node tag follows the new-conversation default env, not the last conversation node', async () => {
+  test('standby profile node tag and picker options ignore last conversation node', async () => {
     setTouch(false)
     resetStandbyDrafts()
     const store = makeStandbyStore({
@@ -456,6 +456,13 @@ describe('standby-pane UX', () => {
     })
     const root = await mountStandby(store)
     assert.equal(q('.agent-standby-profile-trigger .remote-node-tag', root.host), null)
+    await actClick(q<HTMLButtonElement>('.agent-standby-profile-trigger', root.host)!); await flushMacrotask(0)
+    const items = qa('.agent-standby-profile-item', q('.agent-standby-profile-popover')!)
+    assert.equal(items.length, 2)
+    const assistantItem = items.find((i) => i.getAttribute('data-profile-id') === 'assistant')!
+    const coderItem = items.find((i) => i.getAttribute('data-profile-id') === 'coder')!
+    assert.equal(q('.remote-node-tag', assistantItem), null)
+    assert.equal(q('.remote-node-tag', coderItem)?.textContent, '@remote-1')
     cleanup()
 
     const pinned = await mountStandby(makeStandbyStore(), 'coder')

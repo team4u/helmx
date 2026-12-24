@@ -952,20 +952,19 @@ export interface StandbyProfileOption {
 export const formatStandbyBoundModelShort = (model: string | undefined): string | undefined => formatModelShortName(model) || undefined
 
 export function buildStandbyProfileOptions(
-  candidates: ReadonlyArray<{ profileId: string; label: string; primaryConversation: { nodeId?: string } | null }>,
+  candidates: ReadonlyArray<{ profileId: string; label: string }>,
   profiles: ReadonlyArray<Profile>,
 ): StandbyProfileOption[] {
   const byId = new Map(profiles.map((p) => [p.id, p] as const))
   return candidates.map((c) => {
     const p = byId.get(c.profileId)
-    const rawNodeId = p?.nodeId && p.nodeId !== 'local' ? p.nodeId : c.primaryConversation?.nodeId
     const cwd = p?.cwd?.trim() || undefined
     const boundModel = p?.model?.trim() || undefined
     const boundModelShort = formatStandbyBoundModelShort(boundModel)
     return {
       profileId: c.profileId,
       label: c.label,
-      remoteNodeId: rawNodeId && rawNodeId !== 'local' ? rawNodeId : null,
+      remoteNodeId: p?.nodeId && p.nodeId !== 'local' ? p.nodeId : null,
       ...(cwd ? { cwd } : {}),
       ...(boundModel ? { boundModel } : {}),
       ...(boundModelShort ? { boundModelShort } : {}),

@@ -471,19 +471,20 @@ describe('standby-model', () => {
       { id: 'writer', name: 'Writer', nodeId: 'local', model: 'tier/quality' },
     ]
     const options = buildStandbyProfileOptions([
-      { profileId: 'assistant', label: 'Assistant', primaryConversation: null },
-      { profileId: 'coder', label: '代码助手', primaryConversation: null },
-      { profileId: 'writer', label: 'Writer', primaryConversation: { nodeId: 'remote-fallback' } },
+      { profileId: 'assistant', label: 'Assistant' },
+      { profileId: 'coder', label: '代码助手' },
+      { profileId: 'writer', label: 'Writer' },
     ], profiles)
     assert.deepEqual(options[0], { profileId: 'assistant', label: 'Assistant', remoteNodeId: null, tags: [] })
     assert.deepEqual(options[1], { profileId: 'coder', label: '代码助手', remoteNodeId: 'remote-1', cwd: '/repo/app', boundModel: 'openai/gpt-5', boundModelShort: 'gpt-5', tags: ['code', 'rust'] })
-    assert.deepEqual([options[2]?.remoteNodeId, options[2]?.boundModelShort], ['remote-fallback', 'tier/quality'])
+    assert.deepEqual([options[2]?.remoteNodeId, options[2]?.boundModelShort], [null, 'tier/quality'])
     assert.deepEqual(options.map((o) => formatStandbyProfileMeta(o)), ['', 'coder · /repo/app · gpt-5', 'tier/quality'])
 
     assert.equal(filterStandbyProfileOptions(options, '   ').length, 3)
-    for (const [q, id] of [['RUST', 'coder'], ['remote-fallback', 'writer'], ['/REPO/APP', 'coder'], ['tier/quality', 'writer']] as const) {
+    for (const [q, id] of [['RUST', 'coder'], ['remote-1', 'coder'], ['/REPO/APP', 'coder'], ['tier/quality', 'writer']] as const) {
       assert.deepEqual(filterStandbyProfileOptions(options, q).map((o) => o.profileId), [id])
     }
+    assert.deepEqual(filterStandbyProfileOptions(options, 'remote-fallback'), [])
     assert.deepEqual([stepStandbyProfileIndex(0, 0, 1), stepStandbyProfileIndex(-1, 3, 1), stepStandbyProfileIndex(-1, 3, -1), stepStandbyProfileIndex(2, 3, 1), stepStandbyProfileIndex(0, 3, -1)], [-1, 0, 2, 0, 2])
     assert.deepEqual([initialStandbyProfileActiveIndex([], 'coder', ''), initialStandbyProfileActiveIndex(options, 'coder', ''), initialStandbyProfileActiveIndex(options, 'missing', ''), initialStandbyProfileActiveIndex(options, 'coder', 'wri')], [-1, 1, 0, 0])
 

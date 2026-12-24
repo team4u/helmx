@@ -148,7 +148,11 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     assert.deepEqual(singleStore.getNavSlice().primaryTarget, { kind: 'agent', profileId: 'coder' })
   })
 
-  const multiStore = overviewStore({ conversations: [conv({ id: 1, profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }), conv({ id: 2, profileId: 'coder', nodeId: 'lx', createdAt: 8000, updatedAt: 8000 })], primaryTarget: { kind: 'overview' } })
+  const multiStore = overviewStore({
+    profiles: [{ id: 'assistant', name: '个人助理' }, { id: 'coder', name: '编码专员', nodeId: 'lx' }],
+    conversations: [conv({ id: 1, profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }), conv({ id: 2, profileId: 'coder', nodeId: 'lx', createdAt: 8000, updatedAt: 8000 })],
+    primaryTarget: { kind: 'overview' },
+  })
   await withOverview(multiStore, async ({ container }) => {
     const trigger = container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!
     assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog')
