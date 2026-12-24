@@ -40,6 +40,7 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
     if (feeds.get(id) !== feed) return
     feeds.delete(id)
     sync.release(id)
+    indexSync.invalidateSyncTtl([id])
     clearTimeout(feed.timer)
     feed.controller.abort()
     const done = Promise.allSettled([feed.running, feed.watcher?.stop()]).then(() => { closing.delete(done) })
@@ -101,7 +102,8 @@ export function registerVaultWatches(ctx: HelmxPluginContext, registry: VaultReg
 
   ctx.channel<{ vault: string }>({
     id: 'watch',
-    authorizeTicket(scope) {
+    authorizeTicket(scope, auth) {
+      if (auth.authKind !== 'user') throw new HelmxError('forbidden', 'Vault watch requires a user session', 403)
       if (!scope || typeof scope !== 'object' || Array.isArray(scope) || Object.keys(scope).some(key => key !== 'vault')) {
         throw new HelmxError('validation_error', 'Notes watch accepts only a Vault ID', 400)
       }

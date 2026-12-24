@@ -58,7 +58,9 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
         const tree = await scan(target, partial, signal)
         signal?.throwIfAborted()
         const hooks: NotesIndexVaultSyncHooks = {
-          readNote: makeNotesIndexReadNoteHook(target.fs, signal), verifyContent: true, complete: tree.complete, signal,
+          readNote: makeNotesIndexReadNoteHook(target.fs, signal), complete: tree.complete, signal,
+          // Explicit file hints, reconnect and overflow can include metadata-preserving saves.
+          verifyContent: !!tree.onlyPaths || paths === null,
           ...(tree.onlyPaths ? { onlyPaths: tree.onlyPaths } : {}),
         }
         const diff = await index.syncVaultWithChanges(target.id, hooks, tree.entries.map(e => ({
@@ -77,7 +79,7 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
           notes, tree: buildVaultTree(notes, dirs),
         }
         slot.current = { result, dirs }
-        if (hooks.complete) indexSync.markSynced(target.id)
+        if (hooks.complete && !tree.onlyPaths) indexSync.markSynced(target.id)
         if (!isWatched(target.id)) {
           setImmediate(() => {
             if (snapshots.get(target.id) === slot && slot.current?.result === result && !isWatched(target.id)) snapshots.delete(target.id)

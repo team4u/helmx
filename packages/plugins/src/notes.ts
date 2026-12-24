@@ -272,7 +272,7 @@ export function createNotesPlugin(): PluginDefinition {
         if (stopped || turnSettledController?.signal.aborted) return
         const signal = turnSettledController?.signal
         try {
-          if (watches.publish(C.NOTES_DEFAULT_VAULT_ID, [])) return
+          if (indexSync.isWatched(C.NOTES_DEFAULT_VAULT_ID)) return
           const { nodeId, vaultDir } = await registry.resolveDefaultVaultCoordinates()
           if (stopped || signal?.aborted || !registry.isNodeOnline(nodeId)) return
           await indexSync.syncVault({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId, path: vaultDir }, signal)
@@ -313,20 +313,22 @@ export function createNotesPlugin(): PluginDefinition {
             }
           })
           unsubNodeChanged = ctx.host.onEvent('node.changed', async (event) => {
-            if (stopped || event.removed === true || event.node.online !== true || event.node.id === 'local') return
+            if (stopped || event.node.id === 'local') return
             const nodeId = event.node.id
             const profile = await ctx.host.profiles.get(C.NOTES_PROFILE_ID).catch(() => undefined)
             const affectedIds: string[] = []
             if ((profile?.nodeId?.trim() || 'local') === nodeId) {
               affectedIds.push(C.NOTES_DEFAULT_VAULT_ID)
-              if (profile?.cwd?.trim()) await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, profile.cwd.trim()).catch(() => undefined)
+              if (event.node.online && !event.removed && profile?.cwd?.trim()) await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, profile.cwd.trim()).catch(() => undefined)
             }
             for (const src of Src.readVaultSources(sourcesDoc.get())) {
               if (src.nodeId === nodeId) affectedIds.push(src.id)
             }
             if (affectedIds.length === 0) return
             indexSync.invalidateSyncTtl(affectedIds)
-            await indexSync.syncAllVaults(undefined, { force: true }).catch(() => undefined)
+            if (event.removed || !event.node.online) {
+              for (const id of affectedIds) watches.release(id)
+            } else await indexSync.syncAllVaults().catch(() => undefined)
             if (!stopped) bumpMetaRev()
           })
         },

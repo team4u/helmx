@@ -36,6 +36,7 @@ export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
 export const NOTES_INDEX_SCHEMA_VERSION = 6 as const
 
 const SYNC_CONCURRENT_READS = 8
+const REMOTE_VAULT_SYNC_TTL_MS = 5000
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 100
 const MAX_SEARCH_OFFSET = 10_000
@@ -727,7 +728,7 @@ export function makeNotesIndexReadNoteHook(fs: ScopedNodeFs, signal?: AbortSigna
 
 function makeSyncTargetFromFs(fs: ScopedNodeFs, vaultId: string, signal?: AbortSignal): NotesIndexVaultSyncTarget {
   const target: NotesIndexVaultSyncTarget = {
-    id: vaultId, signal, verifyContent: true,
+    id: vaultId, signal,
     readNote: makeNotesIndexReadNoteHook(fs, signal),
     async listCandidates() {
       const tree = await scanVaultTreeEntriesWithFs(fs, { signal })
@@ -756,7 +757,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
   let searchIndex: NotesSearchIndex | null = null
   let stopped = false
   const syncQueue = createSerialQueue()
-  const invalidated = new Set<string>()
+  const lastSync = new Map<string, number>()
 
   const get = (): NotesSearchIndex => {
     if (stopped) throw new HelmxError('notes_index_closed', 'Notes search index has been closed', 500)
@@ -778,13 +779,15 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
         const onlineTargets: NotesIndexVaultSyncTarget[] = []
         const preserveVaultIds: string[] = []
         for (const v of vaults) {
-          if (!v.online || (!opts.force && !invalidated.has(v.id) && this.isWatched(v.id))) { preserveVaultIds.push(v.id); continue }
+          const at = lastSync.get(v.id)
+          const fresh = at !== undefined && (this.isWatched(v.id) || (v.nodeId !== 'local' && Date.now() - at < REMOTE_VAULT_SYNC_TTL_MS))
+          if (!v.online || (!opts.force && fresh)) { preserveVaultIds.push(v.id); continue }
           if (!v.exists || !v.path) continue
           onlineTargets.push(makeTarget(v, signal))
         }
         if (signal?.aborted || stopped) return vaults
         await get().syncAllVaults(onlineTargets, { preserveVaultIds })
-        for (const target of onlineTargets) invalidated.delete(target.id)
+        for (const target of onlineTargets) if (target.complete) this.markSynced(target.id)
         return vaults
       })
     },
@@ -792,12 +795,12 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
       syncQueue.enqueue(async () => {
         if (signal?.aborted || stopped) return { updatedPaths: [], removedPaths: [] }
         const diff = await get().syncVaultWithChanges(vault.id, makeTarget(vault, signal))
-        invalidated.delete(vault.id)
+        lastSync.set(vault.id, Date.now())
         return { updatedPaths: diff.updatedPaths, removedPaths: diff.removedPaths }
       }),
-    markSynced(id) { invalidated.delete(id) },
-    invalidateSyncTtl(ids) { for (const id of ids) invalidated.add(id) },
-    stop() { invalidated.clear(); stopped = true; searchIndex?.close(); searchIndex = null },
+    markSynced(id) { lastSync.set(id, Date.now()) },
+    invalidateSyncTtl(ids) { for (const id of ids) lastSync.delete(id) },
+    stop() { lastSync.clear(); stopped = true; searchIndex?.close(); searchIndex = null },
   }
 }
 
