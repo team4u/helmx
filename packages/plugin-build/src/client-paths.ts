@@ -2,7 +2,7 @@
  * Path containment, package-root discovery, hashing, and deterministic cache naming primitives.
  */
 import { createHash } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { HelmxError } from '@helmx/protocol';
 import {
@@ -26,7 +26,7 @@ export function realPathOrThrow(p: string, message: string): string {
   try {
     const st = statSync(p);
     if (!st.isFile() && !st.isDirectory()) throw new HelmxError('client_root_invalid', message, 400, { path: p });
-    return realpathSync(p);
+    return nativeRealpathSync(p);
   } catch (err) {
     if (err instanceof HelmxError) throw err;
     if (isMissingErrno(err)) throw new HelmxError('client_root_invalid', message, 400, { path: p });
@@ -36,7 +36,7 @@ export function realPathOrThrow(p: string, message: string): string {
 
 export function realpathOrNull(p: string): string | null {
   try {
-    return realpathSync(p);
+    return nativeRealpathSync(p);
   } catch (err) {
     if (isMissingErrno(err)) return null;
     throw err;
@@ -68,7 +68,7 @@ export function assertEntryInsideRoot(pluginId: string, rootReal: string, module
     if (!statSync(absPath).isFile()) {
       throw new HelmxError('client_root_invalid', `plugin ${pluginId} client module is not a regular file: ${moduleRef}`, 400, { pluginId, module: moduleRef });
     }
-    real = realpathSync(absPath);
+    real = nativeRealpathSync(absPath);
   } catch (err) {
     if (err instanceof HelmxError) throw err;
     if (isMissingErrno(err)) throw new HelmxError('client_root_invalid', `plugin ${pluginId} client module is missing: ${moduleRef}`, 400, { pluginId, module: moduleRef });

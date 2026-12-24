@@ -12,13 +12,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { nativeRealpathSync, sameCanonicalPath } from '@helmx/env-io'
 import { HelmxError, isPlainObject, isValidNodeId, redactJsonValue, validateOrThrow } from '@helmx/protocol'
 import { WORKFLOW_DATE_RULES_SCHEMA } from '../../contracts.js'
 import type {
@@ -114,8 +114,8 @@ function assertSafeWorkflowName(name: string): void {
 }
 
 function assertSymlinkInsideDir(dir: string, target: string, name: string): void {
-  const real = realpathSync(target)
-  if (real !== join(realpathSync(dir), `${name}.js`)) {
+  const real = nativeRealpathSync(target)
+  if (!sameCanonicalPath(real, join(nativeRealpathSync(dir), `${name}.js`))) {
     throw new HelmxError('validation_error', `workflow "${name}" is a symlink pointing outside the directory (${real}); refused`, 400, {
       name,
       real,

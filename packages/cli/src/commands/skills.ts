@@ -1,7 +1,7 @@
 /** Skills commands: list / read / save / delete / kits / kits-record / export-kit. */
-import { lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs'
-import { basename, dirname, join, resolve, sep } from 'node:path'
-import { atomicWriteFile } from '@helmx/env-io'
+import { lstatSync, mkdirSync, type Stats } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { atomicWriteFile, isPathWithin, nativeRealpathSync } from '@helmx/env-io'
 import {
   assertSafeSkillRelativePath,
   assertSkillId,
@@ -130,7 +130,7 @@ async function writeExportedKitFilesAtomically(targetDir: string, files: Readonl
     }
   }
   mkdirSync(targetDir, { recursive: true })
-  const rootReal = realpathSync(targetDir)
+  const rootReal = nativeRealpathSync(targetDir)
   for (const { rel } of entries) {
     const segs = rel.split('/')
     let cur = targetDir
@@ -148,8 +148,8 @@ async function writeExportedKitFilesAtomically(targetDir: string, files: Readonl
     const dest = join(targetDir, rel)
     const parent = dirname(dest)
     mkdirSync(parent, { recursive: true })
-    const parentReal = realpathSync(parent)
-    if (parentReal !== rootReal && !parentReal.startsWith(rootReal + sep)) {
+    const parentReal = nativeRealpathSync(parent)
+    if (!isPathWithin(parentReal, rootReal)) {
       throw new CliError(`target path "${rel}" escapes "${targetDir}"`, 'invalid_target_dir')
     }
     await atomicWriteFile(dest, content)

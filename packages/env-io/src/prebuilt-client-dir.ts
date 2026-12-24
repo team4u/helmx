@@ -1,7 +1,7 @@
 /**
  * Prebuilt plugin `dist-client/` directory reader with strict containment and manifest validation.
  */
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   HelmxError,
@@ -14,6 +14,7 @@ import {
   type PrebuiltClientManifest,
   type PrebuiltClientModuleEntry,
 } from '@helmx/protocol';
+import { nativeRealpathSync } from './path-containment.js';
 
 export interface LoadedPrebuiltClientManifest {
   rootReal: string;
@@ -41,7 +42,7 @@ function resolvePrebuiltFileSafe(
   const candidate = resolve(rootReal, relPath);
   let real: string;
   try {
-    real = realpathSync(candidate);
+    real = nativeRealpathSync(candidate);
   } catch {
     let isSymlink = false;
     try { isSymlink = lstatSync(candidate).isSymbolicLink(); } catch { /* ENOENT */ }
@@ -91,7 +92,7 @@ export function readPrebuiltClientManifest(prebuiltDir: string, pluginId = 'preb
   if (!rootStat.isDirectory()) {
     throw prebuiltErr('prebuilt_client_invalid', `Prebuilt client directory is not a directory for plugin ${pluginId}: ${prebuiltDir}`, { pluginId, prebuiltDir });
   }
-  const rootReal = realpathSync(prebuiltDir);
+  const rootReal = nativeRealpathSync(prebuiltDir);
   const manifestReal = resolvePrebuiltFileSafe(rootReal, prebuiltDir, PREBUILT_CLIENT_MANIFEST_FILE, PREBUILT_CLIENT_MANIFEST_FILE, pluginId);
   let raw: unknown;
   try {

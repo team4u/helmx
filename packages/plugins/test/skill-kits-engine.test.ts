@@ -242,6 +242,28 @@ describe('KitSyncEngine 5-state reconciliation, L2/L3 protection, cross-kit owne
   })
 })
 
+test('an embedded plugin installed through a symlink alias of its own directory stays installed; another directory is source_changed', async () => {
+  const dataDir = join(root, 'alias-installed'), extRoot = join(root, 'alias-installed-agents')
+  const { engine: kitSync, plugins } = makeEngine({ dataDir, externalSkillRoots: [extRoot] })
+  const kitDir = await writeSkillBundle(extRoot, 'kit-alias', {
+    'helmx/kit.json': j({ schemaVersion: 1, plugins: [{ id: 'panel', path: 'helmx/plugins/panel' }] }),
+    'helmx/plugins/panel/plugin.json': j({ id: 'panel', main: 'index.mjs' }),
+    'helmx/plugins/panel/index.mjs': 'export default { id: "panel", definePlugin() {} }\n',
+  })
+  // Both sides must be compared as real paths: the installed source is recorded through an alias while the kit's embedded
+  // directory is resolved natively, and on Windows the JS `realpathSync` spelling keeps 8.3 short names.
+  const alias = join(root, 'alias-installed-link')
+  await symlink(join(kitDir, 'helmx', 'plugins', 'panel'), alias, 'junction')
+  const elsewhere = await writeSkillBundle(root, 'alias-installed-elsewhere', { 'index.mjs': 'export default {}\n' })
+  const installedFrom = (path: string): PluginSummary => ({ id: 'panel', name: 'Panel', enabled: true, hooks: [], actions: [], tools: [], managed: { installId: 'panel', installedVersion: '1.0.0', installedAt: 1, source: { kind: 'local', raw: path, path } } })
+  const panelStatus = async () => (await kitSync.listStatus()).kits.find((k) => k.skillId === 'kit-alias')!.plugins.find((p) => p.id === 'panel')!.status
+
+  plugins.push(installedFrom(alias))
+  assert.equal(await panelStatus(), 'installed')
+  plugins.splice(0, plugins.length, installedFrom(elsewhere))
+  assert.equal(await panelStatus(), 'source_changed')
+})
+
 describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, size cap & canonical digest', () => {
   it('sanitizes L2/L3, supports bundle/source/reference + 4-stage doctor, enforces two-tier secret gate & 4 MiB cap', async () => {
     const dataDir = join(root, 'export-modes')

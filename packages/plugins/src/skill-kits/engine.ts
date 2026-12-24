@@ -4,9 +4,9 @@
  * `reference`) with the two-tier secret gate (`SecretStash.containsSecret` hard block + heuristic gate).
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import {
   DEFAULT_PROFILE_ID, GLOBAL_TEMPLATES_MAX_ITEMS, HelmxError,
   SKILL_KIT_EXPORT_MAX_BYTES, SKILL_KIT_FORBIDDEN_PROFILE_FIELDS, SKILL_KIT_MANIFEST_PATH,
@@ -154,10 +154,10 @@ const presetsEqual = (a?: PortableModelPreset, b?: PortableModelPreset): boolean
   canonicalKitJson(a ?? {}) === canonicalKitJson(b ?? {})
 
 // --- Local filesystem containment & safe readers ---
-
-const isWithin = (child: string, parent: string): boolean => child === parent || child.startsWith(parent + sep)
+// Real paths always come from `realpathSync.native`: skill directories arrive canonical from the Hub catalog, and the
+// JS `fs.realpathSync` spelling differs on Windows (8.3 short names, letter case), which would make the same directory compare unequal.
 const safeRealpath = (targetPath: string): string | undefined => {
-  try { return realpathSync(targetPath) } catch { return undefined }
+  try { return nativeRealpathSync(targetPath) } catch { return undefined }
 }
 
 function walkSafeSkillPath(skillDir: string, relPath: string, skillId: string, kind: 'dir' | 'file') {
@@ -245,7 +245,7 @@ function walkSafePluginFiles(
           if (opts.rejectGzip) throw kitErr('kit_export_binary_file', `Bundle output unexpectedly emitted binary .gz artifact '${rel}' (emitGzip must be false)`, 422, { path: fullPath })
           continue
         }
-        if (!isWithin(realpathSync(abs), rootReal)) throw kitErr('skill_path_escape', opts.escapeMsg(rel), 403, { ...opts.errorMeta, path: fullPath })
+        if (!isPathWithin(nativeRealpathSync(abs), rootReal)) throw kitErr('skill_path_escape', opts.escapeMsg(rel), 403, { ...opts.errorMeta, path: fullPath })
         list.push({ rel, abs })
       }
     }
@@ -293,7 +293,7 @@ function collectExportablePluginFiles(
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw kitErr('skill_path_escape', `Plugin directory is invalid or a symlink: ${rootDir}`, 403)
   }
-  const files = walkSafePluginFiles(realpathSync(rootDir), {
+  const files = walkSafePluginFiles(nativeRealpathSync(rootDir), {
     ...options,
     pathPrefix: targetPrefix,
     symlinkMsg: (rel) => `Refusing to export symlink '${rel}' inside plugin directory`,
@@ -671,7 +671,7 @@ function reconcilePluginStatusItem(input: {
         if (managedSource.kind === 'local' || managedSource.raw !== upstream.source) status = 'source_changed'
       } else {
         const installedReal = managedSource.kind === 'local' ? safeRealpath(managedSource.path) : undefined
-        if (managedSource.kind !== 'local' || (upstream.resolvedPath && installedReal && installedReal !== upstream.resolvedPath)) {
+        if (managedSource.kind !== 'local' || (upstream.resolvedPath && installedReal && !sameCanonicalPath(installedReal, upstream.resolvedPath))) {
           status = 'source_changed'
         }
       }
