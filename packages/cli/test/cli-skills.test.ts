@@ -170,6 +170,15 @@ test('skills save/delete, skills kits/kits-record/export-kit, and plugin_disable
   assert.equal(await fsp.readFile(path.join(outDir, 'helmx/profiles/reviewer/SYSTEM.md'), 'utf8'), '# Reviewer\n')
   assert.equal(await fsp.readFile(path.join(outDir, 'SKILL.md'), 'utf8'), exportedFiles['SKILL.md'])
 
+  // A target reached through a symlinked ancestor is accepted: files land in the real directory and the containment
+  // check compares real paths on both sides (the target directory itself being a symlink stays refused below).
+  const realParent = path.join(workDir, 'alias-real')
+  await fsp.mkdir(realParent, { recursive: true })
+  await fsp.symlink(realParent, path.join(workDir, 'alias-link'), 'junction')
+  const aliasOut = await json<{ outDir: string; fileCount: number }>(['skills', 'export-kit', 'alias-link/team-kit'])
+  assert.deepEqual([aliasOut.outDir, aliasOut.fileCount], [path.join(workDir, 'alias-link', 'team-kit'), 4])
+  assert.equal(await fsp.readFile(path.join(realParent, 'team-kit', 'SKILL.md'), 'utf8'), exportedFiles['SKILL.md'])
+
   const hitsBeforeBadExport = hub.hits.length
   await fail(['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:zip'], 'invalid_flag_value')
   await fail(['skills', 'export-kit', 'bad-kit', '--plugin', 'panel-a:source=npm:foo'], 'invalid_flag_value')

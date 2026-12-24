@@ -12,7 +12,7 @@ export const SOURCE_MODE_UPGRADE_MESSAGE =
 
 export function detectNodeInstallMode(selfPath: string = fileURLToPath(import.meta.url)): NodeInstallMode {
   let resolved = path.resolve(selfPath);
-  try { resolved = realpathSync(resolved); } catch { /* synthetic path in tests */ }
+  try { resolved = realpathSync.native(resolved); } catch { /* synthetic path in tests */ }
   const ext = path.extname(resolved).toLowerCase();
   if (ext === '.ts' || ext === '.mts' || ext === '.cts') return 'source';
   let dir = path.dirname(resolved);

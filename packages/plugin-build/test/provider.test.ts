@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { assertModuleRefShape, clientNpmRootsOf } from '@helmx/protocol'
@@ -104,6 +104,8 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
   const clientRoot = join(workDir, 'cache-hardening')
   const cacheDir = join(workDir, 'cache-store')
   writeFiles(clientRoot, { 'lazy.ts': 'export const ans = 1;\n', 'index.tsx': 'export const load = async () => (await import("./lazy.js")).ans;\n' })
+  // The deps list records the compiler's real clientRoot (`realpathSync.native`); on Windows that expands `os.tmpdir()`'s 8.3 short name.
+  const clientRootReal = realpathSync.native(clientRoot)
 
   const first = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
   recordMemoryCache('missing-mem-key', clientRoot, { version: DEPS_LIST_VERSION, module: 'index.tsx', root: clientRoot, contentHash: first.contentHash, dependencies: [{ path: 'missing-dep.ts', sha256: 'abc' }] }, first)
@@ -118,23 +120,23 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
   const validArtifactManifest = readFileSync(artifactManifestPath, 'utf8')
 
   writeJson(depsPath, { ...validDeps, contentHash: '../evil' })
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
   writeJson(depsPath, { ...validDeps, dependencies: [{ path: '../outside.ts', sha256: '00' }] })
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
   writeJson(depsPath, validDeps)
   const parsedManifest = JSON.parse(validArtifactManifest) as { modules: Record<string, Record<string, unknown>> }
   writeJson(artifactManifestPath, { ...parsedManifest, modules: { 'index.tsx': { ...parsedManifest.modules['index.tsx'], chunks: ['../evil.js'] } } })
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
 
   writeFileSync(artifactManifestPath, validArtifactManifest)
   clearClientCompilerMemoryCache()
-  const hit = readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', [])!
+  const hit = readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', [])!
   const chunkName = Object.keys(hit.result.chunks ?? {})[0]!
   const chunkPath = join(artifactDir, `${baseName}.${first.contentHash}.chunk.${chunkName}`)
   rmSync(chunkPath)
   assertThrowsHelmx(() => hit.result.chunks![chunkName], 'client_chunk_not_found')
   clearClientCompilerMemoryCache()
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
 
   const entryPath = join(artifactDir, `${baseName}.${first.contentHash}.mjs`)
   const inodeBefore = statSync(entryPath).ino
@@ -143,7 +145,7 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
   assert.equal(rebuilt.code, first.code)
   if (process.platform !== 'win32') assert.notEqual(statSync(entryPath).ino, inodeBefore)
   clearClientCompilerMemoryCache()
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', [])?.result.chunks![chunkName]!.code, first.chunks![chunkName]!.code)
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', [])?.result.chunks![chunkName]!.code, first.chunks![chunkName]!.code)
 
   // Concurrent lock-free observer during 5 republications
   const expected = new Map(readdirSync(artifactDir).filter((n) => n !== 'manifest.json').map((n) => [n, readFileSync(join(artifactDir, n))] as const))

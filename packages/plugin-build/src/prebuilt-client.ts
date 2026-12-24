@@ -136,9 +136,8 @@ export async function buildPluginClientBundleDir(options: BuildPluginClientBundl
   if (typeof pluginId !== 'string' || !pluginId) throw new HelmxError('invalid_plugin_definition', 'buildPluginClientBundleDir requires a non-empty pluginId', 400);
   const rootReal = realPathOrThrow(clientRoot, `plugin ${pluginId} clientRoot is missing or inaccessible: ${clientRoot}`);
   if (!statSync(rootReal).isDirectory()) throw new HelmxError('client_root_invalid', `plugin ${pluginId} clientRoot is not a directory: ${clientRoot}`, 400, { pluginId, clientRoot });
-  const rootNativeReal = nativeRealpathSync(rootReal);
   const outReal = resolveOutDirReal(pluginId, outDir);
-  assertOutDirDoesNotEncloseRoot(pluginId, `clientRoot (${clientRoot})`, rootNativeReal, outDir, outReal, { details: { clientRoot } });
+  assertOutDirDoesNotEncloseRoot(pluginId, `clientRoot (${clientRoot})`, rootReal, outDir, outReal, { details: { clientRoot } });
 
   try {
     for (const entry of readdirSync(outReal, { withFileTypes: true })) {
@@ -155,7 +154,7 @@ export async function buildPluginClientBundleDir(options: BuildPluginClientBundl
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 
-  const skipOutReal = !isOutsideBase(rootNativeReal, outReal) ? outReal : undefined;
+  const skipOutReal = !isOutsideBase(rootReal, outReal) ? outReal : undefined;
   let targetModules: string[];
   if (options.modules !== undefined) {
     if (!options.modules.length) throw new HelmxError('invalid_client_module', `plugin ${pluginId} buildPluginClientBundleDir modules list cannot be empty`, 400, { pluginId });

@@ -384,7 +384,7 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
 
   const fAside = failFsCalls(t, 'renameSync', (s, d) => s === dir && /[\\/]\.demo\.[0-9a-f-]+\.previous$/.test(d ?? ''))
   assert.ok(isErrno('EIO')(await captureError(skills.saveCustomSkill('demo', next))))
-  fAside.restore()
+  assert.equal(fAside.injected(), 1); fAside.restore()
 
   assert.deepEqual(await snapshotTree(dataDir), before)
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
@@ -392,7 +392,7 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   const fFresh = failFsCalls(t, 'renameSync', (_s, d) => /[\\/]\.fresh\.[0-9a-f-]+\.staging[\\/]references[\\/]b\.md$/.test(d ?? ''))
   await assert.rejects(() => skills.saveCustomSkill('fresh', next), isErrno('EIO'))
   assert.equal(existsSync(join(dataDir, 'skills', 'fresh')), false)
-  fFresh.restore()
+  assert.equal(fFresh.injected(), 1); fFresh.restore()
 
   // 3. EACCES on lstatSync fails closed on write & read probes
   const snapBeforePerm = await snapshotFiles(dataDir)
@@ -402,14 +402,14 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   await assert.rejects(() => skills.readFile('demo'), isErrno('EACCES'))
   await assert.rejects(() => skills.get('demo'), isErrno('EACCES'))
   assert.deepEqual(await snapshotFiles(dataDir), snapBeforePerm)
-  fStat.restore()
+  assert.equal(fStat.injected(), 4); fStat.restore()
 
   // 4. Cleanup failure reports skill_save_cleanup_failed while new bundle is live; next save sweeps residue
   const fClean = failFsCalls(t, 'rmSync', (s) => /[\\/]\.demo\.[0-9a-f-]+\.previous$/.test(s), 'EACCES')
   const cleanErr = await captureError(skills.saveCustomSkill('demo', next))
   assert.ok(isHelmx('skill_save_cleanup_failed', 500)(cleanErr))
   assert.equal(await skills.readFile('demo', 'references/a.md'), '# a\n')
-  fClean.restore()
+  assert.equal(fClean.injected(), 1); fClean.restore()
   await skills.saveCustomSkill('demo', { skillMd: '---\nname: demo v3\n---\nv3\n' })
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
 
@@ -422,7 +422,7 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   assert.ok(isHelmx('skill_save_rollback_failed', 500)(rbErr))
   const details = (rbErr as HelmxError).details as { previous: string; staging: string }
   assert.ok(existsSync(details.previous) && existsSync(details.staging) && !existsSync(dir))
-  fCrash.restore()
+  assert.equal(fCrash.injected(), 2); fCrash.restore()
 
   // Residue inspection walks the canonical root (see `dir` above).
   const skillsRoot = realpathSync.native(join(dataDir, 'skills'))
@@ -454,7 +454,7 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   const fInspect = failFsCalls(t, 'lstatSync', (s) => s === ownPrev, 'EACCES')
   await assert.rejects(() => skills.deleteCustomSkill('demo'), isErrno('EACCES'))
   assert.equal(existsSync(ownPrev), true)
-  fInspect.restore()
+  assert.equal(fInspect.injected(), 1); fInspect.restore()
   await skills.deleteCustomSkill('demo')
   assert.equal(existsSync(ownPrev), false)
 
