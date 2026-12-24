@@ -6,12 +6,12 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, Callout, ConfirmDialog, ModalDialog, Field, IconButton, Input, List, ListRow,
-  Select, Stack, Switch, isImeComposingEvent, useIsomorphicLayoutEffect, type SelectOption,
+  Select, Stack, isImeComposingEvent, useIsomorphicLayoutEffect, type SelectOption,
 } from '@helmx/ui'
 import { DirectoryInput, useHostNodes, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
-import { NOTES_COPY, notesActionFailed, notesVaultActionFailed, notesVaultAutoCommitNotice, notesVaultRenamedNotice, notesVaultUnlinkedNotice, notesVaultUnlinkConfirmBody } from './copy.ts'
+import { NOTES_COPY, notesActionFailed, notesVaultActionFailed, notesVaultRenamedNotice, notesVaultUnlinkedNotice, notesVaultUnlinkConfirmBody } from './copy.ts'
 
 export type VaultDialogMode = 'link' | 'manage' | null
 
@@ -24,9 +24,8 @@ export interface VaultManagerDialogProps {
   onClose: () => void
   onSwitchMode: (mode: Exclude<VaultDialogMode, null>) => void
   onSelectVault: (vaultId: string) => void
-  onAddVault: (input: { nodeId?: string; path: string; label?: string; autoCommit?: boolean }) => Promise<NotesVaultInfo>
+  onAddVault: (input: { nodeId?: string; path: string; label?: string }) => Promise<NotesVaultInfo>
   onRenameVault: (id: string, label: string) => Promise<NotesVaultInfo>
-  onToggleAutoCommit?: (id: string, autoCommit: boolean) => Promise<NotesVaultInfo>
   onRemoveVault: (id: string) => Promise<void>
 }
 
@@ -34,13 +33,12 @@ interface LinkFormState {
   nodeId: string
   path: string
   label: string
-  autoCommit: boolean
   submitting: boolean
   error: string | undefined
 }
 
 const INITIAL_LINK_FORM: LinkFormState = {
-  nodeId: 'local', path: '', label: '', autoCommit: false, submitting: false, error: undefined,
+  nodeId: 'local', path: '', label: '', submitting: false, error: undefined,
 }
 
 export function VaultManagerDialog(props: VaultManagerDialogProps): ReactNode {
@@ -50,14 +48,13 @@ export function VaultManagerDialog(props: VaultManagerDialogProps): ReactNode {
 
 function VaultManagerWindow({
   mode, locale, vaults, activeVaultId, inline, onClose, onSwitchMode,
-  onSelectVault, onAddVault, onRenameVault, onToggleAutoCommit, onRemoveVault,
+  onSelectVault, onAddVault, onRenameVault, onRemoveVault,
 }: VaultManagerDialogProps & { mode: Exclude<VaultDialogMode, null> }): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const hostNodes = useHostNodes()
   const [linkForm, setLinkForm] = useState<LinkFormState>(INITIAL_LINK_FORM)
   const [renaming, setRenaming] = useState<{ id: string; draft: string; busy: boolean } | null>(null)
-  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [manageFeedback, setManageFeedback] = useState<Record<string, { message: string; tone: 'ok' | 'err' }>>({})
   const manageWindow = useRef<symbol | null>(null)
   const [pendingUnlink, setPendingUnlink] = useState<NotesVaultInfo | null>(null)
@@ -88,13 +85,12 @@ function VaultManagerWindow({
     if (mode !== 'manage') return
     manageWindow.current = Symbol()
     setRenaming((current) => current?.busy ? { ...current, busy: false } : current)
-    setTogglingIds((current) => current.size > 0 ? new Set() : current)
     setPendingUnlink(null)
     setUnlinkingBusy(false)
     return () => { manageWindow.current = null }
   }, [mode])
 
-  const beginManageAction = (vault: NotesVaultInfo, operation: 'rename' | 'auto-commit' | 'unlink', label: string) => {
+  const beginManageAction = (vault: NotesVaultInfo, operation: 'rename' | 'unlink', label: string) => {
     const window = manageWindow.current
     const isCurrent = () => window !== null && manageWindow.current === window
     const key = `${operation}:${vault.id}`
@@ -125,7 +121,6 @@ function VaultManagerWindow({
         ...(linkForm.nodeId !== 'local' ? { nodeId: linkForm.nodeId } : {}),
         path: trimmedPath,
         ...(trimmedLabel !== '' ? { label: trimmedLabel } : {}),
-        ...(linkForm.autoCommit ? { autoCommit: true } : {}),
       })
       onClose()
     } catch (err) {
@@ -149,20 +144,6 @@ function VaultManagerWindow({
     } catch (err) {
       action.fail(err)
       if (action.isCurrent()) setRenaming((current) => current === submitted ? { ...submitted, busy: false } : current)
-    }
-  }
-
-  const handleToggleAutoCommit = async (vault: NotesVaultInfo, nextAutoCommit: boolean): Promise<void> => {
-    if (onToggleAutoCommit === undefined || togglingIds.has(vault.id)) return
-    setTogglingIds((prev) => new Set(prev).add(vault.id))
-    const action = beginManageAction(vault, 'auto-commit', t(NOTES_COPY.vaultAutoCommitLabel))
-    try {
-      const updated = await onToggleAutoCommit(vault.id, nextAutoCommit)
-      action.succeed(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, locale))
-    } catch (err) {
-      action.fail(err)
-    } finally {
-      if (action.isCurrent()) setTogglingIds((prev) => { const next = new Set(prev); next.delete(vault.id); return next })
     }
   }
 
@@ -227,12 +208,6 @@ function VaultManagerWindow({
               placeholder={t(NOTES_COPY.linkVaultNamePlaceholder)} disabled={linkForm.submitting} maxLength={80}
             />
           </Field>
-          <Field label={t(NOTES_COPY.vaultAutoCommitLabel)} hint={t(NOTES_COPY.vaultAutoCommitHint)} htmlFor={false}>
-            <Switch
-              checked={linkForm.autoCommit} onChange={(autoCommit) => setLinkForm((prev) => ({ ...prev, autoCommit }))}
-              disabled={linkForm.submitting} aria-label={t(NOTES_COPY.vaultAutoCommitLabel)}
-            />
-          </Field>
         </Stack>
       </ModalDialog>
     )
@@ -261,7 +236,6 @@ function VaultManagerWindow({
               const isActive = vault.id === activeVaultId
               const isRenaming = renaming?.id === vault.id
               const metaPath = formatVaultMetaPath(vault)
-              const showAutoCommit = !vault.isDefault && !isRenaming && onToggleAutoCommit !== undefined
               return (
                 <ListRow
                   key={vault.id}
@@ -294,19 +268,9 @@ function VaultManagerWindow({
                     )
                   }
                   meta={
-                    metaPath !== undefined || showAutoCommit ? (
+                    metaPath !== undefined ? (
                       <div className="notes-vault-row-meta flex-col min-w-0">
-                        {metaPath !== undefined ? <span className="mono break-word">{metaPath}</span> : null}
-                        {showAutoCommit ? (
-                          <div className="notes-vault-autocommit-row flex-row flex-wrap gap-2">
-                            <Switch
-                              checked={vault.autoCommit === true} disabled={togglingIds.has(vault.id)}
-                              onChange={(checked) => void handleToggleAutoCommit(vault, checked)}
-                              label={t(NOTES_COPY.vaultAutoCommitLabel)}
-                            />
-                            <span className="notes-vault-autocommit-hint text-muted">{t(NOTES_COPY.vaultAutoCommitHint)}</span>
-                          </div>
-                        ) : null}
+                        <span className="mono break-word">{metaPath}</span>
                       </div>
                     ) : undefined
                   }

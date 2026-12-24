@@ -338,6 +338,7 @@ export interface NotesHarnessOptions {
   hostNavigation?: ScreenTopbarNavigationState
   wrapInActivity?: boolean; strictMode?: boolean; conversations?: ConversationSummary[]; editorLoader?: MarkdownEditorLoader
   markdownView?: React.ComponentType<MarkdownViewProps>
+  requestChannelTicket?: PluginClientContextType['requestChannelTicket']
   autoSaveDelayMs?: number; onAction: (actionId: string, input: Record<string, unknown>) => unknown
   onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
 }
@@ -397,6 +398,7 @@ export function createHarness(options: NotesHarnessOptions) {
     markdown: { view: options.markdownView ?? TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
   })
   const ctx: PluginClientContextType = Object.assign(base.ctx, {
+    ...(options.requestChannelTicket ? { requestChannelTicket: options.requestChannelTicket } : {}),
     fetchRoute, openScreen: (target: string, opts?: OpenScreenOptions) => port.openTarget(target, opts),
     closeScreen: (target: string, opts?: CloseScreenOptions) => port.closeTarget?.(target, opts),
   })
@@ -586,7 +588,7 @@ export function createNotesMemoryActions(opts: {
       const doc = makeNoteFixture(newPath, `note-${createSeq}`, '---\ntitle: ""\n---\n\n', { modifiedAt: MODIFIED_OVERVIEW_MS + createSeq * 1000, sha256: `sha-new-${createSeq}` })
       noteStore[newPath] = doc; return structuredClone(doc)
     }
-    return actionId === 'history' ? { gitAvailable: true, canInitGit: false, autoCommit: true, isOwnRepo: true, entries: [] } : {}
+    return actionId === 'history' ? { gitAvailable: true, canInitGit: false, entries: [] } : {}
   }
   return { noteStore, indexData, onAction, getSaveSeq: () => saveSeq, getCreateSeq: () => createSeq }
 }
