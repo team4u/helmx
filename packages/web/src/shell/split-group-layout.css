@@ -105,3 +105,12 @@
     .split-group-page-header .pane-cwd-subtitle, .split-group-page-header .pane-parent-link { display: none; }
   }
 }
+@layer app {
+  @media (max-width: 860px) {
+    .helmx-shell:not(.is-focus-mode) .split-group-layout > .helmx-pane-toolbar > .helmx-pane-toolbar-inner {
+      padding-inline-start: max(48px, calc(env(safe-area-inset-left) + 44px));
+      padding-top: env(safe-area-inset-top);
+      min-height: calc(46px + env(safe-area-inset-top));
+    }
+  }
+}

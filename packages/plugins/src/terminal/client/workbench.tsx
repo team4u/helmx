@@ -63,7 +63,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   })
   const allTerminals = useTerminalList(liveDocs, nodes, runtimeById)
 
-  const { scopedTerminals, otherNodeTerminals, activeTerminal, explicitId: explicitParamId } = useMemo(
+  const { scopedTerminals, otherNodeTerminals, activeTerminal } = useMemo(
     () => resolveTerminalWorkbenchSelection(allTerminals, conversationId, targetNodeId, targetCwd, selectedId, props.params),
     [allTerminals, conversationId, targetNodeId, targetCwd, selectedId, props.params],
   )

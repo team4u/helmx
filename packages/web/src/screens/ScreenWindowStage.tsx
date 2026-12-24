@@ -63,35 +63,41 @@ export function ScreenWindowStage({
   }, [authenticated])
 
   const lastReplacedTab = workspaceTabs.lastReplacedTab
-  const replaceFromKey =
-    lastReplacedTab !== undefined && lastReplacedTab.toKey === activeTabKey
-      ? lastReplacedTab.fromKey
-      : undefined
+  const appliedReplacement = useRef<typeof lastReplacedTab>(undefined)
+  useIsomorphicLayoutEffect(() => {
+    if (!authenticated || !lastReplacedTab || appliedReplacement.current === lastReplacedTab) return
+    appliedReplacement.current = lastReplacedTab
+    const { fromKey, toKey } = lastReplacedTab
+    const target = lastReplacedTab.paneTarget ?? workspaceTabs.targetByKey[toKey]
+    if (target?.kind !== 'screen') return
+    setWindows((cur) => cur.some((w) => w.tabKey === fromKey)
+      ? touchScreenWindows(cur, { tabKey: toKey, target, replaceFromKey: fromKey }, limit, dirtyKeys, busyKeysRef.current) : cur)
+  }, [authenticated, lastReplacedTab, workspaceTabs.targetByKey, limit, dirtyKeys])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated || !placements.size) return
     setWindows((cur) => {
       let next = cur
       for (const [tabKey, { target }] of placements) {
-        if (target.kind !== 'screen' || next.some((w) => w.tabKey === tabKey)) continue
+        if (target.kind !== 'screen' || tabKey === activeTabKey || next.some((w) => w.tabKey === tabKey)) continue
         next = touchScreenWindows(next, { tabKey, target }, limit, dirtyKeys, busyKeysRef.current)
       }
       return next
     })
-  }, [authenticated, placements, limit, dirtyKeys])
+  }, [authenticated, placements, limit, dirtyKeys, activeTabKey])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated || activeScreenTarget === null || activeTabKey === null) return
     setWindows((c) =>
       touchScreenWindows(
         c,
-        { tabKey: activeTabKey, target: activeScreenTarget, ...(replaceFromKey !== undefined ? { replaceFromKey } : {}) },
+        { tabKey: activeTabKey, target: activeScreenTarget },
         limit,
         dirtyKeys,
         busyKeysRef.current,
       ),
     )
-  }, [authenticated, activeScreenTarget, activeTabKey, replaceFromKey, limit, dirtyKeys])
+  }, [authenticated, activeScreenTarget, activeTabKey, limit, dirtyKeys])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated) return

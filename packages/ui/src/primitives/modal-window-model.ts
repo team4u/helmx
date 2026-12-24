@@ -39,6 +39,7 @@ export function extractModalWindowTitleText(node: ReactNode): string {
 export interface ModalWindowMeta {
   title: ReactNode
   titleText: string
+  statusTone?: import('./status-light-model.js').StatusLightTone
   icon?: string | ReactNode
   closeDisabled?: boolean
   allowDock?: boolean
@@ -52,6 +53,7 @@ export interface ModalWindowEntry {
   readonly id: string
   readonly title: ReactNode
   readonly titleText: string
+  readonly statusTone?: import('./status-light-model.js').StatusLightTone
   readonly icon?: string | ReactNode
   readonly closeDisabled: boolean
   readonly mode: ModalWindowMode
@@ -218,7 +220,7 @@ export class ModalWindowRegistry {
     const restoreMode = this.allowedByWindow(requestedRestore, meta) ? requestedRestore : 'modal'
     const enteredDock = mode === 'docked'
     this.demoteConflict(id, mode)
-    this.records.set(id, { id, meta, mode, restoreMode, floatingMaximized: false, miniCorner: 'bottom-right' })
+    this.records.set(id, { id, meta, mode, restoreMode, floatingMaximized: false, miniCorner: 'top-right' })
     this.commit()
     if (enteredDock && this.canDock) this.onDockActivate?.()
   }
@@ -232,7 +234,7 @@ export class ModalWindowRegistry {
     const iconChanged =
       prevIconStr !== null || nextIconStr !== null ? prevIconStr !== nextIconStr : Boolean(prev.icon) !== Boolean(meta.icon)
     const changed =
-      prev.titleText !== meta.titleText || iconChanged || prev.closeDisabled !== meta.closeDisabled ||
+      prev.titleText !== meta.titleText || prev.statusTone !== meta.statusTone || iconChanged || prev.closeDisabled !== meta.closeDisabled ||
       prev.allowMinimize !== meta.allowMinimize || prev.hasMiniContent !== meta.hasMiniContent || prev.windowSize !== meta.windowSize
     rec.meta = meta
     const invalidMode = !this.allowedByWindow(rec.mode, meta)
@@ -339,6 +341,7 @@ export class ModalWindowRegistry {
         id: rec.id,
         title: rec.meta.title,
         titleText: rec.meta.titleText,
+        statusTone: rec.meta.statusTone,
         icon: rec.meta.icon,
         closeDisabled: rec.meta.closeDisabled === true,
         mode: rec.mode,

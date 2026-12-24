@@ -1,14 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { Button, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphicLayoutEffect, type ModalWindowMode } from '@helmx/ui'
+import { Button, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphicLayoutEffect, useModalWindowSnapshot, type ModalWindowMode, type StatusLightTone } from '@helmx/ui'
 import { ArtifactPreviewSurface } from '../conversation/ArtifactPreviewSurface.js'
 import { BoundWorkbenchPane } from '../conversation/RightStageShell.js'
 import { WorkspaceFileSurface } from '../conversation/WorkspaceFileSurface.js'
 import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PreviewModeContext } from '../lib/preview-model.js'
-import { rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
+import { annotateRightStageFrame, rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
 import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
-import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget } from '../lib/store-context.js'
+import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { MiniTaskContent } from './MiniTaskContent.js'
 import { PageFrame, FloatedPageNotice } from './PageFrame.js'
@@ -41,12 +41,22 @@ function usePaneLabels(panes: readonly SplitPane[], workspace: PaneWorkspace) {
 
 function PaneSlot({ pane, visible }: { pane: SplitPane; visible: boolean }) {
   const { mount, current, destinations, keyOf, host, focus } = useContext(WorkspaceContext)!
+  const { screens } = useGroupedUi()
+  const rightMeta = useRightTabMeta()
+  const { openTarget } = useStoreActions()
+  const { locale } = useWebLocale()
   const key = keyOf(pane.target)
   const own = destinations.get(key)?.id === pane.id
   const attach = useCallback((el: HTMLDivElement | null) => mount(pane.id, el), [mount, pane.id])
   const activate = () => focus(pane.id)
   if (!visible) return null
   if (!own) return <FloatedPageNotice onReturn={() => host.returnToPage(key)} />
+  const target = pane.target
+  if (target.kind === 'screen' && rightMeta.get(rightStageFrameKey(annotateRightStageFrame(target, screens)))?.dirty) {
+    return <div className="workspace-page-notice"><Button size="sm" onClick={() => { host.returnToPage(key); openTarget(target) }}>
+      {locale === 'zh-CN' ? '转到右侧未保存的草稿' : 'Go to unsaved draft in split view'}
+    </Button></div>
+  }
   return (
     <div ref={attach} className="workspace-pane-slot" data-pane-id={pane.id} data-helmx-panel="primary"
       data-helmx-panel-focused={current?.id === pane.id ? 'true' : 'false'} tabIndex={-1}
@@ -132,17 +142,28 @@ function RenameGroup({ group, onClose, onSave }: { group: { title: string }; onC
   </ModalDialog>
 }
 
-function FloatingPage({ page, title, icon, workspace }: {
-  page: PaneWorkspace['windows'][number]; title: string; icon?: ReactNode; workspace: PaneWorkspace
+function PagePreview({ target, title }: { target: RightStageFrame; title: string }) {
+  if (target.kind === 'file') return <WorkspaceFileSurface {...target} active={false} />
+  if (target.kind === 'artifact') return <ArtifactPreviewSurface {...target} active={false} />
+  return <div className="workspace-page-notice">{title}</div>
+}
+
+function FloatingPage({ page, title, icon, statusTone, workspace }: {
+  page: PaneWorkspace['windows'][number]; title: string; icon?: ReactNode; statusTone?: StatusLightTone; workspace: PaneWorkspace
 }) {
   const { paneActions, setMode, closeWindow, focusMode } = workspace
+  const { peek } = useModalWindowSnapshot()
+  const preview = page.mode === 'minimized' && peek?.id === page.id && !paneActions.canMini(page.target)
   const modeChanged = useCallback((mode: ModalWindowMode) => setMode(page.id, mode), [page.id, setMode])
   const close = useStableCallback(() => { void closeWindow(page) })
-  return <ModalDialog open windowId={page.id} title={title} icon={icon} dockable allowDock={false} size="lg" flushBody
+  return <ModalDialog open windowId={page.id} title={title} icon={icon} windowStatusTone={statusTone} dockable allowDock={false} size="lg" flushBody
+    onWindowActivate={() => workspace.focus(page.id)}
     className="workspace-floating-page" bodyClassName="workspace-floating-body" onClose={close}
     defaultWindowMode={page.mode === 'mini' ? 'mini' : 'floating'} onWindowModeChange={modeChanged}
     miniContent={paneActions.canMini(page.target) ? <MiniTaskContent target={page.target} /> : undefined}>
-    <PaneSlot pane={page} visible={!focusMode && page.mode !== 'mini' && page.mode !== 'minimized'} />
+    {preview ? <PagePreview target={page.target} title={title} /> : (
+      <PaneSlot pane={page} visible={!focusMode && page.mode !== 'mini' && page.mode !== 'minimized'} />
+    )}
   </ModalDialog>
 }
 

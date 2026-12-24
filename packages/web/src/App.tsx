@@ -520,7 +520,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   if (!authenticated) return <AuthGate />
 
   return (
-    <ModalWindowProvider registry={modalWindowRegistry} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
+    <ModalWindowProvider registry={modalWindowRegistry} hideFloatingWindows={focusMode} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
       <WorkspacePanes>
       <div
         ref={assignShellRef}

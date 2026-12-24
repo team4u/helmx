@@ -22,7 +22,10 @@ export function changeMembers(
   for (const target of additions) {
     const key = paneObjectKey(target, screens)
     let id = keys.get(key)
-    if (!id) {
+    if (id) {
+      const match = panes.findIndex((pane) => pane.id === id)
+      if (match >= 0) panes[match] = { id, target }
+    } else {
       id = newPaneId()
       keys.set(key, id)
       inserted.push({ target, id })
@@ -41,6 +44,14 @@ export class PaneEditors {
   readonly guards = new Map<string, ScreenBeforeTabCloseHandler>()
   readonly metadata = new Map<string, ScreenTabMetaUpdate>()
   private pending = new Set<ScreenBeforeTabCloseHandler>()
+  private reserved = new Set<string>()
+
+  async reserve(keys: readonly string[], operation: () => Promise<boolean>): Promise<boolean> {
+    if (keys.some((key) => this.reserved.has(key))) return false
+    for (const key of keys) this.reserved.add(key)
+    try { return await operation() }
+    finally { for (const key of keys) this.reserved.delete(key) }
+  }
 
   setGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null): void => {
     if (handler) this.guards.set(key, handler)

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode, type ScreenTabMetaUpdate } from '@helmx/ui'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { useIsomorphicLayoutEffect, useModalWindowRegistry, useModalWindowSnapshot, type ModalWindowMode, type ScreenTabMetaUpdate } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { bindPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { type RightStageFrame } from '../lib/right-stage-model.js'
@@ -11,7 +11,6 @@ import { supportsMiniTask } from './mini-task-model.js'
 import { isPaneTarget, type PaneActions } from './pane-actions.js'
 import type { PaneHost, PanePlacement } from './pane-host.js'
 import { changeMembers, PaneEditors, paneObjectKey } from './pane-operations.js'
-import { isRightStageFramePruned } from './workspace-tabs-model.js'
 
 interface FloatingPage extends SplitPane { mode: ModalWindowMode }
 interface Picker { initial: readonly RightStageFrame[]; groupId?: string; replacePaneId?: string }
@@ -20,7 +19,8 @@ export function usePaneWorkspace() {
   const store = useHelmxExternalStore()!
   const actions = useStoreActions()
   const registry = useModalWindowRegistry()
-  const { locale, t } = useWebLocale()
+  const peekId = useModalWindowSnapshot().peek?.id
+  const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
   const { screens } = groupedUi
   const primary = usePrimaryTarget()
@@ -28,7 +28,12 @@ export function usePaneWorkspace() {
   const groups = useHelmxSelector((s) => s.splitGroups)
   const workspace = useWorkspaceTabs()
   const group = primary.kind === 'group' ? groups[primary.groupId] : undefined
-  const [windows, setWindows] = useState<readonly FloatingPage[]>([])
+  const windows = useHelmxSelector((s) => s.floatingPages)
+  const setWindows = useCallback((fn: (prev: readonly FloatingPage[]) => readonly FloatingPage[]) => {
+    const previous = store.getState().floatingPages
+    const next = fn(previous)
+    if (next !== previous) store.commitInternal({ floatingPages: next })
+  }, [store])
   const [picker, setPicker] = useState<Picker>()
   const [renameId, setRenameId] = useState<string>()
   const [slots, setSlots] = useState<ReadonlyMap<string, HTMLElement>>(() => new Map())
@@ -80,9 +85,14 @@ export function usePaneWorkspace() {
   const canMini = useCallback((target: RightStageFrame) => supportsMiniTask(target, screens), [screens])
   const float = useStableCallback((target: RightStageFrame, mini = false) => {
     if (!isPaneTarget(target)) return
-    const existing = windows.find((w) => keyOf(w.target) === keyOf(target))
+    const existing = store.getState().floatingPages.find((w) => keyOf(w.target) === keyOf(target))
     const mode = mini && canMini(target) ? 'mini' : 'floating'
-    if (existing) { registry?.setMode(existing.id, mode); return }
+    if (existing) {
+      setWindows((all) => all.map((win) => win.id === existing.id ? { ...win, target } : win))
+      registry?.setMode(existing.id, mode)
+      if (mode === 'floating') focus(existing.id)
+      return
+    }
     const id = `float:${newPaneId()}`
     setWindows((list) => [...list, { id, mode, target }])
   })
@@ -93,38 +103,50 @@ export function usePaneWorkspace() {
   const setMode = useCallback((id: string, mode: ModalWindowMode) => {
     setWindows((list) => list.some((w) => w.id === id && w.mode !== mode) ? list.map((w) => w.id === id ? { ...w, mode } : w) : list)
     if (mode === 'mini' || mode === 'minimized') setInteracting((active) => active === id ? undefined : active)
-  }, [])
-  const canRelease = useStableCallback(async (pane: SplitPane, groupId?: string) => {
-    const key = keyOf(pane.target)
+  }, [setWindows])
+  const shared = useStableCallback((key: string, paneId: string, groupId?: string) => {
     const state = store.getState()
-    if (windows.some((w) => w.id !== pane.id && keyOf(w.target) === key)) return true
-    for (const tab of state.workspaceTabs.strip.tabs) {
-      if (tab.key === key) return true
-      if (!tab.key.startsWith('group:') || tab.key === `group:${groupId}`) continue
-      if (state.splitGroups[tab.key.slice(6)]?.panes.some((p) => keyOf(p.target) === key)) return true
-    }
-    if (editors.metadata.get(key)?.dirty && !editors.guards.has(key)) {
+    if (state.floatingPages.some((w) => w.id !== paneId && keyOf(w.target) === key)) return true
+    return state.workspaceTabs.strip.tabs.some((tab) => tab.key === key || (
+      tab.key.startsWith('group:') && tab.key !== `group:${groupId}` &&
+      state.splitGroups[tab.key.slice(6)]?.panes.some((p) => keyOf(p.target) === key)
+    ))
+  })
+  const prepareRelease = useStableCallback(async (pane: SplitPane, groupId?: string) => {
+    const key = keyOf(pane.target)
+    const hasOtherOwner = () => shared(key, pane.id, groupId)
+    if (hasOtherOwner()) return hasOtherOwner
+    const guard = editors.guards.get(key)
+    if (!guard && editors.metadata.get(key)?.dirty) {
       store.pushNotice({ type: 'notification', level: 'warning', title: t('shell.split.swapBlockedDirtyTitle'), body: t('shell.split.swapBlockedDirtyBody') })
-      return false
+      return null
     }
-    return editors.confirm(key)
+    if (!await editors.confirm(key)) return null
+    const dirty = editors.metadata.get(key)?.dirty === true
+    return () => editors.guards.get(key) === guard && (dirty || !editors.metadata.get(key)?.dirty)
   })
   const closeWindow = useStableCallback(async (win: SplitPane, force = false) => {
-    if (!force && !await canRelease(win)) { registry?.restore(win.id); return }
-    setWindows((list) => list.filter((w) => w.id !== win.id || w.target !== win.target))
+    await editors.reserve([keyOf(win.target)], async () => {
+      if (!force && !(await prepareRelease(win))?.()) { registry?.restore(win.id); return false }
+      setWindows((list) => list.filter((w) => w.id !== win.id || w.target !== win.target))
+      return true
+    })
   })
   const change = useStableCallback(async (groupId: string, additions: readonly RightStageFrame[], removeId?: string, force = false) => {
     const current = store.getState().splitGroups[groupId]
     if (!current) return
     const removed = current.panes.find((p) => p.id === removeId)
-    const next = changeMembers(current, additions.filter(isPaneTarget), removeId, screens)
-    if (!force && removed && !next.panes.some((p) => p.id === removeId)) {
-      if (!await canRelease(removed, groupId)) return
+    const targets = additions.filter(isPaneTarget)
+    const next = changeMembers(current, targets, removeId, screens)
+    if (!removed || next.panes.some((p) => p.id === removeId)) { actions.updateSplitGroup(next); return }
+    const key = keyOf(removed.target)
+    await editors.reserve([key], async () => {
+      if (!force && !(await prepareRelease(removed, groupId))?.()) return false
       const after = store.getState().splitGroups[groupId]
-      if (!after || !after.panes.some((p) => p.id === removed.id && p.target === removed.target)) return
-      if (after !== current) { actions.updateSplitGroup(changeMembers(after, additions, removeId, screens)); return }
-    }
-    actions.updateSplitGroup(next)
+      if (!after?.panes.some((p) => p.id === removed.id && keyOf(p.target) === key)) return false
+      actions.updateSplitGroup(after === current ? next : changeMembers(after, targets, removeId, screens))
+      return true
+    })
   })
   const paneActions = useMemo<PaneActions>(() => ({
     create: (targets) => actions.createSplitGroup(targets.filter(isPaneTarget)),
@@ -180,8 +202,8 @@ export function usePaneWorkspace() {
     }
     return map
   }, [destinations, slots, group, actions, focus, change, closeWindow, patchParams, update])
-  const host = useMemo<PaneHost>(() => ({ placements, retained, returnToPage, setMeta, setGuard: editors.setGuard }), [placements, retained, returnToPage, setMeta, editors])
-  const active = [...placements.values()].find((p) => p.id === interacting)
+  const host = useMemo<PaneHost>(() => ({ placements, retained, metadata, returnToPage, setMeta, setGuard: editors.setGuard }), [placements, retained, metadata, returnToPage, setMeta, editors])
+  const active = [...placements.values()].find((p) => p.id === interacting && (p.id.startsWith('float:') || group?.focusedId === p.id))
   const current = active ?? (group && [...placements.values()].find((p) => p.id === group.focusedId))
   useIsomorphicLayoutEffect(() => {
     if (!current) return
@@ -192,34 +214,51 @@ export function usePaneWorkspace() {
     for (const { target } of placements.values()) {
       if ('conversationId' in target && target.conversationId !== undefined) ids.add(target.conversationId)
     }
+    if (!focusMode) for (const win of windows) {
+      if ((win.mode === 'mini' || peekId === win.id) && win.target.kind === 'conversation') ids.add(win.target.conversationId)
+    }
     const state = store.getState()
     const readingPaneTarget = active?.target.kind === 'conversation' || active?.target.kind === 'screen' ? active.target : null
     const unchanged = state.visiblePaneConversationIds.length === ids.size && state.visiblePaneConversationIds.every((id) => ids.has(id))
     if (!unchanged || state.readingPaneTarget !== readingPaneTarget) store.commitInternal({
       visiblePaneConversationIds: unchanged ? state.visiblePaneConversationIds : [...ids], readingPaneTarget,
     })
-  }, [store, placements, active])
+  }, [store, placements, active, peekId, windows, focusMode])
   useIsomorphicLayoutEffect(() => () => {
     if (!store.isDisposed()) store.commitInternal({ visiblePaneConversationIds: [], readingPaneTarget: null })
   }, [store])
 
-  const confirmGroup = useStableCallback(async (id: string) => {
+  const confirmGroup = useStableCallback(async (id: string, checks: Array<() => boolean>) => {
+    checks.length = 0
     const snapshot = store.getState().splitGroups[id]
     if (!snapshot) return true
-    for (const pane of snapshot.panes) {
-      if (!await canRelease(pane, id)) {
-        actions.activateWorkspaceTab(`group:${id}`)
-        update(id, { focusedId: pane.id, maximizedId: pane.id })
-        return false
+    // Reserve every editor across the entire asynchronous close, including shared windows.
+    const keys = snapshot.panes.map(({ target }) => keyOf(target))
+    return editors.reserve(keys, async () => {
+      for (const pane of snapshot.panes) {
+        const check = await prepareRelease(pane, id)
+        if (!check) {
+          actions.activateWorkspaceTab(`group:${id}`)
+          update(id, { focusedId: pane.id, maximizedId: pane.id })
+          return false
+        }
+        checks.push(check)
       }
-    }
-    const latest = store.getState().splitGroups[id]
-    return !!latest && latest.panes.length === snapshot.panes.length && latest.panes.every((p, i) => p.id === snapshot.panes[i]?.id && keyOf(p.target) === keyOf(snapshot.panes[i]!.target))
+      checks.push(() => {
+        const latest = store.getState().splitGroups[id]
+        return !!latest && latest.panes.length === snapshot.panes.length && latest.panes.every((p, i) => p.id === snapshot.panes[i]?.id && keyOf(p.target) === keys[i])
+      })
+      return true
+    })
   })
   const boundGroups = useRef(new Set<string>())
   useIsomorphicLayoutEffect(() => {
     const next = new Set(openGroups.map((g) => g.id))
-    for (const id of next) if (!boundGroups.current.has(id)) store.registerWorkspaceTabCloseGuard(`group:${id}`, () => confirmGroup(id))
+    for (const id of next) if (!boundGroups.current.has(id)) {
+      const checks: Array<() => boolean> = []
+      const guard = Object.assign(() => confirmGroup(id, checks), { canCommit: () => checks.every((check) => check()) })
+      store.registerWorkspaceTabCloseGuard(`group:${id}`, guard)
+    }
     for (const id of boundGroups.current) if (!next.has(id)) store.registerWorkspaceTabCloseGuard(`group:${id}`, null)
     boundGroups.current = next
   }, [store, openGroups, confirmGroup])
@@ -227,15 +266,6 @@ export function usePaneWorkspace() {
     for (const id of boundGroups.current) store.registerWorkspaceTabCloseGuard(`group:${id}`, null)
     boundGroups.current.clear()
   }, [store])
-
-  const live = useHelmxSelector((s) => s.live.conversations)
-  const plugins = useHelmxSelector((s) => s.live.plugins)
-  useEffect(() => {
-    if (!windows.length) return
-    const catalog = { conversations: live, conversationsLoaded: true, plugins, pluginsLoaded: true, groupedUi, profiles: [], locale, t }
-    const keep = windows.filter((w) => !isRightStageFramePruned(w.target, catalog))
-    if (keep.length !== windows.length) setWindows(keep)
-  }, [live, plugins, groupedUi, windows, locale, t])
 
   return { paneActions, host, windows, group, picker, setPicker, confirmPick, renameId, setRenameId, keyOf, destinations, metadata,
     update, change, mount, focus, releaseFocus, current, setMode, closeWindow, focusMode }

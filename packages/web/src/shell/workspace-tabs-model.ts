@@ -134,6 +134,8 @@ export interface ClosedWorkspaceTabEntry {
 }
 
 export interface WorkspaceTabReplacement {
+  /** An editor in a pane may have no tab in targetByKey. */
+  readonly paneTarget?: Extract<ResolvedTarget, { kind: 'screen' }>
   readonly fromKey: string
   readonly toKey: string
   readonly seq: number

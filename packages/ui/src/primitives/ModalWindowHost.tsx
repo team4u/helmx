@@ -1,3 +1,4 @@
+import { StatusLight } from './StatusLight.js'
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { IconButton } from './Button.js'
@@ -235,6 +236,7 @@ function MinimizedWindowItem({ entry, registry, regionRef, nextId }: {
         }}>
         <span className="helmx-modal-minimized-icon" aria-hidden="true">{icon}</span>
         <span className="helmx-modal-minimized-title">{label}</span>
+        {entry.statusTone && <StatusLight tone={entry.statusTone} size="sm" decorative />}
       </button>
       <IconButton icon="x" size="xs" variant="ghost" className="helmx-modal-minimized-close" label={`${t(uiCopy.close)}: ${label}`}
         disabled={entry.closeDisabled} onMouseDown={preserveFocus}

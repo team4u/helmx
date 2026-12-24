@@ -3,7 +3,7 @@ import { PreviewModeContext } from '../lib/preview-model.js'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Badge, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
+  Badge, Button, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
   FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
@@ -30,6 +30,9 @@ import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useScreenTabBinding } from '../screens/use-screen-tab-binding.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
+import { usePaneHost } from '../shell/pane-host.js'
+import { paneObjectKey } from '../shell/pane-operations.js'
+import { FloatedPageNotice } from '../shell/PageFrame.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
@@ -267,12 +270,16 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
   frameKey: string; conversationId: number; isActive: boolean; onPromoteToPrimary: () => void
 }): ReactNode {
   const { loadConversationDetail } = useStoreActions()
+  const { placements, returnToPage } = usePaneHost()
+  const key = `c/${conversationId}`
+  const floating = placements.has(key)
   const dirtySink = useActivityFrameLifecycle({ frameDirtyKey: `right-stage:${frameKey}`, conversationId, visible: isActive, loadConversationDetail })
   return (
     <ConversationDirtySinkContext.Provider value={dirtySink}>
       <RightStageFrameWrapper active={isActive} visible={isActive}>
         <div className="right-stage-conv-frame">
-          <ConversationPane conversationId={conversationId} isSplit onPromoteToPrimary={onPromoteToPrimary} staged={isActive} />
+          {floating ? <FloatedPageNotice onReturn={() => returnToPage(key)} /> :
+            <ConversationPane conversationId={conversationId} isSplit onPromoteToPrimary={onPromoteToPrimary} staged={isActive} />}
         </div>
       </RightStageFrameWrapper>
     </ConversationDirtySinkContext.Provider>
@@ -298,15 +305,24 @@ function RightStageAuxiliaryFrameHost({
   const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('split', frameKey)
   const handleDirtyChange = useCallback((dirty: boolean) => onTabMetaChange({ dirty }), [onTabMetaChange])
 
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   const store = useHelmxExternalStore()
-  const { setScreenParams, setWorkbenchTab } = useStoreActions()
+  const { placements, returnToPage, metadata } = usePaneHost()
+  const { screens } = useGroupedUi()
+  const key = paneObjectKey(frame, screens)
+  const rightDirty = useRightTabMeta().get(frameKey)?.dirty
+  const { setScreenParams, setWorkbenchTab, openTarget } = useStoreActions()
   const updateWorkbenchParams = useCallback<ScreenParamsScope['setParams']>((patch, options) => {
     const nav = store?.getNavSlice()
     if (nav?.rightOpen && nav.rightStage.activeKey === frameKey) setScreenParams(patch, { ...options, split: true })
   }, [frameKey, setScreenParams, store])
   const workbenchConversationId = frame.kind === 'workbench' ? (frame.conversationId ?? primaryConversationId) : undefined
-  const body: ReactNode = frame.kind === 'workbench' ? (
+  const body: ReactNode = !rightDirty && placements.has(key) ? <FloatedPageNotice onReturn={() => returnToPage(key)} />
+    : !rightDirty && frame.kind === 'screen' && metadata.get(key)?.dirty ? (
+      <div className="workspace-page-notice"><Button size="sm" onClick={() => openTarget(frame)}>
+        {locale === 'zh-CN' ? '转到已打开的页面' : 'Go to open page'}
+      </Button></div>
+    ) : frame.kind === 'workbench' ? (
     workbenchConversationId !== undefined ? <BoundWorkbenchPane
       conversationId={workbenchConversationId} tab={frame.tab} params={frame.params} visible={isVisible}
       onDirtyChange={handleDirtyChange} onPaneParams={updateWorkbenchParams} onResetInvalidTab={setWorkbenchTab}

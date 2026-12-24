@@ -5,6 +5,7 @@
 import { clearStandbyFocusRequest } from '../../conversation/conversation-stores.js'
 import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
+import { changeMembers } from '../../shell/pane-operations.js'
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
@@ -141,9 +142,17 @@ export function createStoreNavActions(
     else closeSourceDetail(store.previews.origin)
   }
 
+  const addGroupPane = (frame: RightStageFrame): boolean => {
+    const { primaryTarget } = store.getNavSlice()
+    if (primaryTarget.kind !== 'group') return false
+    const group = store.getState().splitGroups[primaryTarget.groupId]
+    if (group) tabs.updateSplitGroup(changeMembers(group, [frame], undefined, store.getGroupedUi().screens))
+    return true
+  }
+
   const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source, onPromote }: PreviewOpenIntent): void => {
     const nav = store.getNavSlice()
-    if (mode === undefined || nav.primaryTarget.kind === 'group') {
+    if (mode === undefined) {
       if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
         const active = source?.isConnected ? source : document.activeElement
         store.previews.origin = active instanceof HTMLElement && active !== document.body ? active : null
@@ -156,6 +165,10 @@ export function createStoreNavActions(
     if (isDocumentModal(nav.activeModal)) handOffDocument()
     else if (onPromote) onPromote()
     else if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
+    if (addGroupPane(frame)) {
+      if (isDocumentModal(nav.activeModal)) patchNav({ activeModal: null })
+      return
+    }
     patchNav({
       rightStage: tabs.openRightFrame(nav.rightStage, frame, mode),
       ...(isDocumentModal(nav.activeModal) ? { activeModal: null } : {}),
@@ -210,6 +223,7 @@ export function createStoreNavActions(
     toggleFocusMode: () => publicNavActions.setFocusMode(!store.getNavSlice().focusMode),
 
     openRightConversation: (conversationId) => {
+      if (addGroupPane({ kind: 'conversation', conversationId })) return
       const nav = store.getNavSlice()
       if (isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId }, nav.primaryTarget)) {
         revealPrimaryTargetFromSplit(nav, true)
@@ -239,6 +253,10 @@ export function createStoreNavActions(
       const nextParams = opts?.params !== undefined && params !== undefined ? { tab, conversationId, params: Object.freeze(params) } : null
       const dismissPreview = isDocumentModal(nav.activeModal)
       if (dismissPreview) handOffDocument()
+      if (addGroupPane(nextFrame)) {
+        if (dismissPreview) patchNav({ activeModal: null })
+        return
+      }
       patchNav({
         rightStage: tabs.openRightFrame(stage, nextFrame, 'pinned'),
         rightCollapsed: false,
@@ -364,7 +382,11 @@ export function createStoreNavActions(
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
       }
-      if (opts?.split && store.getPrimaryTarget().kind === 'group') return
+      if (opts?.split && store.getPrimaryTarget().kind === 'group') {
+        if (resolved.kind === 'conversation' || resolved.kind === 'screen') addGroupPane(resolved)
+        else store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady') })
+        return
+      }
       if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
       // `highlightEntryId` is sugar for the conversation entry anchor so every highlight jump also lands in the shareable hash.
       const anchored: ResolvedTarget = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { ...resolved, entryId: opts.highlightEntryId } : resolved

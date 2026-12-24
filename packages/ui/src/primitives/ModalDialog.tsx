@@ -51,6 +51,7 @@ export interface ModalDialogProps {
   title: ReactNode
   windowId?: string
   windowTitle?: string
+  windowStatusTone?: import('./status-light-model.js').StatusLightTone
   icon?: string | ReactNode
   titleExtra?: ReactNode
   meta?: ReactNode
@@ -64,6 +65,7 @@ export interface ModalDialogProps {
   allowDock?: boolean
   allowMinimize?: boolean
   defaultWindowMode?: ModalWindowRestoreMode
+  onWindowActivate?: () => void
   onWindowModeChange?: (mode: ModalWindowMode) => void
   /** A compact rendering for the mini window and shelf preview. */
   miniContent?: ReactNode
@@ -304,7 +306,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   } = props
   const hasMiniContent = hasRenderable(miniContent)
   const resolvedTitleText = (windowTitle?.trim() || extractModalWindowTitleText(title)).trim()
-  const windowMeta = { title, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, windowSize: size, hasMiniContent }
+  const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, windowSize: size, hasMiniContent }
   const optionsRef = useRef({ windowMeta, defaultWindowMode })
   optionsRef.current = { windowMeta, defaultWindowMode }
   const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode === 'fullscreen' ? 'fullscreen' : 'modal')
@@ -338,7 +340,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
       registry.updateMeta(windowId, { ...optionsRef.current.windowMeta, allowDock: allowDock && !inRightPane })
     }
-  }, [open, registry, windowId, title, resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, hasMiniContent, size])
+  }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, hasMiniContent, size])
 
   const entry = snap.entries.find((e) => e.id === windowId)
   const canDock = allowDock && registry !== null && snap.canDock && !insideRightStage
@@ -513,7 +515,9 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
           <DockableFrameWrapper mode={peek ? 'peek' : effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
             fullscreenOnMobile={props.fullscreenOnMobile} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
             <div className="helmx-modal-event-scope"
+              onFocusCapture={isFloating ? props.onWindowActivate : undefined}
               onPointerDownCapture={(event) => {
+                if (isFloating) props.onWindowActivate?.()
                 // Radix defers outside dismissal until click, when an icon hit by the press may have been replaced.
                 if (isModalSurface && event.target instanceof Node && contentRef.current?.contains(event.target)) {
                   insidePointerDowns.current.add(event.nativeEvent)

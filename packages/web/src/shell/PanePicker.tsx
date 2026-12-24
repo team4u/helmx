@@ -7,6 +7,8 @@ import { isPluginSummaryActive } from '../lib/live-state.js'
 import { rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
 import { useConversations, useGroupedUi, useLocationTargets, usePlugins, useRightStage, useRightTabMeta, useWorkspaceTabs } from '../lib/store-context.js'
 import { isPaneTarget, paneFrameIdentity, paneLabel, scopedRightPaneTarget, uniquePaneTargets, workspacePaneTarget, type PaneActions } from './pane-actions.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useGlobalActivity } from './use-global-activity.js'
 
 export interface PanePickerProps {
@@ -134,6 +136,7 @@ export function PanePicker({ initial, single, onConfirm, onClose }: PanePickerPr
 
 export function PaneTargetMenuItems({ actions, target, onAction }: { actions: PaneActions; target: RightStageFrame; onAction: (run: () => void) => void }) {
   const { locale } = useWebLocale()
+  const narrow = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   return (
     <>
       <DropdownMenuItem icon="layout-grid" onSelect={() => onAction(() => actions.pick([target]))}>
@@ -144,10 +147,10 @@ export function PaneTargetMenuItems({ actions, target, onAction }: { actions: Pa
           {`${paneLabel(locale, 'addTo')} ${group.title}`}
         </DropdownMenuItem>
       ))}
-      <DropdownMenuItem icon="external-link" onSelect={() => onAction(() => actions.float(target))}>
+      {!narrow && <DropdownMenuItem icon="external-link" onSelect={() => onAction(() => actions.float(target))}>
         {paneLabel(locale, 'float')}
-      </DropdownMenuItem>
-      {actions.canMini(target) && (
+      </DropdownMenuItem>}
+      {!narrow && actions.canMini(target) && (
         <DropdownMenuItem icon="minimize-2" onSelect={() => onAction(() => actions.float(target, true))}>
           {paneLabel(locale, 'mini')}
         </DropdownMenuItem>

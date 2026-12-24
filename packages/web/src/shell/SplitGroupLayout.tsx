@@ -321,12 +321,12 @@ export function SplitGroupLayout({
                         label={isMaximized ? labels.restore : labels.maximize} onClick={() => onMaximize(isMaximized ? undefined : pane.id)} />
                     )}
                     <DropdownMenu>
-                      <DropdownMenuTrigger asChild><IconButton icon="more-horizontal" size="sm" label={labels.paneMenu} /></DropdownMenuTrigger>
+                      <DropdownMenuTrigger asChild><IconButton icon="layout-grid" size="sm" label={labels.paneMenu} /></DropdownMenuTrigger>
                       <DropdownMenuContent portalled>
                         {promote && <DropdownMenuItem icon="arrow-left" onSelect={promote}>{labels.promote}</DropdownMenuItem>}
                         <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(pane.id)}>{labels.replace}</DropdownMenuItem>
-                        {onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{labels.float}</DropdownMenuItem>}
-                        {onMini && pane.canMini !== false && <DropdownMenuItem icon="minimize-2" onSelect={() => onMini(pane.id)}>{labels.mini}</DropdownMenuItem>}
+                        {!narrow && onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{labels.float}</DropdownMenuItem>}
+                        {!narrow && onMini && pane.canMini !== false && <DropdownMenuItem icon="minimize-2" onSelect={() => onMini(pane.id)}>{labels.mini}</DropdownMenuItem>}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem icon="x" onSelect={() => onRemove(pane.id)}>{labels.remove}</DropdownMenuItem>
                       </DropdownMenuContent>
