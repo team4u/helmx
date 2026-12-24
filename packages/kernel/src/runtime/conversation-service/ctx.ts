@@ -23,7 +23,7 @@ import type { ExecutionTargetPort } from '../execution-ports.js'
 import { resolveModelRefWith, type ResolvedModelRef } from '../models.js'
 import type { HelmxStore } from '../store.js'
 import type { TrustedNodePlatformSource } from '../target-cwd.js'
-import { readWorkspaceFile, type ConversationFileContent, type ConversationFileReadScope } from '../workspace-files.js'
+import { readWorkspaceFile, type ReadWorkspaceFileDeps, type ConversationFileContent, type ConversationFileReadScope } from '../workspace-files.js'
 import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
 export interface ConversationServiceOptions {
@@ -118,6 +118,7 @@ export interface ConversationCtx {
   setEffectiveModelRef(id: number, rawRef: string | undefined): void
   resolveRef(ref: string): ResolvedModelRef
   assertResolvedModelEnabled(resolved: ResolvedModelRef): void
+  fileAccess(id: number, path: string, options?: ReadConversationFileOptions): Promise<ReadWorkspaceFileDeps>
   readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent>
 }
 
@@ -206,6 +207,9 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
       else o.assertModelEnabled(resolved.provider, resolved.modelId)
     },
     async readConversationFile(id, path, options) {
+      return readWorkspaceFile(await ctx.fileAccess(id, path, options))
+    },
+    async fileAccess(id, path, options) {
       if (o.store.getConv(id) === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
       const summary = ctx.summaryWithOwnership(id)
       let effectiveScope: ConversationFileReadScope = options?.scope ?? 'workspace'
@@ -221,7 +225,7 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
           )
         }
       }
-      return readWorkspaceFile({
+      return {
         nodeId: summary.nodeId ?? 'local',
         cwd: summary.cwd,
         rawPath: path,
@@ -229,7 +233,7 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
         envFabric: o.envFabric,
         redact: (text) => o.stash.redact(text),
         ...(options?.signal !== undefined ? { signal: options.signal } : {}),
-      })
+      }
     },
   }
   return ctx

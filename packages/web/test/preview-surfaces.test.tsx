@@ -5,7 +5,7 @@ import * as React from 'react'
 import { StrictMode, act } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, type PreviewToolbarSlotProps } from '@helmx/protocol'
 import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { jsonOk, withPreviewFetch } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
 
@@ -57,7 +57,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
     const pending = deferred<void>()
     let failNext = false
     await withObjectUrlShim(async (shim) => {
-      await withFetchStub(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404) : pending.promise.then(() => mdResp('# Guide\n\nBody text\n'))), async () => {
+      await withPreviewFetch(async () => (failNext ? jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404) : pending.promise.then(() => mdResp('# Guide\n\nBody text\n'))), async () => {
         const store = makeTestStore({ conversations: [conv(11, '/repo')] })
         await withStoreRoot(store, e(WorkspaceFileSurface, { conversationId: 11, path: 'docs/guide.md' }), async ({ host, rerender }) => {
           const pane = host.querySelector<HTMLElement>('.helmx-pane.preview-surface-pane[data-preview-surface="file"]')!
@@ -83,7 +83,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         })
       })
 
-      await withFetchStub(async () => mdResp('# Title\n\n## Section\n\nBody\n'), async () => {
+      await withPreviewFetch(async () => mdResp('# Title\n\n## Section\n\nBody\n'), async () => {
         await withStoreRoot(makeTestStore({ conversations: [conv(12, '/repo')] }), e(WorkspaceFileSurface, { conversationId: 12, path: 'CHANGELOG.md', startLine: 2, endLine: 3 }), async ({ host }) => {
           await flush()
           const tb = host.querySelector<HTMLElement>('.preview-surface-toolbar.helmx-pane-toolbar[role="toolbar"]')!
@@ -101,7 +101,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
 
       // active=false pause -> flip true revalidate; fresh active=true focus + manual refresh error; StrictMode cleanup
       let fetchCount = 0, failIo = false, bodyText = '# Version 1\n\nInitial'
-      await withFetchStub(async () => (++fetchCount, failIo ? jsonOk({ error: { code: 'io_error', message: 'Disk timeout' } }, 500) : mdResp(bodyText)), async () => {
+      await withPreviewFetch(async () => (++fetchCount, failIo ? jsonOk({ error: { code: 'io_error', message: 'Disk timeout' } }, 500) : mdResp(bodyText)), async () => {
         const s14 = makeTestStore({ conversations: [conv(14, '/repo', { status: 'working', completionSeq: 1 })] })
         await withStoreRoot(s14, e(WorkspaceFileSurface, { conversationId: 14, path: 'notes.md', active: false }), async ({ host, rerender }) => {
           await flush(); assert.equal(fetchCount, 1)
@@ -125,7 +125,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         })
       })
 
-      await withFetchStub(async () => new Response(new Blob([pngBytes], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } }), async () => {
+      await withPreviewFetch(async () => new Response(new Blob([pngBytes], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } }), async () => {
         await withMountedRoot(e(StrictMode, null, e(HostStoreProviders, { value: makeTestStore({ conversations: [conv(15, '/repo')] }) }, e(WorkspaceFileSurface, { conversationId: 15, path: 'assets/chart.png' }))), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           assert.deepEqual(shim.active(), [host.querySelector<HTMLImageElement>('img.preview-modal-image')!.getAttribute('src')!])
@@ -147,7 +147,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
       store.updateLive((state) => ({ ...state, conversations: [conv(18, '/repo', { completionSeq })] }))
     })
     await withObjectUrlShim(async (shim) => {
-      await withFetchStub(async (_input, init) => {
+      await withPreviewFetch(async (_input, init) => {
         signals.push(init!.signal!)
         switch (signals.length) {
           case 1: return picture('/external/original.png')
@@ -194,7 +194,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
     })
 
     await withObjectUrlShim(async (shim) => {
-      await withFetchStub(async (input) => {
+      await withPreviewFetch(async (input) => {
         const u = String(input)
         if (u.startsWith('/api/plugins/')) return new Response('', { status: 200, headers: { 'x-helmx-client-hash': 'seeded' } })
         if (u.includes('art-md/content')) return new Response(new Blob([mdBytes], { type: 'text/markdown' }), { status: 200 })
@@ -284,7 +284,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
 
       // 3. Retry recovery (artifact + file modal/surface) + Escape focus restore
       let failFirst = true
-      await withFetchStub(async () => (failFirst ? ((failFirst = false), jsonOk({ error: { message: 'Node offline' } }, 503)) : mdResp('# Recovered\n\nReady')), async () => {
+      await withPreviewFetch(async () => (failFirst ? ((failFirst = false), jsonOk({ error: { message: 'Node offline' } }, 503)) : mdResp('# Recovered\n\nReady')), async () => {
         const s = makeTestStore({ conversations: [conv(33, '/repo')], conversationArtifacts: { 33: [artifactMeta('art-retry', 33, 'retry.md', 'text/markdown', 38)] } })
         for (const el of [
           e(ArtifactPreviewSurface, { artifactId: 'art-retry', conversationId: 33 }),
@@ -299,7 +299,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         }
       })
 
-      await withFetchStub(async () => mdResp('# Focus Check\n\nBody'), async () => {
+      await withPreviewFetch(async () => mdResp('# Focus Check\n\nBody'), async () => {
         const s = makeTestStore({ conversations: [conv(34, '/repo')] })
         function FocusHarness() {
           const [open, setOpen] = React.useState(false)
@@ -326,7 +326,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
     const unreg = registerComposerInsertTarget({ conversationId: 35, panel: 'primary', isActive: () => true, apply: (p) => { delivered.push(p) } })
     try {
       await withObjectUrlShim(async () => {
-        await withFetchStub(async (input) => {
+        await withPreviewFetch(async (input) => {
           const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
           if (u.includes('/files/content')) return new Response('const one = 1\nconst two = 2\nconst three = 3\n', { status: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Helmx-Workspace-Inside-Cwd': u.includes('%2Fetc%2F') ? 'false' : 'true', 'X-Helmx-Workspace-Node-Id': 'local' } })
           return u.endsWith('/meta') ? jsonOk(artifactMeta('art-foreign', 99, 'foreign.md', 'text/markdown', 64)) : mdResp('# Foreign Artifact')

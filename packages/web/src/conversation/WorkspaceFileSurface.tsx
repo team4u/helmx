@@ -85,11 +85,12 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
     : { kind: 'surface', surfaceKind: 'file' }
 
   const showRemoteNode = preview.nodeId !== undefined && preview.nodeId !== 'local'
-  const headerBadges = !preview.insideCwd || showRemoteNode || effectiveLineBadge !== null || preview.staleVisible ? (
+  const headerBadges = !preview.insideCwd || showRemoteNode || effectiveLineBadge !== null || preview.staleVisible || preview.watchError ? (
     <>
       {!preview.insideCwd ? <Badge tone="warn" title={preview.resolvedPath ?? path}>{t('conv.workspaceFile.outsideCwdBadge')}</Badge> : null}
       {showRemoteNode ? <Badge tone="neutral" mono>{preview.nodeId}</Badge> : null}
       {effectiveLineBadge !== null ? <Badge tone="neutral" mono className="tabular-nums">{effectiveLineBadge}</Badge> : null}
+      {preview.watchError ? <Badge tone="warn" title={preview.watchError}>{t('conv.workspaceFile.watchFailed')}</Badge> : null}
       {preview.staleVisible ? <Badge tone="warn" title={preview.refreshError ?? undefined}>{t('conv.workspaceFile.staleBadge')}</Badge> : null}
     </>
   ) : undefined

@@ -420,6 +420,7 @@ export const conversationMessages = defineMessages({
   'conv.workspaceFile.outsideCwdBadge': ['Outside cwd', '工作区外'],
   'conv.workspaceFile.refresh': ['Refresh file', '刷新文件'],
   'conv.workspaceFile.refreshFailed': ['Failed to refresh file', '刷新文件失败'],
+  'conv.workspaceFile.watchFailed': ['Auto-refresh disconnected', '自动刷新已断开'],
   'conv.workspaceFile.staleBadge': ['Sync failed', '同步失败'],
   'conv.workspaceFile.lineSingle': ['L{line}', '第 {line} 行'],
   'conv.workspaceFile.lineRange': ['L{start}-{end}', '第 {start}-{end} 行'],

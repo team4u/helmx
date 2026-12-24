@@ -49,7 +49,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
 
   useEffect(() => {
     if (highlightLines !== undefined) startLineRef.current?.scrollIntoView?.({ block: 'center' })
-  }, [highlightLines?.start, highlightLines?.end, code])
+  }, [highlightLines?.start, highlightLines?.end])
 
   const errEl = error ? <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span> : null
 
