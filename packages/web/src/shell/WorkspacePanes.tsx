@@ -6,7 +6,7 @@ import { WorkspaceFileSurface } from '../conversation/WorkspaceFileSurface.js'
 import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PreviewModeContext } from '../lib/preview-model.js'
-import { annotateRightStageFrame, rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
+import { annotateRightStageFrame, canPromoteRightFrame, rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
 import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
 import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -36,7 +36,7 @@ function usePaneLabels(panes: readonly SplitPane[], workspace: PaneWorkspace) {
   })
   return panes.map((pane, idx) => {
     const item = items[idx]!
-    return { id: pane.id, title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
+    return { id: pane.id, canMoveToTab: canPromoteRightFrame(pane.target), title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
   })
 }
 
@@ -105,6 +105,7 @@ function CompanionPages({ workspace }: { workspace: PaneWorkspace }) {
 
 function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneWorkspace }) {
   const panes = usePaneLabels(group.panes, workspace)
+  const { moveSplitPaneToTab } = useStoreActions()
   const { focus, change, paneActions, update, setRenameId } = workspace
   const item = (id: string) => group.panes.find((p) => p.id === id)!
   return <SplitGroupLayout
@@ -115,6 +116,9 @@ function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneW
     onSwap={(a, b) => update(group.id, { panes: group.panes.map((p) => p.id === a ? item(b) : p.id === b ? item(a) : p) })}
     onAdd={() => paneActions.pick([], group.id)} onReplace={(id) => paneActions.pick([], group.id, id)}
     onRename={() => setRenameId(group.id)} onRemove={(id) => { void change(group.id, [], id) }}
+    onMoveToTab={(id) => {
+      if (moveSplitPaneToTab(id)) workspace.host.returnToPage(workspace.keyOf(item(id).target))
+    }}
     onFloat={paneActions.canFloat ? (id) => paneActions.float(item(id).target) : undefined}
     renderPane={(id, visible) => <PaneSlot pane={item(id)} visible={visible} />}
   />
@@ -142,12 +146,6 @@ function RenameGroup({ group, onClose, onSave }: { group: { title: string }; onC
   </ModalDialog>
 }
 
-function PagePreview({ target, title }: { target: RightStageFrame; title: string }) {
-  if (target.kind === 'file') return <WorkspaceFileSurface {...target} active={false} />
-  if (target.kind === 'artifact') return <ArtifactPreviewSurface {...target} active={false} />
-  return <div className="workspace-page-notice">{title}</div>
-}
-
 function FloatingPage({ page, title, icon, statusTone, workspace }: {
   page: PaneWorkspace['windows'][number]; title: string; icon?: ReactNode; statusTone?: StatusLightTone; workspace: PaneWorkspace
 }) {
@@ -155,15 +153,17 @@ function FloatingPage({ page, title, icon, statusTone, workspace }: {
   const { screens } = useGroupedUi()
   const supportsCompact = supportsMiniTask(page.target, screens)
   const { peek } = useModalWindowSnapshot()
-  const preview = page.mode === 'minimized' && peek?.id === page.id && !supportsCompact
+  const { target } = page
+  const canRead = target.kind === 'file' || target.kind === 'artifact'
+  const preview = page.mode === 'minimized' && peek?.id === page.id && canRead
   const modeChanged = useCallback((mode: ModalWindowMode) => setMode(page.id, mode), [page.id, setMode])
   const close = useStableCallback(() => { void closeWindow(page) })
   return <ModalDialog open windowId={page.id} title={title} icon={icon} windowStatusTone={statusTone} dockable allowDock={false} size="lg" flushBody
     onWindowActivate={() => workspace.focus(page.id)}
     className="workspace-floating-page" bodyClassName="workspace-floating-body" onClose={close}
-    defaultWindowMode="floating" onWindowModeChange={modeChanged}
+    defaultWindowMode="floating" onWindowModeChange={modeChanged} allowPeek={supportsCompact || canRead}
     miniContent={supportsCompact ? <MiniTaskContent target={page.target} /> : undefined}>
-    {preview ? <PagePreview target={page.target} title={title} /> : (
+    {preview ? (target.kind === 'file' ? <WorkspaceFileSurface {...target} active={false} /> : <ArtifactPreviewSurface {...target} active={false} />) : (
       <PaneSlot pane={page} visible={!focusMode && page.mode !== 'mini' && page.mode !== 'minimized'} />
     )}
   </ModalDialog>

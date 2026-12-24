@@ -335,6 +335,7 @@ export interface HelmxStoreValue {
   openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
   createSplitGroup(targets: readonly RightStageFrame[], title?: string): void
   updateSplitGroup(group: SplitGroup): void
+  moveSplitPaneToTab(paneId: string): boolean
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void
   pinWorkspaceTab(key: string): void

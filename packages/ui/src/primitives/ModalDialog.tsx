@@ -64,6 +64,8 @@ export interface ModalDialogProps {
   /** Allow a dockable window to be parked beside the main stage. Defaults to true. */
   allowDock?: boolean
   allowMinimize?: boolean
+  /** Disable shelf hover when the minimized body has no read-only representation. */
+  allowPeek?: boolean
   defaultWindowMode?: ModalWindowRestoreMode
   onWindowActivate?: () => void
   onWindowModeChange?: (mode: ModalWindowMode) => void
@@ -301,13 +303,13 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const [insideRightStage, setInsideRightStage] = useState(false)
 
   const {
-    open, onClose, title, windowTitle, icon, size = 'md', allowDock = true, allowMinimize = true,
+    open, onClose, title, windowTitle, icon, size = 'md', allowDock = true, allowMinimize = true, allowPeek = true,
     defaultWindowMode = 'modal', onWindowModeChange, closeDisabled = false, closeLabel = t(uiCopy.close),
     inline, closeWatcher, overlayClassName, miniContent,
   } = props
   const hasMiniContent = hasRenderable(miniContent)
   const resolvedTitleText = (windowTitle?.trim() || extractModalWindowTitleText(title)).trim()
-  const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, windowSize: size, hasMiniContent }
+  const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, allowPeek, windowSize: size, hasMiniContent }
   const optionsRef = useRef({ windowMeta, defaultWindowMode })
   optionsRef.current = { windowMeta, defaultWindowMode }
   const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode === 'fullscreen' ? 'fullscreen' : 'modal')
@@ -341,7 +343,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
       registry.updateMeta(windowId, { ...optionsRef.current.windowMeta, allowDock: allowDock && !inRightPane })
     }
-  }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, hasMiniContent, size])
+  }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, allowPeek, hasMiniContent, size])
 
   const entry = snap.entries.find((e) => e.id === windowId)
   const canDock = allowDock && registry !== null && snap.canDock && !insideRightStage

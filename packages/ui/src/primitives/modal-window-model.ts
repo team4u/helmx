@@ -44,6 +44,7 @@ export interface ModalWindowMeta {
   closeDisabled?: boolean
   allowDock?: boolean
   allowMinimize?: boolean
+  allowPeek?: boolean
   hasMiniContent?: boolean
   windowSize?: keyof typeof WINDOW_DIMENSIONS
   onClose: () => void
@@ -58,6 +59,7 @@ export interface ModalWindowEntry {
   readonly closeDisabled: boolean
   readonly mode: ModalWindowMode
   readonly restoreMode: ModalWindowRestoreMode
+  readonly canPeek: boolean
   readonly canFloat: boolean
   readonly hasMiniContent: boolean
   readonly floatingRect?: WindowRect
@@ -160,7 +162,7 @@ export class ModalWindowRegistry {
   showPeek = (id: string, anchor: HTMLElement): void => {
     this.cancelPeekDismiss()
     const rec = this.records.get(id)
-    if (!this.canDock || this.floatingWindowsHidden || rec?.mode !== 'minimized' || rec.meta.allowMinimize === false) return
+    if (!this.canDock || this.floatingWindowsHidden || rec?.mode !== 'minimized' || rec.meta.allowMinimize === false || rec.meta.allowPeek === false) return
     if (this.peek?.id === id && this.peek.anchor === anchor) return
     this.peek = { id, anchor }
     this.commit()
@@ -235,8 +237,9 @@ export class ModalWindowRegistry {
       prevIconStr !== null || nextIconStr !== null ? prevIconStr !== nextIconStr : Boolean(prev.icon) !== Boolean(meta.icon)
     const changed =
       prev.titleText !== meta.titleText || prev.statusTone !== meta.statusTone || iconChanged || prev.closeDisabled !== meta.closeDisabled ||
-      prev.allowMinimize !== meta.allowMinimize || prev.hasMiniContent !== meta.hasMiniContent || prev.windowSize !== meta.windowSize
+      prev.allowMinimize !== meta.allowMinimize || prev.allowPeek !== meta.allowPeek || prev.hasMiniContent !== meta.hasMiniContent || prev.windowSize !== meta.windowSize
     rec.meta = meta
+    if (this.peek?.id === id && meta.allowPeek === false) this.peek = null
     const invalidMode = !this.allowedByWindow(rec.mode, meta)
     const invalidRestore = !this.allowedByWindow(rec.restoreMode, meta)
     if (invalidRestore) {
@@ -348,6 +351,7 @@ export class ModalWindowRegistry {
         closeDisabled: rec.meta.closeDisabled === true,
         mode: rec.mode,
         restoreMode: rec.restoreMode,
+        canPeek: this.canEnter('floating', rec.meta) && rec.meta.allowPeek !== false,
         canFloat: this.canEnter('floating', rec.meta),
         hasMiniContent: rec.meta.hasMiniContent === true,
         floatingRect: rec.floatingRect,

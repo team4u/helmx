@@ -81,6 +81,33 @@ describe('workspace pane ownership', () => {
     assert.equal(home.value, 'unsaved draft')
   })
 
+  test('moving a pane transfers a live draft to a pinned tab, reuses an existing tab and retires the empty group', async () => {
+    await mount()
+    await doAndSettle(() => panes.create([doc('home'), doc('other')]))
+    const group = currentGroup()
+    const key = `group:${group.id}`
+    const editor = q<HTMLInputElement>('.workspace-pane-slot [data-document="other"]')!
+    await actType(editor, 'draft in group')
+    veto = 'other'
+    await doAndSettle(() => store.actions.moveSplitPaneToTab(group.panes[1]!.id))
+    await waitForCondition(() => q('.screen-window-stage [data-document="other"]') === editor)
+    assert.equal(editor.value, 'draft in group')
+    assert.deepEqual(requests, [])
+    assert.deepEqual(store.getState().splitGroups[group.id]?.panes, [group.panes[0]])
+    const tabs = store.getWorkspaceTabs().strip
+    assert.equal(tabs.tabs.find((t) => t.key === tabs.activeKey)?.preview, false)
+    await doAndSettle(() => store.actions.activateWorkspaceTab(key))
+    const home = q('[data-document="home"]')!
+    await doAndSettle(() => store.actions.moveSplitPaneToTab(group.panes[0]!.id))
+    await waitForCondition(() => q('.screen-window-stage [data-document="home"]') === home)
+    const after = store.getWorkspaceTabs()
+    assert.equal(after.strip.tabs.length, tabs.tabs.length - 1)
+    assert.ok(!after.strip.tabs.some((t) => t.key === key))
+    assert.ok(!after.recentlyClosed.some((t) => t.key === key))
+    assert.equal(store.getState().splitGroups[group.id], undefined)
+    assert.deepEqual(requests, [])
+  })
+
   test('all visible conversations update, only the active pane is read and Alt+W removes that pane', async () => {
     await mount()
     await doAndSettle(() => panes.create([conv(1), conv(11), conv(111), conv(999)]))

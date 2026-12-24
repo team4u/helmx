@@ -190,7 +190,7 @@ function MinimizedWindowItem({ entry, registry, regionRef, nextId }: {
   return (
     <div className="helmx-modal-minimized-item" data-dragging={dragging || undefined}
       onPointerEnter={(event) => {
-        if (!entry.canFloat || event.pointerType === 'touch' || event.buttons !== 0) return
+        if (!entry.canPeek || event.pointerType === 'touch' || event.buttons !== 0) return
         const anchor = event.currentTarget
         if (registry.getSnapshot().peek?.id === entry.id) registry.cancelPeekDismiss()
         else timer.current = setTimeout(() => { if (anchor.isConnected) registry.showPeek(entry.id, anchor) }, 300)
