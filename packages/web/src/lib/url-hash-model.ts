@@ -22,7 +22,7 @@ export interface StoreBootLocation {
   needsHomeLanding: boolean
 }
 
-type PersistedModal = Exclude<ActiveModal, null | { kind: 'command-palette' } | { kind: 'shortcuts' } | { kind: 'hub-changelog' }>
+type PersistedModal = Exclude<ActiveModal, null | { kind: 'task-view' } | { kind: 'command-palette' } | { kind: 'shortcuts' } | { kind: 'hub-changelog' }>
 const DEFAULT_PRIMARY: ResolvedTarget = { kind: 'profiles' }
 const MODAL_KIND_TO_KEY = { 'artifact-preview': 'artifact', 'workspace-file': 'file', 'skill-preview': 'skill' } as const
 const MODAL_KEY_TO_KIND = { artifact: 'artifact-preview', file: 'workspace-file', skill: 'skill-preview' } as const
@@ -265,7 +265,7 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
 }
 
 const normalizeModal = (m: ActiveModal): PersistedModal | null =>
-  !m || m.kind === 'command-palette' || m.kind === 'shortcuts' || m.kind === 'hub-changelog' ? null : m
+  !m || m.kind === 'task-view' || m.kind === 'command-palette' || m.kind === 'shortcuts' || m.kind === 'hub-changelog' ? null : m
 
 export function formatLocationHash(state: WorkspaceLocationState): string {
   const query: Array<[string, string]> = [

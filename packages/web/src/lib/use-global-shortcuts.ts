@@ -95,7 +95,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const scope = focusedPaneShortcutScope(store)
       // Window chrome and read-only previews must never operate on a pane underneath them.
       if (event.key === 'Escape' || isAltCloseTabKey(event)) {
-        const frame = targetEl?.closest('.helmx-modal-floating-frame, .helmx-modal-mini-frame, .helmx-modal-peek-frame')
+        const frame = targetEl?.closest('.helmx-modal-floating-frame')
         if (frame && (!scope || frame.querySelector('.workspace-pane-slot')?.getAttribute('data-pane-id') !== scope.id)) {
           store.navActions.clearEscAbortPrompt()
           return
@@ -219,10 +219,11 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       }
 
       if (isAltShiftActivityKey(event)) {
+        if (activeModal?.kind === 'task-view') { consume(); store.navActions.setActiveModal(null); return }
         if (activeModal !== null || hasNonActivityOverlayDialogOpen()) return
         const claimed = dispatch({ action: 'toggle-activity' }, true).defaultPrevented
         consume()
-        if (!claimed) store.navActions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
+        if (!claimed) store.navActions.setActiveModal({ kind: 'task-view' })
         return
       }
 

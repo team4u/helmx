@@ -50,6 +50,7 @@ export type ResolvedTarget =
   | { kind: 'models'; providerId?: string; tab?: ModelsCenterTab }
 
 export type ActiveModal =
+  | { kind: 'task-view' }
   | { kind: 'command-palette'; splitMode?: boolean; initialScope?: OmniboxScope }
   | { kind: 'shortcuts' }
   | { kind: 'hub-changelog'; from?: string }

@@ -177,7 +177,7 @@ export const modalsMessages = defineMessages({
   'modals.shortcuts.item.switchTab': ['Previous / next tab', '上一个 / 下一个标签页'],
   'modals.shortcuts.item.switchTabDesc': ['Switch between open tabs in the focused main or right-split stage', '在当前聚焦的主舞台或右侧分屏标签栏中切换标签页'],
   'modals.shortcuts.item.reopenTab': ['Reopen closed tab', '重新打开已关闭标签页'],
-  'modals.shortcuts.item.toggleActivity': ['Toggle global activity', '展开 / 收起全局活动'],
+  'modals.shortcuts.item.toggleActivity': ['Toggle task view', '展开 / 收起任务视图'],
   'modals.shortcuts.item.toggleOutline': ['Toggle outline of the focused panel', '展开 / 收起当前面板的大纲'],
   'modals.shortcuts.item.skipToMain': ['Skip to main content (first Tab stop)', '跳到主内容（首个 Tab 停靠点）'],
   'modals.shortcuts.item.arrowRoving': ['Move focus in the conversation list and card grids', '在侧栏会话列表与卡片网格中移动焦点'],
