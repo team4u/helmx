@@ -567,8 +567,8 @@ export function buildWorkspaceTabItem(
     const group = catalog.splitGroups?.[key.slice(6)]
     const label = group?.title || persistedLabel || key
     const count = group?.panes.length
-    const subtitle = count === undefined ? undefined : resolveLocalizedText({ en: `${count} ${count === 1 ? 'pane' : 'panes'}`, 'zh-CN': `${count} 个窗格` }, catalog.locale)
-    return { key, label, icon: 'layout-grid', title: label, ...(subtitle ? { subtitle } : {}) }
+    const subtitle = count === undefined ? undefined : resolveLocalizedText({ en: `${count} ${count === 1 ? 'member' : 'members'}`, 'zh-CN': `${count} 个成员` }, catalog.locale)
+    return { key, label, icon: 'folder', title: label, ...(subtitle ? { subtitle } : {}) }
   }
   if (key === 'overview') {
     const label = catalog.t('shell.overview.title')
@@ -1404,7 +1404,7 @@ export function resolveWorkspaceTabGroup(
   catalog: Pick<WorkspaceTabsCatalog, 'groupedUi' | 'locale' | 't'>,
 ): WorkspaceTabGroupDescriptor {
   if (key.startsWith('group:')) {
-    return { id: 'split-groups', label: resolveLocalizedText({ en: 'Split groups', 'zh-CN': '分屏组' }, catalog.locale), icon: 'layout-grid' }
+    return { id: 'split-groups', label: resolveLocalizedText({ en: 'Tab groups', 'zh-CN': '标签组' }, catalog.locale), icon: 'folder' }
   }
   if (key.startsWith('c/') || key.startsWith('agent:')) {
     return { id: 'conversations', label: catalog.t('shell.tabs.groupConversations'), icon: 'message-square' }

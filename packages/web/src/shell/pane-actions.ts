@@ -4,7 +4,13 @@ import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { activeRightStageFrame, annotateRightStageFrame, provisionalRightStageFrame, rightStageFrameKey, type RightStageFrame, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
 import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
+export type GroupMode = 'single' | 'tiled'
+
 export interface PaneActions {
+  rename: (id: string) => void
+  move: (keys: readonly string[], mode: GroupMode, groupId?: string) => void
+  join: (target: RightStageFrame, tabKey?: string) => void
+  selectTabs: (initial: readonly RightStageFrame[], mode: GroupMode) => void
   create: (targets: readonly RightStageFrame[]) => void
   pick: (initial: readonly RightStageFrame[], groupId?: string, replacePaneId?: string) => void
   canFloat: boolean
@@ -64,18 +70,27 @@ export function splitPaneTargets(
 
 const PANE_LABELS = {
   choose: { en: 'Choose panes to tile…', 'zh-CN': '选择要平铺的内容…' },
+  group: { en: 'Group', 'zh-CN': '编组' },
+  join: { en: 'Add to tab group…', 'zh-CN': '加入标签组…' },
+  newGroup: { en: 'New tab group…', 'zh-CN': '新建标签组…' },
+  moveTabs: { en: 'Selected workspace tabs will move into the group.', 'zh-CN': '选中的工作区标签将移入组内。' },
+  moveTile: { en: 'Tile with other tabs…', 'zh-CN': '与其他标签平铺…' },
+  rename: { en: 'Rename group', 'zh-CN': '重命名标签组' },
+  dissolve: { en: 'Ungroup', 'zh-CN': '解散标签组' },
+  closeGroup: { en: 'Close tab group', 'zh-CN': '关闭标签组' },
+  cantDissolve: { en: 'Some members require a group', 'zh-CN': '部分成员需要在组内打开' },
   chooseTabs: { en: 'Tile multiple tabs…', 'zh-CN': '多选标签平铺…' },
-  add: { en: 'Add panes…', 'zh-CN': '添加分屏内容…' },
+  add: { en: 'Add members…', 'zh-CN': '添加成员…' },
   addTo: { en: 'Add to', 'zh-CN': '添加到' },
-  replace: { en: 'Replace pane', 'zh-CN': '替换分屏内容' },
+  replace: { en: 'Replace pane', 'zh-CN': '替换成员' },
   confirm: { en: 'Confirm selection', 'zh-CN': '确认选择' },
-  selected: { en: 'Selected for tiling', 'zh-CN': '已选中用于平铺' },
-  tile: { en: 'Tile panes', 'zh-CN': '平铺分屏' },
-  convert: { en: 'Convert split to a group', 'zh-CN': '将当前双屏转为组' },
+  selected: { en: 'Selected', 'zh-CN': '已选择' },
+  tile: { en: 'Tile', 'zh-CN': '平铺' },
+  convert: { en: 'Convert to tiled tab group', 'zh-CN': '转为平铺标签组' },
   tileActivity: { en: 'Tile active tasks', 'zh-CN': '平铺活动任务' },
   float: { en: 'Open in floating window', 'zh-CN': '在悬浮窗中打开' },
-  search: { en: 'Search panes', 'zh-CN': '搜索分屏内容' },
-  empty: { en: 'No matching panes', 'zh-CN': '没有匹配的分屏内容' },
+  search: { en: 'Search panes', 'zh-CN': '搜索成员' },
+  empty: { en: 'No matching panes', 'zh-CN': '没有匹配的成员' },
   openTabs: { en: 'Open tabs', 'zh-CN': '已打开的标签' },
   rightTabs: { en: 'Open right-side tabs', 'zh-CN': '已打开的右侧标签' },
   activity: { en: 'Activity', 'zh-CN': '活动' },

@@ -31,6 +31,7 @@ const terminalUi: PluginUiContribution[] = [{
 
 const makePaneActions = () => ({
   create: vi.fn(), pick: vi.fn(), float: vi.fn(), add: vi.fn(),
+  move: vi.fn(), rename: vi.fn(), join: vi.fn(), selectTabs: vi.fn(),
   canFloat: true,
   groups: [{ id: 'existing', title: 'Morning review' }],
 })
@@ -99,18 +100,24 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
       const mod = isApplePlatform() ? { metaKey: true } : { ctrlKey: true }
       await actClick(tab(2), mod)
       assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
-      assert.equal(buttonByText(container, 'Tile panes (1)').disabled, true)
+      assert.equal(buttonByText(container, 'Tile').disabled, true)
       await actKey(tab(1), ' ', mod)
-      await actClick(buttonByText(container, 'Tile panes (2)'))
-      assert.deepEqual(actions.create.mock.calls, [[[conversation(1), conversation(2)]]])
+      await actClick(buttonByText(container, 'Tile'))
+      assert.deepEqual(actions.move.mock.calls, [[['c/1', 'c/2'], 'tiled']])
+      await actClick(tab(2), mod)
+      await actKey(tab(1), 'Enter', mod)
+      await actClick(buttonByText(container, 'Group'))
+      assert.deepEqual(actions.move.mock.calls[1], [['c/1', 'c/2'], 'single'])
+      await actClick(tab(2), mod)
+      await actKey(tab(2), 'Escape')
       assert.ok(!container.querySelector('[data-batch-selected]'))
 
       const openTabContext = async (target: Element) => {
         await act(async () => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 15, clientY: 15 })) })
       }
       await openTabContext(tab(2))
-      await actClick(menuItem('Add to Morning review'))
-      assert.deepEqual(actions.add.mock.calls, [['existing', conversation(2)]])
+      await actClick(menuItem('Add to tab group…'))
+      assert.deepEqual(actions.join.mock.calls, [[conversation(2), 'c/2']])
       await openTabContext(tab(2))
       const windowActions = [...document.querySelectorAll('[role="menuitem"]')]
         .map((item) => item.textContent?.trim()).filter((label) => label?.startsWith('Open in ') && label.endsWith('window'))
@@ -118,13 +125,14 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
       await actClick(menuItem('Open in floating window'))
       assert.deepEqual(actions.float.mock.calls, [[conversation(2)]])
       await openTabContext(tab(2))
-      await actClick(menuItem('Tile multiple tabs…'))
-      assert.deepEqual(actions.pick.mock.calls, [[[conversation(2)]]])
+      await actClick(menuItem('Tile with other tabs…'))
+      assert.deepEqual(actions.selectTabs.mock.calls, [[[conversation(2)], 'tiled']])
 
       await actClick(mustQuery(container, '[data-testid="workspace-tab-split-expand-btn"]'))
       await openTabContext(tab(1))
-      await actClick(menuItem('Convert split to a group'))
-      assert.deepEqual(actions.create.mock.calls.at(-1), [[conversation(1), file]])
+      assert.ok(!document.body.textContent?.includes('Convert to tiled tab group'))
+      await actKey(menuItem('Move to right panel'), 'Escape')
+      assert.ok(container.querySelector('[aria-label="Collapse right panel"]'))
 
       await act(async () => { store.actions.collapseRightStage() })
       assert.ok(container.querySelector('[data-testid="workspace-tab-split-expand-btn"]'))
@@ -138,7 +146,7 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
       assert.ok(!container.querySelector('[data-batch-selected]'))
       await openTabContext(groupTab)
       assert.ok(![...document.querySelectorAll('[role="menuitem"]')].some((item) => /Move to right panel/.test(item.textContent ?? '')))
-      await actClick(menuItem('Add panes…'))
+      await actClick(menuItem('Add members…'))
       assert.deepEqual(actions.pick.mock.calls.at(-1), [[], 'existing'])
 
       await rerender(<WorkspaceTabBar />)
@@ -197,7 +205,7 @@ test('canceling a preselected picker returns to the same task view and preserves
   } finally { store.dispose(); media.restore() }
 })
 
-test('the split opener and command palette both offer pane actions with the current target', async () => {
+test('right-panel picker is scoped to opening content and palette commands keep tiling', async () => {
   const actions = makePaneActions(), onClose = vi.fn()
   const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1)] })
   try {
@@ -205,18 +213,14 @@ test('the split opener and command palette both offer pane actions with the curr
       <PaneActionsContext.Provider value={actions}><SplitOpenMenu triggerLabel="Open menu" /></PaneActionsContext.Provider>
     ), async ({ rerender }) => {
       await openMenu(mustQuery(document, 'button[aria-label="Open menu"]'))
-      await actClick(menuItem('Tile multiple tabs…'))
-      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
-      await act(async () => { store.actions.openFilePreview({ conversationId: 1, path: file.path, startLine: file.startLine, mode: 'pinned' }) })
-      await openMenu(mustQuery(document, 'button[aria-label="Open menu"]'))
-      await actClick(menuItem('Open in floating window'))
-      assert.deepEqual(actions.float.mock.calls, [[file]])
-
+      const menu = mustQuery(document, '[role="menu"]')
+      assert.doesNotMatch(menu.textContent ?? '', /Tile|tab group|floating window/i)
+      await actKey(menu, 'Escape')
       await rerender(<PaneActionsContext.Provider value={actions}><OmniboxModal initialScope="commands" onClose={onClose} /></PaneActionsContext.Provider>)
       const search = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
       await actType(search, 'choose panes to tile')
       await actKey(search, 'Enter')
-      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]], [[conversation(1)]]])
+      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
       assert.equal(onClose.mock.calls.length, 1)
     }, { tooltip: true })
   } finally { store.dispose() }

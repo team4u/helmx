@@ -11,7 +11,7 @@ import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
 import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { PageFrame, FloatedPageNotice } from './PageFrame.js'
-import { PanePicker } from './PanePicker.js'
+import { GroupDestinationPicker, PanePicker } from './PanePicker.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { PaneActionsContext } from './pane-actions.js'
@@ -129,14 +129,14 @@ export function SplitGroupStage() {
   const primary = usePrimaryTarget()
   const { locale } = useWebLocale()
   if (!workspace || primary.kind !== 'group') return null
-  if (!workspace.group) return <div role="status" className="workspace-page-notice">{locale === 'zh-CN' ? '此浏览器中没有该分屏组' : 'This split group is unavailable in this browser'}</div>
+  if (!workspace.group) return <div role="status" className="workspace-page-notice">{locale === 'zh-CN' ? '此浏览器中没有该标签组' : 'This tab group is unavailable in this browser'}</div>
   return <GroupLayout key={workspace.group.id} workspace={workspace} group={workspace.group} />
 }
 
 function RenameGroup({ group, onClose, onSave }: { group: { title: string }; onClose: () => void; onSave: (name: string) => void }) {
   const { locale, t } = useWebLocale()
   const [name, setName] = useState(group.title)
-  const title = locale === 'zh-CN' ? '重命名分屏组' : 'Rename split group'
+  const title = locale === 'zh-CN' ? '重命名标签组' : 'Rename group'
   const submit = () => { if (name.trim()) onSave(name.trim()) }
   return <ModalDialog open onClose={onClose} title={title} initialFocus="first-field" onSubmit={submit} size="sm"
     footer={<><Button variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button><Button variant="primary" size="sm" disabled={!name.trim()} onClick={submit}>{t('common.save')}</Button></>}>
@@ -189,7 +189,8 @@ export function WorkspacePanes({ children }: { children: ReactNode }) {
         {children}
         <CompanionPages workspace={workspace} />
         {workspace.windows.length > 0 && <FloatingPages workspace={workspace} />}
-        {picker && <PanePicker initial={picker.initial} single={!!picker.replacePaneId} onConfirm={confirmPick} onClose={() => setPicker(undefined)} />}
+        {workspace.joining && <GroupDestinationPicker actions={paneActions} onSelect={workspace.chooseDestination} onClose={() => workspace.setJoining(undefined)} />}
+        {picker && <PanePicker moveTabs={picker.moveTabs} adding={!!picker.groupId && !picker.replacePaneId} initial={picker.initial} single={!!picker.replacePaneId} onConfirm={confirmPick} onClose={() => setPicker(undefined)} />}
         {rename && <RenameGroup group={rename} onClose={() => setRenameId(undefined)} onSave={(title) => { update(rename.id, { title }); setRenameId(undefined) }} />}
       </WorkspaceContext.Provider>
     </PaneHostContext.Provider>

@@ -209,7 +209,7 @@ export function OmniboxRow({
               <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4} onClick={(e) => e.stopPropagation()}>
                 {canPreview && <DropdownMenuItem icon="eye" shortcut={formatShortcutDisplay('Alt+P')} onSelect={() => onPreviewItem?.(item)}>{t('modals.omnibox.action.preview')}</DropdownMenuItem>}
                 {canSplit && <DropdownMenuItem icon="columns" shortcut={formatModShortcut('Enter')} onSelect={() => onExecute(item, { forceSplit: true })}>{t('modals.omnibox.action.openSplit')}</DropdownMenuItem>}
-                {canManagePane && <PaneTargetMenuItems actions={paneActions} target={paneTarget} onAction={onPaneAction} />}
+                {canManagePane && <PaneTargetMenuItems actions={paneActions} target={paneTarget} tabKey={item.workspaceTabKey} onAction={onPaneAction} />}
                 {item.secondaryAction !== undefined && <DropdownMenuItem icon={item.secondaryAction.icon ?? 'arrow-right'} shortcut={formatShortcutDisplay('Alt+Enter')} onSelect={() => onExecute(item, { secondary: true })}>{item.secondaryAction.label}</DropdownMenuItem>}
                 {canCopyPath && <DropdownMenuItem icon="copy" onSelect={() => onCopyText?.(fileCopyPath)}>{t('modals.omnibox.action.copyPath')}</DropdownMenuItem>}
                 {(canRename || canArchive || canCloseTab) && <DropdownMenuSeparator className="popover-separator" />}

@@ -100,7 +100,7 @@ function TaskCard({ card, active, grid, selecting, selected, onActivate, onSelec
       <div className="task-actions">
         {item && dismiss && <IconButton className="task-read" icon={dismiss.kind === 'clear-conv-error' ? 'x' : 'check'} size="sm" label={t(dismiss.labelKey)} onClick={read} />}
         {target && panes && <>
-          {panes.canFloat && <IconButton className="task-float" icon="external-link" size="sm" label={paneLabel(locale, 'float')} onClick={() => afterClose(() => panes.float(target))} />}
+          {panes.canFloat && <IconButton className="task-float" icon="picture-in-picture-2" size="sm" label={paneLabel(locale, 'float')} onClick={() => afterClose(() => panes.float(target))} />}
           <DropdownMenu open={menu} onOpenChange={setMenu}>
             <DropdownMenuTrigger asChild><IconButton className="task-more" icon="more" size="sm" label={t('shell.tasks.more')} /></DropdownMenuTrigger>
             <DropdownMenuContent align="end">

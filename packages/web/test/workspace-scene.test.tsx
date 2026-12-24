@@ -507,17 +507,17 @@ describe('Split groups in the workspace scene', () => {
         { key: 'group:b', targetToken: 'group/b', label: 'Missing' },
       ],
       splitGroups: {
-        a: { id: 'a', title: 'A', layout: 'columns', focusedId: 'invalid', maximizedId: 'nested', ratios: [1, 1], panes: [
+        a: { id: 'a', title: 'A', mode: 'tiled', layout: 'columns', focusedId: 'invalid', maximizedId: 'nested', ratios: [1, 1], panes: [
           { id: 'good', targetToken: 'wb@2/files' },
           { id: 'invalid', targetToken: 'wb/files' },
           { id: 'nested', targetToken: 'group/b' },
         ] },
-        orphan: { id: 'orphan', title: 'Unused', layout: 'auto', focusedId: 'c', panes: [{ id: 'c', targetToken: 'c/1' }] },
+        orphan: { id: 'orphan', title: 'Unused', mode: 'tiled', layout: 'auto', focusedId: 'c', panes: [{ id: 'c', targetToken: 'c/1' }] },
       },
     })!
     assert.deepEqual(scene.tabs, [{ key: 'group:a', targetToken: 'group/a', label: 'A' }])
     assert.deepEqual(scene.splitGroups, {
-      a: { id: 'a', title: 'A', layout: 'columns', focusedId: 'good', panes: [{ id: 'good', targetToken: 'wb@2/files' }] },
+      a: { id: 'a', title: 'A', mode: 'tiled', layout: 'columns', focusedId: 'good', panes: [{ id: 'good', targetToken: 'wb@2/files' }] },
     })
   })
 
