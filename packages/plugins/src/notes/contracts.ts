@@ -146,6 +146,7 @@ export const COMPLETE_NOTES_OUTPUT_SCHEMA = s.object({
 })
 
 export const INDEX_INPUT_SCHEMA = s.object({
+  live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
   ...VAULT_OPT,
   folder: s.optional(s.string({ description: 'Optional Vault-relative POSIX folder prefix to restrict returned notes and directory tree (e.g. "inbox" or "projects/alpha")' })),
 })
@@ -160,6 +161,7 @@ export const INDEX_OUTPUT_SCHEMA = s.object({
 })
 
 export const READ_INPUT_SCHEMA = s.object({
+  live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
   ...VAULT_OPT,
   path: NOTE_PATH_PROP,
   editable: s.optional(s.boolean({ description: 'Return complete numbered lines and a revision for line-based edits' })),
