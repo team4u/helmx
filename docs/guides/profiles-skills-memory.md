@@ -105,9 +105,9 @@ CLI 与 Agent 同权但不经弹窗：`helmx plan handoff_draft --profile-id <id
 
 技能是以目录形式存在的标准规程包（入口为 `SKILL.md`，可附带 `references/` 参考文档）。模型只在真正需要时才通过 `load_skill` 按需读取对应文件（单文件上限 **256 KiB**），日常对话只占极少量的目录索引，既省上下文又不降智。
 
-### 2. 技能来源与五级合并优先级
+### 2. 技能来源、优先级与目录继承
 
-Helmx 会按会话所在的节点和工作区，自动合并多处来源的技能；**如果不同位置存在同名技能 ID，排在前面的来源优先生效**（节点侧同名副本会被覆盖并在界面标出）：
+Helmx 按会话所在的节点和工作目录发现技能。同名技能由优先级最高的来源提供。
 
 | 优先级 | 来源位置 | 说明 |
 | --- | --- | --- |
@@ -115,7 +115,11 @@ Helmx 会按会话所在的节点和工作区，自动合并多处来源的技�
 | 2 | Hub 本机共享库 `~/.agents/skills/<id>/` | 只读扫描兼容生态共享技能库 |
 | 3 | 远端节点机器级目录 `~/.helmx/skills/<id>/` | 会话跑在远端节点时自动加载该机器上的技能 |
 | 4 | 远端节点共享目录 `~/.agents/skills/<id>/` | 远端节点上的只读共享技能 |
-| 5 | 项目工作区 `<cwd>/.helmx/skills/<id>/` | 跟随项目 Git 仓库走，团队成员拉下代码即可共用 |
+| 5 | 当前目录及仓库内的父目录 | 逐层查看 `.helmx/skills/<id>/` 和 `.agents/skills/<id>/`，离 `cwd` 越近越优先，同层 `.helmx/skills` 优先 |
+
+例如会话从 `packages/web` 启动时，会依次查找 `packages/web`、`packages` 和仓库根目录中的技能。最近的 `.git` 文件或目录标记查找终点，因此 Git worktree 和子模块各有自己的边界。非 Git 目录只查当前目录。开启 `restrictToCwd` 的会话将项目技能发现限制在会话工作目录内。
+
+项目可以将技能目录链接到共享仓库或依赖包，包括通过 `npx skills sync` 创建的链接。读取 `SKILL.md` 和参考文件时，以技能实际目录为边界。受限会话还会核验项目技能目标是否位于会话工作目录内。
 
 ### 3. 内核与插件自带的受管技能
 
@@ -137,7 +141,7 @@ Helmx 会按会话所在的节点和工作区，自动合并多处来源的技�
 
 ### 5. 编写你自己的技能 & CLI 查看
 
-在 Hub 全局目录（`~/.helmx/skills/deploy-check/SKILL.md`）或项目目录（`<cwd>/.helmx/skills/deploy-check/SKILL.md`）新建文件：
+在 Hub 全局目录 `~/.helmx/skills/deploy-check/SKILL.md`，或项目的 `.helmx/skills/deploy-check/SKILL.md` 或 `.agents/skills/deploy-check/SKILL.md` 新建文件。
 
 ```markdown
 ---
@@ -158,8 +162,9 @@ description: 发布前检查环境变量、数据库迁移与健康探针。
 helmx skills list
 helmx skills list --q "deploy"
 
-# 查看指定节点及工作区的合并技能目录
-helmx skills list --node gpu-worker-1 --cwd /workspace/train-repo
+# 从会话子目录查看继承的技能
+helmx skills list --current
+helmx skills list --node gpu-worker-1 --cwd /workspace/train-repo/packages/web
 
 # 读取某项技能的正文或参考文件
 helmx skills read deploy-check --node gpu-worker-1 --cwd /workspace/train-repo --path references/checklist.md

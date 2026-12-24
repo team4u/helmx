@@ -15,7 +15,7 @@ Prefer `run_action` over `bash` whenever a `core:*` action exists (`core:skills.
 Follow this exact sequence when the user asks to sync or update a skill's companion kit (or invokes `/skill:<id>` to install/update dependencies):
 
 1. **Refresh external skills (optional, local sessions only)**: if the user asked to pull upstream skill updates first, run `npx skills update` (or `npx skills add <package>`) via `bash`.
-2. **Inspect deterministic kit diff**: call `run_action({ actionId: "core:skills.kits_status", input: { nodeId?, cwd? } })` (include `nodeId` and `cwd` when inspecting workspace `.helmx/skills/`).
+2. **Inspect deterministic kit diff**: call `run_action({ actionId: "core:skills.kits_status", input: { nodeId?, cwd? } })` (include `nodeId` and `cwd` when inspecting project skills in `.helmx/skills/` or `.agents/skills/`).
    - If a kit reports `status: "invalid_manifest"`, report its `error` honestly and do not partially apply it.
 3. **Handle plugin dependencies (security red line)**:
    - `remote_plugin_path_unsupported`: report honestly that embedded `path` plugins on remote nodes cannot be installed directly on the Hub host (advise syncing the skill on the Hub host or switching the manifest to a remote `npm:` / `git:` `source`).

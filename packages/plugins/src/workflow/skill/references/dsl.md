@@ -209,7 +209,7 @@ Runs a nested workflow from exactly one mutually exclusive source:
 - Saved workflow name: `workflow("saved-name", args)` or `workflow({ name: "saved-name" }, args)`
 - Inline script source: `workflow({ script: "export const meta = ...; ..." }, args)`
 - Target-node script file: `workflow({ scriptPath: "/path/to/sub.js" }, args)` (relative paths resolve against the parent run's `(nodeId, cwd)` and read cross-node via EnvFabric; offline remote nodes fail with `node_offline` and never fall back to local disk)
-- Skill companion script: `workflow({ skill: { skillId: "my-skill", path: "workflows/sub.js" } }, args)` (enforces `Profile.skills` whitelist, active plugin ownership, and `Hub > ~/.agents/skills > node/workspace` priority)
+- Skill companion script: `workflow({ skill: { skillId: "my-skill", path: "workflows/sub.js" } }, args)` (enforces `Profile.skills` whitelist, active plugin ownership, and the same skill lookup order as `load_skill`, including project skill inheritance)
 
 When the target script declares `runtime: "node"`, `options` supports `{ nodeId?, cwd?, timeoutMs?, idempotent?, label?, phase? }` and executes it on the target node as a single atomic journaled step (streaming live output into that step node). Nested orchestrator workflows validate `args` against their own `meta.inputSchema`, share the root ledger, and are checkpoint-replayable. The engine enforces a maximum nesting depth of 2 (`MAX_WORKFLOW_NESTING_DEPTH = 2`, root is depth 0) and a total nested-call cap of 256 (`WORKFLOW_NESTED_CAP = 256`).
 

@@ -5,10 +5,11 @@ Skills are operation manuals the model loads on demand; keep `SKILL.md` short an
 ## Storage locations & priority
 
 Same-name resolution follows:
-`Hub <dataDir>/skills/<id>/` > `Hub ~/.agents/skills/<id>/` > `node ~/.helmx/skills/<id>/` > `node ~/.agents/skills/<id>/` > `workspace .helmx/skills/<id>/`.
+`Hub <dataDir>/skills/<id>/` > `Hub ~/.agents/skills/<id>/` > `node ~/.helmx/skills/<id>/` > `node ~/.agents/skills/<id>/` > project skills.
 
 - Hub global custom skills live under `~/.helmx/skills/<id>/` (or `$HELMX_DATA_DIR/skills/<id>/` when `HELMX_DATA_DIR` is configured). Bash running on a remote node must not treat the local `~/.helmx` as the Hub's asset directory.
-- Project-scoped workspace skills live under `<cwd>/.helmx/skills/<id>/` on the conversation's node.
+- Project skills live in `.helmx/skills/<id>/` or `.agents/skills/<id>/` on the conversation's node. Helmx searches from the conversation's `cwd` up to the nearest Git root. A closer directory wins, with `.helmx/skills` first at each level. Outside Git, discovery stays at `cwd`. Restricted sessions keep project skill discovery inside their workspace.
+- A project skill directory can be a symlink. File reads stay within the resolved skill directory and honor the session's workspace restrictions.
 - System-managed skills (`managedByPlugin: core:*` or `builtin:*`) are overwritten on boot and cannot be mutated via skill write APIs; create custom skills to extend.
 
 ## Bundle layout & SKILL.md skeleton

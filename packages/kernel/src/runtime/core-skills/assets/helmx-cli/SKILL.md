@@ -40,8 +40,8 @@ managedByPlugin: core:host
   - `helmx profiles list` / `helmx profiles get <id>` / `helmx profiles create [id] --name/--model/--thinking/--node/--cwd/--tags/--restrict-to-cwd/--system[-file]/--skills/--all-skills/--starters/--input <json>` / `helmx profiles update <id> ...` / `helmx profiles delete <id>`
   - `helmx templates list` / `helmx templates save <id> --label <title> --prompt <text> [--model <provider/model|tier/id>] [--thinking <level>] [--model-scope nextTurn|session]` / `helmx templates delete <id>`
   - `helmx preferences ui [--input <json>] [--pin <plugin/screen>...] [--unpin <plugin/screen>...] [--order <a,b,...>] [--reset]` (`core:preferences.ui_get` / `core:preferences.ui_update`)
-  - `helmx skills list` / `helmx skills read <id> [--path references/xxx.md]`: supports `--current` or `--node <id> [--cwd <dir>]` (mutually exclusive), merging with same-name priority Hub > ~/.agents/skills (Hub) > node ~/.helmx/skills > node ~/.agents/skills > workspace `.helmx/skills`. System-managed skills are overwritten on boot; create custom skills to extend.
-  - `helmx skills save <id> [--skill-md <text> | --skill-md-file <path>] [--references <json>] [--reference-file <rel=path>] [--input <json>]` / `helmx skills delete <id>`: manage Hub custom skills in `<dataDir>/skills/<id>` (rejects managed skills and never touches read-only `~/.agents/skills` or remote node skills).
+  - `helmx skills list` / `helmx skills read <id> [--path references/xxx.md]`: supports `--current` or `--node <id> [--cwd <dir>]` (mutually exclusive), merging with same-name priority Hub > ~/.agents/skills (Hub) > node ~/.helmx/skills > node ~/.agents/skills > project skills. Project discovery starts at `cwd` and includes ancestors through the nearest Git root. At each level `.helmx/skills` precedes `.agents/skills`. System-managed skills are overwritten on boot; create custom skills to extend.
+  - `helmx skills save <id> [--skill-md <text> | --skill-md-file <path>] [--references <json>] [--reference-file <rel=path>] [--input <json>]` / `helmx skills delete <id>`: manage Hub custom skills in `<dataDir>/skills/<id>` (managed, shared, and project skills are read-only through these commands).
   - `helmx skills kits [--current | --node <id> [--cwd <dir>]]` / `helmx skills kits-record <id> [--remove] [--profile <id>] [--template <id>] [--plugin <id>] [--current | --node <id> [--cwd <dir>]]` / `helmx skills export-kit <outDir> [--skill-id <id>] [--profile <id>] [--template <id>] [--plugin <id[:bundle|source|reference]>] [--with-skills] [--allow-suspected-secrets]`: inspect companion skill kit sync diffs, record/clear baselines, and export sanitized Skill kits to a local directory.
 
 ### Models and gateways
@@ -78,6 +78,6 @@ managedByPlugin: core:host
 
 Read the reference file before acting:
 - For schema-driven `ask_user` questions and Helmx display annotations, read `references/ask-user.md`.
-- Before authoring a custom skill (`~/.helmx/skills/<id>/SKILL.md` or workspace `.helmx/skills/<id>/SKILL.md`):
+- Before authoring a custom skill (`~/.helmx/skills/<id>/SKILL.md` or project `.helmx/skills/<id>/SKILL.md` or `.agents/skills/<id>/SKILL.md`):
   `load_skill({ skillId: "helmx-cli", path: "references/skill-authoring.md" })`.
 - Plugin/micro-app development, UI HIG, interactive displays, and other extension capabilities: choose per the current turn's available skill descriptions -- load the applicable skill first, then follow its guidance; with no applicable skill, use plain Markdown and never reference manuals outside the catalog.

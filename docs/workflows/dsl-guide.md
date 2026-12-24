@@ -196,7 +196,7 @@ if (!check.ok) {
   - 已保存工作流：`workflow('sub-name', args)` 或 `workflow({ name: 'sub-name' }, args)`；
   - 内联脚本：`workflow({ script: 'export const meta = ...\nreturn ...' }, args)`；
   - 跨节点脚本文件：`workflow({ scriptPath: '/path/to/sub.js' }, args)`（相对路径按父运行的 `(nodeId, cwd)` 解析并经 EnvFabric 跨节点读取；远端离线报 `node_offline`，绝不回退本机磁盘）；
-  - Skill 伴生脚本：`workflow({ skill: { skillId: 'my-skill', path: 'workflows/sub.js' } }, args)`（复用宿主 Skill 端口，严守 `Profile.skills` 白名单、插件启停与 `Hub > ~/.agents/skills > node/workspace` 优先级）。
+  - Skill 伴生脚本：`workflow({ skill: { skillId: 'my-skill', path: 'workflows/sub.js' } }, args)`（复用宿主 Skill 端口，严守 `Profile.skills` 白名单、插件启停与 [技能来源优先级](../guides/profiles-skills-memory.md#2-技能来源优先级与目录继承)）。
 - **入参校验与深度限制**：子工作流启动前自动按其 `meta.inputSchema` 补全默认值并校验 `args`。`MAX_WORKFLOW_NESTING_DEPTH = 2`（即根工作流 `depth = 0` -> 一级子工作流 `depth = 1` -> 二级子工作流 `depth = 2`；超过 2 层立即拒接提示内联调用 `agent()`）。
 - **作用域隔离**：每次进入子工作流会分配递增 `workflowRootPath`（根为 `'root'`，依次为 `'root/0'`、`'root/0/1'` 等）。所有 `label` 与 `resume` 均按 `scopedResumeKey(workflowRootPath, label) = "${workflowRootPath}:${label}"` 登记，彻底隔离父/子或并发工作流间的同名 `label`；子工作流在独立 AsyncLocalStorage 上下文中记录自身 `scopePath` 与顺序号。
 

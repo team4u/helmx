@@ -167,10 +167,10 @@
 | `helmx artifacts list [id]` | `--current`。列出指定会话下的产物元数据 |
 | `helmx artifacts put <filePath> [id]` | `--current`、`--name <name>`、`--mime-type <mime>`。将本地文件上传为会话产物（基于 CLI 当前工作目录解析 `<filePath>`） |
 | `helmx artifacts get <id>` | `--output <path>`。下载产物文本内容，或写入本地文件（二进制产物必须传 `--output`） |
-| `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及工作区 `.helmx/skills`（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`）；两种模式均支持 `--q <keywords>` 关键词过滤（大小写不敏感、分词 AND，匹配 `id`、名称、描述、来源与托管插件） |
+| `helmx skills list` | 无作用域标志时读取 Hub 全局技能目录；传 `--current`（读取当前会话 `nodeId` 与绑定 `cwd`）或 `--node <nodeId> [--cwd <dir>]` 查看目标节点及项目 `.helmx/skills`、`.agents/skills`，Git 工作区内包含父目录技能（`--current` 与 `--node`/`--cwd` 互斥，`--cwd` 须配 `--node`）；两种模式均支持 `--q <keywords>` 关键词过滤（大小写不敏感、分词 AND，匹配 `id`、名称、描述、来源与托管插件） |
 | `helmx skills read <id>` | `--path <rel>`（读取技能包内指定相对文件，默认 `SKILL.md`）、`--current`、`--node <nodeId>`、`--cwd <dir>` |
 | `helmx skills save <id>` | `--skill-md <text>` / `--skill-md-file <path>`（二选一）、`--references <json>`、`--reference-file <rel=localPath>`（可重复）、`--input <json>`。原子写入 Hub 自定义技能 `<dataDir>/skills/<id>`（禁止伪造或覆盖 `managedByPlugin` 托管技能） |
-| `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（拒绝托管技能且绝不触碰只读 `~/.agents/skills` 或远端节点工作区技能） |
+| `helmx skills delete <id>` | 删除 Hub 自定义技能 `<dataDir>/skills/<id>`（托管技能、共享技能与项目技能为只读） |
 | `helmx skills kits` | `--current`、`--node <nodeId>`、`--cwd <dir>`。扫描含 `helmx/kit.json` 的伴生技能套件，对比 `<dataDir>/kits-state.json` 基线输出五态差异、插件状态与三方文本 |
 | `helmx skills kits-record <id>` | `--remove`（清除该套件基线记录）、`--profile <id>` / `--template <id>` / `--plugin <id>`（均可重复，仅记录指定资产）、`--input <json>`、`--current` / `--node` / `--cwd`。校验当前磁盘状态并将已同步上游快照写入 `kits-state.json` |
 | `helmx skills export-kit <outDir>` | `--skill-id <id>`（默认取 `<outDir>` 目录名）、`--name <n>`、`--description <d>`、`--version <v>`、`--profile <id>`（可重复）、`--template <id>`（可重复）、`--plugin <id[:bundle\|source\|reference][=remoteSource]>`（默认 `bundle`，可重复）、`--with-skills`（包含导出角色引用的非托管自定义技能）、`--allow-suspected-secrets`（人工核实后放行启发式疑似凭据；**绝不绕过 `SecretStash` 已登记凭据红线**）、`--input <json>`。执行资产净身与两级密钥门禁后原子写入本地目录 |
