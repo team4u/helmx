@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { PluginHost } from '@helmx/kernel'
 import { hostBackendStub } from '@helmx/kernel/testing'
+import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
 import { putBoundedCacheEntry } from '@helmx/plugin-client/pure'
 import { createMermaidPlugin } from '../src/mermaid.js'
@@ -271,6 +272,51 @@ test('Mermaid 编译产物按需加载布局，默认 ELK 并支持显式 Dagre'
     assert.ok((await render('test-pie-render', 'pie title Pets\n"Dogs" : 386\n"Cats" : 85')).includes('<svg'))
   } finally {
     g.__helmx_import_chunk = prev
+  }
+})
+
+test('MermaidCodeBlock 等待围栏闭合，生成中与中断均不请求渲染', async () => {
+  const result = await pluginHost.getClientModule('builtin:mermaid', 'index.tsx')
+  const ctrl = createFakeMermaidFrameController({ errMsg: 'incomplete diagram', svg: '<svg data-ok="complete"></svg>' })
+  const opening: MarkdownCodeBlockProps = { language: 'mermaid', code: 'flowchart TD\n  A[Start', streaming: true }
+  const harness = createComponentHarness(opening)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { MermaidCodeBlock } = await importFromCode<{ MermaidCodeBlock: (props: MarkdownCodeBlockProps) => unknown }>(result.code, true)
+    const pending = harness.render(MermaidCodeBlock)
+    await vi.advanceTimersByTimeAsync(300)
+    assert.ok(document.querySelector('iframe[title="Mermaid"]') === null, '生成停顿时仍不应启动渲染器')
+    assert.equal(collectNodes(pending, (node) => node.type === harness.ui.LoadingState)[0]?.props.label, 'Generating diagram…')
+
+    const partial = { ...opening, code: `${opening.code}] --> B[` }
+    const growing = harness.render(MermaidCodeBlock, partial)
+    await vi.advanceTimersByTimeAsync(300)
+    assert.equal(collectText(growing), collectText(pending))
+    assert.equal(collectNodes(growing, (node) => node.type === 'pre' || node.type === harness.ui.Button || node.type === harness.ui.CopyButton).length, 0)
+
+    const stopped = harness.render(MermaidCodeBlock, { ...partial, streaming: false, interrupted: true })
+    await vi.advanceTimersByTimeAsync(300)
+    assert.ok(document.querySelector('iframe[title="Mermaid"]') === null)
+    assert.match(collectText(stopped), /Diagram generation interrupted/)
+    assert.ok(collectText(stopped).includes(partial.code))
+    assert.equal(collectNodes(stopped, (node) => node.type === harness.ui.CopyButton)[0]?.props.text, partial.code)
+    assert.equal(collectNodes(stopped, (node) => node.type === harness.ui.Button || node.type === harness.ui.LoadingState).length, 0)
+
+    ctrl.mode = 'succeed'
+    const complete = { language: opening.language, code: `${partial.code}Done]` }
+    const beforeRender = harness.getStateUpdates()
+    harness.render(MermaidCodeBlock, complete)
+    await vi.advanceTimersByTimeAsync(0)
+    assert.ok(document.querySelector('iframe[title="Mermaid"]') !== null, '闭合后应立即开始渲染')
+    await ctrl.callDeferred.promise
+    assert.equal(ctrl.calls, 1)
+    await vi.waitFor(() => assert.ok(harness.getStateUpdates() > beforeRender))
+    const rendered = harness.render(MermaidCodeBlock)
+    assert.ok(collectNodes(rendered, (node) => node.props.className === 'mermaid-svg-host').length === 1)
+  } finally {
+    harness.restore()
+    vi.useRealTimers()
+    ctrl.restore()
   }
 })
 

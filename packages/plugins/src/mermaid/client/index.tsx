@@ -47,64 +47,69 @@ function LazyMermaidPreviewModal({ code, onClose }: { code: string; onClose: () 
   return <LoadingState label={t(C.rendering)} />
 }
 
-export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBlockProps): ReactNode {
+export function MermaidCodeBlock({ code, chrome = 'standalone', streaming, interrupted }: MarkdownCodeBlockProps): ReactNode {
   const { theme } = usePluginContext()
   const t = usePluginTranslator()
+  const canRender = !streaming && !interrupted
+  const renderCode = canRender ? code : null
   const [id] = useState(() => `helmx-mermaid-${Math.random().toString(36).slice(2)}`)
-  const [svg, setSvg] = useState<string | null>(() => getCachedMermaidSvg(theme, code, id))
+  const [svg, setSvg] = useState<string | null>(() => renderCode === null ? null : getCachedMermaidSvg(theme, renderCode, id))
   const [error, setError] = useState<string | null>(null)
   const [zoomOpen, setZoomOpen] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
-  const seqRef = useRef(0)
-  const aliveRef = useRef(true)
-  const prevRef = useRef({ code, retryCount })
+  const previousCode = useRef(renderCode)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const visible = useRef(false)
 
-  useEffect(retainMermaidFrame, [])
+  useEffect(() => canRender ? retainMermaidFrame() : undefined, [canRender])
   useEffect(() => {
+    if (!canRender) return
     const body = bodyRef.current
     if (body === null || typeof IntersectionObserver !== 'function') { visible.current = true; return }
     const observer = new IntersectionObserver(([entry]) => { visible.current = entry?.isIntersecting === true })
     observer.observe(body)
     return () => { observer.disconnect(); visible.current = false }
-  }, [])
+  }, [canRender])
 
   useEffect(() => {
-    aliveRef.current = true
-    const seq = ++seqRef.current
-    const isStale = (): boolean => !aliveRef.current || seqRef.current !== seq
-    const codeChanged = prevRef.current.code !== code
-    const retryRequested = prevRef.current.retryCount !== retryCount
-    prevRef.current = { code, retryCount }
-
-    const cached = getCachedMermaidSvg(theme, code, id)
-    if (cached !== null) {
-      setSvg(cached)
+    const codeChanged = previousCode.current !== null && previousCode.current !== renderCode
+    previousCode.current = renderCode
+    if (renderCode === null) {
+      setSvg(null)
       setError(null)
-      return () => { aliveRef.current = false }
+      setZoomOpen(false)
+      return
     }
-    if (codeChanged || retryRequested) setSvg(null)
-    setError(null)
 
+    const cached = getCachedMermaidSvg(theme, renderCode, id)
+    setError(null)
+    if (cached !== null || codeChanged) setSvg(cached)
+    if (cached !== null) return
+
+    let active = true
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const rendered = await renderMermaidPreview({ theme, id, code, isStale, isVisible: () => visible.current })
-          if (isStale()) return
-          setSvg(rendered)
-          setError(null)
+          const rendered = await renderMermaidPreview({ theme, id, code: renderCode, isStale: () => !active, isVisible: () => visible.current })
+          if (active) setSvg(rendered)
         } catch (err) {
-          if (!isStale()) { setError(err instanceof Error ? err.message : String(err)); setSvg(null) }
+          if (active) { setError(err instanceof Error ? err.message : String(err)); setSvg(null) }
         }
       })()
     }, codeChanged ? 250 : 0)
-    return () => { aliveRef.current = false; clearTimeout(timer) }
-  }, [code, id, theme, retryCount])
+    return () => { active = false; clearTimeout(timer) }
+  }, [renderCode, id, theme, retryCount])
 
   const diagramBody = (
     <div ref={bodyRef} className="mermaid-body selectable" data-swipe-ignore="">
-      {svg !== null ? (
+      {streaming ? (
+        <LoadingState label={t(C.generating)} />
+      ) : interrupted ? (
+        <>
+          <div className="mermaid-interrupted" role="status">{t(C.interrupted)}</div>
+          <pre tabIndex={0} className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
+        </>
+      ) : svg !== null ? (
         <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
       ) : error !== null ? (
         <Callout tone="err" title={t(C.renderFailed)}>
@@ -119,21 +124,20 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
           </div>
         </Callout>
       ) : (
-        <div className="mermaid-placeholder">
-          <LoadingState label={t(C.rendering)} />
-          <pre className="code-block-pre code-block-pre-flush selectable mermaid-source-dim"><code>{code}</code></pre>
-        </div>
+        <LoadingState label={t(C.rendering)} />
       )}
     </div>
   )
-  const modal = zoomOpen && <LazyMermaidPreviewModal code={code} onClose={() => setZoomOpen(false)} />
+  const modal = canRender && zoomOpen && <LazyMermaidPreviewModal code={code} onClose={() => setZoomOpen(false)} />
 
   if (chrome === 'embedded') {
     return (
       <div className="mermaid-embedded">
-        <div className="mermaid-embedded-actions">
-          <IconButton variant="secondary" size="xs" icon="maximize" label={t(C.zoomIn)} onClick={() => setZoomOpen(true)} />
-        </div>
+        {canRender && (
+          <div className="mermaid-embedded-actions">
+            <IconButton variant="secondary" size="xs" icon="maximize" label={t(C.zoomIn)} onClick={() => setZoomOpen(true)} />
+          </div>
+        )}
         {diagramBody}
         {modal}
       </div>
@@ -143,10 +147,12 @@ export function MermaidCodeBlock({ code, chrome = 'standalone' }: MarkdownCodeBl
     <div className="code-block-wrap">
       <div className="code-block-header">
         <span>mermaid</span>
-        <span className="code-block-header-actions">
-          <Button variant="ghost" size="sm" icon="maximize" onClick={() => setZoomOpen(true)} title={t(C.zoomIn)}>{t(C.zoomIn)}</Button>
-          <CopyButton text={code} label={t(C.copySource)} />
-        </span>
+        {!streaming && (
+          <span className="code-block-header-actions">
+            {canRender && <Button variant="ghost" size="sm" icon="maximize" onClick={() => setZoomOpen(true)} title={t(C.zoomIn)}>{t(C.zoomIn)}</Button>}
+            <CopyButton text={code} label={t(C.copySource)} />
+          </span>
+        )}
       </div>
       {diagramBody}
       {modal}
