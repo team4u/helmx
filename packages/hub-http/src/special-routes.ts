@@ -12,6 +12,7 @@ import {
   redactJsonValue,
   REQUEST_SCHEMAS,
   s,
+  type ConversationFileWatchFrame,
   type EnvExecStreamFrame,
   type SessionDocSubscription,
 } from '@helmx/protocol'
@@ -128,9 +129,9 @@ export async function postConversationArtifact(
   return jsonOk(redactor, metadata, { status: 201 })
 }
 
-export async function getConversationFileContent(
+export async function getConversationFile(
   ctx: RouteContext,
-  kernel: { readonly conversations: Pick<ConversationService, 'readConversationFile'> },
+  kernel: { readonly conversations: Pick<ConversationService, 'readConversationFile' | 'watchConversationFile'> },
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   if (ctx.method !== 'GET') return methodNotAllowed(redactor, ctx.method)
@@ -141,12 +142,29 @@ export async function getConversationFileContent(
   if (rawScope && rawScope !== 'workspace' && rawScope !== 'node') {
     throw new ValidationError("x-helmx-file-scope header must be 'workspace' or 'node'")
   }
-  const inline = parseOptionalBooleanFlag(ctx.url, 'inline') === true
-  const result = await kernel.conversations.readConversationFile(id, rawPath, {
-    scope: rawScope === 'node' ? 'node' : 'workspace',
+  const options = {
+    scope: rawScope === 'node' ? 'node' as const : 'workspace' as const,
     ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
-    signal: ctx.request.signal,
-  })
+  }
+  if (ctx.segments[3] === 'watch') {
+    return ndjsonStreamResponse(ctx.request, ctx.sse, async (write, signal) => {
+      try {
+        await kernel.conversations.watchConversationFile(id, rawPath, { ...options, signal, emit: write })
+      } catch (error) {
+        if (signal.aborted) return
+        const frame: ConversationFileWatchFrame = {
+          type: 'error',
+          error: {
+            code: error instanceof HelmxError ? error.code : 'file_watch_failed',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        }
+        write(redactor ? JSON.parse(redactor(frame)) : frame)
+      }
+    })
+  }
+  const inline = parseOptionalBooleanFlag(ctx.url, 'inline') === true
+  const result = await kernel.conversations.readConversationFile(id, rawPath, { ...options, signal: ctx.request.signal })
   return new Response(result.bytes as unknown as BodyInit, {
     headers: {
       'content-type': result.mimeType,

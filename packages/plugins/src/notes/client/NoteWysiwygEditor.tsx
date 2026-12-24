@@ -497,6 +497,8 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           placeholder={t(NOTES_EDITOR_COPY.titlePlaceholder)} aria-label={t(NOTES_EDITOR_COPY.titleLabel)}
           aria-invalid={titleError !== undefined ? true : undefined}
           aria-describedby={titleError !== undefined ? titleErrorId : undefined}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onChange={handleTitleChange} onBlur={handleTitleBlur} onKeyDown={handleTitleKeyDown}
         />
       </div>

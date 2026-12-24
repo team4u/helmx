@@ -1,5 +1,5 @@
 /**
- * Cross-node read-only Git history + safe opt-in `initRepo`/`commitPaths` primitive
+ * Cross-node read-only Git history + safe opt-in `initRepo` primitive
  * (`createReadOnlyGitHistory`), running shell-free argv `git` commands via `ExecutionEnv.exec`.
  */
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
@@ -9,8 +9,6 @@ import {
   normalizeTargetPath,
   pathRulesForShape,
   type HelmxHostReadOnlyGitHistoryApi,
-  type ReadOnlyGitCommitPathsOptions,
-  type ReadOnlyGitCommitPathsResult,
   type ReadOnlyGitHistoryEntry,
   type ReadOnlyGitHistoryResult,
   type ReadOnlyGitInitResult,
@@ -25,7 +23,6 @@ import {
   normalizeScopedRelPath,
   resolveTargetShape,
   stripNonRootTrailingSep,
-  type TargetLockFn,
 } from './scoped-fs.js'
 
 const GIT_EXEC_TIMEOUT_SEC = 10
@@ -40,7 +37,6 @@ export interface ReadOnlyGitHistoryHostDeps {
   nodePlatformOf(nodeId: string): string | undefined
   envFor(nodeId: string, cwd: string): ExecutionEnv
   scopedFs(target: { nodeId: string; rootPath: string }): ScopedNodeFs
-  withTargetLock: TargetLockFn
 }
 
 interface GitExecOutcome {
@@ -331,70 +327,6 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
         throw new HelmxError('git_error', `failed to initialize Git repository in '${canonRoot}': ${describeGitFailure(outcome)}`, 500, { nodeId, rootPath: canonRoot })
       }
       return { initialized: true, repoRoot: canonRoot }
-    },
-
-    async commitPaths(
-      nodeId: string,
-      rootPath: string,
-      relPaths: ReadonlyArray<string>,
-      message: string,
-      opts?: ReadOnlyGitCommitPathsOptions,
-    ): Promise<ReadOnlyGitCommitPathsResult> {
-      assertOnline(nodeId, opts?.signal)
-      if (!Array.isArray(relPaths) || relPaths.length === 0) {
-        throw new HelmxError('validation_error', 'commitPaths requires at least one relative path', 400, { nodeId })
-      }
-      const normPaths = [...new Set(relPaths.map((raw) => {
-        const p = normalizeScopedRelPath(raw)
-        if (p === '.git' || p.startsWith('.git/')) {
-          throw new HelmxError('path_escape', `cannot commit internal .git path '${p}'`, 403, { nodeId, path: p })
-        }
-        return p
-      }))]
-      if (typeof message !== 'string' || message.trim() === '' || message.includes('\u0000') || message.length > 4096) {
-        throw new HelmxError('validation_error', 'commit message must be a non-empty string without NUL bytes (at most 4096 chars)', 400, { nodeId })
-      }
-      const authorName = (opts?.authorName ?? 'helmx').trim()
-      const authorEmail = (opts?.authorEmail ?? 'helmx@local').trim()
-      if (!authorName || !authorEmail || /[\u0000-\u001f\u007f]/.test(authorName) || /[\u0000-\u001f\u007f]/.test(authorEmail)) {
-        throw new HelmxError('validation_error', 'authorName and authorEmail must be non-empty strings without control characters', 400, { nodeId })
-      }
-      const canonRoot = await deps.scopedFs({ nodeId, rootPath }).canonicalRoot(opts?.signal)
-      return deps.withTargetLock({ nodeId, path: canonRoot }, async () => {
-        assertOnline(nodeId, opts?.signal)
-        const shape = resolveTargetShape(deps.nodePlatformOf(nodeId), canonRoot)
-        const env = deps.envFor(nodeId, canonRoot)
-        const repo = await detectRepoForRoot(nodeId, canonRoot, shape, env, opts?.signal)
-        if (!repo.gitAvailable) throw gitUnavailable(nodeId)
-        if (!repo.isOwnRepo || repo.repoRoot === undefined) {
-          throw new HelmxError('git_not_own_repo', `refusing to commit: directory '${canonRoot}' is not its own Git repository root`, 409, { nodeId, rootPath: canonRoot, ...(repo.repoRoot !== undefined ? { repoRoot: repo.repoRoot } : {}) })
-        }
-        for (const relPath of normPaths) await assertExistingSegmentsContained(env, nodeId, canonRoot, relPath, shape, opts?.signal)
-
-        const addOutcome = await execGit(env, nodeId, canonRoot, ['add', '-A', '--', ...normPaths], { signal: opts?.signal })
-        if (looksLikeMissingGit(addOutcome)) throw gitUnavailable(nodeId)
-        if (addOutcome.exitCode !== 0) {
-          throw new HelmxError('git_error', `failed to stage paths in '${canonRoot}': ${describeGitFailure(addOutcome)}`, 500, { nodeId, rootPath: canonRoot })
-        }
-        const diffOutcome = await execGit(env, nodeId, canonRoot, ['diff', '--cached', '--quiet', '--', ...normPaths], { signal: opts?.signal })
-        if (diffOutcome.exitCode === 0) return { committed: false }
-        if (diffOutcome.exitCode !== 1) {
-          throw new HelmxError('git_error', `failed to inspect staged diff in '${canonRoot}': ${describeGitFailure(diffOutcome)}`, 500, { nodeId, rootPath: canonRoot })
-        }
-        const commitOutcome = await execGit(
-          env, nodeId, canonRoot,
-          ['-c', `user.name=${authorName}`, '-c', `user.email=${authorEmail}`, 'commit', '-m', message.trim()],
-          { signal: opts?.signal },
-        )
-        if (looksLikeMissingGit(commitOutcome)) throw gitUnavailable(nodeId)
-        if (commitOutcome.exitCode !== 0) {
-          if (`${commitOutcome.stdout}\n${commitOutcome.stderr}`.toLowerCase().includes('nothing to commit')) return { committed: false }
-          throw new HelmxError('git_error', `failed to commit snapshot in '${canonRoot}': ${describeGitFailure(commitOutcome)}`, 500, { nodeId, rootPath: canonRoot })
-        }
-        const revOutcome = await execGit(env, nodeId, canonRoot, ['rev-parse', 'HEAD'], { signal: opts?.signal })
-        const rev = revOutcome.exitCode === 0 ? revOutcome.stdout.trim() : undefined
-        return { committed: true, ...(rev ? { rev } : {}) }
-      }, { signal: opts?.signal })
     },
   }
 }

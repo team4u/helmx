@@ -173,10 +173,9 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     assert.deepEqual([m.visibility ?? 'public', m.exposeToPrompt, m.cli?.command], ['public', false, cli])
   }
   const addProps = (liveById.get('builtin:notes.add_vault')?.inputSchema?.properties ?? {}) as Record<string, unknown>
-  assert.ok('nodeId' in addProps && 'autoCommit' in addProps)
+  assert.ok('nodeId' in addProps)
   const upSchema = liveById.get('builtin:notes.update_vault')?.inputSchema as { required?: string[]; properties?: Record<string, unknown> }
-  assert.deepEqual(upSchema.required, ['id'])
-  assert.ok('label' in (upSchema.properties ?? {}) && 'autoCommit' in (upSchema.properties ?? {}))
+  assert.deepEqual(upSchema.required, ['id', 'label'])
   assert.ok('model' in ((liveById.get('builtin:notes.capture_conversation')?.inputSchema?.properties ?? {}) as Record<string, unknown>))
 })
 

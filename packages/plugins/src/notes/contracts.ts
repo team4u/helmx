@@ -28,7 +28,7 @@ export const NOTES_BACKLINK_EXCERPT_MAX_CHARS = 240 as const
 
 export interface NotesPluginConfig { vaultDir?: string }
 export interface NotesMetaDoc { rev: number }
-export interface NotesVaultSource { id: string; label: string; nodeId: string; path: string; autoCommit?: boolean }
+export interface NotesVaultSource { id: string; label: string; nodeId: string; path: string }
 export interface NotesSourcesDoc { vaults: NotesVaultSource[] }
 
 // Composable schema primitives
@@ -87,7 +87,6 @@ export const VAULT_INFO_SCHEMA = s.object({
   isDefault: s.boolean({ description: 'Whether this entry is the built-in primary Vault' }),
   exists: s.boolean({ description: 'Whether the directory currently exists on its host node when online' }),
   online: s.boolean({ description: 'Whether the host compute node for this Vault is currently online' }),
-  autoCommit: s.boolean({ description: 'Whether debounced .md-only Git auto-commit is enabled for this Vault (always true for default Vault)' }),
 })
 
 export const VAULTS_INPUT_SCHEMA = SCHEMA_PRIMITIVES.emptyObject
@@ -100,13 +99,11 @@ export const ADD_VAULT_INPUT_SCHEMA = s.object({
   nodeId: s.optional(s.string({ minLength: 1, description: 'Optional target compute node ID hosting the directory (defaults to "local")' })),
   id: s.optional(s.string({ minLength: 2, maxLength: 32, description: 'Optional custom external Vault ID matching ^[a-z0-9][a-z0-9_-]{1,31}$ (auto-derived from folder basename when omitted)' })),
   label: s.optional(s.string({ minLength: 1, maxLength: 80, description: 'Optional display name for the external Vault (defaults to folder basename)' })),
-  autoCommit: s.optional(s.boolean({ description: 'Optional toggle to enable debounced .md-only Git auto-commit when the folder is its own Git repository (defaults to false)' })),
 })
 
 export const UPDATE_VAULT_INPUT_SCHEMA = s.object({
   id: s.string({ minLength: 1, description: 'External Vault ID to update' }),
-  label: s.optional(s.string({ minLength: 1, maxLength: 80, description: 'Optional new display name for the external Vault (at least one of label or autoCommit is required)' })),
-  autoCommit: s.optional(s.boolean({ description: 'Optional toggle for debounced .md-only Git auto-commit on this external Vault (at least one of label or autoCommit is required)' })),
+  label: s.string({ minLength: 1, maxLength: 80, description: 'New display name for the external Vault' }),
 })
 
 export const REMOVE_VAULT_INPUT_SCHEMA = s.object({
@@ -146,6 +143,7 @@ export const COMPLETE_NOTES_OUTPUT_SCHEMA = s.object({
 })
 
 export const INDEX_INPUT_SCHEMA = s.object({
+  live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
   ...VAULT_OPT,
   folder: s.optional(s.string({ description: 'Optional Vault-relative POSIX folder prefix to restrict returned notes and directory tree (e.g. "inbox" or "projects/alpha")' })),
 })
@@ -160,6 +158,7 @@ export const INDEX_OUTPUT_SCHEMA = s.object({
 })
 
 export const READ_INPUT_SCHEMA = s.object({
+  live: s.optional(s.boolean({ description: 'Use the active Vault subscription for index freshness' })),
   ...VAULT_OPT,
   path: NOTE_PATH_PROP,
   editable: s.optional(s.boolean({ description: 'Return complete numbered lines and a revision for line-based edits' })),
@@ -413,7 +412,6 @@ export const HISTORY_ENTRY_SCHEMA = s.object({
 export const HISTORY_OUTPUT_SCHEMA = s.object({
   gitAvailable: s.boolean({ description: 'Whether the Vault resides inside an accessible Git repository' }),
   canInitGit: s.boolean({ description: 'Whether a new Git repository can safely be initialized in this Vault' }),
-  autoCommit: s.boolean({ description: 'Whether debounced .md-only Git auto-commit is enabled for this Vault' }),
   isOwnRepo: s.boolean({ description: 'Whether this Vault directory itself is the root of its own Git repository' }),
   entries: s.array(HISTORY_ENTRY_SCHEMA, { description: 'Reverse-chronological Git commits touching this note' }),
 })

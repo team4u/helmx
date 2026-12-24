@@ -95,7 +95,7 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 - **跨节点技能发现与统一 `@` 上下文引用**：同名技能依次选择托管技能、项目技能（在当前 Git 工作树内继承 `.helmx/skills` 和 `.agents/skills`）、执行节点技能与 Hub 全局技能；在任意输入框键入 `@` 即可按分组选取跨角色点名、工作区文件（`core:workspace`）或插件上下文引用（`helmx.context-resolver`）并以结构化胶囊随消息提交（支持 `helmx send --references`）。
 - **每角色独立记忆与 Dream 整理**：按 Profile 维护 `MEMORY.md`，既可显式通过 `update_memory` 记住或遗忘，也由每日低峰期的 **Dream** 任务自动脱敏提炼与收敛。
 - **召回历史先核对再复述**：助手跨角色检索过往对话时，内置 `conversations` 技能要求它在复述前核对命中是否在最近一次 `/clear` 之前、之后有没有被纠正或撤销、「测试通过」这类说法背后有没有真实工具结果——核对不了的要标为未验证。
-- **内置多笔记本与 AI 知识中枢**：通过受管 `notes` 助手随手记笔记（跨仓库 `@notes` 召回）或用 `/capture` / 输入框 `+` 菜单静默提炼任意对话为带来源链接的笔记（验证证据只引用对话里真实跑过的工具结果），无侵入挂载本机或在线远端节点文件夹（兼容 POSIX / Windows 路径，如 Obsidian 库、项目文档）平权读写（`helmx notes add-vault --node-id <id>`）；由插件隔离 SQLite FTS5 驱动全库秒搜与纯标准 Markdown 反向链接（远端节点离线不误删缓存索引），并支持阅读/编辑态大纲与统一划词问 AI（编辑态先保存标题与正文再退回阅读并带选区引用开启分屏待命页，不自动发送）、编辑态 `[[` 补全、及只读 Git 历史与默认库 `.md` 自动提交。[笔记手册](docs/plugins/notes.md)
+- **内置多笔记本与 AI 知识中枢**：通过受管 `notes` 助手随手记笔记（跨仓库 `@notes` 召回）或用 `/capture` / 输入框 `+` 菜单静默提炼任意对话为带来源链接的笔记（验证证据只引用对话里真实跑过的工具结果），无侵入挂载本机或在线远端节点文件夹（兼容 POSIX / Windows 路径，如 Obsidian 库、项目文档）平权读写（`helmx notes add-vault --node-id <id>`）；由插件隔离 SQLite FTS5 驱动全库秒搜与纯标准 Markdown 反向链接（远端节点离线不误删缓存索引），并支持阅读/编辑态大纲与统一划词问 AI（编辑态先保存标题与正文再退回阅读并带选区引用开启分屏待命页，不自动发送）、编辑态 `[[` 补全、及手动初始化 Git、查看历史与恢复版本。[笔记手册](docs/plugins/notes.md)
 
 [角色、技能与长期记忆](docs/guides/profiles-skills-memory.md)
 

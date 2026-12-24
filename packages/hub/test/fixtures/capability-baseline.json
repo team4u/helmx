@@ -16,6 +16,7 @@
     "conversations delete",
     "conversations entry",
     "conversations file",
+    "conversations file-watch",
     "conversations fork",
     "conversations get",
     "conversations grep",
@@ -1604,7 +1605,6 @@
       "qualifiedId": "builtin:notes:add_vault",
       "visibility": "public",
       "inputFields": [
-        "autoCommit",
         "id",
         "label",
         "nodeId",
@@ -1749,6 +1749,7 @@
       "visibility": "public",
       "inputFields": [
         "folder",
+        "live",
         "vault"
       ]
     },
@@ -1774,6 +1775,7 @@
       "inputFields": [
         "editable",
         "limit",
+        "live",
         "offset",
         "path",
         "vault"
@@ -1839,7 +1841,6 @@
       "qualifiedId": "builtin:notes:update_vault",
       "visibility": "public",
       "inputFields": [
-        "autoCommit",
         "id",
         "label"
       ]

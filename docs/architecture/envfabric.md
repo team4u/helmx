@@ -85,9 +85,17 @@
 | **`scanTree` / `ctx.host.scanNodeTree`** | 单次 `envScanTree` RPC 在远端节点本地完成有界目录遍历（默认上限 5,000 项，忽略隐藏项与 `ignoreDirs`，跳过符号链接，返回 POSIX `relPath`）；不支持 `envScanTree` 的节点显式报错 `501 node_capability_unsupported`，不回退 `listDir` 遍历。 |
 | **`withTargetLock` / `ctx.host.withTargetLock`** | 基于 `KeyedAsyncMutex` 按 `(nodeId, canonical-or-normalized-path)` 串行化逻辑写锁；远端路径严格按目标 OS 规则归一化，**绝不对远端路径调用本地 `fs.realpath`**。 |
 | **`scopedFs` / `ctx.host.scopedFs`** | 受限于 `(nodeId, rootPath)` 根目录边界的通用文件句柄：跨 OS（Linux Hub 操作 Windows/POSIX 远端）规范化、逐级校验符号链接逃逸（`403 path_escape`）、锁内原子 CAS 写（`writeTextCas` 冲突报 `409 conflict`）与独占创建（`createExclusive` 报 `409 already_exists`）、`writeBinary` / `removeFile`、以及基于 `openBinaryReader(..., { noFollow: true })` 的 **`openBinaryStream`**（1 MiB 分块 `ReadableStream` + 头部魔数 `sniffBinaryMime` + 非安全类型强制 `attachment` 下载，杜绝 20 MiB Base64 单帧堆峰值）。 |
-| **`readOnlyGitHistory` / `ctx.host.readOnlyGitHistory`** | 经 `ExecutionEnv.exec`（argv 数组、10s 超时）提供跨节点 `detectRepo`、`listFileHistory`（`git log --follow`）、`readFileRevision`（严格校验 `^[0-9a-f]{7,40}$` 后执行只读 `git show`）、安全按需 `initRepo`（仅 `canInitGit === true`）与追加式自有仓库快照 `commitPaths`（锁内严格校验 `isOwnRepo === true`，嵌套外仓拒收 `409 git_not_own_repo`，仅显式暂存校验过的路径列表，永不执行 `git checkout` / `git reset`）。 |
+| **`readOnlyGitHistory` / `ctx.host.readOnlyGitHistory`** | 经 `ExecutionEnv.exec`（argv 数组、10s 超时）提供跨节点 `detectRepo`、`listFileHistory`（`git log --follow`）、`readFileRevision`（严格校验 `^[0-9a-f]{7,40}$` 后执行只读 `git show`）、安全按需 `initRepo`（仅 `canInitGit === true`）。 |
 
 ---
+
+### 4.2 跨节点文件与目录监听
+
+`ctx.host.scopedFs({ nodeId, rootPath }).watch(target, onChange, signal)` 订阅一个已有文件或目录。`target.path` 使用相对根目录的 POSIX 路径，空串表示根目录。`recursive` 控制递归，`exclude.hidden` 和 `exclude.names` 在节点侧过滤目录项。句柄提供 `mode` 和幂等的 `stop()`。取消信号、插件停用和运行环境销毁都会释放订阅。受限接口在建立时校验真实路径，事件交付前复核目标边界，只暴露相对路径。消费者读取时还需使用原来的受限文件接口。
+
+先等待订阅建立，再读取初始快照，读取期间继续收集变化。`paths` 表示这些路径可能变化，目录覆盖整棵子树。消费者重新读取实际状态，允许重复通知。`overflow` 表示覆盖范围不确定，需要重新核对全部订阅目标。`failed` 是终态，恢复时重新授权、建立订阅并读取快照。连接中断期间没有持久事件日志。
+
+`EnvFabric` 按节点、工作目录和完整监听条件复用句柄，最后一个订阅者退出后停止监听。远端复用节点双向 RPC，`envWatchOpen`、`envWatchStop` 和 `onEnvWatchChange` 按连接及 `watchId` 关联。连接替换时旧句柄失效，离线节点和缺失 `envWatch` 能力的节点显式报错。监听在文件所在节点执行，`pi-durable` 提供 `native` 与 `polling` 模式。Windows 和部分网络文件系统使用快照轮询，两个快照之间发生后又撤销的变化可能无法被观察到。递归目标应按需建立并排除高频、无关的目录。
 
 ## 5. 反向连接、Join Token 与运行时通信
 

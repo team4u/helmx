@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { afterAll, beforeAll, describe, it, vi } from 'vitest'
+import { mkdir, realpath, rename, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createNodeDaemon } from '@helmx/node'
 import { attachNodeWsGateway } from '@helmx/envfabric'
@@ -95,6 +95,82 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     handler(new Request(`http://127.0.0.1:3202/api/conversations/${id}/files/content${query}`, {
       headers: { authorization: `Bearer ${token}`, ...extraHeaders },
     }))
+
+  const watch = async (path: string, id = convId, headers: Record<string, string> = {}) => {
+    const response = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${id}/files/watch?path=${encodeURIComponent(path)}`, {
+      headers: { authorization: `Bearer ${token}`, ...headers },
+    }))
+    assert.match(response.headers.get('content-type') ?? '', /ndjson/)
+    return response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  }
+
+  it('invalidates an idle stream on workspace move and conversation deletion', async () => {
+    await writeFile(join(workspaceDir, 'lifecycle.txt'), 'before')
+    for (const action of ['move', 'delete']) {
+      const conv = await kernel.conversations.createConversation({ title: `watch ${action}`, cwd: workspaceDir })
+      const stream = await watch('lifecycle.txt', conv.id)
+      try {
+        assert.match((await stream.read()).value!, /"ready"/)
+        if (action === 'move') await kernel.conversations.updateConversation(conv.id, { cwd: outsideDir })
+        else await kernel.conversations.deleteConversation(conv.id)
+        assert.match((await stream.read()).value!, /workspace_changed/)
+        assert.ok((await stream.read()).done)
+      } finally { await stream.cancel() }
+    }
+  })
+
+  it('rechecks a safe link replaced during registration before publishing ready, and stops the late handle', async (t) => {
+    if (process.platform === 'win32') return t.skip('Creating symlinks requires Windows developer privileges')
+    const link = join(workspaceDir, 'alias.txt')
+    const target = join(workspaceDir, 'allowed.txt')
+    const outside = join(outsideDir, 'blocked.txt')
+    await writeFile(target, 'before')
+    await writeFile(outside, 'private')
+    await symlink(target, link)
+    const stop = vi.fn(async () => {})
+    const env = kernel.envFabric.envFor('local', workspaceDir)
+    const open = vi.spyOn(kernel.envFabric, 'envFor').mockReturnValue(env)
+    const registration = vi.spyOn(env, 'watch').mockImplementation(async (targets) => {
+      assert.ok(targets.some((item) => item.path === target))
+      await symlink(outside, `${link}.new`)
+      await rename(`${link}.new`, link)
+      return { ok: true, value: { mode: 'native', stop } }
+    })
+    try {
+      const reader = await watch('alias.txt')
+      const first = (await reader.read()).value!
+      assert.match(first, /path_outside_workspace/)
+      assert.doesNotMatch(first, /"ready"/)
+      assert.ok((await reader.read()).done)
+      assert.equal(stop.mock.calls.length, 1)
+    } finally {
+      registration.mockRestore()
+      open.mockRestore()
+    }
+  })
+
+  it('streams file invalidations, rejects a symlink escape and closes on cancellation', async () => {
+    const file = join(workspaceDir, 'watched.txt')
+    await writeFile(file, 'before')
+    await writeFile(join(outsideDir, 'hidden.txt'), 'private')
+    const denied = await watch(join(outsideDir, 'hidden.txt'))
+    assert.match((await denied.read()).value!, /path_outside_workspace/)
+    assert.ok((await denied.read()).done)
+    const reader = await watch('watched.txt')
+    try {
+      assert.match((await reader.read()).value!, /"ready"/)
+      await writeFile(file, 'after')
+      assert.match((await reader.read()).value!, /"change"/)
+      if (process.platform !== 'win32') {
+        const outside = join(outsideDir, 'replacement.txt')
+        await writeFile(outside, 'private')
+        await symlink(outside, `${file}.link`)
+        await rename(`${file}.link`, file)
+        assert.match((await reader.read()).value!, /path_outside_workspace/)
+        assert.ok((await reader.read()).done)
+      }
+    } finally { await reader.cancel() }
+  })
 
   it('reads local files/subdirs/safe-traversal/safe-symlinks, rejects escapes (403), and validates query/dir/missing/>15MiB', async () => {
     await writeFile(join(workspaceDir, 'readme.md'), '# Title\nHello 世界\n', 'utf8')
@@ -222,6 +298,9 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     const strictConv = await kernel.conversations.createConversation({ title: 'strict-conv', profileId: 'strict-reader', cwd: workspaceDir })
     const procTok = kernel.processTokens.createProcessToken()
     try {
+      const restricted = await watch(outsideFile, strictConv.id, { authorization: `Bearer ${procTok.token}`, 'x-helmx-file-scope': 'node' })
+      assert.match((await restricted.read()).value!, /path_outside_workspace/)
+      assert.ok((await restricted.read()).done)
       const rProc = await reqFile(strictConv.id, `?path=${encodeURIComponent(outsideFile)}`, { authorization: `Bearer ${procTok.token}`, 'x-helmx-file-scope': 'node' })
       assert.equal(rProc.status, 403)
       assert.equal(((await rProc.json()) as { error: { code: string } }).error.code, 'path_outside_workspace')

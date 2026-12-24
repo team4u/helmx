@@ -129,6 +129,7 @@ export {
 } from './primitives/AlertDialog.js'
 
 export { KeepAliveBoundary, type KeepAliveBoundaryProps } from './primitives/KeepAliveBoundary.js'
+export { useVisibleSubscription } from './use-visible-subscription.js'
 export { useKeepAliveBoundary, useKeepAliveCleanup, type KeepAliveBoundaryHandle } from './primitives/keep-alive-context.js'
 export { FloatingPortalContainerHost, type FloatingPortalContainerHostProps } from './primitives/FloatingPortalContainerHost.js'
 export { ViewBoundary, EmptyState, LoadingState, type ViewBoundaryProps, type EmptyStateProps, type LoadingStateProps } from './primitives/FeedbackPrimitives.js'

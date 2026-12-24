@@ -82,7 +82,7 @@ import { handleMcpDomain } from './mcp.js'
 import { handleActionsDomain, handlePluginSpecialRoute, type PluginRoutesHost, type PluginRoutesTarget } from './plugin-routes.js'
 import { assertProcessAuth } from './process-auth.js'
 import {
-  getConversationFileContent,
+  getConversationFile,
   getNodeForwardEvents,
   handleArtifactsDomain,
   handleEnvExecDomain,
@@ -97,7 +97,7 @@ export type HttpEventHub = Pick<EventHub, 'openStream'>
 export type VerifiedTokenAuth = { readonly kind: 'user'; readonly scope?: undefined } | { readonly kind: 'process'; readonly scope?: ProcessTokenScope }
 export interface AuthRoutesTarget { readonly auth?: AccountPort; readonly processTokens?: Pick<ProcessTokenAuthority, 'verify'> }
 export interface ConversationRoutesTarget extends ConversationCommandsDeps, AskCommandsDeps {
-  readonly conversations: ConversationCommandsDeps['conversations'] & Pick<ConversationService, 'readConversationFile'>
+  readonly conversations: ConversationCommandsDeps['conversations'] & Pick<ConversationService, 'readConversationFile' | 'watchConversationFile'>
   readonly artifacts: ConversationCommandsDeps['artifacts'] & Pick<ArtifactService, 'writeUploaded'>
 }
 export interface AssetRoutesTarget extends SkillCommandsDeps {
@@ -290,7 +290,7 @@ export const handleOmniboxDomain = coreDomain<OmniboxRoutesTarget>('omnibox')
 export async function handleConversationsDomain(ctx: RouteContext, kernel: ConversationRoutesTarget, redactor: JsonRedactor | undefined): Promise<Response> {
   const [, second, third, fourth] = ctx.segments
   if (second !== undefined && third === 'artifacts' && fourth === undefined && ctx.method === 'POST') return postConversationArtifact(ctx, kernel, parseIdParam(second), redactor)
-  if (second !== undefined && third === 'files' && fourth === 'content' && ctx.segments[4] === undefined) return getConversationFileContent(ctx, kernel, redactor)
+  if (second !== undefined && third === 'files' && (fourth === 'content' || fourth === 'watch') && ctx.segments[4] === undefined) return getConversationFile(ctx, kernel, redactor)
   return coreDomain<ConversationRoutesTarget>('conversations')(ctx, kernel, redactor)
 }
 

@@ -18,7 +18,7 @@ import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type HelmxHostReadOnlyGitHistoryApi, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
 import { canonicalPathForCompare } from '@helmx/test-kit/node'
-import { createNotesPlugin, type CreateNotesPluginOptions } from '../../src/notes.js'
+import { createNotesPlugin } from '../../src/notes.js'
 import { openVaultAssetStreamWithFs, type ScanNodeTreeFn, type VaultAssetFsLockDeps } from '../../src/notes/assets.js'
 import { NOTES_META_DOC, NOTES_PLUGIN_ID, type NotesMetaDoc } from '../../src/notes/contracts.js'
 import { cleanupDir, makeTempDir, openMinimalRuntime } from './plugin-test-env.js'
@@ -120,10 +120,10 @@ export function createNotesAssetsHttpHarness(kernel: KernelRuntime, options: { t
 }
 
 export async function openNotesTestVault(t: TestContext, options: {
-  prefix?: string; dataDir?: string; pluginOptions?: CreateNotesPluginOptions
+  prefix?: string; dataDir?: string
   extraPlugins?: Parameters<typeof openMinimalRuntime>[0]; files?: Record<string, string | Uint8Array>
 } = {}) {
-  const rt = await openMinimalRuntime([createNotesPlugin(options.pluginOptions), ...(options.extraPlugins ?? [])], {
+  const rt = await openMinimalRuntime([createNotesPlugin(), ...(options.extraPlugins ?? [])], {
     prefix: options.prefix ?? 'helmx-notes-vault-', ...(options.dataDir ? { dataDir: options.dataDir } : {}),
   })
   t.onTestFinished(() => rt.close())
@@ -209,7 +209,7 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
       scanTree: async (nid, rp, scanOpts, signal) => { assertOnline(nid); return base.execution.scanTree('local', translatePath(nid, rp), scanOpts, signal) },
       withTargetLock,
     }, target)
-    const roGit = createReadOnlyGitHistory({ isOnline, nodePlatformOf: platformOf, envFor: (nid, cwd) => byId.has(nid) ? envForSim(nid, cwd) : base.execution.envFor(nid, cwd), scopedFs: scopedFsForSim, withTargetLock })
+    const roGit = createReadOnlyGitHistory({ isOnline, nodePlatformOf: platformOf, envFor: (nid, cwd) => byId.has(nid) ? envForSim(nid, cwd) : base.execution.envFor(nid, cwd), scopedFs: scopedFsForSim })
     const wrapGit = <A extends unknown[], R>(fn: (nid: string, root: string, ...a: A) => R, baseFn: (nid: string, root: string, ...a: A) => R) =>
       (nid: string, root: string, ...a: A) => byId.has(nid) ? fn(nid, translatePath(nid, root), ...a) : baseFn(nid, root, ...a)
 
@@ -224,7 +224,6 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
         readOnlyGitHistory: {
           detectRepo: wrapGit(roGit.detectRepo, base.execution.readOnlyGitHistory.detectRepo),
           initRepo: wrapGit(roGit.initRepo, base.execution.readOnlyGitHistory.initRepo),
-          commitPaths: wrapGit(roGit.commitPaths, base.execution.readOnlyGitHistory.commitPaths),
           listFileHistory: wrapGit(roGit.listFileHistory, base.execution.readOnlyGitHistory.listFileHistory),
           readFileRevision: wrapGit(roGit.readFileRevision, base.execution.readOnlyGitHistory.readFileRevision),
         },
@@ -257,7 +256,7 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
 
 export async function openSimulatedRemoteKernel(options: {
   dataDir: string; simFactory: (opts: Parameters<typeof createEnvFabric>[0]) => EnvFabric
-  nodeIds?: string[]; pluginOptions?: CreateNotesPluginOptions
+  nodeIds?: string[]
   providers?: Parameters<typeof KernelRuntime.open>[0]['providers']
 }) {
   const faux = fauxProvider()
@@ -267,7 +266,7 @@ export async function openSimulatedRemoteKernel(options: {
     providers: options.providers ?? [faux.provider], autoResume: false,
   })
   for (const nid of options.nodeIds ?? []) await kernel.nodes.issueNodeToken(nid)
-  await kernel.plugins.register(createNotesPlugin(options.pluginOptions))
+  await kernel.plugins.register(createNotesPlugin())
   await kernel.start()
   return { kernel, faux }
 }

@@ -1,7 +1,6 @@
 /**
  * Default + external Notes Vault registry and managed `notes` profile bootstrap.
  */
-import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -11,7 +10,6 @@ import {
   type PluginDocHandle,
   type ScopedNodeFs,
 } from '@helmx/protocol'
-import type { VaultAutoCommit } from './auto-commit.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
   NOTES_PLUGIN_ID,
@@ -35,15 +33,12 @@ export interface VaultRegistryDeps {
   readonly getConfig: () => NotesPluginConfig
 }
 export interface ResolvedVaultTarget {
-  id: string; label: string; nodeId: string; vaultDir: string; isDefault: boolean; autoCommit: boolean; fs: ScopedNodeFs
+  id: string; label: string; nodeId: string; vaultDir: string; isDefault: boolean; fs: ScopedNodeFs
 }
-export interface VaultAutoCommitTarget { nodeId: string; vaultDir: string; autoCommit: boolean }
 export interface VaultRegistry {
   isNodeOnline(nodeId: string): boolean
   assertNodeOnline(nodeId: string): void
   verifyNodeRegisteredAndOnline(nodeId: string): void
-  isVaultAutoCommitEnabled(vaultId: string): boolean
-  resolveVaultAutoCommitTarget(vaultId: string): Promise<VaultAutoCommitTarget | undefined>
   resolveDefaultVaultDir(): Promise<string>
   resolveDefaultVaultCoordinates(): Promise<{ nodeId: string; vaultDir: string }>
   ensureLocalVaultSubdirs(vaultDir: string): Promise<void>
@@ -137,7 +132,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
   }
 
   const buildVaultInfo = async (
-    entry: { id: string; label: string; nodeId: string; path: string; isDefault: boolean; autoCommit: boolean },
+    entry: { id: string; label: string; nodeId: string; path: string; isDefault: boolean },
     signal?: AbortSignal,
   ): Promise<NotesVaultInfo> => ({ ...entry, ...(await probeVaultExistsWhenOnline(entry.nodeId, entry.path, signal)) })
 
@@ -145,14 +140,6 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     isNodeOnline,
     assertNodeOnline,
     verifyNodeRegisteredAndOnline,
-    isVaultAutoCommitEnabled: (vaultId) => vaultId === NOTES_DEFAULT_VAULT_ID || findExternalVault(vaultId)?.autoCommit === true,
-    async resolveVaultAutoCommitTarget(vaultId) {
-      if (vaultId === NOTES_DEFAULT_VAULT_ID) {
-        try { return { ...(await resolveDefaultVaultCoordinates()), autoCommit: true } } catch { return undefined }
-      }
-      const ext = findExternalVault(vaultId)
-      return ext ? { nodeId: ext.nodeId, vaultDir: ext.path, autoCommit: ext.autoCommit === true } : undefined
-    },
     resolveDefaultVaultDir,
     resolveDefaultVaultCoordinates,
     ensureLocalVaultSubdirs,
@@ -162,12 +149,12 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
       if (vaultId === NOTES_DEFAULT_VAULT_ID) {
         const { nodeId, vaultDir } = await resolveDefaultVaultCoordinates()
         assertNodeOnline(nodeId)
-        return { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId, vaultDir, isDefault: true, autoCommit: true, fs: host.scopedFs({ nodeId, rootPath: vaultDir }) }
+        return { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId, vaultDir, isDefault: true, fs: host.scopedFs({ nodeId, rootPath: vaultDir }) }
       }
       const ext = findExternalVault(vaultId)
       if (!ext) throw new HelmxError('not_found', `Notes Vault '${vaultId}' is not registered`, 404, { vault: vaultId })
       assertNodeOnline(ext.nodeId)
-      return { id: ext.id, label: ext.label, nodeId: ext.nodeId, vaultDir: ext.path, isDefault: false, autoCommit: ext.autoCommit === true, fs: host.scopedFs({ nodeId: ext.nodeId, rootPath: ext.path }) }
+      return { id: ext.id, label: ext.label, nodeId: ext.nodeId, vaultDir: ext.path, isDefault: false, fs: host.scopedFs({ nodeId: ext.nodeId, rootPath: ext.path }) }
     },
     probeVaultExistsWhenOnline,
     async listAllVaults(signal) {
@@ -175,8 +162,8 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
       const defaultNodeId = profile?.nodeId?.trim() || 'local'
       const defaultPath = defaultNodeId !== 'local' ? (profile?.cwd?.trim() ?? '') : (await resolveDefaultVaultCoordinates()).vaultDir
       const entries = [
-        { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId: defaultNodeId, path: defaultPath, isDefault: true, autoCommit: true },
-        ...readVaultSources(sourcesDoc.get()).map((s) => ({ id: s.id, label: s.label, nodeId: s.nodeId, path: s.path, isDefault: false, autoCommit: s.autoCommit === true })),
+        { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId: defaultNodeId, path: defaultPath, isDefault: true },
+        ...readVaultSources(sourcesDoc.get()).map((s) => ({ id: s.id, label: s.label, nodeId: s.nodeId, path: s.path, isDefault: false })),
       ]
       return Promise.all(entries.map((entry) => buildVaultInfo(entry, signal)))
     },
@@ -184,23 +171,15 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
 }
 
 export async function bootstrapNotesProfile(deps: {
-  readonly host: Pick<HelmxHostApi, 'profiles' | 'readOnlyGitHistory' | 'emitEvent'>
+  readonly host: Pick<HelmxHostApi, 'profiles' | 'emitEvent'>
   readonly registry: Pick<VaultRegistry, 'resolveDefaultVaultDir' | 'ensureLocalVaultSubdirs' | 'ensureDefaultVaultSubdirsIfOnline' | 'isNodeOnline'>
-  readonly autoCommit: Pick<VaultAutoCommit, 'commitBaseline'>
 }): Promise<void> {
-  const { host, registry, autoCommit } = deps
+  const { host, registry } = deps
   const defaultVaultDir = await registry.resolveDefaultVaultDir()
   const existing = await host.profiles.get(NOTES_PROFILE_ID)
 
   if (!existing) {
-    const isBrandNewDir = !existsSync(defaultVaultDir)
     await registry.ensureLocalVaultSubdirs(defaultVaultDir)
-    if (isBrandNewDir) {
-      try {
-        await host.readOnlyGitHistory.initRepo('local', defaultVaultDir)
-        await autoCommit.commitBaseline('local', defaultVaultDir)
-      } catch {}
-    }
     await host.profiles.save({
       id: NOTES_PROFILE_ID,
       name: DEFAULT_NOTES_PROFILE_NAME,

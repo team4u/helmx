@@ -107,7 +107,6 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   const pendingReadRestoreRafRef = useRef<number | null>(null)
   const prevEditingRef = useRef(editing)
   const prevTabIdentityRef = useRef(sessionKey ?? notePath)
-  const restoredInitialReadRef = useRef(false)
   const lastEditSnapshot = useRef<NoteViewportSnapshot | null>(null)
 
   const restoreReadViewport = useCallback(
@@ -152,7 +151,6 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     if (prevTabIdentityRef.current !== tabIdentity) {
       prevTabIdentityRef.current = tabIdentity
       prevEditingRef.current = editing
-      restoredInitialReadRef.current = false
       lastEditSnapshot.current = null
       activeEnterSnapshotRef.current = null
       bodyReadyHandledForCycleRef.current = false
@@ -162,10 +160,9 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     }
     const wasEditing = prevEditingRef.current
     if (wasEditing === editing) {
-      if (!editing && isActiveTab && !restoredInitialReadRef.current && activeNote !== undefined) {
-        restoredInitialReadRef.current = true
+      if (!editing && isActiveTab && activeNote !== undefined) {
         const initialSnap = consumeSnapshotRef.current?.() ?? null
-        if (initialSnap !== null && initialSnap.sourceMode === 'edit') restoreReadViewport(initialSnap)
+        if (initialSnap !== null) restoreReadViewport(initialSnap)
       }
       return
     }
