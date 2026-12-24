@@ -27,6 +27,7 @@ import {
   type SkillKitsStatusResponse, type SkillSummary,
   type SyncedKitPluginRecord, type SyncedKitProfileRecord, type SyncedKitState, type SyncedKitTemplateRecord,
 } from '@helmx/protocol'
+import { isPathWithin, nativeRealpathSync, readLocalFileBounded, sameCanonicalPath } from '@helmx/env-io'
 import { errorMessageOf } from '../shared-helpers.js'
 
 /** Upper bound for any single companion kit file read from a skill directory. */
@@ -175,7 +176,10 @@ function walkSafeSkillPath(skillDir: string, relPath: string, skillId: string, k
   if (kind === 'dir' && !rootStat.isDirectory()) {
     throw kitErr('kit_manifest_invalid', `skill target '${skillId}' is not a directory`, 400, { skillId })
   }
-  const skillDirReal = realpathSync(skillDir)
+  const skillDirReal = nativeRealpathSync(skillDir)
+  if (!sameCanonicalPath(skillDirReal, skillDir)) {
+    throw kitErr('skill_path_escape', `resolved skill directory changed for '${skillId}'`, 403, { skillId })
+  }
   let current = skillDir
   let lastStat: Stats | undefined
   for (const seg of relPath.split('/')) {
@@ -194,25 +198,25 @@ function walkSafeSkillPath(skillDir: string, relPath: string, skillId: string, k
   if (!lastStat || !(kind === 'dir' ? lastStat.isDirectory() : lastStat.isFile())) {
     throw kitErr('kit_manifest_invalid', `companion kit path '${relPath}' is not a ${kind === 'dir' ? 'directory' : 'regular file'} in skill '${skillId}'`, 400, { skillId, path: relPath })
   }
-  const targetReal = realpathSync(current)
-  if (!isWithin(targetReal, skillDirReal)) {
+  const targetReal = nativeRealpathSync(current)
+  if (!isPathWithin(targetReal, skillDirReal) || !sameCanonicalPath(targetReal, current)) {
     throw kitErr('skill_path_escape', `companion kit ${kind === 'dir' ? 'directory' : 'file'} '${relPath}' escapes skill directory '${skillId}'`, 403, { skillId, path: relPath })
   }
-  return { current, lastStat, targetReal }
+  return { targetReal }
 }
 
 function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: string): string {
   const safeRel = assertSafeSkillRelativePath(relPath)
-  const { current, lastStat } = walkSafeSkillPath(skillDir, safeRel, skillId, 'file')
-  const checkCap = (size: number): void => {
-    if (size > KIT_FILE_MAX_BYTES) {
-      throw kitErr('skill_file_too_large', `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`, 413, { skillId, path: safeRel, size, maxBytes: KIT_FILE_MAX_BYTES })
-    }
+  const { targetReal } = walkSafeSkillPath(skillDir, safeRel, skillId, 'file')
+  const read = readLocalFileBounded(targetReal, skillDir, KIT_FILE_MAX_BYTES, true)
+  if (read.kind === 'content') return read.text
+  if (read.kind === 'absent') throw new KitFileNotFoundError(targetReal)
+  if (read.failure.stage === 'size_exceeded') {
+    throw kitErr('skill_file_too_large', `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`, 413, { skillId, path: safeRel, size: read.failure.size, maxBytes: KIT_FILE_MAX_BYTES })
   }
-  checkCap(lastStat.size)
-  const buf = readFileSync(current)
-  checkCap(buf.byteLength)
-  return buf.toString('utf8')
+  const details = { skillId, path: safeRel }
+  if (read.failure.stage === 'outside_dir') throw kitErr('skill_path_escape', `companion kit file '${skillId}/${safeRel}' escaped its resolved directory`, 403, details)
+  throw kitErr('kit_manifest_invalid', `companion kit file '${skillId}/${safeRel}' could not be read (${read.failure.stage})`, 400, details)
 }
 
 function walkSafePluginFiles(
@@ -843,11 +847,11 @@ export class KitSyncEngine {
     }
   }
 
-  private async discoverSkills(scope: KitSyncScope): Promise<SkillSummary[]> {
+  private async discoverSkills(scope: KitSyncScope, conversationId?: number): Promise<SkillSummary[]> {
     if (scope.cwd !== undefined && scope.nodeId === undefined) {
       throw kitErr('validation_error', 'cwd requires an explicit nodeId', 400, { cwd: scope.cwd })
     }
-    return this.deps.kitSync.listSkills(scope)
+    return this.deps.kitSync.listSkills(scope, conversationId)
   }
 
   private async readProfileSystemSafe(profileId: string): Promise<string> {
@@ -862,8 +866,8 @@ export class KitSyncEngine {
     const readKitFile = async (relPath: string): Promise<string> => {
       try {
         if (localSkillDir !== undefined) return readLocalFileInsideSkill(localSkillDir, relPath, skill.id)
-        if (scope.nodeId === undefined) throw kitErr('unsupported', 'scoped skill reader is not available for remote kit', 501)
-        return await this.deps.kitSync.readRemoteSkillFile(skill.id, relPath, scope)
+        if (scope.nodeId === undefined && scope.conversationId === undefined) throw kitErr('unsupported', 'scoped skill reader is not available for remote kit', 501)
+        return await this.deps.kitSync.readRemoteSkillFile(skill, relPath, scope)
       } catch (err) {
         if (isNotFound(err)) throw kitErr('kit_manifest_invalid', `companion kit file '${relPath}' not found in skill '${skill.id}'`, 400, { skillId: skill.id, path: relPath })
         throw err
@@ -901,8 +905,8 @@ export class KitSyncEngine {
   }
 
   /** Scan visible skills containing `helmx/kit.json` and return deterministic reconciliation diffs. */
-  async listStatus(scope: KitSyncScope = {}): Promise<SkillKitsStatusResponse> {
-    const visibleSkills = await this.discoverSkills(scope)
+  async listStatus(scope: KitSyncScope = {}, conversationId?: number): Promise<SkillKitsStatusResponse> {
+    const visibleSkills = await this.discoverSkills(scope, conversationId)
     const stateFile = await this.readState()
     const owners = indexKitAssetOwners(stateFile.kits)
     const catalogs = await this.loadLocalCatalogs()
@@ -976,7 +980,7 @@ export class KitSyncEngine {
   }
 
   /** Verify disk state and advance (or remove) baseline records for a companion kit in `kits-state.json`. */
-  async recordKit(input: SkillKitRecordInput): Promise<SkillKitRecordResult> {
+  async recordKit(input: SkillKitRecordInput, conversationId?: number): Promise<SkillKitRecordResult> {
     this.deps.kitSync.assertWritable()
     assertValidSkillIdOrThrow(input.id, 'skill id')
 
@@ -991,8 +995,8 @@ export class KitSyncEngine {
       return { ok: true, skillId: input.id, removed: true }
     }
 
-    const scope: KitSyncScope = compact({ nodeId: input.nodeId, cwd: input.cwd })
-    const skill = (await this.discoverSkills(scope)).find((s) => s.id === input.id)
+    const scope: KitSyncScope = compact({ nodeId: input.nodeId, cwd: input.cwd, conversationId: input.conversationId })
+    const skill = (await this.discoverSkills(scope, conversationId)).find((s) => s.id === input.id)
     if (!skill) throw kitErr('not_found', `skill '${input.id}' not found`, 404, { skillId: input.id })
     if (!this.hasKitCandidate(skill, this.deps.kitSync.resolveLocalSkillDir(skill, scope))) {
       throw kitErr('not_found', `skill '${input.id}' does not contain a companion kit (${SKILL_KIT_MANIFEST_PATH})`, 404, { skillId: input.id })

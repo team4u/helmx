@@ -93,12 +93,12 @@ test('interaction: profile.skills unset / empty / whitelist+disabled plugin / mi
 })
 
 test('interaction: remote node conversation merges node skills into Composer / popover without dropping Hub skills', async () => {
-  const queries: Array<{ nodeId: string; cwd?: string }> = []
+  const queries: Array<string | null> = []
   await withFetchJson(
     {
       'GET /api/skills/scoped/catalog': ({ url }: { url: string }) => {
         const sp = new URL(url, 'http://localhost').searchParams
-        queries.push({ nodeId: sp.get('nodeId') ?? '', ...(sp.has('cwd') ? { cwd: sp.get('cwd')! } : {}) })
+        queries.push(sp.get('conversationId'))
         return { nodeId: 'code2', skills: [...CATALOG, { id: 'remote-node-skill', name: '节点技能', references: [], source: 'node' }], shadowedNodeSkillIds: [] }
       },
     },
@@ -108,7 +108,7 @@ test('interaction: remote node conversation merges node skills into Composer / p
         const text = (await typeSlash('/'))?.textContent ?? ''
         assert.match(text, /\/skill:review/)
         assert.match(text, /\/skill:remote-node-skill/)
-        assert.deepEqual(queries, [{ nodeId: 'code2' }])
+        assert.deepEqual(queries, ['5'])
       }),
     { fallback: jsonOk({}, 404) },
   )

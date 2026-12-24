@@ -40,11 +40,12 @@ function assertHelmxSync(fn: () => unknown, code: string, messageRe?: RegExp) {
   })
 }
 
-function makeMemoryEnv(nodeId: string, files: Record<string, string>): ExecutionEnv {
+function makeMemoryEnv(nodeId: string, files: Record<string, string>, directories: Record<string, string> = {}): ExecutionEnv {
   return {
     id: nodeId === 'local' ? 'node:local' : `remote:${nodeId}`,
     cwd: '/',
     async canonicalPath(p: string) {
+      if (Object.hasOwn(directories, p)) return { ok: true, value: directories[p] }
       return Object.hasOwn(files, p) ? { ok: true, value: p } : { ok: false, error: { code: 'not_found', message: `ENOENT: ${p}` } }
     },
     async openBinaryReader(p: string) {
@@ -220,11 +221,19 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
     let winOpenedPath: string | undefined
     const winOk = await readNodeScriptFile({
       rawPath: 'c:/REPO/workflows/ok.js', nodeId: 'win-box', cwd: 'C:\\Repo', restrictToCwd: true,
-      host: { isNodeOnline: () => true, executionEnv: () => makeMemoryEnv('win-box', { 'c:\\REPO\\workflows\\ok.js': GOOD_SCRIPT }) },
+      host: { isNodeOnline: () => true, executionEnv: () => makeMemoryEnv('win-box', { 'c:\\REPO\\workflows\\ok.js': GOOD_SCRIPT }, { 'C:\\Repo': 'C:\\Repo' }) },
       library: { resolveExplicitPath: (p) => { winOpenedPath = p; return p }, readScriptFile: () => GOOD_SCRIPT },
       redact: (s) => s,
     })
     assert.deepEqual([winOpenedPath, winOk.script], [undefined, GOOD_SCRIPT])
+    const winLink = 'C:\\Repo\\linked\\escape.js'
+    await assertRejectsCode(() => readNodeScriptFile({
+      rawPath: winLink, nodeId: 'win-box', cwd: 'C:\\Repo', restrictToCwd: true,
+      host: { isNodeOnline: () => true, executionEnv: () => makeMemoryEnv('win-box', {}, {
+        'C:\\Repo': 'C:\\Repo', [winLink]: 'C:\\Outside\\escape.js',
+      }) },
+      library, redact: (s) => s,
+    }), 'path_outside_workspace', 403)
 
     const { service: failClosed } = openSvc(t, 'save-restrict-fail-closed', {
       ...baseHost,

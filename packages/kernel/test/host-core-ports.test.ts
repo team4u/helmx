@@ -154,7 +154,7 @@ describe('host public mechanism suite', () => {
       ['getKitsStatePath', () => kit.getKitsStatePath()], ['getStagingRoot', () => kit.getStagingRoot()],
       ['getInstalledPluginsDir', () => kit.getInstalledPluginsDir()],
       ['resolveLocalSkillDir', () => kit.resolveLocalSkillDir({ id: 's', name: 's', references: [] }, {})],
-      ['listSkills', () => kit.listSkills({})], ['readRemoteSkillFile', () => kit.readRemoteSkillFile('s', 'helmx/kit.json', { nodeId: 'local' })],
+      ['listSkills', () => kit.listSkills({})], ['readRemoteSkillFile', () => kit.readRemoteSkillFile({ id: 's', name: 's', references: [] }, 'helmx/kit.json', { nodeId: 'local' })],
       ['listTemplates', () => kit.listTemplates()], ['containsSecret', () => kit.containsSecret('x')],
       ['assertWritable', () => kit.assertWritable()], ['getRegisteredTiers', () => kit.getRegisteredTiers()],
       ['isModelDisabled', () => kit.isModelDisabled('faux', 'faux-1')], ['getManagedPluginRecord', () => kit.getManagedPluginRecord('ext')],

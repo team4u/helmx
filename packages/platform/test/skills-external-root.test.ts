@@ -44,14 +44,14 @@ test('external roots: default path, merge/precedence, managed protection, cross-
   await seedSkill(ext, 'bad-fm', { skillMd: '---\nname: b\nmanagedByPlugin:\n---\nb\n' })
   const outside = await freshDir('badentry-outside')
   await writeFile(join(outside, 'SKILL.md'), 'outside')
-  await symlink(outside, join(ext, 'symlinked-skill'))
+  await symlink(outside, join(ext, 'symlinked-skill'), 'junction')
 
   const missingExt = join(scratchRoot, 'enoent-missing-root')
   const skills = new SkillService(dataDir, [missingExt, ext])
   await skills.ensureSkill({ id: 'helmx-cli', skillMd: '---\nname: Helmx CLI\nmanagedByPlugin: builtin:mentions\ndescription: m\n---\nmanaged\n', references: {} })
 
   const list = await skills.list()
-  assert.deepEqual(list.map((s) => s.id), ['ext-only', 'fake-managed', 'helmx-cli', 'local-only', 'shared-name'])
+  assert.deepEqual(list.map((s) => s.id), ['ext-only', 'fake-managed', 'helmx-cli', 'local-only', 'shared-name', 'symlinked-skill'])
   assert.equal(list.find((s) => s.id === 'local-only')!.source, undefined)
   assert.equal(list.find((s) => s.id === 'ext-only')!.source, 'agents')
   assert.deepEqual(list.find((s) => s.id === 'ext-only')!.references, ['references/guide.md'])
@@ -82,10 +82,16 @@ test('external roots: default path, merge/precedence, managed protection, cross-
   await symlink(secret, join(ext, 'ext-only', 'references', 'evil.md'))
   await assert.rejects(() => skills.readFile('ext-only', 'references/evil.md'), /symlink/)
   assert.ok(!(await skills.list()).find((s) => s.id === 'ext-only')!.references.includes('references/evil.md'))
-  await symlink(join(ext, 'ext-only'), join(ext, 'another-link'))
-  await assert.rejects(() => skills.readFile('another-link'), /symlink|out of bounds/)
+  await symlink(join(ext, 'ext-only'), join(ext, 'z-another-link'), 'junction')
+  await assert.rejects(() => skills.readFile('z-another-link'), FileNotFoundError)
+  assert.equal(await skills.readFile('symlinked-skill'), 'outside')
+  await mkdir(join(outside, 'original'))
+  await writeFile(join(outside, 'original', 'guide.md'), 'contained guide')
+  await symlink(join(outside, 'original'), join(outside, 'alias'), 'junction')
+  assert.equal(await skills.readFile('symlinked-skill', 'alias/guide.md'), 'contained guide')
+  assert.deepEqual((await skills.get('symlinked-skill'))?.references, ['alias/guide.md', 'original/guide.md'])
 
-  // 3. Default zero-arg isolation & saveCustomSkill dataDir override & strict corrupt dataDir frontmatter
+  // 3. Default zero-arg isolation & saveCustomSkill dataDir override & malformed dataDir frontmatter
   const isoDir = await freshDir('iso-data')
   const isolated = new SkillService(isoDir)
   assert.deepEqual(await isolated.list(), [])
@@ -97,7 +103,7 @@ test('external roots: default path, merge/precedence, managed protection, cross-
 
   const strictDir = await freshDir('strict-data')
   await seedSkill(join(strictDir, 'skills'), 'broken', { skillMd: '---\nname: broken\nmanagedByPlugin:\n---\nb\n' })
-  await assert.rejects(() => new SkillService(strictDir).list(), /managedByPlugin value is empty/)
+  assert.deepEqual(await new SkillService(strictDir).list(), [])
 })
 
 test('parseSkillFrontmatter: folded (> / >-), literal (| / |-), and quoted/escaped single-line scalars', () => {

@@ -22,6 +22,7 @@ import {
   type OmniboxSurfaceKind,
   type PromptTemplate,
   type SetModelFilterBody,
+  type SkillScopeTarget,
 } from '@helmx/protocol/browser'
 import { readStorageItem, setOrRemoveStorageItem } from './storage.js'
 
@@ -371,10 +372,9 @@ export const assetsApi = {
   },
   listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
     coreRpc.call('skills.kits_status', compact({ nodeId: nonEmptyStr(scope?.nodeId), cwd: nonEmptyStr(scope?.cwd) }), opts) as Promise<unknown>,
-  getScopedSkillCatalog: (scope: { nodeId: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('skills.catalog', { nodeId: scope.nodeId, ...compact({ cwd: nonEmptyStr(scope.cwd) }) }, opts),
-  readSkill: (id: string, path?: string, opts?: { nodeId?: string; cwd?: string; signal?: AbortSignal }) =>
-    coreRpc.call('skills.read', { id, ...compact({ path: nonEmptyStr(path), nodeId: nonEmptyStr(opts?.nodeId), cwd: nonEmptyStr(opts?.cwd) }) }, sigOpt(opts?.signal)),
+  getScopedSkillCatalog: (scope: SkillScopeTarget, opts?: { signal?: AbortSignal }) => coreRpc.call('skills.catalog', scope, opts),
+  readSkill: (id: string, path?: string, opts?: SkillScopeTarget & { signal?: AbortSignal }) =>
+    coreRpc.call('skills.read', { id, ...compact({ path: nonEmptyStr(path), nodeId: nonEmptyStr(opts?.nodeId), cwd: nonEmptyStr(opts?.cwd), conversationId: opts?.conversationId }) }, sigOpt(opts?.signal)),
 }
 
 // Plugins / Actions / Omnibox

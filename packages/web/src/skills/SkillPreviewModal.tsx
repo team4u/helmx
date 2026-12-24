@@ -10,7 +10,7 @@ import type { ResolvedTarget } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { skillsApi } from './skill-center-model.js'
 import { parseSkillReadResult, readScopedSkillFile, type ScopedSkillTransport } from './skill-scope-api.js'
-import { isNodeSourceSkill, skillCenterTarget, type SkillScope } from './skill-scope-model.js'
+import { skillCenterTarget, type SkillScope } from './skill-scope-model.js'
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
 import { useScopedSkillCatalog } from './use-scoped-skills.js'
 
@@ -45,7 +45,7 @@ export function SkillPreviewModal({
   const convCwd = conv?.cwd || undefined
   const scope = useMemo<SkillScope | undefined>(() => {
     if (conversationId === undefined || convNodeId === undefined || (convNodeId === 'local' && convCwd === undefined)) return undefined
-    return { nodeId: convNodeId, ...(convCwd !== undefined ? { cwd: convCwd } : {}) }
+    return { nodeId: convNodeId, conversationId, ...(convCwd !== undefined ? { cwd: convCwd } : {}) }
   }, [conversationId, convNodeId, convCwd])
 
   const scopedCatalog = useScopedSkillCatalog(scope, t, 0, catalogTransport)
@@ -75,15 +75,14 @@ export function SkillPreviewModal({
         : t('skills.preview.notFound', { id: skillId })
   }
 
-  const isNodeSkill = skill !== null && isNodeSourceSkill(skill)
   const reader = useMemo(() => {
-    if (scope !== undefined && isNodeSkill) return (id: string, path?: string) => readScopedSkillFile(scope, id, path, t, readTransport)
+    if (scope !== undefined) return (id: string, path?: string) => readScopedSkillFile(scope, id, path, t, readTransport)
     if (readTransport !== undefined) return (id: string, path?: string) => readTransport.readFile(id, path || undefined).then((raw) => parseSkillReadResult(raw, t))
     return (id: string, path?: string) => skillsApi.read(id, path)
-  }, [scope, isNodeSkill, t, readTransport])
+  }, [scope, t, readTransport])
 
   const displayTitle = skill?.name || skill?.id || skillId
-  const canOpenInCenter = skill !== null && !(skill.source === 'node' && scope?.cwd !== undefined)
+  const canOpenInCenter = skill !== null && !(skill.source === 'node' && (skill.sourceRoot !== undefined ? !skill.sourceRoot.startsWith('~/') : scope?.cwd !== undefined))
   const openCenterTarget = skillCenterTarget(scope?.nodeId && scope.nodeId !== 'local' ? scope.nodeId : undefined, { skillId })
 
   return (

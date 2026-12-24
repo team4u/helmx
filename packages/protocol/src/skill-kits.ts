@@ -1,5 +1,5 @@
 /** Companion Skill Kit (`helmx/kit.json`) contracts, baseline sync DTOs, and browser-safe validators. */
-import type { ProfileStarterPrompt, PromptModelScope } from './assets.js'
+import type { ProfileStarterPrompt, PromptModelScope, SkillScopeTarget } from './assets.js'
 import { HelmxError } from './error.js'
 import { isReservedPluginNamespace } from './namespace.js'
 import { assertSafeSkillRelativePath } from './skill-contract.js'
@@ -19,10 +19,7 @@ export const SKILL_KITS_ACTION_STATUS = 'status' as const
 export const SKILL_KITS_ACTION_RECORD = 'record' as const
 export const SKILL_KITS_ACTION_EXPORT = 'export' as const
 
-export interface KitSyncScope {
-  nodeId?: string
-  cwd?: string
-}
+export type KitSyncScope = SkillScopeTarget
 
 export const SKILL_KIT_STATUSES = ['uninstalled', 'outdated', 'up_to_date', 'invalid_manifest'] as const
 export type SkillKitStatus = (typeof SKILL_KIT_STATUSES)[number]
@@ -173,10 +170,8 @@ export interface SkillKitsStatusResponse {
   kits: SkillKitStatusSummary[]
 }
 
-export interface SkillKitRecordInput {
+export interface SkillKitRecordInput extends SkillScopeTarget {
   id: string
-  nodeId?: string
-  cwd?: string
   remove?: boolean
   profiles?: string[]
   templates?: string[]

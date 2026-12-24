@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { HelmxError, SKILL_CORE_OPERATIONS, type ConversationSummary, type PluginSummary, type SkillSummary } from '@helmx/protocol'
@@ -259,7 +260,7 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
   const permSecs = await assembleTurn(permEnv, ws, { nodeId: 'remote-1' })
   assert.ok(permSecs.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('permission_denied') && skillSection(permSecs))
 
-  // Oversized, MAX_NODE_SKILLS, symlink skip, mid-read size change (502)
+  // Oversized, MAX_NODE_SKILLS, canonical dedup and mid-read size change (502)
   const hostPort = makeLocalHostPort()
   const hugeWs = await useTempDir(t, 'helmx-node-huge-')
   writeNodeSkill(hugeWs, 'huge-skill', 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 1))
@@ -273,9 +274,9 @@ test('load_skill live reads, path safety, whitelist, caps, permission fail, syml
 
   const symWs = await useTempDir(t, 'helmx-node-sym-')
   const realDir = writeNodeSkill(symWs, 'real-skill', SKILL_MD('Real', 'd'))
-  symlinkSync(realDir, join(symWs, NODE_SKILLS_RELATIVE_DIR, 'linked-skill'))
+  symlinkSync(realDir, join(symWs, NODE_SKILLS_RELATIVE_DIR, 'z-linked-skill'), 'junction')
   const symIds = ((await scanNodeSkills(hostPort, 'local', symWs)) as { skills: SkillSummary[] }).skills.map((s) => s.id)
-  assert.ok(symIds.includes('real-skill') && !symIds.includes('linked-skill'))
+  assert.ok(symIds.includes('real-skill') && !symIds.includes('z-linked-skill'))
 
   const raceEnv = await createSkillEnv(t, {
     envFor: () => controlledEnv(ws, {
@@ -402,7 +403,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   writeNodeSkill(mWs, 'ws-override', SKILL_MD('WS Lower', 'x')); writeNodeSkill(mWs, 'ws-only', SKILL_MD('WS Only', 'p'))
 
   const nOnly = (await mEnv.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1' })) as { skills: SkillSummary[]; shadowedNodeSkillIds: string[] }
-  assert.deepEqual(nOnly.shadowedNodeSkillIds, ['hub-wins'])
+  assert.deepEqual(nOnly.shadowedNodeSkillIds, ['hub-wins', 'node-override'])
   const byId = new Map(nOnly.skills.map((s) => [s.id, s]))
   assert.equal(byId.get('node-override')?.name, 'Node Helmx Override'); assert.equal(byId.has('ws-only'), false)
   assert.equal(((await mEnv.host.invokeAction('core:skills', 'read', { nodeId: 'remote-1', id: 'node-agents-only', path: 'references/guide.md' })) as { text: string }).text, '# agents guide\n')
@@ -415,7 +416,7 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   assert.equal(homeC.skills.filter((s) => s.id === 'node-helmx-only').length, 1)
 })
 
-test('node-skills optimizations (shadow skip, depth/ref caps, TTL cache) and dynamic redaction across IDs/refs/errors', async (t) => {
+test('node-skills optimizations (shadow reporting, depth/ref caps, TTL cache) and dynamic redaction across IDs/refs/errors', async (t) => {
   const ws = await useTempDir(t, 'helmx-node-skills-opt-')
   const shadowedDir = writeNodeSkill(ws, 'hub-shadowed', SKILL_MD('Shadowed', 'no'), { 'references/never.md': 'no' })
   const mkPath = (d: number, f: string) => `${Array.from({ length: d }, (_, i) => `d${i + 1}`).join('/')}/${f}`
@@ -435,14 +436,14 @@ test('node-skills optimizations (shadow skip, depth/ref caps, TTL cache) and dyn
   })
   const scanOpts = { shadowedIds: new Set(['hub-shadowed']), cacheTtlMs: 5_000, now: () => fakeNow }
   const first = await scanNodeSkills(host, 'local', ws, scanOpts)
-  assert.equal(first.kind, 'ok'); assert.equal(openedShadowed, false)
+  assert.equal(first.kind, 'ok'); assert.equal(openedShadowed, true)
   assert.deepEqual(first.shadowedSkillIds, ['hub-shadowed'])
   assert.equal(first.skills[0]!.name, 'Visible [REDACTED] Skill')
   assert.ok(first.skills[0]!.references.includes(atCap) && !first.skills[0]!.references.includes(overDepth))
   assert.equal(listCalls, 1)
   fakeNow += 1_000; await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 1)
   await assertRejectsCode(() => readNodeSkillFileWithMeta(host, 'local', ws, 'newly-added-skill', 'SKILL.md'), 'not_found')
-  await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 2)
+  await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 3)
 
   // MAX_NODE_SKILL_REFERENCES early bailout
   const manyWs = await useTempDir(t, 'helmx-node-skills-cap-')
@@ -605,4 +606,118 @@ test('ScopedSkillService.readForHost (conversation & standalone scopes) and load
   for (const id of ['hub-kit', 'remote-kit']) for (const p of ['helmx/plugins/app', 'helmx/plugins/app/']) await loadSkillErr(kEnv, 11, { skillId: id, path: p }, 'skill_not_available', 403)
   writeHubSkill(kEnv.dataDir, 'disabled-kit', '---\nname: D\ndescription: m\nmanagedByPlugin: builtin:disabled-kit-owner\n---\nb\n', { 'helmx/plugins/app/index.mjs': 'export default {}\n' })
   await loadSkillErr(kEnv, 10, { skillId: 'disabled-kit', path: 'helmx/plugins/app' }, 'skill_not_available', 403)
+})
+
+test('project skills use the nearest Git boundary, root order, and a single canonical winner', async (t) => {
+  const base = await useTempDir(t, 'helmx-project-skills-')
+  const repo = join(base, 'repo')
+  const cwd = join(repo, 'packages', 'app')
+  const env = await createSkillEnv(t)
+  mkdirSync(join(base, '.git'))
+  mkdirSync(cwd, { recursive: true })
+  writeFileSync(join(repo, '.git'), 'gitdir: ../git-metadata\n')
+  const agents = (dir: string, id: string, name: string, refs?: Record<string, string>) =>
+    makeSkillFixtureDir(join(dir, '.agents', 'skills'), id, SKILL_MD(name, name), refs)
+
+  const primary = writeNodeSkill(cwd, 'review', SKILL_MD('Local Helmx', 'winning scope'), { 'workflows/review.js': 'return "winning scope"' })
+  agents(cwd, 'review', 'Local Agents', { 'references/only-lower.md': 'hidden' })
+  agents(join(repo, 'packages'), 'parent-agents', 'Parent Agents')
+  writeNodeSkill(repo, 'repo-helmx', SKILL_MD('Repo Helmx', 'boundary'))
+  writeNodeSkill(base, 'above-repo', SKILL_MD('Outside Repo', 'do not discover'))
+  writeNodeSkill(join(cwd, 'nested'), 'below-cwd', SKILL_MD('Below Cwd', 'do not discover'))
+  makeSkillFixtureDir(join(cwd, '.claude', 'skills'), 'other-agent', SKILL_MD('Other Agent', 'do not discover'), {})
+  writeNodeSkill(cwd, 'fallback', '---\nmanagedByPlugin:\n---')
+  agents(cwd, 'fallback', 'Valid Lower Candidate')
+  symlinkSync(primary, join(repo, NODE_SKILLS_RELATIVE_DIR, 'review-alias'), 'junction')
+  symlinkSync(join(cwd, 'missing'), join(cwd, NODE_SKILLS_RELATIVE_DIR, 'dangling'), 'junction')
+  const loop = join(cwd, NODE_SKILLS_RELATIVE_DIR, 'loop')
+  symlinkSync(loop, loop, 'junction')
+  const outside = agents(base, 'external-skill', 'External Skill', { 'references/guide.md': 'guide' })
+  symlinkSync(outside, join(cwd, '.agents', 'skills', 'external-entry'), 'junction')
+  symlinkSync(join(outside, 'references'), join(outside, 'guides'), 'junction')
+  symlinkSync(join(primary, 'workflows'), join(outside, 'escape'), 'junction')
+  symlinkSync(outside, join(outside, 'recursive'), 'junction')
+
+  const scoped = env.scopedSkills
+  env.conversations.set(1, makeConv(1, { cwd }))
+  const catalog = await scoped.listCatalog({ conversationId: 1 })
+  assert.deepEqual(catalog.skills.map(({ id }) => id), ['external-entry', 'fallback', 'parent-agents', 'repo-helmx', 'review'])
+  assert.deepEqual(catalog.shadowedNodeSkillIds, ['review', 'review-alias'])
+  assert.equal(catalog.skills.find(({ id }) => id === 'parent-agents')?.sourceRoot, join(repo, 'packages', '.agents', 'skills'))
+  assert.equal(catalog.skills.find(({ id }) => id === 'review')?.name, 'Local Helmx')
+  assert.equal(catalog.skills.find(({ id }) => id === 'fallback')?.name, 'Valid Lower Candidate')
+  assert.deepEqual(catalog.skills.find(({ id }) => id === 'external-entry')?.references, ['guides/guide.md', 'references/guide.md'])
+  assert.match(skillSection(await assembleTurn(env, cwd))!, /winning scope/)
+  assert.equal(await scoped.readForHost('review', 'workflows/review.js', { conversationId: 1 }), 'return "winning scope"')
+  assert.equal((await scoped.readScoped({ skillId: 'external-entry', path: 'guides/guide.md', conversationId: 1 })).text, 'guide')
+  await assertRejectsCode(() => scoped.readScoped({ skillId: 'external-entry', path: 'escape/review.js', conversationId: 1 }), 'node_skill_read_failed')
+  await assertRejectsCode(() => scoped.readScoped({ skillId: 'review-alias', conversationId: 1 }), 'not_found')
+  await assertRejectsCode(() => scoped.readScoped({ skillId: 'review', path: 'references/only-lower.md', conversationId: 1 }), 'not_found')
+
+  const plain = await useTempDir(t, 'helmx-plain-skills-')
+  writeNodeSkill(plain, 'outside-plain-cwd', SKILL_MD('Parent', 'ignored'))
+  const plainCwd = join(plain, 'nested')
+  agents(plainCwd, 'plain-cwd', 'Plain Cwd')
+  mkdirSync(join(plainCwd, '.helmx'))
+  symlinkSync(join(repo, NODE_SKILLS_RELATIVE_DIR), join(plainCwd, NODE_SKILLS_RELATIVE_DIR), 'junction')
+  assert.deepEqual((await scoped.listCatalog({ nodeId: 'local', cwd: plainCwd })).skills.map(({ id }) => id), ['plain-cwd', 'repo-helmx', 'review-alias'])
+  await env.profiles.save({ id: 'plain-locked', restrictToCwd: true })
+  env.conversations.set(2, makeConv(2, { cwd: plainCwd, profileId: 'plain-locked' }))
+  assert.deepEqual((await scoped.listCatalog({ conversationId: 2 })).skills.map(({ id }) => id), ['plain-cwd'])
+})
+
+test('restricted skill catalogs, reads, and kit resolution share canonical cwd and machine boundaries', async (t) => {
+  const base = await useTempDir(t, 'helmx-restricted-skills-')
+  const repo = join(base, 'repo')
+  const cwd = join(repo, 'inside')
+  const env = await createSkillEnv(t)
+  const scoped = env.scopedSkills
+  mkdirSync(join(repo, '.git'), { recursive: true })
+  const parent = writeNodeSkill(repo, 'parent-skill', SKILL_MD('Repo Root', 'outside restricted cwd'), { 'workflows/run.js': 'PARENT' })
+  writeNodeSkill(cwd, 'workspace-skill', SKILL_MD('Workspace', 'within cwd'))
+  const contained = makeSkillFixtureDir(join(cwd, 'vendor'), 'local-kit', SKILL_MD('Contained Kit', 'within cwd'), {
+    'helmx/kit.json': '{"schemaVersion":1}', 'workflows/run.js': 'CONTAINED',
+  })
+  mkdirSync(join(cwd, '.agents', 'skills'), { recursive: true })
+  symlinkSync(contained, join(cwd, '.agents', 'skills', 'contained'), 'junction')
+  symlinkSync(parent, join(cwd, '.agents', 'skills', 'entry-escape'), 'junction')
+  const cwdAlias = join(base, 'alias')
+  symlinkSync(cwd, cwdAlias, 'junction')
+
+  const machineRoot = join(env.homeDir, '.helmx', 'skills')
+  makeSkillFixtureDir(machineRoot, 'machine-skill', SKILL_MD('Machine', 'machine scope'), {})
+  symlinkSync(parent, join(machineRoot, 'machine-escape'), 'junction')
+  mkdirSync(join(env.homeDir, '.agents'))
+  symlinkSync(join(repo, NODE_SKILLS_RELATIVE_DIR), join(env.homeDir, '.agents', 'skills'), 'junction')
+  writeHubSkill(env.dataDir, 'hub-skill', SKILL_MD('Hub', 'intentional catalog access'), { 'workflows/run.js': 'HUB' })
+  await env.profiles.save({ id: 'locked-workspace', restrictToCwd: true })
+  env.conversations.set(1, makeConv(1, { nodeId: 'remote-1', cwd: cwdAlias, profileId: 'locked-workspace' }))
+  env.conversations.set(2, makeConv(2, { nodeId: 'remote-1', cwd }))
+  env.conversations.set(3, makeConv(3, { cwd: cwdAlias, profileId: 'locked-workspace' }))
+  const permissive = await scoped.listCatalog({ nodeId: 'remote-1', cwd: cwdAlias })
+  assert.ok(permissive.skills.some(({ id }) => id === 'machine-escape'))
+  const restricted = await scoped.listCatalog({ conversationId: 1 })
+  assert.deepEqual(restricted.skills.map(({ id }) => id), ['contained', 'hub-skill', 'machine-skill', 'workspace-skill'])
+  assert.equal(restricted.skills.find(({ id }) => id === 'machine-skill')?.sourceRoot, '~/.helmx/skills')
+  assert.match(skillSection(await assembleTurn(env, cwdAlias, { nodeId: 'remote-1', profileId: 'locked-workspace' }))!, /within cwd/)
+  for (const skillId of ['parent-skill', 'entry-escape', 'machine-escape']) {
+    await assertRejectsCode(() => scoped.readForHost(skillId, 'workflows/run.js', { conversationId: 1 }), 'not_found')
+    await assertRejectsCode(() => scoped.readScoped({ skillId, conversationId: 1 }), 'not_found')
+  }
+  await assertRejectsCode(() => scoped.listCatalog({ conversationId: 2 }, 1), 'path_outside_workspace')
+  await assertRejectsCode(() => scoped.readScoped({ nodeId: 'remote-1', cwd: repo, skillId: 'parent-skill' }, 1), 'path_outside_workspace')
+  assert.equal(await scoped.readForHost('hub-skill', 'workflows/run.js', { conversationId: 1 }), 'HUB')
+  assert.equal(await scoped.readForHost('contained', 'workflows/run.js', { nodeId: 'remote-1', cwd: cwdAlias, profileId: 'locked-workspace' }), 'CONTAINED')
+
+  const kits = await scoped.listKitSkills({ conversationId: 3 })
+  assert.equal(kits.find(({ summary }) => summary.id === 'contained')?.directory, await realpath(contained))
+  const remoteKits = await scoped.listKitSkills({ conversationId: 1 })
+  const remoteRead = remoteKits.find(({ summary }) => summary.id === 'contained')?.readRemoteFile
+  assert.ok(remoteRead)
+  assert.equal(await remoteRead('helmx/kit.json'), '{"schemaVersion":1}')
+  symlinkSync(join(contained, 'helmx'), join(contained, 'linked-helmx'), 'junction')
+  assert.equal(await scoped.readForHost('contained', 'linked-helmx/kit.json', { conversationId: 1 }), '{"schemaVersion":1}')
+  await assertRejectsCode(() => remoteRead('linked-helmx/kit.json'), 'skill_path_escape')
+  assert.equal((await scoped.listKitSkills({ conversationId: 1 })).find(({ summary }) => summary.id === 'machine-skill')?.directory, undefined)
+  assert.equal((await scoped.readScoped({ skillId: 'machine-skill', conversationId: 1 })).text, SKILL_MD('Machine', 'machine scope'))
 })

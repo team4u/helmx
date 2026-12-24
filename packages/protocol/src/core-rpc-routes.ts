@@ -12,6 +12,7 @@ import type {
   PromptTemplate,
   ProviderConfig,
   ScopedSkillCatalog,
+  SkillScopeTarget,
   SetModelFilterBody,
   SetModelFilterResult,
   SkillSummary,
@@ -207,11 +208,11 @@ export const CORE_HTTP_ROUTES = {
   'profiles.delete': del('/api/profiles/:id', { pathParams: ID_P }),
 
   'skills.list': get('/api/skills', { queryParams: ['q'] as const }),
-  'skills.catalog': get('/api/skills/scoped/catalog', { queryParams: ['nodeId', 'cwd', 'q'] as const }),
-  'skills.read': get('/api/skills/:id', { pathParams: ID_P, queryParams: ['path', 'nodeId', 'cwd'] as const }),
+  'skills.catalog': get('/api/skills/scoped/catalog', { queryParams: ['nodeId', 'cwd', 'conversationId', 'q'] as const }),
+  'skills.read': get('/api/skills/:id', { pathParams: ID_P, queryParams: ['path', 'nodeId', 'cwd', 'conversationId'] as const }),
   'skills.save': put('/api/skills/:id', { pathParams: ID_P, bodyMode: 'required' }),
   'skills.delete': del('/api/skills/:id', { pathParams: ID_P }),
-  'skills.kits_status': get('/api/skills/kits', { queryParams: ['nodeId', 'cwd'] as const }),
+  'skills.kits_status': get('/api/skills/kits', { queryParams: ['nodeId', 'cwd', 'conversationId'] as const }),
   'skills.kits_record': post('/api/skills/kits/:id/record', { pathParams: ID_P, bodyMode: 'optional' }),
   'skills.kits_export': post('/api/skills/kits/export', { bodyMode: 'required' }),
 
@@ -363,11 +364,11 @@ export interface CoreRpcContract {
   'profiles.delete': Rpc<IdInput, OkResponse>
 
   'skills.list': Rpc<{ q?: string }, SkillSummary[]>
-  'skills.catalog': Rpc<{ nodeId: string; cwd?: string; q?: string }, ScopedSkillCatalog>
-  'skills.read': Rpc<{ id: string; path?: string; nodeId?: string; cwd?: string }, { text: string }>
+  'skills.catalog': Rpc<SkillScopeTarget & { q?: string }, ScopedSkillCatalog>
+  'skills.read': Rpc<SkillScopeTarget & { id: string; path?: string }, { text: string }>
   'skills.save': Rpc<IdInput & SkillSaveRequest, SkillSummary>
   'skills.delete': Rpc<IdInput, OkResponse>
-  'skills.kits_status': Rpc<{ nodeId?: string; cwd?: string }, SkillKitsStatusResponse>
+  'skills.kits_status': Rpc<SkillScopeTarget, SkillKitsStatusResponse>
   'skills.kits_record': Rpc<SkillKitRecordInput, SkillKitRecordResult>
   'skills.kits_export': Rpc<SkillKitExportInput, SkillKitExportResult>
 

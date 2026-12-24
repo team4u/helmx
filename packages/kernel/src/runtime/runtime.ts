@@ -586,7 +586,6 @@ export class KernelRuntime {
   get uiPreferences() { return this.svc.uiPreferences }
   get skills(): SkillStorePort { return this.svc.skillsSvc }
   get scopedSkills(): ScopedSkillService { return this.svc.scopedSkillsSvc }
-  get externalSkillRoots(): readonly string[] { return this.init.externalSkillRoots }
   get artifacts(): SvcArtifactService { return this.svc.artifactsSvc }
   get credentials(): ProviderKeyStore { return this.svc.providerKeysSvc }
   get providers(): ProviderCatalogPort { return this.svc.providersSvc }

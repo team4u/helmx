@@ -66,7 +66,7 @@ export function createSkillKitsPlugin(): PluginDefinition {
       })
 
       // Internal actions back protocol `core:skills.kits_*` delegates so lifecycle gating removes all surfaces on disable.
-      const bind = <I, O>(op: DelegatedOp, handler: (input: I) => Promise<O>): void => {
+      const bind = <I, O>(op: DelegatedOp, handler: (input: I, conversationId?: number) => Promise<O>): void => {
         ctx.action<I, O>({
           id: op.delegate.actionId,
           description: op.description,
@@ -74,12 +74,12 @@ export function createSkillKitsPlugin(): PluginDefinition {
           ...(op.action.idempotent === true ? { idempotent: true } : {}),
           inputSchema: op.inputSchema,
           outputSchema: op.outputSchema,
-          handler,
+          handler: (input, context) => handler(input, context.conversationId),
         })
       }
 
-      bind<KitSyncScope, SkillKitsStatusResponse>(SKILL_KITS_STATUS_OPERATION, (i) => engine.listStatus(i))
-      bind<SkillKitRecordInput, SkillKitRecordResult>(SKILL_KITS_RECORD_OPERATION, (i) => engine.recordKit(i))
+      bind<KitSyncScope, SkillKitsStatusResponse>(SKILL_KITS_STATUS_OPERATION, (i, conversationId) => engine.listStatus(i, conversationId))
+      bind<SkillKitRecordInput, SkillKitRecordResult>(SKILL_KITS_RECORD_OPERATION, (i, conversationId) => engine.recordKit(i, conversationId))
       bind<SkillKitExportInput, SkillKitExportResult>(SKILL_KITS_EXPORT_OPERATION, (i) => engine.exportKit(i))
     },
   }

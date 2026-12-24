@@ -2,7 +2,7 @@ import type { SelectOption } from '@helmx/ui'
 import type { NodeInfo, SkillSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
-export interface SkillScope { nodeId: string; cwd?: string }
+export interface SkillScope { nodeId: string; cwd?: string; conversationId?: number }
 export const HUB_SKILL_NODE_ID = 'local'
 export const isNodeSourceSkill = (skill: SkillSummary): boolean => skill.source === 'node'
 export const normalizeSkillScopeNodeId = (nodeId: string | undefined): string => (nodeId ?? '').trim() || HUB_SKILL_NODE_ID
@@ -50,7 +50,10 @@ function buildScope(rawNodeId: string | undefined, rawCwd: string | undefined): 
   return nodeId !== HUB_SKILL_NODE_ID ? { nodeId } : undefined
 }
 
-export const conversationSkillScope = (c: { nodeId?: string; cwd?: string }): SkillScope | undefined => buildScope(c.nodeId, c.cwd)
+export function conversationSkillScope(c: { id: number; nodeId?: string; cwd?: string }): SkillScope | undefined {
+  const scope = buildScope(c.nodeId, c.cwd)
+  return scope !== undefined ? { ...scope, conversationId: c.id } : undefined
+}
 export const standbySkillScope = (
   draft: { envCustomized: boolean; envNodeId?: string; envCwd?: string },
   profile: { nodeId?: string; cwd?: string } | undefined,
