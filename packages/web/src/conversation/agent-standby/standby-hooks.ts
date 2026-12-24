@@ -5,13 +5,14 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  * send path, draft actions, profile/env navigation, and attachment items.
  * Pure .ts module (Fast Refresh safe).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { createComposerCommandRegistry, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
+import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
 import { errorText } from '../../lib/error-text.js'
 import { useActiveModal, useHelmxExternalStore, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
@@ -102,6 +103,8 @@ export interface StandbyFocusInput {
 export function useStandbyFocus(input: StandbyFocusInput): void {
   const { panel, profileId, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
   const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
+  const externalStore = useHelmxExternalStore()
+  const paneId = useContext(PaneShortcutContext)
   const activeModal = useActiveModal()
   const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
   const isMobile = useIsMobileViewport()
@@ -120,7 +123,10 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     const el = textareaRef.current
     const ctx = ctxRef.current
     if (!el || !el.isConnected || el.disabled || ctx.sending) return false
-    if (!shouldAutoFocusStandbyTextarea({ ...ctx, explicitFocus: req !== null && req.explicit, textarea: el, paneEl: paneRef.current })) return false
+    const scope = externalStore === null ? undefined : focusedPaneShortcutScope(externalStore)
+    if (scope?.id !== paneId) return false
+    const focusContext = scope ? { ...ctx, focusedPanel: 'primary' as const, rightOpen: false, rightMaximized: false, rightOverlayOpen: false } : ctx
+    if (!shouldAutoFocusStandbyTextarea({ ...focusContext, explicitFocus: req !== null && req.explicit, textarea: el, paneEl: paneRef.current })) return false
     el.focus({ preventScroll: true })
     if (typeof document !== 'undefined' && document.activeElement !== el) return false
     if (req?.caret !== undefined) {
@@ -130,7 +136,7 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     autoFocusedKeyRef.current = standbyIdentity
     if (req !== null) { consumedSeqRef.current = req.seq; clearStandbyFocusRequest(req.seq) }
     return true
-  }, [standbyIdentity])
+  }, [externalStore, paneId, paneRef, standbyIdentity, textareaRef])
 
   useIsomorphicLayoutEffect(() => {
     if (!matchingReq || matchingReq.seq === consumedSeqRef.current) return

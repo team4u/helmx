@@ -132,6 +132,7 @@ export function SplitOpenMenu({
     onOpenWorkbenchTab ? onOpenWorkbenchTab(tab) : openRightWorkbench({ tab, ...(convId !== undefined ? { conversationId: convId } : {}) })
 
   const handleOpenTarget = (target: ResolvedTarget) => {
+    if (target.kind === 'group') return
     const key = rightStageFrameKey(target)
     if (openRightKeys.has(key)) activateRightTab(key)
     else openTarget(target, { split: true })

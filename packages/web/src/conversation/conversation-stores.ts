@@ -3,7 +3,7 @@
  * store, composer controller, session draft/history persistence, and slash prefs.
  * Pure .ts module (hooks + pure functions + TS types; Fast Refresh & SSR safe).
  */
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
@@ -21,6 +21,7 @@ import {
   type Profile,
   type WhenBusy,
 } from '@helmx/protocol/browser'
+import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import { usePersistedState, useUiStateStore } from '@helmx/ui'
 import { subscribeWithSelector } from 'zustand/middleware'
@@ -29,6 +30,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { SlashMenuItem } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
+import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -1032,13 +1034,8 @@ export interface FocusComposerShortcutOptions {
   staged?: boolean
 }
 
-function matchesShortcutPanel(el: Element, expectedPanel: 'primary' | 'split', eventPanel: unknown): boolean {
-  if (!el.isConnected || !isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return false
-  const owner = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-  return eventPanel === (owner === 'primary' || owner === 'split' ? owner : expectedPanel)
-}
-
 export function useFocusComposerShortcut({ textareaRef, templateComposerRef, panel = 'primary', staged = true }: FocusComposerShortcutOptions): void {
+  const paneId = useContext(PaneShortcutContext)
   useEffect(() => {
     if (!staged || typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
@@ -1046,18 +1043,18 @@ export function useFocusComposerShortcut({ textareaRef, templateComposerRef, pan
       if (detail?.action !== 'focus-composer') return
       const el = textareaRef.current
       if (el !== null && el.isConnected && !el.disabled) {
-        if (matchesShortcutPanel(el, panel, detail.panel)) el.focus({ preventScroll: true })
+        if (matchesVisiblePaneShortcut(el, detail, panel, paneId)) el.focus({ preventScroll: true })
         return
       }
       const handle = templateComposerRef?.current ?? null
       if (handle === null) return
       const rootEl = handle.getRootElement?.() ?? null
-      if (rootEl !== null ? !matchesShortcutPanel(rootEl, panel, detail.panel) : detail.panel !== panel) return
+      if (rootEl !== null ? !matchesVisiblePaneShortcut(rootEl, detail, panel, paneId) : !matchesPaneShortcut(null, detail, panel, paneId)) return
       handle.focusFirstSlot()
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [textareaRef, templateComposerRef, panel, staged])
+  }, [textareaRef, templateComposerRef, panel, paneId, staged])
 }
 
 export interface ComposerControllerBindings {

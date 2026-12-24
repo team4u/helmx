@@ -53,6 +53,8 @@ export type {
 } from './composer-commands.js'
 export { usePluginAction } from './ui/use-plugin-action.js'
 export type { RunPluginActionOptions, UsePluginActionOptions, UsePluginActionResult } from './ui/use-plugin-action.js'
+export { PaneShortcutContext, matchesPaneShortcut, resolveElementShortcutScope, usePanelShortcut } from './ui/pane-shortcut.js'
+export type { HelmxPanel, HelmxShortcutEventDetail } from './ui/pane-shortcut.js'
 export { usePluginCommand } from './ui/use-plugin-command.js'
 export type { UsePluginCommandOptions } from './ui/use-plugin-command.js'
 export { useScreenDialog } from './ui/use-screen-dialog.js'
@@ -66,9 +68,9 @@ export type {
 } from './ui/ModelPicker.js'
 export {
   formatModelShortName, initialModelActiveIndex, resolveDefaultChainThinkingLevel,
-  resolveEffectiveThinkingLevel, resolveModelPickerCopy, modelCatalogRefreshNotice, stepActiveIndex, usePanelShortcut,
+  resolveEffectiveThinkingLevel, resolveModelPickerCopy, modelCatalogRefreshNotice, stepActiveIndex,
 } from './ui/model-picker-model.js'
-export type { DefaultThinkingLevelChain, HelmxPanel, HelmxShortcutEventDetail, ModelPickerControlCopy } from './ui/model-picker-model.js'
+export type { DefaultThinkingLevelChain, ModelPickerControlCopy } from './ui/model-picker-model.js'
 
 export { SchemaFieldControl } from './ui/SchemaFieldControl.js'
 export type { SchemaFieldControlProps } from './ui/SchemaFieldControl.js'

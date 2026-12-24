@@ -1,7 +1,7 @@
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
 import type { GroupedUiSpecs } from '../lib/types.js'
 import { rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
-import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
+import { newPaneId, type SplitGroup, type SplitPane } from '../lib/split-group-model.js'
 import { targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
 export function paneObjectKey(target: RightStageFrame, screens: GroupedUiSpecs['screens']): string {
@@ -23,7 +23,7 @@ export function changeMembers(
     const key = paneObjectKey(target, screens)
     let id = keys.get(key)
     if (!id) {
-      id = crypto.randomUUID()
+      id = newPaneId()
       keys.set(key, id)
       inserted.push({ target, id })
     }

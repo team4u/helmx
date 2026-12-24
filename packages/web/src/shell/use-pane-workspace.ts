@@ -4,7 +4,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { bindPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { type RightStageFrame } from '../lib/right-stage-model.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
-import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
+import { newPaneId, type SplitGroup, type SplitPane } from '../lib/split-group-model.js'
 import { useFocusMode, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePrimaryTarget, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { supportsMiniTask } from './mini-task-model.js'
@@ -83,7 +83,7 @@ export function usePaneWorkspace() {
     const existing = windows.find((w) => keyOf(w.target) === keyOf(target))
     const mode = mini && canMini(target) ? 'mini' : 'floating'
     if (existing) { registry?.setMode(existing.id, mode); return }
-    const id = `float:${crypto.randomUUID()}`
+    const id = `float:${newPaneId()}`
     setWindows((list) => [...list, { id, mode, target }])
   })
   const returnToPage = useStableCallback((key: string) => {

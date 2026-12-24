@@ -63,7 +63,7 @@ export function PanePicker({ initial, single, onConfirm, onClose }: PanePickerPr
       const meta = rightTabMeta.get(rightStageFrameKey(frame))
       add(scopedRightPaneTarget(frame, primaryConversationId), paneLabel(locale, 'rightTabs'), meta?.title, meta?.tooltip)
     }
-    for (const item of activity.items) add(item.target, paneLabel(locale, 'activity'), item.title, item.sourceLabel)
+    for (const item of activity.items) if (isPaneTarget(item.target)) add(item.target, paneLabel(locale, 'activity'), item.title, item.sourceLabel)
     for (const conv of conversations) {
       add({ kind: 'conversation', conversationId: conv.id }, paneLabel(locale, 'conversations'), undefined, conv.cwd)
     }

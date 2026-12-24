@@ -8,6 +8,8 @@ import {
 import { isValidSplitGroupId } from './target-path-model.js'
 import { formatRightFrameToken, parseRightFrameToken } from './url-hash-model.js'
 
+export const newPaneId = (): string => Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(16).padStart(8, '0')).join('')
+
 export interface SplitPane {
   id: string
   target: RightStageFrame

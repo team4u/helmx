@@ -6,7 +6,7 @@
  * typing `@` / `/` and the keyboard shortcuts keep working as direct triggers. The template
  * picker shares the `/` menu's template items but never edits the draft before a pick.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import {
   Badge,
@@ -26,9 +26,9 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { insertTriggerSymbol, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { formatBytes } from '../lib/format.js'
 import { isImeComposing } from '../lib/ime.js'
+import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMediaQuery } from '../lib/use-media-query.js'
 import { formatModShortcut, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -154,12 +154,6 @@ export interface ComposerInputShellProps {
   completions: ComposerCompletionGroupProps
   slots: ComposerSlotsProps
   shortcuts?: ComposerShortcutScopeProps
-}
-
-function matchesScopeEl(el: HTMLElement | null, detail: Partial<HelmxShortcutDetail>, fallbackPanel: 'primary' | 'split'): boolean {
-  if (!el || !el.isConnected || !isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return false
-  const owner = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-  return detail.panel === (owner === 'primary' || owner === 'split' ? owner : fallbackPanel)
 }
 
 function ChipRemoveButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
@@ -305,6 +299,7 @@ export function ComposerInputShell({
     setPlusMenuOpen(false)
   }, [])
 
+  const paneId = useContext(PaneShortcutContext)
   const shortcutPanel = shortcuts?.panel ?? 'primary'
   const shortcutActive = shortcuts?.active ?? true
   const onRunShortcutCommandRef = useRef(shortcuts?.onRunShortcutCommand)
@@ -319,14 +314,14 @@ export function ComposerInputShell({
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
       if (!detail) return
       if (detail.action === 'run-plugin-command') {
-        if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesScopeEl(composerBoxRef.current, detail, shortcutPanel)) {
+        if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesVisiblePaneShortcut(composerBoxRef.current, detail, shortcutPanel, paneId)) {
           onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId, detail.source)
         }
         return
       }
       if (detail.action !== 'toggle-plus-menu') return
       const triggerEl = plusTriggerRef.current
-      if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesScopeEl(triggerEl, detail, shortcutPanel)) return
+      if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesVisiblePaneShortcut(triggerEl, detail, shortcutPanel, paneId)) return
       if (plusMenuOpenRef.current) {
         menuFlagsRef.current = { closedByAction: true, openedByKeyboard: false, focusAfterClose: 'end' }
         setPlusMenuOpen(false)
@@ -338,7 +333,7 @@ export function ComposerInputShell({
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [shortcutActive, shortcutPanel, plusMenuDisabled, textareaRef])
+  }, [shortcutActive, shortcutPanel, paneId, plusMenuDisabled, textareaRef])
 
   useEffect(() => {
     if (!plusMenuOpen || !menuFlagsRef.current.openedByKeyboard) return

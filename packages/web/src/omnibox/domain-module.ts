@@ -30,6 +30,7 @@ export interface OmniboxDomainBuildContext {
   paneActions?: PaneActions
   convertPaneTargets?: readonly RightStageFrame[]
   activePanel: FocusedPanel
+  activePaneId?: string
   activeSurface: OmniboxSurfaceContext
   activeConversation: ConversationSummary | undefined
   workbenchOpen: boolean

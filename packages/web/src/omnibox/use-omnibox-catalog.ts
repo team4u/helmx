@@ -10,7 +10,8 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
-import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
+import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
+import { resolvedTargetForShortcutPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import {
   useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations,
   useCredentials, useGroupedUi, useHelmxExternalStore, useLocationTargets, useModels,
@@ -196,12 +197,21 @@ export function useOmniboxCatalog({
     close()
     run()
   }, [close])
-  const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
-  const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, activePanel, rightOpen)
+  const paneScope = externalStore ? focusedPaneShortcutScope(externalStore) : undefined
+  const activePaneId = paneScope?.id
+  const activePanel = paneScope ? 'primary' : resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
+  const paneTarget = paneScope?.target
+  const activeTarget = useMemo(
+    () => resolvedTargetForShortcutPanel(primaryTarget, rightTarget, activePanel, rightOpen, paneTarget),
+    [paneTarget, primaryTarget, rightTarget, activePanel, rightOpen],
+  )
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
   const activeConversation = useMemo(
-    () => (activeTarget.kind === 'conversation' ? conversations.find((c) => c.id === activeTarget.conversationId) : undefined),
-    [activeTarget, conversations],
+    () => {
+      const frame = paneTarget ?? activeTarget
+      return frame.kind === 'conversation' ? conversations.find((c) => c.id === frame.conversationId) : undefined
+    },
+    [activeTarget, conversations, paneTarget],
   )
   const activeSurface = useMemo(() => resolveOmniboxSurfaceContext(activeTarget, activeConversation), [activeTarget, activeConversation])
 
@@ -219,7 +229,7 @@ export function useOmniboxCatalog({
     // 客户端实现的命令经编辑器分发（无本地处理器时显式失败），不走宿主直调 actionId。
     if (cmd.spec.acceptsArgs === true || cmd.spec.requiresClient === true || (cmd.spec.actionId === undefined && cmd.spec.target?.trim().startsWith('command:') === true)) {
       skipCloseAutoFocusRef.current = true
-      const detail: HelmxShortcutDetail = { action: 'run-plugin-command', panel: activePanel, pluginId: cmd.pluginId, commandId: cmd.spec.id, source: 'palette' }
+      const detail: HelmxShortcutDetail = { action: 'run-plugin-command', panel: activePanel, paneId: activePaneId, pluginId: cmd.pluginId, commandId: cmd.spec.id, source: 'palette' }
       window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>(HELMX_SHORTCUT_EVENT, { detail }))
       return
     }
@@ -227,7 +237,7 @@ export function useOmniboxCatalog({
     void executePluginSlashAction(cmd, {
       invokePluginAction: actions.invokePluginAction, pushNotice: actions.pushNotice, locale, t, conversationId: activeConversation?.id,
     }).catch(() => { /* The command reports its own failure. */ })
-  }, [actions, activePanel, locale, activeConversation?.id, t])
+  }, [actions, activePanel, activePaneId, locale, activeConversation?.id, t])
 
   const scopedPluginCommands = useMemo(() => commandsForConversation(groupedUi.commands, activeConversation), [groupedUi.commands, activeConversation])
   const localePref = storeLocalePref ?? 'auto'
@@ -238,26 +248,31 @@ export function useOmniboxCatalog({
   const convertPaneTargets = useMemo(() => paneActions && rightOpen
     ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
     : [], [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryTarget])
+  const setWorkbenchOpen = useCallback((open: boolean) => {
+    if (paneScope) paneScope.workbench?.()
+    else actions.setWorkbenchOpen(open)
+  }, [actions, paneScope])
+
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
-    activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     ...(paneActions ? { paneActions, convertPaneTargets } : {}),
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, lastCreatedProfileId, profiles, templates, providers, credentials,
     models, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi,
     scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
-    locale, t, setWorkbenchOpen: actions.setWorkbenchOpen, closeRightStage: actions.closeRightStage,
+    locale, t, setWorkbenchOpen, closeRightStage: actions.closeRightStage,
     expandRightStage: actions.expandRightStage, toggleRightLocked: actions.toggleRightLocked,
     moveWorkspaceTabToRightStage: actions.moveWorkspaceTabToRightStage, reopenLastClosedWorkspaceTab: actions.reopenLastClosedWorkspaceTab,
     onInvokePluginCommand: invokePluginCommand, openTargetRaw, openShortcuts: openShortcutsModal, openActivity: openActivityModal,
     toggleSidebarCollapsed: actions.toggleSidebarCollapsed, toggleTheme: actions.toggleTheme,
     setLocalePreference: actions.setLocalePreference, setLocale: actions.setLocale, setQuietNotify: actions.setQuietNotify,
   }), [
-    activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
+    activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
     background, lastCreatedProfileId, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
-    openShortcutsModal, openActivityModal, paneActions, convertPaneTargets,
+    openShortcutsModal, openActivityModal, setWorkbenchOpen, paneActions, convertPaneTargets,
   ])
 
   const rawActivityItems = useMemo(() => buildGlobalActivityScopeItems(globalActivity, { conversations, workspaceTabs, t }), [globalActivity, conversations, workspaceTabs, t])

@@ -1,3 +1,4 @@
+import type { ResolvedTarget } from '../lib/types.js'
 import { createContext } from 'react'
 import { resolveLocalizedText, type HelmxLocale } from '@helmx/protocol/browser'
 import { activeRightStageFrame, annotateRightStageFrame, provisionalRightStageFrame, rightStageFrameKey, type RightStageFrame, type RightStageScreenCatalog, type RightStageState } from '../lib/right-stage-model.js'
@@ -14,7 +15,7 @@ export interface PaneActions {
 
 export const PaneActionsContext = createContext<PaneActions | null>(null)
 
-export function isPaneTarget(target: RightStageFrame): boolean {
+export function isPaneTarget(target: RightStageFrame | ResolvedTarget): target is Extract<RightStageFrame, { kind: 'conversation' | 'screen' | 'file' | 'artifact' | 'workbench' }> {
   return target.kind === 'conversation' || target.kind === 'screen' || target.kind === 'file' || target.kind === 'artifact'
     || (target.kind === 'workbench' && target.conversationId !== undefined)
 }
@@ -38,7 +39,7 @@ export function paneFrameIdentity(frame: RightStageFrame, screens: RightStageScr
   return provisionalRightStageFrame(annotateRightStageFrame(frame, screens))
 }
 
-export function uniquePaneTargets(targets: readonly RightStageFrame[], screens: RightStageScreenCatalog): RightStageFrame[] {
+export function uniquePaneTargets(targets: readonly (RightStageFrame | ResolvedTarget)[], screens: RightStageScreenCatalog): RightStageFrame[] {
   const byKey = new Map<string, RightStageFrame>()
   for (const target of targets) {
     if (!isPaneTarget(target)) continue

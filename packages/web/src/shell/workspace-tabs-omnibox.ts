@@ -42,6 +42,7 @@ const buildCatalog = (ctx: OmniboxDomainBuildContext): WorkspaceTabsCatalog => (
 function resolveTabAffinity(target: ResolvedTarget | null, conv?: ConversationSummary): OmniboxItemAffinity | undefined {
   if (!target) return undefined
   switch (target.kind) {
+    case 'group': return undefined
     case 'conversation': return { surfaces: ['overview'], conversationId: target.conversationId, ...(conv?.profileId ? { profileId: conv.profileId } : {}) }
     case 'agent': return { surfaces: ['agent'], profileId: target.profileId }
     case 'screen': return { surfaces: ['screen'], pluginId: target.pluginId, screenId: target.screenId }

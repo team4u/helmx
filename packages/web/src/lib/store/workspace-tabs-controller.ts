@@ -75,7 +75,7 @@ import {
   type RightStageTabMode,
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
-import { normalizeSplitGroup, pruneSplitGroupPanes, type SplitGroup } from '../split-group-model.js'
+import { newPaneId, normalizeSplitGroup, pruneSplitGroupPanes, type SplitGroup } from '../split-group-model.js'
 import { normalizeTabMru } from '../tab-mru.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import {
@@ -1309,13 +1309,13 @@ export class StoreWorkspaceTabsController {
   createSplitGroup = (targets: readonly RightStageFrame[], title?: string): void => {
     if (this.disposed || !this.store.getAuthenticated()) return
     const groups = this.store.getStateInternal().splitGroups
-    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(16).padStart(8, '0')).join('')
+    const id = newPaneId()
     const group = this.normalizeSplitGroup({
       id,
       title: title?.trim() || resolveLocalizedText({ en: 'Split group', 'zh-CN': '分屏组' }, this.store.getLocale()),
-      panes: targets.map((target, index) => ({ id: `pane-${index + 1}`, target })),
+      panes: targets.map((target, index) => ({ id: `${id}-${index + 1}`, target })),
       layout: 'auto',
-      focusedId: 'pane-1',
+      focusedId: `${id}-1`,
     })
     if (!group) return
     this.store.runInBatch(() => {
