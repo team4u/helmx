@@ -119,7 +119,7 @@ flowchart LR
 | `ctx.ui` 方法 | 协议表面标识 | 挂载位置与用途 |
 | :--- | :--- | :--- |
 | `sidebarItem` | `'sidebar.item'` | 左侧全局导航入口（可关联独立 `screen` 或触发指令）。 |
-| `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到全局活动总览、标签状态灯与可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）。 |
+| `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到任务视图「活动」范围、命令面板 `activity` Scope 与标签状态灯，可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）；可选 `activityPreview: ScreenActivityPreviewSpec`（`{ export, screenParam, workbenchPanel? }`）：任务视图卡片对插件页面**只加载这个只读摘要组件、绝不渲染完整页面**——组件须由与 `client` 相同的客户端模块导出，接收 `ScreenActivityPreviewProps { surface: 'screen' \| 'workbench', params? }`；`screenParam` 限定只在携带该非空参数的页面目标上提供摘要，`workbenchPanel` 可选把摘要扩展到该插件的工作台面板；未命中时宿主回退到页面描述 / 摘要 / 路径。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
 | `toolView` | `'tool.view'` | 定制工具调用的时间线摘要和详情正文。用 `client` 注册行组件，用可选的 `detailClient` 注册详情组件。`replaceRow: true` 时向 `<TimelineRow>` 透传宿主的 `props.detail`。宿主管理详情容器、连续浏览和原始诊断。详情组件消费 `ToolDetailProps`，业务事实来自 `input` 与 `presentationMeta`。 |
