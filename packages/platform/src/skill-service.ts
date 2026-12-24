@@ -314,7 +314,7 @@ export class SkillService {
           throw customSkillCleanupError(undefined, [`removing hidden copies of '${skillId}' failed: ${errorMessageOf(err)}`])
         }
       })
-      const summary = this.summarizeInRoot(rootReal, skillId)
+      const summary = this.summarizeInRoot(join(this.dataDir, 'skills'), skillId)
       if (!summary) throw new HelmxError('skill_save_failed', `failed to read saved custom skill '${skillId}' after write`, 500, { skillId })
       return summary
     })
@@ -438,7 +438,7 @@ export class SkillService {
   private findInExternalRoots(skillId: string): SkillSummary | undefined {
     for (const extRoot of this.externalRoots) {
       try {
-        const candidate = this.summarizeInRoot(nativeRealpathSync(extRoot), skillId, 'agents')
+        const candidate = this.summarizeInRoot(extRoot, skillId, 'agents')
         if (candidate) return candidate
       } catch (err) { if (!isAbsent(err)) throw err }
     }
@@ -446,7 +446,9 @@ export class SkillService {
   }
 
   private summarizeInRoot(skillsRoot: string, id: string, source?: 'agents'): SkillSummary | undefined {
-    const dir = this.resolveEntry(skillsRoot, id, source)
+    // Same split as `scanRoot`: the entry is located through the canonical root, while `sourceRoot`/`origin.path`
+    // keep the configured spelling so a saved summary equals the one `list()` reports (`resolvedDirectory` carries the rest).
+    const dir = this.resolveEntry(nativeRealpathSync(skillsRoot), id, source)
     if (dir === undefined) return undefined
     const entry = this.inspectDirectory(dir, id, source, skillsRoot)
     return entry && 'summary' in entry ? { ...entry.summary, references: entry.listReferences() } : undefined
