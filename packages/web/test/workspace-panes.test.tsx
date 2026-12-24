@@ -260,7 +260,7 @@ describe('workspace pane ownership', () => {
 
   test('replacing with an existing object focuses it, and a delayed guard cannot close a replacement editor', async () => {
     const panes = [1, 11].map((id) => ({ id: String(id), target: conv(id) }))
-    const group: SplitGroup = { title: 'Group', panes, layout: 'auto', focusedId: '1', id: 'group' }
+    const group: SplitGroup = { title: 'Group', panes, mode: 'tiled', layout: 'auto', focusedId: '1', id: 'group' }
     const next = changeMembers(group, [conv(11)], '1', [])
     assert.deepEqual(next.panes, panes)
     assert.equal(next.focusedId, '11')
