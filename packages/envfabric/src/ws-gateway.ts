@@ -85,6 +85,7 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
         return { ok: true, heartbeatMs: outcome.heartbeatMs ?? registry.heartbeatIntervalMs }
       },
       heartbeat: (nodeId: string, input?: NodeHeartbeatInput) => registry.noteHeartbeat(nodeId, ws, input),
+      onEnvWatchEvent: (event: Parameters<HubConnectionLocal['onEnvWatchEvent']>[0]) => callbacks?.onEnvWatchEvent(event),
       onEnvExecOutput: (event: Parameters<HubConnectionLocal['onEnvExecOutput']>[0]) => callbacks?.onEnvExecOutput(event),
     }
 

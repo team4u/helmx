@@ -257,3 +257,37 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
     assertRpcErr(await rawScan(bad), 'invalid');
   }
 });
+
+test('watch RPC validates nested input, handles stop during open, duplicate ids and disposal', async t => {
+  const changes: string[] = [];
+  const { dir, server } = openEnvRpcServer(t, { onWatchEvent: (event) => changes.push(event.change.kind) });
+  const request = { cwd: dir, watchId: 'first', targets: [{ path: '.', recursive: true }] };
+  for (const bad of [
+    { watchId: '../bad' }, { cwd: 'relative' }, { targets: [] }, { extra: 1 },
+    { targets: [{ path: 'a\0b' }] }, { targets: [{ path: '.', recursive: 1 }] },
+    { targets: [{ path: '.', exclude: { hidden: 'no' } }] },
+    { targets: [{ path: '.', exclude: { names: [42] } }] },
+    { targets: [{ path: '.', exclude: { unknown: true } }] },
+  ]) assertRpcErr(await server.envWatchOpen({ ...request, ...bad } as never), 'invalid');
+  const closing = { watchId: request.watchId };
+  assertRpcErr(await server.envWatchStop({ watchId: '' }), 'invalid');
+  const opening = server.envWatchOpen(request);
+  const stopped = server.envWatchStop(closing);
+  assertRpcErr(await opening, 'aborted');
+  assert.equal((await stopped).ok, true);
+  assert.equal((await server.envWatchStop(closing)).ok, true);
+  assert.equal((await server.envWatchOpen(request)).ok, true);
+  assertRpcErr(await server.envWatchOpen(request), 'invalid');
+  await server.envCleanup(dir);
+  assert.deepEqual(changes, ['failed']);
+  assert.equal((await server.envWatchOpen(request)).ok, true);
+  server.setDraining(true);
+  assertRpcErr(await server.envWatchOpen({ ...request, watchId: 'drain' }), 'node_draining');
+  assert.equal((await server.envWatchStop(closing)).ok, true);
+  server.setDraining(false);
+  const pending = server.envWatchOpen(request);
+  await Promise.resolve();
+  await server.dispose();
+  assertRpcErr(await pending, 'aborted');
+  assertRpcErr(await server.envWatchOpen(request), 'aborted');
+});

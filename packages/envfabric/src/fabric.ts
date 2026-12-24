@@ -217,6 +217,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   })
   const hubPlatform = (): string => options.hubPlatform?.() || process.platform
   const remoteResolver = {
+    subscribeWatch: registry.subscribeWatch.bind(registry),
     getNodeEnvRpc: (id: string) => registry.getNodeEnvRpc(id),
     waitForNodeOnline: (id: string, ctx: Context) => registry.waitForNodeOnline(id, ctx),
     addOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.addOutputSink(id, sink),

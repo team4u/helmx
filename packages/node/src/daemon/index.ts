@@ -53,7 +53,7 @@ export interface NodeDaemonOptions {
   hubUrl: string;
   identity: NodeIdentity;
   dataDir: string;
-  envServer?: Omit<NodeEnvRpcServerOptions, 'defaultCwd' | 'onExecOutput'>;
+  envServer?: Omit<NodeEnvRpcServerOptions, 'defaultCwd' | 'onExecOutput' | 'onWatchEvent'>;
   reconnectBaseDelayMs?: number;
   reconnectMaxDelayMs?: number;
   log?: (message: string) => void;

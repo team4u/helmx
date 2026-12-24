@@ -9,6 +9,8 @@ import type { BirpcReturn } from 'birpc'
 import {
   HelmxError,
   type EnvExecOutputEvent,
+  type EnvWatchEvent,
+  isEnvWatchEvent, isWatchId,
   type NodeCapabilities,
   type NodeEnvRpcFunctions,
   type NodeHealthSnapshot,
@@ -69,6 +71,7 @@ export interface NodeConnection {
 }
 
 export interface HubConnectionLocal {
+  onEnvWatchEvent(event: EnvWatchEvent): void
   onEnvExecOutput(event: EnvExecOutputEvent): void
 }
 
@@ -128,6 +131,7 @@ function isValidCapabilities(value: unknown): value is NodeCapabilities {
   return (
     typeof o['upgrades'] === 'boolean' &&
     (o['pipeProcess'] === undefined || typeof o['pipeProcess'] === 'boolean') &&
+    (o['envWatch'] === undefined || typeof o['envWatch'] === 'boolean') &&
     (o['envScanTree'] === undefined || typeof o['envScanTree'] === 'boolean')
   )
 }
@@ -203,6 +207,7 @@ export class NodeRegistry {
   readonly #authenticate: (nodeId: string, token: string) => boolean | Promise<boolean>
   readonly #nodeChangedListeners = new Set<(nodeId: string, online: boolean) => void>()
   readonly #nodeHealthListeners = new Set<(nodeId: string) => void>()
+  readonly #watchSinks = new Map<NodeEnvRpcFunctions, Map<string, (event?: EnvWatchEvent) => void>>()
   readonly #outputSinks = new Map<string, Set<(event: EnvExecOutputEvent) => void>>()
   readonly #nodeEpoch = new Map<string, number>()
   readonly #tunnels = new StreamTable()
@@ -293,6 +298,19 @@ export class NodeRegistry {
     let published = false
     let rpc!: BirpcReturn<NodeSideFunctions, HubConnectionLocal>
     rpc = attach({
+      onEnvWatchEvent: (event) => {
+        if (!published || this.#epochOf(nodeId) !== publishEpoch || this.#connections.get(nodeId)?.rpc !== rpc) return
+        const sinks = this.#watchSinks.get(rpc)
+        if (!sinks) return
+        if (isEnvWatchEvent(event)) sinks.get(event.watchId)?.(event)
+        else {
+          const id = (event as { watchId?: unknown } | null)?.watchId
+          const affected = isWatchId(id) ? [id] : [...sinks.keys()]
+          for (const watchId of affected) sinks.get(watchId)?.({ watchId, change: {
+            kind: 'failed', error: { code: 'invalid', message: 'Invalid node watch event' },
+          } })
+        }
+      },
       onEnvExecOutput: (event) => {
         if (!published || this.#epochOf(nodeId) !== publishEpoch || this.#connections.get(nodeId)?.rpc !== rpc) return
         const sinks = this.#outputSinks.get(nodeId)
@@ -322,6 +340,7 @@ export class NodeRegistry {
         capabilities: {
           upgrades: capabilities.upgrades,
           ...(capabilities.pipeProcess !== undefined ? { pipeProcess: capabilities.pipeProcess } : {}),
+          ...(capabilities.envWatch !== undefined ? { envWatch: capabilities.envWatch } : {}),
           ...(capabilities.envScanTree !== undefined ? { envScanTree: capabilities.envScanTree } : {}),
         },
       } : {}),
@@ -575,12 +594,15 @@ export class NodeRegistry {
   #evict(nodeId: string, conn: NodeConnection, reason: string): void {
     if (this.#connections.get(nodeId) !== conn) return
     this.#connections.delete(nodeId)
+    const watches = this.#watchSinks.get(conn.rpc)
+    this.#watchSinks.delete(conn.rpc)
     this.#nodeEpoch.set(nodeId, this.#epochOf(nodeId) + 1)
     try { conn.rpc.$close() } catch { /* already closed */ }
     if (conn.socket.readyState === conn.socket.OPEN || conn.socket.readyState === conn.socket.CONNECTING) {
       try { conn.socket.close(1000, reason) } catch { /* ignore */ }
     }
     this.#finalizeNodeStreams((owner) => owner === nodeId, 'disconnect')
+    if (watches) for (const sink of watches.values()) sink()
     this.#notifyNodeChanged(nodeId, false)
     this.#wakeWaiters(nodeId)
     if (this.#connections.size === 0 && this.#sweeper !== undefined) {
@@ -612,6 +634,19 @@ export class NodeRegistry {
     try { return await promise } finally {
       signal?.removeEventListener('abort', onAbort)
       this.#waiters.delete(waiter)
+    }
+  }
+
+  subscribeWatch(nodeId: string, rpc: NodeEnvRpcFunctions, watchId: string, sink: (event?: EnvWatchEvent) => void) {
+    const conn = this.#connections.get(nodeId)
+    if (conn?.rpc !== rpc || conn.socket.readyState !== conn.socket.OPEN || !conn.capabilities?.envWatch) return undefined
+    const sinks = this.#watchSinks.get(rpc) ?? new Map<string, (event?: EnvWatchEvent) => void>()
+    if (sinks.has(watchId)) throw new Error('Duplicate watch id')
+    this.#watchSinks.set(rpc, sinks)
+    sinks.set(watchId, sink)
+    return () => {
+      sinks.delete(watchId)
+      if (!sinks.size) this.#watchSinks.delete(rpc)
     }
   }
 
