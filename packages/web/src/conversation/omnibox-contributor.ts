@@ -1,3 +1,4 @@
+import { isPaneGroupTab } from '../shell/pane-actions.js'
 import { resolveLocalizedText, type ConversationSummary, type SearchHit } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope } from '../lib/types.js'
@@ -170,7 +171,7 @@ function buildConversationContextCommands(ctx: OmniboxDomainBuildContext): Omnib
       intent: { type: 'run', run: () => dispatchShortcut({ action: 'toggle-process-groups', panel: activePanel }) },
     }))
   }
-  if (activeTarget.kind === 'conversation' || workbenchOpen) {
+  if (!isPaneGroupTab(ctx.workspaceTabs?.strip.activeKey ?? '') && (activeTarget.kind === 'conversation' || workbenchOpen)) {
     const wbTitle = t(workbenchOpen ? 'modals.palette.cmd.closeWorkbench' : 'modals.palette.cmd.openWorkbench')
     list.push(omniboxCommandItem({
       id: 'builtin:toggle-workbench', group: 'context', title: wbTitle, shortcut: formatModShortcut('J'), icon: 'panel-right', emptyStateVisible: true,

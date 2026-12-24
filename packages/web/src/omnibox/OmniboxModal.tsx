@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   Button, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal,
-  DialogTitle, EmptyState, HelmxIcon, LoadingState, usePersistedState,
+  DialogTitle, EmptyState, HelmxIcon, IconButton, LoadingState, usePersistedState,
 } from '@helmx/ui'
 import { StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useAuthConnection, useCatalogActions, useConversations, useGroupedUi, useLocationTargets, usePlugins } from '../lib/store-context.js'
+import { paneLabel } from '../shell/pane-actions.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey, isAltShiftActivityKey } from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
@@ -85,6 +86,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const feedbackActionRef = useRef<HTMLButtonElement | null>(null)
+  const activityActionRef = useRef<HTMLButtonElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
   const historyIdxRef = useRef(-1)
   const draftBeforeHistoryRef = useRef('')
@@ -246,15 +248,17 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     if (search.composingRef.current || isImeComposing(e)) return
     const targetEl = e.target instanceof HTMLElement ? e.target : null
     if (targetEl?.closest('.omnibox-rename-form') !== null) return
-    const feedbackAction = feedbackActionRef.current
-    if (feedbackAction !== null && targetEl === feedbackAction) {
-      if (e.key === 'Tab' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault(); inputRef.current?.focus()
+    const headerActions = [activityActionRef.current, feedbackActionRef.current].filter((button) => button !== null)
+    const actionIndex = headerActions.findIndex((button) => button === targetEl)
+    if (actionIndex !== -1) {
+      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const next = e.shiftKey ? (headerActions[actionIndex - 1] ?? inputRef.current) : headerActions[actionIndex + 1]
+        if (next) { e.preventDefault(); next.focus() }
       }
       return
     }
-    if (feedbackAction !== null && targetEl === inputRef.current && e.key === 'Tab' && isPlainKey(e)) {
-      e.preventDefault(); feedbackAction.focus(); return
+    if (headerActions.length > 0 && targetEl === inputRef.current && e.key === 'Tab' && isPlainKey(e)) {
+      e.preventDefault(); headerActions[0]?.focus(); return
     }
     const insidePreview = previewCmd !== null && e.target instanceof Node && previewRef.current?.contains(e.target) === true
 
@@ -388,6 +392,9 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                 onEnableContextOnly={handleEnableContextOnly} itemPreviewOpen={showItemPreview}
                 canPreview={canPreviewSelected}
                 onToggleItemPreview={() => { setPreviewCmd(null); setItemPreviewOpen((prev) => !prev) }}
+                activityAction={effectiveScope === 'activity' && catalog.tileActivity && (
+                  <IconButton ref={activityActionRef} size="xs" icon="layout-grid" label={paneLabel(locale, 'tileActivity')} title={paneLabel(locale, 'tileActivity')} onClick={catalog.tileActivity} />
+                )}
               />
 
               {catalog.feedback && (
@@ -445,7 +452,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                     listboxId={listboxId} rows={rows} sections={sections} searchText={parsed.searchText}
                     selectedIdx={selectedIdx} renamingItemId={renamingItemId} rowIndexById={rowIndexById}
                     navRowTitle={t('modals.palette.navRowTitle', { modEnter: formatModShortcut('Enter') })}
-                    background={catalog.background} t={t} onExecute={executeItem}
+                    background={catalog.background} t={t} onExecute={executeItem} onPaneAction={catalog.runPaneAction} allowSplit={!catalog.groupActive}
                     onCloseTab={catalog.closeWorkspaceTabFromOmnibox} onPreviewItem={handlePreviewItem}
                     onStartRename={handleStartRename} onCommitRename={handleCommitRename} onCancelRename={handleCancelRename}
                     onToggleArchive={(item) => { void catalog.toggleArchiveConversationFromOmnibox(item) }}
@@ -460,7 +467,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
 
                 {showItemPreview && (
                   <OmniboxItemPreview
-                    key={selectedRow.id} item={selectedRow} searchText={parsed.searchText} t={t}
+                    key={selectedRow.id} item={selectedRow} searchText={parsed.searchText} t={t} allowSplit={!catalog.groupActive}
                     onClose={() => { setItemPreviewOpen(false); inputRef.current?.focus() }}
                     onExecute={executeItem}
                     onStartRename={(item) => { if (!isActivityDesktopSession) setItemPreviewOpenState(false); handleStartRename(item) }}
@@ -475,6 +482,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
                 secondaryActionLabel={selectedRow?.secondaryAction?.label}
                 dismissIndicatorLabel={selectedDismissAction !== null ? t(selectedDismissAction.footerKey) : undefined}
                 canCloseTab={selectedRow?.workspaceTabClosable === true}
+                allowSplit={!catalog.groupActive}
                 canPreview={canPreviewSelected}
                 canRename={selectedRow?.conv !== undefined}
                 canArrowSwitchScope={search.query === '' && previewCmd === null}
