@@ -10,6 +10,7 @@ import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest, type PreviewOpenIntent } from '../preview-model.js'
+import { focusedPaneShortcutScope } from '../pane-shortcuts.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
@@ -487,7 +488,7 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const pendingId = nav.pendingEscAbortConversationId
       if (pendingId === null) return
-      const active = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, nav.focusedPanel, nav.rightOpen)
+      const active = focusedPaneShortcutScope(store)?.target ?? activeTargetForPanel(nav.primaryTarget, nav.rightTarget, nav.focusedPanel, nav.rightOpen)
       const conv = store.getConversationSummary(pendingId) ?? store.getLiveState().conversationDetails[pendingId]
       if (active.kind === 'conversation' && active.conversationId === pendingId && isConversationAbortable(conv)) return
       navActions.clearEscAbortPrompt()

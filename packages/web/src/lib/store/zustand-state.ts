@@ -40,7 +40,7 @@ import {
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
-import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
+import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type {
   AuthSlice,
@@ -99,6 +99,8 @@ export interface HelmxZustandState {
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
+  visiblePaneConversationIds: readonly number[]
+  readingPaneTarget: ResolvedTarget | null
   rememberedRightConversationIds: ReadonlyArray<number>
   rememberedRightDrafts: readonly RightStageScreenFrame[]
   conversationArtifacts: Record<number, PublicArtifactMetadata[]>
@@ -199,6 +201,8 @@ export function createHelmxZustandStore(options: {
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
     rightTabMeta: new Map(),
+    visiblePaneConversationIds: [],
+    readingPaneTarget: null,
     rememberedRightConversationIds: EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS,
     rememberedRightDrafts: [],
     conversationArtifacts: {},

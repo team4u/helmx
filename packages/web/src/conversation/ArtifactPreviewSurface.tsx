@@ -31,7 +31,7 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
     ? { kind: 'modal', ariaLabel: t('conv.artifact.previewAria', { name: preview.name }), ...modal, preferToolbar: preview.markdown }
     : { kind: 'surface', surfaceKind: 'artifact' }
 
-  const targetConvId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : (conversationId ?? preview.meta?.conversationId)
+  const targetConvId = conversationId ?? (primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : preview.meta?.conversationId)
   const canDeliver = targetConvId !== undefined && targetConvId > 0
 
   const buildDirectAttachment = () => {
