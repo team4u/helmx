@@ -139,6 +139,9 @@
 .notes-card-title { font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--fg); transition: color 120ms ease; }
 .notes-card-time { font-size: 12px; }
 .notes-card-more-btn { position: absolute; top: 14px; right: 12px; }
+.notes-task-preview { min-width: 0; max-width: 100%; overflow: hidden; }
+.notes-task-preview .notes-card-preview { padding: 0; }
+.notes-task-preview .notes-card-md-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .notes-card-preview { padding: 0 16px 12px; min-width: 0; }
 .notes-card-preview-clip { position: relative; max-height: 168px; overflow: hidden; }
 .notes-card-preview-clip::after {

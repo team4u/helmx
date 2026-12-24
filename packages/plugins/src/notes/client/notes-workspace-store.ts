@@ -218,6 +218,27 @@ interface DocumentResources {
 }
 
 const openNotesStores = new Set<NotesWorkspaceStore>()
+const previewListeners = new Set<() => void>()
+
+export function subscribeNotePreviews(listener: () => void): () => void {
+  previewListeners.add(listener)
+  return () => { previewListeners.delete(listener) }
+}
+
+function notifyNotePreviews(): void {
+  for (const listener of previewListeners) listener()
+}
+
+export function getOpenNoteContent(vaultId: string, path: string): string | undefined {
+  let saved: string | undefined
+  for (const store of openNotesStores) {
+    const session = store.getSnapshot().document
+    if (session?.vaultId !== vaultId || session.path !== path) continue
+    if (session.editing) return session.draftContent
+    saved ??= session.note?.content
+  }
+  return saved
+}
 
 export class NotesWorkspaceStore {
   host: NotesWorkspaceHostBridge
@@ -281,8 +302,10 @@ export class NotesWorkspaceStore {
   private setState(patch: Partial<NotesWorkspaceState> | ((prev: NotesWorkspaceState) => NotesWorkspaceState)): void {
     const next = typeof patch === 'function' ? patch(this.state) : { ...this.state, ...patch }
     if (next === this.state) return
+    const previousDocument = this.state.document
     this.state = next
     if (this.mounted) {
+      if (next.document !== previousDocument) notifyNotePreviews()
       for (const l of [...this.listeners]) { try { l() } catch {} }
     }
   }
@@ -303,6 +326,7 @@ export class NotesWorkspaceStore {
   markMounted(): void {
     this.mounted = true
     openNotesStores.add(this)
+    if (this.state.document) notifyNotePreviews()
     if (typeof window !== 'undefined') window.addEventListener('beforeunload', this.beforeUnload)
   }
 
@@ -316,6 +340,7 @@ export class NotesWorkspaceStore {
   dispose(): void {
     this.mounted = false
     openNotesStores.delete(this)
+    if (this.state.document) notifyNotePreviews()
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', this.beforeUnload)
     this.linkOpenSeq += 1
     this.searchReqSeq += 1
