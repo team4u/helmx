@@ -18,7 +18,7 @@
 | `verify` | 校验 tag 形态（`v<semver>`）与 dist-tag 归属（预发布 → `beta`）；探测 payload 组装器（占位可跳过）；**硬性要求 CLI 与 node 包存在** | 仅读仓库 |
 | `build` | ubuntu 全量构建与测试 + 制品网络验收（`PAYLOAD_NPM_SMOKE=1`：payload e2e（含 bundle CLI 真实 HTTP `status`）、CLI 真实 tarball 全局安装、黄金序列） | 仅读仓库 |
 | `npm-publish` | 三制品条件发布（共享一次 checkout/install/build，payload 先、CLI 次、node 后，各仅一次，provenance） | npm registry |
-| `notes` | 创建/刷新 GitHub Release：变更明细（上一 tag..本次 tag）+ 三制品真实发布状态；npm 发布未成功时显式失败不建 Release | GitHub Releases |
+| `notes` | 创建/刷新 GitHub Release：变更明细（优先复用 `CHANGELOG.md` 对应小节）；npm 发布未成功时显式失败不建 Release | GitHub Releases |
 
 依赖关系：`verify → build → npm-publish → notes`。npm 发布必须等全量测试通过；CLI 在同作业内晚于 payload 发布（其默认更新路径从 registry 解析 payload）；node 晚于 CLI 发布；发版记录最后落账。
 
@@ -38,7 +38,7 @@
 - **稳定 CLI**：`packages/payload/dist-cli/package.json`，默认 name `@helmx/cli`、唯一 bin `helmx`（构建期 env `HELMX_CLI_PACKAGE` 可覆盖）。由 `@helmx/payload` 组装器把 `packages/cli` 的 dist 入口（含收编进 `packages/cli/src/launcher/` 的 Hub 生命周期面与 `@helmx/env-io` 的共享更新引擎闭包）连同 `tar` 打成零依赖单文件 bundle——完整控制 CLI，一步 `npm install -g` 即用；Hub payload 内的 `cli/dist/index.js` 是同一份 bundle 字节；
 - **节点守护进程**：`packages/payload/dist-node/package.json`，默认 name `@helmx/node`、唯一 bin `helmx-node`（指向 `dist/cli.js`，构建期 env `HELMX_NODE_PACKAGE` 可覆盖）。esbuild 把 `@helmx/node` 连同 `@helmx/env-io`（含共享更新引擎）、`@helmx/protocol` 以及所用到的纯 JS 子路径 `@earendil-works/pi-durable/env/node`、`@earendil-works/chord/context` 一并内联为 bundle，外部依赖**恒为且仅为**两个精确版本：`birpc`、`ws`——远端节点一步 `npm install -g @helmx/node` 即用，`helmx nodes upgrade` 的自升级依赖这一锁定契约。
 - **node 制品依赖集必须恰为两个外部精确版本**：多一个少一个、出现 `@helmx/*` 或浮动 semver 范围（`^` / `~` / `workspace:` / `file:`）都在发布期显式失败——守护进程自升级按精确版本绑定，依赖漂移即升级契约破坏；
-- **绝不伪称已发布**：发布记录的 npm 状态由各作业实际输出渲染，成功 / 明确跳过 / 未完成三种结论如实陈述（payload、CLI、node 三行独立记录）。
+- **发布状态只看作业日志**：`npm-publish` 作业末尾逐项记录 payload、CLI、node 的实际结果（成功 / 占位跳过 / 未完成）；GitHub Release 正文只有变更明细，不附带制品状态。
 
 发布门槛（三个制品同构，全部满足才 `npm publish`）：制品源包存在（payload → `packages/payload`，占位期可跳过；CLI → `packages/cli`、node → `packages/node`，**硬性要求**，verify 阶段缺失即失败）→ 构建后制品 manifest 存在（缺失即组装器契约破裂显式失败）→ `private !== true`（`private: true` 走占位跳过分支，绿色成功不 publish）→ `version` 与 tag 锁步 + `repository` 字段存在（provenance 必需）→ npm ≥ 11.5.0（**npm Trusted Publishing，OIDC 免令牌**：`npm-publish` 作业声明 `id-token: write`，npm 在 GitHub Actions 内自动用 OIDC 换取 registry 凭据，仓库不读取任何令牌 secret；版本不足在发布前快速失败给指引）。满足后在各自制品目录内 `npm pack` 打 tarball 再 `npm publish <tarball> --provenance --access public`（provenance 与认证同走 OIDC）。
 
@@ -94,10 +94,7 @@ npm 没有内建的 publish watch，只能轮询。精确版本查询 `npm view 
 
 ## 发版记录（GitHub Release notes）
 
-`notes` 作业在 `npm-publish` 成功结束后创建 GitHub Release，正文两部分（`scripts/lib/release-notes.mjs` 装配，与 `scripts/release.mjs` 共享提炼与解析逻辑）：
-
-- **变更明细**：若 `CHANGELOG.md` 已包含本次 `tag` 对应小节则优先复用其正文，否则回退为上一 tag 至本次 tag 的提交列表（过滤 `chore(release):` 与 merge 提交）；
-- **制品发布状态**：三行状态原样渲染 `npm-publish` 作业的实际输出（发布成功 / 占位跳过 / 未完成），**绝不伪称已发布**。
+`notes` 作业在 `npm-publish` 成功结束后创建 GitHub Release，正文只有变更明细（`scripts/lib/release-notes.mjs` 装配，与 `scripts/release.mjs` 共享提炼与解析逻辑）：若 `CHANGELOG.md` 已包含本次 `tag` 对应小节则优先复用其正文，否则回退为上一 tag 至本次 tag 的提交列表（过滤 `chore(release):` 与 merge 提交）。制品发布结果留在 `npm-publish` 作业日志，不进入 Release 正文。
 
 诚实约束与幂等行为：
 

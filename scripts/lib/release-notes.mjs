@@ -1,18 +1,15 @@
 /**
  * Release notes assembly, shared by two consumers:
- * - release.yml's notes job: `node scripts/lib/release-notes.mjs --tag v0.1.2 --out <file>` with
- *   the three honest artifact status lines from the npm-publish job passed via
- *   HELMX_RELEASE_{PAYLOAD,CLI,NODE}_STATUS env vars;
+ * - release.yml's notes job: `node scripts/lib/release-notes.mjs --tag v0.1.2 --out <file>`;
  * - scripts/release.mjs (local orchestration): imports commitSubjectsSince()/resolvePreviousTag()
  *   and curated-changelog helpers to preview/write CHANGELOG.md before tagging.
  *
- * Honesty constraints: the artifact status section renders the npm-publish job's actual outputs
- * verbatim (published / skipped-as-placeholder / did-not-complete); this module never fabricates
- * a publish result. For the changelog section, when CHANGELOG.md already carries a curated section
- * matching the release tag (`## vX.Y.Z (YYYY-MM-DD)`), that exact section is reused so GitHub
- * Release notes and the in-app offline changelog stay aligned; otherwise it falls back to commit
- * subjects between the previous tag and the release commit (with chore(release) and merge
- * commits filtered out).
+ * The GitHub Release body is the changelog section only. Artifact publish results stay in the
+ * npm-publish job logs; the workflow refuses to create a Release unless publishing succeeded.
+ * When CHANGELOG.md already carries a curated section matching the release tag
+ * (`## vX.Y.Z (YYYY-MM-DD)`), that exact section is reused so GitHub Release notes and the
+ * in-app offline changelog stay aligned; otherwise it falls back to commit subjects between the
+ * previous tag and the release commit (with chore(release) and merge commits filtered out).
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -110,30 +107,14 @@ export function normalizeReleaseNotesInput(raw, targetVersion) {
 }
 
 /**
- * Assemble the full release notes body. When CHANGELOG.md already has a curated section for
- * `tag`, reuse its body verbatim; otherwise fall back to commit subjects since `prevTag`
- * (or state first release when `prevTag` is null). Pass `changelogPath: null` to bypass
+ * Assemble the release notes body (changelog section only). When CHANGELOG.md already has a
+ * curated section for `tag`, reuse its body verbatim; otherwise fall back to commit subjects since
+ * `prevTag` (or state first release when `prevTag` is null). Pass `changelogPath: null` to bypass
  * CHANGELOG.md lookup explicitly.
  */
-export function assembleReleaseNotes({
-  tag,
-  prevTag,
-  payloadStatus,
-  cliStatus,
-  nodeStatus,
-  changelogPath = undefined,
-}) {
+export function assembleReleaseNotes({ tag, prevTag, changelogPath = undefined }) {
   if (!/^v\d+\.\d+\.\d+/.test(tag)) {
     throw new Error(`tag must look like v<semver>, got: ${tag}`);
-  }
-  for (const [label, value] of [
-    ['payload', payloadStatus],
-    ['cli', cliStatus],
-    ['node', nodeStatus],
-  ]) {
-    if (typeof value !== 'string' || value.trim().length === 0) {
-      throw new Error(`missing ${label} artifact status line (HELMX_RELEASE_${label.toUpperCase()}_STATUS) — refusing to assemble notes without the npm-publish job's actual outputs`);
-    }
   }
   const version = tag.slice(1);
   const resolvedChangelogPath = changelogPath === undefined ? path.resolve(process.cwd(), 'CHANGELOG.md') : changelogPath;
@@ -151,14 +132,6 @@ export function assembleReleaseNotes({
     `## 变更明细（${prevTag ? `${prevTag}..${tag}` : '首次发布'}）`,
     '',
     changelogSection,
-    '',
-    '## 制品发布状态',
-    '',
-    '> 由本次 release.yml 各作业实际输出渲染（绝不伪称已发布）。',
-    '',
-    `- Hub payload：${payloadStatus.trim()}`,
-    `- CLI：${cliStatus.trim()}`,
-    `- 节点守护进程：${nodeStatus.trim()}`,
     '',
   ].join('\n');
 }
@@ -186,13 +159,9 @@ function printHelp() {
   console.log(`
 用法: node scripts/lib/release-notes.mjs --tag <v版本号> --out <文件路径>
 
-环境变量（必填，来自 release.yml notes 作业注入的 npm-publish 作业输出）:
-  HELMX_RELEASE_PAYLOAD_STATUS  Hub payload 制品的发布状态行
-  HELMX_RELEASE_CLI_STATUS      CLI 制品的发布状态行
-  HELMX_RELEASE_NODE_STATUS     节点守护进程制品的发布状态行
-
-说明: 变更明细取上一 tag 至本次 tag 的提交列表（过滤 chore(release) 与 merge 提交），
-制品状态行原样渲染 npm-publish 作业的真实输出，不编造发布结果。
+说明: 正文只含变更明细，优先复用 CHANGELOG.md 中与 tag 对应的小节，否则回退为上一 tag 至本次
+tag 的提交列表（过滤 chore(release) 与 merge 提交）。制品发布结果记录在 npm-publish 作业日志，
+不进入 Release 正文。
 `);
 }
 
@@ -218,13 +187,7 @@ function main() {
   // The workflow checks out the tagged commit, so the previous tag resolves from its parent;
   // a failure here (first release) degrades to the "first release" changelog section.
   const prevTag = resolvePreviousTag('HEAD^');
-  const notes = assembleReleaseNotes({
-    tag,
-    prevTag,
-    payloadStatus: process.env.HELMX_RELEASE_PAYLOAD_STATUS,
-    cliStatus: process.env.HELMX_RELEASE_CLI_STATUS,
-    nodeStatus: process.env.HELMX_RELEASE_NODE_STATUS,
-  });
+  const notes = assembleReleaseNotes({ tag, prevTag });
   writeFileSync(path.resolve(process.cwd(), out), notes);
   console.log(`[release-notes] assembled ${out} (${prevTag ? `${prevTag}..${tag}` : '首次发布'}, ${notes.length} bytes)`);
 }

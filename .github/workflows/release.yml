@@ -1,7 +1,7 @@
 # Release pipeline: triggered only by v* tags, responsibility chain —
 #   verify → build (full build and tests on ubuntu) → npm-publish
 #   (all three artifacts publish once, on ubuntu, after all gates pass) → notes
-#   (GitHub Release record with the changelog and the artifacts' actual publish results).
+#   (GitHub Release record with the changelog).
 #
 # npm publishing authority is per artifact, exactly one manifest each: the Hub payload's sole
 # authority is packages/payload/dist/package.json (a build artifact; default name @helmx/hub,
@@ -206,13 +206,6 @@ jobs:
       contents: read
       id-token: write # npm provenance relies on OIDC to attest provenance
     runs-on: ubuntu-latest
-    outputs:
-      payload-published: ${{ steps.result.outputs.payload-published }}
-      payload-status-line: ${{ steps.result.outputs.payload-status-line }}
-      cli-published: ${{ steps.result.outputs.cli-published }}
-      cli-status-line: ${{ steps.result.outputs.cli-status-line }}
-      node-published: ${{ steps.result.outputs.node-published }}
-      node-status-line: ${{ steps.result.outputs.node-status-line }}
     env:
       PAYLOAD_PRESENT: ${{ needs.verify.outputs.payload-present }}
       TAG_VERSION: ${{ needs.verify.outputs.version }}
@@ -471,9 +464,8 @@ jobs:
           echo "tarball: $tgz ($(du -h "$tgz" | cut -f1))"
           npm publish "$tgz" --provenance --access public --tag "$DIST_TAG"
 
-      # Summarize the actual outcome per artifact for the release record: state facts only.
+      # Summarize the actual outcome per artifact in the job log: state facts only.
       - name: Record publish results
-        id: result
         if: always()
         env:
           PAYLOAD_SKIP: ${{ steps.payload.outputs.skip }}
@@ -534,18 +526,6 @@ jobs:
             node_line="node npm publish did not complete (publish step ${NODE_PUBLISH_CONCLUSION:-not executed}); this run contains no node publish result."
           fi
 
-          echo "payload-published=$payload_published" >> "$GITHUB_OUTPUT"
-          echo "payload-status-line<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$payload_line" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-          echo "cli-published=$cli_published" >> "$GITHUB_OUTPUT"
-          echo "cli-status-line<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$cli_line" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-          echo "node-published=$node_published" >> "$GITHUB_OUTPUT"
-          echo "node-status-line<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$node_line" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
           echo "payload published=$payload_published"
           echo "payload status: $payload_line"
           echo "cli published=$cli_published"
@@ -554,8 +534,8 @@ jobs:
           echo "node status: $node_line"
 
   # ------------------------------------------------------------------
-  # Release record: create the GitHub Release (notes = changelog + the artifacts'
-  # actual publish results) only after npm publishing concluded. Never fakes a
+  # Release record: create the GitHub Release (notes = changelog) only after npm publishing
+  # concluded. Never fakes a
   # successful release: when npm-publish failed or was cut short, this job fails
   # explicitly instead of creating a Release that could pass for a success. A
   # re-run of the same tag updates the existing Release's notes in place (runs
@@ -589,10 +569,6 @@ jobs:
           package-manager-cache: false
 
       - name: Assemble release notes
-        env:
-          HELMX_RELEASE_PAYLOAD_STATUS: ${{ needs.npm-publish.outputs.payload-status-line }}
-          HELMX_RELEASE_CLI_STATUS: ${{ needs.npm-publish.outputs.cli-status-line }}
-          HELMX_RELEASE_NODE_STATUS: ${{ needs.npm-publish.outputs.node-status-line }}
         run: |
           node scripts/lib/release-notes.mjs --tag "$GITHUB_REF_NAME" --out release-notes.md
           echo '--- assembled release notes ---'

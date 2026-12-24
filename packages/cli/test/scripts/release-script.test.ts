@@ -143,8 +143,7 @@ test('release.mjs: reuses pre-written CHANGELOG.md section and supports --notes-
   assert.match(changelogAfter, /主舞台支持筛选与批量管理/)
 
   const assembled = assembleReleaseNotes({
-    tag: 'v0.2.0', prevTag: 'v0.1.1', payloadStatus: 'published @helmx/hub@0.2.0', cliStatus: 'published @helmx/cli@0.2.0',
-    nodeStatus: 'published @helmx/node@0.2.0', changelogPath: path.join(curated.dir, 'CHANGELOG.md'),
+    tag: 'v0.2.0', prevTag: 'v0.1.1', changelogPath: path.join(curated.dir, 'CHANGELOG.md'),
   })
   assert.match(assembled, /## 变更明细（v0\.1\.1\.\.v0\.2\.0）/); assert.match(assembled, /主舞台支持筛选与批量管理/)
   assert.doesNotMatch(assembled, /docs: add v0\.2\.0 curated changelog/)
@@ -224,10 +223,7 @@ test('release.mjs auto-summary: merge commits are excluded structurally, whateve
   const summary = (dry.stdout.split('将写入/复用的变更明细:')[1] ?? '').split('\n\n')[0] ?? ''
   assert.match(summary, /- feat\(cli\): real change/); assert.match(summary, /- feat\(topic-zh\): work on branch/); assert.doesNotMatch(summary, forbidden)
 
-  const notes = runScriptSync(releaseNotesSrc, ['--tag', 'v0.2.0', '--out', 'notes-out.md'], {
-    cwd: fixture.dir, timeout: 30_000,
-    env: { ...fixture.env, HELMX_RELEASE_PAYLOAD_STATUS: 'published @helmx/hub@0.2.0', HELMX_RELEASE_CLI_STATUS: 'published @helmx/cli@0.2.0', HELMX_RELEASE_NODE_STATUS: 'published @helmx/node@0.2.0' },
-  })
+  const notes = runScriptSync(releaseNotesSrc, ['--tag', 'v0.2.0', '--out', 'notes-out.md'], { cwd: fixture.dir, env: fixture.env, timeout: 30_000 })
   assert.equal(notes.status, 0, notes.stderr)
   const body = readFileSync(path.join(fixture.dir, 'notes-out.md'), 'utf8')
   assert.match(body, /## 变更明细（v0\.1\.1\.\.v0\.2\.0）/); assert.match(body, /- feat\(cli\): real change/); assert.doesNotMatch(body, forbidden)
