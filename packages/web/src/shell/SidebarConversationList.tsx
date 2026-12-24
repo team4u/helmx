@@ -135,6 +135,7 @@ interface SidebarRowContext {
   onSwipeTogglePin: (conv: ConversationSummary) => Promise<void>
   onOpenConversation: (conversationId: number, opts?: { pinned?: boolean }) => void
   onOpenPinnedNoClose: (conversationId: number) => void
+  splitLabel: string
   onOpenSplit: (conversationId: number) => void
   onToggleExpanded: (rootConversationId: number) => void
   onToggleSelect: (conversationId: number, shiftKey?: boolean) => void
@@ -298,7 +299,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
   const hasActions = hasConversationRowActions({ conversation: descendant.conv, enableDelete: true, prependItemsCount: 1 })
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.nav-open', disabled: batchMode || renaming || !hasActions })
   const prependItems: RowMenuPrependItem[] = [{
-    key: 'open-split', icon: 'panel-right', label: t('shell.sidebar.openInRightSplit'),
+    key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
     shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(descendant.conv.id),
   }]
 
@@ -556,7 +557,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     selectConversationId: card.root.id, openConversationId: primaryTargetId, shouldSuppressClick, ctx, onStartRename: () => ctx.onStartRename(card.root),
   })
   const prependItems: RowMenuPrependItem[] = [{
-    key: 'open-split', icon: 'panel-right', label: t('shell.sidebar.openInRightSplit'),
+    key: 'open-split', icon: 'panel-right', label: ctx.splitLabel,
     shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(card.targetConversationId),
   }]
   const isHeadActionsOnly = !status.hasLight && headLeadingNode === undefined && !(batchMode || isRenamingRoot)
@@ -1026,13 +1027,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
     return true
   }, [activeConversationIds, focusedConversationId, allCards, cardGroups, activeCollapsedKeys, expandedCardIds, workingSet.searchActive, store, t, toggleGroupCollapsed, setExpandedCardIdList, scrollRowIntoView])
 
+  const splitLabel = t(store.primaryTarget.kind === 'group' ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
     batchMode: batch.batchMode, readConversationCache,
     onTitleDraftChange: setTitleDraft, onStartRename: handleStartRename, onCommitRename: handleCommitRename,
     onCancelRename: handleCancelRename, onSwipeArchive: handleSwipeArchive, onSwipeTogglePin: handleSwipeTogglePin,
-    onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit,
+    onOpenConversation: openConversation, onOpenPinnedNoClose: openPinnedNoClose, onOpenSplit: openSplit, splitLabel,
     onToggleExpanded: toggleCardExpanded, onToggleSelect: handleToggleSelectWithShift,
-  }), [batch.batchMode, readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, toggleCardExpanded, handleToggleSelectWithShift])
+  }), [batch.batchMode, readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, splitLabel, toggleCardExpanded, handleToggleSelectWithShift])
 
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
   const groupByOptions: ReadonlyArray<{ value: SidebarGroupBy; label: string; icon: string }> = [

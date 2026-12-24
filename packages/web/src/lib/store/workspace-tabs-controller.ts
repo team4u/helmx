@@ -6,6 +6,7 @@ import { resolveLocalizedText } from '@helmx/protocol/browser'
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
 import { clearPendingComposerInserts, getComposerDirtySummary, isStandbyDraftDirty, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts } from '../../conversation/conversation-stores.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
+import { changeMembers, paneObjectKey } from '../../shell/pane-operations.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {
   activateWorkspaceTab,
@@ -75,7 +76,7 @@ import {
   type RightStageTabMode,
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
-import { newPaneId, normalizeSplitGroup, pruneSplitGroupPanes, type SplitGroup } from '../split-group-model.js'
+import { newPaneId, normalizeSplitGroup, pruneSplitGroupPanes, type WorkspaceGroup } from '../split-group-model.js'
 import { normalizeTabMru } from '../tab-mru.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget } from '../types.js'
 import {
@@ -361,7 +362,7 @@ export class StoreWorkspaceTabsController {
   private notifyMissingSplitGroup(groupId: string): void {
     this.store.pushNotice({
       type: 'notification', level: 'warning', body: groupId,
-      title: resolveLocalizedText({ en: 'Split group not found', 'zh-CN': '找不到分屏组' }, this.store.getLocale()),
+      title: resolveLocalizedText({ en: 'Tab group not found', 'zh-CN': '找不到标签组' }, this.store.getLocale()),
     })
   }
 
@@ -632,6 +633,16 @@ export class StoreWorkspaceTabsController {
     }
     const next = this.store.getStateInternal()
     if (!next.auth.authenticated || next.homeLandingPending) return
+    if (previous.splitGroups !== next.splitGroups && this.tabs.rightMemory.size) {
+      const owners = new Set(next.workspaceTabs.strip.tabs.map((tab) => tab.key))
+      for (const group of Object.values(next.splitGroups)) {
+        for (const { target } of group.panes) {
+          const page = rightStageFrameAsResolvedTarget(target)
+          if (page) owners.add(this.tabKeyOf(page))
+        }
+      }
+      for (const key of this.tabs.rightMemory.keys()) if (!owners.has(key)) this.forgetTabRightStage(key)
+    }
     const { nav } = next
     const prev = previous.nav
     const placementChanged = nav.primaryTarget !== prev.primaryTarget || nav.rightStage !== prev.rightStage ||
@@ -1360,40 +1371,196 @@ export class StoreWorkspaceTabsController {
     this.finalizeSwapWithRightStage(frameKey)
   }
 
-  private normalizeSplitGroup(group: SplitGroup): SplitGroup | null {
+  private normalizeSplitGroup(group: WorkspaceGroup): WorkspaceGroup | null {
     const catalog = this.buildCatalog()
     const normalized = normalizeSplitGroup(group, catalog.groupedUi.screens)
     return normalized ? pruneSplitGroupPanes(normalized, (frame) => isRightStageFramePruned(frame, catalog)) : null
   }
 
-  createSplitGroup = (targets: readonly RightStageFrame[], title?: string): void => {
-    if (this.disposed || !this.store.getAuthenticated()) return
-    const groups = this.store.getStateInternal().splitGroups
+  private newGroup(targets: readonly RightStageFrame[], mode: WorkspaceGroup['mode'], title?: string): WorkspaceGroup {
     const id = newPaneId()
-    const group = this.normalizeSplitGroup({
+    return {
       id,
-      title: title?.trim() || resolveLocalizedText({ en: 'Split group', 'zh-CN': '分屏组' }, this.store.getLocale()),
+      mode,
+      title: title?.trim() || resolveLocalizedText({ en: 'Tab group', 'zh-CN': '标签组' }, this.store.getLocale()),
       panes: targets.map((target, index) => ({ id: `${id}-${index + 1}`, target })),
       layout: 'auto',
       focusedId: `${id}-1`,
-    })
-    if (!group) return
+    }
+  }
+
+  createSplitGroup = (targets: readonly RightStageFrame[], title?: string): void => {
+    if (this.disposed || !this.store.getAuthenticated()) return
+    const group = this.normalizeSplitGroup(this.newGroup(targets, 'tiled', title))
+    if (group) this.installGroup(group, [])
+  }
+
+  private isOpenGroup(id: string): boolean {
+    const key = `group:${id}`
+    return !this.tabs.inFlight.primary.has(key) && this.getState().strip.tabs.some((tab) => tab.key === key)
+  }
+
+  // Move references without running editor close handlers or recording a close.
+  private detachTabs(keys: readonly string[]): void {
+    const catalog = this.buildCatalog()
+    let state = this.getState()
+    for (const key of keys) {
+      state = detachWorkspaceTab(state, key, catalog, this.tabs.dynamicMeta)
+    }
+    this.setWorkspaceTabs(state)
+  }
+
+  private installGroup(group: WorkspaceGroup, keys: readonly string[], index?: number): void {
+    // Workbench drafts live in the mounted panel, unlike retained screen editors.
+    if (this.store.getRightStage().tabs.some((frame) => frame.kind === 'workbench' && this.isRightTabDirty(rightStageFrameKey(frame)))) {
+      this.notifyDirtyRightFrameBlocked()
+      return
+    }
     this.store.runInBatch(() => {
-      this.store.commitInternal({ splitGroups: { ...groups, [id]: group } })
-      this.store.navActions.openTarget({ kind: 'group', groupId: id }, { history: 'push', tabMode: 'pinned' })
+      const splitGroups = { ...this.store.getStateInternal().splitGroups, [group.id]: group }
+      this.store.commitInternal({ splitGroups })
+      this.store.navActions.openTarget({ kind: 'group', groupId: group.id }, {
+        history: keys.includes(this.getState().strip.activeKey) ? 'replace' : 'push', tabMode: 'pinned',
+      })
+      this.detachTabs(keys)
+      if (index !== undefined) this.reorderTab(`group:${group.id}`, index)
     })
   }
 
-  updateSplitGroup = (group: SplitGroup): void => {
+  groupWorkspaceTabs = (keys: readonly string[], mode: WorkspaceGroup['mode'], groupId?: string, extra: readonly RightStageFrame[] = []): void => {
+    if (this.disposed || !this.store.getAuthenticated()) return
+    const state = this.getState()
+    const existing = groupId === undefined ? undefined : this.store.getStateInternal().splitGroups[groupId]
+    if (groupId !== undefined && (!existing || !this.isOpenGroup(groupId))) return
+    const selected = new Set(keys)
+    const ordered = state.strip.tabs.filter((tab) => selected.has(tab.key))
+    if (ordered.length !== selected.size || (!ordered.length && !extra.length)) return
+    const stages = this.snapshotRightByKey()
+    const nav = this.store.getNavSlice()
+    const frames: RightStageFrame[] = []
+    for (const tab of ordered) {
+      const target = resolveWorkspaceTabTarget(state, tab.key)
+      if (tab.fixed || !target || (target.kind !== 'conversation' && target.kind !== 'screen') || this.tabs.inFlight.primary.has(tab.key)) return
+      const right = stages.get(tab.key)?.stage.tabs ?? []
+      if (right.some((frame) => this.tabs.inFlight.split.has(rightStageFrameKey(frame)))) return
+      // Locked frames have an independent owner while the group is active.
+      const suspended = nav.rightLocked && tab.key === state.strip.activeKey
+      if (!suspended && right.some((frame) => this.isRightTabDirty(rightStageFrameKey(frame)))) {
+        this.notifyDirtyRightFrameBlocked()
+        return
+      }
+      frames.push(target)
+    }
+    frames.push(...extra)
+    if (extra.some((frame) => (frame.kind === 'screen' || frame.kind === 'conversation') && this.tabs.inFlight.primary.has(this.tabKeyOf(frame)))) return
+    const screens = this.store.getGroupedUi().screens
+    const active = ordered.findIndex((tab) => tab.key === state.strip.activeKey)
+    const candidate = existing ? changeMembers(existing, frames, undefined, screens) : this.newGroup(frames, mode, ordered[0]?.label)
+    if (!existing && active >= 0) candidate.focusedId = candidate.panes[active]!.id
+    const group = this.normalizeSplitGroup(candidate)
+    if (!group) return
+    const members = new Set(group.panes.map((pane) => paneObjectKey(pane.target, screens)))
+    if (frames.some((frame) => !members.has(paneObjectKey(frame, screens)))) return
+    const index = !existing && ordered.length ? state.strip.tabs.indexOf(ordered[0]!) : undefined
+    this.installGroup(group, [...selected], index)
+  }
+
+  // Plan every promotion before changing either owner. A companion needs a group host.
+  private restorePanes(group: WorkspaceGroup, panes: WorkspaceGroup['panes'], remaining: WorkspaceGroup | null, focusId: string): boolean {
+    const catalog = this.buildCatalog()
+    const groupKey = `group:${group.id}`
+    const state = this.getState()
+    const index = state.strip.tabs.findIndex((tab) => tab.key === groupKey)
+    const targets = panes.map((pane) => rightStageFrameAsResolvedTarget(pane.target))
+    const focused = targets[panes.findIndex((pane) => pane.id === focusId)]
+    if (!focused || index < 0 || this.tabs.inFlight.primary.has(groupKey)) return false
+    const keys = new Set<string>()
+    let next = state
+    for (const target of targets) {
+      if (!target || isWorkspaceTargetPruned(target, catalog)) return false
+      const key = this.tabKeyOf(target)
+      if (this.tabs.inFlight.primary.has(key) || keys.has(key)) return false
+      if (target.kind === 'screen' && this.isRightTabDirty(rightStageFrameKey(annotateRightStageFrame(target, catalog.groupedUi.screens)))) {
+        this.notifyDirtyRightFrameBlocked()
+        return false
+      }
+      keys.add(key)
+      // A page already open outside the group owns its current route and parameters.
+      next = state.strip.tabs.some((tab) => tab.key === key)
+        ? pinWorkspaceTab(next, key)
+        : syncWorkspacePrimaryTarget(next, target, catalog, { mode: 'pinned', dynamicMetaByKey: this.tabs.dynamicMeta })
+    }
+    const active = state.strip.activeKey === groupKey
+    const anchor = active ? this.tabKeyOf(focused) : state.strip.activeKey
+    next = activateWorkspaceTab(next, anchor, catalog, this.tabs.dynamicMeta)
+    return this.store.runInBatch(() => {
+      this.setWorkspaceTabs(next)
+      if (active) this.store.navActions.openTarget(focused, { tabMode: 'pinned', history: remaining ? 'push' : 'replace' })
+      if (remaining) {
+        const splitGroups = { ...this.store.getStateInternal().splitGroups, [group.id]: remaining }
+        this.store.commitInternal({ splitGroups })
+      } else this.detachTabs([groupKey])
+      let position = index + (remaining ? 1 : 0)
+      for (const key of keys) {
+        if (!state.strip.tabs.some((tab) => tab.key === key)) this.reorderTab(key, position++)
+      }
+      return true
+    })
+  }
+
+  dissolveGroup = (groupId: string): void => {
+    if (this.disposed || !this.store.getAuthenticated() || !this.isOpenGroup(groupId)) return
+    const group = this.store.getStateInternal().splitGroups[groupId]
+    if (group) this.restorePanes(group, group.panes, null, group.focusedId)
+  }
+
+  private shrinkGroup(group: WorkspaceGroup, remaining: WorkspaceGroup | null): void {
+    if (remaining?.panes.length === 1 && this.restorePanes(group, remaining.panes, null, remaining.focusedId)) return
+    if (!remaining) {
+      const key = `group:${group.id}`
+      if (this.getState().strip.activeKey !== key) this.detachTabs([key])
+    }
+    const splitGroups = { ...this.store.getStateInternal().splitGroups }
+    if (remaining) splitGroups[group.id] = remaining
+    else delete splitGroups[group.id]
+    this.store.commitInternal({ splitGroups })
+  }
+
+  transferGroupPane = (groupId: string, paneId: string, toGroupId: string): void => {
+    if (this.disposed || !this.store.getAuthenticated() || groupId === toGroupId || !this.isOpenGroup(groupId) || !this.isOpenGroup(toGroupId)) return
+    const groups = this.store.getStateInternal().splitGroups
+    const source = groups[groupId]
+    const destination = groups[toGroupId]
+    const pane = source?.panes.find((item) => item.id === paneId)
+    if (!source || !destination || !pane) return
+    const screens = this.store.getGroupedUi().screens
+    const targetKey = paneObjectKey(pane.target, screens)
+    if (this.tabs.inFlight.primary.has(targetKey)) return
+    const next = this.normalizeSplitGroup(changeMembers(destination, [pane.target], undefined, screens))
+    if (!next || next.panes.length < destination.panes.length) return
+    const focused = next.panes.find((item) => item.id === next.focusedId)
+    if (!focused || paneObjectKey(focused.target, screens) !== targetKey) return
+    const remaining = pruneSplitGroupPanes(source, (frame) => frame === pane.target)
+    const replacesActive = !remaining && this.getState().strip.activeKey === `group:${groupId}`
+    this.store.runInBatch(() => {
+      this.store.commitInternal({ splitGroups: { ...groups, [toGroupId]: next } })
+      this.store.navActions.openTarget({ kind: 'group', groupId: toGroupId }, {
+        history: replacesActive ? 'replace' : 'push', tabMode: 'pinned',
+      })
+      this.shrinkGroup(source, remaining)
+    })
+  }
+
+  updateSplitGroup = (group: WorkspaceGroup): void => {
     if (this.disposed || !this.store.getAuthenticated()) return
     const groups = this.store.getStateInternal().splitGroups
     if (!Object.hasOwn(groups, group.id)) return
     const previous = groups[group.id]!
     const next = this.normalizeSplitGroup({ ...group, title: group.title.trim() || previous.title })
-    const splitGroups = { ...groups }
-    if (next) splitGroups[group.id] = next
-    else delete splitGroups[group.id]
-    this.store.commitInternal({ splitGroups })
+    if (!next && group.panes.length > 0) return
+    if (!next || next.panes.length < previous.panes.length) {
+      this.store.runInBatch(() => this.shrinkGroup(previous, next))
+    } else this.store.commitInternal({ splitGroups: { ...groups, [group.id]: next } })
   }
 
   moveSplitPaneToTab = (paneId: string): boolean => {
@@ -1401,31 +1568,19 @@ export class StoreWorkspaceTabsController {
     if (this.disposed || !this.store.getAuthenticated() || primary.kind !== 'group') return false
     const group = this.store.getStateInternal().splitGroups[primary.groupId]
     const pane = group?.panes.find((item) => item.id === paneId)
-    if (!group || !pane) return false
-    const target = rightStageFrameAsResolvedTarget(pane.target)
-    if (!target || isWorkspaceTargetPruned(target, this.buildCatalog())) return false
-    const groupKey = this.tabKeyOf(primary)
-    const targetKey = this.tabKeyOf(target)
-    if (this.tabs.inFlight.primary.has(groupKey) || this.tabs.inFlight.primary.has(targetKey)) return false
-
-    // Transfer the reference in one render. Closing the editor here would discard its live draft.
-    return this.store.runInBatch(() => {
-      this.store.navActions.openTarget(target, { tabMode: 'pinned', history: group.panes.length === 1 ? 'replace' : 'push' })
-      const state = this.getState()
-      if (state.strip.activeKey !== targetKey) return false
-      const remaining = pruneSplitGroupPanes(group, (frame) => frame === pane.target)
-      if (remaining) this.updateSplitGroup(remaining)
-      else {
-        // The empty group must not enter the recently closed list or own a scene snapshot.
-        this.setWorkspaceTabs(detachWorkspaceTab(state, groupKey, this.buildCatalog(), this.tabs.dynamicMeta))
-        this.forgetTabRightStage(groupKey)
-      }
-      return true
-    })
+    if (!group || !pane || !rightStageFrameAsResolvedTarget(pane.target)) return false
+    const remaining = pruneSplitGroupPanes(group, (frame) => frame === pane.target)
+    if (remaining?.panes.length === 1 && rightStageFrameAsResolvedTarget(remaining.panes[0]!.target)) {
+      return this.restorePanes(group, group.panes, null, paneId)
+    }
+    return this.restorePanes(group, [pane], remaining, paneId)
   }
 
   get publicActions() {
     return {
+      groupWorkspaceTabs: this.groupWorkspaceTabs,
+      dissolveGroup: this.dissolveGroup,
+      transferGroupPane: this.transferGroupPane,
       createSplitGroup: this.createSplitGroup,
       updateSplitGroup: this.updateSplitGroup,
       moveSplitPaneToTab: this.moveSplitPaneToTab,

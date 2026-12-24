@@ -40,15 +40,18 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
       }))
     }
     pushPaneCommand('builtin:tile-panes', paneLabel(locale, 'choose'), 'layout-grid', () => paneActions.pick(currentTarget ? [currentTarget] : []), ['tile', 'pane', 'split', 'tabs', '平铺', '分屏', '标签'])
+    if (currentTarget) {
+      pushPaneCommand('builtin:join-tab-group', paneLabel(locale, 'join'), 'folder', () => paneActions.join(currentTarget, activeKey), ['group', 'tabs', '标签组', '编组'])
+    }
     if (currentTarget && paneActions.canFloat) {
-      pushPaneCommand('builtin:float-pane', paneLabel(locale, 'float'), 'external-link', () => paneActions.float(currentTarget), ['float', 'window', '悬浮窗', '浮窗'])
+      pushPaneCommand('builtin:float-pane', paneLabel(locale, 'float'), 'picture-in-picture-2', () => paneActions.float(currentTarget), ['float', 'window', '悬浮窗', '浮窗'])
     }
     if (activeGroup) {
-      pushPaneCommand('builtin:add-group-panes', paneLabel(locale, 'add'), 'plus', () => paneActions.pick([], activeGroup.id), ['add', 'group', '添加', '分屏组'])
+      pushPaneCommand('builtin:add-group-panes', paneLabel(locale, 'add'), 'plus', () => paneActions.pick([], activeGroup.id), ['add', 'group', '添加', '标签组'])
     }
     const targets = ctx.convertPaneTargets
     if (targets && targets.length >= 2) {
-      pushPaneCommand('builtin:convert-split-group', paneLabel(locale, 'convert'), 'columns', () => paneActions.create(targets), ['split', 'group', '双屏', '分屏组'])
+      pushPaneCommand('builtin:convert-split-group', paneLabel(locale, 'convert'), 'columns', () => paneActions.create(targets), ['split', 'group', '双屏', '标签组'])
     }
   }
 

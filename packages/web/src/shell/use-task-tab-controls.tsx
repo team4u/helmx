@@ -16,7 +16,7 @@ import {
 } from '../lib/store-context.js'
 import { isSameResolvedTarget } from '../lib/types.js'
 import { PaneTargetMenuItems } from './PanePicker.js'
-import { type PaneActions, isPaneGroupTab, paneLabel, PaneActionsContext, splitPaneTargets, workspacePaneTarget } from './pane-actions.js'
+import { type PaneActions, isPaneGroupTab, paneLabel, PaneActionsContext, workspacePaneTarget } from './pane-actions.js'
 import {
   buildWorkspaceTabGroups,
   resolveWorkspaceTabGroupedSubtitle,
@@ -135,11 +135,6 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
   const groupActive = isPaneGroupTab(activeKey)
   const activeGroup = groupActive ? paneActions?.groups.find((group) => `group:${group.id}` === activeKey) : undefined
   const paneTarget = workspacePaneTarget(workspaceTabs, activeKey)
-  const primaryConversationId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
-  const convertTargets = useMemo(
-    () => paneActions && rightOpen ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryConversationId) : [],
-    [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryConversationId],
-  )
   const canMoveActiveToRight = !narrow && !groupActive && activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
   const canExpandCollapsedRight = !narrow && !groupActive && !rightOpen && rightStage.tabs.length > 0
 
@@ -156,11 +151,6 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
         {paneActions && !paneTarget && (
           <DropdownMenuItem icon={activeGroup ? 'plus' : 'layout-grid'} onSelect={() => (onPick ?? paneActions.pick)([], activeGroup?.id)}>
             {paneLabel(locale, activeGroup ? 'add' : 'chooseTabs')}
-          </DropdownMenuItem>
-        )}
-        {paneActions && convertTargets.length >= 2 && (
-          <DropdownMenuItem icon="columns" onSelect={() => afterClose(() => paneActions.create(convertTargets))}>
-            {paneLabel(locale, 'convert')}
           </DropdownMenuItem>
         )}
         {focusMode && <DropdownMenuItem icon="minimize-2" onSelect={closeAnd(actions.toggleFocusMode)}>{t('shell.focusMode.exit')}</DropdownMenuItem>}
@@ -184,7 +174,7 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
         {hasClosableAll && <DropdownMenuItem onSelect={closeAnd(actions.closeAllWorkspaceTabs)}>{t('shell.tabs.closeAll')}</DropdownMenuItem>}
       </>
     )
-  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, afterClose, onPick, onClose, t, locale, paneActions, paneTarget, convertTargets, activeGroup])
+  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, afterClose, onPick, onClose, t, locale, paneActions, paneTarget, activeGroup])
 
   return { groups, menuItems, closeTab, subtitle }
 }

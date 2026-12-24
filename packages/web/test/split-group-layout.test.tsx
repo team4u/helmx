@@ -67,6 +67,8 @@ async function mountGroup(initial: Partial<SplitGroupLayoutProps> = {}, options:
     const [ratios, setRatios] = useState(initial.ratios)
     return (
       <SplitGroupLayout
+        mode="tiled" canTransfer={false}
+        onDissolve={vi.fn()} onCloseGroup={vi.fn()} onTransfer={vi.fn()} onMode={vi.fn()} onReorder={vi.fn()}
         {...initial}
         title="Workspace pair" panes={panes} layout={layout} focusedId={focusedId} maximizedId={maximizedId} ratios={ratios}
         onLayout={(value) => { onLayout(value); setLayout(value); setRatios(undefined) }}
@@ -151,7 +153,7 @@ describe('split group interactions', () => {
     assert.equal(separators(host)[1]?.style.gridColumn, '3 / 4')
     const beta = content(host, 'beta')
     await actClick(beta)
-    const menu = button(host, 'Split group actions')
+    const menu = button(host, 'Layout')
     for (const [name, layout, columnCount, rowCount] of [
       ['Columns', 'columns', 3, 1], ['Rows', 'rows', 1, 3], ['Grid', 'grid', 2, 2],
       ['Primary and secondary', 'primary', 2, 2], ['Automatic', 'auto', 2, 2],
@@ -166,8 +168,8 @@ describe('split group interactions', () => {
       assert.ok(content(host, 'beta') === beta)
       assert.equal(beta.textContent, '1')
     }
-    await openMenuAndClick(menu, 'Rename group')
-    await actClick(button(host, 'Add pane'))
+    await openMenuAndClick(button(host, 'Tab group actions'), 'Rename group')
+    await actClick(button(host, 'Add members…'))
     assert.equal(onRename.mock.calls.length, 1)
     assert.equal(onAdd.mock.calls.length, 1)
   })
@@ -233,7 +235,7 @@ describe('split group interactions', () => {
     await actDoubleClick(titlebar(host, 'gamma'))
     assert.deepEqual(onSwap.mock.lastCall, ['beta', 'gamma'])
     const menu = button(pane(host, 'alpha'), 'Pane actions')
-    for (const action of ['Replace pane', 'Move to standalone tab', 'Open in floating window', 'Remove pane']) {
+    for (const action of ['Replace pane', 'Move to standalone tab', 'Open in floating window', 'Close pane']) {
       await openMenuAndClick(menu, action)
       await waitForCondition(() => document.activeElement === menu && menu.getAttribute('aria-expanded') === 'false')
     }
@@ -278,6 +280,52 @@ describe('split group interactions', () => {
     assert.equal(horizontal.getAttribute('aria-valuenow'), '50')
   })
 
+  test('single mode keeps one visible page, preserves its state and targets the selected member', async () => {
+    const onMode = vi.fn()
+    const onTransfer = vi.fn()
+    const { host, onRemove, onAdd } = await mountGroup({
+      mode: 'single', onMode, onTransfer, canTransfer: true,
+    })
+    const alpha = content(host, 'alpha')
+    await actClick(alpha)
+    assert.deepEqual(visiblePanes(host), ['alpha'])
+    assert.equal(separators(host).length, 0)
+    await actClick(mustQuery<HTMLButtonElement>(host, '[role="tab"][data-tab-key="beta"]'))
+    assert.deepEqual(visiblePanes(host), ['beta'])
+    assert.equal(alpha.dataset.visible, 'false')
+    assert.ok(pane(host, 'alpha').inert)
+    await openMenuAndClick(button(host, 'Pane actions'), 'Move to another group…')
+    assert.deepEqual(onTransfer.mock.calls, [['beta']])
+    await actClick(mustQuery<HTMLButtonElement>(host, '[role="tab"][data-tab-key="alpha"]'))
+    assert.ok(content(host, 'alpha') === alpha)
+    assert.equal(alpha.textContent, '1')
+    await actClick(button(host, 'Add members…'))
+    assert.equal(onAdd.mock.calls.length, 1)
+    await actClick(button(host, 'Tile panes'))
+    assert.deepEqual(onMode.mock.calls, [['tiled']])
+    await openMenuAndClick(button(host, 'Pane actions'), 'Close pane')
+    assert.deepEqual(onRemove.mock.calls, [['alpha']])
+  })
+
+  test('only offers ungrouping when every member can move to a standalone tab', async () => {
+    const onDissolve = vi.fn()
+    const { host } = await mountGroup({
+      mode: 'single', onDissolve, panes: samplePanes.map((pane) => ({ ...pane, canMoveToTab: true })),
+    })
+    await openMenuAndClick(button(host, 'Tab group actions'), 'Ungroup')
+    assert.equal(onDissolve.mock.calls.length, 1)
+  })
+
+  test('mobile keeps the group name, active status and close action without desktop controls', async () => {
+    const { host, onRemove } = await mountGroup({ mode: 'single', focusedId: 'beta' }, { mobile: true })
+    assert.ok(host.textContent?.includes('Workspace pair'))
+    assert.ok(host.querySelector('[title="Working"]'))
+    assert.ok(host.querySelector('[role="tablist"]') === null)
+    assert.deepEqual(visiblePanes(host), ['beta'])
+    await openMenuAndClick(button(host, 'Tab group actions'), 'Close pane')
+    assert.deepEqual(onRemove.mock.calls, [['beta']])
+  })
+
   test('uses the localized shared switcher at narrow stage and viewport widths while preserving inactive content', async () => {
     const { host, resize, onFocusPane } = await mountGroup({ focusedId: 'beta' }, { chinese: true })
     const beta = content(host, 'beta')
@@ -311,6 +359,6 @@ describe('split group interactions', () => {
     assert.deepEqual(onMaximize.mock.calls, [[undefined]])
     assert.deepEqual(onFocusPane.mock.calls, [['gamma']])
     assert.deepEqual(visiblePanes(host), ['gamma'])
-    assert.equal(titlebar(host, 'gamma').getAttribute('draggable'), 'false')
+    assert.ok(host.querySelector('[draggable=true]') === null)
   })
 })

@@ -3,40 +3,34 @@ import { Button, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphic
 import { ArtifactPreviewSurface } from '../conversation/ArtifactPreviewSurface.js'
 import { BoundWorkbenchPane } from '../conversation/RightStageShell.js'
 import { WorkspaceFileSurface } from '../conversation/WorkspaceFileSurface.js'
-import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PreviewModeContext } from '../lib/preview-model.js'
 import { annotateRightStageFrame, canPromoteRightFrame, rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
-import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
-import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
+import type { WorkspaceGroup, SplitPane } from '../lib/split-group-model.js'
+import { useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { PageFrame, FloatedPageNotice } from './PageFrame.js'
-import { PanePicker } from './PanePicker.js'
+import { GroupDestinationPicker, PanePicker } from './PanePicker.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
-import { PaneActionsContext } from './pane-actions.js'
+import { PaneActionsContext, paneLabel } from './pane-actions.js'
 import { PaneHostContext, usePaneHost } from './pane-host.js'
 import { SplitGroupLayout } from './SplitGroupLayout.js'
+import { useDescribePages } from './use-group-tab-items.js'
 import { usePaneWorkspace, type PaneWorkspace } from './use-pane-workspace.js'
 
 const WorkspaceContext = createContext<PaneWorkspace | null>(null)
 
-function usePaneLabels(panes: readonly SplitPane[], workspace: PaneWorkspace) {
-  const conversations = useConversations()
-  const { snapshot } = useConversationBackgroundSlice()
-  const groupedUi = useGroupedUi()
-  const { locale, t } = useWebLocale()
-  const tabs = panes.map((p) => p.target)
-  const items = buildRightStageTabStripItems({
-    rightStage: { tabs, activeKey: '', mru: [] }, conversations, groupedUi, locale, t, background: snapshot.byConversation,
-    dynamicMetaByKey: new Map(tabs.flatMap((target) => {
-      const meta = workspace.metadata.get(workspace.keyOf(target))
-      return meta ? [[rightStageFrameKey(target), meta] as const] : []
-    })),
-  })
+function usePaneLabels(panes: readonly SplitPane[]) {
+  const describe = useDescribePages()
+  const items = describe(panes.map(({ target }) => target))
   return panes.map((pane, idx) => {
     const item = items[idx]!
-    return { id: pane.id, canMoveToTab: canPromoteRightFrame(pane.target), title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
+    return {
+      id: pane.id, canMoveToTab: canPromoteRightFrame(pane.target), title: item.label,
+      statusTone: item.statusTone, statusLabel: item.statusLabel, dirty: item.dirty,
+      tabIcon: item.icon, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined,
+    }
   })
 }
 
@@ -103,19 +97,32 @@ function CompanionPages({ workspace }: { workspace: PaneWorkspace }) {
   return <div hidden>{[...retained].map(([key, target]) => <CompanionPage key={key} objectKey={key} target={target} />)}</div>
 }
 
-function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneWorkspace }) {
-  const panes = usePaneLabels(group.panes, workspace)
-  const { moveSplitPaneToTab } = useStoreActions()
-  const { focus, change, paneActions, update, setRenameId } = workspace
+function GroupLayout({ group, workspace }: { group: WorkspaceGroup; workspace: PaneWorkspace }) {
+  const panes = usePaneLabels(group.panes)
+  const { moveSplitPaneToTab, dissolveGroup, closeWorkspaceTab } = useStoreActions()
+  const { focus, change, paneActions, update } = workspace
   const item = (id: string) => group.panes.find((p) => p.id === id)!
   return <SplitGroupLayout
+    mode={group.mode} canTransfer={paneActions.groups.length > 1}
+    onMode={(mode) => update(group.id, { mode, maximizedId: undefined })}
+    onReorder={(id, index) => {
+      const ordered = [...group.panes]
+      const from = ordered.findIndex((pane) => pane.id === id)
+      if (from < 0 || from === index) return
+      ordered.splice(from, 1)
+      ordered.splice(index, 0, item(id))
+      update(group.id, { panes: ordered })
+    }}
+    onTransfer={(paneId) => workspace.setJoining({ from: group.id, paneId })}
+    onDissolve={() => dissolveGroup(group.id)}
+    onCloseGroup={() => closeWorkspaceTab(`group:${group.id}`)}
     panes={panes} title={group.title} layout={group.layout} ratios={group.ratios} focusedId={group.focusedId} maximizedId={group.maximizedId}
-    onFocusPane={focus} onLayout={(layout) => update(group.id, { layout, ratios: undefined })}
+    onFocusPane={focus} onLayout={(layout) => update(group.id, { layout, ratios: undefined, maximizedId: undefined })}
     onMaximize={(id) => update(group.id, { maximizedId: id, focusedId: id ?? group.focusedId })}
     onRatios={(ratios) => update(group.id, { ratios })}
     onSwap={(a, b) => update(group.id, { panes: group.panes.map((p) => p.id === a ? item(b) : p.id === b ? item(a) : p) })}
     onAdd={() => paneActions.pick([], group.id)} onReplace={(id) => paneActions.pick([], group.id, id)}
-    onRename={() => setRenameId(group.id)} onRemove={(id) => { void change(group.id, [], id) }}
+    onRename={() => paneActions.rename(group.id)} onRemove={(id) => { void change(group.id, [], id) }}
     onMoveToTab={(id) => {
       if (moveSplitPaneToTab(id)) workspace.host.returnToPage(workspace.keyOf(item(id).target))
     }}
@@ -129,14 +136,14 @@ export function SplitGroupStage() {
   const primary = usePrimaryTarget()
   const { locale } = useWebLocale()
   if (!workspace || primary.kind !== 'group') return null
-  if (!workspace.group) return <div role="status" className="workspace-page-notice">{locale === 'zh-CN' ? '此浏览器中没有该分屏组' : 'This split group is unavailable in this browser'}</div>
+  if (!workspace.group) return <div role="status" className="workspace-page-notice">{locale === 'zh-CN' ? '此浏览器中没有该标签组' : 'This tab group is unavailable in this browser'}</div>
   return <GroupLayout key={workspace.group.id} workspace={workspace} group={workspace.group} />
 }
 
 function RenameGroup({ group, onClose, onSave }: { group: { title: string }; onClose: () => void; onSave: (name: string) => void }) {
   const { locale, t } = useWebLocale()
   const [name, setName] = useState(group.title)
-  const title = locale === 'zh-CN' ? '重命名分屏组' : 'Rename split group'
+  const title = paneLabel(locale, 'rename')
   const submit = () => { if (name.trim()) onSave(name.trim()) }
   return <ModalDialog open onClose={onClose} title={title} initialFocus="first-field" onSubmit={submit} size="sm"
     footer={<><Button variant="ghost" size="sm" onClick={onClose}>{t('common.cancel')}</Button><Button variant="primary" size="sm" disabled={!name.trim()} onClick={submit}>{t('common.save')}</Button></>}>
@@ -161,7 +168,7 @@ function FloatingPage({ page, title, icon, statusTone, workspace }: {
 }
 
 function FloatingPages({ workspace }: { workspace: PaneWorkspace }) {
-  const labels = usePaneLabels(workspace.windows, workspace)
+  const labels = usePaneLabels(workspace.windows)
   return workspace.windows.map((page, index) => <FloatingPage key={page.id} workspace={workspace} page={page} {...labels[index]!} />)
 }
 
@@ -189,7 +196,12 @@ export function WorkspacePanes({ children }: { children: ReactNode }) {
         {children}
         <CompanionPages workspace={workspace} />
         {workspace.windows.length > 0 && <FloatingPages workspace={workspace} />}
-        {picker && <PanePicker initial={picker.initial} single={!!picker.replacePaneId} onConfirm={confirmPick} onClose={() => setPicker(undefined)} />}
+        {workspace.joining && <GroupDestinationPicker groups={paneActions.groups}
+          from={'from' in workspace.joining ? workspace.joining.from : undefined}
+          onSelect={workspace.chooseDestination} onClose={() => workspace.setJoining(undefined)} />}
+        {picker && <PanePicker initial={picker.initial} single={!!picker.replacePaneId}
+          moveTabs={picker.moveTabs} adding={!!picker.groupId && !picker.replacePaneId}
+          onConfirm={confirmPick} onClose={() => setPicker(undefined)} />}
         {rename && <RenameGroup group={rename} onClose={() => setRenameId(undefined)} onSave={(title) => { update(rename.id, { title }); setRenameId(undefined) }} />}
       </WorkspaceContext.Provider>
     </PaneHostContext.Provider>

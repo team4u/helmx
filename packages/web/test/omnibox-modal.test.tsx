@@ -363,7 +363,7 @@ describe('omnibox-modal', () => {
       const bc = document.querySelector<HTMLElement>('.omnibox-row-title-line .omnibox-breadcrumb')!
       assert.deepEqual([label.getAttribute('title'), bc.textContent, getComputedStyle(label).flexGrow, getComputedStyle(bc).flexGrow, getComputedStyle(bc).textOverflow], [longTitle, longBc.join(' / '), '0', '1', 'ellipsis'])
       await act(async () => { document.querySelector('.omnibox-row-more-btn')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-      const splitItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right split'))!
+      const splitItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!
       assert.ok(splitItem.querySelector('svg.lucide-columns-2') && !splitItem.querySelector('svg.lucide-circle'))
     } finally { style.remove() }
   })

@@ -58,7 +58,7 @@ test('one split card covers all members, including those outside the four visibl
   const targets: RightStageFrame[] = [conversation, file, ...['A', 'B', 'Last'].map((artifactId) => ({ kind: 'artifact' as const, artifactId }))]
   const sections = buildOpenSections({
     ...model('c/1', 'group:g'), right: targets,
-    splitGroups: { g: { id: 'g', title: 'Review', layout: 'auto', focusedId: '0', panes: targets.map((target, index) => ({ id: String(index), target })) } },
+    splitGroups: { g: { id: 'g', title: 'Review', mode: 'tiled', layout: 'auto', focusedId: '0', panes: targets.map((target, index) => ({ id: String(index), target })) } },
   }, [])
   const cards = sections.flatMap((section) => section.cards)
   expect(cards).toHaveLength(1)
@@ -104,7 +104,7 @@ test('independent pages in floating and reading locations keep their parameters 
   const third = { ...page, params: { filter: 'third' } }
   const sections = buildOpenSections({
     ...model('group:g'), right: [first, second],
-    splitGroups: { g: { id: 'g', title: 'G', layout: 'auto', focusedId: '1', panes: [{ id: '1', target: first }] } },
+    splitGroups: { g: { id: 'g', title: 'G', mode: 'tiled', layout: 'auto', focusedId: '1', panes: [{ id: '1', target: first }] } },
     floatingPages: [{ id: '2', mode: 'floating', target: second }], readingPaneTarget: third,
   }, [])
   expect(sections.map((s) => s.label)).toEqual(['Tabs', 'Right', 'Reading'])

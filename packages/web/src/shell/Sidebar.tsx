@@ -17,6 +17,7 @@ import {
   DialogOverlay,
   DialogPortal,
   DialogTitle,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
   OverlayLayerContext,
@@ -67,7 +68,7 @@ import {
   type SidebarViewItem,
 } from './sidebar-model.js'
 import { SidebarConversationList } from './SidebarConversationList.js'
-import { HoverIconButton, SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
+import { SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
 import { RailToolsMenu } from './RailToolsMenu.js'
 import { SidebarResizeHandle } from './SidebarResizeHandle.js'
 import { SidebarViewsManager } from './SidebarViewsManager.js'
@@ -143,6 +144,24 @@ function SidebarPluginSlotMount({ hidden, onNavigateClose }: { hidden: boolean; 
   return <div ref={localRef} className="sidebar-plugin-slot" hidden={hidden} />
 }
 
+function SidebarOpenMenu({ label, onOpen }: { label: string; onOpen: () => void }) {
+  const { t } = useWebLocale()
+  return (
+    <span className="sidebar-split-action">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton variant="ghost" size="xs" tabIndex={-1} icon="more" className="sidebar-more-btn" label={t('shell.tasks.more')} />
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem icon="panel-right" onSelect={onOpen}>{label}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenu>
+    </span>
+  )
+}
+
 function ViewNavGroup({
   store, pinnedEntries = [], openSidebarTarget, onSelectView,
 }: {
@@ -166,9 +185,10 @@ function ViewNavGroup({
     const presence = resolveSidebarTargetPresence(store, (target) => matchesScreenEntryTarget(target, view.target))
     const badge = viewBadges.get(view.key) ?? null
     const viewLabel = composeSidebarBadgeLabel(view.label, badge)
+    const openSplit = () => { onSelectView?.(); store.openTarget(view.target, { split: true }) }
     const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
       (pinned) => { onSelectView?.(); openSidebarTarget(view.target, pinned ? { tabMode: 'pinned' } : undefined) },
-      () => { onSelectView?.(); store.openTarget(view.target, { split: true }) },
+      openSplit,
     )
     return (
       <div key={view.key} className={`nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
@@ -180,9 +200,7 @@ function ViewNavGroup({
           <SidebarPaneTag paneTag={presence.paneTag} />
           {badge && !badge.dot && badge.count > 0 && <Badge tone={badge.tone === 'error' ? 'err' : badge.tone} className="tabular-nums sidebar-view-badge">{sidebarBadgeCountLabel(badge.count)}</Badge>}
           {badge?.dot && <StatusLight tone={resolveSidebarBadgeStatusTone(badge)} size="sm" decorative className="sidebar-view-badge-dot" />}
-          <span className="sidebar-split-action">
-            <HoverIconButton className="split-toggle-btn sidebar-split-btn" tabIndex={-1} title={t('shell.sidebar.openInRightSplit')} icon="columns" onClick={(e) => { e.stopPropagation(); onSelectView?.(); store.openTarget(view.target, { split: true }) }} />
-          </span>
+          <SidebarOpenMenu label={t(store.primaryTarget.kind === 'group' ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')} onOpen={openSplit} />
         </span>
       </div>
     )
@@ -311,7 +329,7 @@ function ActivityRail({
             }
             const openSplit = () => { store.openTarget(entry.target, { split: true }); onNavigate?.() }
             return (
-              <Tooltip content={t('shell.sidebar.quickEntrySplitHint', { label: entryLabel })} side="right" key={entry.key}>
+              <Tooltip content={store.primaryTarget.kind === 'group' ? `${entryLabel} · ${t('shell.sidebar.openInGroup')} (Shift)` : t('shell.sidebar.quickEntrySplitHint', { label: entryLabel })} side="right" key={entry.key}>
                 <button
                   type="button"
                   className={`rail-btn rail-quick-btn${entryActive ? ' rail-btn-active' : ''}${!entryActive && matchesSplit ? ' rail-btn-split' : ''}`}
@@ -374,9 +392,10 @@ function SettingsNavGroup({
     <div ref={navKeys.containerRef} className="sidebar-group settings-nav" onFocusCapture={navKeys.onFocusCapture} onKeyDown={navKeys.onKeyDown}>
       {CENTER_TARGETS.map((key) => {
         const presence = resolveSidebarTargetPresence(store, (target) => target.kind === key)
+        const openSplit = store.primaryTarget.kind === 'group' ? undefined : () => { store.openTarget({ kind: key }, { split: true }); onNavigate?.() }
         const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
           (pinned) => { openSidebarTarget({ kind: key }, pinned ? { tabMode: 'pinned' } : undefined); onNavigate?.() },
-          () => { store.openTarget({ kind: key }, { split: true }); onNavigate?.() },
+          openSplit,
         )
         return (
           <div key={key} className={`nav-item settings-nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
@@ -386,9 +405,7 @@ function SettingsNavGroup({
             </button>
             <span className="nav-item-meta">
               <SidebarPaneTag paneTag={presence.paneTag} />
-              <span className="sidebar-split-action">
-                <HoverIconButton className="split-toggle-btn sidebar-split-btn" tabIndex={-1} title={t('shell.sidebar.openInRightSplit')} icon="columns" onClick={(e) => { e.stopPropagation(); store.openTarget({ kind: key }, { split: true }); onNavigate?.() }} />
-              </span>
+              {openSplit && <SidebarOpenMenu label={t('shell.sidebar.openInRightSplit')} onOpen={openSplit} />}
             </span>
           </div>
         )

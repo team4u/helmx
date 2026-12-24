@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
->   - **统一单层多文档标签、双舞台 `<Activity>` 保活与任务视图**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；桌面 `<WorkspaceActivityButton />` / `Alt+Shift+A` 与移动端（`<= 860px`）的标签页计数（底栏隐藏时移至顶栏）统一打开 `<TaskView />`，窄屏用 `<TabSwitcherDialog>` 在「活动」「已打开」间切换；宽屏全局活动使用命令面板的「活动」分类。右侧舞台与分屏组仍用 `<TabSwitcherDialog>` 按稳定顺序管理自身标签，窄屏 `<TabStrip variant="panel">` 默认折叠为单触发器打开同款切换器；统一右侧舞台的内联分栏与宽平板覆盖层则显式传 `collapse="never"`，标签无论多窄都保持横向直点。
+>   - **统一单层多文档标签、双舞台 `<Activity>` 保活与任务视图**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；桌面活动按钮和 `Alt+Shift+A` 进入命令面板「活动」分类，移动端底栏标签数量按钮打开 `TabSwitcherDialog`，可在「活动」与「已打开」间切换。右侧舞台与标签组仍用 `<TabSwitcherDialog>` 按稳定顺序管理自身标签，窄屏 `<TabStrip variant="panel">` 默认折叠为单触发器打开同款切换器；统一右侧舞台的内联分栏与宽平板覆盖层则显式传 `collapse="never"`，标签无论多窄都保持横向直点。
 >   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
 
 ---
@@ -126,7 +126,7 @@ flowchart LR
 
 1. **顶层工作区标签栏与齐平顶栏**：
    - 桌面端（`> 860px`）顶部 `<WorkspaceTabBar />` 横跨整个 `.helmx-main-stage` 顶部（移动端 `<= 860px` 与内联右舞台放大态自动隐藏）；下方 `.helmx-panes` 左右双栏（主舞台 `.pane-topbar` 与右侧舞台 `.right-stage-tab-bar`）均以 `46px` 单层顶栏齐平对齐；
-   - 工作区标签与各标签场景统一由 `HelmxExternalStore` 单源持有，全视口统一采用对象分级打开策略：工作对象（会话、多文档子页、总览与独立 `quickEntry` 单页应用）默认直接以 `pinned` 打开，可替换导航壳（空白待命页、5 个设置中心、视图空间单页视图与多文档应用母页）默认以同族作用域 `preview` 打开（设置中心切栏目、视图空间切单页视图、待命页换助手同族原地替换，多文档母页钻入同应用子文档原地接替且不跨插件互顶，未发草稿或 `dirty` 文档自动防顶替固定；冷启动目录到达前打开的可替换插件屏在目录就绪后自动补齐可替换状态）；调用方显式传入 `tabMode: 'preview'`（如 `Alt+↑` / `Alt+↓` 键盘扫读会话）时仅复用单一工作对象预览槽而不干扰导航壳；支持 `Alt+W` 关闭当前聚焦主标签或右侧分屏标签、侧栏设置项与视图项显式固定打开（双击 / `Mod+Click` / 中键）与分屏打开（`Shift+Click` / `Mod+Enter` / 行尾分屏按钮；`ViewNavGroup` 同步在底部「快捷栏视图」分区保留已外露视图的分屏入口，Activity Rail 外露图标同样支持 `Shift+Click` / `Mod+Enter` 分屏并标示 `.rail-btn-split`）、标签动作菜单 `···`「移至右侧分屏（`moveWorkspaceTabToRightStage`）」与最近关闭标签页恢复；桌面端 `<WorkspaceTabBar trailing>` 在右舞台空态呈现通用分屏打开器 `<SplitOpenMenu>`（与主会话顶栏「工作台」开关并存：前者任选分屏对象，后者直达工作台）、收起态呈现一键展开按钮（主标签为已加载且详情未报错的会话时不重复，恢复由该会话顶栏的「工作台」开关承担；会话仍在加载或详情加载失败时其顶栏缺席，仍由该按钮恢复）；会话顶栏「工作台」开关的悬停提示逐项显示面板计数，分屏打开器与紧凑切换器也显示各面板的计数；
+   - 桌面与横屏平板（`> 680px`）右侧面板的 `+` 复用 `<SplitOpenMenu>`，仅负责打开工作台、页面或搜索结果，保留工作台状态点。面板末尾常驻更多、最大化（内联时）和收起。锁定后显示解锁按钮。交换左右和转为平铺标签组只向满足条件的双屏开放。
    - Activity Rail 全部一级入口（对话 / 视图 / 设置与插件 `quickEntry`）及侧栏视图/设置项统一只认当前打开的 `WorkspaceTabs` MRU：有匹配的已打开标签时直接按 MRU 激活恢复其完整 `target`（含 `sp.*` 参数与设置子页签）；无匹配打开标签（含显式关闭全部标签或未固定预览标签被顶替后）时落回该入口的干净默认页，不再维护独立旁路记忆；
    - **用户可自定义的活动栏外露视图与排序（服务端持久化）**：插件 `SidebarItemSpec.quickEntry` 作为默认外露建议，用户可在「视图」侧栏内联管理态（点击视图分组头图钉按钮，或在全部视图均已外露时点击始终保留的「视图」Activity Rail 按钮一步进入）通过 `<Switch>`、拖拽及 `↑/↓` 按钮自由控制任意插件视图是否外露至 Activity Rail 及排序（按 `${pluginId}/${screenId}` 1:1 归并去重）。偏好经 `GET/PUT /api/preferences/ui` 写入服务端 `<dataDir>/config.json`（`uiPreferences.sidebarViews`），由内核内存镜像随 SSE 首帧 `snapshot.uiPreferences` 与增量 `ui_preferences.changed` 实时多端同步，前端以单飞合并队列乐观提交、失败回滚，并同步本地冷启动防闪缓存与单页 `preview` 标签自动转正。
    - **全局活动**：桌面端的 `<WorkspaceActivityButton />`、`Alt+Shift+A` 和「查看全局活动」命令打开 `<OmniboxModal initialScope="activity" />`。搜索、桌面预览、键盘导航和「平铺活动任务」沿用命令面板的原有实现。活动范围复用 [activity-model.ts](../../packages/web/src/shell/activity-model.ts) 的需处理、已完成未读、运行中分组。查看摘要不触发已读，单项标记、批量已读及失败回滚由 [use-activity-items.ts](../../packages/web/src/shell/use-activity-items.ts) 统一处理。窄屏的活动入口与底部标签切换器共用同一弹层，初始范围由入口决定。
@@ -153,9 +153,9 @@ flowchart LR
    - 桌面端 **`>= 1024px`**（`isInlineRightStageViewport()`）：右侧舞台以非模态内联分栏（`.helmx-right-pane`）与主舞台并排展示，附带可拖拽分割条与智能初始宽度（默认紧凑工作台 42% / 宽工作台、右侧会话、页面与设置中心 50%，并支持无收缩自动扩宽至 50%），并与 `ModalDockStageSlot` 保持双向互斥；
    - 窄屏 **`< 1024px`**：同一个 `RightStageShell` 无缝切换为单层 Radix 模态对话框（`.right-stage-overlay-dialog`），绝不出现双层浮层嵌套。
 2. **平级标签条（`<RightStageTabBar>`）、无损收起与同标签收起保活**：
-   - 桌面内联右舞台（`>= 1024px`）与宽平板覆盖层（`< 1024px` 且实际可用宽度 `> 680px`，即视口 `> 723px`）顶部始终挂载 `<TabStrip variant="panel" collapse="never">` 标签栏（`.right-stage-tab-bar`）供一次点击直达切换：无论分栏被拖到多窄都不折叠为下拉，空间不足时标签横向滚动、溢出按钮 `[▾ N]` 严格仅在真实横向溢出（`data-overflowing='true'`）时出现；未打开的工作台面板与视图经尾部通用分屏打开器 `<SplitOpenMenu>` 直达。工作台标签与菜单均按插件声明的 `spec.icon` 展示真实图标（内置产物为 `paperclip`，缺失时回退 `layers`），支持点击激活、双击或预览转正固定、`reconcileActiveKey` 关闭标签按 MRU 优先回到来源标签、经标签动作菜单（`···`）关闭当前/其他/右侧/全部标签；**窄分栏（容器 `<= 420px`）把「左右交换」收进 `···` 菜单**（按标签动作），锁定、放大高亮单开关（`Esc` 还原）、收起与分屏入口保持可见。分栏宽度不超过 300px 时，舞台操作另起一行，为标签留出空间；
+   - 桌面与横屏平板（`> 680px`）右侧面板的 `+` 复用 `<SplitOpenMenu>`，仅负责打开工作台、页面或搜索结果，保留工作台状态点。面板末尾常驻更多、最大化（内联时）和收起。锁定后显示解锁按钮。交换左右和转为平铺标签组只向满足条件的双屏开放。
    - **紧凑覆盖对话框（视口 `<= 723px`，覆盖层可用宽度 `<= 680px`）合并为单行页面顶栏**：不再渲染独立 `.right-stage-tab-bar`，由 `RightStageShell` 通过 `ScreenTopbarNavigationContext`（显式 `merged: true`）向当前帧自身顶栏注入前导返回/收起按钮与尾部独立 `<TabCountButton>`（`ScreenFrame`、会话头、待命页、`PreviewShell` `PaneToolbar`、工作台宿主头与中心页 `Screen` 统一消费；`ScreenTopbarTrailingContext` 旧主舞台通道在分屏仍被 `ScreenHost` 显式抑制；屏幕经 `useScreenTabHost().mergedNavigation` 判定，不得由 `leading` 节点反推）；点击 `[N]` 打开共享 `<TabSwitcherDialog>`，按稳定标签顺序列出全部已打开标签并保留 `compactSections` 次级分段（未打开工作台面板/视图）及锁定、移至主舞台、关闭其他/全部、收起等舞台动作；右侧会话标签复用主工作区状态灯规范（`error > blocked > working > background > unread`）；
-   - 桌面与平板横屏（`> 680px`）尾部显式区分四组职责：**通用分屏打开器 `<SplitOpenMenu>`（`layers`，未打开工作台面板存在计数时呈现 `accent` / `warn` 状态小圆点；聚合当前会话工作台面板、全部视图/快捷入口与总览，以及直达分屏模式 Omnibox 的「搜索并分屏打开」）**、**锁定右侧分屏（`rightLocked` / `LockRightStageButton`：开启后切换左侧主标签时保持右侧舞台整体不变，仅当新主标签与右屏唯一帧重复时临时自动折叠并在离开后恢复，持久化于 `WorkspaceSceneSnapshot.lockedRight`，清空右屏自动解锁）**、**放大/还原（`rightMaximized`，单一 `<MaximizeRightStageButton>` 开关：放大态按钮转为 `primary` 高亮并以 tooltip 标注 `Esc` 快捷键，不再另设 `[← 退出放大]` 按钮；`Esc` 仍优先还原）** 与 **`[⇥ 收起]`（`collapseRightStage` / `Mod+J` / `[工作台]`）**——收起仅设置 `rightCollapsed: true`（`rightOpen = false`），完整保留后台标签组，彻底区分于标签级 `×` 与菜单「全部关闭」；
+   - 桌面与横屏平板（`> 680px`）右侧面板的 `+` 复用 `<SplitOpenMenu>`，仅负责打开工作台、页面或搜索结果，保留工作台状态点。面板末尾常驻更多、最大化（内联时）和收起。锁定后显示解锁按钮。交换左右和转为平铺标签组只向满足条件的双屏开放。
    - **同标签收起态保活（全视口一致，收起 ≠ 关闭）**：`App` 在所有视口只挂载**一份** `RightStageShell`，右舞台帧子树常驻于同一个持久 DOM 宿主节点，仅在桌面内联分栏与窄屏覆盖对话框之间移动该节点，而不重挂 React 子树。桌面内联（`>= 1024px`）收起时 `.helmx-right-pane` 保持挂载并置 `hidden` / `inert`（移除 `.helmx-panes.has-right` 与拖拽分割条让主舞台占满 100%）；窄屏（`< 1024px`）点返回收起时对话框卸载但帧停放在隐藏的内联槽位，再次展开或跨断点（如 1120 → 980px）切换内联/覆盖都保留同一 DOM 节点、未保存草稿、保存冲突状态与滚动位置。隐藏态不遮挡、不可聚焦：激活文档帧的 `<Activity>` 保持挂载（隐藏的活动会推迟更新并断开 Radix 监听，导致残留菜单无法关闭），仅由 `hidden` 盒子隐藏；收起瞬间由 Store 订阅在提交前向舞台内打开的浮层（菜单 / Popover / 经 `FloatingLayerRegistryContext` 登记的对话框）派发 `Escape` 关闭，避免弹窗残留与焦点陷阱；紧凑覆盖层自己拥有 `Esc`（先关舞台内浮层，再关单槽预览标签，最后收起）；
    - **未保存草稿保护**：脏帧（`tabDirty` / 右舞台脏标记）永不淘汰出保活集合（`computeRightStageKeptAliveKeys` 对脏帧不计入 LRU 上限），单槽预览标签一旦变脏自动固定（`pinDirtyRightStagePreview`，插件进入编辑调用 `pinTab` 亦走同一动作），避免被下一个预览替换而丢稿；「移至主舞台」对脏帧与左右交换一样直接拒绝并提示（`shell.split.swapBlockedDirty*`）；
    - **跨主标签切换**。有未保存内容的分屏文档随所属主标签在内存中保活。再次从主屏打开同一文档时，宿主显示分屏中的草稿并提示处理。关闭所属主标签前也会显示该草稿。刷新页面仅恢复已保存的工作区布局和文档，不恢复内存中的未保存内容。
@@ -201,14 +201,16 @@ flowchart LR
 
 ---
 
-### 分屏组与任务窗口
+### 标签组与任务窗口
 
-- `#/group/<id>` 对应 `group:<id>` 标签。`WorkspaceScene` 保存成员、顺序、布局、比例、焦点和放大状态。组内只放具体页面，工作台必须绑定来源会话。组内打开分屏会添加或定位窗格。进入组时暂存锁定的右屏，离开时恢复。找不到本地组时提示用户。
+- `#/group/<id>` 对应 `group:<id>`，每组占一个工作区标签。`WorkspaceGroup` 是用户手动维护的唯一组模型。`mode` 为 `single`（单页）或 `tiled`（平铺），与布局、比例、焦点和临时放大独立保存。主标签栏多选后「编组」「平铺」按原顺序转移标签。活动、双栏平铺复用页面引用。目录和页面类型自动分类只影响切换器。组里只放具体页面，工作台必须绑定来源会话。组内打开右栏内容会添加或定位成员。
+- 标签栏右侧只放全局活动、右侧面板与专注模式。右栏 `+` 只负责打开内容，「更多」管理锁定、交换、转换。组内单页复用成员 `TabStrip`，平铺使用布局工具栏，窄屏使用数字切换器。宽窄切换只影响显示，页面实例和桌面模式保留。隐藏成员不计入可见会话。
+- 标签转移、成员转移、解散统一由工作区控制器提交，成员移动不进入最近关闭列表。解散前核对全部页面能否独立打开。伴随页面需要保留容器。成员保留原标签的右栏记忆，锁定右栏独立挂起。有未保存的工作台草稿时阻止转组。
 - `PageFrame` 在标签页、可见窗格和悬浮窗之间移动同一个编辑器。`paneObjectKey` 决定页面身份，`paneId` 确定命令目标。修改页面参数只更新该位置。文档改名时同步替换组成员、浮窗和编辑器键。关闭时按现存引用检查草稿和关闭回调。
 - `visiblePaneConversationIds` 决定哪些会话需要实时更新。`readingPaneTarget` 单独决定当前阅读对象。显示其他并排任务与任务视图里的只读摘要不会自动清掉它们的未读标记。
-- 任务视图点击条目经 [task-locations.ts](../../packages/web/src/shell/task-locations.ts) `locateTask` 复用已有实例：目标已有悬浮窗时恢复 / 激活它（专注模式下先退出专注），否则依次尝试调用方指定的标签、当前激活分屏组内的同目标窗格（聚焦窗格并取消右侧放大）、右侧舞台同目标帧、与目标同名的工作区标签、任一分屏组内的窗格，都没有才按目标类型新打开（工作台面板进右舞台，文件 / 产物以固定预览打开，其余固定为新标签）；会话卡片的摘要尾部经 `useTaskPreviewTail` 共享请求，不写入窗格详情缓存。
+- 任务视图点击条目经 [task-locations.ts](../../packages/web/src/shell/task-locations.ts) `locateTask` 复用已有实例：目标已有悬浮窗时恢复 / 激活它（专注模式下先退出专注），否则依次尝试调用方指定的标签、当前激活标签组内的同目标窗格（聚焦窗格并取消右侧放大）、右侧舞台同目标帧、与目标同名的工作区标签、任一标签组内的窗格，都没有才按目标类型新打开（工作台面板进右舞台，文件 / 产物以固定预览打开，其余固定为新标签）；会话卡片的摘要尾部经 `useTaskPreviewTail` 共享请求，不写入窗格详情缓存。
 - 窗格菜单「移到独立标签页」（`moveSplitPaneToTab`）只对可驻留主屏的目标开放（会话 / 插件页面 / 总览 / 待命页 / 设置，`workbench` / `file` / `artifact` 伴随帧不开放）：在同一批次内把目标以 `pinned` 标签打开（已有同目标标签则直接激活）并移交同一个编辑器实例，未保存草稿原样保留；组内只剩该窗格时直接以新标签替换组标签，空组不进入最近关闭列表。
-- 悬浮窗位置、尺寸和底栏状态属于当前页面运行期。它们不写入组链接。桌面同时只显示一个悬浮窗，打开另一个时原窗口自动最小化。专注模式隐藏浮窗，窄屏与移动端不提供悬浮窗，分屏组切换为单窗格浏览。
+- 悬浮窗位置、尺寸和底栏状态属于当前页面运行期。它们不写入组链接。桌面同时只显示一个悬浮窗，打开另一个时原窗口自动最小化。专注模式隐藏浮窗，窄屏与移动端不提供悬浮窗，标签组切换为单窗格浏览。
 
 ## 6. 全局导航快捷键体系
 

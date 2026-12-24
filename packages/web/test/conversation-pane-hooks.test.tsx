@@ -103,7 +103,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
             workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
             onToggleArchive={noop} onRename={() => setRenaming(true)}
-            onNewThread={noop} onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}
+            onNewThread={noop} onOpenWorkbench={noop} onRequestReset={noop} onRequestDelete={noop}
           />
         </div>
       </HostStoreProviders>
@@ -134,7 +134,7 @@ test('ConversationPaneActions：更多菜单首项「新建话题 (/new)」走 o
             workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
             onToggleArchive={noop} onRename={noop} onNewThread={() => { newThreads += 1 }}
-            onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}
+            onOpenWorkbench={noop} onRequestReset={noop} onRequestDelete={noop}
           />
         </div>
       </HostStoreProviders>

@@ -39,7 +39,7 @@ import {
   rightStageActiveAsResolvedTarget,
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
-import type { SplitGroups, SplitPane } from '../split-group-model.js'
+import type { WorkspaceGroups, SplitPane } from '../split-group-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
 import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
@@ -100,7 +100,7 @@ export interface HelmxZustandState {
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
   floatingPages: readonly (SplitPane & { mode: ModalWindowMode })[]
-  splitGroups: SplitGroups
+  splitGroups: WorkspaceGroups
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
   visiblePaneConversationIds: readonly number[]
   readingPaneTarget: ResolvedTarget | null
@@ -149,7 +149,7 @@ export function createHelmxZustandStore(options: {
   readonly initialRightMaximized?: boolean
   readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
-  readonly initialSplitGroups?: SplitGroups
+  readonly initialSplitGroups?: WorkspaceGroups
 }): HelmxZustandStore {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()

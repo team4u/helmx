@@ -76,7 +76,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 `<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`600px`，默认）、`lg`（`960px`）、`fullscreen`（铺满应用可用区域）**；需要工具条的预览/检视弹窗通过 `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />` 零双重边框集成（`.helmx-modal-toolbar > .helmx-pane-toolbar` 自动剥离外层底色、边框与多余留白）。文件 / 产物预览工具条按 `PaneToolbar` P0–P3 收纳：模式切换与大纲为 `start`，复制 / 引用 / 下载 / 插件槽 / 返回 / `[N]` 内联，次级动作（刷新文件）进「更多」菜单，文件体积不再常驻为徽标（折进标题与下载按钮 `title`），状态徽标（工作区外 / 节点 / 行范围 / 同步失败）留在 `meta` 按需退行；无工具条的弹窗（图片等）头部同样只留状态徽标；产物拖拽手柄为「引用」按钮 `draggable`。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时按能力提供下列窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
 
 - **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`；与内联 `RightStageShell` 保持双向互斥——切入内联右侧舞台时自动取消侧边停靠，点击侧边停靠时收起 `rightStack`）；
-- **悬浮窗（`floating`）**。复用 `ModalDialog` 和 `ModalWindowRegistry`，桌面端允许移动、缩放、最大化和拖到底栏。打开另一个悬浮窗时，原窗口自动最小化。窗口没有遮罩，不占右侧停靠位。窄屏与移动端不提供悬浮窗入口，需要同时看几个任务时走分屏组。
+- **悬浮窗（`floating`）**。复用 `ModalDialog` 和 `ModalWindowRegistry`，桌面端允许移动、缩放、最大化和拖到底栏。打开另一个悬浮窗时，原窗口自动最小化。窗口没有遮罩，不占右侧停靠位。窄屏与移动端不提供悬浮窗入口，需要同时看几个任务时走标签组。
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，显示标题和状态灯，支持多窗口挂起、点击恢复和桌面端向上拖出；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 

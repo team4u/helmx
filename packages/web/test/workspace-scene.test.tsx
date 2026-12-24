@@ -13,14 +13,14 @@ import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugi
 import {
   EMPTY_RIGHT_STAGE, openRightStageTab, rightStageFrameKey, type RightStageFrame,
 } from '../src/lib/right-stage-model.js'
-import type { SplitGroup } from '../src/lib/split-group-model.js'
+import type { WorkspaceGroup } from '../src/lib/split-group-model.js'
 import { groupUiContributions, type ResolvedTarget } from '../src/lib/types.js'
 import {
   formatLocationHash, formatResolvedTargetToken, formatRightFrameToken,
   parseLocationHash, parseResolvedTargetToken, parseRightFrameToken, shouldPushLocationHistory,
 } from '../src/lib/url-hash-model.js'
 import {
-  loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
+  hydrateTabRightMemoryFromScene, loadWorkspaceScene, parseWorkspaceSceneSnapshot, resolveBootSceneFromUrl, resolveHomeLandingFromScene,
   saveWorkspaceScene, serializeWorkspaceSceneSnapshot, WORKSPACE_SCENE_ADDRESS, WORKSPACE_SCENE_MAX_BYTES,
 } from '../src/lib/workspace-scene-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsCatalog } from '../src/shell/workspace-tabs-model.js'
@@ -472,7 +472,7 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
   })
 })
 
-function activeSplitGroup(store: HelmxExternalStore): SplitGroup {
+function activeSplitGroup(store: HelmxExternalStore): WorkspaceGroup {
   const target = store.getPrimaryTarget()
   assert.equal(target.kind, 'group')
   assert.ok(target.kind === 'group')
@@ -507,18 +507,193 @@ describe('Split groups in the workspace scene', () => {
         { key: 'group:b', targetToken: 'group/b', label: 'Missing' },
       ],
       splitGroups: {
-        a: { id: 'a', title: 'A', layout: 'columns', focusedId: 'invalid', maximizedId: 'nested', ratios: [1, 1], panes: [
+        a: { id: 'a', title: 'A', mode: 'single', layout: 'columns', focusedId: 'invalid', maximizedId: 'nested', ratios: [1, 1], panes: [
           { id: 'good', targetToken: 'wb@2/files' },
           { id: 'invalid', targetToken: 'wb/files' },
           { id: 'nested', targetToken: 'group/b' },
         ] },
-        orphan: { id: 'orphan', title: 'Unused', layout: 'auto', focusedId: 'c', panes: [{ id: 'c', targetToken: 'c/1' }] },
+        orphan: { id: 'orphan', title: 'Unused', mode: 'tiled', layout: 'auto', focusedId: 'c', panes: [{ id: 'c', targetToken: 'c/1' }] },
       },
     })!
     assert.deepEqual(scene.tabs, [{ key: 'group:a', targetToken: 'group/a', label: 'A' }])
     assert.deepEqual(scene.splitGroups, {
-      a: { id: 'a', title: 'A', layout: 'columns', focusedId: 'good', panes: [{ id: 'good', targetToken: 'wb@2/files' }] },
+      a: { id: 'a', title: 'A', mode: 'single', layout: 'columns', focusedId: 'good', panes: [{ id: 'good', targetToken: 'wb@2/files' }] },
     })
+  })
+
+  it('vetoes tiling and grouping when the right panel contains a dirty workbench even if hidden or locked', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      const chat = { kind: 'conversation', conversationId: 1 } as const
+      store.actions.openRightWorkbench({ conversationId: 1, tab: 'plugin:plan/panel' })
+      const frame = store.getRightStage().tabs[0]!
+      assert.equal(frame.kind, 'workbench')
+      store.setWorkspaceTabDynamicMeta(store.getRightStage().activeKey, { dirty: true }, 'split')
+      store.actions.openRightConversation(2)
+      const stage = store.getRightStage()
+      store.actions.createSplitGroup([chat, frame])
+      assert.equal(store.getPrimaryTarget().kind, 'conversation')
+      assert.deepEqual(store.getRightStage(), stage)
+      store.actions.setRightLocked(true)
+      store.actions.groupWorkspaceTabs(['c/1'], 'single')
+      assert.deepEqual(store.getState().splitGroups, {})
+      assert.deepEqual(store.getRightStage(), stage)
+    } finally { store.dispose() }
+  })
+
+  it('returns both the active and background tabs with their own right panel after grouping and reload', () => {
+    const uiState = makeUiState()
+    const store = seedAuthenticatedStore('#/c/1', { uiState })
+    try {
+      store.actions.openRightWorkbench({ conversationId: 1, tab: 'files' })
+      store.actions.openRightConversation(2)
+      store.actions.collapseRightStage()
+      const first = store.getRightStage()
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      store.actions.openRightWorkbench({ conversationId: 2, tab: 'artifacts' })
+      const second = store.getRightStage()
+      store.actions.groupWorkspaceTabs(['c/1', 'c/2'], 'single')
+      const group = activeSplitGroup(store)
+      const snapshot = loadWorkspaceScene(uiState)!
+      const restored = hydrateTabRightMemoryFromScene(snapshot)
+      assert.deepEqual(restored.get('c/1')?.stage, first)
+      assert.deepEqual(restored.get('c/2')?.stage, second)
+      store.actions.dissolveGroup(group.id)
+      assert.deepEqual(store.getRightStage(), second)
+      store.actions.activateWorkspaceTab('c/1')
+      assert.deepEqual(store.getRightStage(), first)
+      assert.ok(store.getNavSlice().rightCollapsed)
+    } finally { store.dispose() }
+  })
+
+  it('preserves the independent tab route when dissolving a background group with a stale member', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      const before = noteScreen('same.md', 'list'), current = noteScreen('same.md', 'detail')
+      assert.ok(current.kind === 'screen')
+      store.actions.createSplitGroup([before])
+      const group = activeSplitGroup(store)
+      store.actions.openTarget(current, { tabMode: 'pinned' })
+      const key = store.getWorkspaceTabs().strip.activeKey
+      store.actions.dissolveGroup(group.id)
+      assert.deepEqual(store.getPrimaryTarget(), current)
+      assert.deepEqual(store.getWorkspaceTabs().targetByKey[key], current)
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, key)
+    } finally { store.dispose() }
+  })
+
+  it('moves selected tabs in strip order, restores their position and never records transfers as closes', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      const open = (conversationId: number) => store.actions.openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
+      open(2)
+      const keys = () => store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key)
+      const before = keys()
+      const closed = store.getWorkspaceTabs().recentlyClosed
+      store.actions.groupWorkspaceTabs(['c/2', 'c/1', 'c/2'], 'single')
+      const group = activeSplitGroup(store)
+      assert.equal(group.mode, 'single')
+      assert.equal(group.focusedId, group.panes[1]!.id)
+      assert.deepEqual(group.panes.map((p) => p.target.kind === 'conversation' && p.target.conversationId), [1, 2])
+      assert.deepEqual(keys(), before.filter((key) => key !== 'c/2').map((key) => key === 'c/1' ? `group:${group.id}` : key))
+      store.actions.dissolveGroup(group.id)
+      assert.deepEqual(keys(), before)
+      assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, closed)
+      assert.deepEqual(store.getState().splitGroups, {})
+      assert.equal(store.getPrimaryTarget().kind, 'conversation')
+    } finally { store.dispose() }
+  })
+
+  it('refuses a partial selection, suspends a locked right stage and restores it on collapse', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      store.actions.openRightConversation(2)
+      store.actions.setRightLocked(true)
+      const before = store.getWorkspaceTabs()
+      store.actions.groupWorkspaceTabs(['c/1', 'missing'], 'single')
+      assert.equal(store.getWorkspaceTabs(), before)
+      store.actions.groupWorkspaceTabs(['c/1'], 'single')
+      const group = activeSplitGroup(store)
+      assert.equal(group.panes.length, 1)
+      assert.equal(store.getRightStage().tabs.length, 0)
+      store.actions.openRightConversation(2)
+      const expanded = activeSplitGroup(store)
+      assert.equal(expanded.focusedId, expanded.panes[1]!.id)
+      assert.equal(store.getRightStage().tabs.length, 0)
+      store.actions.updateSplitGroup({ ...expanded, panes: expanded.panes.slice(0, 1) })
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+      assert.equal(store.getRightStage().activeKey, 'c:2')
+      assert.equal(store.getNavSlice().rightLocked, true)
+      assert.deepEqual(store.getState().splitGroups, {})
+    } finally { store.dispose() }
+  })
+
+  it('protects a companion draft and does not close the primary editor during a move', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      const draft = noteScreen('draft.md')
+      assert.ok(draft.kind === 'screen')
+      store.actions.openTarget(draft, { split: true })
+      const key = store.getRightStage().activeKey
+      store.setWorkspaceTabDynamicMeta(key, { dirty: true }, 'split')
+      store.actions.groupWorkspaceTabs(['c/1'], 'single')
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+      assert.equal(store.getRightStage().activeKey, key)
+      assert.deepEqual(store.getState().splitGroups, {})
+      store.setWorkspaceTabDynamicMeta(key, null, 'split')
+      let closes = 0
+      store.registerWorkspaceTabCloseGuard('c/1', () => { closes++; return false }, 'primary')
+      store.actions.groupWorkspaceTabs(['c/1'], 'single')
+      const group = activeSplitGroup(store)
+      assert.equal(closes, 0)
+      store.actions.dissolveGroup(group.id)
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+    } finally { store.dispose() }
+  })
+
+  it('reuses independent and grouped references without losing focus or creating closed entries', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      const first = { kind: 'conversation', conversationId: 1 } as const
+      const second = { kind: 'conversation', conversationId: 2 } as const
+      store.actions.createSplitGroup([first, second])
+      const source = activeSplitGroup(store)
+      assert.ok(store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === 'c/1'))
+      store.actions.createSplitGroup([first])
+      const destination = activeSplitGroup(store)
+      store.actions.transferGroupPane(source.id, source.panes[0]!.id, destination.id)
+      assert.deepEqual(activeSplitGroup(store).panes, destination.panes)
+      assert.equal(store.getState().splitGroups[source.id], undefined)
+      store.actions.dissolveGroup(destination.id)
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key), ['c/1', 'c/2'])
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/1')
+      assert.deepEqual(store.getWorkspaceTabs().recentlyClosed, [])
+    } finally { store.dispose() }
+  })
+
+  it('transfers a member in one batch and keeps a lone companion hosted', () => {
+    const store = seedAuthenticatedStore('#/c/1', { uiState: makeUiState() })
+    try {
+      const report = { kind: 'artifact', artifactId: 'report' } as const
+      store.actions.groupWorkspaceTabs(['c/1'], 'single', undefined, [report])
+      const source = activeSplitGroup(store)
+      store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 2 }])
+      const destination = activeSplitGroup(store)
+      assert.equal(destination.mode, 'tiled')
+      store.actions.transferGroupPane(source.id, source.panes[0]!.id, destination.id)
+      assert.deepEqual(store.getState().splitGroups[source.id]?.panes.map((item) => item.target), [report])
+      const updated = activeSplitGroup(store)
+      assert.equal(updated.id, destination.id)
+      assert.equal(updated.panes.length, 2)
+      store.actions.dissolveGroup(source.id)
+      assert.ok(store.getState().splitGroups[source.id])
+      assert.ok(store.actions.moveSplitPaneToTab(updated.panes[0]!.id))
+      assert.equal(store.getState().splitGroups[destination.id], undefined)
+      assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/2')
+      store.actions.groupWorkspaceTabs(['c/2'], 'tiled', source.id)
+      assert.equal(activeSplitGroup(store).mode, 'single')
+      assert.equal(activeSplitGroup(store).panes.length, 2)
+    } finally { store.dispose() }
   })
 
   it('opens an independent pinned group, deduplicates document targets and updates label, count and focus', () => {
@@ -549,7 +724,7 @@ describe('Split groups in the workspace scene', () => {
       assert.equal(activeSplitGroup(store).maximizedId, group.panes[1]!.id)
       assert.equal(item()?.label, 'Inbox')
       assert.equal(item()?.title, 'Inbox')
-      assert.equal(item()?.subtitle, '2 panes')
+      assert.equal(item()?.subtitle, '2 members')
       store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
       store.actions.openTarget({ kind: 'group', groupId: group.id }, { split: true })
       store.actions.moveWorkspaceTabToRightStage(key)

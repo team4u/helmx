@@ -1,20 +1,18 @@
 import { useMemo } from 'react'
 import type { HelmxIconName, StatusLightTone, TabStripItem, TabSwitcherGroup } from '@helmx/ui'
-import { buildRightStageTabStripItems } from '../conversation/right-stage-view-model.js'
+import { useDescribePages } from './use-group-tab-items.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
-import type { SplitGroup } from '../lib/split-group-model.js'
+import { type RightStageFrame } from '../lib/right-stage-model.js'
+import type { WorkspaceGroup } from '../lib/split-group-model.js'
 import {
-  useConversationBackgroundSlice, useConversations, useGroupedUi, useHelmxSelector,
-  usePrimaryTarget, useRightStage, useRightTabMeta, useWorkspaceTabs,
+  useGroupedUi, useHelmxSelector,
+  usePrimaryTarget, useRightStage, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { HelmxZustandState } from '../lib/store/zustand-state.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import type { GlobalActivityGroup } from './activity-model.js'
 import { paneLabel, scopedRightPaneTarget, workspacePaneTarget } from './pane-actions.js'
-import { usePaneHost } from './pane-host.js'
 import { taskObjectKey } from './task-locations.js'
-import { paneObjectKey } from './pane-operations.js'
 import { resolveBackgroundTabsStatusLight, resolveWorkspaceTabTarget } from './workspace-tabs-model.js'
 
 export interface TaskCardData {
@@ -85,7 +83,7 @@ export function buildOpenSections(input: OpenTasks, groups: readonly TabSwitcher
   const tabs = workspaceTabs.strip.tabs
   const keyOf = (frame: RightStageFrame) => taskObjectKey(frame, screens)
   // Only groups referenced by the current strip own visible tasks.
-  const splitByTab = new Map<string, SplitGroup>()
+  const splitByTab = new Map<string, WorkspaceGroup>()
   for (const { key } of tabs) {
     const owner = resolveWorkspaceTabTarget(workspaceTabs, key)
     const split = owner?.kind === 'group' && splitGroups[owner.groupId]
@@ -180,15 +178,12 @@ export function useTaskSections(
   const readingPaneTarget = useHelmxSelector((state) => state.readingPaneTarget)
   const rightStage = useRightStage()
   const primary = usePrimaryTarget()
-  const conversations = useConversations()
-  const { snapshot } = useConversationBackgroundSlice()
+  const primaryConversationId = primary.kind === 'conversation' ? primary.conversationId : undefined
+  const describe = useDescribePages(primaryConversationId)
   const groupedUi = useGroupedUi()
-  const rightMeta = useRightTabMeta()
-  const { metadata } = usePaneHost()
-  const { locale, t } = useWebLocale()
+  const { locale } = useWebLocale()
   return useMemo(() => {
     if (scope === 'activity') return buildActivitySections(activityItems, activityGroups)
-    const primaryConversationId = primary.kind === 'conversation' ? primary.conversationId : undefined
     const screens = groupedUi.screens
     const zh = locale === 'zh-CN'
     return buildOpenSections({
@@ -197,20 +192,12 @@ export function useTaskSections(
       labels: {
         open: paneLabel(locale, 'openTabs'), right: paneLabel(locale, 'rightTabs'),
         floating: zh ? '浮窗' : 'Floating', minimized: zh ? '最小化' : 'Minimized',
-        reading: zh ? '阅读中' : 'Reading', split: zh ? '分屏组' : 'Split group',
+        reading: zh ? '阅读中' : 'Reading', split: zh ? '标签组' : 'Tab group',
       },
-      describe: (tabs) => buildRightStageTabStripItems({
-        rightStage: { ...rightStage, tabs }, conversations, groupedUi, primaryConversationId, locale, t,
-        background: snapshot.byConversation,
-        dynamicMetaByKey: new Map(tabs.flatMap((frame) => {
-          const key = rightStageFrameKey(frame)
-          const meta = metadata.get(paneObjectKey(frame, screens)) ?? rightMeta.get(key)
-          return meta ? [[key, meta] as const] : []
-        })),
-      }),
+      describe,
     }, groups)
   }, [
     scope, activityItems, activityGroups, workspaceTabs, splitGroups, floatingPages, readingPaneTarget, rightStage,
-    primary, conversations, snapshot, groupedUi, rightMeta, metadata, locale, t, groups,
+    primaryConversationId, describe, groupedUi, locale, groups,
   ])
 }

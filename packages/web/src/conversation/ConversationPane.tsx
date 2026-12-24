@@ -34,12 +34,11 @@ import { resolveActiveWorkbenchTab } from './workbench-model.js'
 export interface ConversationPaneProps {
   conversationId: number
   isSplit?: boolean
-  onPromoteToPrimary?: () => void
   onOpenPaneWorkbench?: () => void
   staged?: boolean
 }
 
-export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, onOpenPaneWorkbench, staged = true }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench, staged = true }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -189,7 +188,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
         onRestoreRightStage={restoreRightStage ? expandRightStage : undefined}
         moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
         onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
-        onNewThread={startNewThread} onOpenWorkbench={onOpenPaneWorkbench ?? (useGlobalWorkbench ? toggleWorkbench : undefined)} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
+        onNewThread={startNewThread} onOpenWorkbench={onOpenPaneWorkbench ?? (useGlobalWorkbench ? toggleWorkbench : undefined)}
         onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
       />
     </header>

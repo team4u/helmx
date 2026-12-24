@@ -1,7 +1,7 @@
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
 import type { GroupedUiSpecs } from '../lib/types.js'
 import { rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
-import { newPaneId, type SplitGroup, type SplitPane } from '../lib/split-group-model.js'
+import { newPaneId, type WorkspaceGroup, type SplitPane } from '../lib/split-group-model.js'
 import { targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
 export function paneObjectKey(target: RightStageFrame, screens: GroupedUiSpecs['screens']): string {
@@ -10,9 +10,9 @@ export function paneObjectKey(target: RightStageFrame, screens: GroupedUiSpecs['
 }
 
 export function changeMembers(
-  group: SplitGroup, additions: readonly RightStageFrame[], removeId: string | undefined,
+  group: WorkspaceGroup, additions: readonly RightStageFrame[], removeId: string | undefined,
   screens: GroupedUiSpecs['screens'],
-): SplitGroup {
+): WorkspaceGroup {
   const panes = [...group.panes]
   const index = removeId ? panes.findIndex((p) => p.id === removeId) : -1
   if (removeId && index < 0) return group

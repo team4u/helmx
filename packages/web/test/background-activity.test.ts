@@ -371,14 +371,14 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
 
   const singleSettings = renderSidebar(sidebarStore({ primaryTarget: { kind: 'profiles' }, rightTarget: null }))
   const singleProf = findNavRow(singleSettings, 'Profile')
-  assert.ok(singleProf.classList.contains('settings-nav-item') && singleProf.querySelector('.nav-item-meta .sidebar-split-btn') !== null)
+  assert.ok(singleProf.classList.contains('settings-nav-item') && singleProf.querySelector('.nav-item-meta .sidebar-more-btn') !== null)
   assertRowState(singleProf, { active: true, focused: false, split: false, ariaCurrent: 'page' })
 
   const splitSettings = renderSidebar(sidebarStore({ primaryTarget: { kind: 'profiles' }, rightTarget: { kind: 'models' }, focusedPanel: 'split' }))
   assertRowState(findNavRow(splitSettings, 'Profile'), { active: false, focused: false, split: true, ariaCurrent: null, tag: 'Main', tagTitle: 'Open in main view' })
   assertRowState(findNavRow(splitSettings, 'Models & credentials'), { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Split', tagTitle: 'Open in split view' })
   const skillsRow = findNavRow(splitSettings, 'Skills')
-  assert.ok(skillsRow.querySelector('.nav-item-meta .nav-pane-tag') === null && skillsRow.querySelector('.nav-item-meta .sidebar-split-btn') !== null)
+  assert.ok(skillsRow.querySelector('.nav-item-meta .nav-pane-tag') === null && skillsRow.querySelector('.nav-item-meta .sidebar-more-btn') !== null)
 
   const sameSettings = renderSidebar(sidebarStore({ primaryTarget: { kind: 'profiles' }, rightTarget: { kind: 'profiles', profileId: 'coder' }, focusedPanel: 'primary' }))
   assertRowState(findNavRow(sameSettings, 'Profile'), { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Main·Split', tagTitle: 'Open in both main and split views' })

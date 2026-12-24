@@ -3,7 +3,8 @@ import { PreviewModeContext } from '../lib/preview-model.js'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Badge, Button, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
+  Badge, Button, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
   FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
@@ -33,6 +34,7 @@ import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { usePaneHost } from '../shell/pane-host.js'
 import { paneObjectKey } from '../shell/pane-operations.js'
 import { FloatedPageNotice } from '../shell/PageFrame.js'
+import { PaneActionsContext, splitPaneTargets } from '../shell/pane-actions.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
@@ -90,13 +92,13 @@ function RightStageFrameWrapper({ active, visible, children }: { active: boolean
 function RightStageTabBar({
   rightStage, tabItems, inline, visible, rightMaximized, rightLocked, closeShortcut,
   activeConversationId, workbenchScopeConvId, primaryDirty, dirtyTabKeySet, dirtyConvIds,
-  onOpenWorkbenchTab, onSwapWithPrimary, onCloseTab, onCloseOthers, onCloseToRight, onCloseAll,
+  onOpenWorkbenchTab, onConvert, onSwapWithPrimary, onCloseTab, onCloseOthers, onCloseToRight, onCloseAll,
 }: {
   rightStage: RightStageState; tabItems: ReadonlyArray<TabStripItem>; inline: boolean; visible: boolean
   rightMaximized: boolean; rightLocked: boolean; closeShortcut?: string
   activeConversationId: number | undefined; workbenchScopeConvId: number | undefined
   primaryDirty: boolean; dirtyTabKeySet: ReadonlySet<string>; dirtyConvIds: ReadonlySet<number>
-  onOpenWorkbenchTab: (tab: string) => void; onSwapWithPrimary?: (key: string) => void
+  onOpenWorkbenchTab: (tab: string) => void; onConvert?: () => void; onSwapWithPrimary?: (key: string) => void
   onCloseTab: (key: string) => void; onCloseOthers: (keepKey: string) => void
   onCloseToRight: (pivotKey: string) => void; onCloseAll: () => void
 }) {
@@ -113,8 +115,7 @@ function RightStageTabBar({
   )
 
   const unopenedWorkbenchTabs = useMemo(() => availableWorkbenchTabs.filter((p) => !openWorkbenchTabIds.has(p.id)), [availableWorkbenchTabs, openWorkbenchTabIds])
-  // The strip never folds (`collapse="never"`), so unopened panels/views are reached through the
-  // split opener in the trailing cluster; only its status dot depends on what is still unopened.
+  // Count only unopened panels so the add button does not repeat visible tab indicators.
   const unopenedBadgeTone = useMemo<'warn' | 'accent' | undefined>(
     () => (unopenedWorkbenchTabs.some((p) => p.count > 0 && p.tone === 'warn') ? 'warn' : unopenedWorkbenchTabs.some((p) => p.count > 0) ? 'accent' : undefined),
     [unopenedWorkbenchTabs],
@@ -137,19 +138,10 @@ function RightStageTabBar({
     if (frame === undefined) return null
     const promotable = canPromoteRightFrame(frame)
     const parentInfo = resolveRightFrameParentInfo(frame, conversations)
-    const swapElig = resolveRightFrameSwapEligibility({ frame, primaryDirty, rightDirty: isFrameDirty(frame, item.key), swapSupported: onSwapWithPrimary !== undefined })
-    if (!promotable && parentInfo === undefined && !inline) return null
+    if (!promotable && parentInfo === undefined) return null
     return (
       <>
         {promotable ? <DropdownMenuItem icon="external-link" onSelect={() => { closeMenu(); actions.promoteRightTargetToPrimary(item.key) }}>{t('conv.rightStage.moveToPrimary')}</DropdownMenuItem> : null}
-        {inline ? (
-          <DropdownMenuItem
-            icon="columns" disabled={!swapElig.eligible || onSwapWithPrimary === undefined} title={resolveRightFrameSwapTooltip(swapElig, t)}
-            onSelect={() => { if (swapElig.eligible && onSwapWithPrimary !== undefined) { closeMenu(); onSwapWithPrimary(item.key) } }}
-          >
-            {t('conv.rightStage.swapWithPrimary')}
-          </DropdownMenuItem>
-        ) : null}
         {parentInfo !== undefined ? (
           <DropdownMenuItem icon="arrow-up-right" onSelect={() => { closeMenu(); actions.openTarget({ kind: 'conversation', conversationId: parentInfo.parentId }, { split: true }) }}>
             {t('conv.rightStage.openParentConversation', { id: parentInfo.parentId })}
@@ -157,11 +149,10 @@ function RightStageTabBar({
         ) : null}
       </>
     )
-  }, [conversations, frameByKey, inline, isFrameDirty, onSwapWithPrimary, actions, primaryDirty, t])
+  }, [conversations, frameByKey, actions, t])
 
   const activeFrame = frameByKey.get(rightStage.activeKey)
   const activeSwapElig = resolveRightFrameSwapEligibility({ frame: activeFrame, primaryDirty, rightDirty: isFrameDirty(activeFrame, rightStage.activeKey), swapSupported: onSwapWithPrimary !== undefined })
-  const activeSwapTooltip = resolveRightFrameSwapTooltip(activeSwapElig, t)
 
   return (
     <TabStrip
@@ -170,23 +161,41 @@ function RightStageTabBar({
       onActivate={actions.activateRightTab} onReorder={actions.reorderRightTab} onPin={actions.pinRightTab}
       onClose={onCloseTab} onCloseOthers={onCloseOthers} onCloseToRight={onCloseToRight}
       onCloseAll={onCloseAll} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
+      afterList={
+        <SplitOpenMenu
+          visible={visible} workbenchScopeConvId={workbenchScopeConvId} availableWorkbenchTabs={availableWorkbenchTabs}
+          openWorkbenchTabIds={openWorkbenchTabIds} onOpenWorkbenchTab={onOpenWorkbenchTab}
+          triggerIcon="plus" triggerLabel={t('conv.rightStage.openSplitMenu')} triggerClassName="right-stage-wb-picker-btn" badgeTone={unopenedBadgeTone}
+        />
+      }
       trailing={
         <div className="right-stage-tab-trailing">
-          <SplitOpenMenu
-            visible={visible} workbenchScopeConvId={workbenchScopeConvId} availableWorkbenchTabs={availableWorkbenchTabs}
-            openWorkbenchTabIds={openWorkbenchTabIds} onOpenWorkbenchTab={onOpenWorkbenchTab}
-            triggerIcon="layers" triggerLabel={t('conv.rightStage.openSplitMenu')} triggerClassName="right-stage-wb-picker-btn" badgeTone={unopenedBadgeTone}
-          />
-          {inline ? (
-            <Tooltip content={activeSwapTooltip} side="bottom">
-              <IconButton
-                variant="ghost" size="sm" className="right-stage-swap-btn" icon={<HelmxIcon name="columns" size={14} />}
-                aria-label={activeSwapTooltip} disabled={!activeSwapElig.eligible || onSwapWithPrimary === undefined}
-                onClick={() => { if (activeSwapElig.eligible && onSwapWithPrimary !== undefined) onSwapWithPrimary(rightStage.activeKey) }}
-              />
+          {rightLocked && <LockRightStageButton locked onToggle={actions.toggleRightLocked} />}
+          <DropdownMenu>
+            <Tooltip content={t('conv.rightStage.more')} side="bottom">
+              <DropdownMenuTrigger asChild>
+                <IconButton variant="ghost" size="sm" icon="more" className="right-stage-more-btn" aria-label={t('conv.rightStage.more')} />
+              </DropdownMenuTrigger>
             </Tooltip>
-          ) : null}
-          <LockRightStageButton locked={rightLocked} onToggle={actions.toggleRightLocked} />
+            <DropdownMenuPortal>
+              <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
+                <DropdownMenuItem icon={rightLocked ? 'pin-off' : 'pin'} onSelect={actions.toggleRightLocked}>
+                  {t(rightLocked ? 'conv.rightStage.unlockSplit' : 'conv.rightStage.lockSplit')}
+                </DropdownMenuItem>
+                {inline && (
+                  <DropdownMenuItem icon="columns" disabled={!activeSwapElig.eligible} title={resolveRightFrameSwapTooltip(activeSwapElig, t)}
+                    onSelect={() => onSwapWithPrimary?.(rightStage.activeKey)}>
+                    {t('conv.rightStage.swapWithPrimary')}
+                  </DropdownMenuItem>
+                )}
+                {onConvert && (
+                  <DropdownMenuItem icon="layout-grid" onSelect={onConvert}>
+                    {t('conv.rightStage.convert')}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenu>
           {inline ? <MaximizeRightStageButton maximized={rightMaximized} onToggle={actions.toggleRightMaximized} /> : null}
           <Tooltip content={t('conv.rightStage.collapseTitle', { shortcut: formatModShortcut('J') })} side="bottom">
             <IconButton variant="ghost" size="sm" className="right-stage-collapse-btn" icon={<HelmxIcon name="panel-right-close" size={14} />} aria-label={t('conv.rightStage.collapse')} onClick={actions.collapseRightStage} />
@@ -266,8 +275,8 @@ function BoundWorkbenchContent({ conversationId, tab, params, visible, onDirtyCh
   )
 }
 
-function RightStageConversationFrameHost({ frameKey, conversationId, isActive, onPromoteToPrimary }: {
-  frameKey: string; conversationId: number; isActive: boolean; onPromoteToPrimary: () => void
+function RightStageConversationFrameHost({ frameKey, conversationId, isActive }: {
+  frameKey: string; conversationId: number; isActive: boolean
 }): ReactNode {
   const { loadConversationDetail } = useStoreActions()
   const { placements, returnToPage } = usePaneHost()
@@ -279,7 +288,7 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
       <RightStageFrameWrapper active={isActive} visible={isActive}>
         <div className="right-stage-conv-frame">
           {floating ? <FloatedPageNotice onReturn={() => returnToPage(key)} /> :
-            <ConversationPane conversationId={conversationId} isSplit onPromoteToPrimary={onPromoteToPrimary} staged={isActive} />}
+            <ConversationPane conversationId={conversationId} isSplit staged={isActive} />}
         </div>
       </RightStageFrameWrapper>
     </ConversationDirtySinkContext.Provider>
@@ -378,6 +387,7 @@ export function RightStageShell({
   const rightMaximized = useRightMaximized()
   const rightLocked = useRightLocked()
   const workspaceTabs = useWorkspaceTabs()
+  const paneActions = useContext(PaneActionsContext)
   const conversations = useConversations()
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
@@ -526,6 +536,9 @@ export function RightStageShell({
         ),
       }
     : undefined
+  const convertTargets = inline && paneActions && isVisibleStage
+    ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, workbenchScopeConvId)
+    : []
   const stageInner = (
     <>
       {!mergedNavigation && hasLiveRightTabs ? (
@@ -536,6 +549,7 @@ export function RightStageShell({
           activeConversationId={activeConversationId} workbenchScopeConvId={workbenchScopeConvId}
           primaryDirty={primaryDirty} dirtyTabKeySet={dirtyTabKeySet} dirtyConvIds={dirtyConvIds}
           onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
+          onConvert={paneActions && convertTargets.length >= 2 ? () => paneActions.create(convertTargets) : undefined}
           onSwapWithPrimary={swapHandler}
           onCloseTab={actions.closeRightTab} onCloseOthers={actions.closeOtherRightTabs}
           onCloseToRight={actions.closeRightTabsToRight} onCloseAll={actions.closeRightStage}
@@ -547,14 +561,14 @@ export function RightStageShell({
         {inline
           ? convWindows.map((win) => {
               const key = `c:${win.conversationId}`
-              return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={win.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)} />
+              return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={win.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
             })
           : null}
         {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
           if (frame.kind === 'conversation') {
             if (inline || !keptAliveKeys.has(rightStageFrameKey(frame))) return null
             const key = rightStageFrameKey(frame)
-            return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={frame.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)} />
+            return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={frame.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} />
           }
           const key = rightStageFrameKey(frame)
           return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null

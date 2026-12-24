@@ -4,14 +4,16 @@ import { Button, DropdownMenuItem, EmptyState, HelmxIcon, List, ListRow, ModalDi
 import { resolveRightFrameIcon, resolveRightFrameLabel, resolveRightFrameTitle } from '../conversation/right-stage-view-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
-import { rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
-import { useConversations, useGroupedUi, useLocationTargets, usePlugins, useRightStage, useRightTabMeta, useWorkspaceTabs } from '../lib/store-context.js'
-import { isPaneTarget, paneFrameIdentity, paneLabel, scopedRightPaneTarget, uniquePaneTargets, workspacePaneTarget, type PaneActions } from './pane-actions.js'
+import { canPromoteRightFrame, rightStageFrameKey, type RightStageFrame } from '../lib/right-stage-model.js'
+import { useConversations, useGroupedUi, useLocationTargets, usePlugins, useRightStage, useRightTabMeta, useWorkspaceTabs, useHelmxSelector, useStoreActions } from '../lib/store-context.js'
+import { isPaneTarget, paneFrameIdentity, paneLabel, scopedRightPaneTarget, uniquePaneTargets, workspacePaneTarget, type GroupMode, type PaneActions } from './pane-actions.js'
 import { useGlobalActivity } from './use-global-activity.js'
 
 export interface PanePickerProps {
   initial: readonly RightStageFrame[]
   single: boolean
+  adding?: boolean
+  moveTabs?: GroupMode
   onConfirm: (targets: readonly RightStageFrame[]) => void
   onClose: () => void
 }
@@ -26,7 +28,7 @@ interface Candidate {
 
 const PAGE_SIZE = 60
 
-export function PanePicker({ initial, single, onConfirm, onClose }: PanePickerProps) {
+export function PanePicker({ initial, single, adding, moveTabs, onConfirm, onClose }: PanePickerProps) {
   const { locale, t } = useWebLocale()
   const workspace = useWorkspaceTabs()
   const rightStage = useRightStage()
@@ -92,23 +94,26 @@ export function PanePicker({ initial, single, onConfirm, onClose }: PanePickerPr
     if (without.length !== prev.length) return without
     return single ? [frame] : [...prev, frame]
   })
+  const ready = selection.length >= (moveTabs === 'tiled' ? 2 : 1)
   const confirm = () => {
-    if (selection.length > 0) onConfirm(selection)
+    if (ready) onConfirm(selection)
   }
-  const confirmLabel = paneLabel(locale, single ? 'replace' : 'confirm')
+  const confirmLabel = paneLabel(locale, moveTabs ? (moveTabs === 'single' ? 'group' : 'tile') : single ? 'replace' : 'confirm')
+  const title = paneLabel(locale, single ? 'replace' : adding ? 'add' : moveTabs === 'single' ? 'newGroup' : 'tile')
   const selectedLabel = locale === 'zh-CN' ? `已选 ${selection.length} 项` : `${selection.length} selected`
 
   return (
     <ModalDialog
-      open title={paneLabel(locale, single ? 'replace' : 'tile')} onClose={onClose} onSubmit={confirm}
+      open title={title} onClose={onClose} onSubmit={confirm}
       initialFocus="first-field" fullscreenOnMobile closeLabel={t('common.close')}
-      footer={<><Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button><Button variant="primary" onClick={confirm} disabled={selection.length === 0}>{confirmLabel}</Button></>}
+      footer={<><Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button><Button variant="primary" onClick={confirm} disabled={!ready}>{confirmLabel}</Button></>}
     >
       <Stack gap="sm">
         <SearchBox
           ariaLabel={paneLabel(locale, 'search')} placeholder={paneLabel(locale, 'search')} value={query}
           onChange={(value) => { setQuery(value); setLimit(PAGE_SIZE) }}
         />
+        {(moveTabs || adding) && <span>{paneLabel(locale, 'moveTabs')}</span>}
         <div className="truncate" role="status" title={selection.map((frame) => candidateByKey.get(rightStageFrameKey(frame))?.label).filter(Boolean).join(' · ')}>
           {selectedLabel}
         </div>
@@ -132,21 +137,69 @@ export function PanePicker({ initial, single, onConfirm, onClose }: PanePickerPr
   )
 }
 
-export function PaneTargetMenuItems({ actions, target, onAction, onPick }: { onPick?: PaneActions['pick']; actions: PaneActions; target: RightStageFrame; onAction: (run: () => void) => void }) {
+export function GroupMenuItems({ groupId, actions, closeMenu }: {
+  groupId: string
+  actions: PaneActions
+  closeMenu: () => void
+}) {
   const { locale } = useWebLocale()
-  return (
-    <>
-      <DropdownMenuItem icon="layout-grid" onSelect={() => onPick ? onPick([target]) : onAction(() => actions.pick([target]))}>
-        {paneLabel(locale, 'chooseTabs')}
-      </DropdownMenuItem>
-      {actions.groups.map((group) => (
-        <DropdownMenuItem key={group.id} icon="plus" onSelect={() => onAction(() => actions.add(group.id, target))}>
-          {`${paneLabel(locale, 'addTo')} ${group.title}`}
-        </DropdownMenuItem>
-      ))}
-      {actions.canFloat && <DropdownMenuItem icon="external-link" onSelect={() => onAction(() => actions.float(target))}>
-        {paneLabel(locale, 'float')}
-      </DropdownMenuItem>}
-    </>
-  )
+  const store = useStoreActions()
+  const group = useHelmxSelector((state) => state.splitGroups[groupId])
+  const canDissolve = group?.panes.every(({ target }) => canPromoteRightFrame(target))
+  return <>
+    <DropdownMenuItem icon="plus" onSelect={() => { closeMenu(); actions.pick([], groupId) }}>{paneLabel(locale, 'add')}</DropdownMenuItem>
+    <DropdownMenuItem icon="edit" onSelect={() => { closeMenu(); actions.rename(groupId) }}>{paneLabel(locale, 'rename')}</DropdownMenuItem>
+    <DropdownMenuItem icon="layers" description={canDissolve ? undefined : paneLabel(locale, 'cantDissolve')} disabled={!canDissolve} onSelect={() => { closeMenu(); store.dissolveGroup(groupId) }}>
+      {paneLabel(locale, 'dissolve')}
+    </DropdownMenuItem>
+  </>
+}
+
+export function GroupDestinationPicker({ groups, from, onSelect, onClose }: {
+  groups: PaneActions['groups']
+  from?: string
+  onSelect: (id?: string) => void
+  onClose: () => void
+}) {
+  const { locale, t } = useWebLocale()
+  const [query, setQuery] = useState('')
+  const search = query.trim().toLocaleLowerCase()
+  const matches = groups.filter(({ id, title }) => id !== from && title.toLocaleLowerCase().includes(search))
+  const title = paneLabel(locale, from ? 'transfer' : 'join')
+  return <ModalDialog open size="sm" title={title} onClose={onClose} initialFocus="first-field" closeLabel={t('common.close')}>
+    <Stack gap="sm">
+      {groups.length >= 6 && <SearchBox value={query} onChange={setQuery} ariaLabel={title} placeholder={title} />}
+      <List density="compact" label={title}>
+        {!from && <ListRow leading={<HelmxIcon name="plus" size={14} />} title={paneLabel(locale, 'newGroup')} onSelect={() => onSelect()} />}
+        {matches.map(({ id, title }) => <ListRow key={id} leading={<HelmxIcon name="folder" size={14} />} title={title} onSelect={() => onSelect(id)} />)}
+      </List>
+      {search && !matches.length && <EmptyState compact title={paneLabel(locale, 'noMatches')} />}
+    </Stack>
+  </ModalDialog>
+}
+
+export function PaneTargetMenuItems({ actions, target, tabKey, onAction, onPick }: {
+  actions: PaneActions
+  target: RightStageFrame
+  tabKey?: string
+  onAction: (run: () => void) => void
+  onPick?: PaneActions['pick']
+}) {
+  const { locale } = useWebLocale()
+  const tile = () => {
+    if (tabKey) onAction(() => actions.selectTabs([target], 'tiled'))
+    else if (onPick) onPick([target])
+    else onAction(() => actions.pick([target]))
+  }
+  return <>
+    <DropdownMenuItem icon="folder" onSelect={() => onAction(() => actions.join(target, tabKey))}>
+      {paneLabel(locale, 'join')}
+    </DropdownMenuItem>
+    <DropdownMenuItem icon="layout-grid" onSelect={tile}>
+      {paneLabel(locale, tabKey ? 'moveTile' : 'chooseTabs')}
+    </DropdownMenuItem>
+    {actions.canFloat && <DropdownMenuItem icon="picture-in-picture-2" onSelect={() => onAction(() => actions.float(target))}>
+      {paneLabel(locale, 'float')}
+    </DropdownMenuItem>}
+  </>
 }
