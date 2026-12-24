@@ -12,6 +12,7 @@ const { withStoreRoot } = await import('./helpers/host-store.js')
 const { TaskView } = await import('../src/shell/TaskView.js')
 const { PanePicker } = await import('../src/shell/PanePicker.js')
 const { PaneActionsContext, isPaneTarget } = await import('../src/shell/pane-actions.js')
+const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { SplitOpenMenu } = await import('../src/shell/SplitOpenMenu.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
@@ -197,7 +198,7 @@ test('canceling a preselected picker returns to the same task view and preserves
   } finally { store.dispose(); media.restore() }
 })
 
-test('the split opener and command palette both offer pane actions with the current target', async () => {
+test('the opener adds content and the desktop panel menu converts the active pair', async () => {
   const actions = makePaneActions(), onClose = vi.fn()
   const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1)] })
   try {
@@ -205,18 +206,21 @@ test('the split opener and command palette both offer pane actions with the curr
       <PaneActionsContext.Provider value={actions}><SplitOpenMenu triggerLabel="Open menu" /></PaneActionsContext.Provider>
     ), async ({ rerender }) => {
       await openMenu(mustQuery(document, 'button[aria-label="Open menu"]'))
-      await actClick(menuItem('Tile multiple tabs…'))
-      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
+      const menu = mustQuery(document, '[role="menu"]')
+      assert.match(menu.textContent ?? '', /Pages/)
+      assert.doesNotMatch(menu.textContent ?? '', /Tile|floating|group/i)
+      await actKey(menu, 'Escape')
       await act(async () => { store.actions.openFilePreview({ conversationId: 1, path: file.path, startLine: file.startLine, mode: 'pinned' }) })
-      await openMenu(mustQuery(document, 'button[aria-label="Open menu"]'))
-      await actClick(menuItem('Open in floating window'))
-      assert.deepEqual(actions.float.mock.calls, [[file]])
+      await rerender(<PaneActionsContext.Provider value={actions}><RightStageShell inline activeConversationId={1} renderTargetPane={() => null} /></PaneActionsContext.Provider>)
+      await openMenu(mustQuery(document, '.right-stage-more-btn'))
+      await actClick(menuItem('Convert to a tiled tab group'))
+      assert.deepEqual(actions.create.mock.calls, [[[conversation(1), file]]])
 
       await rerender(<PaneActionsContext.Provider value={actions}><OmniboxModal initialScope="commands" onClose={onClose} /></PaneActionsContext.Provider>)
       const search = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
       await actType(search, 'choose panes to tile')
       await actKey(search, 'Enter')
-      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]], [[conversation(1)]]])
+      assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
       assert.equal(onClose.mock.calls.length, 1)
     }, { tooltip: true })
   } finally { store.dispose() }

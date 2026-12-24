@@ -78,6 +78,7 @@
 .right-stage-body .pane-topbar .pane-title { font-size: 12.5px; font-weight: 500; line-height: 1.4; color: var(--fg-secondary); }
 .right-stage-body .pane-topbar > .pane-title-group > svg { display: none; }
 .helmx-tab-strip.right-stage-tab-bar { --tab-strip-h: 46px; --tab-strip-bg: var(--bg); padding: 0 8px 0 6px; }
+.right-stage-tab-bar .helmx-tab-strip-list { flex: 0 1 auto; }
 .right-stage-tab-bar .helmx-tab-strip-trigger { padding: 0 12px; }
 .right-stage-tab-bar .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger { padding-right: 4px; }
 .right-stage-tab-bar .helmx-tab-strip-item:has(.helmx-tab-strip-trigger:focus-visible)::after { inset: 7px 1px; }
@@ -85,10 +86,7 @@
 .right-stage-wb-picker-btn { position: relative; flex-shrink: 0; }
 .right-stage-wb-picker-btn[data-badge-tone]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); border: 1.5px solid var(--tab-strip-bg, var(--bg)); box-sizing: content-box; pointer-events: none; }
 .right-stage-wb-picker-btn[data-badge-tone='warn']::after { background: var(--warn); }
-/* Narrow split: swap with primary moves into the strip `···` menu (per-tab action); lock, maximize,
-   collapse and the split opener stay. Tabs themselves never fold (`TabStrip collapse="never"`). */
 @container (max-width: 420px) {
-  .helmx-tab-strip.right-stage-tab-bar .right-stage-swap-btn { display: none; }
   .right-stage-tab-bar .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger { gap: 4px; padding: 0 2px 0 6px; }
   .right-stage-tab-bar .helmx-tab-strip-close { margin-right: 2px; }
   .right-stage-tab-bar[data-multi-tabs] .helmx-tab-strip-item { min-width: min(80px, 100%); }
@@ -96,7 +94,7 @@
 /* At the split's narrowest drag positions, reserve row one for tabs and their menus. */
 @container (max-width: 300px) {
   .helmx-tab-strip.right-stage-tab-bar { flex-wrap: wrap; height: auto; }
-  .right-stage-tab-bar .helmx-tab-strip-list { min-height: 36px; flex-basis: 0; }
+  .right-stage-tab-bar .helmx-tab-strip-list { min-height: 36px; flex: 1 1 0; }
   .right-stage-tab-bar .helmx-tab-strip-end { display: contents; }
   .right-stage-tab-bar .helmx-tab-strip-menu-btn { align-self: center; }
   .right-stage-tab-bar .helmx-tab-strip-trailing { flex-basis: 100%; justify-content: flex-end; padding-bottom: 4px; margin: 0; }

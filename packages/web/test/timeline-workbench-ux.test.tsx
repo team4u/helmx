@@ -233,13 +233,9 @@ describe('timeline-workbench-ux', () => {
     assert.equal(baseStore.zustand.getState().locationTargets.rightCollapsed, true)
     assert.ok(baseStore.getRightStage().tabs.length > 0)
 
-    await ui.render(baseStore, e(ConversationPane, { conversationId: 42, isSplit: true, onPromoteToPrimary: () => {} }))
+    await ui.render(baseStore, e(ConversationPane, { conversationId: 42, isSplit: true }))
     assert.ok(ui.host.querySelector('.right-conv-surface-bar') === null && ui.host.querySelector('.split-close-btn') === null)
     const actionsEl = ui.host.querySelector('.pane-actions')!
-    const children = [...actionsEl.children]
-    const promoteIdx = children.findIndex((el) => el.classList.contains('right-stage-promote-btn') || el.querySelector('.right-stage-promote-btn') !== null)
-    const moreIdx = children.findIndex((el) => el.classList.contains('pane-more-menu'))
-    assert.ok(promoteIdx >= 0 && moreIdx > promoteIdx)
     assert.ok([...actionsEl.querySelectorAll('button[aria-label]')].every((b) => b.getAttribute('aria-label') !== 'Workbench'))
 
     // 父会话回退；分叉来源只保留在标题浮层（含 en/zh-CN、已删除源有无 entryId）
@@ -510,9 +506,9 @@ describe('timeline-workbench-ux', () => {
       assert.ok(tabTexts.some((t) => t?.includes('Artifacts')) && !tabTexts.some((t) => /MEMORY/i.test(t ?? '')))
       assert.ok(ui.host.querySelector('.right-stage-tab-trailing .right-stage-collapse-btn') !== null)
 
-      const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-trailing .right-stage-wb-picker-btn')!
-      assert.ok(!pickerBtn.querySelector('.right-stage-wb-picker-label') && !pickerBtn.querySelector('svg.lucide-chevron-down') && pickerBtn.querySelector('svg.lucide-layers') !== null)
-      assert.equal(pickerBtn.getAttribute('aria-label'), 'Open in right panel')
+      const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-bar .right-stage-wb-picker-btn')!
+      assert.ok(!pickerBtn.querySelector('.right-stage-wb-picker-label') && !pickerBtn.querySelector('svg.lucide-chevron-down') && pickerBtn.querySelector('svg.lucide-plus') !== null)
+      assert.equal(pickerBtn.getAttribute('aria-label'), 'Add to right panel')
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), null)
       assert.ok(ui.host.querySelector('.right-stage-tab-bar [role="tab"] svg.lucide-paperclip') !== null)
 
@@ -740,7 +736,7 @@ describe('timeline-workbench-ux', () => {
       await waitForCondition(() => ui.host.querySelector('.right-stage-wb-picker-btn')?.getAttribute('data-badge-tone') === 'warn')
       const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
       assert.ok(!pickerBtn.querySelector('.right-stage-wb-picker-label') && !pickerBtn.querySelector('svg.lucide-chevron-down'))
-      assert.equal(pickerBtn.getAttribute('aria-label'), 'Open in right panel')
+      assert.equal(pickerBtn.getAttribute('aria-label'), 'Add to right panel')
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'warn')
 
       // 标签条永不折叠为紧凑切换器（collapse="never"）：未打开的工作台面板经分屏打开器直达，图标与计数徽标保持

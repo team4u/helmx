@@ -8,6 +8,7 @@ import type { ResolvedTarget } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { getPluginDescription, pluginErrorStageLabel } from './plugin-card-model.js'
+import { PluginScreenActions } from './PluginCard.js'
 import { isPluginFailed } from './plugin-center-model.js'
 import { formatInstalledAt, isInstallSourceSubmittable, pluginSourceBadgeLabel, pluginSourceDisplayText } from './plugin-package-model.js'
 import { PluginDoctorChecks, PluginSourceInput } from './PluginDoctorChecks.js'
@@ -108,13 +109,13 @@ export function PluginDetailDialog({
                   ))}
                 </Stack>
                 <Stack direction="horizontal" gap="xs" align="center" justify="end" wrap className="plugin-dialog-screen-actions">
-                  {primaryScreen && actions && (
-                    <>
-                      <Button size="sm" icon="play" title={pluginScreens.length > 1 ? t('plugins.drawer.openMainViewMultiTitle', { screenId: primaryScreen.screenId, count: pluginScreens.length }) : t('plugins.drawer.openMainViewTitle')}
-                        onClick={() => actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId })}>{t('common.openView')}</Button>
-                      <Button size="sm" icon="columns" className="split-toggle-btn plugin-dialog-split-btn" title={t('plugins.drawer.openSplitTitle')}
-                        onClick={() => actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId }, { split: true })}>{t('plugins.drawer.openSplit')}</Button>
-                    </>
+                  {primaryScreen && (
+                    <PluginScreenActions
+                      screen={primaryScreen}
+                      title={pluginScreens.length > 1
+                        ? t('plugins.drawer.openMainViewMultiTitle', { screenId: primaryScreen.screenId, count: pluginScreens.length })
+                        : t('plugins.drawer.openMainViewTitle')}
+                    />
                   )}
                   <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy} onClick={() => void ops.handleToggle(plugin, !plugin.enabled)}>
                     {t(plugin.enabled ? 'plugins.drawer.disablePlugin' : 'plugins.drawer.enablePlugin')}

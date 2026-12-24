@@ -102,7 +102,7 @@ test('rightLocked keeps right stage across primary switches, auto-collapses on d
   assert.deepEqual(s2.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
 })
 
-test('Sidebar outer split entries: Activity Rail Shift+Click & Mod+Enter, rail-btn-split, pinned Views, and Settings split buttons', async () => {
+test('Sidebar outer split entries: Activity Rail Shift+Click & Mod+Enter, rail-btn-split, pinned Views, and Settings menus', async () => {
   const store = makeStore({ locale: 'zh-CN' })
   await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
     const termRailBtn = container.querySelector<HTMLButtonElement>('.activity-rail-quick .rail-quick-btn[aria-label="终端"]')!
@@ -117,15 +117,31 @@ test('Sidebar outer split entries: Activity Rail Shift+Click & Mod+Enter, rail-b
 
     await act(async () => { store.actions.closeRightStage(); store.actions.openTarget(TRIGGERS_TARGET) })
     await flushMicrotasks()
-    await actClick(container.querySelector<HTMLButtonElement>('[data-testid="sidebar-pinned-views-section"] .sidebar-split-btn')!)
+    await openMenuAndClick(container.querySelector('[data-testid="sidebar-pinned-views-section"] .sidebar-more-btn'), '在右侧打开')
     assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
     await act(async () => { store.actions.closeRightStage(); store.actions.openTarget({ kind: 'profiles' }) })
     await flushMicrotasks()
-    const settingsSplitBtns = container.querySelectorAll<HTMLButtonElement>('.settings-nav .sidebar-split-btn')
-    assert.equal(settingsSplitBtns.length, 5)
-    await actClick(settingsSplitBtns[1]!)
+    const settingsMenus = container.querySelectorAll<HTMLButtonElement>('.settings-nav .sidebar-more-btn')
+    assert.equal(settingsMenus.length, 5)
+    await openMenuAndClick(settingsMenus[1], '在右侧打开')
     assert.deepEqual(store.getRightTarget(), { kind: 'models' })
+  })
+})
+
+test('Shift-clicking a quick entry adds a screen to the active group', async () => {
+  const store = makeStore({ locale: 'en' })
+  store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 1 }])
+  const primary = store.getPrimaryTarget()
+  assert.ok(primary.kind === 'group')
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ container }) => {
+    const terminal = container.querySelector<HTMLButtonElement>('.activity-rail-quick .rail-quick-btn[aria-label="Terminals"]')!
+    await actClick(terminal, { shiftKey: true })
+    assert.deepEqual(store.getPrimaryTarget(), primary)
+    assert.deepEqual(store.getState().splitGroups[primary.groupId]?.panes.map((pane) => pane.target), [
+      { kind: 'conversation', conversationId: 1 }, TERMINAL_TARGET,
+    ])
+    assert.equal(store.getRightOpen(), false)
   })
 })
 
@@ -142,9 +158,8 @@ test('WorkspaceTabBar SplitOpenMenu, RightStageShell Lock, Mod+J split-mode Omni
     assert.ok(store.getRightOpen())
     assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
+    await openMenuAndClick(container.querySelector('.right-stage-more-btn'), 'Lock right panel')
     const lockBtn = container.querySelector<HTMLButtonElement>('.right-stage-lock-btn')!
-    assert.equal(lockBtn.getAttribute('aria-pressed'), 'false')
-    await actClick(lockBtn)
     assert.ok(store.getNavSlice().rightLocked && lockBtn.getAttribute('aria-pressed') === 'true')
 
     await act(async () => { store.actions.collapseRightStage() })
