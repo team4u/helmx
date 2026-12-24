@@ -4,7 +4,7 @@ import type { QualifiedUiSpec } from '../lib/types.js'
 
 type Screens = ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
 
-export function resolveMiniTaskPreview(target: RightStageFrame, screens: Screens) {
+export function resolveTaskPreview(target: RightStageFrame, screens: Screens) {
   if (target.kind !== 'screen' && target.kind !== 'workbench') return undefined
   for (const { pluginId, spec } of screens) {
     const preview = spec.activityPreview
@@ -20,11 +20,7 @@ export function resolveMiniTaskPreview(target: RightStageFrame, screens: Screens
   return undefined
 }
 
-export function supportsMiniTask(target: RightStageFrame, screens: Screens): boolean {
-  return target.kind === 'conversation' || resolveMiniTaskPreview(target, screens) !== undefined
-}
-
-export function miniTaskToolProgress(live: ConversationLive | undefined) {
+export function taskToolProgress(live: ConversationLive | undefined) {
   if (!live?.tools.length) return undefined
   const finished = live.tools.filter((tool) => tool.status === 'done' || tool.status === 'error').length
   return { finished, observed: live.tools.length }
