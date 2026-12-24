@@ -14,19 +14,21 @@ import { focusedPaneShortcutScope } from '../pane-shortcuts.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
-  activeRightConversationId,
   annotateRightStageFrame,
   activeRightStageFrame,
   activeRightWorkbenchTab,
+  bindRightWorkbenchFrames,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
   isDuplicateOfPrimaryTarget,
+  normalizeRightFrameParams,
   normalizeWorkbenchTab,
   pinRightStageTab,
   reorderRightStageTab,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
   replaceRightStageTab,
+  resolveRightWorkbenchConversationId,
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   rightStagePlacementAfterDroppingFrames,
@@ -103,18 +105,6 @@ export function createStoreNavActions(
   let entryLookup: NavSlice['highlightedEntry'] = null
 
   const patchNav = (patch: Partial<NavSlice>): void => store.patchNav(patch)
-
-  const resolveActiveStageConversationId = (): number | undefined => {
-    const nav = store.getNavSlice()
-    const focused = resolveFocusedPanel(nav.focusedPanel, nav.rightOpen)
-    const active = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, focused, nav.rightOpen)
-    if (active.kind === 'conversation') return active.conversationId
-    if (!nav.rightOpen) return undefined
-    const rightConv = activeRightConversationId(nav.rightStage)
-    if (rightConv !== undefined) return rightConv
-    const fallback = focused === 'split' ? nav.primaryTarget : nav.rightTarget
-    return fallback?.kind === 'conversation' ? fallback.conversationId : undefined
-  }
 
   /** `anchor` carries a conversation entry deep link that resolved to the already-primary conversation: the live target adopts it so the hash stays shareable. */
   const primaryRevealPatch = (nav: NavSlice, shouldFocus: boolean, anchor?: { target: ResolvedTarget; highlightedEntry: NavSlice['highlightedEntry'] }): Partial<NavSlice> => {
@@ -236,27 +226,21 @@ export function createStoreNavActions(
 
     openRightWorkbench: (opts) => {
       const nav = store.getNavSlice()
-      const active = activeRightStageFrame(nav.rightStage)
+      const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
+      const active = nav.rightOpen ? activeRightStageFrame(nav.rightStage) : undefined
+      const conversationId = opts?.conversationId ?? resolveRightWorkbenchConversationId(active, primaryId)
+      if (conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return
       const tab = normalizeWorkbenchTab(opts?.tab ?? activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab)
-      const underlyingConvId = nav.rightOpen ? activeRightConversationId(nav.rightStage) : undefined
-      const frameConvId = opts?.conversationId !== undefined
-        ? (underlyingConvId === undefined && opts.conversationId === resolveActiveStageConversationId() ? undefined : opts.conversationId)
-        : (underlyingConvId ?? (active?.kind === 'workbench' ? active.conversationId : undefined))
-      const baseFrame: Extract<RightStageFrame, { kind: 'workbench' }> = {
-        kind: 'workbench',
-        ...(frameConvId !== undefined ? { conversationId: frameConvId } : {}),
-        tab,
-      }
-      const existing = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(baseFrame))
-      const preservedParams = opts?.params === undefined && existing?.kind === 'workbench' ? existing.params : undefined
-      const nextFrame: RightStageFrame = preservedParams !== undefined ? { ...baseFrame, params: preservedParams } : baseFrame
-      const nextParams = opts?.params !== undefined
-        ? { tab, ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}), params: Object.freeze({ ...opts.params }) }
-        : null
+      const stage = bindRightWorkbenchFrames(nav.rightStage, primaryId)
+      const baseFrame = { kind: 'workbench', conversationId, tab } as const
+      const existing = stage.tabs.find((frame) => rightStageFrameKey(frame) === rightStageFrameKey(baseFrame))
+      const params = opts?.params !== undefined ? normalizeRightFrameParams(opts.params) : existing?.kind === 'workbench' ? existing.params : undefined
+      const nextFrame = params !== undefined ? { ...baseFrame, params } : baseFrame
+      const nextParams = opts?.params !== undefined && params !== undefined ? { tab, conversationId, params: Object.freeze(params) } : null
       const dismissPreview = isDocumentModal(nav.activeModal)
       if (dismissPreview) handOffDocument()
       patchNav({
-        rightStage: tabs.openRightFrame(nav.rightStage, nextFrame, 'pinned'),
+        rightStage: tabs.openRightFrame(stage, nextFrame, 'pinned'),
         rightCollapsed: false,
         focusedPanel: 'split',
         workbenchTab: tab,
@@ -344,7 +328,9 @@ export function createStoreNavActions(
     setRightLocked: (locked) => {
       const nav = store.getNavSlice()
       const next = locked && nav.rightStage.tabs.length > 0
-      if (next !== nav.rightLocked) patchNav({ rightLocked: next })
+      if (next === nav.rightLocked) return
+      const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
+      patchNav({ rightLocked: next, ...(next ? { rightStage: bindRightWorkbenchFrames(nav.rightStage, primaryId) } : {}) })
     },
     toggleRightLocked: () => publicNavActions.setRightLocked(!store.getNavSlice().rightLocked),
 
@@ -465,8 +451,10 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const activeRight = activeRightStageFrame(nav.rightStage)
       if (opts?.split && activeRight?.kind === 'workbench') {
+        const rightStage = replaceRightFrameParams(nav.rightStage, applyRouteParamsPatch(activeRight, validEntries))
+        if (rightStage === nav.rightStage) return
         if (opts.push) store.pendingHistoryMode = 'push'
-        patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, applyRouteParamsPatch(activeRight, validEntries)) })
+        patchNav({ rightStage })
         return
       }
       const currentTarget = opts?.split

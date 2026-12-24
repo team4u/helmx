@@ -5,8 +5,11 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
   useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
-  useProfilesSlice, useRightOpen, useStoreActions,
+  useFocusMode, useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
 } from '../lib/store-context.js'
+import { activeRightStageFrame, findRightWorkbenchFrame, findRightWorkbenchReturnKey } from '../lib/right-stage-model.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
@@ -32,10 +35,11 @@ export interface ConversationPaneProps {
   conversationId: number
   isSplit?: boolean
   onPromoteToPrimary?: () => void
+  onOpenPaneWorkbench?: () => void
   staged?: boolean
 }
 
-export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, staged = true }: ConversationPaneProps) {
+export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, onOpenPaneWorkbench, staged = true }: ConversationPaneProps) {
   const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -45,10 +49,13 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
   const detailError = useLoadError(`conversation:${conversationId}`)
   const rightOpen = useRightOpen()
-  const hasRightTabs = useHelmxSelector((s) => s.nav.rightStage.tabs.length > 0)
+  const rightStage = useRightStage()
+  const primaryConversationId = useHelmxSelector((s) => s.nav.primaryTarget.kind === 'conversation' ? s.nav.primaryTarget.conversationId : undefined)
+  const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const focusMode = useFocusMode()
   const { profiles } = useProfilesSlice()
   const workbenchTab = useHelmxSelector((s) => s.workbench.workbenchTab)
-  const { loadConversationDetail, openTarget, openRightWorkbench, collapseRightStage, expandRightStage, pushNotice } = useStoreActions()
+  const { loadConversationDetail, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage, pushNotice } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
   const hostNavigation = useScreenTopbarNavigation()
@@ -145,11 +152,21 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const profile = profiles.find((p) => p.id === conversation.profileId)
   const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
 
-  const openWorkbench = (): void => {
-    if (isSplit) return
-    if (rightOpen) { collapseRightStage(); return }
-    if (hasRightTabs) { expandRightStage(); return }
-    openRightWorkbench({ tab: resolveActiveWorkbenchTab(workbenchTab, workbenchTabs), conversationId })
+  const useGlobalWorkbench = onOpenPaneWorkbench === undefined && !isSplit
+  const workbenchFrame = useGlobalWorkbench
+    ? findRightWorkbenchFrame(rightStage, conversationId, primaryConversationId, workbenchTabs.map((tab) => tab.id))
+    : undefined
+  const activeFrame = useGlobalWorkbench && rightOpen ? activeRightStageFrame(rightStage) : undefined
+  const workbenchActive = activeFrame?.kind === 'workbench' && (activeFrame.conversationId ?? primaryConversationId) === conversationId
+  const restoreRightStage = useGlobalWorkbench && (mobile || focusMode) && !rightOpen && rightStage.tabs.length > 0
+  const toggleWorkbench = (): void => {
+    if (workbenchActive) {
+      const returnKey = findRightWorkbenchReturnKey(rightStage, conversationId, primaryConversationId)
+      if (returnKey !== undefined) activateRightTab(returnKey)
+      else collapseRightStage()
+      return
+    }
+    openRightWorkbench({ tab: workbenchFrame?.tab ?? resolveActiveWorkbenchTab(workbenchTab, workbenchTabs), conversationId })
   }
 
   const header = (
@@ -168,10 +185,11 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
         compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
         archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
         outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
-        workbench={{ tabs: workbenchTabs, active: !isSplit && rightOpen }}
+        workbench={{ tabs: workbenchTabs, active: useGlobalWorkbench ? workbenchActive : undefined }}
+        onRestoreRightStage={restoreRightStage ? expandRightStage : undefined}
         moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
         onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
-        onNewThread={startNewThread} onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
+        onNewThread={startNewThread} onOpenWorkbench={onOpenPaneWorkbench ?? (useGlobalWorkbench ? toggleWorkbench : undefined)} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
         onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
       />
     </header>

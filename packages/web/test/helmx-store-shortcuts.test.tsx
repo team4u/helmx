@@ -11,7 +11,6 @@ import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation,
 import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
   formatModShiftShortcut,
-  formatModShortcut,
   getStoredSidebarCollapsed,
   hasAnyOpenOverlay,
   hasBlockingAlertDialog,
@@ -565,7 +564,7 @@ describe('helmx-store-shortcuts', () => {
     await act(async () => { newTopicButtons[1]!.focus() })
     assert.ok((document.body.querySelector('.helmx-tooltip-content')?.textContent ?? '').includes(formatModShiftShortcut('O')))
     assert.ok(primaryPane.querySelector('.conversation-topbar button[aria-label="New topic"]') === null)
-    assert.ok(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title.includes(formatModShortcut('J')))
+    assert.doesNotMatch(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title ?? '', /\bJ\b/)
     assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
 
     // Ctrl+; and Mod+I routing when right workbench is focused, plus claimable Mod+I when maximized

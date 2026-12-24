@@ -76,7 +76,7 @@ export function normalizeWorkbenchTab(tab: string | undefined): string {
   return trimmed !== '' && isValidRightTabToken(trimmed) ? trimmed : DEFAULT_WORKBENCH_TAB
 }
 
-function normalizeFrameParams(raw: Record<string, string> | undefined): Record<string, string> | undefined {
+export function normalizeRightFrameParams(raw: Readonly<Record<string, unknown>> | undefined): Record<string, string> | undefined {
   if (!raw) return undefined
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(raw)) {
@@ -85,7 +85,7 @@ function normalizeFrameParams(raw: Record<string, string> | undefined): Record<s
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-const paramsEq = (a?: Record<string, string>, b?: Record<string, string>): boolean => {
+export const rightFrameParamsEqual = (a?: Record<string, string>, b?: Record<string, string>): boolean => {
   const ka = a ? Object.keys(a) : []
   const kb = b ? Object.keys(b) : []
   return ka.length === kb.length && ka.every((k) => a![k] === b?.[k])
@@ -98,7 +98,7 @@ export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFram
   }
   if (frame.kind === 'workbench') {
     const conversationId = posInt(frame.conversationId)
-    const params = normalizeFrameParams(frame.params)
+    const params = normalizeRightFrameParams(frame.params)
     return {
       kind: 'workbench',
       ...(conversationId !== undefined ? { conversationId } : {}),
@@ -201,7 +201,7 @@ export function isSameRightStageFrame(a: RightStageFrame, b: RightStageFrame): b
   // Same frame identity but a different entry anchor is a different location (the hash carries `?entry=`).
   if (na.kind === 'conversation' && nb.kind === 'conversation') return na.entryId === nb.entryId
   if (na.kind === 'workbench' && nb.kind === 'workbench') {
-    return na.conversationId === nb.conversationId && na.tab === nb.tab && paramsEq(na.params, nb.params)
+    return na.conversationId === nb.conversationId && na.tab === nb.tab && rightFrameParamsEqual(na.params, nb.params)
   }
   if (na.kind === 'file' && nb.kind === 'file') {
     return na.conversationId === nb.conversationId && na.path === nb.path && na.startLine === nb.startLine && na.endLine === nb.endLine
@@ -499,8 +499,50 @@ export const activeRightWorkbenchTab = (stage: RightStageState): string | undefi
 export const isActiveRightWorkbench = (stage: RightStageState): boolean =>
   activeRightStageFrame(stage)?.kind === 'workbench'
 
-export function resolveRightWorkbenchConversationId(frame: RightStageFrame, primaryId?: number): number | undefined {
-  return 'conversationId' in frame && frame.conversationId !== undefined ? frame.conversationId : primaryId
+export function resolveRightWorkbenchConversationId(frame: RightStageFrame | undefined, primaryId?: number): number | undefined {
+  return frame && 'conversationId' in frame ? (frame.conversationId ?? primaryId) : primaryId
+}
+
+/** The primary-relative short link has a concrete owner before its stage can follow other tabs. */
+export function bindRightWorkbenchFrames(stage: RightStageState, conversationId: number | undefined): RightStageState {
+  if (conversationId === undefined) return stage
+  const keys = new Map<string, string>()
+  const frames = new Map<string, RightStageFrame>()
+  for (const frame of stage.tabs) {
+    const key = rightStageFrameKey(frame)
+    const bound = frame.kind === 'workbench' && frame.conversationId === undefined ? { ...frame, conversationId } : frame
+    const boundKey = rightStageFrameKey(bound)
+    if (boundKey !== key) keys.set(key, boundKey)
+    if (!frames.has(boundKey) || key === stage.activeKey) frames.set(boundKey, bound)
+  }
+  if (keys.size === 0) return stage
+  const remap = (key: string): string => keys.get(key) ?? key
+  return makeState([...frames.values()], remap(stage.activeKey), normalizeTabMru(stage.mru.map(remap), new Set(frames.keys())), stage.previewKey === undefined ? undefined : remap(stage.previewKey))
+}
+
+export function collectOpenWorkbenchTabs(stage: RightStageState, conversationId: number | undefined, primaryId?: number): Set<string> {
+  const tabs = new Set<string>()
+  if (conversationId === undefined) return tabs
+  for (const frame of stage.tabs) {
+    if (frame.kind === 'workbench' && (frame.conversationId ?? primaryId) === conversationId) tabs.add(frame.tab)
+  }
+  return tabs
+}
+
+export function findRightWorkbenchFrame(
+  stage: RightStageState, conversationId: number, primaryId: number | undefined, availableTabs: ReadonlyArray<string>,
+): Extract<RightStageFrame, { kind: 'workbench' }> | undefined {
+  const frames = new Map(stage.tabs.flatMap((frame) =>
+    frame.kind === 'workbench' && (frame.conversationId ?? primaryId) === conversationId && availableTabs.includes(frame.tab)
+      ? [[rightStageFrameKey(frame), frame] as const] : [],
+  ))
+  const key = stage.mru.find((candidate) => frames.has(candidate))
+  return frames.get(stage.activeKey) ?? (key === undefined ? frames.values().next().value : frames.get(key))
+}
+
+export function findRightWorkbenchReturnKey(stage: RightStageState, conversationId: number, primaryId?: number): string | undefined {
+  const otherKeys = stage.tabs.filter((frame) => frame.kind !== 'workbench' || (frame.conversationId ?? primaryId) !== conversationId).map(rightStageFrameKey)
+  return stage.mru.find((key) => otherKeys.includes(key)) ?? otherKeys[0]
 }
 
 export function collectRightStageConversationIds(stage: RightStageState): number[] {

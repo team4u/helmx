@@ -360,6 +360,24 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     assert.equal(storeTabB.getWorkspaceTabs().recentlyClosed[0]?.key, 'c/2')
     storeTabB.dispose()
 
+    // A locked stage keeps its workbench source and parameters when a third conversation becomes primary and after reload.
+    const lockedLocal = createMemoryUiStateStorage(), lockedSession = createMemoryUiStateStorage()
+    const lockedWriter = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(lockedLocal, lockedSession) })
+    lockedWriter.actions.openRightConversation(2)
+    lockedWriter.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 1, params: { file: 'README.md' } })
+    lockedWriter.actions.setRightLocked(true)
+    lockedWriter.actions.openTarget({ kind: 'overview' })
+    const lockedHash = formatLocationHash(lockedWriter.getLocationState())
+    assert.match(lockedHash, /right=wb%401%2Fartifacts&ssp.file=README.md/)
+    lockedWriter.dispose()
+    const lockedReload = seedAuthenticatedStore(lockedHash, { uiState: makeUiState(lockedLocal, lockedSession) })
+    assert.equal(lockedReload.getNavSlice().rightLocked, true)
+    assert.deepEqual(lockedReload.getRightStage().tabs, [
+      { kind: 'conversation', conversationId: 2 },
+      { kind: 'workbench', conversationId: 1, tab: 'artifacts', params: { file: 'README.md' } },
+    ])
+    lockedReload.dispose()
+
     // Cold boot #/ (desktop, StrictMode double-mount, narrow, archived fallback)
     const bootLocal = createMemoryUiStateStorage(), bootSession = createMemoryUiStateStorage()
     const writer = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(bootLocal, bootSession) })
@@ -368,20 +386,20 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     const desktopBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true })
     desktopBoot.settleHomeLanding()
     assert.deepEqual(desktopBoot.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    assert.ok(desktopBoot.getNavSlice().rightStage.activeKey === 'wb:primary:artifacts' && !desktopBoot.getNavSlice().rightCollapsed)
+    assert.ok(desktopBoot.getNavSlice().rightStage.activeKey === 'wb:1:artifacts' && !desktopBoot.getNavSlice().rightCollapsed)
     assert.equal(desktopBoot.pendingHistoryMode, 'replace')
     desktopBoot.dispose()
 
     const strictBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true })
     strictBoot.dispose(); strictBoot.settleHomeLanding()
     assert.deepEqual(strictBoot.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    assert.equal(strictBoot.getNavSlice().rightStage.activeKey, 'wb:primary:artifacts')
+    assert.equal(strictBoot.getNavSlice().rightStage.activeKey, 'wb:1:artifacts')
     strictBoot.dispose()
 
     setViewportWidth(768)
     const narrowBoot = seedAuthenticatedStore('#/', { uiState: makeUiState(bootLocal, bootSession), needsHomeLanding: true })
     narrowBoot.settleHomeLanding()
-    assert.ok(narrowBoot.getNavSlice().rightStage.activeKey === 'wb:primary:artifacts' && narrowBoot.getNavSlice().rightCollapsed)
+    assert.ok(narrowBoot.getNavSlice().rightStage.activeKey === 'wb:1:artifacts' && narrowBoot.getNavSlice().rightCollapsed)
     narrowBoot.dispose()
     setViewportWidth(1280)
 

@@ -5,7 +5,8 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
-import { actClick, actKey, actType, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
+import { RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../src/lib/types.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   doAndSettle, mockViewportWidth, mount, mountReal, navHash, observed, originalMatchMedia,
@@ -120,8 +121,8 @@ describe('conversation-right-stage-nav', () => {
     assert.deepEqual([storeHandle!.rightOpen, storeHandle!.rightCollapsed, observed?.rightStage.tabs], [false, true, [{ kind: 'conversation', conversationId: 1 }]])
   })
 
-  test('窄屏工作台的标题和模型浮层在覆盖层内交互，收起时随工作台关闭', async () => {
-    mockViewportWidth(false)
+  test('窄屏工作台的标题和模型浮层在覆盖层内交互，收起后可直接恢复原页', async () => {
+    mockMatchMedia((query) => query === `(max-width: ${RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH}px)` || query === `(max-width: ${SPLIT_NARROW_MAX_WIDTH}px)`)
     await mountReal('#/c/1?right=c/11')
     await waitForCondition(() => q('.right-stage-overlay-dialog .composer-model-button') !== null)
     const dialog = q('.right-stage-overlay-dialog')!
@@ -147,7 +148,7 @@ describe('conversation-right-stage-nav', () => {
     await waitForCondition(() => q('.right-stage-overlay-dialog') === null)
     const parked = q('.composer-model-popover')
     assert.ok(parked === null || parked.closest('.right-stage-shell[hidden]') !== null)
-    await actClick(q('.helmx-primary-pane .conv-workbench-btn')!)
+    await actClick(q('.helmx-primary-pane .conv-right-stage-restore-btn')!)
     await waitForCondition(() => q('.right-stage-overlay-dialog .composer-model-button') !== null)
     assert.ok(q('.composer-model-popover') === null)
   })
