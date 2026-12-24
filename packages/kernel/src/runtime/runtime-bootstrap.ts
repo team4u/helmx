@@ -74,7 +74,6 @@ export interface BootstrappedKernelContext {
   harness: Harness
   registry: Registry
   platform: PlatformServices
-  externalSkillRoots: readonly string[]
   modelsInstance: Models
   modelsStore: ModelsStore
   apiKeyCache: Record<string, string>
@@ -225,7 +224,6 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       harness,
       registry,
       platform,
-      externalSkillRoots,
       modelsInstance,
       modelsStore,
       apiKeyCache,

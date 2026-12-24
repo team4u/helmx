@@ -21,7 +21,7 @@ import {
   type TextLineReader,
   type WatchTarget,
 } from '@earendil-works/pi-durable/env'
-import { HelmxError, type EnvExecOutputEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
+import { HelmxError, type BoundedFileReadResult, type ScopedFileReadOptions, type EnvExecOutputEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
 import { ExecOutputHub } from './exec-output.js'
 
 export interface NodeRpcResolver {
@@ -216,6 +216,9 @@ export class RemoteExecutionEnv implements ExecutionEnv {
   }
   readTextFile(path: string, context: Context): Promise<Result<string, FileError>> {
     return this.#call((r) => r.envReadTextFile({ path, cwd: this.cwd }), context, path)
+  }
+  readScopedFile(path: string, options: ScopedFileReadOptions, context: Context): Promise<Result<BoundedFileReadResult, FileError>> {
+    return this.#call((r) => r.envReadScopedFile({ path, ...options }), context, path)
   }
   readTextLines(path: string, options: { maxLines?: number } | undefined, context: Context): Promise<Result<string[], FileError>> {
     return this.#call((r) => r.envReadTextLines({ path, maxLines: options?.maxLines, cwd: this.cwd }), context, path)

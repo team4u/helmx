@@ -1,13 +1,13 @@
-import type { SkillSummary } from '@helmx/protocol/browser'
+import type { SkillScopeTarget, SkillSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi } from '../lib/api.js'
 import type { SkillScope } from './skill-scope-model.js'
 
 export interface ScopedSkillTransport {
-  listCatalog(scope: { nodeId: string; cwd?: string }): Promise<unknown>
-  readFile(id: string, path?: string, opts?: { nodeId?: string; cwd?: string }): Promise<unknown>
+  listCatalog(scope: SkillScopeTarget): Promise<unknown>
+  readFile(id: string, path?: string, opts?: SkillScopeTarget): Promise<unknown>
 }
-export interface ScopedSkillCatalog { skills: SkillSummary[]; shadowedNodeSkillIds: string[]; nodeUnavailable?: string }
+export interface ScopedSkillCatalog { skills: SkillSummary[]; shadowedNodeSkillIds: string[]; shadowedHubSkillIds?: string[]; nodeUnavailable?: string }
 
 const DEFAULT_TRANSPORT: ScopedSkillTransport = {
   listCatalog: (scope) => assetsApi.getScopedSkillCatalog(scope),
@@ -24,10 +24,12 @@ function parseSkillSummaryEntry(raw: unknown, index: number, t: WebMessageTransl
   if (!Array.isArray(r.references) || r.references.some((ref) => typeof ref !== 'string')) throw catalogError(t, t('skills.scopeApi.skillRefsInvalid', { index }))
   if (r.managedByPlugin !== undefined && typeof r.managedByPlugin !== 'string') throw catalogError(t, t('skills.scopeApi.skillPluginInvalid', { index }))
   if (r.source !== undefined && (typeof r.source !== 'string' || !SKILL_SOURCE_VALUES.has(r.source))) throw catalogError(t, t('skills.scopeApi.skillSourceInvalid', { index }))
+  if (r.sourceRoot !== undefined && typeof r.sourceRoot !== 'string') throw catalogError(t, t('skills.scopeApi.skillSourceInvalid', { index }))
   if (r.description !== undefined && typeof r.description !== 'string') throw catalogError(t, t('skills.scopeApi.skillDescInvalid', { index }))
   return {
     id: r.id, name: r.name, references: r.references as string[],
     ...(r.managedByPlugin !== undefined ? { managedByPlugin: r.managedByPlugin } : {}),
+    ...(r.sourceRoot !== undefined ? { sourceRoot: r.sourceRoot } : {}),
     ...(r.source !== undefined ? { source: r.source as SkillSummary['source'] } : {}),
     ...(r.description !== undefined ? { description: r.description } : {}),
   }
@@ -40,11 +42,15 @@ export function parseSkillCatalogResult(raw: unknown, t: WebMessageTranslator): 
   if (r.cwd !== undefined && (typeof r.cwd !== 'string' || r.cwd.trim() === '')) throw catalogError(t, t('skills.scopeApi.cwdInvalid'))
   if (!Array.isArray(r.skills)) throw catalogError(t, t('skills.scopeApi.skillsArrayRequired'))
   const skills = r.skills.map((entry, index) => parseSkillSummaryEntry(entry, index, t))
-  if (r.shadowedNodeSkillIds !== undefined && (!Array.isArray(r.shadowedNodeSkillIds) || r.shadowedNodeSkillIds.some((id) => typeof id !== 'string'))) {
-    throw catalogError(t, t('skills.scopeApi.shadowedInvalid'))
+  for (const key of ['shadowedNodeSkillIds', 'shadowedHubSkillIds'] as const) {
+    const ids = r[key]
+    if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string'))) {
+      throw catalogError(t, t('skills.scopeApi.shadowedInvalid', { field: key }))
+    }
   }
   if (r.nodeUnavailable !== undefined && typeof r.nodeUnavailable !== 'string') throw catalogError(t, t('skills.scopeApi.nodeUnavailableInvalid'))
   return {
+    ...(r.shadowedHubSkillIds !== undefined ? { shadowedHubSkillIds: r.shadowedHubSkillIds as string[] } : {}),
     skills, shadowedNodeSkillIds: (r.shadowedNodeSkillIds as string[] | undefined) ?? [],
     ...(r.nodeUnavailable !== undefined ? { nodeUnavailable: r.nodeUnavailable } : {}),
   }
@@ -57,8 +63,9 @@ export function parseSkillReadResult(raw: unknown, t: WebMessageTranslator): { t
   return { text }
 }
 
-const scopeOpts = (scope: SkillScope) => ({ nodeId: scope.nodeId, ...(scope.cwd ? { cwd: scope.cwd } : {}) })
+export const skillScopeTarget = ({ nodeId, cwd, conversationId }: SkillScope): SkillScopeTarget =>
+  conversationId !== undefined ? { conversationId } : { nodeId, ...(cwd ? { cwd } : {}) }
 export const fetchScopedSkillCatalog = (scope: SkillScope, t: WebMessageTranslator, transport: Pick<ScopedSkillTransport, 'listCatalog'> = DEFAULT_TRANSPORT): Promise<ScopedSkillCatalog> =>
-  transport.listCatalog(scopeOpts(scope)).then((raw) => parseSkillCatalogResult(raw, t))
+  transport.listCatalog(skillScopeTarget(scope)).then((raw) => parseSkillCatalogResult(raw, t))
 export const readScopedSkillFile = (scope: SkillScope, skillId: string, path: string | undefined, t: WebMessageTranslator, transport: Pick<ScopedSkillTransport, 'readFile'> = DEFAULT_TRANSPORT): Promise<{ text: string }> =>
-  transport.readFile(skillId, path || undefined, scopeOpts(scope)).then((raw) => parseSkillReadResult(raw, t))
+  transport.readFile(skillId, path || undefined, skillScopeTarget(scope)).then((raw) => parseSkillReadResult(raw, t))

@@ -227,6 +227,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     })),
   }),
   skillKitRecord: TB.strictObj({
+    conversationId: TB.opt(Type.Integer({ minimum: 1, maximum: MAX_SAFE_INT })),
     nodeId: TB.opt(TB.nodeId),
     cwd: TB.optNonEmpty,
     remove: TB.optBool,

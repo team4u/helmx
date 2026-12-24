@@ -25,14 +25,13 @@ test('skills list/read scoping: global, --current, --node, --node+--cwd, local g
   const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
     'GET /api/skills': () => ({ body: [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }] }),
     'GET /api/skills/demo': () => ({ body: { text: 'hub skill' } }),
-    'GET /api/conversations/42?limit=1': () => ({ body: { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' } }),
-    'GET /api/conversations/5?limit=1': () => ({ body: { id: 5, title: 'local chat', cwd: '/home/me/proj' } }),
-    'GET /api/conversations/7?limit=1': () => ({ body: { id: 7, title: 'bare', cwd: '' } }),
+    'GET /api/skills/scoped/catalog?conversationId=42': () => ({ body: catalogOverride }),
+    'GET /api/skills/scoped/catalog?conversationId=5': () => ({ body: { ...CATALOG_OK, cwd: '/home/me/proj' } }),
+    'GET /api/skills/scoped/catalog?conversationId=7': () => ({ body: { ...CATALOG_OK, cwd: undefined } }),
     'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: catalogOverride }),
-    'GET /api/skills/scoped/catalog?nodeId=local&cwd=%2Fhome%2Fme%2Fproj': () => ({ body: CATALOG_OK }),
     'GET /api/skills/scoped/catalog?nodeId=node-a': () => ({ body: catalogNodeOnly }),
     'GET /api/skills/node-shared?nodeId=node-a': () => ({ body: { text: '# node machine manual' } }),
-    'GET /api/skills/deploy?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: readOverride }),
+    'GET /api/skills/deploy?conversationId=42': () => ({ body: readOverride }),
     'GET /api/skills/deploy?path=refs%2Frunbook.md&nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: { text: 'runbook content' } }),
   })
   const cur = (id: string) => ({ extraEnv: { HELMX_CONVERSATION_ID: id } })
@@ -44,12 +43,12 @@ test('skills list/read scoping: global, --current, --node, --node+--cwd, local g
   assert.ok((await ok(['skills', 'read', 'demo'], cur('42'))).out.startsWith('hub skill'))
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)
 
-  // --current resolves conversation (nodeId, cwd) and defaults missing nodeId to local
+  // --current resolves the scope server-side, using the conversation profile.
   assert.deepEqual(await json(['skills', 'list', '--current'], cur('42')), CATALOG_OK)
-  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['node-a', '/srv/work'])
+  assert.equal(lastParams().get('conversationId'), '42')
 
   await json(['skills', 'list', '--current'], cur('5'))
-  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['local', '/home/me/proj'])
+  assert.equal(lastParams().get('conversationId'), '5')
 
   // --node+--cwd never attaches conversationId; --node standalone works
   await json(['skills', 'list', '--node', 'node-a', '--cwd', '/srv/work'], cur('9'))
@@ -64,7 +63,7 @@ test('skills list/read scoping: global, --current, --node, --node+--cwd, local g
 
   // scoped read with --current and --path
   assert.ok((await ok(['skills', 'read', 'deploy', '--current'], cur('42'))).out.startsWith('# node skill manual'))
-  assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd')], ['node-a', '/srv/work'])
+  assert.equal(lastParams().get('conversationId'), '42')
 
   assert.deepEqual(await json(['skills', 'read', 'deploy', '--path', 'refs/runbook.md', '--node', 'node-a', '--cwd', '/srv/work']), { text: 'runbook content' })
   assert.deepEqual([lastParams().get('nodeId'), lastParams().get('cwd'), lastParams().get('path')], ['node-a', '/srv/work', 'refs/runbook.md'])
@@ -73,7 +72,7 @@ test('skills list/read scoping: global, --current, --node, --node+--cwd, local g
   catalogOverride = { ...CATALOG_OK, nodeUnavailable: 'node node-a is offline' }
   assertMatches((await ok(['skills', 'list', '--current'], cur('42'))).out, [
     'scope: node=local cwd=/srv/work', 'deploy',
-    'node skills shadowed by same-name Hub/agents versions: demo',
+    'skill entries shadowed by higher-priority sources: demo',
     'node skill library unavailable: node node-a is offline',
   ])
 
@@ -83,10 +82,8 @@ test('skills list/read scoping: global, --current, --node, --node+--cwd, local g
   readOverride = { text: 42 }
   await fail(['skills', 'read', 'deploy', '--current'], 'invalid_response', cur('42'))
 
-  // conversation without cwd
-  const hitsBeforeNoCwd = hub.hits.length
-  await fail(['skills', 'list', '--current'], 'conversation_without_cwd', cur('7'))
-  assert.equal(hub.hits.slice(hitsBeforeNoCwd).filter((h) => h.path.includes('/api/skills/')).length, 0)
+  assert.equal((await json(['skills', 'list', '--current'], cur('7')) as { cwd?: string }).cwd, undefined)
+  assert.equal(lastParams().get('conversationId'), '7')
 
   // local guards (zero Hub requests)
   const hitsBeforeLocal = hub.hits.length

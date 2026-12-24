@@ -162,8 +162,12 @@ test('skill-scope-model & skill-scope-api: options, target/scope normalization, 
   assert.deepEqual([skillCenterTarget(undefined), skillCenterTarget('local'), skillCenterTarget('local', { skillId: 'x' }), skillCenterTarget('code2'), skillCenterTarget('code2', { skillId: 'x' })], [
     { kind: 'skills' }, { kind: 'skills' }, { kind: 'skills', skillId: 'x' }, { kind: 'skills', nodeId: 'code2' }, { kind: 'skills', skillId: 'x', nodeId: 'code2' },
   ])
-  assert.deepEqual([conversationSkillScope({ cwd: '/w' }), conversationSkillScope({ nodeId: 'remote', cwd: '/w' }), conversationSkillScope({ nodeId: 'remote', cwd: '' }), conversationSkillScope({ cwd: '' })], [
-    { nodeId: 'local', cwd: '/w' }, { nodeId: 'remote', cwd: '/w' }, { nodeId: 'remote' }, undefined,
+  assert.deepEqual([
+    conversationSkillScope({ id: 1, cwd: '/w' }), conversationSkillScope({ id: 2, nodeId: 'remote', cwd: '/w' }),
+    conversationSkillScope({ id: 3, nodeId: 'remote', cwd: '' }), conversationSkillScope({ id: 4, cwd: '' }),
+  ], [
+    { nodeId: 'local', cwd: '/w', conversationId: 1 }, { nodeId: 'remote', cwd: '/w', conversationId: 2 },
+    { nodeId: 'remote', conversationId: 3 }, { nodeId: 'local', conversationId: 4 },
   ])
   assert.deepEqual([
     standbySkillScope({ envCustomized: true, envNodeId: '', envCwd: '/draft' }, { nodeId: 'remote', cwd: '/profile' }),
@@ -197,7 +201,7 @@ test('skill-scope-model & skill-scope-api: options, target/scope normalization, 
 
   const calls: Array<Record<string, unknown>> = []
   const transport = {
-    listCatalog: async (scope: { nodeId: string; cwd?: string }) => { calls.push({ kind: 'catalog', scope }); return { nodeId: 'remote-1', skills: [], shadowedNodeSkillIds: [] } },
+    listCatalog: async (scope: { nodeId?: string; cwd?: string; conversationId?: number }) => { calls.push({ kind: 'catalog', scope }); return { nodeId: 'remote-1', skills: [], shadowedNodeSkillIds: [] } },
     readFile: async (id: string, path?: string, opts?: { nodeId?: string; cwd?: string }) => { calls.push({ kind: 'read', id, ...(path !== undefined ? { path } : {}), ...(opts !== undefined ? { opts } : {}) }); return { text: '# SKILL' } },
   }
   assert.deepEqual(await fetchScopedSkillCatalog({ nodeId: 'remote-1' }, enT, transport), { skills: [], shadowedNodeSkillIds: [] })

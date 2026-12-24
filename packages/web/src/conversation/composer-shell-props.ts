@@ -331,7 +331,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
     disabled: locked ?? false,
   })
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
-  const scopedSkillCatalog = useScopedSkillCatalog(input.skillScope, t)
+  const scopedSkillCatalog = useScopedSkillCatalog(input.skillScope, t, input.profile?.restrictToCwd === true ? 1 : 0)
   const availableSkills = useMemo(
     () => slashMenuSkillsWithScope(input.profile, skills, enabledPluginIds, scopedSkillCatalog.catalog?.skills),
     [input.profile, skills, enabledPluginIds, scopedSkillCatalog.catalog],

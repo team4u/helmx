@@ -41,7 +41,7 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
     resetHappyDom()
   })
 
-  it('renders Hub skill content, switches reference files, and loads conversation-scoped (nodeId, cwd) node skill', async () => {
+  it('renders Hub skill content, switches reference files, and loads conversation-scoped node skill', async () => {
     const readCalls: Array<{ id: string; path?: string | undefined; opts?: unknown }> = []
     const hubSkill = makeSkill({ id: 'helmx-cli', name: 'Helmx CLI', references: ['references/guide.md'], managedByPlugin: 'builtin:workflow' })
     const { host } = await mountModal(
@@ -65,9 +65,9 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
     await waitForCondition(() => Boolean(host.querySelector('.skill-reader-doc')?.textContent?.includes('Detailed steps.')))
     assert.deepEqual(readCalls[1], { id: 'helmx-cli', path: 'references/guide.md' })
 
-    // Conversation-scoped (nodeId, cwd) merged catalog & node skill read
+    // Conversation-scoped merged catalog & node skill read
     const conv = makeConversation(12, { nodeId: 'gpu-node', cwd: '/srv/project' })
-    const catalogCalls: Array<{ nodeId: string; cwd?: string }> = []
+    const catalogCalls: Array<{ conversationId?: number }> = []
     const scopedReads: Array<{ id: string; path?: string | undefined; opts?: unknown }> = []
     const scoped = await mountModal(
       {
@@ -75,7 +75,7 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
         catalogTransport: {
           listCatalog: async (scope) => {
             catalogCalls.push(scope)
-            return { nodeId: 'gpu-node', cwd: '/srv/project', skills: [makeSkill({ id: 'repo-local-skill', name: 'Repo Local Skill', source: 'node' })], shadowedNodeSkillIds: [] }
+            return { nodeId: 'gpu-node', cwd: '/srv/project', skills: [makeSkill({ id: 'repo-local-skill', name: 'Repo Local Skill', source: 'node', sourceRoot: '/srv/project/.agents/skills' })], shadowedNodeSkillIds: [] }
           },
         },
         readTransport: {
@@ -88,10 +88,22 @@ describe('SkillPreviewModal & right-split navigation helpers', () => {
       { conversations: [conv] },
     )
     await waitForCondition(() => Boolean(scoped.host.querySelector('.skill-reader-doc')?.textContent?.includes('From gpu-node repo.')))
-    assert.deepEqual(catalogCalls, [{ nodeId: 'gpu-node', cwd: '/srv/project' }])
-    assert.deepEqual(scopedReads, [{ id: 'repo-local-skill', path: undefined, opts: { nodeId: 'gpu-node', cwd: '/srv/project' } }])
-    assert.ok(scoped.host.querySelector('.skill-preview-modal-provenance')?.textContent?.includes('gpu-node'))
+    assert.deepEqual([...catalogCalls], [{ conversationId: 12 }])
+    assert.deepEqual(scopedReads, [{ id: 'repo-local-skill', path: undefined, opts: { conversationId: 12 } }])
+    assert.ok(scoped.host.querySelector('.skill-preview-modal-provenance')?.textContent?.includes('gpu-node · /srv/project/.agents/skills'))
     assert.ok(!scoped.host.textContent?.includes('Open in Skills Center'))
+
+    const local = await mountModal({
+      skillId: 'helmx-cli', conversationId: 13, inline: true, onClose: () => {},
+      catalogTransport: {
+        listCatalog: async (scope) => {
+          catalogCalls.push(scope)
+          return { nodeId: 'local', skills: [], shadowedNodeSkillIds: [] }
+        },
+      },
+    }, { conversations: [makeConversation(13, { cwd: '' })], skills: [hubSkill] })
+    await waitForCondition(() => Boolean(local.host.querySelector('[role="alert"]')?.textContent?.includes('helmx-cli')))
+    assert.deepEqual(catalogCalls.at(-1), { conversationId: 13 })
   })
 
   it('renders honest error Callout when skill or conversation is missing (no silent fallback)', async () => {

@@ -16,6 +16,7 @@ import {
 } from './types.js'
 
 const NON_EMPTY = SCHEMA_PRIMITIVES.nonEmptyString
+const CONVERSATION_ID = s.optional(SCHEMA_PRIMITIVES.safePositiveInt)
 const SKILL_Q_FILTER = s.optional(s.string({
   minLength: 1,
   description: 'Optional case-insensitive whitespace-tokenized AND filter matching id, name, description, source, or managedByPlugin',
@@ -27,11 +28,12 @@ const SKILL_SUMMARY_SCHEMA = s.object({
   references: s.array(s.string()),
   managedByPlugin: s.optional(s.string()),
   source: s.optional(s.enum(['data', 'agents', 'node'] as const)),
+  sourceRoot: s.optional(s.string()),
 })
 
 export const SKILL_KITS_STATUS_OPERATION = defineCoreOp('skills.kits_status', {
   description: 'Scan visible skills for helmx/kit.json companion kits and return baseline reconciliation diffs, plugin status, and 3-way conflict payloads',
-  inputSchema: s.object({ nodeId: s.optional(CORE_NODE_ID_SCHEMA), cwd: s.optional(NON_EMPTY) }),
+  inputSchema: s.object({ nodeId: s.optional(CORE_NODE_ID_SCHEMA), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID }),
   outputSchema: s.object({ kits: s.array(s.anyObject()) }),
   http: { methodNotAllowed: true },
   cli: { command: ['skills', 'kits'], description: 'List discovered companion skill kits (helmx/kit.json) and their profile/template/plugin sync status (GET /api/skills/kits)' },
@@ -71,21 +73,22 @@ export const SKILL_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('skills.catalog', {
-    description: 'List merged skill catalog for an explicit target node and optional workspace cwd (Hub > Hub agents > node machine > workspace; supports optional keyword filter q)',
-    inputSchema: s.object({ nodeId: NON_EMPTY, cwd: s.optional(NON_EMPTY), q: SKILL_Q_FILTER }),
+    description: 'List merged skills by conversation or by explicit node and optional cwd (Hub > Hub agents > node machine > project; supports keyword filter q)',
+    inputSchema: s.object({ nodeId: s.optional(NON_EMPTY), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID, q: SKILL_Q_FILTER }),
     outputSchema: s.object({
       nodeId: s.string(),
       cwd: s.optional(s.string()),
       skills: s.array(SKILL_SUMMARY_SCHEMA),
       shadowedNodeSkillIds: s.array(s.string()),
+      shadowedHubSkillIds: s.optional(s.array(s.string())),
       nodeUnavailable: s.optional(s.string()),
     }),
     cli: { command: ['skills', 'list'], sharedCommand: true },
     action: { idempotent: true },
   }),
   defineCoreOp('skills.read', {
-    description: 'Read a skill SKILL.md or relative reference file, optionally scoped to an explicit node and workspace cwd (in-session agents can also use load_skill)',
-    inputSchema: s.object({ id: CORE_ID_SCHEMA, path: s.optional(NON_EMPTY), nodeId: s.optional(NON_EMPTY), cwd: s.optional(NON_EMPTY) }),
+    description: 'Read SKILL.md or a relative reference file from a skill, optionally scoped by conversation or by explicit node and cwd',
+    inputSchema: s.object({ id: CORE_ID_SCHEMA, path: s.optional(NON_EMPTY), nodeId: s.optional(NON_EMPTY), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID }),
     outputSchema: s.object({ text: s.string() }, { additionalProperties: true }),
     http: { pathValidators: { id: 'id' } },
     cli: { command: ['skills', 'read'], positional: reqPos('id', 'id') },

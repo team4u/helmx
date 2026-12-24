@@ -16,12 +16,13 @@ import {
   type ShellExecOptions,
   type ShellExecResult,
 } from '@earendil-works/pi-durable/env'
-import type { FileCasResult } from '@helmx/protocol'
+import type { BoundedFileReadResult, FileCasResult, ScopedFileReadOptions } from '@helmx/protocol'
 import { NodeExecutionEnv, type NodeWatchOptions } from '@earendil-works/pi-durable/env/node'
 import {
   adaptDirScanner,
   ensureExecOptionsNodePath,
   openDirScanner,
+  readLocalScopedFile,
   resolveHardenedShell,
   scanDirectory,
   writeHostFileAtomically,
@@ -62,6 +63,15 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
     this.#watchOptions = options.watch
     this.#shellProbeIo = options.shellProbeIo
     this.#dirScanIo = options.dirScanIo
+  }
+
+  async readScopedFile(path: string, options: ScopedFileReadOptions, context: Context): Promise<Result<BoundedFileReadResult, FileError>> {
+    const resolved = await super.absolutePath(path, context)
+    if (!resolved.ok) return resolved
+    const root = await super.absolutePath(options.withinDir, context)
+    if (!root.ok) return root
+    if (context.abortSignal?.aborted) return err(new FileError('aborted', 'Operation aborted', path))
+    return ok(readLocalScopedFile(resolved.value, { ...options, withinDir: root.value }, new TextDecoder('utf-8')))
   }
 
   override async listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {

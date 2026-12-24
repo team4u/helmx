@@ -50,7 +50,7 @@ interface FakeHandle {
 }
 type FakeEnv = ExecutionEnv & { calls: Array<{ op: string; path?: string; noFollow?: boolean }>; readLengths: number[] }
 
-const isSkillsRoot = (p: string) => p === '~/.helmx/skills' || p === '~/.agents/skills' || p.endsWith('/.helmx/skills') || p.endsWith('\\.helmx\\skills')
+const isSkillsRoot = (p: string) => /(?:^|[\\/])\.(?:helmx|agents)[\\/]skills$/.test(p)
 
 function fakeEnv(stages: { canonicalPath?: (p: string) => Result<string, FileError>; openBinaryReader?: (p: string) => Result<FakeHandle, FileError> } = {}): FakeEnv {
   const calls: Array<{ op: string; path?: string; noFollow?: boolean }> = []
@@ -60,6 +60,7 @@ function fakeEnv(stages: { canonicalPath?: (p: string) => Result<string, FileErr
     calls, readLengths,
     async canonicalPath(p: string) {
       if (isSkillsRoot(p)) return { ok: false as const, error: new FileError('not_found', 'ENOENT', p) }
+      if (!p.endsWith(AGENTS_MD_FILENAME)) return { ok: true as const, value: p }
       calls.push({ op: 'canonicalPath', path: p })
       return stages.canonicalPath ? stages.canonicalPath(p) : { ok: true as const, value: p }
     },
@@ -97,7 +98,11 @@ function fakeEnv(stages: { canonicalPath?: (p: string) => Result<string, FileErr
       }
     },
     async readTextFile(p: string) { calls.push({ op: 'readTextFile', path: p }); throw new Error(`unexpected readTextFile: ${p}`) },
-    async fileInfo(p: string) { calls.push({ op: 'fileInfo', path: p }); throw new Error(`unexpected fileInfo: ${p}`) },
+    async fileInfo(p: string) {
+      if (/(?:^|[\\/])\.git$/.test(p)) return { ok: false as const, error: new FileError('not_found', 'ENOENT', p) }
+      calls.push({ op: 'fileInfo', path: p })
+      throw new Error(`unexpected fileInfo: ${p}`)
+    },
   }
   return env as unknown as FakeEnv
 }

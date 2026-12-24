@@ -11,9 +11,10 @@ import {
   type CoreOperationSpec,
   type SkillKitExportResult,
   type SkillKitsStatusResponse,
+  type ScopedSkillCatalog,
 } from '@helmx/protocol'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'vitest'
 import { openHubHandlerEnv, runTurn, useTempDir, type HubHandlerTestEnv } from './helpers/hub-test-env.js'
@@ -143,4 +144,53 @@ test('core:skills.kits_* keep original identity/HTTP/CLI/run_action parity while
   assert.deepEqual([reEn.status, reEn.body.kits[0]?.status], [200, 'up_to_date'])
   assert.ok(env.kernel.plugins.listActions().some((e) => e.pluginId === CORE_OWNER && e.id === 'kits_status'))
   assert.ok((await env.kernel.scopedSkills.readForHost(SKILL_KITS_SKILL_ID, 'SKILL.md')).includes('core:skills.kits_status'))
+})
+
+test('conversation skill inspection, workflow save, and embedded kits resolve the same ancestor entry', async (t) => {
+  const base = useTempDir(t, 'helmx-ancestor-kit-')
+  const repo = join(base, 'repo')
+  const cwd = join(repo, 'nested')
+  const skillRoot = join(repo, '.agents', 'skills')
+  mkdirSync(cwd, { recursive: true })
+  mkdirSync(skillRoot, { recursive: true })
+  writeText(join(repo, '.git'), 'gitdir: ../metadata\n')
+  const sharedKit = join(base, 'shared-kit')
+  const script = 'export const meta = { name: "ancestor-review", description: "Ancestor skill workflow" }\nreturn 42\n'
+  writeText(join(sharedKit, 'SKILL.md'), '---\nname: Ancestor Kit\n---\n')
+  writeText(join(sharedKit, 'workflows/review.js'), script)
+  writeText(join(sharedKit, 'helmx/kit.json'), JSON.stringify({
+    schemaVersion: 1, plugins: [{ id: 'ancestor-ui', path: 'helmx/plugins/ancestor-ui' }],
+  }))
+  writeText(join(sharedKit, 'helmx/plugins/ancestor-ui/plugin.json'), JSON.stringify({ id: 'ancestor-ui', main: 'index.mjs' }))
+  writeText(join(sharedKit, 'helmx/plugins/ancestor-ui/index.mjs'), 'export default { id: "ancestor-ui", definePlugin() {} }\n')
+  symlinkSync(sharedKit, join(skillRoot, 'ancestor-kit'), 'junction')
+
+  const env = await openHubHandlerEnv({ prefix: 'helmx-ancestor-kit-hub-', externalSkillRoots: [] })
+  t.onTestFinished(() => env.close())
+  const conversation = await env.kernel.conversations.createConversation({ cwd, title: 'Ancestor Skill' })
+  const listed = await env.call<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?conversationId=${conversation.id}`)
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.skills.find(({ id }) => id === 'ancestor-kit')?.sourceRoot, skillRoot)
+  const url = `/api/skills/ancestor-kit?path=workflows%2Freview.js&conversationId=${conversation.id}`
+  assert.deepEqual((await env.call<{ text: string }>('GET', url)).body, { text: script })
+  const save = { skill: { skillId: 'ancestor-kit', path: 'workflows/review.js' } }
+  const saved = await env.kernel.plugins.invokeAction('builtin:workflow', 'save', save, { conversationId: conversation.id }) as { workflow: { name: string } }
+  assert.equal(saved.workflow.name, 'ancestor-review')
+  const kits = await env.call<SkillKitsStatusResponse>('GET', `/api/skills/kits?conversationId=${conversation.id}`)
+  assert.equal(kits.status, 200)
+  assert.deepEqual(kits.body.kits.map((kit) => [kit.skillId, kit.status, kit.plugins[0]?.id, kit.plugins[0]?.status]), [
+    ['ancestor-kit', 'uninstalled', 'ancestor-ui', 'missing'],
+  ])
+
+  await env.kernel.profiles.save({ id: 'restricted-kit', restrictToCwd: true })
+  const restricted = await env.kernel.conversations.createConversation({ profileId: 'restricted-kit', cwd, title: 'Restricted' })
+  const hidden = await env.call<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?conversationId=${restricted.id}`)
+  assert.equal(hidden.status, 200)
+  assert.ok(!hidden.body.skills.some(({ id }) => id === 'ancestor-kit'))
+  assert.equal((await env.call('GET', `/api/skills/ancestor-kit?conversationId=${restricted.id}`)).status, 404)
+  await assert.rejects(() => env.kernel.plugins.invokeAction('builtin:workflow', 'save', save, { conversationId: restricted.id }), { code: 'not_found' })
+  const token = env.kernel.processTokenForScope({ nodeId: 'local', conversationId: restricted.id })!
+  for (const attempted of [url, `/api/skills/kits?conversationId=${conversation.id}`, `/api/skills/kits?nodeId=local&cwd=${encodeURIComponent(repo)}`]) {
+    assert.equal((await env.call('GET', attempted, undefined, { token })).status, 403)
+  }
 })

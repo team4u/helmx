@@ -173,8 +173,8 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     redact: kernel.stash ? (text) => kernel.stash!.redact(text) : undefined,
   })
   const profileReplace = createProfileReplaceCommand(kernel)
-  const invokeSkillAction = (actionId: string, input: unknown) =>
-    kernel.plugins.invokeAction('core:skills', actionId, input, undefined, { surface: 'http' })
+  const invokeSkillAction = (actionId: string, input: unknown, route: RouteContext) =>
+    kernel.plugins.invokeAction('core:skills', actionId, input, route.processScope ? { conversationId: route.processScope.conversationId } : undefined, { surface: 'http' })
   const omniboxOptions = (request: Request) => ({
     signal: request.signal,
     surfaceParamsFirst: true,
@@ -239,9 +239,9 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password as string)).token }),
 
     ...bindCoreOperationCommands(createSkillCommands(kernel)),
-    'skills.kits_status': (input) => invokeSkillAction('kits_status', input) as Promise<SkillKitsStatusResponse>,
-    'skills.kits_record': (input) => invokeSkillAction('kits_record', input as unknown as SkillKitRecordInput),
-    'skills.kits_export': (input) => invokeSkillAction('kits_export', input as unknown as SkillKitExportInput),
+    'skills.kits_status': (input, { route }) => invokeSkillAction('kits_status', input, route) as Promise<SkillKitsStatusResponse>,
+    'skills.kits_record': (input, { route }) => invokeSkillAction('kits_record', input as unknown as SkillKitRecordInput, route),
+    'skills.kits_export': (input, { route }) => invokeSkillAction('kits_export', input as unknown as SkillKitExportInput, route),
 
     'omnibox.search': {
       validate: (input) => {

@@ -15,10 +15,11 @@ import {
   type SkillKitStatusSummary,
   type SkillKitsStatusResponse,
   type SkillSummary,
+  type SkillScopeTarget,
+  type ScopedSkillCatalog,
 } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
-import type { HubClient } from '../hub-client.js'
 import { printText } from '../output.js'
 import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
@@ -34,19 +35,6 @@ import {
   requirePositional,
   resolveConversationTarget,
 } from './shared.js'
-
-interface SkillScope {
-  nodeId: string
-  cwd?: string
-}
-
-interface SkillCatalogResult {
-  nodeId: string
-  cwd?: string
-  skills: SkillSummary[]
-  shadowedNodeSkillIds: string[]
-  nodeUnavailable?: string
-}
 
 const CATALOG_OP = SKILL_CORE_OPERATIONS.find((op) => op.key === 'skills.catalog')!
 const PLUGIN_EXPORT_MODE_SET: ReadonlySet<string> = new Set(SKILL_KIT_PLUGIN_MODES)
@@ -69,7 +57,7 @@ function validateReferencesMap(raw: unknown, flagLabel: string): Record<string, 
   return out
 }
 
-async function resolveSkillScope(flags: Map<string, unknown>, env: NodeJS.ProcessEnv, hub: HubClient): Promise<SkillScope | undefined> {
+function resolveSkillScope(flags: Map<string, unknown>, env: NodeJS.ProcessEnv): SkillScopeTarget | undefined {
   const current = flags.get('current') === true
   const nodeId = flagValue<string>(flags, 'node')
   const cwd = flagValue<string>(flags, 'cwd')
@@ -81,20 +69,7 @@ async function resolveSkillScope(flags: Map<string, unknown>, env: NodeJS.Proces
   if (cwd !== undefined && nodeId === undefined) {
     throw new CliError('--cwd requires --node to identify which node owns that directory', 'missing_required_flag')
   }
-  if (current) {
-    const conversationId = resolveConversationTarget(flags, undefined, env)
-    const detail = await requestCoreRoute<Record<string, unknown>>(hub, 'conversations.get', { conversationId, limit: 1 })
-    if (!isPlainObject(detail)) throw new CliError(`conversation ${conversationId} returned an invalid response (expected a detail object)`, 'invalid_response')
-    const convCwd = detail['cwd']
-    if (typeof convCwd !== 'string' || convCwd.trim() === '') {
-      throw new CliError(`conversation ${conversationId} has no bound workspace directory (cwd), so its workspace skill scope cannot be selected`, 'conversation_without_cwd')
-    }
-    const convNodeId = detail['nodeId']
-    if (convNodeId !== undefined && typeof convNodeId !== 'string') {
-      throw new CliError(`conversation ${conversationId} returned an invalid nodeId (expected a string)`, 'invalid_response')
-    }
-    return { nodeId: convNodeId || 'local', cwd: convCwd }
-  }
+  if (current) return { conversationId: resolveConversationTarget(flags, undefined, env) }
   return nodeId !== undefined ? (cwd !== undefined ? { nodeId, cwd } : { nodeId }) : undefined
 }
 
@@ -239,7 +214,7 @@ export function skillsCommands(): CommandSpec[] {
       'skills.read': async (input, ctx) => ({
         id: input['id'],
         ...(input['path'] !== undefined ? { path: input['path'] } : {}),
-        ...((await resolveSkillScope(ctx.flags, ctx.env, await ctx.hub())) ?? {}),
+        ...((resolveSkillScope(ctx.flags, ctx.env)) ?? {}),
       }),
       'skills.save': async (input, ctx) => {
         const body = readInputBaseObject(ctx.flags)
@@ -268,10 +243,10 @@ export function skillsCommands(): CommandSpec[] {
         }
         return { ...body, id: input['id'] }
       },
-      'skills.kits_status': async (_input, ctx) => ({ ...((await resolveSkillScope(ctx.flags, ctx.env, await ctx.hub())) ?? {}) }),
+      'skills.kits_status': async (_input, ctx) => ({ ...((resolveSkillScope(ctx.flags, ctx.env)) ?? {}) }),
       'skills.kits_record': async (input, ctx) => {
         const body = readInputBaseObject(ctx.flags)
-        Object.assign(body, (await resolveSkillScope(ctx.flags, ctx.env, await ctx.hub())) ?? {})
+        Object.assign(body, (resolveSkillScope(ctx.flags, ctx.env)) ?? {})
         if (ctx.flags.get('remove') === true) body['remove'] = true
         for (const [flag, key] of [['profile', 'profiles'], ['template', 'templates'], ['plugin', 'plugins']] as const) {
           const vals = repeatedValues(ctx.flags, flag)
@@ -356,9 +331,9 @@ export function skillsCommands(): CommandSpec[] {
           const q = flagValue<string>(ctx.flags, 'q')
           if (q !== undefined && q.trim() === '') throw new CliError('--q must be a non-empty string', 'invalid_flag_value')
           const hub = await ctx.hub()
-          const scope = await resolveSkillScope(ctx.flags, ctx.env, hub)
+          const scope = resolveSkillScope(ctx.flags, ctx.env)
           if (!scope) return printResult(ctx, await requestCoreRoute<SkillSummary[]>(hub, 'skills.list', q !== undefined ? { q } : {}))
-          const result = assertResponseSchema<SkillCatalogResult>(
+          const result = assertResponseSchema<ScopedSkillCatalog>(
             CATALOG_OP.outputSchema,
             await requestCoreRoute(hub, 'skills.catalog', { ...scope, ...(q !== undefined ? { q } : {}) }),
             'scoped skill catalog endpoint returned an invalid response',
@@ -366,7 +341,8 @@ export function skillsCommands(): CommandSpec[] {
           if (ctx.json) return printResult(ctx, result)
           printText(ctx.io, result.cwd !== undefined ? `scope: node=${result.nodeId} cwd=${result.cwd}` : `scope: node=${result.nodeId}`)
           printResult(ctx, result.skills)
-          if (result.shadowedNodeSkillIds.length > 0) printText(ctx.io, `node skills shadowed by same-name Hub/agents versions: ${result.shadowedNodeSkillIds.join(', ')}`)
+          const shadowed = [...new Set([...(result.shadowedHubSkillIds ?? []), ...result.shadowedNodeSkillIds])].sort()
+          if (shadowed.length > 0) printText(ctx.io, `skill entries shadowed by higher-priority sources: ${shadowed.join(', ')}`)
           if (result.nodeUnavailable !== undefined) printText(ctx.io, `node skill library unavailable: ${result.nodeUnavailable}`)
         },
       },

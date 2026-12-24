@@ -382,6 +382,29 @@ export interface NodePipeExitPayload {
   spawnError?: string
 }
 
+export interface ScopedFileReadOptions {
+  withinDir: string
+  maxBytes: number
+  requireCanonicalRoot?: boolean
+  rejectSymlinks?: boolean
+  rejectBinary?: boolean
+}
+
+export type BoundedReadFailure =
+  | { stage: 'canonical' | 'open' | 'info' | 'read' | 'after_info'; code: string; message: string }
+  | { stage: 'outside_dir' }
+  | { stage: 'not_regular_file'; fileKind: string }
+  | { stage: 'size_exceeded'; size: number; maxBytes: number }
+  | { stage: 'binary_file'; size: number }
+  | { stage: 'read_exceeded'; bytesRead: number; maxBytes: number }
+  | { stage: 'file_changed'; beforeSize: number; afterSize: number; beforeMtime: number; afterMtime: number }
+  | { stage: 'size_mismatch'; bytesRead: number; stableSize: number }
+
+export type BoundedFileReadResult =
+  | { kind: 'absent' }
+  | { kind: 'refused'; failure: BoundedReadFailure }
+  | { kind: 'content'; text: string }
+
 type PathCwd = { path: string; cwd?: string }
 export type FileCasResult = { written: true } | { written: false; actualSha256: string | null }
 type WriteInput = { path: string; content: string; encoding?: 'utf8' | 'base64'; cwd?: string }
@@ -393,6 +416,7 @@ export interface NodeEnvRpcFunctions {
   envAbsolutePath(input: PathCwd): Rpc<string>
   envJoinPath(input: { parts: string[]; cwd?: string }): Rpc<string>
   envReadTextFile(input: PathCwd): Rpc<string>
+  envReadScopedFile(input: ScopedFileReadOptions & { path: string }): Rpc<BoundedFileReadResult>
   envReadTextLines(input: PathCwd & { maxLines?: number }): Rpc<string[]>
   envReadBinaryFile(input: PathCwd): Rpc<{ base64: string }>
   envWriteFile(input: WriteInput): Rpc<null>

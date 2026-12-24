@@ -40,14 +40,15 @@ export function SkillProvenance({ skill, scope, onOpenOwner, className, lineClas
   const ownerTarget = skill.source === 'agents' || skill.source === 'node' ? null : resolveSkillOwnerTarget(skill.managedByPlugin)
   const showShared = skill.source === 'agents'
   const showNode = skill.source === 'node' && scope !== undefined
+  const nodeSource = skill.sourceRoot ?? scope?.cwd
   const showOwner = ownerTarget !== null && Boolean(skill.managedByPlugin)
   if (!showShared && !showNode && !showOwner) return null
   const content = (
     <>
       {showShared && <div className={lineClassName}>{t('skills.drawer.machineSharedRoot')}</div>}
       {showNode && scope && (
-        <div className={lineClassName ? `${lineClassName} break-word` : 'break-word'} title={scope.cwd ? `${scope.nodeId} ${scope.cwd}` : scope.nodeId}>
-          {scope.cwd ? t('skills.drawer.nodeWorkspaceSource', { node: scope.nodeId, cwd: scope.cwd }) : t('skills.drawer.nodeSource', { node: scope.nodeId })}
+        <div className={lineClassName ? `${lineClassName} break-word` : 'break-word'} title={nodeSource ? `${scope.nodeId} ${nodeSource}` : scope.nodeId}>
+          {nodeSource ? t('skills.drawer.nodeRootSource', { node: scope.nodeId, root: nodeSource }) : t('skills.drawer.nodeSource', { node: scope.nodeId })}
         </div>
       )}
       {showOwner && ownerTarget && skill.managedByPlugin && (
@@ -143,7 +144,7 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const scrollRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
-  const skillKey = JSON.stringify(skill?.source === 'node' ? [skill.id, nodeScope?.nodeId, nodeScope?.cwd] : [skill?.id])
+  const skillKey = JSON.stringify(skill?.source === 'node' ? [skill.id, nodeScope?.nodeId, nodeScope?.cwd, nodeScope?.conversationId, skill.sourceRoot] : [skill?.id])
   const [selected, setSelected] = useState({ skillKey, path: '' })
   const activePath = selected.skillKey === skillKey ? selected.path : ''
   const setActivePath = (path: string) => setSelected({ skillKey, path })

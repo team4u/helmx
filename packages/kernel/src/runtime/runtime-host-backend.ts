@@ -2,8 +2,7 @@
  * RuntimeHostBackend: adapts `KernelRuntime` to `PluginHostBackend` plus durable plugin doc/kv/session-doc stores.
  */
 import { FileNotFoundError, atomicWriteFile, withFileLock } from '@helmx/env-io'
-import { HelmxError, isValidProfileId, type HelmxHostKitSyncApi, type KitSyncScope, type SkillSummary } from '@helmx/protocol'
-import { lstatSync } from 'node:fs'
+import { HelmxError, isValidProfileId, type HelmxHostKitSyncApi, type SkillSummary } from '@helmx/protocol'
 import { join } from 'node:path'
 import type { PluginSecretStore } from '../platform-ports.js'
 import type { PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
@@ -11,37 +10,22 @@ import type { RuntimeHostBackendSource } from './runtime-types.js'
 import type { HelmxStore } from './store.js'
 import { profileDirectoryHelper } from './target-cwd.js'
 
-function resolveLocalSkillDirOf(runtime: RuntimeHostBackendSource, skill: SkillSummary, scope: KitSyncScope): string | undefined {
-  if (skill.source === undefined || skill.source === 'data') return join(runtime.dataDir, 'skills', skill.id)
-  if (skill.source === 'agents') {
-    for (const root of runtime.externalSkillRoots) {
-      const candidate = join(root, skill.id)
-      try { lstatSync(candidate); return candidate }
-      catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue; throw err }
-    }
-    return undefined
-  }
-  if (skill.source === 'node' && (scope.nodeId ?? 'local') === 'local' && scope.cwd) {
-    return join(scope.cwd, '.helmx', 'skills', skill.id)
-  }
-  return undefined
-}
-
 function kitSyncPort(runtime: RuntimeHostBackendSource): HelmxHostKitSyncApi {
+  // Associate each catalog result with its resolved directory for the lifetime of that result.
+  const resolved = new WeakMap<SkillSummary, { directory?: string; readRemoteFile?: (path: string) => Promise<string> }>()
   return {
     getKitsStatePath: () => join(runtime.dataDir, 'kits-state.json'),
     getStagingRoot: () => join(runtime.dataDir, '.staging'),
     getInstalledPluginsDir: () => join(runtime.dataDir, 'installed-plugins'),
-    resolveLocalSkillDir: (skill, scope) => resolveLocalSkillDirOf(runtime, skill, scope),
-    listSkills: async (scope) => {
-      if (scope.nodeId === undefined) return runtime.skills.list()
-      return (await runtime.scopedSkills.listCatalog({ nodeId: scope.nodeId, ...(scope.cwd !== undefined ? { cwd: scope.cwd } : {}) })).skills
-    },
-    readRemoteSkillFile: async (skillId, relPath, scope) => {
-      if (scope.nodeId === undefined) {
-        throw new HelmxError('validation_error', `remote skill file reads require an explicit nodeId (skill '${skillId}')`, 400, { skillId })
-      }
-      return (await runtime.scopedSkills.readScoped({ skillId, path: relPath, nodeId: scope.nodeId, ...(scope.cwd !== undefined ? { cwd: scope.cwd } : {}) })).text
+    resolveLocalSkillDir: (skill) => resolved.get(skill)?.directory,
+    listSkills: async (scope, conversationId) => (await runtime.scopedSkills.listKitSkills(scope, conversationId)).map((entry) => {
+      resolved.set(entry.summary, entry)
+      return entry.summary
+    }),
+    readRemoteSkillFile: async (skill, relPath) => {
+      const read = resolved.get(skill)?.readRemoteFile
+      if (read === undefined) throw new HelmxError('validation_error', `skill '${skill.id}' was not resolved as a remote kit`, 400)
+      return read(relPath)
     },
     listTemplates: () => runtime.templates.list(),
     containsSecret: (text) => runtime.stash.containsSecret(text),

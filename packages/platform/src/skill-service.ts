@@ -21,7 +21,7 @@ import {
   type SkillBundleAsset,
   type SkillSummary,
 } from '@helmx/protocol'
-import { atomicWriteFileSync, FileNotFoundError, isPathWithin, withFileLock } from '@helmx/env-io'
+import { atomicWriteFileSync, FileNotFoundError, isPathWithin, nativeRealpathSync, readLocalFileBounded, sameCanonicalPath, withFileLock } from '@helmx/env-io'
 import { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { CustomSkillSaveInput, EnsureSkillOptions, SkillBundleAsset, SkillSummary }
@@ -32,11 +32,10 @@ const RESERVED_DIRS = new Set(['node_modules', '__pycache__', 'dist'])
 const UUID_V4_RE = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89abAB][0-9a-f]{3}-[0-9a-f]{12}'
 
 interface StatStamp { path: string; kind: 'dir' | 'file'; mtimeNs: bigint; ctimeNs: bigint; ino: bigint; size?: bigint }
-interface CachedSkillSummary { source: 'agents' | undefined; stamps: readonly StatStamp[]; summary: SkillSummary }
+interface CachedSkillSummary { stamps: readonly StatStamp[]; summary: SkillSummary }
 
 const isErrno = (err: unknown, code: string) => (err as { code?: unknown } | undefined)?.code === code
-const isSkippableExternalError = (err: unknown) =>
-  err instanceof FileNotFoundError || (err as { code?: unknown }).code === undefined || isErrno(err, 'ENOENT')
+const isAbsent = (err: unknown): boolean => ['ENOENT', 'ENOTDIR', 'ELOOP'].some((code) => isErrno(err, code))
 const validationErr = (msg: string, details?: Record<string, unknown>) => new HelmxError('validation_error', msg, 400, details)
 const tooLargeErr = (skillId: string, rel: string, size: number) =>
   new HelmxError('skill_file_too_large', `skill file '${skillId}/${rel}' is ${size} bytes, exceeding the ${MAX_SKILL_FILE_BYTES}-byte limit`, 413, { skillId, path: rel, size, maxBytes: MAX_SKILL_FILE_BYTES })
@@ -76,29 +75,49 @@ function stampsValid(stamps: readonly StatStamp[]): boolean {
   })
 }
 
-function collectFiles(root: string, rel = '', subDirs?: StatStamp[]): string[] {
+function collectFiles(root: string, rel = '', subDirs?: StatStamp[], dir = root, ancestors = new Set<string>()): string[] {
+  if (ancestors.has(dir)) return []
+  ancestors.add(dir)
   let entries
-  try { entries = readdirSync(rel ? join(root, rel) : root, { withFileTypes: true }) } catch (err) {
-    if (isErrno(err, 'ENOENT')) return []
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch (err) {
+    if (isAbsent(err)) return []
     throw err
   }
+  try { if (!sameCanonicalPath(nativeRealpathSync(dir), dir)) return [] } catch (err) { if (isAbsent(err)) return []; throw err }
   const out: string[] = []
   for (const e of entries) {
     if (e.name.startsWith('.')) continue
     const relPath = rel ? `${rel}/${e.name}` : e.name
-    if (e.isDirectory()) {
+    try { assertSafeSkillRelativePath(relPath) } catch { continue }
+    let target = join(dir, e.name)
+    let isDirectory = e.isDirectory(), isFile = e.isFile()
+    if (e.isSymbolicLink() && subDirs === undefined) {
+      try { target = nativeRealpathSync(target) } catch (err) { if (isAbsent(err)) continue; throw err }
+      if (!isPathWithin(target, root)) continue
+      const stat = lstatOrNull(target)
+      isDirectory = stat?.isDirectory() === true
+      isFile = stat?.isFile() === true
+    }
+    if (isDirectory) {
       if (RESERVED_DIRS.has(e.name)) continue
-      if (subDirs) { const st = readStamp(join(root, relPath), 'dir'); if (st) subDirs.push(st) }
-      out.push(...collectFiles(root, relPath, subDirs))
-    } else if (e.isFile() && e.name !== 'SKILL.md') {
+      if (subDirs) { const st = readStamp(target, 'dir'); if (st) subDirs.push(st) }
+      out.push(...collectFiles(root, relPath, subDirs, target, ancestors))
+    } else if (isFile && e.name !== 'SKILL.md') {
       if ((!rel && IGNORED_TOP_LEVEL_NOISE_RE.test(e.name)) || IGNORED_BINARY_DERIVATIVE_RE.test(e.name)) continue
-      try { out.push(assertSafeSkillRelativePath(relPath)) } catch { /* omit unreadable paths */ }
+      out.push(relPath)
     }
   }
+  ancestors.delete(dir)
   return out.sort()
 }
 
 export function defaultExternalSkillRoots(): string[] { return [join(homedir(), '.agents', 'skills')] }
+
+interface ResolvedHubSkill {
+  summary: SkillSummary
+  directory: string
+  readFile(path?: string): string
+}
 
 export class SkillService {
   private readonly declaredSkills = new Map<string, Set<string>>()
@@ -110,79 +129,77 @@ export class SkillService {
   }
 
   async list(): Promise<SkillSummary[]> {
-    const byId = new Map<string, SkillSummary>()
+    return (await this.listResolved()).entries.map(({ summary }) => summary)
+  }
+
+  async listResolved(untilId?: string): Promise<{ entries: ResolvedHubSkill[]; shadowedSkillIds: string[] }> {
+    const entries: ResolvedHubSkill[] = []
+    const seenIds = new Set<string>()
+    const seenDirs = new Set<string>()
+    const shadowed = new Set<string>()
     const roots = [
-      { dir: join(this.dataDir, 'skills'), source: undefined as 'agents' | undefined },
+      { dir: join(this.dataDir, 'skills'), source: undefined },
       ...this.externalRoots.map((dir) => ({ dir, source: 'agents' as const })),
     ]
     for (const { dir, source } of roots) {
-      let entries: string[]
-      try { entries = readdirSync(dir) } catch (err) { if (isErrno(err, 'ENOENT')) continue; throw err }
-      if (entries.length === 0) continue
-      const rootReal = fs.realpathSync(dir)
-      for (const entry of entries) {
-        if (byId.has(entry)) continue
-        try { assertSkillId(entry) } catch { continue }
-        try {
-          const summary = this.summarizeInRoot(rootReal, entry, source)
-          if (summary) byId.set(entry, summary)
-        } catch (err) {
-          if (source === undefined || !isSkippableExternalError(err)) throw err
-        }
+      let names: string[], root: string
+      try { root = nativeRealpathSync(dir); names = readdirSync(root).sort() } catch (err) { if (isAbsent(err)) continue; throw err }
+      for (const id of names) {
+        try { assertSkillId(id) } catch { continue }
+        if (seenIds.has(id)) { shadowed.add(id); continue }
+        const directory = this.resolveEntry(root, id, source)
+        if (directory === undefined) continue
+        const summary = this.summarizeDirectory(directory, id, source)
+        if (summary === undefined) continue
+        const canonicalKey = process.platform === 'win32' ? directory.toLowerCase() : directory
+        if (seenDirs.has(canonicalKey)) { shadowed.add(id); continue }
+        seenIds.add(id)
+        seenDirs.add(canonicalKey)
+        entries.push({
+          summary, directory,
+          readFile: (path = 'SKILL.md') => this.readFileInDirectory(directory, id, assertSafeSkillRelativePath(path), source),
+        })
+        if (id === untilId) return { entries, shadowedSkillIds: [...shadowed] }
       }
     }
-    return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
+    return { entries: entries.sort((a, b) => a.summary.id.localeCompare(b.summary.id)), shadowedSkillIds: [...shadowed].sort() }
   }
 
   async get(skillId: string): Promise<SkillSummary | undefined> {
     try { assertSkillId(skillId) } catch { return undefined }
-    const dataRootReal = realpathOrNull(join(this.dataDir, 'skills'))
-    if (dataRootReal) {
-      const summary = this.summarizeInRoot(dataRootReal, skillId)
-      if (summary) return summary
-    }
-    return this.findInExternalRoots(skillId)
+    return (await this.listResolved(skillId)).entries.find(({ summary }) => summary.id === skillId)?.summary
   }
 
   async readFile(skillId: string, path = 'SKILL.md'): Promise<string> {
     assertSkillId(skillId)
     const rel = assertSafeSkillRelativePath(path)
-    for (const raw of [join(this.dataDir, 'skills'), ...this.externalRoots]) {
-      const root = realpathOrNull(raw)
-      if (!root) continue
-      const content = this.readFileInRoot(root, skillId, rel)
-      if (content !== undefined) return content
-    }
-    throw new FileNotFoundError(join(this.dataDir, 'skills', skillId))
+    const entry = (await this.listResolved(skillId)).entries.find(({ summary }) => summary.id === skillId)
+    if (entry === undefined) throw new FileNotFoundError(join(this.dataDir, 'skills', skillId))
+    return entry.readFile(rel)
   }
 
-  private readFileInRoot(skillsRoot: string, skillId: string, rel: string): string | undefined {
-    const root = join(skillsRoot, skillId)
-    const rootStat = lstatOrNull(root)
-    if (!rootStat) return undefined
-    if (rootStat.isSymbolicLink()) throw new Error(`skill directory is a symlink; refusing to read: ${skillId}`)
-    const rootReal = fs.realpathSync(root)
-    if (!isPathWithin(rootReal, skillsRoot)) throw new Error(`skill directory out of bounds (symlink points outside skills root): ${skillId}`)
-    const target = join(root, rel)
-    let cur = root
-    let finalStat: Stats | undefined
-    for (const seg of rel.split('/')) {
-      cur = join(cur, seg)
-      finalStat = lstatOrNull(cur)
-      if (!finalStat) throw new FileNotFoundError(target)
-      if (finalStat.isSymbolicLink()) throw new Error(`refusing to read symlink (out-of-bounds protection): ${rel}`)
-    }
-    if (!finalStat?.isFile()) throw new Error(`not a regular file: ${rel}`)
-    if (!isPathWithin(fs.realpathSync(target), rootReal)) throw new Error(`target escapes skill directory (realpath outside skillDir): ${rel}`)
-    if (finalStat.size > MAX_SKILL_FILE_BYTES) throw tooLargeErr(skillId, rel, finalStat.size)
+  private resolveEntry(root: string, id: string, source?: 'agents'): string | undefined {
+    const lexical = join(root, id)
     try {
-      const buf = readFileSync(target)
-      if (buf.byteLength > MAX_SKILL_FILE_BYTES) throw tooLargeErr(skillId, rel, buf.byteLength)
-      return buf.toString('utf8')
-    } catch (err) {
-      if (isErrno(err, 'ENOENT')) throw new FileNotFoundError(target)
-      throw err
-    }
+      const kind = lstatSync(lexical)
+      if (!kind.isDirectory() && !(source === 'agents' && kind.isSymbolicLink())) return undefined
+      const real = nativeRealpathSync(lexical)
+      if (source === undefined && !sameCanonicalPath(lexical, real)) return undefined
+      return lstatSync(real).isDirectory() ? real : undefined
+    } catch (err) { if (isAbsent(err)) return undefined; throw err }
+  }
+
+  private readFileInDirectory(dir: string, id: string, rel: string, source?: 'agents'): string {
+    const target = join(dir, rel)
+    if (source === undefined && !lstatOrNull(target)) throw new FileNotFoundError(target)
+    const read = readLocalFileBounded(target, dir, MAX_SKILL_FILE_BYTES, source === undefined)
+    if (read.kind === 'content') return read.text
+    if (read.kind === 'absent') throw new FileNotFoundError(target)
+    const failure = read.failure
+    if (failure.stage === 'size_exceeded') throw tooLargeErr(id, rel, failure.size)
+    if (failure.stage === 'outside_dir' || (failure.stage === 'open' && failure.code === 'ELOOP')) throw new HelmxError('skill_path_escape', `skill file traverses a symlink or resolves outside the skill directory: ${id}/${rel}`, 403)
+    if (failure.stage === 'open') throw Object.assign(new Error(failure.message), { code: failure.code })
+    throw new HelmxError('skill_read_failed', `failed to read skill file ${id}/${rel} (${failure.stage})${'message' in failure ? `: ${failure.message}` : ''}`, 500)
   }
 
   async saveCustomSkill(skillId: string, input: CustomSkillSaveInput): Promise<SkillSummary> {
@@ -337,30 +354,34 @@ export class SkillService {
 
   private findInExternalRoots(skillId: string): SkillSummary | undefined {
     for (const extRoot of this.externalRoots) {
-      const real = realpathOrNull(extRoot)
-      if (!real) continue
-      try { const s = this.summarizeInRoot(real, skillId, 'agents'); if (s) return s } catch (err) {
-        if (!isSkippableExternalError(err)) throw err
-      }
+      try {
+        const candidate = this.summarizeInRoot(nativeRealpathSync(extRoot), skillId, 'agents')
+        if (candidate) return candidate
+      } catch (err) { if (!isAbsent(err)) throw err }
     }
     return undefined
   }
 
   private summarizeInRoot(skillsRoot: string, id: string, source?: 'agents'): SkillSummary | undefined {
-    const dir = join(skillsRoot, id)
+    const dir = this.resolveEntry(skillsRoot, id, source)
+    return dir !== undefined ? this.summarizeDirectory(dir, id, source) : undefined
+  }
+
+  private summarizeDirectory(dir: string, id: string, source?: 'agents'): SkillSummary | undefined {
     const cached = this.summaryCache.get(dir)
-    if (cached && cached.source === source && stampsValid(cached.stamps)) {
+    if (source === undefined && cached && cached.summary.id === id && stampsValid(cached.stamps)) {
       return { ...cached.summary, references: [...cached.summary.references] }
     }
     this.summaryCache.delete(dir)
-    let skillMd: string | undefined
-    try { skillMd = this.readFileInRoot(skillsRoot, id, 'SKILL.md') } catch (err) {
-      if (err instanceof FileNotFoundError) return undefined
+    let text: string
+    try { text = this.readFileInDirectory(dir, id, 'SKILL.md', source) } catch (err) {
+      if (err instanceof FileNotFoundError || err instanceof HelmxError) return undefined
       throw err
     }
-    if (skillMd === undefined) return undefined
-    const { name, description, managedByPlugin } = parseSkillFrontmatter(skillMd)
-    const subDirs: StatStamp[] = []
+    let frontmatter: ReturnType<typeof parseSkillFrontmatter>
+    try { frontmatter = parseSkillFrontmatter(text) } catch { return undefined }
+    const { name, description, managedByPlugin } = frontmatter
+    const subDirs = source === undefined ? [] as StatStamp[] : undefined
     const references = collectFiles(dir, '', subDirs)
     const summary: SkillSummary = {
       id, name: name || id,
@@ -371,7 +392,7 @@ export class SkillService {
     }
     const dirStamp = readStamp(dir, 'dir')
     const mdStamp = readStamp(join(dir, 'SKILL.md'), 'file')
-    if (dirStamp && mdStamp) this.summaryCache.set(dir, { source, stamps: [dirStamp, mdStamp, ...subDirs], summary })
+    if (subDirs && dirStamp && mdStamp) this.summaryCache.set(dir, { stamps: [dirStamp, mdStamp, ...subDirs], summary })
     return { ...summary, references: [...references] }
   }
 }

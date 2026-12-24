@@ -70,8 +70,6 @@ export interface CoreActionsRuntimeHost {
 export interface RuntimeHostBackendSource {
   readonly isClosing: boolean
   readonly dataDir: string
-  /** Machine-level shared skill roots scanned alongside Hub skills (`~/.agents/skills` by default). */
-  readonly externalSkillRoots: readonly string[]
   readonly profiles: ProfileCatalogPort
   readonly skills: Pick<SkillReader, 'list'>
   readonly scopedSkills: ScopedSkillService

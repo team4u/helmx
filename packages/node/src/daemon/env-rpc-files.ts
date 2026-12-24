@@ -1,10 +1,10 @@
 /**
  * Filesystem, streaming reader, and `/proc` path-usage RPC handlers for `NodeEnvRpcServer`.
  */
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { FileError, Result as SdkResult } from '@earendil-works/pi-durable/env';
-import { FILE_REVISION_RE, createNodePathUsageIo, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
+import { FILE_REVISION_RE, createNodePathUsageIo, readLocalScopedFile, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
 import type { EnvScanTreeResult, NodeEnvRpcFunctions, NodePathUsage, RpcResult } from '@helmx/protocol';
 import { invalidInput, isRecord, rpcFail } from './env-rpc-shared.js';
 import type { ReaderHandle, ReaderOf, ReaderRegistry } from './env-rpc-readers.js';
@@ -46,7 +46,7 @@ const unwrap = async <T, R = T extends void ? null : T>(
 export type FileAndReaderRpcMethods = Required<
   Pick<
     NodeEnvRpcFunctions,
-    | 'envAbsolutePath' | 'envJoinPath' | 'envReadTextFile' | 'envReadTextLines' | 'envReadBinaryFile'
+    | 'envAbsolutePath' | 'envJoinPath' | 'envReadTextFile' | 'envReadScopedFile' | 'envReadTextLines' | 'envReadBinaryFile'
     | 'envWriteFile' | 'envWriteFileCas' | 'envAppendFile' | 'envFlushFile' | 'envFlushDir' | 'envTruncateFile' | 'envRenameFile'
     | 'envFileInfo' | 'envListDir' | 'envListFiles' | 'envScanTree' | 'envCanonicalPath' | 'envExists'
     | 'envPathUsage' | 'envCreateDir' | 'envRemove' | 'envCreateTempDir' | 'envCreateTempFile'
@@ -104,6 +104,20 @@ export function createFileRpcMethods({ envFor, readers, pathUsage }: FileRpcDeps
       const res = await env.withResolvedPath(target, (p, ops) => ops.readTextFile(p, BACKGROUND_CONTEXT));
       if (!res.ok) return rpcFail(res.error);
       return Buffer.byteLength(res.value, 'utf8') > MAX_BINARY_TRANSFER_BYTES ? invalidInput(limitMsg) : { ok: true, value: res.value };
+    },
+    async envReadScopedFile(input) {
+      if (!isRecord(input)) return invalidInput('Scoped file read requires an object');
+      const { path, withinDir, maxBytes, requireCanonicalRoot, rejectSymlinks, rejectBinary } = input;
+      if (typeof path !== 'string' || !isAbsolute(path) || typeof withinDir !== 'string' || !isAbsolute(withinDir)) {
+        return invalidInput('Scoped file read requires absolute file and directory paths');
+      }
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes >= MAX_BINARY_TRANSFER_BYTES) {
+        return invalidInput('Scoped file read exceeds the transfer limit');
+      }
+      if ([requireCanonicalRoot, rejectSymlinks, rejectBinary].some((flag) => flag !== undefined && typeof flag !== 'boolean')) {
+        return invalidInput('Scoped file read flags must be boolean');
+      }
+      return { ok: true, value: readLocalScopedFile(path, input, new TextDecoder('utf-8')) };
     },
     envReadTextLines: async ({ path: target, maxLines, cwd }) =>
       maxLines !== undefined && maxLines <= 0

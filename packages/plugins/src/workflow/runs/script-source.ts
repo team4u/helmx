@@ -225,6 +225,7 @@ export async function readNodeScriptFile(params: {
     read = await readFileBounded(env, resolvedPath, {
       maxBytes: MAX_SCRIPT_READ_BYTES,
       rejectBinary: true,
+      ...(restrictToCwd === true && trimmedCwd !== undefined ? { withinDir: trimmedCwd } : {}),
       context: signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
       closeContext: BACKGROUND_CONTEXT,
     })

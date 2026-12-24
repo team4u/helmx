@@ -4,7 +4,7 @@ import { errorText } from '../lib/error-text.js'
 import { usePlugins } from '../lib/store-context.js'
 import { indexSkillKitsBySkillId } from './skill-center-model.js'
 import { fetchSkillKits, isSkillKitsPluginActive, type SkillKitsTransport, type SkillKitStatusSummary } from './skill-kits-api.js'
-import { fetchScopedSkillCatalog, type ScopedSkillCatalog, type ScopedSkillTransport } from './skill-scope-api.js'
+import { fetchScopedSkillCatalog, skillScopeTarget, type ScopedSkillCatalog, type ScopedSkillTransport } from './skill-scope-api.js'
 import type { SkillScope } from './skill-scope-model.js'
 
 export interface ScopedSkillCatalogState { loading: boolean; catalog: ScopedSkillCatalog | null; error: string | null }
@@ -14,21 +14,23 @@ export function useScopedSkillCatalog(
   scope: SkillScope | undefined, t: WebMessageTranslator, reloadSeq: number = 0,
   transport?: Pick<ScopedSkillTransport, 'listCatalog'>,
 ): ScopedSkillCatalogState {
-  const [state, setState] = useState<ScopedSkillCatalogState>(IDLE_CATALOG)
+  const [snapshot, setSnapshot] = useState<{ key: string; state: ScopedSkillCatalogState }>()
   const genRef = useRef(0)
   const nodeId = scope?.nodeId
   const cwd = scope?.cwd
+  const conversationId = scope?.conversationId
+  const key = JSON.stringify([nodeId, cwd, conversationId, reloadSeq])
 
   useEffect(() => {
     const gen = ++genRef.current
-    if (nodeId === undefined) { setState(IDLE_CATALOG); return }
-    setState((p) => (p.loading && p.catalog === null && p.error === null ? p : { loading: true, catalog: null, error: null }))
-    fetchScopedSkillCatalog(cwd ? { nodeId, cwd } : { nodeId }, t, transport)
-      .then((catalog) => { if (genRef.current === gen) setState({ loading: false, catalog, error: null }) })
-      .catch((err: unknown) => { if (genRef.current === gen) setState({ loading: false, catalog: null, error: errorText(err) }) })
-  }, [nodeId, cwd, t, reloadSeq, transport])
+    if (nodeId === undefined) return
+    setSnapshot(undefined)
+    fetchScopedSkillCatalog({ nodeId, ...(cwd ? { cwd } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }, t, transport)
+      .then((catalog) => { if (genRef.current === gen) setSnapshot({ key, state: { loading: false, catalog, error: null } }) })
+      .catch((err: unknown) => { if (genRef.current === gen) setSnapshot({ key, state: { loading: false, catalog: null, error: errorText(err) } }) })
+  }, [nodeId, cwd, conversationId, t, key, transport])
 
-  return state
+  return scope === undefined ? IDLE_CATALOG : snapshot?.key === key ? snapshot.state : { ...IDLE_CATALOG, loading: true }
 }
 
 export interface SkillKitsState { loading: boolean; kitsBySkillId: ReadonlyMap<string, SkillKitStatusSummary>; error: string | null }
@@ -44,7 +46,8 @@ export function useSkillKits(
   const pluginActive = isSkillKitsPluginActive(usePlugins())
   const nodeId = scope?.nodeId
   const cwd = scope?.cwd
-  const scopeKey = `${nodeId ?? ''}\0${cwd ?? ''}`
+  const conversationId = scope?.conversationId
+  const scopeKey = JSON.stringify([nodeId, cwd, conversationId])
 
   useEffect(() => {
     const gen = ++genRef.current
@@ -52,7 +55,7 @@ export function useSkillKits(
     prevScopeKeyRef.current = scopeKey
     if (!pluginActive) { setState(IDLE_KITS); return }
     const controller = typeof AbortController === 'function' ? new AbortController() : undefined
-    const nextScope = nodeId || cwd ? { ...(nodeId ? { nodeId } : {}), ...(cwd ? { cwd } : {}) } : undefined
+    const nextScope = nodeId === undefined ? undefined : skillScopeTarget({ nodeId, ...(cwd ? { cwd } : {}), ...(conversationId !== undefined ? { conversationId } : {}) })
     setState((p) => {
       const nextKits = scopeChanged ? EMPTY_KITS_MAP : p.kitsBySkillId
       return p.loading && p.error === null && p.kitsBySkillId === nextKits ? p : { loading: true, kitsBySkillId: nextKits, error: null }
@@ -61,7 +64,7 @@ export function useSkillKits(
       .then((res) => { if (genRef.current === gen) setState({ loading: false, kitsBySkillId: indexSkillKitsBySkillId(res.kits), error: null }) })
       .catch((err: unknown) => { if (genRef.current === gen && !controller?.signal.aborted) setState({ loading: false, kitsBySkillId: EMPTY_KITS_MAP, error: errorText(err) }) })
     return () => { controller?.abort() }
-  }, [scopeKey, nodeId, cwd, t, reloadSeq, transport, pluginActive])
+  }, [scopeKey, nodeId, cwd, conversationId, t, reloadSeq, transport, pluginActive])
 
   return state
 }

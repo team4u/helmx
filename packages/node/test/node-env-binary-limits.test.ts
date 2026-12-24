@@ -68,3 +68,33 @@ test('envReadTextFile enforces 64MiB cap; LRU envs, maxOpenReaders, and readerId
   assert.equal(r4.ok, true);
   if (r4.ok) await server.envTextReaderClose({ readerId: r4.value.readerId });
 });
+
+
+test('scoped reads resolve in-directory links, enforce an unchanged root, and apply the byte and binary limits on the node', async (t) => {
+  const { dir, server } = openEnvRpcServer(t, 'scoped-read-');
+  const root = path.join(await fs.realpath(dir), 'scope');
+  const inside = path.join(root, 'content');
+  const outside = path.join(path.dirname(root), 'outside');
+  const withinLink = path.join(root, 'within');
+  const outsideLink = path.join(root, 'external');
+  const rootLink = path.join(path.dirname(root), 'scope-alias');
+  await fs.mkdir(inside, { recursive: true });
+  await fs.mkdir(outside);
+  await fs.symlink(inside, withinLink, 'junction');
+  await fs.symlink(outside, outsideLink, 'junction');
+  await fs.symlink(root, rootLink, 'junction');
+  await fs.writeFile(path.join(inside, 'file'), '﻿body');
+  await fs.writeFile(path.join(inside, 'binary'), Buffer.from([0, 1, 2]));
+  await fs.writeFile(path.join(outside, 'file'), 'outside');
+  const options = { withinDir: root, requireCanonicalRoot: true, maxBytes: 32 };
+  const read = (file: string, extra: Partial<typeof options> & { rejectSymlinks?: boolean; rejectBinary?: boolean } = {}) =>
+    server.envReadScopedFile({ path: file, ...options, ...extra });
+  const refused = { ok: true, value: { kind: 'refused', failure: { stage: 'outside_dir' } } };
+  assert.deepEqual(await read(path.join(withinLink, 'file')), { ok: true, value: { kind: 'content', text: 'body' } });
+  assert.deepEqual(await read(path.join(withinLink, 'file'), { rejectSymlinks: true }), refused);
+  assert.deepEqual(await read(path.join(outsideLink, 'file')), refused);
+  assert.deepEqual(await read(path.join(rootLink, 'content', 'file'), { withinDir: rootLink }), refused);
+  assert.deepEqual(await read(path.join(inside, 'file'), { maxBytes: 4 }), { ok: true, value: { kind: 'refused', failure: { stage: 'size_exceeded', size: 7, maxBytes: 4 } } });
+  assert.deepEqual(await read(path.join(inside, 'binary'), { rejectBinary: true }), { ok: true, value: { kind: 'refused', failure: { stage: 'binary_file', size: 3 } } });
+  assertRpcErr(await read(path.join(inside, 'file'), { maxBytes: LIMIT + 1 }), 'invalid');
+});

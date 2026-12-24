@@ -70,13 +70,23 @@ export interface SkillSummary {
   references: string[]
   managedByPlugin?: string
   source?: 'data' | 'agents' | 'node'
+  /** Winning discovery root on the target node, before resolving entry links. */
+  sourceRoot?: string
+}
+
+export interface SkillScopeTarget {
+  nodeId?: string
+  cwd?: string
+  conversationId?: number
 }
 
 export interface ScopedSkillCatalog {
   nodeId: string
   cwd?: string
   skills: SkillSummary[]
+  /** IDs of node entries hidden by an earlier ID or canonical skill directory. */
   shadowedNodeSkillIds: string[]
+  shadowedHubSkillIds?: string[]
   nodeUnavailable?: string
 }
 

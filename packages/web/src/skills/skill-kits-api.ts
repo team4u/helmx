@@ -1,8 +1,7 @@
-import { isPluginSummaryActive, SKILL_KITS_PLUGIN_ID, type PluginSummary } from '@helmx/protocol/browser'
+import { isPluginSummaryActive, SKILL_KITS_PLUGIN_ID, type PluginSummary, type SkillScopeTarget } from '@helmx/protocol/browser'
 import { isPlainRecord } from '../centers/center-utils.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi } from '../lib/api.js'
-import type { SkillScope } from './skill-scope-model.js'
 
 export type SkillKitStatus = 'uninstalled' | 'outdated' | 'up_to_date' | 'invalid_manifest'
 export type SkillKitSource = 'data' | 'agents' | 'node'
@@ -12,7 +11,7 @@ export interface SkillKitStatusSummary {
   profiles: SkillKitAssetStatus[]; templates: SkillKitAssetStatus[]; plugins: SkillKitAssetStatus[]
 }
 export interface SkillKitsResponse { kits: SkillKitStatusSummary[] }
-export interface SkillKitsTransport { listKits(scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }): Promise<unknown> }
+export interface SkillKitsTransport { listKits(scope?: SkillScopeTarget, opts?: { signal?: AbortSignal }): Promise<unknown> }
 
 const DEFAULT_TRANSPORT: SkillKitsTransport = { listKits: (scope, opts) => assetsApi.listSkillKits(scope, opts) }
 const STATUS_VALUES = new Set<SkillKitStatus>(['uninstalled', 'outdated', 'up_to_date', 'invalid_manifest'])
@@ -58,10 +57,8 @@ export function parseSkillKitsResponse(raw: unknown, t: WebMessageTranslator): S
 }
 
 export function fetchSkillKits(
-  scope: Partial<SkillScope> | undefined, t: WebMessageTranslator,
+  scope: SkillScopeTarget | undefined, t: WebMessageTranslator,
   transport: SkillKitsTransport = DEFAULT_TRANSPORT, opts?: { signal?: AbortSignal },
 ): Promise<SkillKitsResponse> {
-  const normalized = scope && (scope.nodeId || scope.cwd)
-    ? { ...(scope.nodeId ? { nodeId: scope.nodeId } : {}), ...(scope.cwd ? { cwd: scope.cwd } : {}) } : undefined
-  return transport.listKits(normalized, opts).then((raw) => parseSkillKitsResponse(raw, t))
+  return transport.listKits(scope, opts).then((raw) => parseSkillKitsResponse(raw, t))
 }
