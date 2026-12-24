@@ -334,6 +334,9 @@ export interface HelmxStoreValue {
   retrySessionDoc(key: SessionDocKey): void
   openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
   createSplitGroup(targets: readonly RightStageFrame[], title?: string): void
+  groupWorkspaceTabs(keys: readonly string[], mode: SplitGroup['mode'], groupId?: string, extra?: readonly RightStageFrame[]): void
+  dissolveGroup(groupId: string): void
+  transferGroupPane(groupId: string, paneId: string, toGroupId: string): void
   updateSplitGroup(group: SplitGroup): void
   moveSplitPaneToTab(paneId: string): boolean
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
