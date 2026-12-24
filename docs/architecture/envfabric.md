@@ -89,6 +89,14 @@
 
 ---
 
+### 4.2 跨节点文件与目录监听
+
+`ctx.host.scopedFs({ nodeId, rootPath }).watch(target, onChange, signal)` 订阅一个已有文件或目录。`target.path` 使用相对根目录的 POSIX 路径，空串表示根目录。`recursive` 控制递归，`exclude.hidden` 和 `exclude.names` 在节点侧过滤目录项。句柄提供 `mode` 和幂等的 `stop()`。取消信号、插件停用和运行环境销毁都会释放订阅。受限接口在建立时校验真实路径，事件交付前复核目标边界，只暴露相对路径。消费者读取时还需使用原来的受限文件接口。
+
+先等待订阅建立，再读取初始快照，读取期间继续收集变化。`paths` 表示这些路径可能变化，目录覆盖整棵子树。消费者重新读取实际状态，允许重复通知。`overflow` 表示覆盖范围不确定，需要重新核对全部订阅目标。`failed` 是终态，恢复时重新授权、建立订阅并读取快照。连接中断期间没有持久事件日志。
+
+`EnvFabric` 按节点、工作目录和完整监听条件复用句柄，最后一个订阅者退出后停止监听。远端复用节点双向 RPC，`envWatchOpen`、`envWatchStop` 和 `onEnvWatchChange` 按连接及 `watchId` 关联。连接替换时旧句柄失效，离线节点和缺失 `envWatch` 能力的节点显式报错。监听在文件所在节点执行，`pi-durable` 提供 `native` 与 `polling` 模式。Windows 和部分网络文件系统使用快照轮询，两个快照之间发生后又撤销的变化可能无法被观察到。递归目标应按需建立并排除高频、无关的目录。
+
 ## 5. 反向连接、Join Token 与运行时通信
 
 1. **反向 WS 与 Join Token**：`@helmx/node` 守护进程使用 Hub 签发的 **Join Token** 主动建立长连接接入 Hub，天然适应内网与 NAT 后部署环境。

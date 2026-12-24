@@ -79,11 +79,14 @@
 - **显式 `Profile.restrictToCwd` 工作区守卫**：默认 `notes` 角色不设 `restrictToCwd: true`，具备与人类同等跨目录/跨节点挂载平权；当用户对任意沙箱角色显式启用 `Profile.restrictToCwd === true` 时，`add_vault`、`import` 与 `import_asset` 在任何文件系统 IO 前严格强制 **同 `nodeId`** 且目标路径词法与规范路径包含于 `conversation.cwd` 内，越界或跨节点一律返回 `403 path_outside_workspace`。
 - **严格边界校验与流式附件**：只允许 Vault 内相对 POSIX `.md` 路径（拒绝 `..`、绝对路径、反斜杠与 `.` 开头隐藏项），所有读写删均由 `ScopedNodeFs` 强制规范路径 containment 拒绝逃逸符号链接（`403 notes_path_escape`）；保存支持 `expectedSha256` 乐观锁（`409 conflict`）与 `SecretStash` 脱敏；`GET /assets` 通过 `scopedFs.openBinaryStream` 按 `1 MiB` 分块流式输出（避免 20 MiB 单帧 Base64 堆峰值），按魔数嗅探 MIME 并对非 `inlineSafe` 类型强制 `application/octet-stream` + `attachment`。
 
-### 4. 实时刷新与编辑草稿保护
+### 4. 外部文件变更与草稿保护
 
-- 插件维护瞬态公开文档 `ctx.doc('meta', { rev: 0 }, { public: true, durable: false })`；
-- `onTurnSettled` 仅当结算会话的 `profileId === 'notes'` 时，尽力对默认笔记库与 `indexSync` 做增量对账（补齐该回合通过内核 `write`/`edit` 直接改动的 `.md` 文件至 FTS5/反链索引）并递增 `meta.rev`（`create` / `edit` / `save` / `delete` 成功后同样即时更新索引并递增 `meta.rev`）；
-- 「笔记库」页面订阅 `usePluginDoc('meta')`，`rev` 推进时静默刷新列表与未处于脏编辑状态的当前阅读文档；若用户正在编辑且有未保存改动，绝不覆盖编辑区草稿。
+笔记库、目录树和单篇笔记共享 `builtin:notes` 的 `watch` 频道。页面通过一次性票据提交 `vault`，由服务端查挂载表，按库建立递归监听。主舞台和分屏订阅同一库时共用目录快照。页面隐藏后释放订阅，最后一个读者离开后释放监听和快照。连接恢复时先建立监听再核对磁盘，随后发送 `ready`。目录和正文都会重新校验，覆盖断开期间的变更。
+
+- **目录与正文**。在 VS Code、Obsidian 或终端中保存、替换、移动和删除 Markdown 文件，或新建与移除空文件夹，均会触发更新。库内动作也进入同一批次。服务端合并连续事件，按路径核对内容摘要、全文索引和反链。目录结构变化会核对当前库，事件溢出时执行全库对账。频道只发送库内相对路径和刷新范围，正文仍通过 `read` 读取。
+- **读取与校验**。`notes.index` 和 `notes.read` 接受 `--live`。有活跃订阅且快照就绪时，`index` 使用已同步的目录快照，`read` 直接读取磁盘正文并查询索引反链。手动刷新请求完整目录校验。`meta.rev` 继续通知库配置变化及未订阅时的操作。无需打开页面，`notes` 角色回合结束仍会触发默认库索引对账。
+- **编辑保护**。阅读或没有未保存内容时可以静默更新。存在草稿时保留本地修改并提示冲突。文件删除或移动后保留已打开的内容。恢复连接后重新核对磁盘，离线期间可以查看上次获取的内容。保存继续使用 `expectedSha256` 校验。
+- **Git**。保存只更新文件，外部变化只刷新派生数据。`init_git` 由用户显式发起，初始化后由用户管理提交。已有仓库可查阅历史和恢复历史正文。
 
 ## 动作与界面扩展点速查
 
@@ -94,29 +97,29 @@
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `vaults` | `helmx notes vaults` | 是 | 列出默认笔记库（`default`）与全部外挂本地/远端文件夹笔记本 `{ vaults: [{ id, label, nodeId, path, isDefault, exists, online }] }` |
-| `add_vault` | `helmx notes add-vault <path> [--node-id <nodeId>] [--id <id>] [--label <label>]` | 否 | 无侵入挂载本地或在线远端节点目录为外挂笔记本（同节点拒重叠 `409 notes_vault_overlap`、不同节点允许同路径；受限角色校验同节点与目录边界 `403 path_outside_workspace`）并递增 `meta.rev` |
+| `add_vault` | `helmx notes add-vault <path> [--node-id <nodeId>] [--id <id>] [--label <label>]` | 否 | 无侵入挂载本地或在线远端节点目录为外挂笔记本（同节点拒重叠 `409 notes_vault_overlap`、不同节点允许同路径；受限角色校验同节点与目录边界 `403 path_outside_workspace`）并通知订阅该库的页面 |
 | `update_vault` | `helmx notes update-vault <id> --label <label>` | 否 | 更新外挂笔记本显示名称（`label` 必填）并递增 `meta.rev` |
-| `remove_vault` | `helmx notes remove-vault <id>` | 否 | 取消关联外挂笔记本（仅移除注册项、绝不删除磁盘文件）并递增 `meta.rev` |
+| `remove_vault` | `helmx notes remove-vault <id>` | 否 | 取消关联外挂笔记本（仅移除注册项、绝不删除磁盘文件）并通知订阅该库的页面 |
 | `index` | `helmx notes index [--vault <id>] [--folder <dir>]` | 是 | 扫描指定本地或远端 Vault，返回 `{ vaultDir, notes, tree }`（`notes` 按 `modifiedAt` 倒序，`tree` 为非空可见目录树）；传 `folder` 时只返回该目录（含子目录）下的笔记与对应子树 |
 | `search` | `helmx notes search <query> [--vault <id>] [--folder <dir>] [--limit <n>] [--offset <n>]` | 是 | 基于插件隔离 `<ctx.dataDir>/notes-index.sqlite` 执行混合 FTS5 `trigram` + 短词 `LIKE` 跨库全文检索，返回 `{ hits, hasMore }`；每条命中带纯文本片段 `snippet`、首个命中词的原始文件行 `line`（`endLine` 仅跨行时出现；仅标题/路径命中时缺省）、索引内容 `revision` 与 `target`（`&anchor=L<start>[-L<end>][&revision=<sha256>]`）；可按目录前缀（`folder`）过滤并支持 `offset` 翻页（空查询的浏览模式同样分页） |
 | `read` | `helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` | 是 | 普通读取返回 Markdown、反链、分页元数据和全文 `sha256`；`backlinks` 每条引用出现一项（`vault` / `path` / `title` / `line` / `endLine?` / `excerpt` 实际引用原文 / `heading?` 所属章节 / `revision?`，按来源笔记修改时间倒序、同行号升序）。`--editable` 返回完整的 `行号 \| 正文`、`revision` 和可用的续读位置 `nextOffset`。 |
 | `grep` | `helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` | 是 | 单篇笔记内按字面子串（`query` 或多词 OR `queries`，禁用正则）精准定位 1-based 行号与上下文行，返回 `{ path, totalLines, matches: [{ line, text, before?, after? }], truncated }`（单行 `<= 500` 字符、总输出 `<= 32 KiB`、脱敏防护） |
 | `edit` | `helmx notes edit <path> [--vault <id>] [--revision <rev>] [--edits <json>]` | 否 | 支持精确替换、整行替换或删除、定向插入、行范围内精确替换、最多 50 项的原子批量编辑和文末追加。按行操作必须传 `revision`。返回精简差异 `diff`、是否发生写入 `replaced` 和可用的新版本。 |
-| `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>]` | 否 | 免覆盖原子新建标准 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并递增 `meta.rev` |
+| `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>]` | 否 | 免覆盖原子新建标准 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并通知订阅该库的页面 |
 | `import` | `helmx notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>]` | 否 | 免复述无损导入本机/远端节点 Markdown 或 UTF-8 文本文件（`sourcePath`，相对路径按当前会话 `cwd` 解析并校验 `restrictToCwd`）或对话产物（`artifactId`，与 `sourcePath` 互斥）至指定 Vault；100% 原样脱敏落盘、同步索引并返回精简元数据与 `target` 深链 |
-| `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并递增 `meta.rev` |
-| `rename` | `helmx notes rename <path> [--title <title>] [--new-path <relPath>] [--vault <id>]` | 否 | 原子重命名或跨目录移动单篇 `.md` 笔记（拒绝非法文件名字符与重名冲突 `409 already_exists`）、双向重写同库入向与出向相对 Markdown 及 `assets/` 链接、同步 FTS5 索引、调度 Git rename 提交并递增 `meta.rev` |
-| `delete` | `helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md`、移除索引并递增 `meta.rev`；显式传入 `deleteOrphanAssets` 时仅检查/清理 `assets/` 内确认无其他引用的孤儿附件，返回 `deletedAssets` 与 `retainedAssets` |
-| `create_folder` | `helmx notes create-folder <path> [--vault <id>]` | 否 | 在笔记库内新建目录（拒绝保留目录 `assets`/隐藏段与重名冲突 `409 already_exists`，空目录在 `index` 树中可见）并递增 `meta.rev` |
-| `rename_folder` | `helmx notes rename-folder <path> --new-path <newPath> [--vault <id>]` | 否 | 原子重命名或移动目录（拒绝移入自身子目录与重名冲突）、双向重写子树内外相对 Markdown 与 `assets/` 链接、同步 FTS5、调度 Git `--follow` 提交并递增 `meta.rev` |
-| `delete_folder` | `helmx notes delete-folder <path> [--vault <id>] [--recursive] [--delete-orphan-assets]` | 否 | 删除空目录（非空默认报 `409 folder_not_empty` 并返回真实 `{ noteCount, otherFileCount }`；显式 `recursive: true` 时递归删除并可选清理孤儿附件）并递增 `meta.rev` |
+| `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并通知订阅该库的页面 |
+| `rename` | `helmx notes rename <path> [--title <title>] [--new-path <relPath>] [--vault <id>]` | 否 | 原子重命名或跨目录移动单篇 `.md` 笔记（拒绝非法文件名字符与重名冲突 `409 already_exists`）、双向重写同库入向与出向相对 Markdown 及 `assets/` 链接、同步 FTS5 索引并通知订阅该库的页面 |
+| `delete` | `helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md`、移除索引并通知订阅该库的页面；显式传入 `deleteOrphanAssets` 时仅检查/清理 `assets/` 内确认无其他引用的孤儿附件，返回 `deletedAssets` 与 `retainedAssets` |
+| `create_folder` | `helmx notes create-folder <path> [--vault <id>]` | 否 | 在笔记库内新建目录（拒绝保留目录 `assets`/隐藏段与重名冲突 `409 already_exists`，空目录在 `index` 树中可见）并通知订阅该库的页面 |
+| `rename_folder` | `helmx notes rename-folder <path> --new-path <newPath> [--vault <id>]` | 否 | 原子重命名或移动目录（拒绝移入自身子目录与重名冲突）、双向重写子树内外相对 Markdown 与 `assets/` 链接、同步 FTS5并通知订阅该库的页面 |
+| `delete_folder` | `helmx notes delete-folder <path> [--vault <id>] [--recursive] [--delete-orphan-assets]` | 否 | 删除空目录（非空默认报 `409 folder_not_empty` 并返回真实 `{ noteCount, otherFileCount }`；显式 `recursive: true` 时递归删除并可选清理孤儿附件）并通知订阅该库的页面 |
 | `capture_conversation` | `helmx notes capture [--conversation-id <id>] [--vault <id>] [--hint <text>] [--model <model>]` | 否 | 经 `ctx.host.completeText` 静默提炼 `/clear` 后对话（头+中+尾预算裁剪 + 工具调用/截断结果证据，支持语义重点 `hint`）为标准 Markdown 笔记：提示词要求记录反转后的最终状态、标注未确认/失败回合、无证据的说法写明未验证，文末附标准引用链接 `> 来源：[对话 #<id>](conversation:<id>)` 与经校验的 `· 验证证据：entry <id>（…）` 并更新索引（未配模型报 `409 model_not_configured`） |
 | `history` | `helmx notes history <path> [--vault <id>] [--limit <n>]` | 是 | 跨节点只读查询单篇笔记的 Git 提交历史（返回 `gitAvailable`、`canInitGit`、`isOwnRepo` 与提交列表） |
 | `revision` | `helmx notes revision <path> --rev <sha> [--vault <id>]` | 是 | 经跨节点只读 `git show` 读取指定十六进制提交 SHA 对应的笔记历史正文（严禁修改工作区，恢复走 `save` + `expectedSha256`） |
 | `init_git` | `helmx notes init-git [--vault <id>]` | 否 | 当目标 Vault 尚未位于任何 Git 仓库内时初始化 Git 仓库，由用户自行提交文件（已在仓库内拒以 `409 notes_git_already_initialized`） |
 | `list_assets` | `helmx notes assets [--vault <id>] [--note-path <path>] [--include-references]` | 是 | 列出目标 Vault `assets/` 下全部可见附件或指定笔记引用的附件（含磁盘存在状态与全库引用方及 `referenceScanComplete` 标志） |
-| `import_asset` | `helmx notes import-asset <sourcePath> [--vault <id>] [--filename <name>] [--note-path <path>]` | 否 | 导入本地常规文件（`<= 20 MiB`，禁 `.md`，受限会话校验 `403 path_outside_workspace`）到目标 Vault `assets/YYYY-MM/` 并递增 `meta.rev` |
-| `delete_asset` | `helmx notes delete-asset <path> [--vault <id>] [--force]` | 否 | 安全删除目标 Vault `assets/` 下单个附件（拒绝符号链接叶节点）并递增 `meta.rev`；非 `force` 模式下先检查全库引用，若仍被引用或扫描不完整则报 `409 notes_asset_in_use` |
+| `import_asset` | `helmx notes import-asset <sourcePath> [--vault <id>] [--filename <name>] [--note-path <path>]` | 否 | 导入本地常规文件（`<= 20 MiB`，禁 `.md`，受限会话校验 `403 path_outside_workspace`）到目标 Vault `assets/YYYY-MM/` 并通知订阅该库的页面 |
+| `delete_asset` | `helmx notes delete-asset <path> [--vault <id>] [--force]` | 否 | 安全删除目标 Vault `assets/` 下单个附件（拒绝符号链接叶节点）并通知订阅该库的页面；非 `force` 模式下先检查全库引用，若仍被引用或扫描不完整则报 `409 notes_asset_in_use` |
 | `complete_notes` | `helmx notes complete_notes [--query <q>] [--limit <n>]` | 是 | 基于 `NotesSearchIndex` 跨全部可用笔记本检索笔记并返回带结构化 `ContextReference` 的 `@` 输入框补全项（空查询按最近修改时间倒序返回最多 50 项）；查询形如 `<笔记>#<章节>` 时改为列出最佳匹配笔记的 ATX 章节（后缀文本筛选，仅一次有界读取）：引用 ID 为既有 `<ref>#L<start>[-L<end>]`，`label` 为 `<笔记>#<章节>`，`target` 附 `&anchor=L<start>[-L<end>]&revision=<sha256>`，章节范围止于下一个同级或更高标题之前 |
 
 按行修改时，先用 `helmx notes read topics/计划.md --editable --offset 12 --limit 10 --json` 读取目标段落，再把返回的 `revision` 传给 `helmx notes edit topics/计划.md --revision <rev> --start 12 --end 14 --new-text '更新后的段落'`。批量编辑的所有行号都对应修改前的笔记。版本过期返回 `409 revision_conflict`，可用时附上当前版本和附近行。`expectedSha256` 仍可用于按内容校验，Web 所见即所得编辑器通过 `notes.save` 保存整篇草稿。
