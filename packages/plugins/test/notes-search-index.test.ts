@@ -325,7 +325,7 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
     return originalRead(p, opts)
   }
   const index = createNotesIndexSync({ dataDir, host: { scopedFs: () => fs }, listAllVaults: async () => [{
-    id: 'default', label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true, autoCommit: true,
+    id: 'default', label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true,
   }] })
   t.onTestFinished(() => index.stop())
   let watched = true

@@ -39,6 +39,7 @@ import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
+import { registerVaultWatches } from './notes/vault-watch.js'
 import { bootstrapNotesProfile, createVaultRegistry, type ResolvedVaultTarget } from './notes/vault-registry.js'
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
@@ -150,6 +151,7 @@ export function createNotesPlugin(): PluginDefinition {
       const sourcesDoc = ctx.doc<C.NotesSourcesDoc>(C.NOTES_SOURCES_DOC, { vaults: [] }, { public: true, durable: true })
 
       let stopped = false
+      let unsubProfileChanged: (() => void) | null = null
       let unsubNodeChanged: (() => void) | null = null
       let bootstrapSyncController: AbortController | null = null
       let bootstrapSyncPromise: Promise<void> | null = null
@@ -167,6 +169,7 @@ export function createNotesPlugin(): PluginDefinition {
         host: ctx.host,
         listAllVaults: (signal) => registry.listAllVaults(signal),
       })
+      const watches = registerVaultWatches(ctx, registry, indexSync)
       const bumpMetaRev = (): void => {
         metaDoc.update((prev) => ({ rev: (typeof prev?.rev === 'number' && Number.isFinite(prev.rev) ? prev.rev : 0) + 1 }))
       }
@@ -183,13 +186,15 @@ export function createNotesPlugin(): PluginDefinition {
         return fn(target)
       }
 
-      const publishVaultChanges = (vaultId: string, {
+      const publishVaultChanges = async (vaultId: string, {
         removed = [], upserted = [],
-      }: { removed?: readonly string[]; upserted?: readonly Idx.UpsertSingleNoteInput[] }): void => {
+      }: { removed?: readonly string[]; upserted?: readonly Idx.UpsertSingleNoteInput[] }): Promise<void> => {
+        if (watches.publish(vaultId, [...removed, ...upserted.map(n => n.path)])) return
         if (removed.length > 0 || upserted.length > 0) {
-          const index = indexSync.get()
-          for (const path of removed) index.removeSingleNote(vaultId, path)
-          for (const note of upserted) index.upsertSingleNote(vaultId, note)
+          await indexSync.run(async index => {
+            for (const path of removed) index.removeSingleNote(vaultId, path)
+            for (const note of upserted) index.upsertSingleNote(vaultId, note)
+          })
         }
         bumpMetaRev()
       }
@@ -267,12 +272,13 @@ export function createNotesPlugin(): PluginDefinition {
         if (stopped || turnSettledController?.signal.aborted) return
         const signal = turnSettledController?.signal
         try {
+          if (watches.publish(C.NOTES_DEFAULT_VAULT_ID, [])) return
           const { nodeId, vaultDir } = await registry.resolveDefaultVaultCoordinates()
           if (stopped || signal?.aborted || !registry.isNodeOnline(nodeId)) return
           await indexSync.syncVault({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId, path: vaultDir }, signal)
-          if (stopped || signal?.aborted) return
-        } catch {} finally {
-          if (!stopped) bumpMetaRev()
+          if (!stopped && !signal?.aborted) bumpMetaRev()
+        } catch (err) {
+          if (!stopped && !signal?.aborted) console.warn(`[builtin:notes] reconcile failed: ${redact(String(err))}`)
         }
       }
 
@@ -283,6 +289,7 @@ export function createNotesPlugin(): PluginDefinition {
           turnSettledController?.abort()
           turnSettledController = new AbortController()
           indexSync.start()
+          watches.start()
           await ctx.host.skills.ensureSkill(readNotesSkillAsset())
           await bootstrapNotesProfile({ host: ctx.host, registry })
 
@@ -299,6 +306,12 @@ export function createNotesPlugin(): PluginDefinition {
             })
           bootstrapSyncPromise = warmup
 
+          unsubProfileChanged = ctx.host.onEvent('profile.changed', event => {
+            if (event.profile.id === C.NOTES_PROFILE_ID) {
+              watches.release(C.NOTES_DEFAULT_VAULT_ID)
+              bumpMetaRev()
+            }
+          })
           unsubNodeChanged = ctx.host.onEvent('node.changed', async (event) => {
             if (stopped || event.removed === true || event.node.online !== true || event.node.id === 'local') return
             const nodeId = event.node.id
@@ -319,6 +332,7 @@ export function createNotesPlugin(): PluginDefinition {
         },
         async stop() {
           stopped = true
+          unsubProfileChanged?.(); unsubProfileChanged = null
           unsubNodeChanged?.()
           unsubNodeChanged = null
           bootstrapSyncController?.abort(); bootstrapSyncController = null
@@ -328,6 +342,7 @@ export function createNotesPlugin(): PluginDefinition {
             await Promise.allSettled([...pendingTurnSettledSyncs])
             pendingTurnSettledSyncs.clear()
           }
+          await watches.stop()
           indexSync.stop()
         },
         liveTasks() {
@@ -446,7 +461,8 @@ export function createNotesPlugin(): PluginDefinition {
           }
           sourcesDoc.update((prev) => ({ vaults: Src.readVaultSources(prev).filter((v) => v.id !== id) }))
           indexSync.invalidateSyncTtl([id])
-          indexSync.get().removeVault(id)
+          watches.release(id)
+          await indexSync.run(async index => index.removeVault(id))
           bumpMetaRev()
           return { id, removed: true }
         },
@@ -459,17 +475,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'index'], description: 'Scan a Notes Vault (all visible notes and directory tree)' },
         async handler(input, target, context) {
           const folderFilter = input?.folder?.trim() ? V.normalizeNoteFolderRelPath(input.folder) : undefined
-          const treeSnap = await V.scanVaultTreeEntriesWithFs(target.fs, { signal: context.signal })
-          const base = { vault: target.id, nodeId: target.nodeId, vaultDir: treeSnap.vaultDir, target: Src.buildVaultDeepLinkTarget(target.id) }
-          if (context.signal?.aborted) return { ...base, notes: [], tree: [] }
-          const candidates = treeSnap.entries.map((e) => ({ path: e.relPath, modifiedAt: e.mtimeMs, mtimeMs: e.mtimeMs, size: e.size }))
-          await indexSync.get().syncVault(target.id, { readNote: Idx.makeNotesIndexReadNoteHook(target.fs, context.signal) }, candidates)
-          indexSync.markSynced(target.id)
-          const allNotes = indexSync.get().listVaultSummaries(target.id)
-          const inFolder = (p: string): boolean => !folderFilter || p === folderFilter || p.startsWith(`${folderFilter}/`)
-          const notes = folderFilter ? allNotes.filter((n) => inFolder(n.folder)) : allNotes
-          const dirs = folderFilter ? treeSnap.dirs.filter(inFolder) : treeSnap.dirs
-          return { ...base, notes, tree: V.buildVaultTree(notes, dirs) }
+          return watches.index(target, folderFilter, input.live === true, context.signal)
         },
       })
 
@@ -508,7 +514,7 @@ export function createNotesPlugin(): PluginDefinition {
           })
           let backlinks: C.NoteBacklink[] = []
           try {
-            await indexSync.syncAllVaults(context.signal)
+            if (!input.live || !watches.isLive(target)) await indexSync.syncAllVaults(context.signal)
             backlinks = indexSync.get().getBacklinks(target.id, note.path).map((item) => ({
               vault: item.vault, path: item.path, title: compactOneLine(redact(item.title)) ?? redact(item.path),
               line: item.line, excerpt: redact(item.excerpt),
@@ -534,7 +540,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'edit'], description: 'Apply exact or versioned line edits, a batch, or a Markdown append', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
-          if (result.replaced) publishVaultChanges(target.id, { upserted: [{ ...result, content }] })
+          if (result.replaced) await publishVaultChanges(target.id, { upserted: [{ ...result, content }] })
           return { ...result, vault: target.id, nodeId: target.nodeId, target: Src.buildNoteDeepLinkTarget(result.path, target.id) }
         },
       })
@@ -545,7 +551,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'create'], description: 'Create a new Markdown note inside a Notes Vault' },
         async handler(input, target, context) {
           const r = await V.createVaultNoteWithFs(target.fs, input, { redact, defaultToRoot: !target.isDefault, signal: context.signal })
-          publishVaultChanges(target.id, { upserted: [r] })
+          await publishVaultChanges(target.id, { upserted: [r] })
           return { vault: target.id, nodeId: target.nodeId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id), backlinks: [] }
         },
       })
@@ -561,7 +567,7 @@ export function createNotesPlugin(): PluginDefinition {
           })
           return withResolvedVault(input.vault, async (target) => {
             const note = await importVaultNoteWithFs(target.fs, source, input, { redact, defaultToRoot: !target.isDefault, signal: context.signal })
-            publishVaultChanges(target.id, { upserted: [note] })
+            await publishVaultChanges(target.id, { upserted: [note] })
             return {
               vault: target.id, nodeId: target.nodeId, path: note.path, title: note.title,
               target: Src.buildNoteDeepLinkTarget(note.path, target.id), sourceKind: source.sourceKind,
@@ -577,7 +583,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'save'], description: 'Atomically save a Markdown note inside a Notes Vault with optional CAS digest check', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.saveVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
-          publishVaultChanges(target.id, { upserted: [r] })
+          await publishVaultChanges(target.id, { upserted: [r] })
           return { vault: target.id, nodeId: target.nodeId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id) }
         },
       })
@@ -589,7 +595,7 @@ export function createNotesPlugin(): PluginDefinition {
         async handler(input, target, context) {
           const r = await V.renameVaultNoteWithFs(target.fs, input, { vaultId: target.id, redact, signal: context.signal })
           if (r.oldPath !== r.path) {
-            publishVaultChanges(target.id, {
+            await publishVaultChanges(target.id, {
               removed: [r.oldPath], upserted: [...(r.renamedNote ? [r.renamedNote] : []), ...r.updatedNotes],
             })
           }
@@ -603,7 +609,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'delete'], description: 'Delete a single Markdown note from a Notes Vault', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.deleteVaultNoteWithFs(target.fs, input.path, makeDeleteDeps(target, context.signal), { deleteOrphanAssets: input.deleteOrphanAssets, excludeAssets: input.excludeAssets })
-          publishVaultChanges(target.id, { removed: [r.path] })
+          await publishVaultChanges(target.id, { removed: [r.path] })
           return r
         },
       })
@@ -614,7 +620,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'create-folder'], description: 'Create a new folder inside a Notes Vault', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.createVaultFolderWithFs(target.fs, input.path, context.signal)
-          bumpMetaRev()
+          await publishVaultChanges(target.id, {})
           return { vault: target.id, nodeId: target.nodeId, path: r.path, created: true as const }
         },
       })
@@ -626,7 +632,7 @@ export function createNotesPlugin(): PluginDefinition {
         async handler(input, target, context) {
           const r = await V.renameVaultFolderWithFs(target.fs, input, { vaultId: target.id, redact, signal: context.signal })
           if (r.oldPath !== r.path) {
-            publishVaultChanges(target.id, {
+            await publishVaultChanges(target.id, {
               removed: r.movedNotes.map((pair) => pair.oldPath), upserted: [...r.movedNoteDocs, ...r.updatedNotes],
             })
           }
@@ -640,7 +646,7 @@ export function createNotesPlugin(): PluginDefinition {
         cli: { command: ['notes', 'delete-folder'], description: 'Delete a folder from a Notes Vault (empty by default; pass --recursive for non-empty folders)', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.deleteVaultFolderWithFs(target.fs, input.path, makeDeleteDeps(target, context.signal), { recursive: input.recursive, deleteOrphanAssets: input.deleteOrphanAssets })
-          publishVaultChanges(target.id, { removed: r.deletedNotes })
+          await publishVaultChanges(target.id, { removed: r.deletedNotes })
           return { vault: target.id, nodeId: target.nodeId, path: r.path, deleted: true as const, deletedNotes: r.deletedNotes, deletedOtherFiles: r.deletedOtherFiles, deletedAssets: r.deletedAssets, retainedAssets: r.retainedAssets }
         },
       })
@@ -692,7 +698,7 @@ export function createNotesPlugin(): PluginDefinition {
               folder: target.isDefault ? Cap.formatDefaultInboxFolder(new Date()) : '',
               title: distilled.title, fullContent, emptySlugFallback: 'note',
             }, { redact, signal: context.signal })
-            publishVaultChanges(target.id, { upserted: [created] })
+            await publishVaultChanges(target.id, { upserted: [created] })
             return { vault: target.id, nodeId: target.nodeId, path: created.path, title: created.title, target: Src.buildNoteDeepLinkTarget(created.path, target.id), conversationId }
           })
         },
@@ -724,7 +730,7 @@ export function createNotesPlugin(): PluginDefinition {
         id: 'init_git', idempotent: false, inputSchema: C.INIT_GIT_INPUT_SCHEMA, outputSchema: C.INIT_GIT_OUTPUT_SCHEMA,
         description: 'Initialize a new Git repository in a Notes Vault directory when not already inside a Git repository',
         cli: { command: ['notes', 'init-git'], description: 'Initialize a Git repository inside a Notes Vault' },
-        async handler(_input, target, context) {
+        handler(_input, target, context) {
           return Git.initVaultGitRepoViaHost(ctx.host.readOnlyGitHistory, target.nodeId, target.vaultDir, context.signal)
         },
       })
