@@ -3,7 +3,6 @@ import { readStorageItem, writeStorageItem, type StorageReader, type StorageWrit
 import { modalConversationId, type ActiveModal } from '../lib/types.js'
 
 export const MODAL_DOCK_RATIO_STORAGE_KEY = 'helmx:modal-dock-ratio'
-export const MAX_VIEWER_POOL_SIZE = 5
 
 export type ViewerModalSpec = Extract<
   NonNullable<ActiveModal>,
@@ -59,31 +58,23 @@ export function viewerModalKey(spec: ViewerModalSpec): string {
 
 export const viewerConversationId = (spec: ViewerModalSpec): number | undefined => modalConversationId(spec)
 
-function enforceCapacity(items: ReadonlyArray<ViewerPoolItem>, protectedKey?: string, limit = MAX_VIEWER_POOL_SIZE): ViewerPoolItem[] {
-  const next = [...items]
-  while (next.length > limit) {
-    let idx = next.findIndex((i) => i.key !== protectedKey && i.parked)
-    if (idx === -1) idx = next.findIndex((i) => i.key !== protectedKey)
-    if (idx === -1) break
-    next.splice(idx, 1)
-  }
-  return next
-}
+export const isParkedViewerMode = (mode: ModalWindowMode): boolean =>
+  mode === 'docked' || mode === 'minimized' || mode === 'floating' || mode === 'mini'
 
 export function reconcileViewerPoolOnActiveModal(
   pool: ReadonlyArray<ViewerPoolItem>,
   prevModal: ActiveModal,
   nextModal: ActiveModal,
-  options?: { navigatedWhileTransient?: boolean; limit?: number },
+  options?: { navigatedWhileTransient?: boolean },
 ): ReconcileViewerPoolResult {
-  const limit = options?.limit ?? MAX_VIEWER_POOL_SIZE
   if (isViewerModal(nextModal)) {
     const key = viewerModalKey(nextModal)
     const existing = pool.find((i) => i.key === key)
+    // Parked viewers still own user-visible windows or shelf entries.
     const kept = pool.filter((i) => i.key !== key && i.parked)
     const parked = existing?.parked ?? false
     return {
-      pool: enforceCapacity([...kept, { key, spec: nextModal, parked, suspendedByTransient: false }], key, limit),
+      pool: [...kept, { key, spec: nextModal, parked, suspendedByTransient: false }],
       matchedParkedKey: parked ? key : null,
       restoreSuspendedSpec: null,
     }
@@ -113,7 +104,7 @@ export function applyViewerWindowModeChange(
 ): ViewerPoolItem[] {
   const target = pool.find((i) => i.key === key)
   if (!target) return [...pool]
-  const nextParked = mode === 'docked' || mode === 'minimized'
+  const nextParked = isParkedViewerMode(mode)
   if (nextParked) {
     return target.parked && !target.suspendedByTransient
       ? [...pool]
