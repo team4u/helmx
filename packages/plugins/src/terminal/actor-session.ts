@@ -203,6 +203,7 @@ export class TerminalActor {
   #reconnectAttempt = 0
   #attachConfirmedCount = 0
   #stateListeners = new Set<() => void>()
+  readonly #previewListeners = new Set<() => void>()
   #outputListeners = new Set<(lines: readonly string[]) => void>()
 
   #outputDirtyForInspect = false
@@ -337,6 +338,23 @@ export class TerminalActor {
   async captureVisibleScreenLines(): Promise<string[]> {
     if (this.#disposed || this.#pipe === undefined) return []
     return (await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }))).lines
+  }
+
+  subscribePreview(changed: () => void, closed: () => void): () => void {
+    this.#previewListeners.add(changed)
+    const unsubscribe = this.subscribeState(changed)
+    this.#disposeController.signal.addEventListener('abort', closed, { once: true })
+    return () => {
+      this.#previewListeners.delete(changed)
+      unsubscribe()
+      this.#disposeController.signal.removeEventListener('abort', closed)
+    }
+  }
+
+  async readPreview(): Promise<string> {
+    if (!this.#pipe) return this.#ringBuffer.getText(5).content
+    const lines = (await this.#sendControlCommand(this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false, startLine: -5 }))).lines
+    return lines.join('\n').trimEnd().split('\n').slice(-5).join('\n')
   }
 
   clearUnreadAttention(): boolean { return !this.#disposed && this.#stateMachine.clearUnreadAttention() }
@@ -719,11 +737,11 @@ export class TerminalActor {
     }
   }
 
-  scheduleResize(cols: number, rows: number): void {
+  #scheduleClientResize(client: ClientAttachment, cols: number, rows: number): void {
     this.#pendingResize = { cols: clampCols(cols), rows: clampRows(rows) }
     this.#setTimer('resize', this.#resizeDebounceMs, () => {
       const p = this.#pendingResize; this.#pendingResize = undefined
-      if (!p || this.#disposed || !this.#pipe) return
+      if (!p || !client.focused || !this.#clients.has(client.id) || this.#disposed || !this.#pipe) return
       this.#cols = p.cols; this.#rows = p.rows
       void this.#sendControlCommand(this.#adapter.buildControlResizeCommand(p.cols, p.rows)).catch(() => undefined)
     })
@@ -773,6 +791,7 @@ export class TerminalActor {
       await this.#sendControlCommand(this.#adapter.buildControlClearHistoryCommand(target))
     }
     this.#ringBuffer.clear()
+    for (const listener of this.#previewListeners) listener()
     this.#rehydrateAllClients()
     return { clearedHistory: true, alternateScreen: false }
   }
@@ -781,6 +800,7 @@ export class TerminalActor {
     if (data.length === 0) return
     const seq = ++this.#seq
     const completed = this.#ringBuffer.append(data)
+    for (const listener of this.#previewListeners) listener()
     this.#stateMachine.onOutputBytes(data)
     if (this.#outputListeners.size > 0 && completed.length > 0) this.#notifyOutputListeners(completed)
     this.#scheduleThrottledScreenInspect()
@@ -891,14 +911,14 @@ export class TerminalActor {
       case 'resize':
         if (typeof msg.cols === 'number' && typeof msg.rows === 'number') {
           client.cols = msg.cols; client.rows = msg.rows
-          if (client.focused) this.scheduleResize(msg.cols, msg.rows)
+          if (client.focused) this.#scheduleClientResize(client, msg.cols, msg.rows)
         }
         break
       case 'focus':
         if (typeof msg.focused === 'boolean') {
           client.focused = msg.focused; this.#syncFocusedCount()
           if (msg.focused && client.cols !== undefined && client.rows !== undefined && (client.cols !== this.#cols || client.rows !== this.#rows)) {
-            this.scheduleResize(client.cols, client.rows)
+            this.#scheduleClientResize(client, client.cols, client.rows)
           }
         }
         break

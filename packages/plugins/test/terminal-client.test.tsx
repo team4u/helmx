@@ -166,7 +166,7 @@ describe('builtin:terminal client frontend', () => {
         }],
       })
       for (const [mod, exp] of [
-        ['screen.tsx', 'TerminalWorkspaceScreen'], ['workbench.tsx', 'TerminalWorkbenchPanel'],
+        ['screen.tsx', 'TerminalWorkspaceScreen'], ['screen.tsx', 'TerminalActivityPreview'], ['workbench.tsx', 'TerminalWorkbenchPanel'],
         ['slots.tsx', 'NodeTerminalsSection'], ['slots.tsx', 'TerminalSettingsPanel'],
       ] as const) assert.ok(built.manifest.modules[mod]?.exports.includes(exp))
       const bundle = await readFile(join(outDir, built.manifest.modules['screen.tsx']!.entryFile), 'utf8')
@@ -1577,7 +1577,8 @@ describe('builtin:terminal client frontend', () => {
         byTestId(container, 'terminal-keybinding-manager-drawer')
         const keybarTab = byTestId<HTMLButtonElement>(container, 'terminal-shortcuts-tab-keybar')
         await act(async () => { keybarTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); keybarTab.click() })
-        byTestId(container, 'terminal-toolbar-manager-drawer')
+        const toolbarDrawer = byTestId(container, 'terminal-toolbar-manager-drawer')
+        await actClick(mustButtonByText(toolbarDrawer.closest('[role=dialog]') ?? container, '取消'))
         await act(async () => { harness.uiStore.set({ owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'terminal-keybar-visibility' }, 'show', { tier: 'local' }) })
         const fakeTerm = tracker.terminals[0]!
         const [altBtn, shiftBtn, ctrlBtn] = ['alt', 'shift', 'ctrl'].map((m) => byTestId<HTMLButtonElement>(container, `terminal-keybar-${m}`)) as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
@@ -1853,6 +1854,53 @@ describe('builtin:terminal client frontend', () => {
     assert.deepEqual([l2[0]!.agentSignal.kind, l2[0]!.agentSignal.summary, l2[0]!.unreadAttention, l2[0]!.foregroundCommand], ['idle_hint', undefined, true, 'claude'])
     const l3 = types.synthesizeTerminalList(sessions, new Map([['term-a', { id: 'term-a', processState: 'exited' as const, signalKind: 'unknown' as const, unreadAttention: true, attachedClients: 0 }]]), stale, undefined)
     assert.deepEqual([l3[0]!.processState, l3[0]!.unreadAttention], ['exited', true])
+  })
+
+  test('pane focus hands one terminal between workbench and screen while all sockets receive output', async () => {
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture()
+    const shared = makeTerminalViewItem({ id: 'term-shared' })
+    const another = makeTerminalViewItem({ id: 'term-other' })
+    const stage = (pane: string, terminal: typeof shared, opts: Partial<React.ComponentProps<typeof TerminalViewport>> = {}) => (
+      <div data-pane-id={pane} data-helmx-panel-focused={pane === 'workbench' ? 'true' : undefined}>
+        <TerminalViewport terminal={terminal} active wsOptionsOverride={wsOptionsOverride} xtermCtors={ctors} {...opts} />
+      </div>
+    )
+    const original = Element.prototype.getBoundingClientRect
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      return this.getAttribute('data-testid') === 'terminal-xterm-container' ? makeRect(800, 480) : original.call(this)
+    }
+    try {
+      await withMountedTerminal(<>{stage('workbench', shared, { compact: true })}{stage('screen', shared, { autoFocusOnActivate: true })}{stage('floating', another, { autoFocusOnActivate: true })}</>, createHarness(), async ({ container }) => {
+        assert.equal(sockets.length, 3)
+        for (const socket of sockets) await openWs(socket, true)
+        const [workbench, screen, floating] = tracker.terminals
+        await act(async () => {
+          for (const [i, socket] of sockets.entries()) socket.emitBinary(new TextEncoder().encode(`output ${i}`))
+        })
+        assert.ok(tracker.terminals.every((term) => term.written.length > 0))
+        assert.deepEqual(tracker.terminals.map((term) => term.focusCount), [0, 0, 0])
+        await act(async () => { for (const term of tracker.terminals) term.emitUserInput('first') })
+        assert.deepEqual(sockets.map(readWsDataFrames), [['first'], [], []])
+        assert.deepEqual(sockets.map((socket) => countWsType(socket, 'resize')), [1, 0, 0])
+
+        await act(async () => {
+          mustQuery(container, '[data-pane-id="workbench"]').removeAttribute('data-helmx-panel-focused')
+          mustQuery(container, '[data-pane-id="screen"]').setAttribute('data-helmx-panel-focused', 'true')
+          workbench!.emitUserInput('rejected during handoff')
+        })
+        await actFlush()
+        await act(async () => {
+          screen!.emitUserInput('second')
+          floating!.emitUserInput('rejected in background')
+        })
+        assert.deepEqual(sockets.map(readWsDataFrames), [['first'], ['second'], []])
+        assert.deepEqual(sockets.map((socket) => countWsType(socket, 'resize')), [1, 1, 0])
+        assertTaLocked(workbench!.textarea!, true)
+        assertTaLocked(screen!.textarea!, false)
+        assertTaLocked(floating!.textarea!, true)
+        assert.deepEqual(readWsFrames(sockets[0]!).filter((frame) => frame['type'] === 'focus').map((frame) => frame['focused']), [true, false])
+      })
+    } finally { Element.prototype.getBoundingClientRect = original }
   })
 
   test('TerminalViewport inside KeepAliveBoundary preserves live xterm/WS runtime across active true->false->true with zero reconnect, zero reset, zero SIGWINCH, zero redundant atlas clear, exact focus sync, and bottom-pinning on wake', async () => {

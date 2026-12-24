@@ -2,7 +2,7 @@
  * Single Zustand vanilla store backing `HelmxExternalStore`:
  * keeps all derived slices referentially stable so `useStore` + `Object.is` never triggers spurious re-renders.
  */
-import type { ScreenTabMetaUpdate } from '@helmx/ui'
+import type { ModalWindowMode, ScreenTabMetaUpdate } from '@helmx/ui'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
 import {
@@ -39,8 +39,9 @@ import {
   rightStageActiveAsResolvedTarget,
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
+import type { SplitGroups, SplitPane } from '../split-group-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
-import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
+import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type {
   AuthSlice,
@@ -98,7 +99,11 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
+  floatingPages: readonly (SplitPane & { mode: ModalWindowMode })[]
+  splitGroups: SplitGroups
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
+  visiblePaneConversationIds: readonly number[]
+  readingPaneTarget: ResolvedTarget | null
   rememberedRightConversationIds: ReadonlyArray<number>
   rememberedRightDrafts: readonly RightStageScreenFrame[]
   conversationArtifacts: Record<number, PublicArtifactMetadata[]>
@@ -144,10 +149,11 @@ export function createHelmxZustandStore(options: {
   readonly initialRightMaximized?: boolean
   readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
+  readonly initialSplitGroups?: SplitGroups
 }): HelmxZustandStore {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
-  const initialRightStage =
+  const initialRightStage = options.bootLocation.primaryTarget.kind === 'group' ? EMPTY_RIGHT_STAGE :
     options.initialRightStage ??
     (options.bootLocation.rightFrame !== null
       ? openRightStageTab(EMPTY_RIGHT_STAGE, options.bootLocation.rightFrame, { mode: 'pinned' })
@@ -198,7 +204,11 @@ export function createHelmxZustandStore(options: {
     live,
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
+    floatingPages: [],
+    splitGroups: options.initialSplitGroups ?? {},
     rightTabMeta: new Map(),
+    visiblePaneConversationIds: [],
+    readingPaneTarget: null,
     rememberedRightConversationIds: EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS,
     rememberedRightDrafts: [],
     conversationArtifacts: {},
@@ -350,6 +360,7 @@ export function deriveNextNavPatch(
 ): Partial<HelmxZustandState> | null {
   const prevNav = prev.nav
   const next: NavSlice = { ...prevNav, ...patch }
+  if (next.primaryTarget.kind === 'group') next.rightStage = EMPTY_RIGHT_STAGE
   const rightStageChanged = !isSameRightStageState(prevNav.rightStage, next.rightStage)
   if (!rightStageChanged) next.rightStage = prevNav.rightStage
   if (next.rightStage.tabs.length === 0) { next.rightCollapsed = false; next.rightLocked = false }

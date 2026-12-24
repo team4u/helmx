@@ -5,27 +5,31 @@
 import { clearStandbyFocusRequest } from '../../conversation/conversation-stores.js'
 import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
+import { changeMembers } from '../../shell/pane-operations.js'
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest, type PreviewOpenIntent } from '../preview-model.js'
+import { focusedPaneShortcutScope } from '../pane-shortcuts.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
-  activeRightConversationId,
   annotateRightStageFrame,
   activeRightStageFrame,
   activeRightWorkbenchTab,
+  bindRightWorkbenchFrames,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
   isDuplicateOfPrimaryTarget,
+  normalizeRightFrameParams,
   normalizeWorkbenchTab,
   pinRightStageTab,
   reorderRightStageTab,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
   replaceRightStageTab,
+  resolveRightWorkbenchConversationId,
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   rightStagePlacementAfterDroppingFrames,
@@ -103,18 +107,6 @@ export function createStoreNavActions(
 
   const patchNav = (patch: Partial<NavSlice>): void => store.patchNav(patch)
 
-  const resolveActiveStageConversationId = (): number | undefined => {
-    const nav = store.getNavSlice()
-    const focused = resolveFocusedPanel(nav.focusedPanel, nav.rightOpen)
-    const active = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, focused, nav.rightOpen)
-    if (active.kind === 'conversation') return active.conversationId
-    if (!nav.rightOpen) return undefined
-    const rightConv = activeRightConversationId(nav.rightStage)
-    if (rightConv !== undefined) return rightConv
-    const fallback = focused === 'split' ? nav.primaryTarget : nav.rightTarget
-    return fallback?.kind === 'conversation' ? fallback.conversationId : undefined
-  }
-
   /** `anchor` carries a conversation entry deep link that resolved to the already-primary conversation: the live target adopts it so the hash stays shareable. */
   const primaryRevealPatch = (nav: NavSlice, shouldFocus: boolean, anchor?: { target: ResolvedTarget; highlightedEntry: NavSlice['highlightedEntry'] }): Partial<NavSlice> => {
     const patch: Partial<NavSlice> = {}
@@ -150,6 +142,14 @@ export function createStoreNavActions(
     else closeSourceDetail(store.previews.origin)
   }
 
+  const addGroupPane = (frame: RightStageFrame): boolean => {
+    const { primaryTarget } = store.getNavSlice()
+    if (primaryTarget.kind !== 'group') return false
+    const group = store.getState().splitGroups[primaryTarget.groupId]
+    if (group) tabs.updateSplitGroup(changeMembers(group, [frame], undefined, store.getGroupedUi().screens))
+    return true
+  }
+
   const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source, onPromote }: PreviewOpenIntent): void => {
     const nav = store.getNavSlice()
     if (mode === undefined) {
@@ -165,6 +165,10 @@ export function createStoreNavActions(
     if (isDocumentModal(nav.activeModal)) handOffDocument()
     else if (onPromote) onPromote()
     else if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
+    if (addGroupPane(frame)) {
+      if (isDocumentModal(nav.activeModal)) patchNav({ activeModal: null })
+      return
+    }
     patchNav({
       rightStage: tabs.openRightFrame(nav.rightStage, frame, mode),
       ...(isDocumentModal(nav.activeModal) ? { activeModal: null } : {}),
@@ -219,6 +223,7 @@ export function createStoreNavActions(
     toggleFocusMode: () => publicNavActions.setFocusMode(!store.getNavSlice().focusMode),
 
     openRightConversation: (conversationId) => {
+      if (addGroupPane({ kind: 'conversation', conversationId })) return
       const nav = store.getNavSlice()
       if (isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId }, nav.primaryTarget)) {
         revealPrimaryTargetFromSplit(nav, true)
@@ -235,27 +240,25 @@ export function createStoreNavActions(
 
     openRightWorkbench: (opts) => {
       const nav = store.getNavSlice()
-      const active = activeRightStageFrame(nav.rightStage)
+      const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
+      const active = nav.rightOpen ? activeRightStageFrame(nav.rightStage) : undefined
+      const conversationId = opts?.conversationId ?? resolveRightWorkbenchConversationId(active, primaryId)
+      if (conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return
       const tab = normalizeWorkbenchTab(opts?.tab ?? activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab)
-      const underlyingConvId = nav.rightOpen ? activeRightConversationId(nav.rightStage) : undefined
-      const frameConvId = opts?.conversationId !== undefined
-        ? (underlyingConvId === undefined && opts.conversationId === resolveActiveStageConversationId() ? undefined : opts.conversationId)
-        : (underlyingConvId ?? (active?.kind === 'workbench' ? active.conversationId : undefined))
-      const baseFrame: Extract<RightStageFrame, { kind: 'workbench' }> = {
-        kind: 'workbench',
-        ...(frameConvId !== undefined ? { conversationId: frameConvId } : {}),
-        tab,
-      }
-      const existing = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(baseFrame))
-      const preservedParams = opts?.params === undefined && existing?.kind === 'workbench' ? existing.params : undefined
-      const nextFrame: RightStageFrame = preservedParams !== undefined ? { ...baseFrame, params: preservedParams } : baseFrame
-      const nextParams = opts?.params !== undefined
-        ? { tab, ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}), params: Object.freeze({ ...opts.params }) }
-        : null
+      const stage = bindRightWorkbenchFrames(nav.rightStage, primaryId)
+      const baseFrame = { kind: 'workbench', conversationId, tab } as const
+      const existing = stage.tabs.find((frame) => rightStageFrameKey(frame) === rightStageFrameKey(baseFrame))
+      const params = opts?.params !== undefined ? normalizeRightFrameParams(opts.params) : existing?.kind === 'workbench' ? existing.params : undefined
+      const nextFrame = params !== undefined ? { ...baseFrame, params } : baseFrame
+      const nextParams = opts?.params !== undefined && params !== undefined ? { tab, conversationId, params: Object.freeze(params) } : null
       const dismissPreview = isDocumentModal(nav.activeModal)
       if (dismissPreview) handOffDocument()
+      if (addGroupPane(nextFrame)) {
+        if (dismissPreview) patchNav({ activeModal: null })
+        return
+      }
       patchNav({
-        rightStage: tabs.openRightFrame(nav.rightStage, nextFrame, 'pinned'),
+        rightStage: tabs.openRightFrame(stage, nextFrame, 'pinned'),
         rightCollapsed: false,
         focusedPanel: 'split',
         workbenchTab: tab,
@@ -343,7 +346,9 @@ export function createStoreNavActions(
     setRightLocked: (locked) => {
       const nav = store.getNavSlice()
       const next = locked && nav.rightStage.tabs.length > 0
-      if (next !== nav.rightLocked) patchNav({ rightLocked: next })
+      if (next === nav.rightLocked) return
+      const primaryId = nav.primaryTarget.kind === 'conversation' ? nav.primaryTarget.conversationId : undefined
+      patchNav({ rightLocked: next, ...(next ? { rightStage: bindRightWorkbenchFrames(nav.rightStage, primaryId) } : {}) })
     },
     toggleRightLocked: () => publicNavActions.setRightLocked(!store.getNavSlice().rightLocked),
 
@@ -377,6 +382,11 @@ export function createStoreNavActions(
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
       }
+      if (opts?.split && store.getPrimaryTarget().kind === 'group') {
+        if (resolved.kind === 'conversation' || resolved.kind === 'screen') addGroupPane(resolved)
+        else store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady') })
+        return
+      }
       if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
       // `highlightEntryId` is sugar for the conversation entry anchor so every highlight jump also lands in the shareable hash.
       const anchored: ResolvedTarget = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { ...resolved, entryId: opts.highlightEntryId } : resolved
@@ -401,13 +411,17 @@ export function createStoreNavActions(
       }
 
       const screens = store.getGroupedUi().screens
+      if (anchored.kind === 'group') {
+        store.pendingHistoryMode = null
+        return
+      }
       if (isDuplicateOfPrimaryTarget(anchored, nav.primaryTarget, screens)) {
         const anchor = highlightedEntry ? { target: anchored, highlightedEntry } : undefined
         if (anchored.kind === 'screen' && !isSameResolvedTarget(anchored, nav.primaryTarget)) {
           tabs.openPrimary(anchored, { ...(opts.focus === false ? { focus: false } : {}) })
         }
         const current = store.getNavSlice()
-        if (resolvedReplace) {
+        if (resolvedReplace && resolvedReplace.kind !== 'group') {
           const replaceKey = rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
           const withoutFrom = tabs.isRightTabDirty(replaceKey) ? current.rightStage : closeRightStageTab(current.rightStage, replaceKey)
           if (withoutFrom !== current.rightStage) {
@@ -421,7 +435,7 @@ export function createStoreNavActions(
       }
 
       const frame = annotateRightStageFrame<RightStageFrame>(anchored, screens)
-      const replaceKey = resolvedReplace === undefined
+      const replaceKey = resolvedReplace === undefined || resolvedReplace.kind === 'group'
         ? undefined
         : (() => {
             const annotated = annotateRightStageFrame(resolvedReplace, screens)
@@ -464,8 +478,10 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const activeRight = activeRightStageFrame(nav.rightStage)
       if (opts?.split && activeRight?.kind === 'workbench') {
+        const rightStage = replaceRightFrameParams(nav.rightStage, applyRouteParamsPatch(activeRight, validEntries))
+        if (rightStage === nav.rightStage) return
         if (opts.push) store.pendingHistoryMode = 'push'
-        patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, applyRouteParamsPatch(activeRight, validEntries)) })
+        patchNav({ rightStage })
         return
       }
       const currentTarget = opts?.split
@@ -487,7 +503,7 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const pendingId = nav.pendingEscAbortConversationId
       if (pendingId === null) return
-      const active = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, nav.focusedPanel, nav.rightOpen)
+      const active = focusedPaneShortcutScope(store)?.target ?? activeTargetForPanel(nav.primaryTarget, nav.rightTarget, nav.focusedPanel, nav.rightOpen)
       const conv = store.getConversationSummary(pendingId) ?? store.getLiveState().conversationDetails[pendingId]
       if (active.kind === 'conversation' && active.conversationId === pendingId && isConversationAbortable(conv)) return
       navActions.clearEscAbortPrompt()
@@ -518,6 +534,7 @@ export function createStoreNavActions(
       tabs.openPrimary(restored.target, {
         placement: { stage: restored.rightStage, collapsed: restored.rightCollapsed, maximized: restored.rightMaximized },
         rightLocked: restored.rightLocked,
+        suspendedLockedRight: restored.suspendedLockedRight,
       })
     },
 

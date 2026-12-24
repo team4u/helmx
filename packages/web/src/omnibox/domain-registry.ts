@@ -33,6 +33,7 @@ export function isDirectWorkspaceTabItem(item: OmniboxItem): boolean {
   if (item.intent.type !== 'navigate') return false
   const t = item.intent.target
   switch (t.kind) {
+    case 'group': return true
     case 'conversation': return item.kind === 'conversation'
     case 'overview':
     case 'screen': return t.params === undefined || Object.keys(t.params).length === 0

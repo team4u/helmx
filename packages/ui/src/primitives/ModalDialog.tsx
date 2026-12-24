@@ -1,14 +1,17 @@
 import {
+  Activity,
+  useCallback,
   useContext,
   useEffect,
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  type UIEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { IconButton } from './Button.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
@@ -18,6 +21,8 @@ import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
 import { ModalShell } from './DialogFrame.js'
+import { useModalWindowGeometry } from './use-modal-window-geometry.js'
+import type { WindowRect } from './modal-window-geometry.js'
 import { findFallbackFocusTarget, isElementVisiblyFocusable, isImeComposingEvent, OverlayLayerContext } from './primitive-helpers.js'
 import {
   extractModalWindowTitleText,
@@ -46,6 +51,7 @@ export interface ModalDialogProps {
   title: ReactNode
   windowId?: string
   windowTitle?: string
+  windowStatusTone?: import('./status-light-model.js').StatusLightTone
   icon?: string | ReactNode
   titleExtra?: ReactNode
   meta?: ReactNode
@@ -59,7 +65,10 @@ export interface ModalDialogProps {
   allowDock?: boolean
   allowMinimize?: boolean
   defaultWindowMode?: ModalWindowRestoreMode
+  onWindowActivate?: () => void
   onWindowModeChange?: (mode: ModalWindowMode) => void
+  /** A compact rendering for the mini window and shelf preview. */
+  miniContent?: ReactNode
   flushBody?: boolean
   headerActions?: ReactNode
   toolbar?: ReactNode
@@ -192,7 +201,7 @@ function modalContentProps(
       const content = contentRef.current
       if (!modalSurface || content === null) return
       const fields = props.initialFocus === 'first-field'
-        ? content.querySelector(':scope > .helmx-modal-body')?.querySelectorAll<HTMLElement>(FIRST_FIELD_SELECTOR)
+        ? content.querySelector(':scope > .helmx-modal-body, :scope > .helmx-modal-shell-content > .helmx-modal-main-content > .helmx-modal-body')?.querySelectorAll<HTMLElement>(FIRST_FIELD_SELECTOR)
         : undefined
       const field = fields && Array.from(fields).find((element) => !element.matches(':disabled') && isElementVisiblyFocusable(element))
       ;(field ?? content).focus({ preventScroll: true })
@@ -200,7 +209,7 @@ function modalContentProps(
     onKeyDown: !modalSurface || onSubmit === undefined ? undefined : (event) => {
       if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey === event.metaKey || isImeComposingEvent(event)) return
       // Leave the shortcut to the innermost dialog, including portalled children.
-      if (!(event.target instanceof Element) || event.target.closest('[role="dialog"], [role="alertdialog"]') !== event.currentTarget) return
+      if (!(event.target instanceof Element) || event.target.closest('[role="dialog"], [role="alertdialog"]') !== contentRef.current) return
       event.preventDefault()
       onSubmit()
     },
@@ -221,51 +230,49 @@ function modalBackdropClass(fullscreen: boolean, fullscreenOnMobile?: boolean, c
   )
 }
 
-function DockableFrameWrapper({
-  mode,
-  isEffectiveFullscreen,
-  fullscreenOnMobile,
-  dockWidthCss,
-  overlayClassName,
-  children,
-}: {
-  mode: ModalWindowMode
+function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenOnMobile, dockWidthCss, overlayClassName, rect, children }: {
+  mode: ModalWindowMode | 'peek'
+  hidden: boolean
   isEffectiveFullscreen: boolean
   fullscreenOnMobile?: boolean
   dockWidthCss: string
   overlayClassName?: string
+  rect?: WindowRect
   children: ReactNode
 }): ReactNode {
   const layer = useContext(OverlayLayerContext)
   const pluginScopeId = useUiScopeId()
   const isModalSurface = mode === 'modal' || mode === 'fullscreen'
-  const isDocked = mode === 'docked'
-  const isMinimized = mode === 'minimized'
-  const wrapperClass = isMinimized
-    ? 'helmx-modal-minimized-frame'
-    : isDocked
-      ? 'helmx-modal-dock-frame'
-      : modalBackdropClass(isEffectiveFullscreen, fullscreenOnMobile, overlayClassName)
-  const wrapperStyle: CSSProperties | undefined =
-    isModalSurface && layer !== null
-      ? ({ zIndex: layer.overlayZIndex, '--dialog-layer-z': layer.overlayZIndex } as CSSProperties)
-      : isDocked
-        ? ({ '--helmx-modal-dock-width': dockWidthCss } as CSSProperties)
-        : undefined
+  const wrapperClass = isModalSurface
+    ? modalBackdropClass(isEffectiveFullscreen, fullscreenOnMobile, overlayClassName)
+    : mode === 'docked' ? 'helmx-modal-dock-frame' : `helmx-modal-${mode}-frame`
+  const wrapperStyle: CSSProperties | undefined = isModalSurface && layer !== null
+    ? ({ zIndex: layer.overlayZIndex, '--dialog-layer-z': layer.overlayZIndex } as CSSProperties)
+    : mode === 'docked' ? ({ '--helmx-modal-dock-width': dockWidthCss } as CSSProperties)
+      : rect ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : undefined
   return (
     <div
       data-plugin-id={pluginScopeId}
-      data-window-mode={mode}
+      data-window-mode={mode === 'peek' ? 'minimized' : mode}
+      data-window-surface={mode}
       className={wrapperClass}
       style={wrapperStyle}
-      hidden={isMinimized || undefined}
-      aria-hidden={isMinimized ? 'true' : undefined}
-      inert={isMinimized || undefined}
+      hidden={hidden || undefined}
+      aria-hidden={hidden ? 'true' : undefined}
+      inert={hidden || undefined}
     >
       {children}
     </div>
   )
 }
+
+// The frame owns window geometry even when a consumer styles its centered dialog size.
+const FIT_WINDOW_FRAME: CSSProperties = { width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none' }
+
+const RESIZE_EDGES = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const
+const subscribeToClient = () => () => {}
+const clientSnapshot = () => true
+const serverSnapshot = () => false
 
 function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const t = useUiTranslator()
@@ -275,270 +282,291 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const snap = useModalWindowSnapshot()
   const contentRef = useRef<HTMLDivElement | null>(null)
   const anchorRef = useRef<HTMLSpanElement | null>(null)
-  const scrollMapRef = useRef<Map<HTMLElement, { top: number; left: number }>>(new Map())
-  const persistedRef = useRef<{ mode: ModalWindowMode; restoreMode: ModalWindowRestoreMode } | null>(null)
-  const prevWindowIdRef = useRef(windowId)
-  if (prevWindowIdRef.current !== windowId) {
-    prevWindowIdRef.current = windowId
-    persistedRef.current = null
-  }
+  const insidePointerDowns = useRef(new WeakSet<Event>())
+  const isClient = useSyncExternalStore(subscribeToClient, clientSnapshot, serverSnapshot)
+  const [clientHost] = useState(() => {
+    if (typeof document === 'undefined') return null
+    // Only the modal surface participates in Radix's dismiss/focus layers. Keep one content tree
+    // while moving between that surface and the plain window surface.
+    const host = document.createElement('div')
+    host.className = 'helmx-modal-shell-content'
+    return host
+  })
+  const shellHost = isClient ? clientHost : null
+  const scrollPositions = useRef(new Map<HTMLElement, { top: number; left: number }>())
+  const savedWindow = useRef<{ id: string; mode: ModalWindowMode; restoreMode: ModalWindowRestoreMode } | null>(null)
   const openRef = useRef(props.open)
   openRef.current = props.open
   const [insideRightStage, setInsideRightStage] = useState(false)
 
   const {
-    open,
-    onClose,
-    title,
-    windowTitle,
-    icon,
-    size = 'md',
-    allowDock = true,
-    allowMinimize = true,
-    defaultWindowMode = 'modal',
-    onWindowModeChange,
-    closeDisabled = false,
-    closeLabel = t(uiCopy.close),
-    inline,
-    closeWatcher,
-    overlayClassName,
+    open, onClose, title, windowTitle, icon, size = 'md', allowDock = true, allowMinimize = true,
+    defaultWindowMode = 'modal', onWindowModeChange, closeDisabled = false, closeLabel = t(uiCopy.close),
+    inline, closeWatcher, overlayClassName, miniContent,
   } = props
-
-  const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode)
+  const hasMiniContent = hasRenderable(miniContent)
   const resolvedTitleText = (windowTitle?.trim() || extractModalWindowTitleText(title)).trim()
-  if (!open) persistedRef.current = null
+  const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, windowSize: size, hasMiniContent }
+  const optionsRef = useRef({ windowMeta, defaultWindowMode })
+  optionsRef.current = { windowMeta, defaultWindowMode }
+  const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode === 'fullscreen' ? 'fullscreen' : 'modal')
+  if (!open || savedWindow.current?.id !== windowId) savedWindow.current = null
 
   useIsomorphicLayoutEffect(() => {
     const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
     setInsideRightStage(inRightPane)
-    if (!open) {
-      scrollMapRef.current.clear()
-      persistedRef.current = null
-      registry?.unregister(windowId)
-      return
-    }
-    if (registry === null) return
-    const nonDock: ModalWindowRestoreMode = size === 'fullscreen' ? 'fullscreen' : 'modal'
-    const saved = persistedRef.current
-    const candMode: ModalWindowMode = saved?.mode ?? defaultWindowMode
-    const candRestore: ModalWindowRestoreMode = saved?.restoreMode ?? (candMode === 'minimized' ? defaultWindowMode : candMode)
-    registry.register(
-      windowId,
-      { title, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock },
-      inRightPane && candMode === 'docked' ? nonDock : candMode,
-      inRightPane && candRestore === 'docked' ? nonDock : candRestore,
+    if (!open || registry === null) return
+    const { windowMeta: meta, defaultWindowMode: initial } = optionsRef.current
+    const nonDock = meta.windowSize === 'fullscreen' ? 'fullscreen' : 'modal'
+    const saved = savedWindow.current
+    const candidate = saved?.mode ?? initial
+    const restore = saved?.restoreMode ?? initial
+    registry.register(windowId,
+      { ...meta, allowDock: meta.allowDock && !inRightPane },
+      inRightPane && candidate === 'docked' ? nonDock : candidate,
+      inRightPane && restore === 'docked' ? nonDock : restore,
     )
     return () => {
       if (openRef.current) {
         const latest = registry.getEntry(windowId)
-        if (latest !== undefined) persistedRef.current = { mode: latest.mode, restoreMode: latest.restoreMode }
+        if (latest !== undefined) savedWindow.current = { id: windowId, mode: latest.mode, restoreMode: latest.restoreMode }
       }
       registry.unregister(windowId)
     }
-  }, [open, registry, windowId, defaultWindowMode, size])
+  }, [open, registry, windowId])
 
   useIsomorphicLayoutEffect(() => {
     if (open && registry !== null) {
-      registry.updateMeta(windowId, { title, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock })
+      const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
+      registry.updateMeta(windowId, { ...optionsRef.current.windowMeta, allowDock: allowDock && !inRightPane })
     }
-  }, [open, registry, windowId, title, resolvedTitleText, icon, closeDisabled, onClose, allowDock])
+  }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, hasMiniContent, size])
 
-  const registeredEntry = registry !== null ? snap.entries.find((e) => e.id === windowId) : undefined
-  if (open && registeredEntry !== undefined) {
-    persistedRef.current = { mode: registeredEntry.mode, restoreMode: registeredEntry.restoreMode }
-  }
-  const rawMode: ModalWindowMode =
-    registry !== null ? (registeredEntry?.mode ?? persistedRef.current?.mode ?? defaultWindowMode) : fallbackMode
+  const entry = snap.entries.find((e) => e.id === windowId)
   const canDock = allowDock && registry !== null && snap.canDock && !insideRightStage
   const canMinimize = allowMinimize && registry !== null
-  const effectiveMode: ModalWindowMode =
-    rawMode === 'docked' && !canDock ? (size === 'fullscreen' ? 'fullscreen' : 'modal') : rawMode
+  const canFloat = canMinimize && snap.canDock
+  const nonDock = size === 'fullscreen' ? 'fullscreen' : 'modal'
+  const initialMode = savedWindow.current?.mode ?? defaultWindowMode
+  const rawMode = entry?.mode ?? (registry === null ? fallbackMode : initialMode)
+  const effectiveMode = rawMode === 'docked' && !canDock ? nonDock
+    : (rawMode === 'floating' || rawMode === 'mini') && !canFloat ? nonDock
+      : rawMode === 'mini' && !hasMiniContent ? 'floating' : rawMode
   const isModalSurface = effectiveMode === 'modal' || effectiveMode === 'fullscreen'
   const isDocked = effectiveMode === 'docked'
   const isMinimized = effectiveMode === 'minimized'
-  const isEffectiveFullscreen = !isDocked && !isMinimized && (effectiveMode === 'fullscreen' || size === 'fullscreen')
+  const isFloating = effectiveMode === 'floating'
+  const isMini = effectiveMode === 'mini'
+  const peek = isMinimized && snap.peek?.id === windowId ? snap.peek : null
+  const hidden = (snap.floatingWindowsHidden && (isFloating || isMini)) || (isMinimized && peek === null)
+  const isEffectiveFullscreen = isModalSurface && (effectiveMode === 'fullscreen' || size === 'fullscreen')
+  const geometry = useModalWindowGeometry({
+    mode: !open || hidden ? null : isFloating ? 'floating' : isMini ? 'mini' : peek ? 'peek' : null,
+    registry, entry, anchor: peek?.anchor, closeDisabled, hasShelf: snap.minimizedEntries.length > 0,
+    onMinimize: () => requestMode('minimized'),
+  })
 
-  const onWindowModeChangeRef = useRef(onWindowModeChange)
-  onWindowModeChangeRef.current = onWindowModeChange
-  const lastReportedModeRef = useRef<ModalWindowMode>(effectiveMode)
+  const modeRef = useRef(effectiveMode)
+  modeRef.current = effectiveMode
+  const lastReportedMode = useRef(effectiveMode)
   useIsomorphicLayoutEffect(() => {
-    if (open && lastReportedModeRef.current !== effectiveMode) {
-      lastReportedModeRef.current = effectiveMode
-      onWindowModeChangeRef.current?.(effectiveMode)
+    if (open && lastReportedMode.current !== effectiveMode) {
+      lastReportedMode.current = effectiveMode
+      onWindowModeChange?.(effectiveMode)
     }
-  }, [open, effectiveMode])
+  }, [open, effectiveMode, onWindowModeChange])
+
+  const attachContent = useCallback((node: HTMLDivElement | null) => {
+    contentRef.current = node
+    if (node !== null && shellHost !== null && shellHost.parentElement !== node) node.appendChild(shellHost)
+  }, [shellHost])
 
   useIsomorphicLayoutEffect(() => {
-    if (!open || isMinimized || !contentRef.current) return
+    if (!open) scrollPositions.current.clear()
+    if (!open || hidden || isMini || (peek && hasMiniContent)) return
     const container = contentRef.current
-    for (const [el, pos] of scrollMapRef.current) {
-      if (!container.contains(el)) {
-        scrollMapRef.current.delete(el)
-        continue
+    for (const [el, pos] of scrollPositions.current) {
+      if (!container?.contains(el)) scrollPositions.current.delete(el)
+      else {
+        if (el.scrollTop !== pos.top) el.scrollTop = pos.top
+        if (el.scrollLeft !== pos.left) el.scrollLeft = pos.left
       }
-      if (el.scrollTop !== pos.top) el.scrollTop = pos.top
-      if (el.scrollLeft !== pos.left) el.scrollLeft = pos.left
     }
-  }, [open, effectiveMode, isMinimized])
+  }, [open, hidden, effectiveMode, peek, hasMiniContent])
 
-  const prevMinimizedRef = useRef(isMinimized)
-  const hadFocusInsideRef = useRef(false)
+  const minimizeFromFocus = useRef(false)
+  const prevMode = useRef(effectiveMode)
   useEffect(() => {
-    const wasMinimized = prevMinimizedRef.current
-    prevMinimizedRef.current = isMinimized
-    if (!open) {
-      hadFocusInsideRef.current = false
-      return
-    }
-    if (!wasMinimized && isMinimized) {
-      const active = typeof document !== 'undefined' ? document.activeElement : null
-      const lostOrInside =
-        hadFocusInsideRef.current ||
-        active === null ||
-        active === document.body ||
-        active === document.documentElement ||
-        (active instanceof Node && contentRef.current?.contains(active) === true)
-      hadFocusInsideRef.current = false
-      if (lostOrInside) {
-        ;(findMinimizedRestoreButton(windowId) ?? findFallbackFocusTarget({ excludeRoot: contentRef.current }))?.focus({
-          preventScroll: true,
-        })
-      }
-    } else if (wasMinimized && !isMinimized) {
-      contentRef.current?.focus({ preventScroll: true })
-    }
-  }, [open, isMinimized, windowId])
-
-  const requestMode = (nextMode: ModalWindowMode): void => {
-    if (nextMode === 'minimized' && typeof document !== 'undefined') {
+    const previous = prevMode.current
+    prevMode.current = effectiveMode
+    if (!open) return
+    if (previous !== 'minimized' && isMinimized && minimizeFromFocus.current) {
+      minimizeFromFocus.current = false
       const active = document.activeElement
-      hadFocusInsideRef.current = active instanceof Node && contentRef.current?.contains(active) === true
+      if (active === document.body || active === document.documentElement || contentRef.current?.contains(active)) {
+        ;(findMinimizedRestoreButton(windowId) ?? findFallbackFocusTarget({ excludeRoot: contentRef.current }))?.focus({ preventScroll: true })
+      }
     }
+  }, [open, effectiveMode, isMinimized, windowId])
+
+  function requestMode(nextMode: ModalWindowMode): void {
+    if (nextMode === 'minimized') minimizeFromFocus.current = contentRef.current?.contains(document.activeElement) === true
     if (registry !== null) registry.setMode(windowId, nextMode)
     else setFallbackMode(nextMode)
   }
 
-  const handleScrollCapture = (event: UIEvent<HTMLDivElement>): void => {
-    if (!isMinimized && event.target instanceof HTMLElement) {
-      scrollMapRef.current.set(event.target, { top: event.target.scrollTop, left: event.target.scrollLeft })
-    }
-  }
-
   const handleModalTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     const container = contentRef.current
-    if (!isModalSurface || event.key !== 'Tab' || !container) return
+    if (!isModalSurface || event.key !== 'Tab' || !container || !(event.target instanceof Node) || !container.contains(event.target)) return
     const focusables = listDialogFocusables(container)
-    if (focusables.length === 0) {
+    const active = document.activeElement
+    const edge = event.shiftKey ? focusables[0] : focusables.at(-1)
+    const target = event.shiftKey ? focusables.at(-1) : focusables[0]
+    if (target === undefined || active === edge || active === container) {
       event.preventDefault()
-      container.focus()
-      return
-    }
-    const active = typeof document !== 'undefined' ? document.activeElement : null
-    const inside = active instanceof HTMLElement && container.contains(active)
-    const edge = event.shiftKey ? focusables[0]! : focusables[focusables.length - 1]!
-    const target = event.shiftKey ? focusables[focusables.length - 1]! : focusables[0]!
-    if (!inside || active === edge || active === container) {
-      event.preventDefault()
-      target.focus()
+      ;(target ?? container).focus()
     }
   }
 
   const blockOutside = (event: { detail: { originalEvent: Event }; preventDefault: () => void }) => {
-    if (!isModalSurface || closeDisabled || (registry !== null && registry.isShelfPointerDown(event.detail.originalEvent))) {
+    const original = event.detail.originalEvent
+    if (closeDisabled || insidePointerDowns.current.has(original) || registry?.isShelfPointerDown(original)) {
       event.preventDefault()
     }
   }
 
-  const showFullscreenToggle = size !== 'fullscreen'
-  const windowControls =
-    canMinimize || canDock || showFullscreenToggle ? (
-      <span className="helmx-modal-window-controls">
-        {canMinimize && (
-          <IconButton icon="minus" size="sm" variant="ghost" label={t(uiCopy.minimizeWindow)} disabled={closeDisabled} onClick={() => requestMode('minimized')} />
-        )}
-        {canDock && (
-          <IconButton
-            icon="panel-right"
-            size="sm"
-            variant={isDocked ? 'secondary' : 'ghost'}
-            aria-pressed={isDocked}
-            label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)}
-            disabled={closeDisabled}
-            onClick={() => requestMode(isDocked ? 'modal' : 'docked')}
-          />
-        )}
-        {showFullscreenToggle && (
-          <IconButton
-            icon={effectiveMode === 'fullscreen' ? 'minimize-2' : 'maximize-2'}
-            size="sm"
-            variant={effectiveMode === 'fullscreen' ? 'secondary' : 'ghost'}
-            aria-pressed={effectiveMode === 'fullscreen'}
-            label={effectiveMode === 'fullscreen' ? t(uiCopy.exitFullscreen) : t(uiCopy.enterFullscreen)}
-            disabled={closeDisabled}
-            onClick={() => requestMode(effectiveMode === 'fullscreen' ? 'modal' : 'fullscreen')}
-          />
-        )}
-      </span>
-    ) : undefined
-
+  const keepPointerFocus = (event: { preventDefault(): void }) => event.preventDefault()
+  const preserveFocus = !isModalSurface ? keepPointerFocus : undefined
+  const showFullscreenToggle = isFloating || size !== 'fullscreen'
+  const maximized = isFloating ? geometry.maximized : effectiveMode === 'fullscreen'
+  const toggleMaximized = () => {
+    if (isFloating) registry?.setFloatingMaximized(windowId, !maximized)
+    else requestMode(maximized ? 'modal' : 'fullscreen')
+  }
+  const floatButton = (size: 'sm' | 'xs') => (
+    <IconButton icon="layout" size={size} label={t(uiCopy.floatWindow)} disabled={closeDisabled} onMouseDown={keepPointerFocus} onClick={() => requestMode('floating')} />
+  )
+  const miniButton = (size: 'sm' | 'xs') => (
+    <IconButton icon="square" size={size} label={t(uiCopy.miniWindow)} disabled={closeDisabled} onMouseDown={keepPointerFocus} onClick={() => requestMode('mini')} />
+  )
+  const minimizeButton = (size: 'sm' | 'xs') => (
+    <IconButton icon="minus" size={size} label={t(uiCopy.minimizeWindow)} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={() => requestMode('minimized')} />
+  )
+  const closeButton = (size: 'sm' | 'xs') => (
+    <IconButton icon="x" size={size} label={closeLabel} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={onClose} />
+  )
+  const windowControls = canMinimize || canDock || showFullscreenToggle ? (
+    <span className="helmx-modal-window-controls">
+      {canMinimize && minimizeButton('sm')}
+      {canDock && (
+        <IconButton icon="panel-right" size="sm" variant={isDocked ? 'secondary' : 'ghost'} aria-pressed={isDocked}
+          label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)} disabled={closeDisabled}
+          onClick={() => requestMode(isDocked ? 'modal' : 'docked')} />
+      )}
+      {canFloat && !isFloating && floatButton('sm')}
+      {canFloat && hasMiniContent && miniButton('sm')}
+      {showFullscreenToggle && (
+        <IconButton icon={maximized ? 'minimize-2' : 'maximize-2'} size="sm" variant={maximized ? 'secondary' : 'ghost'} aria-pressed={maximized}
+          label={maximized ? t(isFloating ? uiCopy.restoreWindow : uiCopy.exitFullscreen) : t(isFloating ? uiCopy.maximizeWindow : uiCopy.enterFullscreen)}
+          disabled={closeDisabled} onMouseDown={preserveFocus} onClick={toggleMaximized} />
+      )}
+    </span>
+  ) : undefined
   const contentSizeClass = isDocked ? 'helmx-modal-docked' : isEffectiveFullscreen ? 'helmx-modal-fullscreen' : SIZE_CLASS[size]
   const contentProps = modalContentProps(props, contentSizeClass, contentRef, isModalSurface)
+  const className = contentProps.className
+  const titleLabel = props['aria-label'] || resolvedTitleText || t(uiCopy.restoreWindow)
+  const useCompactBody = isMini || (peek !== null && hasMiniContent)
+  const shell = (
+    <>
+      {(isMini || peek) && (
+        <div className="helmx-modal-compact-header" data-mini-drag={isMini || undefined}>
+          <span className="truncate">{titleLabel}</span>
+          <span className="helmx-modal-window-controls">
+            {floatButton('xs')}
+            {isMini ? minimizeButton('xs') : hasMiniContent && miniButton('xs')}
+            {closeButton('xs')}
+          </span>
+        </div>
+      )}
+      <Activity mode={hidden || useCompactBody ? 'hidden' : 'visible'}>
+        <div className="helmx-modal-main-content">
+          <ModalDialogShell props={props} closeLabel={closeLabel} windowControls={windowControls} closeNode={closeButton('sm')} />
+        </div>
+      </Activity>
+      {useCompactBody && <div className="helmx-modal-compact-body" inert={isMini || undefined}>{miniContent}</div>}
+      {isMini && (
+        <button type="button" data-mini-drag className="helmx-modal-mini-open" disabled={closeDisabled} aria-label={`${t(uiCopy.floatWindow)}: ${titleLabel}`}
+          onMouseDown={keepPointerFocus} onClick={(event) => {
+            const dragged = geometry.consumeDragClick()
+            if (event.detail === 0 || !dragged) requestMode('floating')
+          }} />
+      )}
+      {isFloating && !maximized && RESIZE_EDGES.map((edge) => <div key={edge} data-window-resize={edge} aria-hidden="true" />)}
+    </>
+  )
 
   return (
     <>
       <span ref={anchorRef} hidden aria-hidden="true" />
-      <Dialog
-        open={open}
-        modal={false}
-        overlayActive={open && isModalSurface}
-        inline={inline}
-        closeWatcher={closeWatcher}
-        onOpenChange={(isOpen) => {
-          if (!isOpen && isModalSurface && !closeDisabled) onClose()
-        }}
-      >
-        <DialogPortal inline={inline}>
-          <DockableFrameWrapper
-            mode={effectiveMode}
-            isEffectiveFullscreen={isEffectiveFullscreen}
-            fullscreenOnMobile={props.fullscreenOnMobile}
-            dockWidthCss={formatModalDockWidthCss(snap.dockRatio)}
-            overlayClassName={overlayClassName}
-          >
-            <DialogContent
-              ref={contentRef}
-              tabIndex={-1}
-              role={isModalSurface ? 'dialog' : 'complementary'}
-              aria-modal={isModalSurface ? true : undefined}
-              data-window-mode={effectiveMode}
-              {...contentProps}
-              onScrollCapture={handleScrollCapture}
-              onFocusCapture={() => { if (!isMinimized) hadFocusInsideRef.current = true }}
+      <Dialog open={open} modal={false} overlayActive={open && isModalSurface} inline={inline} closeWatcher={closeWatcher}
+        onOpenChange={(isOpen) => { if (!isOpen && isModalSurface && !closeDisabled) onClose() }}>
+        {open && <DialogPortal inline={inline}>
+          <DockableFrameWrapper mode={peek ? 'peek' : effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
+            fullscreenOnMobile={props.fullscreenOnMobile} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
+            <div className="helmx-modal-event-scope"
+              onFocusCapture={isFloating ? props.onWindowActivate : undefined}
+              onPointerDownCapture={(event) => {
+                if (isFloating) props.onWindowActivate?.()
+                // Radix defers outside dismissal until click, when an icon hit by the press may have been replaced.
+                if (isModalSurface && event.target instanceof Node && contentRef.current?.contains(event.target)) {
+                  insidePointerDowns.current.add(event.nativeEvent)
+                }
+              }}
+              onScrollCapture={(event) => {
+                if (hidden || useCompactBody || !(event.target instanceof HTMLElement) || !shellHost?.contains(event.target)) return
+                const el = event.target
+                for (const tracked of scrollPositions.current.keys()) {
+                  if (!shellHost.contains(tracked)) scrollPositions.current.delete(tracked)
+                }
+                if (el.scrollTop === 0 && el.scrollLeft === 0) scrollPositions.current.delete(el)
+                else scrollPositions.current.set(el, { top: el.scrollTop, left: el.scrollLeft })
+              }}
               onKeyDown={(event) => {
                 contentProps.onKeyDown?.(event)
                 if (!event.defaultPrevented) handleModalTabKeyDown(event)
               }}
-              onFocusOutside={(event) => event.preventDefault()}
-              onPointerDownOutside={blockOutside}
-              onInteractOutside={blockOutside}
-            >
-              <ModalDialogShell
-                props={props}
-                closeLabel={closeLabel}
-                windowControls={windowControls}
-                closeNode={
-                  <IconButton
-                    icon="x"
-                    size="sm"
-                    label={closeLabel}
-                    disabled={closeDisabled}
-                    onClick={() => { if (!closeDisabled) onClose() }}
-                  />
-                }
-              />
-            </DialogContent>
+              onMouseDown={peek ? keepPointerFocus : undefined}
+              onPointerEnter={peek ? registry?.cancelPeekDismiss : undefined} onPointerLeave={peek ? registry?.schedulePeekDismiss : undefined}
+              onPointerDown={geometry.onPointerDown} onPointerMove={geometry.onPointerMove} onPointerUp={geometry.onPointerUp}
+              onPointerCancel={geometry.onPointerCancel} onLostPointerCapture={geometry.onPointerCancel}
+              onDoubleClick={isFloating && !closeDisabled ? (event) => {
+                const target = event.target
+                if (target instanceof Element && event.currentTarget.contains(target) && target.closest('.helmx-modal-header') && !target.closest('button, a, input, textarea, [contenteditable]')) toggleMaximized()
+              } : undefined}>
+              {isModalSurface ? (
+                <DialogContent {...contentProps} ref={attachContent} tabIndex={-1} aria-modal="true" data-window-mode={effectiveMode}
+                  onCloseAutoFocus={(event) => {
+                    if (openRef.current && modeRef.current !== 'modal' && modeRef.current !== 'fullscreen') {
+                      const active = document.activeElement
+                      if (minimizeFromFocus.current || (active !== document.body && active !== document.documentElement && !contentRef.current?.contains(active))) event.preventDefault()
+                    } else props.onCloseAutoFocus?.(event)
+                  }}
+                  onFocusOutside={(event) => event.preventDefault()} onPointerDownOutside={blockOutside} onInteractOutside={blockOutside}>
+                  {shellHost === null && shell}
+                </DialogContent>
+              ) : (
+                <div ref={attachContent} className={className} role="complementary" tabIndex={-1} aria-label={peek ? `${t(uiCopy.peekWindow)}: ${titleLabel}` : titleLabel}
+                  style={geometry.rect ? FIT_WINDOW_FRAME : undefined}
+                  data-window-mode={effectiveMode} data-dragging={geometry.dragging || undefined} data-drop-to-shelf={geometry.dropping || undefined}
+                >
+                  {shellHost === null && shell}
+                </div>
+              )}
+              {shellHost !== null && createPortal(shell, shellHost)}
+            </div>
           </DockableFrameWrapper>
-        </DialogPortal>
+        </DialogPortal>}
       </Dialog>
     </>
   )

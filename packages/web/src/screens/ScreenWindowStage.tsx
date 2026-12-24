@@ -6,6 +6,8 @@ import {
   useAuthConnection, useGroupedUi, useHelmxExternalStore, usePlugins, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
+import { FloatedPageNotice, PageFrame } from '../shell/PageFrame.js'
+import { usePaneHost, type PanePlacement } from '../shell/pane-host.js'
 import { ScreenHost } from './ScreenHost.js'
 import { useScreenTabBinding } from './use-screen-tab-binding.js'
 import {
@@ -26,6 +28,7 @@ export function ScreenWindowStage({
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
   const workspaceTabs = useWorkspaceTabs()
+  const { placements, retained, returnToPage } = usePaneHost()
   const [windows, setWindows] = useState<ReadonlyArray<ScreenWindowEntry>>([])
   const screensLoadedRef = useRef(false)
 
@@ -35,16 +38,16 @@ export function ScreenWindowStage({
   )
 
   const { dirtyKeys, busyKeys, openTabKeys } = useMemo(() => {
-    const dirty = new Set<string>()
+    const dirty = new Set(retained)
     const busy = new Set<string>()
-    const open = new Set<string>()
+    const open = new Set(retained)
     for (const tab of workspaceTabs.strip.tabs) {
       open.add(tab.key)
       if (tab.dirty === true) dirty.add(tab.key)
       if (tab.statusTone === 'working' || tab.statusTone === 'blocked') busy.add(tab.key)
     }
     return { dirtyKeys: dirty, busyKeys: busy, openTabKeys: open }
-  }, [workspaceTabs.strip.tabs])
+  }, [workspaceTabs.strip.tabs, retained])
   const busyKeysRef = useRef(busyKeys)
   busyKeysRef.current = busyKeys
 
@@ -60,23 +63,41 @@ export function ScreenWindowStage({
   }, [authenticated])
 
   const lastReplacedTab = workspaceTabs.lastReplacedTab
-  const replaceFromKey =
-    lastReplacedTab !== undefined && lastReplacedTab.toKey === activeTabKey
-      ? lastReplacedTab.fromKey
-      : undefined
+  const appliedReplacement = useRef<typeof lastReplacedTab>(undefined)
+  useIsomorphicLayoutEffect(() => {
+    if (!authenticated || !lastReplacedTab || appliedReplacement.current === lastReplacedTab) return
+    appliedReplacement.current = lastReplacedTab
+    const { fromKey, toKey } = lastReplacedTab
+    const target = lastReplacedTab.paneTarget ?? workspaceTabs.targetByKey[toKey]
+    if (target?.kind !== 'screen') return
+    setWindows((cur) => cur.some((w) => w.tabKey === fromKey)
+      ? touchScreenWindows(cur, { tabKey: toKey, target, replaceFromKey: fromKey }, limit, dirtyKeys, busyKeysRef.current) : cur)
+  }, [authenticated, lastReplacedTab, workspaceTabs.targetByKey, limit, dirtyKeys])
+
+  useIsomorphicLayoutEffect(() => {
+    if (!authenticated || !placements.size) return
+    setWindows((cur) => {
+      let next = cur
+      for (const [tabKey, { target }] of placements) {
+        if (target.kind !== 'screen' || tabKey === activeTabKey || next.some((w) => w.tabKey === tabKey)) continue
+        next = touchScreenWindows(next, { tabKey, target }, limit, dirtyKeys, busyKeysRef.current)
+      }
+      return next
+    })
+  }, [authenticated, placements, limit, dirtyKeys, activeTabKey])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated || activeScreenTarget === null || activeTabKey === null) return
     setWindows((c) =>
       touchScreenWindows(
         c,
-        { tabKey: activeTabKey, target: activeScreenTarget, ...(replaceFromKey !== undefined ? { replaceFromKey } : {}) },
+        { tabKey: activeTabKey, target: activeScreenTarget },
         limit,
         dirtyKeys,
         busyKeysRef.current,
       ),
     )
-  }, [authenticated, activeScreenTarget, activeTabKey, replaceFromKey, limit, dirtyKeys])
+  }, [authenticated, activeScreenTarget, activeTabKey, limit, dirtyKeys])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated) return
@@ -89,14 +110,16 @@ export function ScreenWindowStage({
       className={activeScreenTarget === null ? 'screen-window-stage is-idle' : 'screen-window-stage'}
       data-screen-windows={windows.length}
     >
-      {windows.map((entry) => (
-        <ScreenWindowFrame key={entry.frameId} entry={entry} visible={entry.tabKey === activeTabKey} />
-      ))}
+      {activeTabKey && placements.has(activeTabKey) && <FloatedPageNotice onReturn={() => returnToPage(activeTabKey)} />}
+      {windows.map((entry) => {
+        const placement = placements.get(entry.tabKey)
+        return <ScreenWindowFrame key={entry.frameId} entry={entry} placement={placement} visible={!!placement || entry.tabKey === activeTabKey} />
+      })}
     </div>
   )
 }
 
-function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visible: boolean }): ReactNode {
+function ScreenWindowFrame({ entry, visible, placement }: { entry: ScreenWindowEntry; visible: boolean; placement?: PanePlacement }): ReactNode {
   const externalStore = useHelmxExternalStore()
   const frameRef = useRef<HTMLDivElement | null>(null)
   const visibleRef = useRef(visible)
@@ -156,26 +179,29 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
   const handleCloseTab = useCallback((options?: { force?: boolean }) => externalStore?.actions.closeWorkspaceTab(entry.tabKey, options), [externalStore, entry.tabKey])
 
   return (
-    <div
-      ref={frameRef}
-      className="screen-window-frame"
-      data-screen-tab-key={entry.tabKey}
-      data-screen-frame-visible={visible ? 'true' : 'false'}
-      hidden={!visible}
-    >
-      <KeepAliveBoundary active={visible}>
-        <ScreenHost
-          pluginId={entry.target.pluginId}
-          screenId={entry.target.screenId}
-          targetOverride={entry.target}
-          visible={visible}
-          tabKey={entry.tabKey}
-          onTabMetaChange={onTabMetaChange}
-          setBeforeTabClose={setBeforeTabClose}
-          onPinTab={handlePinTab}
-          onCloseTab={handleCloseTab}
-        />
-      </KeepAliveBoundary>
-    </div>
+    <PageFrame placement={placement}>
+      <div
+        ref={frameRef}
+        className="screen-window-frame"
+        data-screen-tab-key={entry.tabKey}
+        data-screen-frame-visible={visible ? 'true' : 'false'}
+        hidden={!visible}
+      >
+        <KeepAliveBoundary active={visible}>
+          <ScreenHost
+            pluginId={entry.target.pluginId}
+            screenId={entry.target.screenId}
+            targetOverride={placement?.target.kind === 'screen' ? placement.target : entry.target}
+            onPaneParams={placement?.setParams}
+            visible={visible}
+            tabKey={entry.tabKey}
+            onTabMetaChange={onTabMetaChange}
+            setBeforeTabClose={setBeforeTabClose}
+            onPinTab={handlePinTab}
+            onCloseTab={placement?.close ?? handleCloseTab}
+          />
+        </KeepAliveBoundary>
+      </div>
+    </PageFrame>
   )
 }

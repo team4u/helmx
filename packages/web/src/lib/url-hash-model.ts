@@ -210,7 +210,7 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
     return cid !== null ? { kind: 'artifact', artifactId, conversationId: cid } : { kind: 'artifact', artifactId }
   }
   const target = parseTargetToken(raw, SPLIT_SCREEN_PARAM_PREFIX)
-  return target && target.kind !== 'conversation' ? target : null
+  return target && target.kind !== 'conversation' && target.kind !== 'group' ? target : null
 }
 
 function parseActiveModal(params: URLSearchParams): ActiveModal {
@@ -253,7 +253,7 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
 
   const ssp = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
   let rightFrame: RightStageFrame | null = null
-  const tokens = params.getAll('right')
+  const tokens = primary.kind === 'group' ? [] : params.getAll('right')
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const parsed = parseRightFrameToken(tokens[i]!)
     if (parsed) {
@@ -273,7 +273,7 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
     ...formatConversationEntryParam(state.primaryTarget),
     ...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX),
   ]
-  if (state.rightFrame) {
+  if (state.rightFrame && state.primaryTarget.kind !== 'group') {
     const norm = normalizeRightStageFrame(state.rightFrame)
     query.push(['right', formatRightFrameToken(norm)])
     if (norm.kind === 'screen' || norm.kind === 'overview' || norm.kind === 'workbench') query.push(...formatScreenParams(norm, SPLIT_SCREEN_PARAM_PREFIX))
@@ -312,7 +312,7 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 }
 
 const primarySlotKey = (t: ResolvedTarget | null): string =>
-  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? `a/${t.profileId}` : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'overview' ? 'overview' : `settings/${t.kind}`
+  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? `a/${t.profileId}` : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'group' ? formatTargetValue(t) : t.kind === 'overview' ? 'overview' : `settings/${t.kind}`
 
 export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: WorkspaceLocationState): boolean {
   if (

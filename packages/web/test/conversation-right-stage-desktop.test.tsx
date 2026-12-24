@@ -77,7 +77,7 @@ describe('conversation-right-stage-desktop', () => {
     assert.ok(q('.helmx-right-pane .conv-new-topic-btn', host!) === null && q('.conversation-window-stage .conv-new-topic-btn', host!) === null)
   })
 
-  test('会话详情加载失败（503）时顶栏缺席，标签栏保留右侧舞台的指针恢复入口；恢复成功后会话顶栏工作台开关接管', async () => {
+  test('会话详情加载失败（503）时可恢复右侧舞台，重试成功后工作台按钮可切回原分屏页', async () => {
     mockViewportWidth(true)
     let failDetail = true
     await mountReal('#/c/1?right=overview', {
@@ -95,21 +95,21 @@ describe('conversation-right-stage-desktop', () => {
     await actClick(restoreBtn)
     await waitForCondition(() => inlineOpen())
 
-    // Retry succeeds: the conversation's own top bar is back and owns the restore entry again.
+    // The workbench button retains the overview page and toggles back to it.
     failDetail = false
     await actClick(q<HTMLButtonElement>('.pane-error-actions button', host!)!)
     await waitForCondition(() => q('.conversation-topbar button[aria-label="Workbench"]', host!) !== null)
-    await actClick(q<HTMLButtonElement>('.right-stage-collapse-btn', host!)!)
-    await waitForCondition(() => !inlineOpen())
-    assert.ok(q('[data-testid="workspace-tab-split-expand-btn"]', host!) === null)
-    await actClick(q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', host!)!)
-    await waitForCondition(() => inlineOpen())
+    const workbenchButton = q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', host!)!
+    await actClick(workbenchButton)
+    await waitForCondition(() => q('[data-tab-key="wb:1:artifacts"] [aria-selected="true"]', host!) !== null)
+    await actClick(workbenchButton)
+    await waitForCondition(() => inlineOpen() && q('[data-tab-key="overview"] [aria-selected="true"]', host!) !== null)
   })
 
   test('桌面端按会话独立记忆与恢复伴随右舞台标签组；窄屏切走保持收起不误弹窗', async () => {
-    const wbArt = { kind: 'workbench', tab: 'artifacts' }, conv11 = { kind: 'conversation', conversationId: 11 }
+    const wbArt = { kind: 'workbench', conversationId: 1, tab: 'artifacts' }, conv11 = { kind: 'conversation', conversationId: 11 }
     mockViewportWidth(true)
-    await mountMemory('#/c/1?right=wb/artifacts')
+    await mountMemory('#/c/1?right=wb@1/artifacts')
     await doAndSettle(() => storeHandle!.openRightConversation(11))
     assert.deepEqual(observed?.rightStage.tabs, [wbArt, conv11])
     assert.ok(q('.right-stage-shell.is-inline') !== null)
@@ -121,9 +121,10 @@ describe('conversation-right-stage-desktop', () => {
     assert.ok(/right=c%2F11/.test(window.location.hash) && q('.right-stage-shell.is-inline'))
 
     await openConv(999); await doAndSettle(() => storeHandle!.openRightWorkbench({ tab: 'artifacts' }))
-    assert.deepEqual(observed?.rightStage.tabs, [wbArt])
+    const wb999 = { ...wbArt, conversationId: 999 }
+    assert.deepEqual(observed?.rightStage.tabs, [wb999])
     await openConv(1); assert.deepEqual(observed?.rightStage.tabs, [wbArt, conv11])
-    await openConv(999); assert.deepEqual(observed?.rightStage.tabs, [wbArt])
+    await openConv(999); assert.deepEqual(observed?.rightStage.tabs, [wb999])
 
     await openConv(1, { tabMode: 'pinned' })
     await doAndSettle(() => storeHandle!.openTarget({ kind: 'profiles' }))
@@ -149,7 +150,7 @@ describe('conversation-right-stage-desktop', () => {
     assert.deepEqual([storeHandle!.rightOpen, storeHandle!.rightCollapsed, observed?.rightStage.tabs], [false, true, [wbArt]])
 
     mockViewportWidth(false)
-    await mountMemory('#/c/1?right=wb/artifacts')
+    await mountMemory('#/c/1?right=wb@1/artifacts')
     assert.ok(q('.right-stage-overlay-dialog') !== null)
     await openConv(999); await openConv(1)
     assert.ok(!storeHandle!.rightOpen && storeHandle!.rightCollapsed && !q('.right-stage-overlay-dialog'))
@@ -397,10 +398,8 @@ describe('conversation-right-stage-desktop', () => {
 
       // A right-stage panel with no outline (heading-less file) neither falls back to the primary
       // conversation nor swallows the browser key.
-      // Collapsed right stage on a conversation: restored from the conversation's own workbench
-      // toggle; the tab bar does not repeat the restore button (deduplicated desktop entries).
-      assert.ok(q('[data-testid="workspace-tab-split-expand-btn"]', host!) === null && q('[data-testid="workspace-tab-split-picker-btn"]', host!) === null)
-      await actClick(q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', primaryPane())!)
+      // The collapsed preview remains accessible independently from the conversation workbench.
+      await actClick(q<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]', host!)!)
       await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null)
       await waitForCondition(() => qa('.msg-ai-body .attachment-chip', primaryPane()).length >= 2)
       await openLink('flat.txt')
@@ -475,7 +474,7 @@ describe('conversation-right-stage-desktop', () => {
     const lockBtn = q<HTMLButtonElement>('.right-stage-lock-btn', host!)!
     await actClick(lockBtn); await waitForCondition(() => storeHandle!.rightLocked === true)
     await openConv(2); await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 2)
-    assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:primary:artifacts"]', host!)!.textContent?.includes('#1'))
+    assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:1:artifacts"]', host!)!.textContent?.includes('#1'))
     assert.equal(q<HTMLButtonElement>('.right-stage-swap-btn', host!)!.disabled, true)
     await actClick(lockBtn); await waitForCondition(() => storeHandle!.rightLocked === false)
 

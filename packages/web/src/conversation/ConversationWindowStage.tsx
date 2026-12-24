@@ -7,24 +7,30 @@ import {
   ConversationDirtySinkContext, DEFAULT_CONVERSATION_WINDOW_LIMIT,
   busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
+import { usePaneHost, type PanePlacement } from '../shell/pane-host.js'
+import { FloatedPageNotice, PageFrame } from '../shell/PageFrame.js'
 import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
 
 export interface ConversationWindowStageProps { activeConversationId: number | null; limit?: number }
 
-const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible }: { conversationId: number; visible: boolean }) {
+const ConversationWindowFrame = memo(function ConversationWindowFrame({ conversationId, visible, placement }: { conversationId: number; visible: boolean; placement?: PanePlacement }) {
   const { loadConversationDetail } = useStoreActions()
   const dirtySink = useActivityFrameLifecycle({ frameDirtyKey: `conversation-window:${conversationId}`, conversationId, visible, loadConversationDetail })
   return (
-    <ConversationDirtySinkContext.Provider value={dirtySink}>
-      <KeepAliveBoundary active={visible}>
-        <ConversationPane conversationId={conversationId} staged={visible} />
-      </KeepAliveBoundary>
-    </ConversationDirtySinkContext.Provider>
+    <PageFrame placement={placement}>
+      <ConversationDirtySinkContext.Provider value={dirtySink}>
+        <KeepAliveBoundary active={visible}>
+          <ConversationPane conversationId={conversationId} staged={visible} onOpenPaneWorkbench={placement?.workbench} />
+        </KeepAliveBoundary>
+      </ConversationDirtySinkContext.Provider>
+    </PageFrame>
   )
 })
 
 export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_CONVERSATION_WINDOW_LIMIT }: ConversationWindowStageProps) {
   const conversations = useConversations()
+  const { placements, retained, returnToPage } = usePaneHost()
+  const activeKey = `c/${activeConversationId}`
   const [windows, setWindows] = useState<ReadonlyArray<ConversationWindowEntry>>([])
   const catalogLoadedRef = useRef(false)
   const busyIds = useMemo(() => busyConversationIds(conversations), [conversations])
@@ -32,8 +38,19 @@ export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_
   busyIdsRef.current = busyIds
 
   useLayoutEffect(() => {
-    if (activeConversationId !== null) setWindows((cur) => touchConversationWindows(cur, activeConversationId, limit, busyIdsRef.current))
-  }, [activeConversationId, limit])
+    const active = new Set<number>()
+    for (const { target } of placements.values()) if (target.kind === 'conversation') active.add(target.conversationId)
+    if (activeConversationId !== null) active.add(activeConversationId)
+    if (active.size === 0) return
+    setWindows((cur) => {
+      let next = cur
+      for (const id of active) {
+        if (id !== activeConversationId && next.some((w) => w.conversationId === id)) continue
+        next = touchConversationWindows(next, id, limit, busyIdsRef.current, retained)
+      }
+      return next
+    })
+  }, [activeConversationId, limit, placements, retained])
 
   useRetainedConversationWindows(windows, 'primary')
 
@@ -49,7 +66,11 @@ export function ConversationWindowStage({ activeConversationId, limit = DEFAULT_
 
   return (
     <div className={activeConversationId === null ? 'conversation-window-stage is-idle' : 'conversation-window-stage'} data-conversation-windows={windows.length}>
-      {windows.map((w) => <ConversationWindowFrame key={w.conversationId} conversationId={w.conversationId} visible={w.conversationId === activeConversationId} />)}
+      {placements.has(activeKey) && <FloatedPageNotice onReturn={() => returnToPage(activeKey)} />}
+      {windows.map(({ conversationId }) => {
+        const placement = placements.get(`c/${conversationId}`)
+        return <ConversationWindowFrame key={conversationId} conversationId={conversationId} visible={!!placement || conversationId === activeConversationId} placement={placement} />
+      })}
     </div>
   )
 }

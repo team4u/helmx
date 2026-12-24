@@ -1,0 +1,372 @@
+import {
+  useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  type DragEvent, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode,
+} from 'react'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  EmptyState, IconButton, isImeComposingEvent, PaneToolbar, StatusLight, TabCountButton, TabSwitcherDialog,
+  type StatusLightTone,
+} from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { COMPACT_MOBILE_MAX_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import {
+  planSplitGroup, resizeSplitGroup, sizeSplitGroup, splitGroupGridSpan, splitGroupGridTracks,
+  type SplitGroupDivider, type SplitGroupLayoutMode, type SplitGroupSizes,
+} from './split-group-layout-model.js'
+import './split-group-layout.css'
+
+export type { SplitGroupLayoutMode } from './split-group-layout-model.js'
+
+export interface SplitGroupLayoutProps {
+  panes: readonly { id: string; title: string; statusTone?: StatusLightTone; icon?: ReactNode; canMini?: boolean }[]
+  title: string
+  layout: SplitGroupLayoutMode
+  focusedId: string
+  maximizedId?: string
+  /** Normalized column shares followed by row shares. Single-track axes are omitted. */
+  ratios?: readonly number[]
+  onLayout: (layout: SplitGroupLayoutMode) => void
+  onFocusPane: (id: string) => void
+  onMaximize: (id: string | undefined) => void
+  onRatios: (ratios: readonly number[]) => void
+  onSwap: (a: string, b: string) => void
+  onAdd: () => void
+  onRename: () => void
+  onReplace: (id: string) => void
+  onRemove: (id: string) => void
+  onFloat?: (id: string) => void
+  onMini?: (id: string) => void
+  renderPane: (id: string, visible: boolean) => ReactNode
+}
+
+const layouts = {
+  auto: 'layout-grid', columns: 'columns', rows: 'rows-3', grid: 'layout-grid', primary: 'panel-right',
+} as const satisfies Record<SplitGroupLayoutMode, string>
+const layoutModes = Object.keys(layouts) as SplitGroupLayoutMode[]
+const paneDragType = 'application/x-helmx-split-pane'
+
+const copy = {
+  en: {
+    layouts: { auto: 'Automatic', columns: 'Columns', rows: 'Rows', grid: 'Grid', primary: 'Primary and secondary' },
+    groupMenu: 'Split group actions', paneMenu: 'Pane actions', add: 'Add pane', rename: 'Rename group',
+    replace: 'Replace pane', remove: 'Remove pane', float: 'Open in floating window', mini: 'Open in mini window',
+    maximize: 'Maximize pane', restore: 'Restore layout', promote: 'Swap with primary pane',
+    switchPane: 'Switch panes', search: 'Find a pane', empty: 'No panes', noMatches: 'No matching panes',
+    resize: { column: 'Resize columns', row: 'Resize rows' },
+    resizeHint: 'Drag or use arrow keys to resize. Double-click or press Enter to reset.',
+    status: { working: 'Working', background: 'Background', blocked: 'Blocked', done: 'Done', failed: 'Failed', aborted: 'Aborted', pending: 'Pending', idle: 'Idle' },
+  },
+  'zh-CN': {
+    layouts: { auto: '自动布局', columns: '左右平铺', rows: '上下平铺', grid: '网格布局', primary: '主副布局' },
+    groupMenu: '分屏组操作', paneMenu: '窗格操作', add: '添加窗格', rename: '重命名分屏组',
+    replace: '替换窗格', remove: '移除窗格', float: '在浮窗中打开', mini: '在实时小窗中打开',
+    maximize: '放大窗格', restore: '恢复布局', promote: '与主窗格交换',
+    switchPane: '切换窗格', search: '查找窗格', empty: '没有窗格', noMatches: '没有匹配的窗格',
+    resize: { column: '调整列宽', row: '调整行高' },
+    resizeHint: '拖动或按方向键调整尺寸，双击或按回车键复位。',
+    status: { working: '进行中', background: '后台运行', blocked: '等待处理', done: '已完成', failed: '失败', aborted: '已中止', pending: '待处理', idle: '空闲' },
+  },
+}
+
+function SplitGroupSeparator({ divider, sizes, defaultShares, controls, label, hint, onRatios }: {
+  divider: SplitGroupDivider
+  sizes: SplitGroupSizes
+  defaultShares: readonly number[]
+  controls: string
+  label: string
+  hint: string
+  onRatios: SplitGroupLayoutProps['onRatios']
+}) {
+  const { axis, index, cross } = divider
+  const vertical = axis === 'column'
+  const { shares, minShare, pixels } = sizes[axis]
+  const leading = shares[index]!
+  const trailing = shares[index + 1]!
+  const offset = shares.slice(0, index).reduce((total, share) => total + share, 0)
+  const percent = (share: number) => Math.round(share * 1000) / 10
+  const [dragging, setDragging] = useState(false)
+  const dragRef = useRef<{ id: number; start: number; sizes: SplitGroupSizes; latest: number } | null>(null)
+  const coordinate = (event: PointerEvent<HTMLDivElement>) => vertical ? event.clientX : event.clientY
+  const resize = (next: number) => onRatios(resizeSplitGroup(sizes, divider, next))
+  const reset = () => resize((leading + trailing) * defaultShares[index]! / (defaultShares[index]! + defaultShares[index + 1]!))
+
+  function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || pixels <= 0 || dragRef.current) return
+    event.preventDefault()
+    event.currentTarget.focus({ preventScroll: true })
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    dragRef.current = { id: event.pointerId, start: coordinate(event), sizes, latest: leading }
+    setDragging(true)
+  }
+
+  function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current
+    if (drag?.id !== event.pointerId) return
+    const { shares: initial, minShare: minimum, pixels: extent } = drag.sizes[axis]
+    const pair = initial[index]! + initial[index + 1]!
+    const next = Math.max(minimum, Math.min(pair - minimum, initial[index]! + (coordinate(event) - drag.start) / extent))
+    if (next === drag.latest) return
+    drag.latest = next
+    onRatios(resizeSplitGroup(drag.sizes, divider, next))
+  }
+
+  function finishPointer(event: PointerEvent<HTMLDivElement>) {
+    if (dragRef.current?.id !== event.pointerId) return
+    dragRef.current = null
+    setDragging(false)
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || dragRef.current) return
+    const step = 0.05
+    const key = event.key
+    if (key === 'Enter' || key === '0') reset()
+    else if (key === 'Home') resize(minShare)
+    else if (key === 'End') resize(leading + trailing - minShare)
+    else if (key === (vertical ? 'ArrowLeft' : 'ArrowUp')) resize(leading - step)
+    else if (key === (vertical ? 'ArrowRight' : 'ArrowDown')) resize(leading + step)
+    else return
+    event.preventDefault()
+  }
+
+  const track = String(index * 2 + 2)
+  const crossSpan = splitGroupGridSpan(cross)
+  return (
+    <div
+      className="split-group-separator"
+      role="separator"
+      tabIndex={0}
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
+      aria-label={label}
+      aria-controls={controls}
+      aria-valuemin={percent(offset + minShare)}
+      aria-valuemax={percent(offset + leading + trailing - minShare)}
+      aria-valuenow={percent(offset + leading)}
+      title={hint}
+      style={vertical ? { gridColumn: track, gridRow: crossSpan } : { gridRow: track, gridColumn: crossSpan }}
+      data-dragging={dragging || undefined}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={(event) => { handlePointerMove(event); finishPointer(event) }}
+      onPointerCancel={finishPointer}
+      onLostPointerCapture={finishPointer}
+      onDoubleClick={reset}
+      onKeyDown={handleKeyDown}
+    />
+  )
+}
+
+export function SplitGroupLayout({
+  panes, title, layout, focusedId, maximizedId, ratios,
+  onLayout, onFocusPane, onMaximize, onRatios, onSwap, onAdd, onRename, onReplace, onRemove, onFloat, onMini, renderPane,
+}: SplitGroupLayoutProps) {
+  const { locale, t } = useWebLocale()
+  const labels = copy[locale]
+  const groupId = useId()
+  const stageRef = useRef<HTMLDivElement>(null)
+  const switcherTriggerRef = useRef<HTMLButtonElement>(null)
+  const dragSourceRef = useRef<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [{ width, height }, setSize] = useState({ width: 0, height: 0 })
+  const narrowViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const narrow = narrowViewport || (width > 0 && width <= COMPACT_MOBILE_MAX_WIDTH)
+  const canSwitch = narrow && panes.length > 1
+  const maximized = panes.find((pane) => pane.id === maximizedId)
+  const focused = panes.find((pane) => pane.id === focusedId) ?? panes[0]
+  const single = narrow || maximized !== undefined
+  const active = maximized ?? focused
+  const canDrag = !single && panes.length > 1
+  const primary = layout === 'primary' && canDrag ? panes[0] : undefined
+  const plan = useMemo(() => planSplitGroup(layout, panes.length), [layout, panes.length])
+  const sizes = sizeSplitGroup(plan, ratios, width, height)
+  const paneDomId = (index: number) => `${groupId}-pane-${index}`
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const measure = (width: number, height: number) => setSize((prev) => prev.width === width && prev.height === height ? prev : { width, height })
+    measure(stage.clientWidth, stage.clientHeight)
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) measure(entry.contentRect.width, entry.contentRect.height)
+    })
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => { if (!canSwitch) setSwitcherOpen(false) }, [canSwitch])
+
+  function clearDrag() {
+    dragSourceRef.current = null
+    setDropTarget(null)
+  }
+
+  function dragSourceFor(event: DragEvent<HTMLElement>): string | null {
+    const source = dragSourceRef.current
+    if (!canDrag || source === null || !panes.some((pane) => pane.id === source)) return null
+    return event.currentTarget.contains(event.target as Node) && event.dataTransfer.types.includes(paneDragType) ? source : null
+  }
+
+  function activatePane(event: FocusEvent<HTMLElement> | PointerEvent<HTMLElement>, id: string, visible: boolean) {
+    if (visible && id !== focusedId && event.currentTarget.contains(event.target as Node)) onFocusPane(id)
+  }
+
+  return (
+    <section className="split-group-layout" aria-labelledby={`${groupId}-title`}>
+      <PaneToolbar
+        label={title}
+        density="compact"
+        meta={<span id={`${groupId}-title`} className="helmx-pane-toolbar-title" title={title}>{title}</span>}
+        actions={(
+          <>
+            {canSwitch && (
+              <TabCountButton ref={switcherTriggerRef} count={panes.length} ariaLabel={labels.switchPane} title={labels.switchPane}
+                aria-haspopup="dialog" aria-expanded={switcherOpen} data-state={switcherOpen ? 'open' : undefined} onClick={() => setSwitcherOpen(true)} />
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><IconButton icon={layouts[layout]} size="sm" label={labels.groupMenu} /></DropdownMenuTrigger>
+              <DropdownMenuContent portalled>
+                {layoutModes.map((mode) => (
+                  <DropdownMenuItem key={mode} icon={layouts[mode]} role="menuitemradio" aria-checked={layout === mode}
+                    checked={layout === mode} onSelect={() => onLayout(mode)}>{labels.layouts[mode]}</DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem icon="edit" onSelect={onRename}>{labels.rename}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <IconButton icon="plus" size="sm" label={labels.add} onClick={onAdd} />
+          </>
+        )}
+      />
+      <div
+        ref={stageRef}
+        className="split-group-stage"
+        style={single ? { gridTemplateColumns: 'minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)' } : {
+          gridTemplateColumns: splitGroupGridTracks(sizes.column.shares),
+          gridTemplateRows: splitGroupGridTracks(sizes.row.shares),
+        }}
+      >
+        {panes.length === 0 && <EmptyState compact title={labels.empty} />}
+        {panes.map((pane, index) => {
+          const cell = plan.cells[index]!
+          const visible = !single || pane.id === active?.id
+          const isMaximized = pane.id === maximized?.id
+          const promote = primary && primary.id !== pane.id ? () => onSwap(primary.id, pane.id) : undefined
+          const statusLabel = pane.statusTone === undefined ? undefined : labels.status[pane.statusTone]
+          return (
+            <section
+              key={pane.id}
+              id={paneDomId(index)}
+              className="split-group-pane"
+              data-pane-id={pane.id}
+              data-focused={visible && pane.id === active?.id ? true : undefined}
+              data-drop-target={canDrag && dropTarget === pane.id ? true : undefined}
+              aria-labelledby={`${paneDomId(index)}-title`}
+              hidden={!visible}
+              inert={!visible}
+              style={single ? { gridArea: '1 / 1' } : { gridColumn: splitGroupGridSpan(cell.column), gridRow: splitGroupGridSpan(cell.row) }}
+              onPointerDownCapture={(event) => { if (event.button === 0) activatePane(event, pane.id, visible) }}
+              onFocusCapture={(event) => activatePane(event, pane.id, visible)}
+              onDragOverCapture={(event) => {
+                const source = dragSourceFor(event)
+                if (source === null) return
+                event.preventDefault()
+                event.stopPropagation()
+                event.dataTransfer.dropEffect = source === pane.id ? 'none' : 'move'
+                setDropTarget(source === pane.id ? null : pane.id)
+              }}
+              onDragLeave={(event) => {
+                if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+                setDropTarget((target) => target === pane.id ? null : target)
+              }}
+              onDropCapture={(event) => {
+                const source = dragSourceFor(event)
+                if (source === null) return
+                event.preventDefault()
+                event.stopPropagation()
+                clearDrag()
+                if (source !== pane.id) onSwap(source, pane.id)
+              }}
+            >
+              <PaneToolbar
+                className="split-group-pane-toolbar"
+                density="compact"
+                label={pane.title}
+                meta={(
+                  <div
+                    className="split-group-pane-title"
+                    draggable={canDrag}
+                    onDoubleClick={(event) => {
+                      if (!(event.target instanceof Element && event.target.closest('button, input, a'))) promote?.()
+                    }}
+                    onDragStart={(event) => {
+                      if (!canDrag) { event.preventDefault(); return }
+                      dragSourceRef.current = pane.id
+                      event.dataTransfer.setData(paneDragType, pane.id)
+                      event.dataTransfer.effectAllowed = 'move'
+                    }}
+                    onDragEnd={clearDrag}
+                  >
+                    <div className="split-group-page-header" />
+                    {pane.icon && <span className="split-group-pane-icon" aria-hidden="true">{pane.icon}</span>}
+                    <span id={`${paneDomId(index)}-title`} className="helmx-pane-toolbar-title" title={pane.title}>{pane.title}</span>
+                  </div>
+                )}
+                actions={(
+                  <>
+                    {((!narrow && panes.length > 1) || isMaximized) && (
+                      <IconButton icon={isMaximized ? 'minimize-2' : 'maximize-2'} size="sm"
+                        label={isMaximized ? labels.restore : labels.maximize} onClick={() => onMaximize(isMaximized ? undefined : pane.id)} />
+                    )}
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild><IconButton icon="layout-grid" size="sm" label={labels.paneMenu} /></DropdownMenuTrigger>
+                      <DropdownMenuContent portalled>
+                        {promote && <DropdownMenuItem icon="arrow-left" onSelect={promote}>{labels.promote}</DropdownMenuItem>}
+                        <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(pane.id)}>{labels.replace}</DropdownMenuItem>
+                        {!narrow && onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{labels.float}</DropdownMenuItem>}
+                        {!narrow && onMini && pane.canMini !== false && <DropdownMenuItem icon="minimize-2" onSelect={() => onMini(pane.id)}>{labels.mini}</DropdownMenuItem>}
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem icon="x" onSelect={() => onRemove(pane.id)}>{labels.remove}</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    {pane.statusTone !== undefined && statusLabel !== undefined && <StatusLight tone={pane.statusTone} size="sm" label={statusLabel} title={statusLabel} />}
+                  </>
+                )}
+              />
+              <div className="split-group-pane-body">{renderPane(pane.id, visible)}</div>
+            </section>
+          )
+        })}
+        {!single && plan.dividers.map((divider) => (
+          <SplitGroupSeparator key={`${layout}-${panes.length}-${divider.axis}-${divider.index}`} divider={divider} sizes={sizes}
+            defaultShares={plan.defaults[divider.axis]} controls={divider.controls.map(paneDomId).join(' ')}
+            label={`${labels.resize[divider.axis]} ${divider.index + 1}`} hint={labels.resizeHint} onRatios={onRatios} />
+        ))}
+      </div>
+      {canSwitch && (
+        <TabSwitcherDialog
+          open={switcherOpen}
+          onOpenChange={setSwitcherOpen}
+          title={labels.switchPane}
+          items={panes.map(({ id, title: paneTitle, statusTone }) => ({
+            key: id, label: paneTitle, statusTone, statusLabel: statusTone === undefined ? undefined : labels.status[statusTone],
+          }))}
+          activeKey={active?.id ?? ''}
+          onActivate={(id) => {
+            if (maximized && maximized.id !== id) onMaximize(undefined)
+            if (id !== focusedId) onFocusPane(id)
+          }}
+          onCloseAutoFocus={(event) => {
+            const trigger = switcherTriggerRef.current
+            if (!trigger) return
+            event.preventDefault()
+            trigger.focus({ preventScroll: true })
+          }}
+          labels={{ close: t('common.close'), searchPlaceholder: labels.search, searchAriaLabel: labels.search, emptyText: labels.empty, noResultsText: labels.noMatches }}
+        />
+      )}
+    </section>
+  )
+}

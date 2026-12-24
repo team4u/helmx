@@ -2,6 +2,7 @@ import type { StatusLightTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import type { OmniboxDomainBuildContext } from '../omnibox/domain-module.js'
+import { isPaneGroupTab } from './pane-actions.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem, OmniboxItemAffinity, OmniboxTabGroupBucket } from '../omnibox/types.js'
 import {
@@ -41,6 +42,7 @@ const buildCatalog = (ctx: OmniboxDomainBuildContext): WorkspaceTabsCatalog => (
 function resolveTabAffinity(target: ResolvedTarget | null, conv?: ConversationSummary): OmniboxItemAffinity | undefined {
   if (!target) return undefined
   switch (target.kind) {
+    case 'group': return undefined
     case 'conversation': return { surfaces: ['overview'], conversationId: target.conversationId, ...(conv?.profileId ? { profileId: conv.profileId } : {}) }
     case 'agent': return { surfaces: ['agent'], profileId: target.profileId }
     case 'screen': return { surfaces: ['screen'], pluginId: target.pluginId, screenId: target.screenId }
@@ -121,7 +123,7 @@ export function buildWorkspaceOpenTabItems(ctx: OmniboxDomainBuildContext): Omni
         ]),
         ...(conv ? { exactTokens: [`#${conv.id}`] } : {}),
       },
-      intent: { type: 'activate-tab', tabKey: tab.key, ...(target ? { splitTarget: target } : {}) },
+      intent: { type: 'activate-tab', tabKey: tab.key, ...(target && !isPaneGroupTab(tab.key) ? { splitTarget: target } : {}) },
     }
   })
 }
@@ -166,7 +168,7 @@ export function buildWorkspaceClosedTabItems(ctx: OmniboxDomainBuildContext): Om
           ...(target?.kind === 'screen' ? [target.pluginId, target.screenId] : []),
         ]),
       },
-      intent: { type: 'reopen-closed-tab', tabKey: entry.key, ...(target ? { splitTarget: target } : {}) },
+      intent: { type: 'reopen-closed-tab', tabKey: entry.key, ...(target && !isPaneGroupTab(entry.key) ? { splitTarget: target } : {}) },
     })
   }
   return items

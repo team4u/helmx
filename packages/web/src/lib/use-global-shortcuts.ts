@@ -3,13 +3,14 @@
  */
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
-import { matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
+import { isOmniboxSurfaceKind, matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
+import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
-  collectVisibleFocusRegions, findActivePanelSearchTarget, focusElementInRegion,
+  collectVisibleFocusRegions, findActivePanelSearchTarget, findFocusRegionIndex, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen, hasMultipleNewTopicProfiles,
   hasNonActivityOverlayDialogOpen, hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
   hasNonPlusMenuOverlayOpen, hasNonProfilePickerDialogOpen, hasNonWorkbenchDialogOpen,
@@ -24,6 +25,7 @@ import { commandActionPluginId } from './commands-model.js'
 import { isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
+import { focusedPaneShortcutScope, type PaneShortcutScope } from './pane-shortcuts.js'
 import { activeTargetForPanel, resolveComposerShortcutPanel, resolveFocusedPanel, resolveFocusInputShortcutPlan } from './panel-focus.js'
 import { activeRightStageFrame, rightStageFrameKey } from './right-stage-model.js'
 import { isInlineRightStageViewport, matchesUiScope, resolveTargetString, type FocusedPanel } from './types.js'
@@ -34,13 +36,14 @@ function dispatchShortcut(detail: HelmxShortcutDetail, cancelable = false): Cust
   return ev
 }
 
-function focusComposerAfterNavigation(panel: FocusedPanel): () => void {
-  const send = () => dispatchShortcut({ action: 'focus-composer', panel })
+function focusComposerAfterNavigation(store: HelmxExternalStore, panel: FocusedPanel): () => void {
+  const send = () => {
+    if (!focusedPaneShortcutScope(store)) dispatchShortcut({ action: 'focus-composer', panel })
+  }
   const hasFocus = (): boolean => {
     const el = document.activeElement
     if (!(el instanceof HTMLElement) || !isEditableShortcutTarget(el) || !isElementVisibleInDocument(el)) return false
-    const owner = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-    return !owner || owner === panel
+    return matchesPaneShortcut(el, { panel }, panel, undefined)
   }
   let rafId: number | null = null
   let timerId: number | null = null
@@ -58,6 +61,7 @@ function focusComposerAfterNavigation(panel: FocusedPanel): () => void {
 export function useGlobalShortcuts(store: HelmxExternalStore): void {
   useEffect(() => {
     let cancelPendingFocusRetry: (() => void) | null = null
+    let lastPaneScope: PaneShortcutScope | undefined
     let pingTimerId: number | null = null
     let pingedEl: HTMLElement | null = null
 
@@ -88,12 +92,29 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const rightTarget = store.getRightTarget()
       const rightOpen = store.getRightOpen()
       const rightMaximized = store.getRightMaximized()
-      const panel = resolveFocusedPanel(store.getFocusedPanel(), rightOpen)
-      const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
+      const scope = focusedPaneShortcutScope(store)
+      // Window chrome and read-only previews must never operate on a pane underneath them.
+      if (event.key === 'Escape' || isAltCloseTabKey(event)) {
+        const frame = targetEl?.closest('.helmx-modal-floating-frame, .helmx-modal-mini-frame, .helmx-modal-peek-frame')
+        if (frame && (!scope || frame.querySelector('.workspace-pane-slot')?.getAttribute('data-pane-id') !== scope.id)) {
+          store.navActions.clearEscAbortPrompt()
+          return
+        }
+      }
+      if (lastPaneScope !== scope) {
+        lastPaneScope = scope
+        store.navActions.clearEscAbortPrompt()
+      }
+      const panel = scope ? 'primary' : resolveFocusedPanel(store.getFocusedPanel(), rightOpen)
+      const activeTarget = scope?.target ?? activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
+      const shortcutScope = { panel, ...(scope ? { paneId: scope.id } : {}) }
+      const dispatch = (detail: Omit<HelmxShortcutDetail, 'panel' | 'paneId'> & { panel?: FocusedPanel }, cancelable?: boolean) =>
+        dispatchShortcut({ ...shortcutScope, ...detail }, cancelable)
       const activeModal = store.getActiveModal()
       const rightStage = store.getRightStage()
-      const overlayRightOpen = rightOpen && !isInlineRightStageViewport()
+      const overlayRightOpen = !scope && rightOpen && !isInlineRightStageViewport()
       const activeRight = rightOpen ? activeRightStageFrame(rightStage) : undefined
+      const focusInput = { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight, scopedTarget: scope?.target }
       const consume = (): void => { event.preventDefault(); store.navActions.clearEscAbortPrompt() }
 
       if (isMod && (keyLower === 'k' || isSlashShortcutKey(event))) {
@@ -107,9 +128,24 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         if (
           event.defaultPrevented || hasAnyOpenOverlay(activeModal, overlayRightOpen) ||
-          isInlineInputEscapeTarget(event.target) || isDockedWindowEscapeTarget(event.target) ||
-          isDockedWindowEscapeTarget(typeof document !== 'undefined' ? document.activeElement : null)
+          isInlineInputEscapeTarget(event.target) || (!scope && (isDockedWindowEscapeTarget(event.target) || isDockedWindowEscapeTarget(document.activeElement)))
         ) { store.navActions.clearEscAbortPrompt(); return }
+        const abortActiveConversation = (): boolean => {
+          if (activeTarget.kind !== 'conversation') return false
+          const cid = activeTarget.conversationId
+          if (!isConversationAbortable(store.getConversationSummary(cid) ?? store.getConversationDetail(cid))) return false
+          event.preventDefault()
+          store.navActions.confirmOrArmEscAbort(cid)
+          return true
+        }
+        if (scope) {
+          if (scope.restore) { consume(); scope.restore(); return }
+          if (!abortActiveConversation()) {
+            store.navActions.clearEscAbortPrompt()
+            if (!inEditable && store.getFocusMode()) { consume(); store.actions.setFocusMode(false) }
+          }
+          return
+        }
         const inRightEditable = isRightStageEditableTarget(targetEl)
         if (rightMaximized) {
           if (inRightEditable) { store.navActions.clearEscAbortPrompt(); return }
@@ -120,12 +156,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           if (inRightEditable) { store.navActions.clearEscAbortPrompt(); return }
           consume(); store.actions.closeRightTab(rightStage.activeKey); return
         }
-        if (activeTarget.kind === 'conversation') {
-          const cid = activeTarget.conversationId
-          if (isConversationAbortable(store.getConversationSummary(cid) ?? store.getConversationDetail(cid))) {
-            event.preventDefault(); store.navActions.confirmOrArmEscAbort(cid); return
-          }
-        }
+        if (abortActiveConversation()) return
         if (activeRightIsPreview && !inRightEditable) { consume(); store.actions.closeRightTab(rightStage.activeKey); return }
         if (!inEditable && !hasDialogOpen() && store.getFocusMode()) { consume(); store.actions.setFocusMode(false); return }
         store.navActions.clearEscAbortPrompt()
@@ -142,9 +173,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         consume()
         const activeEl = document.activeElement instanceof HTMLElement && document.activeElement !== document.body && document.activeElement !== document.documentElement
           ? document.activeElement : (targetEl instanceof HTMLElement ? targetEl : null)
-        const idx = activeEl ? regions.findIndex((r) => r.element.contains(activeEl)) : -1
+        const idx = findFocusRegionIndex(regions, activeEl, scope?.id)
         const nextRegion = regions[idx === -1 ? (f6Step > 0 ? 0 : regions.length - 1) : (idx + f6Step + regions.length) % regions.length]!
-        if (nextRegion.panel !== undefined) store.actions.setFocusedPanel(nextRegion.panel)
+        if (nextRegion.panel !== undefined && nextRegion.paneId === undefined) store.actions.setFocusedPanel(nextRegion.panel)
         focusElementInRegion(nextRegion)
         pingRegion(nextRegion.element)
         return
@@ -152,6 +183,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'j') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
+        if (scope) {
+          if (scope.workbench) { consume(); scope.workbench() }
+          return
+        }
         consume()
         if (rightOpen) store.actions.collapseRightStage()
         else if (rightStage.tabs.length > 0) store.actions.expandRightStage()
@@ -162,10 +197,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'i') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const { claimablePanel, composerPanel } = resolveFocusInputShortcutPlan({ panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight: activeRightStageFrame(rightStage) })
-        if (claimablePanel && dispatchShortcut({ action: 'focus-composer', panel: claimablePanel }, true).defaultPrevented) { consume(); return }
+        const { claimablePanel, composerPanel } = resolveFocusInputShortcutPlan(focusInput)
+        if (claimablePanel && dispatch({ action: 'focus-composer', panel: claimablePanel }, true).defaultPrevented) { consume(); return }
         if (!composerPanel) return
-        consume(); dispatchShortcut({ action: 'focus-composer', panel: composerPanel }); return
+        consume(); dispatch({ action: 'focus-composer', panel: composerPanel }); return
       }
 
       if (isMod && keyLower === 'b') {
@@ -179,13 +214,13 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (isMod && keyLower === 'g') {
         if (activeModal !== null || hasNonOutlinePopoverDialogOpen()) return
         const targetPanel: FocusedPanel = overlayRightOpen ? 'split' : panel
-        if (dispatchShortcut({ action: 'toggle-outline', panel: targetPanel }, true).defaultPrevented) consume()
+        if (dispatch({ action: 'toggle-outline', panel: targetPanel }, true).defaultPrevented) consume()
         return
       }
 
       if (isAltShiftActivityKey(event)) {
         if (activeModal !== null || hasNonActivityOverlayDialogOpen()) return
-        const claimed = dispatchShortcut({ action: 'toggle-activity', panel }, true).defaultPrevented
+        const claimed = dispatch({ action: 'toggle-activity' }, true).defaultPrevented
         consume()
         if (!claimed) store.navActions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
         return
@@ -193,15 +228,15 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isCtrlOnly && isSemicolonShortcutKey(event)) {
         if (activeModal !== null || hasNonPlusMenuOverlayOpen() || hasNonWorkbenchDialogOpen()) return
-        const targetPanel = resolveComposerShortcutPanel({ panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight: activeRightStageFrame(rightStage) })
+        const targetPanel = resolveComposerShortcutPanel(focusInput)
         if (!targetPanel) return
-        consume(); dispatchShortcut({ action: 'toggle-plus-menu', panel: targetPanel }); return
+        consume(); dispatch({ action: 'toggle-plus-menu', panel: targetPanel }); return
       }
 
       if (keyLower === 'l' && event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
         if (event.defaultPrevented || event.repeat || activeModal !== null || hasNonModelPickerDialogOpen(overlayRightOpen)) return
-        const targetPanel = resolveComposerShortcutPanel({ panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight })
-        if (targetPanel && dispatchShortcut({ action: 'toggle-next-turn-picker', panel: targetPanel }, true).defaultPrevented) consume()
+        const targetPanel = resolveComposerShortcutPanel(focusInput)
+        if (targetPanel && dispatch({ action: 'toggle-next-turn-picker', panel: targetPanel }, true).defaultPrevented) consume()
         return
       }
 
@@ -209,19 +244,20 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isCtrlOnly && keyLower === 'l') {
         if (hasNonModelPickerDialogOpen()) return
-        event.preventDefault(); dispatchShortcut({ action: 'toggle-model-picker', panel }); return
+        event.preventDefault(); dispatch({ action: 'toggle-model-picker' }); return
       }
 
       if (isModShift && keyLower === 'o') {
-        if (activeTarget.kind === 'agent' ? hasNonProfilePickerDialogOpen() : hasDialogOpen()) return
+        if ((scope && activeTarget.kind !== 'agent') || (activeTarget.kind === 'agent' ? hasNonProfilePickerDialogOpen() : hasDialogOpen())) return
         consume()
         const profiles = store.getProfilesSlice().profiles
         const plugins = store.getPlugins()
         const standbyProfile = activeTarget.kind === 'agent' ? profiles.find((profile) => profile.id === activeTarget.profileId) : undefined
         if (standbyProfile && isHumanSelectableProfile(standbyProfile, collectEnabledPluginIds(plugins))) {
-          dispatchShortcut({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer', panel })
+          dispatch({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer' })
           return
         }
+        if (scope) return
         const target = resolveNewTopicTarget({ conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() }, getLastCreatedProfileId(store.uiState))
         openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() })
         return
@@ -229,9 +265,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (hasDialogOpen()) return
 
-      if (isCtrlOnly && keyLower === 'o') { event.preventDefault(); dispatchShortcut({ action: 'toggle-process-groups', panel }); return }
+      if (isCtrlOnly && keyLower === 'o') { event.preventDefault(); dispatch({ action: 'toggle-process-groups' }); return }
 
       if (isAltCloseTabKey(event)) {
+        if (scope) { consume(); scope.close(); return }
         if (panel === 'split' && rightOpen && rightStage.activeKey) { consume(); store.actions.closeRightTab(rightStage.activeKey); return }
         const activeKey = store.getWorkspaceTabs().strip.activeKey
         if (activeKey) { consume(); store.actions.closeWorkspaceTab(activeKey); return }
@@ -239,6 +276,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       const altTabStep = isAltTabStepKey(event)
       if (altTabStep !== null) {
+        if (scope) return
         if (panel === 'split' && rightOpen) {
           if (rightStage.tabs.length <= 1) return
           const idx = rightStage.tabs.findIndex((f) => rightStageFrameKey(f) === rightStage.activeKey)
@@ -265,7 +303,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       }
 
       if (!inEditable && isBareSlashSearchKey(event) && !hasAnyOpenOverlay(activeModal, overlayRightOpen) && typeof document !== 'undefined') {
-        const searchTarget = findActivePanelSearchTarget(panel, document)
+        const searchTarget = findActivePanelSearchTarget(panel, document, scope?.id)
         if (searchTarget) {
           consume()
           if (searchTarget.kind === 'input') searchTarget.element.focus({ preventScroll: true })
@@ -276,18 +314,18 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       const altArrow = isAltArrowConversationKey(event)
       if (altArrow !== null) {
+        if (scope) return
         const nextId = resolveAdjacentConversationId(store.getSidebarWorkingSet(), activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined, altArrow === 'ArrowDown' ? 1 : -1)
         if (nextId === null) return
         consume()
         flushSync(() => store.actions.openTarget({ kind: 'conversation', conversationId: nextId }, panel === 'split' ? { split: true, tabMode: 'preview' } : { tabMode: 'preview' }))
         cancelPendingFocusRetry?.()
-        cancelPendingFocusRetry = focusComposerAfterNavigation(panel)
+        cancelPendingFocusRetry = focusComposerAfterNavigation(store, panel)
         return
       }
 
-      const panelHasComposer = panel === 'split'
-        ? (activeRight?.kind === 'conversation' || activeRight?.kind === 'agent')
-        : (primaryTarget.kind === 'conversation' || primaryTarget.kind === 'agent')
+      const frame = scope?.target ?? (panel === 'split' ? activeRight : primaryTarget)
+      const panelHasComposer = frame?.kind === 'conversation' || frame?.kind === 'agent'
 
       for (const cmd of store.getGroupedUi().commands) {
         const raw = cmd.spec.shortcut
@@ -295,11 +333,11 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         const screenIds = cmd.spec.screenIds
         const hasScreenScope = Boolean(screenIds?.length)
         if (hasScreenScope && (activeTarget.kind !== 'screen' || activeTarget.pluginId !== cmd.pluginId || !screenIds!.includes(activeTarget.screenId))) continue
-        if (cmd.spec.surfaces?.length && !cmd.spec.surfaces.includes(activeTarget.kind)) continue
+        if (cmd.spec.surfaces?.length && (!isOmniboxSurfaceKind(activeTarget.kind) || !cmd.spec.surfaces.includes(activeTarget.kind))) continue
         const parsed = parsePluginCommandShortcut(raw, { allowBareKey: hasScreenScope })
         if (!parsed || (parsed.bare && (inEditable || hasAnyOpenOverlay(activeModal, overlayRightOpen))) || !matchesPluginCommandShortcut(event, parsed, { allowBareKey: hasScreenScope })) continue
         consume()
-        dispatchShortcut({ action: 'run-plugin-command', panel, pluginId: cmd.pluginId, commandId: cmd.spec.id })
+        dispatch({ action: 'run-plugin-command', pluginId: cmd.pluginId, commandId: cmd.spec.id })
         const activeConv = activeTarget.kind === 'conversation'
           ? (store.getConversationSummary(activeTarget.conversationId) ?? store.getConversationDetail(activeTarget.conversationId))
           : undefined
@@ -313,7 +351,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           }
           return
         }
-        if (cmd.spec.target && !cmd.spec.target.trim().startsWith('command:') && matchesUiScope(activeConv, cmd.spec.scope)) {
+        if (!scope && cmd.spec.target && !cmd.spec.target.trim().startsWith('command:') && matchesUiScope(activeConv, cmd.spec.scope)) {
           const target = resolveTargetString(cmd.spec.target, store.getConversations())
           if (target) store.actions.openTarget(target, panel === 'split' ? { split: true } : undefined)
         }

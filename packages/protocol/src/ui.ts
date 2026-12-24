@@ -104,6 +104,20 @@ export interface ScreenWorkspaceTabsSpec {
   itemStatus?: ScreenWorkspaceTabItemStatusSpec
 }
 
+/** A read-only activity view exported by the same client module as the screen. */
+export interface ScreenActivityPreviewSpec {
+  export: string
+  /** Only offer the preview on screen targets carrying this item parameter. */
+  screenParam: string
+  /** Also offer the preview for this plugin-owned workbench panel. */
+  workbenchPanel?: string
+}
+
+export interface ScreenActivityPreviewProps {
+  surface: 'screen' | 'workbench'
+  params?: Readonly<Record<string, string>>
+}
+
 export interface ScreenSpec extends UiSpecBase {
   label: LocalizedText
   icon?: string
@@ -111,6 +125,7 @@ export interface ScreenSpec extends UiSpecBase {
   keywords?: string[]
   workspaceTabs?: ScreenWorkspaceTabsSpec
   activity?: ScreenActivitySpec
+  activityPreview?: ScreenActivityPreviewSpec
 }
 
 export interface TimelineRendererSpec extends UiSpecBase {
@@ -756,7 +771,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
-  'usePanelShortcut', 'usePluginCommand', 'useComposerCommand',
+  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ToolCallDetails',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
   'isRecord', 'asRecord', 'isPosInt', 'isNonNegInt',

@@ -58,8 +58,12 @@ export const useAttentionTrees = () => useHelmxSelector(selectAttentionTrees)
 
 export function useGlobalAttention(): GlobalAttentionValue {
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, rightTarget } = useLocationTargets()
-  const rightStage = useRightStage()
+  const location = useLocationTargets()
+  const reading = useHelmxSelector((s) => s.readingPaneTarget)
+  const primaryTarget = reading ?? location.primaryTarget
+  const rightTarget = reading ? null : location.rightTarget
+  const stage = useRightStage()
+  const rightStage = reading ? undefined : stage
   const activeModal = useActiveModal()
   const { badgeDocs, pendingBadgeDocs, snapshot } = useConversationBackgroundSlice()
   const trees = useAttentionTrees()
@@ -88,7 +92,11 @@ const toMobileNavScreenEntries = (items: ReadonlyArray<SidebarViewItem>): Mobile
 
 function useScreenEntriesAttention(entries: ReadonlyArray<MobileNavScreenEntry>): ScreenEntriesAttentionIndicator {
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
+  const location = useLocationTargets()
+  const reading = useHelmxSelector((s) => s.readingPaneTarget)
+  const primaryTarget = reading ?? location.primaryTarget
+  const rightTarget = reading ? null : location.rightTarget
+  const rightOpen = !reading && location.rightOpen
   const rightStage = useRightStage()
   const groupedUi = useGroupedUi()
   const { ensurePluginDoc } = useStoreActions()

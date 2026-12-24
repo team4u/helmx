@@ -63,26 +63,27 @@ export function ScreenFrame({
   const hasTopbarEnd = hasRenderable(topbarEnd)
   const hasTopbarTrailing = hasRenderable(resolvedTopbarTrailing)
 
-  return (
-    <div className={joinClass('helmx-pane', 'screen-pane', className)} data-view={dataView} data-plugin-id={pluginScopeId}>
-      {hasRenderable(topbar) ? topbar : (
-        <div ref={headerRef} className="pane-topbar">
-          <div className="pane-title-group">
-            {hasTopbarLeading && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
-            {hasRenderable(icon) && (typeof icon === 'string' ? <HelmxIcon name={icon} size={14} /> : icon)}
-            {!titleHidden && hasRenderable(title) && <span className="pane-title">{title}</span>}
-            {titleSlot}
-            {hasRenderable(subtitle) && <span className="screen-subtitle">{subtitle}</span>}
-          </div>
-          {(hasActions || hasTopbarEnd || hasTopbarTrailing) && (
-            <div className="pane-actions">
-              {actions}
-              {topbarEnd}
-              {hasTopbarTrailing && resolvedTopbarTrailing}
-            </div>
-          )}
+  const header = hasRenderable(topbar) ? topbar : (
+    <div ref={headerRef} className="pane-topbar">
+      <div className="pane-title-group">
+        {hasTopbarLeading && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
+        {hasRenderable(icon) && (typeof icon === 'string' ? <HelmxIcon name={icon} size={14} /> : icon)}
+        {!titleHidden && hasRenderable(title) && <span className="pane-title">{title}</span>}
+        {titleSlot}
+        {hasRenderable(subtitle) && <span className="screen-subtitle">{subtitle}</span>}
+      </div>
+      {(hasActions || hasTopbarEnd || hasTopbarTrailing) && (
+        <div className="pane-actions">
+          {actions}
+          {topbarEnd}
+          {hasTopbarTrailing && resolvedTopbarTrailing}
         </div>
       )}
+    </div>
+  )
+  return (
+    <div className={joinClass('helmx-pane', 'screen-pane', className)} data-view={dataView} data-plugin-id={pluginScopeId}>
+      {hostNavigation.headerSlot ? createPortal(header, hostNavigation.headerSlot) : header}
       {hasRenderable(toolbar) ? toolbar : null}
       <div id={bodyId} role={bodyRole} className="screen-host-body" data-screen-host="true">{children}</div>
       {hasRenderable(overlays) ? overlays : null}

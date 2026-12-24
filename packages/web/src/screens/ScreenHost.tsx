@@ -18,6 +18,7 @@ export interface ScreenHostProps {
   pluginId: string
   screenId: string
   isSplit?: boolean
+  onPaneParams?: (patch: Record<string, string | undefined>) => void
   targetOverride?: Extract<ResolvedTarget, { kind: 'screen' }>
   visible?: boolean
   tabKey?: string
@@ -30,7 +31,7 @@ export interface ScreenHostProps {
 const META_KEYS: ReadonlyArray<keyof ScreenTabMetaUpdate> = ['title', 'icon', 'tooltip', 'dirty', 'statusTone', 'statusLabel']
 
 export function ScreenHost({
-  pluginId, screenId, isSplit, targetOverride, visible, tabKey,
+  pluginId, screenId, isSplit, targetOverride, onPaneParams, visible, tabKey,
   onTabMetaChange, setBeforeTabClose, onPinTab, onCloseTab,
 }: ScreenHostProps): React.JSX.Element {
   const groupedUi = useGroupedUi()
@@ -67,7 +68,7 @@ export function ScreenHost({
     return () => { ownsParamsRef.current = false }
   }, [ownsParams])
 
-  const canHostSidebar = isSplit !== true && isVisible && sidebarSlotCtx !== null && matched !== undefined
+  const canHostSidebar = onPaneParams === undefined && isSplit !== true && isVisible && sidebarSlotCtx !== null && matched !== undefined
   const setOwnedClaim = sidebarSlotCtx?.setOwnedClaim
   const spec = matched !== undefined ? (matched.spec as ScreenSpec) : undefined
   const fallbackSidebarTitle = spec !== undefined ? resolveLocalizedText(spec.label, locale) || `${pluginId}/${screenId}` : undefined
@@ -141,17 +142,20 @@ export function ScreenHost({
     ],
   )
 
+  const activeWriter = useRef(onPaneParams)
+  useIsomorphicLayoutEffect(() => { activeWriter.current = onPaneParams }, [onPaneParams])
   const screenScope = useMemo<ScreenParamsScope>(() => {
     const params = target?.kind === 'screen' && target.pluginId === pluginId && target.screenId === screenId ? (target.params ?? {}) : {}
     return {
       isSplit: isSplit === true,
       params,
       setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
-        if (!ownsParamsRef.current) return
+        if (!ownsParamsRef.current || activeWriter.current !== onPaneParams) return
+        if (onPaneParams) { onPaneParams(patch); return }
         setScreenParams(patch, { split: isSplit === true, push: options?.push })
       },
     }
-  }, [pluginId, screenId, isSplit, target, setScreenParams])
+  }, [pluginId, screenId, isSplit, target, setScreenParams, onPaneParams])
 
   const slotProps = useMemo<Record<string, unknown>>(
     () => ({ pluginId, screenId, ...screenScope }),

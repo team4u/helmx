@@ -49,6 +49,7 @@ export interface TerminalWsClientOptions {
   ctx?: PluginClientContext & ChannelTicketCapableContext
   requestTicket?: (terminalId: string, initialSize?: Size) => Promise<string>
   getInitialSize?: () => Size | null
+  canControl?: () => boolean
   getAuthHeader?: () => string | null | undefined
   fetchImpl?: typeof fetch
   webSocketFactory?: (url: string) => WebSocketLike
@@ -123,6 +124,7 @@ export class TerminalWsClient {
   private statusPhase: 'ready' | 'reconnecting' | 'hydrating' | 'error' = 'ready'
   private statusReason: string | undefined
   private authenticated = false
+  private managedSizeSent: Size | null = null
   private disposed = false
   private connectGen = 0
   private connectStartedAt = 0
@@ -142,7 +144,7 @@ export class TerminalWsClient {
   get lastSequence(): number | null { return this.lastSeq }
   get reconnectFailures(): number { return this.reconnectAttempt }
   get isInputLocked(): boolean {
-    return !this.authenticated || this.phase !== 'connected' || this.statusPhase === 'reconnecting' || this.statusPhase === 'hydrating'
+    return this.options.canControl?.() === false || !this.authenticated || this.phase !== 'connected' || this.statusPhase === 'reconnecting' || this.statusPhase === 'hydrating'
   }
 
   private isOpenAuthed(): boolean { return this.authenticated && this.ws !== null && this.ws.readyState === 1 }
@@ -195,10 +197,18 @@ export class TerminalWsClient {
     const n = normalizeSize({ cols, rows })
     if (!n) return false
     this.pendingResize = n
-    return this.authenticated && this.sendControl({ type: 'resize', ...n })
+    if (!this.authenticated || this.options.canControl?.() === false) return false
+    if (this.options.canControl && this.managedSizeSent?.cols === n.cols && this.managedSizeSent.rows === n.rows) return false
+    const sent = this.sendControl({ type: 'resize', ...n })
+    if (sent && this.options.canControl) this.managedSizeSent = n
+    return sent
   }
-  sendFocus(focused: boolean): boolean { this.pendingFocus = focused; return this.authenticated && this.sendControl({ type: 'focus', focused }) }
-  sendRedraw(): boolean { return this.authenticated && this.sendControl({ type: 'redraw' }) }
+  sendFocus(focused: boolean): boolean {
+    if (focused && this.options.canControl?.() === false) return false
+    this.pendingFocus = focused
+    return this.authenticated && this.sendControl({ type: 'focus', focused })
+  }
+  sendRedraw(): boolean { return this.options.canControl?.() !== false && this.authenticated && this.sendControl({ type: 'redraw' }) }
   requestResync(): boolean { return this.authenticated && this.sendControl({ type: 'resync' }) }
 
   dispose(): void {
@@ -213,7 +223,8 @@ export class TerminalWsClient {
   }
 
   private async openWithTicket(gen: number): Promise<void> {
-    const initialSize = normalizeSize(this.pendingResize ?? this.options.getInitialSize?.() ?? null)
+    // A managed viewport can lose the pane during ticket issuance. Publish size after auth.
+    const initialSize = this.options.canControl ? null : normalizeSize(this.pendingResize ?? this.options.getInitialSize?.() ?? null)
     let ticket: string
     try {
       ticket = await defaultRequestTicket(this.options, initialSize)
@@ -280,10 +291,10 @@ export class TerminalWsClient {
         this.lastActivityAt = Date.now(); this.clearTimer('hbTimeout')
         this.startHeartbeat()
         this.setPhase('connected')
-        if (this.pendingResize && (this.ticketSentSize?.cols !== this.pendingResize.cols || this.ticketSentSize?.rows !== this.pendingResize.rows)) {
-          this.sendControl({ type: 'resize', ...this.pendingResize })
+        if (this.options.canControl?.() !== false && this.pendingResize && (this.ticketSentSize?.cols !== this.pendingResize.cols || this.ticketSentSize?.rows !== this.pendingResize.rows)) {
+          this.sendResize(this.pendingResize.cols, this.pendingResize.rows)
         }
-        if (this.pendingFocus !== null) this.sendControl({ type: 'focus', focused: this.pendingFocus })
+        if (this.pendingFocus !== null) this.sendFocus(this.pendingFocus)
         break
       case 'reset':
         this.clearTimer('resync')
@@ -365,6 +376,7 @@ export class TerminalWsClient {
     const ws = this.ws
     this.ws = null
     this.authenticated = false
+    this.managedSizeSent = null
     this.ticketSentSize = null
     this.clearTimer('resync')
     this.stopHeartbeat()
