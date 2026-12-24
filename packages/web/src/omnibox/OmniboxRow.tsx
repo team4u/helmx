@@ -1,5 +1,5 @@
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
-import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { Fragment, useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import {
   Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Input, Kbd, StatusLight,
@@ -11,6 +11,8 @@ import { isImeComposing } from '../lib/ime.js'
 import { hasConversationStatusLight } from '../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
+import { PaneTargetMenuItems } from '../shell/PanePicker.js'
+import { isPaneGroupTab, isPaneTarget, PaneActionsContext } from '../shell/pane-actions.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { canPreviewOmniboxItem, canSplitOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
@@ -40,6 +42,8 @@ export interface OmniboxRowProps {
   background: ConversationBackgroundIndex
   t: WebMessageTranslator
   onExecute: (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => void
+  onPaneAction?: (run: () => void) => void
+  allowSplit?: boolean
   onCloseTab?: (tabKey: string) => void
   onPreviewItem?: (item: OmniboxItem) => void
   onStartRename?: (item: OmniboxItem) => void
@@ -54,7 +58,7 @@ export interface OmniboxRowProps {
 export function OmniboxRow({
   item, idx, isSelected, isRenaming = false, optionId, searchText, navRowTitle, background, t,
   onExecute, onCloseTab, onPreviewItem, onStartRename, onCommitRename, onCancelRename,
-  onToggleArchive, onCopyText, onDismissIndicator, onHover,
+  onToggleArchive, onCopyText, onDismissIndicator, onHover, onPaneAction, allowSplit = true,
 }: OmniboxRowProps) {
   const [renameDraft, setRenameDraft] = useState('')
   const [renameSubmitting, setRenameSubmitting] = useState(false)
@@ -80,7 +84,11 @@ export function OmniboxRow({
   const hasTabLight = !hasActLight && !hasConvLight && item.workspaceTabStatusTone !== undefined
   const hasTabDirty = !hasActLight && !hasConvLight && !hasTabLight && item.workspaceTabDirty === true
   const canCloseTab = item.workspaceTabClosable === true && item.workspaceTabKey !== undefined && onCloseTab !== undefined
-  const canSplit = canSplitOmniboxItem(item)
+  const paneActions = useContext(PaneActionsContext)
+  const { intent } = item
+  const paneTarget = intent.type === 'navigate' ? intent.target : intent.type === 'activate-tab' && !isPaneGroupTab(intent.tabKey) ? intent.splitTarget : undefined
+  const canManagePane = paneActions && onPaneAction && paneTarget && isPaneTarget(paneTarget)
+  const canSplit = allowSplit && canSplitOmniboxItem(item)
   const canPreview = onPreviewItem !== undefined && canPreviewOmniboxItem(item)
   const canRename = item.conv !== undefined && onStartRename !== undefined
   const canArchive = item.conv !== undefined && isConversationArchivable(item.conv) && onToggleArchive !== undefined
@@ -88,11 +96,11 @@ export function OmniboxRow({
   const fileCopyPath = item.intent.type === 'workspace-file' ? item.intent.path : undefined
   const canCopyPath = fileCopyPath !== undefined && onCopyText !== undefined
   const dismissAction = onDismissIndicator !== undefined ? resolveOmniboxItemDismissAction(item) : null
-  const hasQuickMenu = !isRenaming && (canPreview || canSplit || dismissAction !== null || canRename || canArchive || canCopyPath)
+  const hasQuickMenu = !isRenaming && (canPreview || canSplit || canManagePane || dismissAction !== null || canRename || canArchive || canCopyPath)
 
-  const rowTitle = isNavigable && item.secondaryAction !== undefined
+  const rowTitle = canSplit && isNavigable && item.secondaryAction !== undefined
     ? t('modals.omnibox.navRowTitleWithSecondary', { modEnter: formatModShortcut('Enter'), altEnter: formatShortcutDisplay('Alt+Enter'), secondary: item.secondaryAction.label })
-    : isNavigable ? navRowTitle : undefined
+    : canSplit && isNavigable ? navRowTitle : undefined
 
   const titleSegments = resolveTitleHighlightSegments(item.title, item.titleHighlights, searchText)
   const subSegments = hasSubtitle
@@ -201,6 +209,7 @@ export function OmniboxRow({
               <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4} onClick={(e) => e.stopPropagation()}>
                 {canPreview && <DropdownMenuItem icon="eye" shortcut={formatShortcutDisplay('Alt+P')} onSelect={() => onPreviewItem?.(item)}>{t('modals.omnibox.action.preview')}</DropdownMenuItem>}
                 {canSplit && <DropdownMenuItem icon="columns" shortcut={formatModShortcut('Enter')} onSelect={() => onExecute(item, { forceSplit: true })}>{t('modals.omnibox.action.openSplit')}</DropdownMenuItem>}
+                {canManagePane && <PaneTargetMenuItems actions={paneActions} target={paneTarget} onAction={onPaneAction} />}
                 {item.secondaryAction !== undefined && <DropdownMenuItem icon={item.secondaryAction.icon ?? 'arrow-right'} shortcut={formatShortcutDisplay('Alt+Enter')} onSelect={() => onExecute(item, { secondary: true })}>{item.secondaryAction.label}</DropdownMenuItem>}
                 {canCopyPath && <DropdownMenuItem icon="copy" onSelect={() => onCopyText?.(fileCopyPath)}>{t('modals.omnibox.action.copyPath')}</DropdownMenuItem>}
                 {(canRename || canArchive || canCloseTab) && <DropdownMenuSeparator className="popover-separator" />}

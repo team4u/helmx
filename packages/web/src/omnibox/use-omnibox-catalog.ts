@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { copyToClipboard, type StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
@@ -25,6 +25,7 @@ import { buildGlobalActivityScopeItems } from '../shell/activity-model.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
+import { isPaneGroupTab, PaneActionsContext, splitPaneTargets, uniquePaneTargets } from '../shell/pane-actions.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { useGlobalActivity } from '../shell/use-global-activity.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
@@ -62,6 +63,9 @@ export interface ExecuteOmniboxItemOptions { forceSplit?: boolean; secondary?: b
 
 export interface OmniboxCatalog {
   close: () => void
+  runPaneAction: (run: () => void) => void
+  tileActivity?: () => void
+  groupActive: boolean
   feedback: OmniboxFeedback | null
   runFeedbackAction: () => Promise<void>
   activePanel: ReturnType<typeof resolveFocusedPanel>
@@ -122,6 +126,8 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions(authenticated)
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
+  const paneActions = useContext(PaneActionsContext)
+  const groupActive = isPaneGroupTab(workspaceTabs.strip.activeKey)
   const globalActivity = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
   const actions = useStoreActions()
@@ -185,6 +191,11 @@ export function useOmniboxCatalog({
     releaseFeedback()
     onClose()
   }, [releaseFeedback, onClose])
+  const runPaneAction = useCallback((run: () => void) => {
+    skipCloseAutoFocusRef.current = true
+    close()
+    run()
+  }, [close])
   const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
   const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, activePanel, rightOpen)
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
@@ -224,8 +235,12 @@ export function useOmniboxCatalog({
   const openWorkspaceTabKeys = useMemo(() => new Set(workspaceTabs.strip.tabs.map((tab) => tab.key)), [workspaceTabs.strip.tabs])
   const reopenableWorkspaceTab = useMemo(() => workspaceTabs.recentlyClosed.find((e) => !openWorkspaceTabKeys.has(e.key)) ?? null, [workspaceTabs.recentlyClosed, openWorkspaceTabKeys])
 
+  const convertPaneTargets = useMemo(() => paneActions && rightOpen
+    ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined)
+    : [], [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryTarget])
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
     activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
+    ...(paneActions ? { paneActions, convertPaneTargets } : {}),
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, lastCreatedProfileId, profiles, templates, providers, credentials,
     models, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi,
@@ -242,7 +257,7 @@ export function useOmniboxCatalog({
     background, lastCreatedProfileId, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
-    openShortcutsModal, openActivityModal,
+    openShortcutsModal, openActivityModal, paneActions, convertPaneTargets,
   ])
 
   const rawActivityItems = useMemo(() => buildGlobalActivityScopeItems(globalActivity, { conversations, workspaceTabs, t }), [globalActivity, conversations, workspaceTabs, t])
@@ -260,6 +275,11 @@ export function useOmniboxCatalog({
     [rawActivityItems, optimisticallyDismissedIds],
   )
   const activityHighestTone = activityItems[0]?.activity?.statusTone ?? null
+  const activityTargets = useMemo(() => uniquePaneTargets(activityItems.flatMap(({ activity, intent }) => {
+    if (activity?.bucket === 'unread_done') return []
+    if (intent.type === 'navigate') return [intent.target]
+    return intent.type === 'activate-tab' && intent.splitTarget ? [intent.splitTarget] : []
+  }), groupedUi.screens), [activityItems, groupedUi.screens])
 
   const asyncMessageItems = useMemo(() => buildAsyncMessageItems(asyncMessages, conversations, t, activeConversation?.id), [asyncMessages, conversations, t, activeConversation?.id])
   const asyncPluginItems = useMemo(() => buildAsyncPluginResourceItems(asyncPluginHits, conversations, plugins, locale, groupedUi.screens), [asyncPluginHits, conversations, plugins, locale, groupedUi.screens])
@@ -315,15 +335,16 @@ export function useOmniboxCatalog({
 
   const executeItem = useCallback((item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => {
     const intent = options?.secondary === true && item.secondaryAction !== undefined ? item.secondaryAction.intent : item.intent
+    const forceSplit = options?.forceSplit === true && !groupActive && !('tabKey' in intent && isPaneGroupTab(intent.tabKey))
     if (query.trim() !== '') recordOmniboxQueryHistory(query)
     if (item.recentEligible === true) setFrecencyEntries((prev) => recordFrecencyUse(prev, item.id))
 
     if (intent.type === 'preview') { setPreviewCmd({ pluginId: intent.pluginId, spec: intent.spec }); return }
     if (intent.type === 'workspace-file') {
-      skipCloseAutoFocusRef.current = options?.forceSplit === true
+      skipCloseAutoFocusRef.current = forceSplit
       close()
       void openWorkspaceFileVerified(
-        { conversationId: intent.conversationId, path: intent.path, ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}), ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}), ...(options?.forceSplit === true ? { mode: 'pinned' as const } : {}) },
+        { conversationId: intent.conversationId, path: intent.path, ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}), ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}), ...(forceSplit ? { mode: 'pinned' as const } : {}) },
         { openFilePreview: actions.openFilePreview, pushNotice: actions.pushNotice, t },
       )
       return
@@ -341,7 +362,7 @@ export function useOmniboxCatalog({
       return
     }
 
-    const nav = resolveIntentNavigation(intent, activePanel, options?.forceSplit === true)
+    const nav = resolveIntentNavigation(intent, groupActive ? 'primary' : activePanel, forceSplit)
     if (nav !== null) {
       skipCloseAutoFocusRef.current = true
       const opts = nav.split || nav.highlightEntryId !== undefined
@@ -359,7 +380,7 @@ export function useOmniboxCatalog({
     if (intent.type === 'activate-tab') { skipCloseAutoFocusRef.current = true; close(); actions.activateWorkspaceTab(intent.tabKey) }
     else if (intent.type === 'reopen-closed-tab') { skipCloseAutoFocusRef.current = true; close(); actions.reopenClosedWorkspaceTab(intent.tabKey) }
     else if (intent.type === 'run') { if (intent.skipCloseAutoFocus) skipCloseAutoFocusRef.current = true; close(); intent.run() }
-  }, [actions, activePanel, close, query, runPluginSecondaryAction, t])
+  }, [actions, activePanel, close, groupActive, query, runPluginSecondaryAction, t])
 
   useEffect(() => {
     const activeKey = workspaceTabs.strip.activeKey
@@ -460,7 +481,9 @@ export function useOmniboxCatalog({
   }, [])
 
   return {
-    close, feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
+    close, runPaneAction, groupActive,
+    ...(paneActions && activityTargets.length >= 2 ? { tileActivity: () => runPaneAction(() => paneActions.create(activityTargets)) } : {}),
+    feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
     activeConversation, scopedPluginCommands, invokePluginCommand,
     parsed: view.parsed, effectiveScope: view.effectiveScope, effectiveContextOnly: view.effectiveContextOnly,
     sections: view.sections, rows: view.rows, scopeCounts: view.scopeCounts, activityHighestTone,
