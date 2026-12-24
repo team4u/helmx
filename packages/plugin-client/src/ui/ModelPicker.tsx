@@ -11,8 +11,9 @@ import {
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
 import { usePluginClientHost } from '../host-port.js'
+import { usePanelShortcut } from './pane-shortcut.js'
 import {
-  EMPTY_MODELS, EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay, usePanelShortcut,
+  EMPTY_MODELS, EMPTY_TIERS, MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay,
   formatModelShortName, isAgentTurnModelEntry, isAgentTurnTierEntry, resolveEffectiveThinkingLevel,
   useModelPickerState,
   type ModelPickerControlProps, type ModelPickerInitialMode, type ModelPickerNextTurnMode,

@@ -2,14 +2,15 @@
  * Auxiliary timeline rows: ContextDivider, ForkContextBoundary, PluginCard,
  * TimelineQueuedHead, TurnErrorNotice, QueuedIdleNotice, and TimelineLiveWaitingRow.
  */
-import { useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Button, Callout, CopyButton, HelmxIcon, Stack, TimelineDetailRow, TimelineRow } from '@helmx/ui'
-import { useSharedNowMs } from '@helmx/plugin-client'
+import { resolveElementShortcutScope, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatDurationMs, formatFullTimestamp, resolveConversationTiming } from '../lib/format.js'
+import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
@@ -235,10 +236,11 @@ export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEd
     }
   }
 
+  const paneId = useContext(PaneShortcutContext)
   const handleSwitchModel = (): void => {
     if (typeof window === 'undefined') return
-    const panel = rootRef.current?.closest('[data-helmx-panel="split"]') ? 'split' : 'primary'
-    window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-model-picker', panel } }))
+    const scope = resolveElementShortcutScope(rootRef.current, 'primary', paneId)
+    window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-model-picker', ...scope } }))
   }
 
   const suggested = diagnosis.suggestedAction

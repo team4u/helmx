@@ -78,7 +78,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         type: 'run', skipCloseAutoFocus: true,
         run: () => {
           if (typeof window !== 'undefined') {
-            const event = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-activity', panel: ctx.activePanel, source: 'palette' }, cancelable: true })
+            const event = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail: { action: 'toggle-activity', panel: ctx.activePanel, paneId: ctx.activePaneId, source: 'palette' }, cancelable: true })
             window.dispatchEvent(event)
             if (event.defaultPrevented) return
           }

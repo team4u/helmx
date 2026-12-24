@@ -26,6 +26,7 @@ export interface OmniboxActiveSurfaceSpec {
 export interface OmniboxDomainBuildContext {
   activeTarget: ResolvedTarget
   activePanel: FocusedPanel
+  activePaneId?: string
   activeSurface: OmniboxSurfaceContext
   activeConversation: ConversationSummary | undefined
   workbenchOpen: boolean

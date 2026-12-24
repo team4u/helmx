@@ -6,8 +6,9 @@ import {
 import { StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
-import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useAuthConnection, useCatalogActions, useConversations, useGroupedUi, useLocationTargets, usePlugins } from '../lib/store-context.js'
+import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
+import { resolvedTargetForShortcutPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
+import { useAuthConnection, useCatalogActions, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets, usePlugins } from '../lib/store-context.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey, isAltShiftActivityKey } from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
@@ -54,6 +55,8 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const { locale, t } = useWebLocale()
   const { authenticated } = useAuthConnection()
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
+  const store = useHelmxExternalStore()
+  const paneTarget = store ? focusedPaneShortcutScope(store)?.target : undefined
   const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -103,16 +106,17 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   }, [modalEl])
 
   const { activeConversation, activeConversationId, activeWorkspaceKey, activeSurface } = useMemo(() => {
-    const panel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
-    const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
-    const activeConv = activeTarget.kind === 'conversation' ? conversations.find((c) => c.id === activeTarget.conversationId) : undefined
+    const panel = paneTarget ? 'primary' : resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
+    const activeTarget = resolvedTargetForShortcutPanel(primaryTarget, rightTarget, panel, rightOpen, paneTarget)
+    const frame = paneTarget ?? activeTarget
+    const activeConv = frame.kind === 'conversation' ? conversations.find((c) => c.id === frame.conversationId) : undefined
     return {
       activeConversation: activeConv,
-      activeConversationId: activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined,
+      activeConversationId: frame.kind === 'conversation' ? frame.conversationId : undefined,
       activeWorkspaceKey: activeConv ? `${activeConv.id}:${activeConv.nodeId ?? ''}:${activeConv.cwd}` : '',
       activeSurface: resolveOmniboxSurfaceContext(activeTarget, activeConv),
     }
-  }, [focusedPanel, primaryTarget, rightTarget, rightOpen, conversations])
+  }, [focusedPanel, primaryTarget, rightTarget, rightOpen, paneTarget, conversations])
 
   const workspaceFileProviders = useMemo(
     () => resolveWorkspaceFileSearchProviders({ composerCompleters: groupedUi.composerCompleters, plugins, actions: catalogActions, activeConversation }),
