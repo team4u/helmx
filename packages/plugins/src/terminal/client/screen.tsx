@@ -672,3 +672,5 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     </Screen>
   )
 }
+
+export { TerminalActivityPreview } from './TerminalActivityPreview.tsx'

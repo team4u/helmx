@@ -153,7 +153,6 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot)
   const hasBottomPanelOpen = snap.mobilePanelLocked || snap.mobileActivePanel !== 'none'
   const lockedStageHeight = isMobileLayout || hasBottomPanelOpen || snap.mobileKeyboardOpen ? (snap.lockedStageSize?.height ?? null) : null
-  const isViewportVisible = active && snap.pageVisible
   const xtermNativeKeyboardDisabled = session.xtermNativeKeyboardDisabled
 
   const isNodeRestarting = snap.connectionPhase === 'reconnecting' && snap.statusReason === 'node_restarting'
@@ -181,7 +180,6 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   useIsomorphicLayoutEffect(() => { session.setActive(active); return () => session.setActive(false) }, [session, active])
   useEffect(() => session.scheduleAutoFocus(), [session, active, isMobileLayout, autoFocusOnActivate, autoFocusBlocked, terminal.id, compact])
   useEffect(() => { session.syncTextareaLock() }, [session, xtermNativeKeyboardDisabled, snap.mobileActivePanel, keybarChecked, terminal.id, compact])
-  useEffect(() => session.syncWsFocus(isViewportVisible), [session, isViewportVisible, terminal.id, compact])
   useEffect(() => { session.syncOptions() }, [session, effectiveTerminalTheme, fontSize, copyOnSelect])
 
   useIsomorphicLayoutEffect(() => session.attachStageHost(canvasHostRef.current, active), [session, isMobileLayout, active])
@@ -189,14 +187,13 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   useIsomorphicLayoutEffect(() => { session.syncFitFreezeAndStageLock(false) }, [session, isMobileLayout, snap.lockedStageSize, snap.mobilePanelLocked, hasBottomPanelOpen, snap.selectMode, snap.mobileKeyboardOpen, terminal.id, compact])
   useEffect(() => { session.syncAfterLayoutChange(lockedStageHeight, hasBottomPanelOpen) }, [session, isMobileLayout, snap.mobilePanelLocked, hasBottomPanelOpen, snap.mobileKeyboardOpen, snap.selectMode, active, lockedStageHeight])
   useEffect(() => { if (snap.searchOpen) session.runSearch('next', snap.searchQuery, true) }, [session, snap.searchOpen, snap.searchQuery, snap.searchCaseSensitive, snap.searchRegex])
-  useEffect(() => { if (snap.searchOpen && searchInputRef.current) { searchInputRef.current.focus(); searchInputRef.current.select() } }, [snap.searchOpen])
+  useEffect(() => { if (snap.searchOpen && session.canControl() && searchInputRef.current) { searchInputRef.current.focus(); searchInputRef.current.select() } }, [snap.searchOpen])
   useEffect(() => session.attachPendingMobileLinkDismiss(), [session, effectiveActive, snap.pendingMobileLink])
 
   usePanelShortcut(stageRef, 'focus-composer', () => {
     if (!effectiveActive || autoFocusBlocked || snap.urlDrawerOpen || snap.selectMode || xtermNativeKeyboardDisabled) return false
     if (!isTerminalElementVisible(stageRef.current) || session.getManager() === null) return false
-    session.focusManager()
-    return true
+    return session.focusManager()
   }, fallbackPanel)
 
   useEffect(() => {
@@ -229,6 +226,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
     foregroundCommand: terminal.foregroundCommand,
     processOverride,
     onBlockedAttempt: session.revealTransientStatusNow,
+    canAutoFocus: session.canControl,
     getXterm: session.getXterm,
     onSendSequence: session.sendMobileSequence,
     onSaveDraftAsMacro,
@@ -270,7 +268,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
           style={lockedStageHeight ? { height: `${lockedStageHeight}px` } : undefined}
           data-testid="terminal-xterm-container"
           data-swipe-allow={!snap.selectMode && !snap.touchSelecting ? 'true' : undefined}
-          onClick={() => { if (!xtermNativeKeyboardDisabled && !snap.touchSelecting) session.focusManager() }}
+          onClick={session.focusManager}
         />
 
         {statusPill && !snap.selectMode ? (
@@ -325,7 +323,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
             {...sharedInputProps}
             mode="desktop"
             preferencesOverride={preferences}
-            disabled={inputLocked}
+            disabled={inputLocked || !snap.ownsControls}
             onRunKeybinding={(b) => session.runDesktopKeybinding(b, inputLocked)}
             onOpenShortcutsManager={onOpenShortcutsManager}
             onClose={() => { session.patch({ desktopSendBoxOpen: false }); if (!session.xtermNativeKeyboardDisabled) session.focusManager() }}
@@ -350,7 +348,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
       <MobileControls
         {...sharedInputProps}
         disabled={controlsDisabled}
-        sendDisabled={inputLocked}
+        sendDisabled={inputLocked || !snap.ownsControls}
         visibility={keybarVisibility}
         isVisible={keybarChecked}
         defaultSendBoxOpen={isMobileLayout}
