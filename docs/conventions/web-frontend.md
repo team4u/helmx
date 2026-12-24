@@ -105,8 +105,8 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 [ModelPicker.tsx](../../packages/web/src/conversation/ModelPicker.tsx) 中的模型切换覆盖维度统一使用标准术语 **"会话 / 临时"**（英文 **`"Session / Temp"`**）：
 
-- **会话（Conversation）**：将所选模型与思考等级持久化更新到当前会话配置，跨回合与跨终端持续生效；
-- **临时（Temporary）**：仅对**下一条发送的消息**生效，该回合结算后自动恢复当前会话或 Profile 的基线模型配置，不修改会话持久化设置。
+- **会话（Conversation）**：将所选模型与思考等级持久化更新到当前会话配置，跨回合与跨终端持续生效。
+- **临时（Temporary）**：用于下一条发送的消息。运行中可以预选，空闲且队列为空时可以发送。
 
 ---
 

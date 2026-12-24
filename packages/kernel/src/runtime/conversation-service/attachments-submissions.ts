@@ -26,7 +26,6 @@ import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
 import { requireModelRef } from '../models.js'
 import {
-  abortSdkSubmission,
   asConversationId,
   asSubmissionId,
   getSdkConversation,
@@ -332,7 +331,6 @@ async function requireOwnedQueuedSubmission(
   ctx.assertNotDeleting(id)
   if (guard !== undefined) ctx.assertMutationGuard(id, guard)
   assertBeforeCommit?.()
-  return { sub, rec }
 }
 
 export async function withdrawQueuedInput(
@@ -343,28 +341,33 @@ export async function withdrawQueuedInput(
   assertBeforeCommit?: () => void,
 ): Promise<ConversationWithdrawResponse> {
   const raw = opts.submissionId
-  const { sub, rec } = await requireOwnedQueuedSubmission(ctx, id, raw, 'withdrawal', guard, assertBeforeCommit)
-  const queued = rec.status === 'queued' ? await ctx.harness.commit(async (tx) => {
+  await requireOwnedQueuedSubmission(ctx, id, raw, 'withdrawal', guard, assertBeforeCommit)
+  const subId = asSubmissionId(raw)
+  const { response, requestId } = await ctx.harness.commit(async (tx): Promise<{
+    response: ConversationWithdrawResponse; requestId?: string
+  }> => {
+    const record = await tx.submission(subId)
+    if (record === undefined || !isSdkInputSubmissionFor(record, id, raw)) {
+      throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
+    }
+    if (record.status !== 'queued') {
+      const status = record.status === 'placed' ? 'already_placed' : 'settled'
+      if (record.entry === undefined) return { response: { status } }
+      const placed = await tx.entry(record.entry)
+      return { response: { status, entryId: record.entry, ...withdrawnDraft(ctx, placed?.data) } }
+    }
     const inbox = await tx.doc(InboxDoc, asConversationId(id))
-    return withdrawnDraft(ctx, inbox.items.find((item) => item.id === raw)?.entry?.data)
-  }, BACKGROUND_CONTEXT) : undefined
-  ctx.assertNotDeleting(id)
-  if (guard !== undefined) ctx.assertMutationGuard(id, guard)
-  assertBeforeCommit?.()
-  const outcome = await abortSdkSubmission(ctx.harness, raw, BACKGROUND_CONTEXT, id)
-  if (outcome === 'not_found') {
-    throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
-  }
-  if (outcome === 'aborted') {
-    ctx.tracker.dropSubmission(id, raw, rec.requestId)
-    return { status: 'withdrawn', ...queued }
-  }
-  if (!sub) return { status: outcome }
-  const latest = await sub.status(BACKGROUND_CONTEXT)
-  if (!('entry' in latest) || typeof latest.entry !== 'number') return { status: outcome }
-  const conversation = queued?.input === undefined ? await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT) : undefined
-  const placed = conversation === undefined ? undefined : await readEntryById(conversation, latest.entry)
-  return { status: outcome, entryId: latest.entry, ...(queued?.input === undefined ? withdrawnDraft(ctx, placed?.data) : queued) }
+    const index = inbox.items.findIndex((item) => item.id === subId)
+    const draft = withdrawnDraft(ctx, inbox.items[index]?.entry?.data)
+    ctx.assertNotDeleting(id)
+    if (guard !== undefined) ctx.assertMutationGuard(id, guard)
+    assertBeforeCommit?.()
+    tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
+    if (index >= 0) inbox.items.splice(index, 1)
+    return { response: { status: 'withdrawn', ...draft }, requestId: record.requestId }
+  }, BACKGROUND_CONTEXT)
+  if (response.status === 'withdrawn') ctx.tracker.dropSubmission(id, raw, requestId)
+  return response
 }
 
 function withdrawnDraft(ctx: ConversationCtx, data: unknown): Pick<ConversationWithdrawResponse, 'input'> {

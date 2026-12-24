@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 import {
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
+  MODEL_REF_PATTERN,
   type ModelThinkingLevel,
   formatModelShortName,
   parseModelTierRef,
@@ -33,7 +34,7 @@ import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
 import { normalizeDroppedArtifact, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
-import { envDraftError, parseCompactSlashCommand, type EnvDraft, type PendingAttachment } from './composer-model.js'
+import { envDraftError, normalizeNextTurnOverride, parseCompactSlashCommand, type EnvDraft, type NextTurnModelOverride, type PendingAttachment } from './composer-model.js'
 import { mergeContextReferences, normalizeContextReference } from './context-references.js'
 import type { TemplateSessionState } from './template-slots-model.js'
 import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
@@ -115,34 +116,37 @@ export interface RecoverableComposerDraft {
   entryId?: number
   attachments: PendingAttachment[]
   references?: ContextReference[]
-  kind: 'failed' | 'withdrawn'
+  kind: 'failed' | 'withdrawn' | 'draft'
+  modelOverride?: NextTurnModelOverride
 }
 
-const recoverableDrafts = createStore<ReadonlyMap<number, RecoverableComposerDraft>>(() => new Map())
+const recoverableDrafts = createStore<ReadonlyMap<number, readonly RecoverableComposerDraft[]>>(() => new Map())
 
 export const getRecoverableDraft = (conversationId: number): RecoverableComposerDraft | null =>
-  recoverableDrafts.getState().get(conversationId) ?? null
+  recoverableDrafts.getState().get(conversationId)?.[0] ?? null
 
 export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
   const { templateSession, references, attachments, ...details } = draft
   const next = new Map(recoverableDrafts.getState())
-  next.set(draft.conversationId, {
+  const recovered = {
     ...details,
     ...(templateSession !== undefined ? { templateSession: { ...templateSession, values: { ...templateSession.values } } } : {}),
     attachments: [...attachments],
     ...(references !== undefined && references.length > 0 ? { references: [...references] } : {}),
-  })
+  }
+  const pending = next.get(draft.conversationId) ?? []
+  next.set(draft.conversationId, draft.kind === 'draft' ? [...pending, recovered] : [recovered, ...pending])
   recoverableDrafts.setState(next, true)
 }
 
 export function consumeRecoverableDraft(conversationId: number): RecoverableComposerDraft | null {
-  const draft = getRecoverableDraft(conversationId)
-  if (draft !== null) {
-    const next = new Map(recoverableDrafts.getState())
-    next.delete(conversationId)
-    recoverableDrafts.setState(next, true)
-  }
-  return draft
+  const pending = recoverableDrafts.getState().get(conversationId)
+  if (pending === undefined) return null
+  const next = new Map(recoverableDrafts.getState())
+  if (pending.length === 1) next.delete(conversationId)
+  else next.set(conversationId, pending.slice(1))
+  recoverableDrafts.setState(next, true)
+  return pending[0] ?? null
 }
 
 export function clearRecoverableDraft(conversationId: number): void {
@@ -1127,6 +1131,7 @@ export interface PersistedSessionDraft {
   readonly text: string
   readonly references: ContextReference[]
   readonly updatedAt: number
+  readonly modelOverride?: NextTurnModelOverride
 }
 export interface InputHistoryItem {
   readonly id: string
@@ -1142,11 +1147,25 @@ export const standbyDraftScopeKey = (draftKey: string): string => `standby:${dra
 export function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
-  const text = typeof obj['text'] === 'string' ? obj['text'].slice(0, MAX_PERSISTED_DRAFT_CHARS) : ''
+  const rawText = typeof obj['text'] === 'string' ? obj['text'] : ''
+  if (containsSensitiveCredentialPattern(rawText)) return null
+  const text = rawText.slice(0, MAX_PERSISTED_DRAFT_CHARS)
   const references = mergeContextReferences([], (Array.isArray(obj['references']) ? obj['references'] : []) as ContextReference[]).references
-  if ((text.trim() === '' && references.length === 0) || containsSensitiveCredentialPattern(text)) return null
+  const rawModel = obj['modelOverride']
+  let modelOverride: NextTurnModelOverride | undefined
+  if (rawModel !== null && typeof rawModel === 'object' && !Array.isArray(rawModel)) {
+    const fields = rawModel as Record<string, unknown>
+    const model = fields['model']
+    const thinkingLevel = MODEL_THINKING_LEVELS.find((level) => level === fields['thinkingLevel'])
+    modelOverride = normalizeNextTurnOverride({
+      model: typeof model === 'string' && MODEL_REF_PATTERN.test(model) ? model : undefined,
+      thinkingLevel,
+      modelScope: fields['modelScope'] === 'session' ? 'session' : undefined,
+    })
+  }
+  if (text.trim() === '' && references.length === 0 && modelOverride === undefined) return null
   const updatedAt = typeof obj['updatedAt'] === 'number' && Number.isFinite(obj['updatedAt']) && obj['updatedAt'] > 0 ? obj['updatedAt'] : Date.now()
-  return { text, references, updatedAt }
+  return { text, references, updatedAt, ...(modelOverride === undefined ? {} : { modelOverride }) }
 }
 
 export function parsePersistedInputHistory(raw: unknown): InputHistoryItem[] {
@@ -1264,16 +1283,11 @@ export function useComposerDraftPersistence() {
       clearSavedDraft,
       readSavedDraft: (scopeKey: string): PersistedSessionDraft | null =>
         scopeKey ? store?.get(draftAddress(scopeKey), null, SESSION_DRAFT_OPTIONS) ?? null : null,
-      writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }): void {
+      writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride }): void {
         if (!store || !scopeKey) return
-        const references = mergeContextReferences([], draft.references).references
-        if ((draft.text.trim() === '' && references.length === 0) || containsSensitiveCredentialPattern(draft.text)) {
-          clearSavedDraft(scopeKey)
-          return
-        }
-        store.set(draftAddress(scopeKey), { text: draft.text.slice(0, MAX_PERSISTED_DRAFT_CHARS), references, updatedAt: Date.now() }, {
-          tier: 'session', debounceMs: 250,
-        })
+        const saved = parsePersistedSessionDraft({ ...draft, updatedAt: Date.now() })
+        if (saved === null) clearSavedDraft(scopeKey)
+        else store.set(draftAddress(scopeKey), saved, { tier: 'session', debounceMs: 250 })
       },
       recordInputHistory(scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void {
         if (!store || !scopeKey || text.trim() === '' || containsSensitiveCredentialPattern(text)) return

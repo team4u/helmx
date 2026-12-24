@@ -28,6 +28,7 @@ export interface ComposerDraftVersion {
   targetEntryId: number | null
   attachments: string[]
   references: string[]
+  modelOverride?: NextTurnModelOverride
 }
 
 export const draftVersionOf = (
@@ -35,15 +36,18 @@ export const draftVersionOf = (
   targetEntryId: number | null,
   attachments: ReadonlyArray<PendingAttachment>,
   references: ReadonlyArray<ContextReference> = [],
+  modelOverride?: NextTurnModelOverride,
 ): ComposerDraftVersion => ({
   text,
   targetEntryId,
   attachments: attachments.map((a) => a.artifactId),
   references: references.map(contextReferenceKey),
+  ...(modelOverride !== undefined ? { modelOverride } : {}),
 })
 
 export const sameDraftVersion = (a: ComposerDraftVersion, b: ComposerDraftVersion): boolean =>
   a.text === b.text &&
+  sameNextTurnOverride(a.modelOverride, b.modelOverride) &&
   a.targetEntryId === b.targetEntryId &&
   a.attachments.length === b.attachments.length &&
   a.attachments.every((id, i) => id === b.attachments[i]) &&
@@ -98,6 +102,19 @@ export function sameNextTurnOverride(a: NextTurnModelOverride | null | undefined
   const na = normalizeNextTurnOverride(a)
   const nb = normalizeNextTurnOverride(b)
   return na?.model === nb?.model && na?.thinkingLevel === nb?.thinkingLevel && (na?.modelScope ?? 'nextTurn') === (nb?.modelScope ?? 'nextTurn')
+}
+
+export function modelSendBlockerKey(
+  override: NextTurnModelOverride | undefined,
+  hasQueuedInputs: boolean,
+  working: boolean,
+  pendingAsk: boolean,
+): 'composer.send.modelWaitForAsk' | 'composer.send.modelWaitForIdle' | 'composer.send.modelWaitForQueue' | undefined {
+  if (override === undefined) return undefined
+  if (pendingAsk) return 'composer.send.modelWaitForAsk'
+  if (working) return 'composer.send.modelWaitForIdle'
+  if (hasQueuedInputs) return 'composer.send.modelWaitForQueue'
+  return undefined
 }
 
 const CONVERSATIONAL_ENTRY_KINDS: ReadonlySet<string> = new Set([

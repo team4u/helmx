@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { copyJson, type JsonRepresentation } from '@earendil-works/chord/json'
 import {
-  InboxDoc, LiveDoc, type Cursor, type EntryId, type EntryRecord, type Harness,
+  InboxDoc, LiveDoc, configure, type AgentChange, type Cursor, type EntryId, type EntryRecord, type Harness, type InboxItem,
   type Submission, type SubmissionId, type Tx, type UserInput,
 } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
@@ -75,6 +75,8 @@ export interface DurableInputSubmitOptions {
   readonly onAbort?: 'withdraw' | 'keep'
   readonly tracker?: DurableInputTracker
   readonly assertMutationGuard?: () => void
+  readonly requireEmptyInbox?: boolean
+  readonly oneTurnModel?: { readonly change: AgentChange; readonly markOverride: () => void }
 }
 
 export interface DurableInputSubmitResult { readonly submissionId: number; readonly submission: Submission }
@@ -152,6 +154,12 @@ function prepareAdmission(conversationId: number, input: ConversationInput, cont
   return { queued, bytes }
 }
 
+function assertNoQueuedModelInput(id: number, items: readonly InboxItem[]): void {
+  if (items.some((item) => item.mode !== 'write' || item.entry.model !== undefined)) {
+    throw new HelmxError('conversation_busy', `Conversation ${id} still has queued submissions; run or withdraw them before sending with a model selection`, 409, { conversationId: id })
+  }
+}
+
 function assertQueueCapacity(conversationId: number, items: ReadonlyArray<{ mode: 'steer' | 'followUp' | 'write' }>, inputBytes: number): void {
   const inputs = items.filter((item) => item.mode !== 'write')
   const queuedCount = inputs.length
@@ -168,7 +176,7 @@ function assertQueueCapacity(conversationId: number, items: ReadonlyArray<{ mode
 }
 
 export async function submitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
-  const { harness, conversation, conversationId, input, whenBusy, content, whenIdle, onAbort, tracker, assertMutationGuard } = options
+  const { harness, conversation, conversationId, input, whenBusy, content, whenIdle, onAbort, tracker, assertMutationGuard, requireEmptyInbox, oneTurnModel } = options
   const requestId = options.requestId ?? input.id
   const { queued, bytes } = prepareAdmission(conversationId, input, content, whenBusy, onAbort)
   const convId = asConversationId(conversationId)
@@ -184,6 +192,12 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const live = await tx.doc(LiveDoc, convId)
       const inbox = await tx.doc(InboxDoc, convId)
       const running = live.run !== undefined
+      if (requireEmptyInbox || oneTurnModel !== undefined) {
+        if (running || (live.compactions?.length ?? 0) > 0) {
+          throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before sending with a model selection`, 409, { conversationId })
+        }
+        assertNoQueuedModelInput(conversationId, inbox.items)
+      }
       const duringCompaction = !running && (live.compactions?.length ?? 0) > 0 && whenIdle !== 'reject'
       if (duringCompaction && whenBusy === 'reject') {
         throw new HelmxError('conversation_busy', `conversation ${conversationId} is currently compacting context; rejecting submission (whenBusy=reject)`, 409, { conversationId })
@@ -202,6 +216,11 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const submissionId = await conversation.admit(tx, {
         type: 'input', content: queued.content, whenBusy, whenIdle, onAbort, entry: queued.entry, requestId,
       })
+      if (oneTurnModel !== undefined) {
+        // The generation and its model become visible together when the SDK commits this input.
+        await configure(tx, convId, oneTurnModel.change)
+        oneTurnModel.markOverride()
+      }
       return { submissionId, fresh: true }
     }, BACKGROUND_CONTEXT)
   } catch (error) {
@@ -670,6 +689,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   const dispatchWithModelOverride = async <T>(insideGate: boolean, dispatch: (effectiveGuard?: GuardedMutationExpectation) => Promise<T>): Promise<T> => {
     if (sessionPatch !== undefined) {
       assertIdleForOneTurnOverride(ctx, id)
+      await conversation.commit(async (tx) => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
       if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
       assertBeforeCommit()
       const prev = requireConv(ctx.store, id)
@@ -685,6 +705,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     }
     if (oneTurnTarget !== undefined) {
       assertIdleForOneTurnOverride(ctx, id)
+      await conversation.commit(async (tx) => assertNoQueuedModelInput(id, (await tx.doc(InboxDoc, asConversationId(id))).items), BACKGROUND_CONTEXT)
       await applyRuntimeModel(oneTurnTarget, insideGate)
       try { return await dispatch(opts?.mutationGuard) } catch (err) {
         await applyRuntimeModel(null, insideGate).catch(() => {})
@@ -722,40 +743,60 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       }
       assertNotAlreadyRewound(current.entries, replaceFromEntryId)
       assertRewindAllowed()
-      const dispatch = () => dispatchWithModelOverride(requireIdle, async () => {
+      const rewrite = () => dispatchWithModelOverride(requireIdle || hasModelOverride, async () => {
         const result = await rewriteConversationFrom(
           ctx, id, conversation, replaceFromEntryId,
           { finalInput, content },
-          assertRewindAllowed, requireIdle,
+          assertRewindAllowed, requireIdle || hasModelOverride,
         )
         applyTitleIfPresent()
         return result
       })
-      return await (requireIdle ? ctx.withMutationGate(id, dispatch) : dispatch())
+      const dispatch = () => hasModelOverride ? ctx.o.withAskAdmission(id, rewrite) : rewrite()
+      return await (requireIdle || hasModelOverride ? ctx.withMutationGate(id, dispatch) : dispatch())
     } finally { ctx.historyEditsInFlight.delete(id) }
   }
 
   const combinedBeforeCommit = (): void => { ctx.assertNotDeleting(id); assertBeforeCommit(); assertPendingAsk?.() }
   combinedBeforeCommit()
 
-  return ctx.withMutationGate(id, () => {
+  const submit = async (): Promise<ConversationSubmissionAccepted> => {
     combinedBeforeCommit()
-    return dispatchWithModelOverride(true, async (effectiveGuard) => {
+    if (opts?.requestId !== undefined && hasModelOverride) {
+      const previous = await conversation.commit((tx) => tx.submissionByRequest(asConversationId(id), opts.requestId!), BACKGROUND_CONTEXT)
+      if (previous !== undefined) return { status: 'accepted', submissionId: previous.id }
+    }
+    const admit = async (effectiveGuard?: GuardedMutationExpectation, oneTurnModel?: DurableInputSubmitOptions['oneTurnModel']) => {
       const onAbort = opts?.onAbort ?? (opts?.whenIdle === 'reject' ? 'withdraw' : 'keep')
-      const { submissionId } = await submitDurableInput({
+      return submitDurableInput({
         harness: ctx.harness, conversation, conversationId: id,
         input: { ...prepared.finalInput, text: prepared.effectiveText, whenBusy: prepared.finalWhenBusy, attachments: prepared.resolvedAttachments?.map((r) => r.ref) },
         whenBusy: prepared.finalWhenBusy, content, requestId: opts?.requestId ?? prepared.finalInput.id,
-        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker,
-        assertMutationGuard: () => { if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard); combinedBeforeCommit() },
+        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: sessionPatch !== undefined, oneTurnModel,
+        assertMutationGuard: () => {
+          if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard)
+          combinedBeforeCommit()
+          if (oneTurnModel !== undefined) assertIdleForOneTurnOverride(ctx, id)
+        },
       })
-      applyTitleIfPresent()
-      if (opts?.mutationGuard === undefined && assertPendingAsk === undefined && prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
-        await ctx.o.supersedePendingAsks?.(id)
-      }
-      return { status: 'accepted', submissionId }
-    })
-  })
+    }
+    let admitted: DurableInputSubmitResult | undefined
+    if (oneTurnTarget !== undefined) {
+      assertIdleForOneTurnOverride(ctx, id)
+      await applyRuntimeModelOverride(ctx, id, oneTurnTarget, opts?.mutationGuard, combinedBeforeCommit, async (change, markOverride) => {
+        admitted = await admit(opts?.mutationGuard, { change, markOverride })
+      })
+    } else {
+      admitted = await dispatchWithModelOverride(true, admit)
+    }
+    if (admitted === undefined) throw new Error('Input admission did not produce a submission')
+    applyTitleIfPresent()
+    if (!hasModelOverride && opts?.mutationGuard === undefined && assertPendingAsk === undefined && prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
+      await ctx.o.supersedePendingAsks?.(id)
+    }
+    return { status: 'accepted', submissionId: admitted.submissionId }
+  }
+  return ctx.withMutationGate(id, () => hasModelOverride ? ctx.o.withAskAdmission(id, submit) : submit())
 }
 
 export async function continueConversation(

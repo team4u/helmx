@@ -49,6 +49,7 @@ export interface ConversationServiceOptions {
   readonly managedConversations: Map<number, Set<string>>
   readonly cancelAsksByConversation: (id: number) => Promise<void>
   readonly cancelPendingAsksForRewrite: (id: number) => Promise<void>
+  readonly withAskAdmission: <T>(id: number, operation: () => Promise<T>) => Promise<T>
   readonly listPendingAskIds?: (id: number) => string[]
   readonly supersedePendingAsks?: (id: number) => Promise<void>
   readonly markOwnership: (id: number, owner: ConversationOwnership) => void
@@ -78,6 +79,13 @@ export interface ReadConversationFileOptions {
   readonly signal?: AbortSignal
 }
 
+interface RuntimeModelOverride {
+  readonly resetOnRunEnd: boolean
+  readonly model: string
+  readonly thinkingLevel: string
+  readonly effectiveModelRef?: string
+}
+
 export interface ConversationCtx {
   readonly o: ConversationServiceOptions
   readonly harness: Harness
@@ -89,7 +97,7 @@ export interface ConversationCtx {
   readonly mutationMutex: KeyedMutex<number>
   readonly conversationChanges: KeyedMutex<number>
   readonly deletingConversations: Map<number, 'guarded' | 'unguarded'>
-  readonly runtimeModelOverrides: Map<number, { resetOnRunEnd: boolean }>
+  readonly runtimeModelOverrides: Map<number, RuntimeModelOverride>
   readonly effectiveModelRefs: Map<number, string>
   readonly forkSources: Map<number, ConversationForkSource>
   readonly historyEditsInFlight: Set<number>
@@ -117,7 +125,7 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
   const mutationMutex = createKeyedMutex<number>()
   const conversationChanges = createKeyedMutex<number>()
   const deletingConversations = new Map<number, 'guarded' | 'unguarded'>()
-  const runtimeModelOverrides = new Map<number, { resetOnRunEnd: boolean }>()
+  const runtimeModelOverrides = new Map<number, RuntimeModelOverride>()
   const effectiveModelRefs = new Map<number, string>()
   const forkSources = new Map<number, ConversationForkSource>()
   const historyEditsInFlight = new Set<number>()
@@ -164,14 +172,14 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
     summaryWithOwnership: (id) => ctx.withOwnership(o.tracker.summaryOf(id)),
     withOwnership: (summary) => {
       const ownedBy = o.ownershipOf(summary.id)
-      const hasRuntime = runtimeModelOverrides.has(summary.id)
-      const effectiveModelRef = effectiveModelRefs.get(summary.id)
+      const runtimeModel = runtimeModelOverrides.get(summary.id)
+      const effectiveModelRef = runtimeModel !== undefined ? runtimeModel.effectiveModelRef : effectiveModelRefs.get(summary.id)
       const forkedFrom = ctx.forkSourceOf(summary.id)
       const { runtimeModelOverride: _r, effectiveModelRef: _e, forkedFrom: _f, ...base } = summary
       return {
         ...base,
         ownedBy,
-        ...(hasRuntime ? { runtimeModelOverride: true as const } : {}),
+        ...(runtimeModel !== undefined ? { model: runtimeModel.model, thinkingLevel: runtimeModel.thinkingLevel, runtimeModelOverride: true as const } : {}),
         ...(effectiveModelRef !== undefined ? { effectiveModelRef } : {}),
         ...(forkedFrom !== undefined ? { forkedFrom } : {}),
       }

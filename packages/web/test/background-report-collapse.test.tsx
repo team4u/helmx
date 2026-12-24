@@ -195,7 +195,7 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
       assert.equal(editCalls.length, 0)
       const editBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Withdraw queue and edit"]')
       assert.equal(editBtns.length, 2); await actClick(editBtns[1]!)
-      assert.deepEqual(withdraws[2], { id: 1, submissionId: 32 }); assert.deepEqual(editCalls, [{ text: '子代理汇报' }])
+      assert.deepEqual(withdraws[2], { id: 1, submissionId: 32 }); assert.deepEqual(editCalls, [{ text: '子代理汇报', withdrawn: true }])
       await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-label="Send the queued messages now"]'))
       assert.deepEqual(continues, [1])
     })

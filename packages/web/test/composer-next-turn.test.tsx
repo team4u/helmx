@@ -30,16 +30,27 @@ const TEST_TIERS: ModelTierCatalogEntry[] = [
 const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `会话 ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })
 
-async function mountComposerApp(initialConv: ConversationSummary, extraTiers: ModelTierCatalogEntry[] = []) {
+async function mountComposerApp(initialConv: ConversationSummary, extraTiers: ModelTierCatalogEntry[] = [], savedText?: string) {
   const store = makeTestStore({
     conversations: [initialConv], models: BASE_MODELS,
     ...(extraTiers.length > 0 ? { modelDefaults: { modelTiers: extraTiers } } : {}),
     primaryTarget: { kind: 'conversation', conversationId: initialConv.id },
   })
+  const draftAddress = { owner: 'host', key: 'composer-draft', scopeKey: `conv:${initialConv.id}` }
+  if (savedText !== undefined) store.uiState.set(draftAddress, { text: savedText, references: [], updatedAt: 1 }, { tier: 'session' })
   const m = await mountStoreRoot(store, e(Composer, { conversation: initialConv, prefill: null }))
   await waitForComposerEditor(m.host)
   return {
     host: m.host,
+    readSavedText: () => store.uiState.get(draftAddress, { text: '' }, { tier: 'session' }).text,
+    setQueueOccupied: (occupied: boolean) => act(() => store.updateLive((live) => ({
+      ...live,
+      conversationLives: {
+        [initialConv.id]: { conversationId: initialConv.id, updatedAt: 1, text: '', tools: [],
+          ...(occupied ? { queuedInputs: [{ id: 'queued', submissionId: 1, mode: 'followUp', origin: 'human', text: 'already queued', createdAt: 1 }] } : {}),
+        },
+      },
+    }))),
     rerender: (next: ConversationSummary, prefill: React.ComponentProps<typeof Composer>['prefill'] = null) => m.rerender(e(Composer, { conversation: next, prefill })),
     ta: () => findVisibleComposerEditor(m.host)!,
     unmount: m.unmount,
@@ -173,7 +184,8 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       assert.ok(picker() === regular)
       assert.equal(regular.getAttribute('data-mode'), 'next-turn')
       await h.rerender(makeConv(1, { status: 'working' }))
-      assert.ok(document.querySelector('.composer-model-popover') === null)
+      assert.equal(picker()?.dataset.mode, 'next-turn')
+      await actKey(picker()!.querySelector('input'), 'Escape')
       assert.deepEqual(api.patches, [])
 
       await h.rerender(makeConv(1))
@@ -213,7 +225,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       const busyRow = findRow(openPopover(h.host), 'anthropic/claude-opus-4-6')
       await actClick(busyRow.querySelector('.composer-model-row-main'), { shiftKey: true })
       assert.deepEqual(api.patches, [])
-      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
+      assertTempBadge(h.host)
     } finally { api.restore(); h.unmount() }
   })
 
@@ -250,47 +262,71 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     } finally { vi.useRealTimers(); h.unmount() }
   })
 
-  test('disables/clears Temp when working/pendingAsk/compacting; allows idle history edit and ownedBy=helmx', async () => {
+  test('keeps the staged model through running, approval and compaction, then sends it manually', async () => {
     const api = stubApis()
-    const h = await mountComposerApp(makeConv(1))
-    const assertTempDisabled = async () => {
-      const pop = openPopover(h.host)
-      assert.equal(findTempTab(pop).disabled, true)
-      await actKey(pop.querySelector('input[aria-label="Search models"]')!, 'Escape')
-    }
+    const h = await mountComposerApp(makeConv(1, { status: 'working' }))
+    const model = 'anthropic/claude-opus-4-6'
     try {
-      await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'max')
-      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null)
-
-      await h.rerender(makeConv(1, { status: 'working' }))
-      assert.ok(h.host.querySelector('.composer-model-temp-badge') === null && h.host.querySelector('.composer-model-next-turn-clear') === null)
-      await assertTempDisabled()
-      act(() => setComposerText(h.ta(), '忙时引导'))
+      await pickTemp(h.host, model, 'max')
+      act(() => setComposerText(h.ta(), '审查草稿'))
       await actKey(h.ta(), 'Enter')
-      assert.deepEqual([api.submits[0]?.body.model, api.submits[0]?.body.thinkingLevel], [undefined, undefined])
+      await actKey(h.ta(), 'Enter', { ctrlKey: true })
+      assert.ok(h.host.querySelector<HTMLButtonElement>('button[aria-label="Wait for the current turn to finish before sending with this model"]')?.disabled)
+      assert.equal(api.submits.length, 0)
+      assertTempBadge(h.host)
+
+      await h.rerender(makeConv(1, { pendingAskCount: 1 }))
+      await actKey(h.ta(), 'Enter')
+      await h.rerender(makeConv(1, { contextUsage: { tokens: 1000, contextWindow: 8000, compacting: true } }))
+      await actKey(h.ta(), 'Enter')
+      assert.equal(api.submits.length, 0)
+      assert.equal(readComposerText(h.ta()), '审查草稿')
+      assertTempBadge(h.host)
 
       await h.rerender(makeConv(1, { status: 'idle' }))
-      await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'max')
-      await h.rerender(makeConv(1, { status: 'idle' }), { text: '重编历史', entryId: 99, tick: 1 })
-      assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null)
       await actKey(h.ta(), 'Enter')
-      assert.deepEqual([api.submits[1]?.body.entryId, api.submits[1]?.body.model, api.submits[1]?.body.thinkingLevel], [99, 'anthropic/claude-opus-4-6', 'max'])
+      assert.deepEqual(api.submits[0]?.body, { text: '审查草稿', model, thinkingLevel: 'max' })
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
 
-      await h.rerender(makeConv(1, { pendingAskCount: 1 }), { text: '', tick: 2 })
-      await assertTempDisabled()
-      await h.rerender(makeConv(1, { contextUsage: { tokens: 1000, contextWindow: 8000, compacting: true } }))
-      await assertTempDisabled()
-
-      await h.rerender(makeConv(1, { ownedBy: 'helmx' }))
-      const pop = openPopover(h.host)
-      assert.equal(findTempTab(pop).disabled, false)
-      act(() => findTempTab(pop).click())
-      await actClick([...findRow(pop, 'anthropic/claude-opus-4-6').querySelectorAll<HTMLButtonElement>('.composer-model-level-chip')].find((b) => b.textContent?.trim() === 'max')!)
-      act(() => setComposerText(h.ta(), '介入子代理'))
+      await h.rerender(makeConv(1, { ownedBy: 'helmx' }), { text: '重编历史', entryId: 99, tick: 1 })
+      await pickTemp(h.host, model, 'max')
       await actKey(h.ta(), 'Enter')
-      assert.deepEqual(api.submits[2]?.body, { text: '介入子代理', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' })
+      assert.deepEqual([api.submits[1]?.body.entryId, api.submits[1]?.body.model, api.submits[1]?.body.thinkingLevel], [99, model, 'max'])
     } finally { api.restore(); h.unmount() }
+  })
+
+  test('blocks a temporary send with an idle retained queue and restores ordinary sends when cleared', async () => {
+    const api = stubApis()
+    const h = await mountComposerApp(makeConv(1, { status: 'working' }))
+    try {
+      await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'max')
+      act(() => setComposerText(h.ta(), '保留草稿'))
+      h.setQueueOccupied(true)
+      await h.rerender(makeConv(1, { status: 'idle' }))
+      await actKey(h.ta(), 'Enter')
+      assert.equal(api.submits.length, 0)
+      assertTempBadge(h.host)
+      assert.equal(readComposerText(h.ta()), '保留草稿')
+      await h.rerender(makeConv(1, { status: 'working' }))
+      await actClick(h.host.querySelector('button.composer-model-next-turn-clear'))
+      await actKey(h.ta(), 'Enter')
+      assert.deepEqual(api.submits[0]?.body, { text: '保留草稿', whenBusy: 'steer' })
+      act(() => setComposerText(h.ta(), '普通排队'))
+      await actKey(h.ta(), 'Enter', { ctrlKey: true })
+      assert.deepEqual(api.submits[1]?.body, { text: '普通排队', whenBusy: 'followUp' })
+    } finally { api.restore(); h.unmount() }
+  })
+
+  test('selecting a model before restoring a saved draft preserves its text', async () => {
+    const h = await mountComposerApp(makeConv(1), [], '上次保留的正文')
+    try {
+      const banner = h.host.querySelector('.composer-session-draft-banner')!
+      await pickTemp(h.host, 'anthropic/claude-opus-4-6', 'max')
+      assert.equal(h.readSavedText(), '上次保留的正文')
+      await actClick(banner.querySelector('button'))
+      assert.equal(readComposerText(h.ta()), '上次保留的正文')
+      assertTempBadge(h.host)
+    } finally { h.unmount() }
   })
 
   test('runtimeModelOverride indicator, PATCH promotion, tier modelOverride & effectiveModelRef hover titles', async () => {

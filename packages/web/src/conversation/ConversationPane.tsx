@@ -1,6 +1,5 @@
 /** Conversation pane: top bar (title / actions), timeline + outline, Composer (with AskDock), and confirm dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
@@ -12,7 +11,9 @@ import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
-import { sendingPendingVisible } from './composer-model.js'
+import type { ComposerPrefill } from './composer-send.js'
+import { setRecoverableDraft } from './conversation-stores.js'
+import { attachmentsOfEditTarget, referencesOfEditTarget, sendingPendingVisible } from './composer-model.js'
 import { ConversationConfirmDialogs, type ConversationConfirmAction } from './conversation-pane/ConversationConfirmDialogs.js'
 import { ConversationPaneActions } from './conversation-pane/ConversationPaneActions.js'
 import { ConversationPaneError, ConversationPaneLoading } from './conversation-pane/ConversationPaneStates.js'
@@ -25,12 +26,6 @@ import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './pro
 import type { EditRequestTarget } from './timeline-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import { resolveActiveWorkbenchTab } from './workbench-model.js'
-
-interface PanePrefill {
-  text: string; entryId?: number; truncated?: true; attachments?: ConversationAttachmentRef[]; tick: number
-  onlyIfEmpty?: boolean; activateTemplate?: boolean; autoSend?: boolean
-  model?: string; thinkingLevel?: string; modelScope?: 'nextTurn' | 'session'
-}
 
 export interface ConversationPaneProps {
   conversationId: number
@@ -65,7 +60,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const [renaming, setRenaming] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
-  const [prefill, setPrefill] = useState<PanePrefill | null>(null)
+  const [prefill, setPrefill] = useState<ComposerPrefill | null>(null)
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null)
   const [sendingInFlight, setSendingInFlight] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConversationConfirmAction | null>(null)
@@ -104,11 +99,18 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   }, [staged])
 
   const requestEdit = useCallback((target: EditRequestTarget): void => {
+    if (target.withdrawn) {
+      setRecoverableDraft({
+        conversationId, text: target.text, entryId: target.entryId,
+        attachments: attachmentsOfEditTarget(target), references: referencesOfEditTarget(target), kind: 'withdrawn',
+      })
+      return
+    }
     if (target.text.trim() === '' && target.entryId === undefined && !(target.attachments?.length) && !(target.references?.length)) {
       setPrefill(null); return
     }
     setPrefill({ ...target, tick: ++prefillTickRef.current })
-  }, [])
+  }, [conversationId])
 
   const requestStarter = useCallback((text: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }): void => {
     setPrefill({

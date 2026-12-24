@@ -19,10 +19,11 @@ export interface ModelPickerProps {
   conversation: ConversationSummary
   isSplit?: boolean
   nextTurnMode?: ModelPickerNextTurnMode
+  onSessionChange?: () => void
   onReturnFocus?: () => boolean | void
 }
 
-export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus }: ModelPickerProps) {
+export function ModelPicker({ conversation, isSplit, nextTurnMode, onSessionChange, onReturnFocus }: ModelPickerProps) {
   const models = useModels()
   const hostModels = useHostModels()
   const shortcut = useModelPickerShortcutHint()
@@ -54,7 +55,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     setPending(true)
     try {
       await conversationsApi.patch(conversation.id, body)
-      nextTurnMode?.onChange(null)
+      onSessionChange?.()
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t(failKey), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conversation.id } })
     } finally {

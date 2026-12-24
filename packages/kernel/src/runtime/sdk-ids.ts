@@ -39,10 +39,6 @@ export const getSdkSubmission = (harness: Pick<Harness, 'submission'>, id: numbe
 export const getSdkTask = <R = unknown>(harness: Pick<Harness, 'getTask'>, id: number, ctx: Context = BACKGROUND_CONTEXT) =>
   harness.getTask(id as TaskId<R>, ctx)
 
-export const abortSdkSubmission = (
-  harness: Pick<Harness, 'abortSubmission'>, submissionId: number, ctx: Context = BACKGROUND_CONTEXT, conversationId?: number,
-) => harness.abortSubmission(asSubmissionId(submissionId), ctx, conversationId !== undefined ? asConversationId(conversationId) : undefined)
-
 export const observeSdkConversation = (
   harness: Pick<Harness, 'observeConversation'>, id: number, observer: Observer<ConversationView>, ctx: Context = BACKGROUND_CONTEXT,
 ): Promise<Observation<ConversationView>> => harness.observeConversation(asConversationId(id), observer, ctx, { min: 1, max: 1 })

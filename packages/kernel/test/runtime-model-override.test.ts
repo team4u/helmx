@@ -218,6 +218,51 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assertConvFields(convs.getConversation(conv.id), { runtimeModelOverride: undefined, model: 'faux/base' })
   })
 
+  it('rejects a temporary model while stopped inputs remain queued, then sends after withdrawal', async (t) => {
+    const { kernel, convs, core } = await openFixture(t)
+    const { id } = await convs.createConversation({ title: 'stopped retained queue' })
+    const started = deferred<void>()
+    const release = deferred<void>()
+    t.onTestFinished(() => release.resolve())
+    const models: string[] = []
+    core.setResponses([
+      async (_context, options, _state, model) => {
+        models.push(`${model.id}/${options?.reasoning}`)
+        started.resolve()
+        options?.signal?.addEventListener('abort', () => release.resolve(), { once: true })
+        await release.promise
+        return fauxAssistantMessage('stopped')
+      },
+      (_context, options, _state, model) => {
+        models.push(`${model.id}/${options?.reasoning}`)
+        return fauxAssistantMessage('temporary reply')
+      },
+    ])
+    await convs.submitInput(id, 'initial')
+    await started.promise
+    const steer = await convs.submitInput(id, 'pending steer', { whenBusy: 'steer' })
+    const follow = await convs.submitInput(id, 'pending follow-up', { whenBusy: 'followUp' })
+    assert.ok(steer.status === 'accepted' && follow.status === 'accepted')
+    await convs.abortConversation(id)
+    await convs.waitForIdle(id)
+
+    const preset = { model: 'faux/alt', thinkingLevel: 'max' }
+    await assertRejectsCode(() => convs.submitInput(id, 'new draft', preset), 'conversation_busy', 409)
+    await assertSdkState(kernel, id, 'faux/base', 'low')
+    assert.equal(convs.getConversation(id).runtimeModelOverride, undefined)
+    assert.equal((await convs.withdrawQueuedInput(id, { submissionId: steer.submissionId })).input?.text, 'pending steer')
+    await assertRejectsCode(() => convs.submitInput(id, 'retry', { ...preset, modelScope: 'session' }), 'conversation_busy', 409)
+    assert.equal((await convs.withdrawQueuedInput(id, { submissionId: follow.submissionId })).input?.text, 'pending follow-up')
+    const upserts = recordUpserts(kernel, id)
+    t.onTestFinished(upserts.stop)
+    await convs.submitInput(id, 'new draft', preset)
+    await convs.waitForIdle(id)
+    const firstWorking = upserts.frames.find((frame) => frame.status === 'working')
+    assert.deepEqual([firstWorking?.model, firstWorking?.thinkingLevel], ['faux/alt', 'max'])
+    await assertSdkState(kernel, id, 'faux/base', 'low')
+    assert.deepEqual(models, ['base/low', 'alt/max'])
+  })
+
   it('cold restart re-aligns idle conversations whose transient SDK override was not persisted', async (t) => {
     const dir = useTempDir(t, 'helmx-runtime-restart-')
     const k1 = await openRuntime(dir, { model: 'faux/base', models: buildFauxCatalog().models as never })

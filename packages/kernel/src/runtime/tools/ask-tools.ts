@@ -215,7 +215,7 @@ async function submitAsk(
   context.abortSignal?.addEventListener('abort', onAbort, { once: true })
   if (context.abortSignal?.aborted) onAbort()
   try {
-    const result = await (abortPromise ? Promise.race([asks.createAsk(askSpec), abortPromise]) : asks.createAsk(askSpec))
+    const result = await (abortPromise ? Promise.race([asks.createAsk(askSpec, context.abortSignal), abortPromise]) : asks.createAsk(askSpec))
     return { ok: true, result }
   } catch (error) {
     throwIfToolAborted(context.abortSignal)

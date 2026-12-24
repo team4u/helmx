@@ -7,13 +7,14 @@ import type { SessionEnvBlocker } from './composer-model.js'
 
 export interface ComposerSendControlsProps {
   working: boolean; editingEntryId: number | null; sending: boolean; uploading: number; commandRunning?: boolean
+  modelSendBlocker?: string
   envBlocker: SessionEnvBlocker; text: string; hasAttachments?: boolean; hasReferences?: boolean
   send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>; abortTurn: () => Promise<void>
 }
 
 export function ComposerSendControls({
   working, editingEntryId, sending, uploading, commandRunning = false, envBlocker, text,
-  hasAttachments = false, hasReferences = false, send, abortTurn,
+  hasAttachments = false, hasReferences = false, modelSendBlocker, send, abortTurn,
 }: ComposerSendControlsProps) {
   const { t } = useWebLocale()
   const hideHints = useHideKeyboardHints()
@@ -31,11 +32,11 @@ export function ComposerSendControls({
     <span className="composer-toolbar-right">
       {!working ? (
         <IconButton
-          variant="primary" size="md" pill pending={inFlight} disabled={envBlocker.blocked || !hasContent}
+          variant="primary" size="md" pill pending={inFlight} disabled={envBlocker.blocked || !hasContent || modelSendBlocker !== undefined}
           className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={() => void send()}
-          title={editingEntryId !== null
+          title={modelSendBlocker ?? (editingEntryId !== null
             ? t(hideHints ? 'composer.sendControls.updateHint' : 'composer.sendControls.updateTitle')
-            : envBlocker.blocked ? (envBlocker.reason ?? t('composer.env.saveOrCancelFirst')) : t(hideHints ? 'composer.sendControls.send' : 'composer.sendControls.sendTitle')}
+            : envBlocker.blocked ? (envBlocker.reason ?? t('composer.env.saveOrCancelFirst')) : t(hideHints ? 'composer.sendControls.send' : 'composer.sendControls.sendTitle'))}
           aria-label={editingEntryId !== null ? t('composer.sendControls.updateShort') : uploading > 0 ? t('composer.sendControls.uploading', { count: uploading }) : commandRunning ? t('composer.command.runningAria') : t('composer.sendControls.send')}
         />
       ) : !hasContent || editingEntryId !== null ? (
@@ -43,7 +44,12 @@ export function ComposerSendControls({
       ) : (
         <div className="composer-busy-actions">
           {stopButton}
-          <SplitButton
+          {modelSendBlocker !== undefined ? (
+            <IconButton
+              variant="primary" size="md" pill className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />}
+              disabled title={modelSendBlocker} aria-label={modelSendBlocker}
+            />
+          ) : <SplitButton
             variant="contrast" size="md" pill icon="corner-down-right"
             label={<span className="composer-action-label">{t('composer.sendControls.steer')}</span>}
             mainLabel={uploading > 0 ? t('composer.sendControls.uploading', { count: uploading }) : t('composer.sendControls.steer')}
@@ -63,7 +69,7 @@ export function ComposerSendControls({
             >
               {t('composer.sendControls.queueSend')}
             </DropdownMenuItem>
-          </SplitButton>
+          </SplitButton>}
         </div>
       )}
     </span>

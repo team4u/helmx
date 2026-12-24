@@ -4,6 +4,7 @@
 import type { AskCreateSpec, AskResponse, AskListFilter, AskResult, AskSpec } from '@helmx/protocol'
 import { HelmxError, isPlainObject } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
+import { createKeyedMutex } from '@helmx/env-io'
 
 import { AskSecretError, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from './ask-validation.js'
 import { parseStoredAskSpec, type AskRow } from './store/ask-repo.js'
@@ -13,6 +14,7 @@ type WaiterOutcome = Omit<AskResult, 'id'> | { failure: unknown }
 
 export class AskService {
   private readonly store: HelmxStore
+  private readonly admission = createKeyedMutex<number>()
   private readonly waiters = new Map<string, Array<(outcome: WaiterOutcome) => void>>()
   private readonly onEvent: (type: string, payload: unknown) => void
   private readonly onConvPendingChanged: (conversationId: number) => void
@@ -82,13 +84,14 @@ export class AskService {
     return normalizeAskSpec(spec as unknown as Record<string, unknown>, false, this.redact) as unknown as AskSpec
   }
 
-  async createAsk(spec: AskCreateSpec): Promise<AskResult> {
+  withInputAdmission<T>(conversationId: number, operation: () => Promise<T>): Promise<T> {
+    return this.admission.run(conversationId, operation)
+  }
+
+  async createAsk(spec: AskCreateSpec, signal?: AbortSignal): Promise<AskResult> {
     this.assertWritable()
     if (!isPlainObject(spec)) throw new HelmxError('validation_error', 'AskDoc spec must be an object')
     const redactedSpec = normalizeAskSpec(spec as unknown as Record<string, unknown>, true, this.redact) as unknown as Omit<AskSpec, 'id' | 'status' | 'createdAt'> & { id?: string }
-    if (this.validateConversation && !(await this.validateConversation(redactedSpec.conversationId))) {
-      throw new HelmxError('not_found', `conversation not found: ${redactedSpec.conversationId}`, 404)
-    }
     const id = redactedSpec.id ?? randomUUID()
     const existing = this.store.getAsk(id)
     if (existing !== undefined || this.waiters.has(id)) {
@@ -130,9 +133,13 @@ export class AskService {
       this.waiters.set(id, list)
     })
 
-    void (async () => {
+    void this.admission.run(full.conversationId, async () => {
       let persisted = false
       try {
+        if (this.validateConversation && !(await this.validateConversation(full.conversationId))) {
+          throw new HelmxError('not_found', `conversation not found: ${full.conversationId}`, 404)
+        }
+        signal?.throwIfAborted()
         this.store.putAsk({
           id,
           conversationId: full.conversationId,
@@ -162,7 +169,7 @@ export class AskService {
         }
         push({ failure: error })
       }
-    })()
+    })
     return settled
   }
 

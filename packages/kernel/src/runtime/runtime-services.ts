@@ -417,6 +417,7 @@ export function assembleRuntimeServices(
       managedConversations: ownership.managedConversations,
       cancelAsksByConversation: async (id) => { await asks.cancelByConversation(id) },
       cancelPendingAsksForRewrite: (id) => asks.cancelByConversation(id, 'superseded'),
+      withAskAdmission: (id, operation) => asks.withInputAdmission(id, operation),
       listPendingAskIds: (id) => asks.listPendingIds(id),
       supersedePendingAsks: async (id) => {
         for (const askId of asks.listPendingIds(id)) {

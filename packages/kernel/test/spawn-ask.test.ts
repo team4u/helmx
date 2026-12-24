@@ -298,6 +298,7 @@ describe('Ask CAS and honest settlement', () => {
       conversationId: 1, title: 'terminal confirm', expectedStateSeq: 10,
       kind: 'approval', inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } },
     }).catch(() => {})
+    await waitFor(() => service.listAsks('pending').length > 0)
     const ask = service.listAsks('pending')[0]!
     await rejectsCode(() => service.answerAsk(ask.id, { answers: { confirm: true }, expectedStateSeq: 9 }), 'ask_state_conflict')
     assert.equal((await service.answerAsk(ask.id, { answers: { confirm: true }, expectedStateSeq: 10 })).status, 'answered')

@@ -25,6 +25,7 @@ import {
   ENV_BLOCKER_CLEAR,
   attachmentsOfEditTarget,
   draftVersionOf,
+  modelSendBlockerKey,
   normalizeNextTurnOverride,
   parseCompactSlashCommand,
   referencesOfEditTarget,
@@ -84,13 +85,10 @@ export interface ComposerSendInput {
   slashPluginCommands: ReadonlyArray<QualifiedCommand>
   envConfigurable: boolean
   working: boolean
+  staged?: boolean
   dirtyKey?: string
   dirtySink?: ConversationDirtySink | null
   commandRegistry?: ComposerCommandRegistry
-  nextTurnOverride?: NextTurnModelOverride | null
-  onApplyNextTurnOverride?: (preset: PromptTemplateModelPreset) => void
-  onClearTemplatePreset?: () => void
-  onConsumeNextTurnOverride?: (consumed: NextTurnModelOverride) => void
 }
 
 interface ComposerDraft {
@@ -99,26 +97,31 @@ interface ComposerDraft {
   attachments: PendingAttachment[]
   references: ContextReference[]
   editingEntryId: number | null
+  modelOverride?: NextTurnModelOverride
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: '', attachments: [], references: [], editingEntryId: null }
 
-const versionOf = (draft: ComposerDraft) => draftVersionOf(draft.text, draft.editingEntryId, draft.attachments, draft.references)
+const versionOf = (draft: ComposerDraft) => draftVersionOf(draft.text, draft.editingEntryId, draft.attachments, draft.references, draft.modelOverride)
 
 const describeDirtyDraft = (draft: ComposerDraft, busy: boolean): ComposerDirtySnapshot => ({
-  hasDraftText: draft.text.trim() !== '' || draft.templateSession !== undefined,
+  hasDraftText: draft.text.trim() !== '' || draft.templateSession !== undefined || draft.modelOverride !== undefined,
   editingEntry: draft.editingEntryId !== null,
   hasAttachments: draft.attachments.length > 0,
   hasReferences: draft.references.length > 0,
   busy,
 })
 
+const hasDraft = (draft: ComposerDraft): boolean =>
+  draft.text !== '' || draft.templateSession !== undefined || draft.editingEntryId !== null ||
+  draft.attachments.length > 0 || draft.references.length > 0 || draft.modelOverride !== undefined
+
 let uploadTaskSeq = 0
 
 export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessageTranslator) {
   const {
     conversation, prefill, onSendingChange, onNewThread, textareaRef, slashPluginCommands,
-    envConfigurable, working, dirtyKey, dirtySink, commandRegistry, onApplyNextTurnOverride, onClearTemplatePreset,
+    envConfigurable, working, dirtyKey, dirtySink, commandRegistry,
   } = input
   const conversationId = conversation.id
   const { invokePluginAction, pushNotice, loadConversationDetail } = useStoreActions()
@@ -128,7 +131,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
 
   const [draft, setRenderedDraft] = useState(EMPTY_DRAFT)
-  const { text, templateSession, attachments, references, editingEntryId } = draft
+  const { text, templateSession, attachments, references, editingEntryId, modelOverride } = draft
   const draftRef = useRef(draft)
   const [sending, setSending] = useState(false)
   const [uploading, setUploading] = useState(0)
@@ -151,7 +154,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const revealSubmittedInput = useStableCallback((targetId: number): void => {
     if (isConversationTailTrimmed(externalStore?.getConversationDetail(targetId))) void loadConversationDetail(targetId, true, { silent: true, latest: true })
   })
-  const consumeNextTurnOverride = useStableCallback((override: NextTurnModelOverride) => input.onConsumeNextTurnOverride?.(override))
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   useLayoutEffect(() => { activeConvIdRef.current = conversationId }, [conversationId])
@@ -179,7 +181,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   const replaceFullDraft = useCallback((next: ComposerDraft) => {
     setSavedSessionDraft(null)
-    patchDraft({ ...next, templateSession: next.templateSession })
+    patchDraft({ ...next, templateSession: next.templateSession, modelOverride: next.modelOverride })
   }, [patchDraft])
 
   const handleEnvBlocker = useStableCallback((blocker: SessionEnvBlocker) => {
@@ -197,9 +199,16 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const restoredOnMountRef = useRef<string | null>(null)
   const readTemplateSession = useCallback(() => draftRef.current.templateSession, [])
   const handleClearTemplate = useCallback(() => {
-    patchDraft({ text: '', templateSession: undefined })
-    onClearTemplatePreset?.()
-  }, [onClearTemplatePreset, patchDraft])
+    patchDraft({ text: '', templateSession: undefined, ...(draftRef.current.modelOverride?.fromTemplate ? { modelOverride: undefined } : {}) })
+  }, [patchDraft])
+  const setModelOverride = useCallback((value: NextTurnModelOverride | null) => {
+    patchDraft({ modelOverride: normalizeNextTurnOverride(value) })
+  }, [patchDraft])
+  const clearModelOverride = useCallback((expected: NextTurnModelOverride | undefined) => {
+    if (expected !== undefined && activeConvIdRef.current === conversationId && draftRef.current.modelOverride === expected) {
+      patchDraft({ modelOverride: undefined })
+    }
+  }, [conversationId, patchDraft])
   const { scheduleExitFocus, updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
     templateSession,
     textareaRef,
@@ -229,24 +238,25 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       replaceFullDraft(EMPTY_DRAFT)
     }
     const pending = getRecoverableDraft(conversationId)
-    if (pending !== null && !switched && sameDraftVersion(versionOf(draftRef.current), draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? []))) {
+    if (pending !== null && !switched && sameDraftVersion(versionOf(draftRef.current), draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? [], pending.modelOverride))) {
       clearRecoverableDraft(conversationId)
       setHydratedScopeKey(sessionScopeKey)
       return
     }
     const live = draftRef.current
-    const isClean = (switched || (live.text === '' && live.templateSession === undefined && live.editingEntryId === null && live.attachments.length === 0 && live.references.length === 0))
+    const isClean = (switched || !hasDraft(live))
       && !sendingRef.current && uploadingRef.current === 0 && !commandPendingRef.current
-    const consumed = isClean && pending !== null ? consumeRecoverableDraft(conversationId) : null
-    if (consumed !== null) {
-      replaceFullDraft({ ...consumed, editingEntryId: consumed.entryId ?? null, references: consumed.references ?? [] })
-      setHydratedScopeKey(sessionScopeKey)
-      return
-    }
     if ((switched || isClean) && restoredOnMountRef.current !== sessionScopeKey) {
       restoredOnMountRef.current = sessionScopeKey
-      const candidate = draftPersistence.readSavedDraft(sessionScopeKey)
-      setSavedSessionDraft(candidate && (candidate.text.trim() !== '' || candidate.references.length > 0) ? candidate : null)
+      const saved = draftPersistence.readSavedDraft(sessionScopeKey)
+      if (pending?.kind === 'withdrawn' && saved !== null) {
+        setSavedSessionDraft(saved)
+        setHydratedScopeKey(sessionScopeKey)
+        return
+      }
+      const recovered = isClean && pending !== null ? consumeRecoverableDraft(conversationId) : null
+      if (recovered !== null) replaceFullDraft({ ...recovered, editingEntryId: recovered.entryId ?? null, references: recovered.references ?? [] })
+      else setSavedSessionDraft(saved)
     }
     setHydratedScopeKey(sessionScopeKey)
   }, [conversationId, draftPersistence, sessionScopeKey])
@@ -254,9 +264,12 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   useEffect(() => {
     if (hydratedScopeKey !== sessionScopeKey || prevConvIdRef.current !== conversationId) return
     if (sending || editingEntryId !== null || templateSession !== undefined) return
-    if (savedSessionDraft !== null && text === '' && references.length === 0) return
-    draftPersistence.writeSavedDraft(sessionScopeKey, { text, references })
-  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, text, references, editingEntryId, templateSession, savedSessionDraft, sending])
+    if (savedSessionDraft !== null && text === '' && references.length === 0) {
+      draftPersistence.writeSavedDraft(sessionScopeKey, { ...savedSessionDraft, modelOverride: modelOverride ?? savedSessionDraft.modelOverride })
+      return
+    }
+    draftPersistence.writeSavedDraft(sessionScopeKey, { text, references, modelOverride })
+  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, text, references, modelOverride, editingEntryId, templateSession, savedSessionDraft, sending])
 
   const warnBlocked = useCallback(
     (key: TemplateApplyReasonKey) => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
@@ -266,14 +279,21 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const applyTemplateDecision = useStableCallback((decision: TemplateApplyDecision, preset?: PromptTemplateModelPreset) => {
     if (decision.kind === 'blocked') { warnBlocked(decision.reasonKey); return }
     setSavedSessionDraft(null)
-    patchDraft(decision.kind === 'template'
-      ? { text: decision.init.text, templateSession: decision.init.session }
-      : { text: decision.text, templateSession: undefined })
-    if (preset) onApplyNextTurnOverride?.(preset)
+    const normalized = normalizeNextTurnOverride(preset)
+    const previous = draftRef.current.modelOverride
+    const nextOverride = normalized !== undefined
+      ? { ...normalized, modelScope: preset?.modelScope ?? 'nextTurn' as const, fromTemplate: true }
+      : previous?.fromTemplate ? undefined : previous
+    patchDraft({
+      ...(decision.kind === 'template'
+        ? { text: decision.init.text, templateSession: decision.init.session }
+        : { text: decision.text, templateSession: undefined }),
+      modelOverride: nextOverride,
+    })
     if (decision.kind === 'template') return
-    if (decision.shouldAutoSend && !working && conversation.pendingAskCount === 0 && draftRef.current.editingEntryId === null && !envBlockedRef.current) {
-      const norm = preset ? normalizeNextTurnOverride(preset) : undefined
-      void send('followUp', false, norm ? { ...norm, modelScope: preset?.modelScope ?? 'nextTurn', fromTemplate: true } : undefined)
+    if (decision.shouldAutoSend && !working && conversation.pendingAskCount === 0 &&
+      draftRef.current.editingEntryId === null && !envBlockedRef.current) {
+      void send()
       return
     }
     focusComposerInputWithCaret(textareaRef, decision.nextCaret)
@@ -289,6 +309,32 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   )
   const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => applyPromptKind('starter', prompt, preset, options), [applyPromptKind])
   const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => applyPromptKind('slash', prompt, preset, options), [applyPromptKind])
+
+  const restoreWithdrawnInput = useStableCallback((target: EditRequestTarget, targetId: number): boolean => {
+    const withdrawn = {
+      text: target.text,
+      editingEntryId: target.entryId ?? null,
+      attachments: attachmentsOfEditTarget(target),
+      references: referencesOfEditTarget(target),
+    }
+    if (isActiveMountedConv(targetId) && savedSessionDraft === null && !hasDraft(draftRef.current) && !isBusy()) {
+      replaceFullDraft(withdrawn)
+      focusEndNextFrame()
+      return true
+    }
+    setRecoverableDraft({ ...withdrawn, conversationId: targetId, entryId: target.entryId, kind: 'withdrawn' })
+    return false
+  })
+
+  const autoRestoreWithdrawal = useStableCallback(() => {
+    if (input.staged === false || hydratedScopeKey !== sessionScopeKey || recoverableDraft?.kind !== 'withdrawn' || recoverableDraft !== getRecoverableDraft(conversationId) ||
+      savedSessionDraft !== null || hasDraft(draftRef.current) || isBusy()) return
+    const recovered = consumeRecoverableDraft(conversationId)
+    if (recovered === null) return
+    replaceFullDraft({ ...recovered, editingEntryId: recovered.entryId ?? null, references: recovered.references ?? [] })
+    focusEndNextFrame()
+  })
+  useEffect(() => { autoRestoreWithdrawal() }, [autoRestoreWithdrawal, hydratedScopeKey, input.staged, recoverableDraft])
 
   const historyEditRequest = useRef(0)
   const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
@@ -336,13 +382,12 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const cancelEdit = useCallback(() => {
     draftPersistence.clearSavedDraft(sessionScopeKey)
     replaceFullDraft(EMPTY_DRAFT)
-    onClearTemplatePreset?.()
-  }, [draftPersistence, onClearTemplatePreset, replaceFullDraft, sessionScopeKey])
+  }, [draftPersistence, replaceFullDraft, sessionScopeKey])
 
   const restoreSavedSessionDraft = useCallback(() => {
     const candidate = savedSessionDraft ?? draftPersistence.readSavedDraft(sessionScopeKey)
     if (!candidate) return
-    replaceFullDraft({ ...candidate, editingEntryId: null, attachments: draftRef.current.attachments })
+    replaceFullDraft({ ...candidate, modelOverride: draftRef.current.modelOverride ?? candidate.modelOverride, editingEntryId: null, attachments: draftRef.current.attachments })
     focusEndNextFrame()
   }, [draftPersistence, focusEndNextFrame, replaceFullDraft, savedSessionDraft, sessionScopeKey])
 
@@ -412,9 +457,17 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const restoreRecoverableDraft = useCallback(() => {
     const consumed = consumeRecoverableDraft(conversationId)
     if (!consumed) return
+    const current = draftRef.current
+    if (consumed.kind !== 'failed') {
+      const displaced = savedSessionDraft ?? (hasDraft(current) ? current : null)
+      if (displaced !== null) setRecoverableDraft({
+        ...current, ...displaced, modelOverride: current.modelOverride ?? displaced.modelOverride,
+        conversationId, entryId: current.editingEntryId ?? undefined, kind: 'draft',
+      })
+    }
     replaceFullDraft({ ...consumed, editingEntryId: consumed.entryId ?? null, references: consumed.references ?? [] })
     if (consumed.templateSession === undefined) focusEndNextFrame()
-  }, [conversationId, focusEndNextFrame, replaceFullDraft])
+  }, [conversationId, focusEndNextFrame, replaceFullDraft, savedSessionDraft])
   const dismissRecoverableDraft = useCallback(() => clearRecoverableDraft(conversationId), [conversationId])
 
   // ---- Notices & Uploads ----
@@ -583,35 +636,19 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     withdrawingRef.current = true
     try {
       const res = await conversationsApi.withdraw(targetId, queued.submissionId)
-      const baseTarget: EditRequestTarget = res.input ?? queued
+      const baseTarget: EditRequestTarget = { ...queued, ...res.input }
       const wAtts = attachmentsOfEditTarget(baseTarget)
       const wRefs = referencesOfEditTarget(baseTarget)
       const summary = formatRecoverableDraftSummary(baseTarget.text, wAtts, 'withdrawn', t, wRefs)
-      const activeAndMounted = isActiveMountedConv(targetId)
-      const sameConv = isActiveConv(targetId)
-      const live = draftRef.current
-      const modified = live.text !== '' || live.templateSession !== undefined || live.editingEntryId !== null || live.attachments.length > 0 || live.references.length > 0
       const isExecuted = (res.status === 'already_placed' || res.status === 'settled') && res.entryId !== undefined
       if (res.status === 'withdrawn' || isExecuted) {
-        if (sameConv && !modified) {
-          applyHistoryEdit(isExecuted ? { ...baseTarget, entryId: res.entryId } : baseTarget)
-          publishHiddenDirty()
-        }
-        if (!activeAndMounted || modified) {
-          setRecoverableDraft({ conversationId: targetId, text: baseTarget.text, ...(isExecuted ? { entryId: res.entryId } : {}), attachments: wAtts, ...(wRefs.length > 0 ? { references: wRefs } : {}), kind: 'withdrawn' })
-          if (isExecuted) {
-            const baseBody = t('composer.send.enteredExecutionBody')
-            pushNotice({ type: 'notification', level: 'warning', title: t('composer.send.enteredExecutionTitle'), body: summary ? (activeAndMounted ? `${baseBody}\n${summary}` : summary) : baseBody, target: { kind: 'conversation', conversationId: targetId } })
-          } else {
-            pushNotice({
-              type: 'notification', level: 'success', title: t('composer.send.withdrawnTitle'),
-              body: wAtts.length > 0 || wRefs.length > 0 || !activeAndMounted
-                ? (activeAndMounted ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || baseTarget.text }) : summary || baseTarget.text)
-                : t('composer.send.withdrawnBody', { text: baseTarget.text }),
-              target: { kind: 'conversation', conversationId: targetId },
-            })
-          }
-        }
+        if (restoreWithdrawnInput({ ...baseTarget, ...(isExecuted ? { entryId: res.entryId } : {}) }, targetId)) return
+        pushNotice({
+          type: 'notification', level: isExecuted ? 'warning' : 'success',
+          title: t(isExecuted ? 'composer.send.enteredExecutionTitle' : 'composer.send.withdrawnTitle'),
+          body: summary || baseTarget.text,
+          target: { kind: 'conversation', conversationId: targetId },
+        })
       } else {
         pushNotice({ type: 'notification', level: 'warning', title: t('conv.withdraw.cannotTitle'), body: t('conv.withdraw.enteredExecutionBody', { status: res.status }), target: { kind: 'conversation', conversationId: targetId } })
       }
@@ -620,11 +657,13 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     } finally {
       withdrawingRef.current = false
     }
-  }, [conversationId, applyHistoryEdit, isActiveConv, isActiveMountedConv, notifyErrorFor, publishHiddenDirty, pushNotice, t])
+  }, [conversationId, notifyErrorFor, pushNotice, restoreWithdrawnInput, t])
 
-  const send = useStableCallback(async (busyMode: WhenBusy = 'steer', strict: boolean = false, overrideModel?: NextTurnModelOverride) => {
+  const hasQueuedInputs = (): boolean => (externalStore?.getConversationLive(conversationId)?.queuedInputs?.length ?? 0) > 0
+
+  const send = useStableCallback(async (busyMode?: WhenBusy, strict: boolean = false) => {
     const before = draftRef.current
-    const { text: submittedText, editingEntryId: targetEntryId, templateSession: frozenTemplate, attachments: frozenAtts, references: frozenRefs } = before
+    const { text: submittedText, editingEntryId: targetEntryId, templateSession: frozenTemplate, attachments: frozenAtts, references: frozenRefs, modelOverride: stagedModel } = before
     const payload = submittedText.trim()
     if ((payload === '' && frozenAtts.length === 0 && frozenRefs.length === 0) || isBusy()) {
       if (strict) throw new Error(t('composer.send.busyOrEmpty'))
@@ -651,31 +690,37 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (handled !== false) { await handled; return }
     }
 
+    const modelBlocked = modelSendBlockerKey(stagedModel, hasQueuedInputs(), working, pendingAsk)
+    if (modelBlocked !== undefined) {
+      const message = t(modelBlocked)
+      if (strict) throw new Error(message)
+      pushNotice({ type: 'notification', level: 'warning', title: message, target: { kind: 'conversation', conversationId: targetId } })
+      return
+    }
+
     const sentAttIds = new Set(frozenAtts.map((attachment) => attachment.artifactId))
-    const stagedOneTurn = !working && !pendingAsk ? normalizeNextTurnOverride(overrideModel ?? input.nextTurnOverride) : undefined
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     dismissSavedSessionDraft()
-    const expectedAfterClear = versionOf(patchDraft({ text: '', templateSession: undefined, references: [], editingEntryId: null }))
+    const expectedAfterClear = versionOf(patchDraft({ text: '', templateSession: undefined, references: [], editingEntryId: null, modelOverride: undefined }))
 
     try {
-      const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === stagedOneTurn?.thinkingLevel)
+      const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === stagedModel?.thinkingLevel)
       const message = {
         text: payload,
-        ...(stagedOneTurn?.model !== undefined ? { model: stagedOneTurn.model } : {}),
+        ...(stagedModel?.model !== undefined ? { model: stagedModel.model } : {}),
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-        ...(stagedOneTurn?.modelScope !== undefined ? { modelScope: stagedOneTurn.modelScope } : {}),
+        ...(stagedModel?.modelScope !== undefined ? { modelScope: stagedModel.modelScope } : {}),
         ...(frozenAtts.length > 0 ? { attachments: frozenAtts.map((a) => a.artifactId) } : {}),
         ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}),
       }
       if (targetEntryId !== null) {
         await conversationsApi.rewrite(targetId, { ...message, entryId: targetEntryId, expectedStateSeq: conversation.stateChangeSeq })
       } else {
-        await conversationsApi.submitInput(targetId, { ...message, ...(working ? { whenBusy: busyMode } : {}) })
+        await conversationsApi.submitInput(targetId, { ...message, ...(working ? { whenBusy: busyMode ?? 'steer' } : {}) })
       }
       draftPersistence.recordInputHistory(sessionScopeKey, payload, frozenRefs)
       revealSubmittedInput(targetId)
       if (isActiveConv(targetId)) {
-        if (stagedOneTurn) consumeNextTurnOverride(stagedOneTurn)
         patchDraft({ attachments: draftRef.current.attachments.filter((attachment) => !sentAttIds.has(attachment.artifactId)) })
       }
     } catch (err) {
@@ -686,6 +731,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
           conversationId: targetId, text: submittedText,
           ...(frozenTemplate !== undefined ? { templateSession: frozenTemplate } : {}),
           ...(targetEntryId !== null ? { entryId: targetEntryId } : {}),
+          ...(stagedModel !== undefined ? { modelOverride: stagedModel } : {}),
           attachments: frozenAtts, ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}), kind: 'failed',
         })
       }
@@ -705,7 +751,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
   })
 
-  const sendExplicit = useCallback(async (raw: string, whenBusy?: WhenBusy) => {
+  const sendExplicit = useStableCallback(async (raw: string, whenBusy?: WhenBusy) => {
     const payload = raw.trim()
     if (payload === '' || sendingRef.current || uploadingRef.current > 0) throw new Error(t('composer.send.busyOrEmpty'))
     const targetId = conversationId
@@ -725,7 +771,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
       onSendingChange?.(false)
     }
-  }, [working, onSendingChange, notifyErrorFor, pushNotice, conversationId, envBlocker, isActiveConv, isActiveMountedConv, publishHiddenDirty, revealSubmittedInput, t])
+  })
 
   const dirtySnapshot = useMemo(() => describeDirtyDraft(draft, sending || uploading > 0 || runningCommand !== null),
     [draft, sending, uploading, runningCommand],
@@ -739,7 +785,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     runningCommand, envBlocker, recoverableDraft, savedSessionDraft, restoreSavedSessionDraft,
     dismissSavedSessionDraft, restoreRecoverableDraft, dismissRecoverableDraft,
     sendInFlight: sending || uploading > 0 || runningCommand !== null,
-    setDraftState, insertTextState, applyStarter, applySlashTemplate, updateTemplateSlot,
+    modelOverride, setModelOverride, clearModelOverride, setDraftState, insertTextState, applyStarter, applySlashTemplate, updateTemplateSlot,
     exitTemplateToPlainText, clearTemplateSession, readLiveDraft, cancelEdit, uploadFiles,
     retryUpload, dismissUpload, stageAttachment, removeAttachment, stageReference, stageReferences, removeReference,
     applyHistoryEdit, applyHistoryRecall, withdrawQueuedInput, send, sendExplicit,

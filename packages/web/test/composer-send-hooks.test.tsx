@@ -26,8 +26,8 @@ const pingCommand: QualifiedCommand = { pluginId: 'builtin:demo', spec: { id: 'p
 
 interface HostProps {
   conversation: ConversationSummary; prefill: ComposerPrefill | null; working?: boolean; envConfigurable?: boolean
-  slashPluginCommands?: ReadonlyArray<QualifiedCommand>; nextTurnOverride?: NextTurnModelOverride | null
-  onConsumeNextTurnOverride?: (c: NextTurnModelOverride) => void; onSendingChange?: (s: boolean) => void; onNewThread?: () => void
+  slashPluginCommands?: ReadonlyArray<QualifiedCommand>
+  onSendingChange?: (s: boolean) => void; onNewThread?: () => void
 }
 
 async function mount(props: HostProps) {
@@ -40,8 +40,6 @@ async function mount(props: HostProps) {
     latest = useComposerSend({
       conversation: current.conversation, prefill: current.prefill, textareaRef,
       slashPluginCommands: current.slashPluginCommands ?? [], envConfigurable: current.envConfigurable ?? false, working: current.working ?? false,
-      ...(current.nextTurnOverride !== undefined ? { nextTurnOverride: current.nextTurnOverride } : {}),
-      ...(current.onConsumeNextTurnOverride ? { onConsumeNextTurnOverride: current.onConsumeNextTurnOverride } : {}),
       ...(current.onSendingChange ? { onSendingChange: current.onSendingChange } : {}),
       ...(current.onNewThread ? { onNewThread: current.onNewThread } : {}),
     })
@@ -152,29 +150,41 @@ test('send captures the text, attachment and reference staged in the same editor
   }
 })
 
-test('nextTurnOverride: idle/helmx/history-edit consume on success; failure/busy/ask preserve without consuming', async () => {
+test('keeps the temporary model with the draft on failure and on queue withdrawal', async () => {
   const opts: { submitError?: Error } = {}
   const api = stubApi(opts)
-  const consumed: NextTurnModelOverride[] = []
+  const originalWithdraw = conversationsApi.withdraw
   const staged: NextTurnModelOverride = { model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' }
-  const h = await mount({ conversation: conv(1), prefill: null, nextTurnOverride: staged, onConsumeNextTurnOverride: (x) => consumed.push(x) })
+  const h = await mount({ conversation: conv(1), prefill: null })
   try {
-    opts.submitError = new Error('transient'); act(() => h.api().setDraftState('首次失败')); await actSend(h)
-    assert.deepEqual([api.submits[0]!.payload.model, api.submits[0]!.payload.thinkingLevel, consumed.length], [staged.model, staged.thinkingLevel, 0])
-    opts.submitError = undefined; await actSend(h); assert.deepEqual(consumed, [staged])
+    opts.submitError = new Error('transient')
+    act(() => { h.api().setDraftState('首次失败'); h.api().setModelOverride(staged) })
+    await actSend(h)
+    assert.deepEqual(api.submits[0]?.payload, { text: '首次失败', ...staged })
+    assert.deepEqual(h.api().modelOverride, staged)
 
-    await h.rerender({ working: true, nextTurnOverride: staged }); act(() => h.api().setDraftState('忙时插话')); await actSend(h, 'steer')
-    assert.deepEqual([api.submits[2]!.payload.model, api.submits[2]!.payload.thinkingLevel, consumed.length], [undefined, undefined, 1])
+    opts.submitError = undefined
+    await h.rerender({ working: true })
+    await actSend(h)
+    assert.equal(api.submits.length, 1)
+    assert.deepEqual(h.api().modelOverride, staged)
+    assert.equal(h.api().text, '首次失败')
 
-    await h.rerender({ working: false, conversation: conv(1, { pendingAskCount: 1 }), nextTurnOverride: staged }); act(() => h.api().setDraftState('等待审批')); await actSend(h)
-    assert.deepEqual([api.submits[3]!.payload.model, consumed.length], [undefined, 1])
-
-    await h.rerender({ conversation: conv(1, { ownedBy: 'helmx' }), nextTurnOverride: staged }); act(() => h.api().setDraftState('介入子代理')); await actSend(h)
-    assert.deepEqual([api.submits[4]!.payload.model, api.submits[4]!.payload.thinkingLevel, consumed.length], [staged.model, staged.thinkingLevel, 2])
-
-    await h.rerender({ conversation: conv(1), nextTurnOverride: staged }); act(() => h.api().applyHistoryEdit({ text: '编辑消息', entryId: 12 })); await actSend(h)
-    assert.deepEqual([api.submits[5]!.payload.entryId, api.submits[5]!.payload.model, api.submits[5]!.payload.thinkingLevel, consumed.length], [12, staged.model, staged.thinkingLevel, 3])
-  } finally { api.restore(); h.unmount() }
+    conversationsApi.withdraw = async () => ({ status: 'withdrawn', input: { text: '已撤回' } })
+    await act(async () => h.api().withdrawQueuedInput({ id: 'q', submissionId: 1, text: '已撤回', origin: 'human', mode: 'followUp', createdAt: 1 }))
+    assert.equal(h.api().text, '首次失败')
+    assert.deepEqual(h.api().modelOverride, staged)
+    assert.equal(h.api().recoverableDraft?.text, '已撤回')
+    act(() => h.api().restoreRecoverableDraft())
+    assert.equal(h.api().text, '已撤回')
+    assert.equal(h.api().modelOverride, undefined)
+    assert.deepEqual(h.api().recoverableDraft?.modelOverride, staged)
+    act(() => h.api().restoreRecoverableDraft())
+    await h.rerender({ working: false })
+    await actSend(h)
+    assert.deepEqual(api.submits[1]?.payload, { text: '首次失败', ...staged })
+    assert.equal(h.api().modelOverride, undefined)
+  } finally { conversationsApi.withdraw = originalWithdraw; api.restore(); h.unmount() }
 })
 
 test('editing a history preview loads the original draft and preserves newer typing', async () => {

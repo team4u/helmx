@@ -216,6 +216,8 @@ describe('composer experience upgrades', () => {
       // Credential clears persisted draft immediately, then restore normal draft
       await act(async () => setComposerText(ta, 'token=sk-live-abcdef1234567890abcdef')); await flushAct()
       assert.equal(readDraft(scopeA), null)
+      await act(async () => setComposerText(ta, `${'x'.repeat(15_985)} password=abcdef123456`)); await flushAct()
+      assert.equal(readDraft(scopeA), null)
       await act(async () => setComposerText(ta, 'unsent draft after reload')); await flushAct()
     })
 

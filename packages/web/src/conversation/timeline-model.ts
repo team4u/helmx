@@ -150,6 +150,7 @@ export interface PluginCardItem {
 export type TimelineItem = HumanInputItem | DividerItem | PluginCardItem | AssistantTurn
 export interface EditRequestTarget {
   text: string
+  withdrawn?: true
   entryId?: number
   truncated?: true
   attachments?: ConversationAttachmentRef[]

@@ -10,7 +10,7 @@ import { AskService } from '../src/runtime/asks.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, sleep, waitFor, type CleanupRegistrar } from './helpers.js'
+import { assertRejectsCode, deferred, sleep, waitFor, type CleanupRegistrar } from './helpers.js'
 import { makeConvMeta } from './helpers/conv-fixture.js'
 import { createTempDir } from './helpers/runtime-fixture.js'
 
@@ -135,6 +135,32 @@ describe('Ask lifecycle: synchronous & async settlement', () => {
     await service.answerAsk(service.listAsks('pending')[0]!.id, { answers: { x: 'v' } })
     assert.equal((await settlesWithin(okP, 'rebuild after reclaim')).status, 'answered')
   })
+})
+
+it('serializes new requests behind model input admission and drops cancelled creation', async (t) => {
+  const { service } = await openService(t)
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  t.onTestFinished(() => release.resolve())
+  const admission = service.withInputAdmission(1, async () => {
+    entered.resolve()
+    await release.promise
+  })
+  await entered.promise
+  const cancelled = new AbortController()
+  const aborted = assert.rejects(service.createAsk({ ...BASE_SPEC, id: 'aborted' }, cancelled.signal), { name: 'AbortError' })
+  const queued = service.createAsk({ ...BASE_SPEC, id: 'queued' })
+  try {
+    await service.withInputAdmission(2, async () => {})
+    assert.equal(service.pendingCount(1), 0)
+    cancelled.abort()
+  } finally { release.resolve() }
+  await admission
+  await aborted
+  await waitFor(() => service.getAsk('queued')?.status === 'pending')
+  assert.equal(service.getAsk('aborted'), undefined)
+  await service.cancelAsk('queued')
+  assert.equal((await queued).status, 'cancelled')
 })
 
 describe('Ask persistence & event publish failures: never return false success', () => {
@@ -363,6 +389,7 @@ describe('AskDoc schema and decision boundaries', () => {
       initialValues: { job: {}, targets: [{}] },
       decisions: [{ value: 'run', label: { en: 'Run', 'zh-CN': '运行' }, validateAnswers: true }],
     })
+    await waitFor(() => service.getAsk('typed')?.status === 'pending')
     assert.deepEqual(service.getAsk('typed')?.initialValues, { job: { enabled: false }, targets: [{ region: 'west' }], comment: null })
     await assert.rejects(() => service.answerAsk('typed', { decision: 'run', answers: { job: {}, targets: [] } }),
       (error: unknown) => error instanceof HelmxError && error.code === 'validation_error' && ((error.details as { errors: Array<{ instancePath: string }> }).errors).some((issue) => issue.instancePath === '/job/count'))
@@ -399,6 +426,7 @@ describe('AskDoc schema and decision boundaries', () => {
       item: { name: 'untitled', count: 3, extra: true }, explicit: { name: 'untitled', count: 2 },
       items: [{ name: 'kept', count: 2 }, { name: 'untitled', count: 2 }],
     }
+    await waitFor(() => service.getAsk('defaults-with-refs')?.status === 'pending')
     assert.deepEqual(service.getAsk('defaults-with-refs')?.initialValues, expected)
     await service.answerAsk('defaults-with-refs', { answers: seed })
     assert.deepEqual((await done).answers, expected)
@@ -415,6 +443,7 @@ describe('AskDoc schema and decision boundaries', () => {
     const inputSchema = { type: 'object', properties: { tree: { $ref: '#/$defs/node' } }, $defs: { node } }
     const seed = { tree: { child: { value: 7 } } }
     const done = service.createAsk({ ...BASE_SPEC, id: 'finite', inputSchema, initialValues: seed })
+    await waitFor(() => service.getAsk('finite')?.status === 'pending')
     assert.deepEqual(service.getAsk('finite')?.initialValues, { tree: { value: 1, child: { value: 7 } } })
     await service.answerAsk('finite', { answers: seed })
     assert.deepEqual((await done).answers, { tree: { value: 1, child: { value: 7 } } })
@@ -439,15 +468,18 @@ describe('AskDoc schema and decision boundaries', () => {
       decisions: [{ value: 'reject', label: 'Reject', validateAnswers: false }, { value: 'accept', label: 'Accept', validateAnswers: true }],
     }
     const rejected = service.createAsk({ ...approval, id: 'reject' })
+    await waitFor(() => service.getAsk('reject')?.status === 'pending')
     await assertRejectsCode(() => service.answerAsk('reject', { answers: {} }), 'validation_error')
     await assertRejectsCode(() => service.answerAsk('reject', { answers: {}, decision: 'accept' }), 'validation_error')
     await service.answerAsk('reject', { decision: 'reject', answers: {} })
     assert.deepEqual(await rejected, { id: 'reject', status: 'answered', decision: 'reject', answers: {} })
     const cancelled = service.createAsk({ ...approval, id: 'cancel' })
+    await waitFor(() => service.getAsk('cancel')?.status === 'pending')
     await service.cancelAsk('cancel')
     assert.deepEqual(await cancelled, { id: 'cancel', status: 'cancelled', answers: {} })
     const orphan = service.createAsk({ ...approval, cancelOnRestart: true, id: 'orphan' })
     const other = service.createAsk({ ...approval, ownerPluginId: 'ext:other', id: 'other' })
+    await waitFor(() => service.getAsk('other')?.status === 'pending')
     await service.reconcileAfterRestart()
     assert.deepEqual(await orphan, { id: 'orphan', status: 'superseded', answers: {} })
     assert.equal(service.getAsk('other')?.status, 'pending')

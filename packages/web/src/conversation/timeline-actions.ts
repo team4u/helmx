@@ -57,18 +57,18 @@ export function useTimelineEntryActions(
     const cid = conversation.id
     try {
       const res = await conversationsApi.withdraw(cid, subId)
-      const target = res.input ?? preview
+      const target = { ...preview, ...res.input }
       const isActive = mountedRef.current && activeConversationIdRef.current === cid
       const attachments = attachmentsOfEditTarget(target)
       const references = target.references !== undefined && target.references.length > 0 ? [...target.references] : undefined
       const summary = formatRecoverableDraftSummary(target.text, attachments, 'withdrawn', t, references)
       if (res.status === 'withdrawn') {
-        if (isActive) { onRequestEdit(target); return }
+        if (isActive) { onRequestEdit({ ...target, withdrawn: true }); return }
         setRecoverableDraft({ conversationId: cid, text: target.text, attachments, ...(references ? { references } : {}), kind: 'withdrawn' })
         notify('success', t('composer.send.withdrawnTitle'), summary || target.text, cid)
       } else if ((res.status === 'already_placed' || res.status === 'settled') && res.entryId !== undefined) {
         if (isActive) {
-          onRequestEdit({ text: target.text, entryId: res.entryId, ...(target.attachments ? { attachments: target.attachments } : {}), ...(references ? { references } : {}) })
+          onRequestEdit({ text: target.text, entryId: res.entryId, withdrawn: true, ...(target.attachments ? { attachments: target.attachments } : {}), ...(references ? { references } : {}) })
           return
         }
         setRecoverableDraft({ conversationId: cid, text: target.text, entryId: res.entryId, attachments, ...(references ? { references } : {}), kind: 'withdrawn' })

@@ -360,6 +360,7 @@ export async function applyRuntimeModelOverride(
   ctx: ConversationCtx, id: number,
   target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
+  admitWithModel?: (change: AgentChange, markOverride: () => void) => Promise<void>,
 ): Promise<ConversationSummary> {
   return ctx.withConversationChange(id, async () => {
     checkGuards(ctx, id, guard, assertBeforeCommit)
@@ -408,9 +409,22 @@ export async function applyRuntimeModelOverride(
     const conversation = await requireSdkConv(ctx, id)
     checkGuards(ctx, id, guard, assertBeforeCommit)
     if (target !== null) assertNoPendingAsk()
-    await conversation.configure({ model: ref ?? null, thinkingLevel: asSdkThinkingLevel(nextThinking) ?? null }, BACKGROUND_CONTEXT)
-    if (target === null) ctx.runtimeModelOverrides.delete(id)
-    else ctx.runtimeModelOverrides.set(id, { resetOnRunEnd: Boolean(target.resetOnRunEnd) })
+    const change = { model: ref ?? null, thinkingLevel: asSdkThinkingLevel(nextThinking) ?? null }
+    const previousOverride = ctx.runtimeModelOverrides.get(id)
+    const markOverride = (): void => {
+      if (target === null) ctx.runtimeModelOverrides.delete(id)
+      else ctx.runtimeModelOverrides.set(id, { resetOnRunEnd: Boolean(target.resetOnRunEnd), model: canonicalModel, thinkingLevel: nextThinking ?? '', effectiveModelRef })
+    }
+    if (admitWithModel === undefined) {
+      await conversation.configure(change, BACKGROUND_CONTEXT)
+      markOverride()
+    } else {
+      try { await admitWithModel(change, markOverride) } catch (error) {
+        if (previousOverride === undefined) ctx.runtimeModelOverrides.delete(id)
+        else ctx.runtimeModelOverrides.set(id, previousOverride)
+        throw error
+      }
+    }
     ctx.setEffectiveModelRef(id, effectiveModelRef)
     const latest = requireConv(ctx.store, id)
     ctx.store.upsertConv({ ...latest, model: canonicalModel, thinkingLevel: nextThinking ?? '' })
