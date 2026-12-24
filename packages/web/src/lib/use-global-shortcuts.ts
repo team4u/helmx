@@ -132,7 +132,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         }
         if (scope) {
           if (scope.restore) { consume(); scope.restore(); return }
-          if (!abortActiveConversation()) store.navActions.clearEscAbortPrompt()
+          if (!abortActiveConversation()) {
+            store.navActions.clearEscAbortPrompt()
+            if (!inEditable && store.getFocusMode()) { consume(); store.actions.setFocusMode(false) }
+          }
           return
         }
         const inRightEditable = isRightStageEditableTarget(targetEl)

@@ -70,7 +70,7 @@ export function normalizeSplitGroup(group: SplitGroup, screens?: RightStageScree
   let focus = group.focusedId
   let maximized = group.maximizedId
   for (const pane of group.panes) {
-    if (!pane.id || ids.has(pane.id)) continue
+    if (!isValidSplitGroupId(pane.id) || pane.id.startsWith('float:') || ids.has(pane.id)) continue
     const target = normalizePaneTarget(pane.target, screens)
     if (!target) continue
     const key = rightStageFrameKey(target)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useIsomorphicLayoutEffect, useModalWindowRegistry, type ModalWindowMode, type ScreenTabMetaUpdate } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { bindPaneShortcutScope } from '../lib/pane-shortcuts.js'
@@ -96,8 +96,13 @@ export function usePaneWorkspace() {
   }, [])
   const canRelease = useStableCallback(async (pane: SplitPane, groupId?: string) => {
     const key = keyOf(pane.target)
-    if (workspace.strip.tabs.some((t) => t.key === key) || windows.some((w) => w.id !== pane.id && keyOf(w.target) === key) ||
-      openGroups.some((g) => g.id !== groupId && g.panes.some((p) => keyOf(p.target) === key))) return true
+    const state = store.getState()
+    if (windows.some((w) => w.id !== pane.id && keyOf(w.target) === key)) return true
+    for (const tab of state.workspaceTabs.strip.tabs) {
+      if (tab.key === key) return true
+      if (!tab.key.startsWith('group:') || tab.key === `group:${groupId}`) continue
+      if (state.splitGroups[tab.key.slice(6)]?.panes.some((p) => keyOf(p.target) === key)) return true
+    }
     if (editors.metadata.get(key)?.dirty && !editors.guards.has(key)) {
       store.pushNotice({ type: 'notification', level: 'warning', title: t('shell.split.swapBlockedDirtyTitle'), body: t('shell.split.swapBlockedDirtyBody') })
       return false
@@ -211,10 +216,17 @@ export function usePaneWorkspace() {
     const latest = store.getState().splitGroups[id]
     return !!latest && latest.panes.length === snapshot.panes.length && latest.panes.every((p, i) => p.id === snapshot.panes[i]?.id && keyOf(p.target) === keyOf(snapshot.panes[i]!.target))
   })
+  const boundGroups = useRef(new Set<string>())
   useIsomorphicLayoutEffect(() => {
-    for (const { id } of openGroups) store.registerWorkspaceTabCloseGuard(`group:${id}`, () => confirmGroup(id))
-    return () => { for (const { id } of openGroups) store.registerWorkspaceTabCloseGuard(`group:${id}`, null) }
+    const next = new Set(openGroups.map((g) => g.id))
+    for (const id of next) if (!boundGroups.current.has(id)) store.registerWorkspaceTabCloseGuard(`group:${id}`, () => confirmGroup(id))
+    for (const id of boundGroups.current) if (!next.has(id)) store.registerWorkspaceTabCloseGuard(`group:${id}`, null)
+    boundGroups.current = next
   }, [store, openGroups, confirmGroup])
+  useIsomorphicLayoutEffect(() => () => {
+    for (const id of boundGroups.current) store.registerWorkspaceTabCloseGuard(`group:${id}`, null)
+    boundGroups.current.clear()
+  }, [store])
 
   const live = useHelmxSelector((s) => s.live.conversations)
   const plugins = useHelmxSelector((s) => s.live.plugins)

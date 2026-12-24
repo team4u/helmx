@@ -57,7 +57,7 @@ export interface ShortcutCatalogSection { key: ShortcutCatalogSectionKey; title:
 export interface BuildShortcutCatalogInput {
   pluginCommands: ReadonlyArray<QualifiedUiSpec<CommandSpec>>
   composerCompleters?: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>
-  activeTarget?: RightStageFrame
+  activeTarget?: RightStageFrame | ResolvedTarget
   locale: HelmxLocale
   t?: WebMessageTranslator
 }

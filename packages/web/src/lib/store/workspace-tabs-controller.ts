@@ -1092,6 +1092,24 @@ export class StoreWorkspaceTabsController {
         return
       }
     }
+    // Re-evaluate surviving references after each close. Two groups can own the same draft.
+    if (closable.length > 1 && closable.some((key) => key.startsWith('group:'))) {
+      const requested = closable.map((key) => ({ key, guard: this.tabs.closeGuards.primary.get(key) }))
+      void (async () => {
+        for (const { key, guard } of requested) {
+          if (this.disposed || !this.store.getAuthenticated()) return
+          if (!this.getState().strip.tabs.some((tab) => tab.key === key)) continue
+          if (guard !== this.tabs.closeGuards.primary.get(key)) return
+          const result = this.checkCloseGuard('primary', key)
+          if (result === undefined) return
+          const allowed = typeof result === 'boolean' ? result : await result
+          if (guard !== this.tabs.closeGuards.primary.get(key)) return
+          if (!allowed) { this.activateTab(key); return }
+          this.finalizeGuardedClose(new Set([key]), [], opts?.fallbackActiveKey)
+        }
+      })()
+      return
+    }
     this.runCloseGuards(closable, (allowed, vetoed) => this.finalizeGuardedClose(allowed, vetoed, opts?.fallbackActiveKey))
   }
 
