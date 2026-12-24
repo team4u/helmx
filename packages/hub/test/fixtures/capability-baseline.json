@@ -1604,7 +1604,6 @@
       "qualifiedId": "builtin:notes:add_vault",
       "visibility": "public",
       "inputFields": [
-        "autoCommit",
         "id",
         "label",
         "nodeId",
@@ -1839,7 +1838,6 @@
       "qualifiedId": "builtin:notes:update_vault",
       "visibility": "public",
       "inputFields": [
-        "autoCommit",
         "id",
         "label"
       ]

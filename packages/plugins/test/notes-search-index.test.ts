@@ -284,7 +284,7 @@ test('markdown sections and @note#section completion: nested ranges end before t
   assert.deepEqual(buildMarkdownSections('no headings\n'), [])
 
   const hit = { vault: 'work-docs', path: 'specs/api.md', title: 'api', excerpt: '', snippet: '', modifiedAt: 1, score: 900, line: 6 }
-  const vaultMap = new Map([['work-docs', { id: 'work-docs', label: 'Handbook', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true, autoCommit: false }]])
+  const vaultMap = new Map([['work-docs', { id: 'work-docs', label: 'Handbook', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true }]])
   const items = toSectionCompletionItems(hit, buildMarkdownSections(md).filter((s) => s.text.toLowerCase().includes('sub')), vaultMap, (s) => s, 50)
   assert.deepEqual(items.map((i) => [i.label, i.id, i.reference?.label, i.reference?.target]), [
     ['Sub', 'work-docs:specs/api.md#L8-L10', 'api#Sub', 'screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md&anchor=L8-L10'],

@@ -192,21 +192,9 @@ export interface ReadOnlyGitInitResult {
   repoRoot: string
 }
 
-export interface ReadOnlyGitCommitPathsOptions {
-  authorName?: string
-  authorEmail?: string
-  signal?: AbortSignal
-}
-
-export interface ReadOnlyGitCommitPathsResult {
-  committed: boolean
-  rev?: string
-}
-
 export interface HelmxHostReadOnlyGitHistoryApi {
   detectRepo(nodeId: string, rootPath: string, signal?: AbortSignal): Promise<ReadOnlyGitRepoInfo>
   listFileHistory(nodeId: string, rootPath: string, relPath: string, opts?: { limit?: number; signal?: AbortSignal }): Promise<ReadOnlyGitHistoryResult>
   readFileRevision(nodeId: string, rootPath: string, relPath: string, rev: string, opts?: { maxBytes?: number; signal?: AbortSignal }): Promise<ReadOnlyGitRevisionResult>
   initRepo(nodeId: string, rootPath: string, signal?: AbortSignal): Promise<ReadOnlyGitInitResult>
-  commitPaths(nodeId: string, rootPath: string, relPaths: ReadonlyArray<string>, message: string, opts?: ReadOnlyGitCommitPathsOptions): Promise<ReadOnlyGitCommitPathsResult>
 }

@@ -45,14 +45,14 @@ export function readVaultSources(doc: unknown, acceptsPath: (path: string) => bo
   const trimmed = (value: unknown) => typeof value === 'string' ? value.trim() : ''
   for (const raw of vaults) {
     if (!raw || typeof raw !== 'object') continue
-    const { id: sourceId, label: sourceLabel, nodeId: sourceNode, path: sourcePath, autoCommit } = raw as Partial<NotesVaultSource>
+    const { id: sourceId, label: sourceLabel, nodeId: sourceNode, path: sourcePath } = raw as Partial<NotesVaultSource>
     const id = trimmed(sourceId)
     const label = trimmed(sourceLabel)
     const nodeId = trimmed(sourceNode) || 'local'
     const path = trimmed(sourcePath)
     if (id === NOTES_DEFAULT_VAULT_ID || !NOTES_VAULT_ID_RE.test(id) || seen.has(id) || !label || !path || /[\s\x00-\x1f\x7f]/.test(nodeId) || /[\x00-\x1f\x7f]/.test(path) || !acceptsPath(path)) continue
     seen.add(id)
-    sources.push({ id, label, nodeId, path, autoCommit: autoCommit === true })
+    sources.push({ id, label, nodeId, path })
   }
   return sources
 }

@@ -142,7 +142,7 @@ describe('built-in plugin context menus', () => {
       const [pendingDelete, setPendingDelete] = useState<string | null>(null)
       return e('div', { onContextMenu: () => events.push('outer-bubbled') },
         e(NotesSidebar, {
-          locale: 'en', vaults: [{ id: 'default', label: 'Default', nodeId: 'local', path: '/vault', isDefault: true, exists: true, online: true, autoCommit: true }],
+          locale: 'en', vaults: [{ id: 'default', label: 'Default', nodeId: 'local', path: '/vault', isDefault: true, exists: true, online: true }],
           activeVaultId: 'default', tree, totalNoteCount: 2, folder: '', selectedPath: '', query: '',
           expandedDirs: new Set(['projects', 'projects/helmx']),
           onSelectVault: noop, onOpenLinkFolder: noop, onOpenManageVaults: noop, onQueryChange: noop, onSelectAllNotes: noop,

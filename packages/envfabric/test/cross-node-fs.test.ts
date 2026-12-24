@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -224,7 +225,7 @@ test('withTargetLock + ScopedNodeFs (local & mocked remote Windows D:\\Docs + of
   await pdfStream.close()
 })
 
-test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo + no-op), --follow history, revision validation, symlink escape, offline fail-fast', async (t) => {
+test('readOnlyGitHistory: detectRepo, initRepo, --follow history, revision validation, symlink escape, offline fail-fast', async (t) => {
   const base = useTempDir(t, 'helmx-readonly-git-')
   const [repoDir, nestedSubdir, outsideDir] = [path.join(base, 'vault'), path.join(base, 'vault', 'nested'), path.join(base, 'outside')]
   await mkdir(nestedSubdir, { recursive: true }); await mkdir(outsideDir, { recursive: true })
@@ -237,7 +238,6 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo + no-op), 
   const beforeInit = await git.detectRepo('local', repoDir)
   assert.deepEqual({ gitAvailable: beforeInit.gitAvailable, isOwnRepo: beforeInit.isOwnRepo, canInitGit: beforeInit.canInitGit }, { gitAvailable: true, isOwnRepo: false, canInitGit: true })
   await writeFile(path.join(repoDir, 'note.md'), 'v1\n', 'utf8')
-  await rejectsHelmx(() => git.commitPaths('local', repoDir, ['note.md'], 'should fail'), 'git_not_own_repo', 409)
 
   assert.equal((await git.initRepo('local', repoDir)).initialized, true)
   const afterInit = await git.detectRepo('local', repoDir)
@@ -246,38 +246,36 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo + no-op), 
 
   const nestedInfo = await git.detectRepo('local', nestedSubdir)
   assert.equal(nestedInfo.isOwnRepo, false); assert.equal(nestedInfo.canInitGit, false)
-  await writeFile(path.join(nestedSubdir, 'child.md'), 'child', 'utf8')
-  await rejectsHelmx(() => git.commitPaths('local', nestedSubdir, ['child.md'], 'no parent pollute'), 'git_not_own_repo', 409)
-
-  const c1 = await git.commitPaths('local', repoDir, ['note.md'], 'snapshot v1')
-  assert.ok(c1.committed && c1.rev && /^[0-9a-f]{40}$/.test(c1.rev))
-  assert.deepEqual(await git.commitPaths('local', repoDir, ['note.md'], 'no changes'), { committed: false })
+  const snapshot = (subject: string) => {
+    execFileSync('git', ['add', '-A'], { cwd: repoDir })
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@local', 'commit', '-m', subject], { cwd: repoDir })
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim()
+  }
+  const firstRev = snapshot('snapshot v1')
   await writeFile(path.join(repoDir, 'note.md'), 'v2 updated\n', 'utf8')
-  const c2 = await git.commitPaths('local', repoDir, ['note.md'], 'snapshot v2')
-  assert.ok(c2.committed && c2.rev && c2.rev !== c1.rev)
+  const secondRev = snapshot('snapshot v2')
 
   const history = await git.listFileHistory('local', repoDir, 'note.md')
   assert.equal(history.gitAvailable, true)
-  assert.deepEqual(history.entries.map((e) => [e.rev, e.subject]), [[c2.rev, 'snapshot v2'], [c1.rev, 'snapshot v1']])
-  const rev1 = await git.readFileRevision('local', repoDir, 'note.md', c1.rev)
-  assert.deepEqual({ content: rev1.content, rev: rev1.rev, path: rev1.path }, { content: 'v1\n', rev: c1.rev, path: 'note.md' })
+  assert.deepEqual(history.entries.map((e) => [e.rev, e.subject]), [[secondRev, 'snapshot v2'], [firstRev, 'snapshot v1']])
+  const rev1 = await git.readFileRevision('local', repoDir, 'note.md', firstRev)
+  assert.deepEqual({ content: rev1.content, rev: rev1.rev, path: rev1.path }, { content: 'v1\n', rev: firstRev, path: 'note.md' })
 
   const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: repoDir })
   await fs.renameFile('note.md', 'renamed-note.md')
-  assert.equal((await git.commitPaths('local', repoDir, ['note.md', 'renamed-note.md'], 'rename note')).committed, true)
+  snapshot('rename note')
   assert.ok((await git.listFileHistory('local', repoDir, 'renamed-note.md')).entries.length >= 3)
-  assert.equal((await git.readFileRevision('local', repoDir, 'renamed-note.md', c1.rev)).content, 'v1\n')
+  assert.equal((await git.readFileRevision('local', repoDir, 'renamed-note.md', firstRev)).content, 'v1\n')
   await fs.renameFile('renamed-note.md', 'note.md')
-  await git.commitPaths('local', repoDir, ['renamed-note.md', 'note.md'], 'restore note')
+  snapshot('restore note')
 
   for (const badRev of ['HEAD', 'main', 'abc123', 'ABCDEF1', '--help', '1234567..890abcd']) {
     await rejectsHelmx(() => git.readFileRevision('local', repoDir, 'note.md', badRev), 'validation_error', 400)
   }
-  await assert.rejects(() => git.readFileRevision('local', repoDir, 'note.md', c2.rev!, { maxBytes: 4 }), (e: unknown) => e instanceof HelmxError && e.status === 413)
+  await assert.rejects(() => git.readFileRevision('local', repoDir, 'note.md', secondRev, { maxBytes: 4 }), (e: unknown) => e instanceof HelmxError && e.status === 413)
 
   await symlink(path.join(outsideDir, 'outside.md'), path.join(repoDir, 'escape.md'))
   await rejectsHelmx(() => git.listFileHistory('local', repoDir, 'escape.md'), 'path_escape', 403)
-  await rejectsHelmx(() => git.commitPaths('local', repoDir, ['escape.md'], 'escape'), 'path_escape', 403)
 })
 
 test('scanTree over real WS: capability gating, send/throw/envelope errors, 504 deadline, 499 abort, disconnect & CLOSING window', async (t) => {
