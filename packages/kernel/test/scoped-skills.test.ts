@@ -8,6 +8,7 @@ import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { HelmxError, SKILL_CORE_OPERATIONS, type ConversationSummary, type PluginSummary, type SkillSummary } from '@helmx/protocol'
+import { sameFileSystemPath } from '@helmx/test-kit/node'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type BinaryReader, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
@@ -38,6 +39,10 @@ const writeHubSkill = (dir: string, id: string, md: string, refs: Record<string,
   makeSkillFixtureDir(join(dir, 'skills'), id, md, refs)
 const skillSection = (sections: Array<{ id: string; text: string }>) => sections.find((s) => s.id === 'profile.skills')?.text
 const disabledPlugin = (id: string, name: string): PluginSummary => ({ id, name, enabled: false, status: 'disabled', hooks: [], actions: [], tools: [] })
+// Ancestor-directory roots and every path the node env hands to injected IO are canonical (`realpath`), which on
+// Windows expands `os.tmpdir()`'s 8.3 short name; fixture paths built with `join(tmpdir(), ...)` keep the short spelling.
+const assertSameFsPath = (actual: string | undefined, expected: string) =>
+  assert.ok(actual !== undefined && sameFileSystemPath(actual, expected), `expected ${actual} to be ${expected}`)
 
 const EXPAND_FIRST = new Set([
   'absolutePath', 'readTextFile', 'readTextLines', 'openTextLineReader', 'readBinaryFile', 'openBinaryReader',
@@ -623,7 +628,7 @@ test('project skills use the nearest Git boundary, root order, and a single cano
   const catalog = await scoped.listCatalog({ conversationId: 1 })
   assert.deepEqual(catalog.skills.map(({ id }) => id), ['external-entry', 'fallback', 'parent-agents', 'repo-helmx', 'review'])
   assert.deepEqual(catalog.shadowedNodeSkillIds, ['review'])
-  assert.equal(catalog.skills.find(({ id }) => id === 'parent-agents')?.sourceRoot, join(repo, 'packages', '.agents', 'skills'))
+  assertSameFsPath(catalog.skills.find(({ id }) => id === 'parent-agents')?.sourceRoot, join(repo, 'packages', '.agents', 'skills'))
   assert.equal(catalog.skills.find(({ id }) => id === 'review')?.name, 'Local Helmx')
   assert.equal(catalog.skills.find(({ id }) => id === 'fallback')?.name, 'Valid Lower Candidate')
   assert.deepEqual(catalog.skills.find(({ id }) => id === 'external-entry')?.references, ['guides/guide.md', 'references/guide.md'])
@@ -727,7 +732,7 @@ test('a readable skill body remains available when its reference directory canno
     envFor: () => {
       const real = new NodeExecutionEnv({ cwd })
       return Object.assign(real, {
-        listDir: async (path: string, context: typeof BACKGROUND_CONTEXT) => path === join(skillDir, 'references')
+        listDir: async (path: string, context: typeof BACKGROUND_CONTEXT) => sameFileSystemPath(path, join(skillDir, 'references'))
           ? { ok: false as const, error: new FileError('permission_denied', 'EACCES', path) }
           : NodeExecutionEnv.prototype.listDir.call(real, path, context),
       })
@@ -844,7 +849,7 @@ test('canonical claims are ranked globally and companion reads stay inside the w
   assert.match(packed.origin?.path ?? '', /a-packaged$/)
   const shadowed = local.skills.find(({ id }) => id === 'shared')?.shadowed
   assert.deepEqual(shadowed?.map(({ kind }) => kind), ['project', 'hub-custom', 'hub-agents'])
-  assert.equal(shadowed?.[0]?.path, join(parentSkills, 'shared'))
+  assertSameFsPath(shadowed?.[0]?.path, join(parentSkills, 'shared'))
   assert.equal(await scoped.readForHost('recover', 'workflows/run.js', localScope), 'alternative')
   assert.equal(await scoped.readForHost('z-machine-alias', 'workflows/run.js', localScope), 'machine')
   assert.equal(local.skills.find(({ id }) => id === 'recover')?.name, 'Alternative')
@@ -896,7 +901,7 @@ test('a failed higher-priority alias claim cannot silently select a different sk
     const base = new NodeExecutionEnv({ cwd })
     return Object.assign(Object.create(base) as ExecutionEnv, {
       openBinaryReader: async (path: string, options: { noFollow?: boolean } | undefined, context: typeof BACKGROUND_CONTEXT) =>
-        deny && path === join(high, 'SKILL.md')
+        deny && sameFileSystemPath(path, join(high, 'SKILL.md'))
           ? { ok: false as const, error: new FileError('permission_denied', 'EACCES', path) }
           : base.openBinaryReader(path, options, context),
     })
@@ -904,7 +909,7 @@ test('a failed higher-priority alias claim cannot silently select a different sk
   const scope = { nodeId: 'local', cwd }
   const partial = await env.scopedSkills.listCatalog(scope)
   const b = partial.skills.find(({ id }) => id === 'b')
-  assert.equal(b?.origin?.path, low)
+  assertSameFsPath(b?.origin?.path, low)
   assert.equal(b?.shadowed, undefined)
   assert.match(partial.nodeUnavailable ?? '', /permission_denied/)
   await assertRejectsCode(() => env.scopedSkills.readForHost('b', 'workflows/run.js', scope), 'node_skill_read_failed')

@@ -48,15 +48,18 @@ function lstatOrNull(path: string): Stats | undefined {
   try { return fs.lstatSync(path) } catch (err) { if (isErrno(err, 'ENOENT')) return undefined; throw err }
 }
 
+// Why native: entry lookups and bounded reads below compare against `realpathSync.native` spellings, which on
+// Windows expand `os.tmpdir()`'s 8.3 short names (`C:\Users\RUNNER~1`); the JS `fs.realpathSync` keeps the short
+// spelling, so a root resolved with it would make a just-written bundle look absent.
 function realpathOrNull(path: string): string | undefined {
-  try { return fs.realpathSync(path) } catch (err) { if (isErrno(err, 'ENOENT')) return undefined; throw err }
+  try { return nativeRealpathSync(path) } catch (err) { if (isErrno(err, 'ENOENT')) return undefined; throw err }
 }
 
 function ensureRealDir(dir: string): string {
   const real = realpathOrNull(dir)
   if (real !== undefined) return real
   mkdirSync(dir, { recursive: true })
-  return fs.realpathSync(dir)
+  return nativeRealpathSync(dir)
 }
 
 function collectFiles(root: string, allowSymlinks: boolean, rel = '', dir = root, ancestors = new Set<string>()): string[] {
@@ -342,7 +345,7 @@ export class SkillService {
       }
       if (st.isSymbolicLink()) throw new HelmxError('skill_path_escape', `skill directory '${skillId}' is a symlink and cannot be deleted via Helmx`, 403, { skillId })
       if (!st.isDirectory()) throw validationErr(`skill target '${skillId}' is not a directory`, { skillId })
-      if (!isPathWithin(fs.realpathSync(dir), rootReal)) throw new HelmxError('skill_path_escape', `skill directory '${skillId}' escapes skills root`, 403, { skillId })
+      if (!isPathWithin(nativeRealpathSync(dir), rootReal)) throw new HelmxError('skill_path_escape', `skill directory '${skillId}' escapes skills root`, 403, { skillId })
       this.guard.runSync(() => {
         rmSync(dir, { recursive: true, force: true })
         removeResidueDirs(listOwnResidueDirs(rootReal, skillId))

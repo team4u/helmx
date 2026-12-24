@@ -13,6 +13,7 @@ import {
   type SkillKitsStatusResponse,
   type ScopedSkillCatalog,
 } from '@helmx/protocol'
+import { sameFileSystemPath } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -170,7 +171,9 @@ test('conversation skill inspection, workflow save, and embedded kits resolve th
   const conversation = await env.kernel.conversations.createConversation({ cwd, title: 'Ancestor Skill' })
   const listed = await env.call<ScopedSkillCatalog>('GET', `/api/skills/scoped/catalog?conversationId=${conversation.id}`)
   assert.equal(listed.status, 200)
-  assert.equal(listed.body.skills.find(({ id }) => id === 'ancestor-kit')?.sourceRoot, skillRoot)
+  const ancestorRoot = listed.body.skills.find(({ id }) => id === 'ancestor-kit')?.sourceRoot
+  // Ancestor roots are reported canonically; on Windows that expands `os.tmpdir()`'s 8.3 short name.
+  assert.ok(ancestorRoot !== undefined && sameFileSystemPath(ancestorRoot, skillRoot), `expected ${ancestorRoot} to be ${skillRoot}`)
   const url = `/api/skills/ancestor-kit?path=workflows%2Freview.js&conversationId=${conversation.id}`
   assert.deepEqual((await env.call<{ text: string }>('GET', url)).body, { text: script })
   const save = { skill: { skillId: 'ancestor-kit', path: 'workflows/review.js' } }
