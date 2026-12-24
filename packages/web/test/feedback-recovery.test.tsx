@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
-import { Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, useIsomorphicLayoutEffect } from '@helmx/ui'
+import { ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { diagnoseTurnError } from '../src/conversation/turn-error-recovery-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -429,11 +429,16 @@ test('ToastOverlay Escape, non-focus-stealing, custom action rejection, and moda
   let mountCount = 0; let undoCount = 0; let pendingUndoGate: ReturnType<typeof deferred<void>> | null = null
   function DrawerHarness() {
     const [open, setOpen] = React.useState(false)
+    const [confirm, setConfirm] = React.useState(false)
     const [shellEl, setShellEl] = React.useState<HTMLDivElement | null>(null)
     const [drawerEl, setDrawerEl] = React.useState<HTMLElement | null>(null)
     const hostRef = React.useRef<HTMLDivElement | null>(null)
     if (!hostRef.current) { hostRef.current = document.createElement('div'); hostRef.current.className = 'helmx-toast-portal-host' }
     const toastHost = hostRef.current
+    const assignDrawer = React.useCallback((element: HTMLElement | null) => {
+      if (element) element.appendChild(toastHost)
+      setDrawerEl(element)
+    }, [toastHost])
     useIsomorphicLayoutEffect(() => {
       const target = open && drawerEl ? drawerEl : shellEl
       if (target && toastHost.parentElement !== target) target.appendChild(toastHost)
@@ -444,11 +449,13 @@ test('ToastOverlay Escape, non-focus-stealing, custom action rejection, and moda
       e('main', { id: 'helmx-main', 'aria-hidden': open || undefined, inert: open || undefined }, e('button', { type: 'button', className: 'main-action-btn', onClick: () => setOpen(true) }, 'Open')),
       e(Dialog, { open, onOpenChange: setOpen }, e(DialogPortal, { container: shellEl ?? undefined }, e(DialogOverlay, { className: 'sidebar-backdrop' }),
         e(DialogContent, { asChild: true, 'aria-modal': true, onOpenAutoFocus: (ev: Event) => { ev.preventDefault(); drawerEl?.focus({ preventScroll: true }) } },
-          e('aside', { ref: setDrawerEl, className: 'helmx-sidebar', tabIndex: -1 },
+          e('aside', { ref: assignDrawer, className: 'helmx-sidebar', tabIndex: -1 },
             e(DialogTitle, { className: 'helmx-sr-only' }, 'Navigation'),
             e('button', { type: 'button', className: 'drawer-first-btn' }, 'First'),
+            e('button', { type: 'button', className: 'drawer-confirm-btn', onClick: () => setConfirm(true) }, 'Review'),
             e('button', { type: 'button', className: 'drawer-close-btn', onClick: () => setOpen(false) }, 'Close'))))),
-      createPortal(e(ToastOverlay), toastHost))
+      e(ConfirmDialog, { open: confirm, onOpenChange: setConfirm, title: 'Confirm', description: 'Review', onConfirm: () => {} }),
+      createPortal(e(ToastOverlay, { container: open ? drawerEl : shellEl }), toastHost))
   }
 
   await withStoreRoot(store3, e(DrawerHarness), async ({ host }) => {
@@ -481,8 +488,17 @@ test('ToastOverlay Escape, non-focus-stealing, custom action rejection, and moda
     await act(async () => { undoBtn2.focus() }); await actClick(undoBtn2); assert.equal(undoCount, 1)
     assert.equal((await actKey(undoBtn2, 'Escape')).defaultPrevented, true)
     assert.ok(store3.getNotices().length === 1 && drawer2.getAttribute('data-state') === 'open')
+    const review = mustQuery<HTMLButtonElement>(drawer2, '.drawer-confirm-btn')
+    await act(async () => { review.focus() })
+    await actClick(review)
+    const confirm = mustQuery<HTMLElement>(document.body, '[role="alertdialog"]')
+    const overlay2 = mustQuery<HTMLElement>(drawer2, '.toast-overlay')
+    assert.ok(overlay2.hidden && undoBtn2.disabled && undoCount === 1)
+    await actKey(confirm, 'Escape')
+    assert.ok(!overlay2.hidden && undoBtn2.disabled && undoCount === 1)
+    await waitForCondition(() => document.activeElement === review)
     await act(async () => { pendingUndoGate!.resolve(); await flushMicrotasks() })
-    assert.ok(store3.getNotices().length === 0 && document.activeElement === drawer2)
+    assert.ok(store3.getNotices().length === 0 && document.activeElement === review)
 
     const backdrop = mustQuery<HTMLElement>(host, '.sidebar-backdrop')
     await actPointerDown(backdrop)

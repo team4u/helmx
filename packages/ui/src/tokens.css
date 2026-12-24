@@ -69,12 +69,12 @@
   --z-mobile-backdrop: 71;
   --z-mobile-drawer: 72;
   --z-popover: 80;
+  --z-toast: 90;
   --z-loading-overlay: 95;
   --z-modal: 100;
   --z-tooltip: 100;
   --z-error-overlay: 105;
   --z-dialog-top: 120;
-  --z-toast: 9000;
 }
 
 :root[data-density='comfortable'] {

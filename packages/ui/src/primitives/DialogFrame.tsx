@@ -22,6 +22,7 @@ import {
 
 const DialogInlineContext = React.createContext<boolean>(false)
 const DialogCloseWatcherContext = React.createContext<boolean>(false)
+const DialogContentRefContext = React.createContext<((content: HTMLElement | null) => void) | null>(null)
 
 function isInsideElement(container: HTMLElement | null, target: EventTarget | null): boolean {
   return container !== null && target instanceof Node && container.contains(target)
@@ -29,7 +30,6 @@ function isInsideElement(container: HTMLElement | null, target: EventTarget | nu
 
 function isExemptOutsideTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
-  if (target.closest('[data-helmx-toast-overlay]') !== null) return true
   const popper = target.closest('[data-radix-popper-content-wrapper]')
   return popper !== null && isNonTooltipPopper(popper)
 }
@@ -76,7 +76,7 @@ export function DialogFrameRoot({
 }: DialogFrameRootProps): ReactNode {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false)
   const isOverlayOpen = overlayActive ?? (open ?? uncontrolledOpen)
-  const layer = useOverlayLayer(isOverlayOpen)
+  const [layer, setContent] = useOverlayLayer(isOverlayOpen)
   const handleOpenChange = React.useCallback(
     (nextOpen: boolean) => {
       if (open === undefined) setUncontrolledOpen(nextOpen)
@@ -88,7 +88,9 @@ export function DialogFrameRoot({
     <DialogInlineContext.Provider value={inline}>
       <DialogCloseWatcherContext.Provider value={closeWatcher && isOverlayOpen}>
         <Root {...restProps} {...(open === undefined ? { defaultOpen } : { open })} onOpenChange={handleOpenChange}>
-          <OverlayLayerContext.Provider value={layer}>{children}</OverlayLayerContext.Provider>
+          <DialogContentRefContext.Provider value={setContent}>
+            <OverlayLayerContext.Provider value={layer}>{children}</OverlayLayerContext.Provider>
+          </DialogContentRefContext.Provider>
         </Root>
       </DialogCloseWatcherContext.Provider>
     </DialogInlineContext.Provider>
@@ -168,6 +170,7 @@ export const DialogFrameContent = React.forwardRef<
 ) {
   const layer = React.useContext(OverlayLayerContext)
   const closeWatcherActive = React.useContext(DialogCloseWatcherContext)
+  const setOverlayContent = React.useContext(DialogContentRefContext)
   const pluginScopeId = useUiScopeId()
   const contentRef = React.useRef<HTMLDivElement | null>(null)
   const focusReturn = useDialogFocusReturn({ onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef })
@@ -176,9 +179,10 @@ export const DialogFrameContent = React.forwardRef<
   const attach = React.useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node
+      setOverlayContent?.(node)
       assignRef(ref, node)
     },
-    [ref],
+    [ref, setOverlayContent],
   )
   const outsideProps = exemptOutsideEvents
     ? {
