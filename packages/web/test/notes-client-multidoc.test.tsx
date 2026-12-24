@@ -277,7 +277,7 @@ describe('notes-client-multidoc', () => {
     })
     await withNotesMounted({ locale: 'en', isSplit: true, observeHost: true, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       await waitForCondition(() => topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null)
-      assert.equal(topbarActionsSlot.querySelector('button[aria-label="Refresh"]'), null)
+      assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') === null && topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') === null)

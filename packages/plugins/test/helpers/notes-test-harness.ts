@@ -209,7 +209,7 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
       scanTree: async (nid, rp, scanOpts, signal) => { assertOnline(nid); return base.execution.scanTree('local', translatePath(nid, rp), scanOpts, signal) },
       withTargetLock,
     }, target)
-    const roGit = createReadOnlyGitHistory({ isOnline, nodePlatformOf: platformOf, envFor: (nid, cwd) => byId.has(nid) ? envForSim(nid, cwd) : base.execution.envFor(nid, cwd), scopedFs: scopedFsForSim, withTargetLock })
+    const roGit = createReadOnlyGitHistory({ isOnline, nodePlatformOf: platformOf, envFor: (nid, cwd) => byId.has(nid) ? envForSim(nid, cwd) : base.execution.envFor(nid, cwd), scopedFs: scopedFsForSim })
     const wrapGit = <A extends unknown[], R>(fn: (nid: string, root: string, ...a: A) => R, baseFn: (nid: string, root: string, ...a: A) => R) =>
       (nid: string, root: string, ...a: A) => byId.has(nid) ? fn(nid, translatePath(nid, root), ...a) : baseFn(nid, root, ...a)
 

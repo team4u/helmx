@@ -363,7 +363,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await waitForCondition(() => connections === 2)
           send('{"type":"ready","mode":"native"}\n')
           await waitForCondition(() => document.body.textContent?.includes('Snapshot 4') === true)
-          assert.equal(document.querySelector('[title*="node_offline"]'), null)
+          assert.ok(document.querySelector('[title*="node_offline"]') === null)
         })
         assert.equal(closed, 2)
       })
