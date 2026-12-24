@@ -64,6 +64,7 @@ import { ScreenHost } from './screens/ScreenHost.js'
 import { ScreenWindowStage } from './screens/ScreenWindowStage.js'
 import { AuthGate } from './shell/AuthGate.js'
 import { MobileBottomNav } from './shell/MobileBottomNav.js'
+import { TaskView } from './shell/TaskView.js'
 import { MobileWorkspaceTabControls } from './shell/MobileWorkspaceTabControls.js'
 import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
 import { focusVisibleElementInContainer, hasDialogOpen } from './shell/shortcuts-model.js'
@@ -623,6 +624,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         </main>
         <ModalDockStageSlot />
         <ViewerWindowStage ArtifactPreviewModal={ArtifactPreviewModal} WorkspaceFilePreviewModal={WorkspaceFilePreviewModal} HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
+        {activeModal?.kind === 'task-view' && <TaskView onClose={closeModal} />}
         {activeModal?.kind === 'command-palette' && (
           <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>
             <OmniboxModal onClose={closeModal} splitMode={activeModal.splitMode === true} {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} />

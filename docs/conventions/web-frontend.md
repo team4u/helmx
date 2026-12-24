@@ -76,9 +76,8 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 `<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`600px`，默认）、`lg`（`960px`）、`fullscreen`（铺满应用可用区域）**；需要工具条的预览/检视弹窗通过 `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />` 零双重边框集成（`.helmx-modal-toolbar > .helmx-pane-toolbar` 自动剥离外层底色、边框与多余留白）。文件 / 产物预览工具条按 `PaneToolbar` P0–P3 收纳：模式切换与大纲为 `start`，复制 / 引用 / 下载 / 插件槽 / 返回 / `[N]` 内联，次级动作（刷新文件）进「更多」菜单，文件体积不再常驻为徽标（折进标题与下载按钮 `title`），状态徽标（工作区外 / 节点 / 行范围 / 同步失败）留在 `meta` 按需退行；无工具条的弹窗（图片等）头部同样只留状态徽标；产物拖拽手柄为「引用」按钮 `draggable`。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时按能力提供下列窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
 
 - **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`；与内联 `RightStageShell` 保持双向互斥——切入内联右侧舞台时自动取消侧边停靠，点击侧边停靠时收起 `rightStack`）；
-- **悬浮窗（`floating`）**。复用 `ModalDialog` 和 `ModalWindowRegistry`，桌面端允许移动、缩放、最大化和拖到底栏。窗口没有遮罩，不占右侧停靠位。
-- **精简模式（`mini`）与速览**。所有页面入口统一使用「在悬浮窗中打开」。仅有 `miniContent` 的完整悬浮窗显示精简按钮。精简模式与悬停速览共用只读内容，点击正文展开完整悬浮窗。完整和精简模式各可显示一个窗口，切换时自动最小化原有同模式窗口。
-- **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
+- **悬浮窗（`floating`）**。复用 `ModalDialog` 和 `ModalWindowRegistry`，桌面端允许移动、缩放、最大化和拖到底栏。打开另一个悬浮窗时，原窗口自动最小化。窗口没有遮罩，不占右侧停靠位。窄屏与移动端不提供悬浮窗入口，需要同时看几个任务时走分屏组。
+- **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，显示标题和状态灯，支持多窗口挂起、点击恢复和桌面端向上拖出；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 
 文件和产物预览使用 `dockable allowDock={false}`，标题栏提供「在工作台打开」。工具详情使用 `TimelineDetail`，桌面提供全屏操作，窄栏使用 `MobileSheet`。
@@ -89,7 +88,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 | :--- | :--- | :--- |
 | **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable allowDock={false}`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable allowDock={false}`）<br>**`SkillPreviewModal`**：技能定义与参考文件阅读（支持 Hub 与会话 `(nodeId, cwd)` 作用域，`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file` / `modal=skill`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
 | **页面详情弹窗** | 设置中心的对象详情与创建表单，插件 Screen 的工作流、终端等详情与表单 | 使用设置子路径或 Screen 的 `sp.*` / `ssp.*` 参数。 |
-| **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：上下文感知全局命令面板与联合搜索（4 个固定 Scope 页签 + 可移除当前界面 Context Pill + 领域自治贡献模块 + 首帧锚点防竞态选中）<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
+| **宿主瞬态 `ActiveModal`** | **`TaskView`**：任务视图（`{ kind: 'task-view' }`，`活动` / `已打开` 两个范围、搜索与网格 / 列表切换、卡片只读摘要 `<TaskPreview />` 与点击定位，详见 [web-navigation.md](web-navigation.md) §5.1）<br>**`OmniboxModal`**：上下文感知全局命令面板与联合搜索（6 个固定 Scope 页签 `全部 | 活动 | 标签页 | 会话 | 页面与设置 | 命令` + 可移除当前界面 Context Pill + 领域自治贡献模块 + 首帧锚点防竞态选中）<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`TaskView` / `Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
 | **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable allowDock={false}`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
 
 ---

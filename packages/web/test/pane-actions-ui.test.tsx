@@ -147,7 +147,7 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
   } finally { store.dispose(); media.restore() }
 })
 
-test('mobile tab switcher opens the preselected pane picker after dismissing the switcher', async () => {
+test('mobile task view opens the preselected pane picker after dismissing the view', async () => {
   const media = mockMatchMedia((query) => query.includes('max-width'))
   const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1)] })
   const actions = makePaneActions()
@@ -157,11 +157,12 @@ test('mobile tab switcher opens the preselected pane picker after dismissing the
   }
   try {
     await withStoreRoot(store, <PaneActionsContext.Provider value={actions}><Switcher /></PaneActionsContext.Provider>, async () => {
-      const more = mustQuery(document, '.mobile-workspace-tab-switcher [aria-label="Tab actions"]')
+      const taskView = mustQuery<HTMLElement>(document, '.task-view')
+      const more = mustQuery(taskView, '.task-tabs-menu')
       await openMenu(more)
       await actClick(menuItem('Tile multiple tabs…'))
       await waitForCondition(() => actions.pick.mock.calls.length === 1)
-      assert.ok(!document.querySelector('.mobile-workspace-tab-switcher'))
+      assert.ok(!document.querySelector('.task-view'))
       assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
     }, { tooltip: true })
   } finally { store.dispose(); media.restore() }

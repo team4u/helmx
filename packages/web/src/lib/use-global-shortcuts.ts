@@ -12,7 +12,7 @@ import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, findFocusRegionIndex, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen, hasMultipleNewTopicProfiles,
-  hasNonActivityOverlayDialogOpen, hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
+  hasBlockingActivityDialog, hasNonModelPickerDialogOpen, hasNonOutlinePopoverDialogOpen,
   hasNonPlusMenuOverlayOpen, hasNonProfilePickerDialogOpen, hasNonWorkbenchDialogOpen,
   isAltArrowConversationKey, isAltCloseTabKey, isAltShiftActivityKey, isAltShiftFocusModeKey,
   isAltShiftReopenTabKey, isAltTabStepKey, isBareSlashSearchKey, isConversationAbortable,
@@ -93,9 +93,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const rightOpen = store.getRightOpen()
       const rightMaximized = store.getRightMaximized()
       const scope = focusedPaneShortcutScope(store)
-      // Window chrome and read-only previews must never operate on a pane underneath them.
+      // Window controls must never operate on a pane underneath them.
       if (event.key === 'Escape' || isAltCloseTabKey(event)) {
-        const frame = targetEl?.closest('.helmx-modal-floating-frame, .helmx-modal-mini-frame, .helmx-modal-peek-frame')
+        const frame = targetEl?.closest('.helmx-modal-floating-frame')
         if (frame && (!scope || frame.querySelector('.workspace-pane-slot')?.getAttribute('data-pane-id') !== scope.id)) {
           store.navActions.clearEscAbortPrompt()
           return
@@ -219,10 +219,11 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       }
 
       if (isAltShiftActivityKey(event)) {
-        if (activeModal !== null || hasNonActivityOverlayDialogOpen()) return
+        if (activeModal?.kind === 'task-view') { consume(); store.navActions.setActiveModal(null); return }
+        if (activeModal !== null || hasBlockingActivityDialog()) return
         const claimed = dispatch({ action: 'toggle-activity' }, true).defaultPrevented
         consume()
-        if (!claimed) store.navActions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
+        if (!claimed) store.navActions.setActiveModal({ kind: 'task-view' })
         return
       }
 

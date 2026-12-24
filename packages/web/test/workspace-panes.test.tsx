@@ -81,6 +81,33 @@ describe('workspace pane ownership', () => {
     assert.equal(home.value, 'unsaved draft')
   })
 
+  test('moving a pane transfers a live draft to a pinned tab, reuses an existing tab and retires the empty group', async () => {
+    await mount()
+    await doAndSettle(() => panes.create([doc('home'), doc('other')]))
+    const group = currentGroup()
+    const key = `group:${group.id}`
+    const editor = q<HTMLInputElement>('.workspace-pane-slot [data-document="other"]')!
+    await actType(editor, 'draft in group')
+    veto = 'other'
+    await doAndSettle(() => store.actions.moveSplitPaneToTab(group.panes[1]!.id))
+    await waitForCondition(() => q('.screen-window-stage [data-document="other"]') === editor)
+    assert.equal(editor.value, 'draft in group')
+    assert.deepEqual(requests, [])
+    assert.deepEqual(store.getState().splitGroups[group.id]?.panes, [group.panes[0]])
+    const tabs = store.getWorkspaceTabs().strip
+    assert.equal(tabs.tabs.find((t) => t.key === tabs.activeKey)?.preview, false)
+    await doAndSettle(() => store.actions.activateWorkspaceTab(key))
+    const home = q('[data-document="home"]')!
+    await doAndSettle(() => store.actions.moveSplitPaneToTab(group.panes[0]!.id))
+    await waitForCondition(() => q('.screen-window-stage [data-document="home"]') === home)
+    const after = store.getWorkspaceTabs()
+    assert.equal(after.strip.tabs.length, tabs.tabs.length - 1)
+    assert.ok(!after.strip.tabs.some((t) => t.key === key))
+    assert.ok(!after.recentlyClosed.some((t) => t.key === key))
+    assert.equal(store.getState().splitGroups[group.id], undefined)
+    assert.deepEqual(requests, [])
+  })
+
   test('all visible conversations update, only the active pane is read and Alt+W removes that pane', async () => {
     await mount()
     await doAndSettle(() => panes.create([conv(1), conv(11), conv(111), conv(999)]))
@@ -117,21 +144,21 @@ describe('workspace pane ownership', () => {
     assert.equal(q<HTMLInputElement>('.workspace-pane-slot [data-document="b"]')?.value, 'pending')
   })
 
-  test('the same conversation opens full, switches to compact and expands on repeat without losing its draft', async () => {
+  test('the same conversation minimizes and reopens on repeat without losing its draft', async () => {
     await mount()
     await doAndSettle(() => panes.float(conv(1)))
     const composer = '.workspace-floating-page textarea[data-composer-draft-managed]'
     await waitForCondition(() => !!q(composer))
     const input = q<HTMLTextAreaElement>(composer)!
-    await actType(input, 'draft across modes')
-    await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Switch to compact mode"]')!)
-    await waitForCondition(() => !!q('.helmx-modal-mini-frame .mini-task'))
+    await actType(input, 'draft across minimization')
+    await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Minimize"]')!)
+    await waitForCondition(() => !!q('.helmx-modal-minimized-restore'))
     assert.equal(store.getState().readingPaneTarget, null)
-    assert.ok(store.getState().visiblePaneConversationIds.includes(1))
+    assert.ok(!store.getState().visiblePaneConversationIds.includes(1))
     await doAndSettle(() => panes.float(conv(1)))
     await waitForCondition(() => q(composer) === input)
     assert.equal(store.getState().floatingPages.length, 1)
-    assert.equal(input.value, 'draft across modes')
+    assert.equal(input.value, 'draft across minimization')
   })
 
   test('a floating editor returns to its original page after minimization without a second copy', async () => {
@@ -141,7 +168,6 @@ describe('workspace pane ownership', () => {
     await doAndSettle(() => panes.float(doc('home')))
     await waitForCondition(() => q('.workspace-floating-page [data-document="home"]') === home)
     assert.equal(document.querySelectorAll('[data-document="home"]').length, 1)
-    assert.equal(q('.workspace-floating-page button[aria-label="Switch to compact mode"]'), null)
     await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Minimize"]')!)
     await waitForCondition(() => !!q('.helmx-modal-minimized-restore'))
     assert.ok(q('.screen-window-stage [data-document="home"]') === home)

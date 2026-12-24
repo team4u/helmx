@@ -41,7 +41,7 @@ export const isViewerModal = (modal: ActiveModal): modal is ViewerModalSpec =>
     modal.kind === 'skill-preview')
 
 export const isTransientOverlayModal = (modal: ActiveModal): boolean =>
-  modal !== null && (modal.kind === 'command-palette' || modal.kind === 'shortcuts')
+  modal !== null && (modal.kind === 'task-view' || modal.kind === 'command-palette' || modal.kind === 'shortcuts')
 
 export function viewerModalKey(spec: ViewerModalSpec): string {
   switch (spec.kind) {
@@ -59,7 +59,7 @@ export function viewerModalKey(spec: ViewerModalSpec): string {
 export const viewerConversationId = (spec: ViewerModalSpec): number | undefined => modalConversationId(spec)
 
 export const isParkedViewerMode = (mode: ModalWindowMode): boolean =>
-  mode === 'docked' || mode === 'minimized' || mode === 'floating' || mode === 'mini'
+  mode === 'docked' || mode === 'minimized' || mode === 'floating'
 
 export function reconcileViewerPoolOnActiveModal(
   pool: ReadonlyArray<ViewerPoolItem>,

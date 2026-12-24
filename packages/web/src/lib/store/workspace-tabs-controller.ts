@@ -1396,10 +1396,39 @@ export class StoreWorkspaceTabsController {
     this.store.commitInternal({ splitGroups })
   }
 
+  moveSplitPaneToTab = (paneId: string): boolean => {
+    const primary = this.store.getPrimaryTarget()
+    if (this.disposed || !this.store.getAuthenticated() || primary.kind !== 'group') return false
+    const group = this.store.getStateInternal().splitGroups[primary.groupId]
+    const pane = group?.panes.find((item) => item.id === paneId)
+    if (!group || !pane) return false
+    const target = rightStageFrameAsResolvedTarget(pane.target)
+    if (!target || isWorkspaceTargetPruned(target, this.buildCatalog())) return false
+    const groupKey = this.tabKeyOf(primary)
+    const targetKey = this.tabKeyOf(target)
+    if (this.tabs.inFlight.primary.has(groupKey) || this.tabs.inFlight.primary.has(targetKey)) return false
+
+    // Transfer the reference in one render. Closing the editor here would discard its live draft.
+    return this.store.runInBatch(() => {
+      this.store.navActions.openTarget(target, { tabMode: 'pinned', history: group.panes.length === 1 ? 'replace' : 'push' })
+      const state = this.getState()
+      if (state.strip.activeKey !== targetKey) return false
+      const remaining = pruneSplitGroupPanes(group, (frame) => frame === pane.target)
+      if (remaining) this.updateSplitGroup(remaining)
+      else {
+        // The empty group must not enter the recently closed list or own a scene snapshot.
+        this.setWorkspaceTabs(detachWorkspaceTab(state, groupKey, this.buildCatalog(), this.tabs.dynamicMeta))
+        this.forgetTabRightStage(groupKey)
+      }
+      return true
+    })
+  }
+
   get publicActions() {
     return {
       createSplitGroup: this.createSplitGroup,
       updateSplitGroup: this.updateSplitGroup,
+      moveSplitPaneToTab: this.moveSplitPaneToTab,
       closeTarget: this.closeTarget,
       activateWorkspaceTab: this.activateTab,
       pinWorkspaceTab: this.pinTab,

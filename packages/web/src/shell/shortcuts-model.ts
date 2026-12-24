@@ -93,7 +93,7 @@ export const hasNonModelPickerDialogOpen = (allowRightStage = false): boolean =>
   hasVisibleOverlay(`[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)${allowRightStage ? ':not(.right-stage-overlay-dialog)' : ''}`)
 export const hasNonProfilePickerDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
 export const hasNonOutlinePopoverDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not([data-helmx-outline-popover="true"]):not(.right-stage-overlay-dialog)')
-export const hasNonActivityOverlayDialogOpen = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.helmx-tab-switcher):not(.right-stage-overlay-dialog)')
+export const hasBlockingActivityDialog = (): boolean => hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)')
 export const hasNonPlusMenuOverlayOpen = (): boolean => hasVisibleOverlay('[role="menu"]:not(.composer-plus-menu), [role="listbox"]')
 
 export function hasMultipleNewTopicProfiles(profiles: ReadonlyArray<Profile>, plugins: ReadonlyArray<PluginSummary> = []): boolean {

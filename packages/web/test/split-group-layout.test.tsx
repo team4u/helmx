@@ -18,7 +18,7 @@ const { createPortal } = await import('react-dom')
 
 type Layout = SplitGroupLayoutProps['layout']
 const samplePanes = [
-  { id: 'alpha', title: 'Alpha' },
+  { id: 'alpha', title: 'Alpha', canMoveToTab: true },
   { id: 'beta', title: 'Beta', statusTone: 'working' },
   { id: 'gamma', title: 'Gamma', icon: <span data-pane-icon /> },
 ] satisfies SplitGroupLayoutProps['panes']
@@ -57,6 +57,7 @@ async function mountGroup(initial: Partial<SplitGroupLayoutProps> = {}, options:
   const onRename = vi.fn()
   const onReplace = vi.fn<SplitGroupLayoutProps['onReplace']>()
   const onRemove = vi.fn<SplitGroupLayoutProps['onRemove']>()
+  const onMoveToTab = vi.fn<SplitGroupLayoutProps['onMoveToTab']>()
 
   function ControlledGroup() {
     const [panes, setPanes] = useState(initial.panes ?? samplePanes)
@@ -76,7 +77,7 @@ async function mountGroup(initial: Partial<SplitGroupLayoutProps> = {}, options:
           onSwap(a, b)
           setPanes((current) => current.map((pane) => pane.id === a ? current.find(({ id }) => id === b)! : pane.id === b ? current.find(({ id }) => id === a)! : pane))
         }}
-        onAdd={onAdd} onRename={onRename} onReplace={onReplace} onRemove={onRemove}
+        onAdd={onAdd} onRename={onRename} onReplace={onReplace} onRemove={onRemove} onMoveToTab={onMoveToTab}
         renderPane={(id, visible) => <PaneContent id={id} visible={visible} />}
       />
     )
@@ -87,7 +88,7 @@ async function mountGroup(initial: Partial<SplitGroupLayoutProps> = {}, options:
   const stage = mustQuery<HTMLElement>(host, '.split-group-stage')
   const resize = async (width: number, height = 800) => act(() => observer.trigger(width, height, observer.observed.indexOf(stage)))
   await resize(options.mobile ? 420 : 1200)
-  return { host, stage, resize, onLayout, onFocusPane, onMaximize, onRatios, onSwap, onAdd, onRename, onReplace, onRemove }
+  return { host, stage, resize, onLayout, onFocusPane, onMaximize, onRatios, onSwap, onAdd, onRename, onReplace, onRemove, onMoveToTab }
 }
 
 const pane = (host: HTMLElement, id: string) => mustQuery<HTMLElement>(host, `[data-pane-id="${id}"]`)
@@ -204,7 +205,7 @@ describe('split group interactions', () => {
 
   test('swaps from the dragged title or a primary-layout secondary title without taking page drops or action double-clicks', async () => {
     const onFloat = vi.fn<NonNullable<SplitGroupLayoutProps['onFloat']>>()
-    const { host, onSwap, onReplace, onRemove } = await mountGroup({ layout: 'primary', onFloat })
+    const { host, onSwap, onReplace, onRemove, onMoveToTab } = await mountGroup({ layout: 'primary', onFloat })
     const alpha = content(host, 'alpha')
     const beta = content(host, 'beta')
     const data = new DataTransfer()
@@ -232,11 +233,12 @@ describe('split group interactions', () => {
     await actDoubleClick(titlebar(host, 'gamma'))
     assert.deepEqual(onSwap.mock.lastCall, ['beta', 'gamma'])
     const menu = button(pane(host, 'alpha'), 'Pane actions')
-    for (const action of ['Replace pane', 'Open in floating window', 'Remove pane']) {
+    for (const action of ['Replace pane', 'Move to standalone tab', 'Open in floating window', 'Remove pane']) {
       await openMenuAndClick(menu, action)
       await waitForCondition(() => document.activeElement === menu && menu.getAttribute('aria-expanded') === 'false')
     }
     assert.deepEqual(onReplace.mock.calls, [['alpha']])
+    assert.deepEqual(onMoveToTab.mock.calls, [['alpha']])
     assert.deepEqual(onFloat.mock.calls, [['alpha']])
     assert.deepEqual(onRemove.mock.calls, [['alpha']])
   })

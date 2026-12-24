@@ -1,0 +1,167 @@
+@layer host-components {
+  .helmx-modal.task-view {
+    --task-card-bg: var(--bg-elevated);
+    --task-card-border: var(--border);
+    container-type: inline-size;
+  }
+  @media (min-width: 681px) {
+    .helmx-modal.task-view { max-width: 1100px; height: min(82dvh, calc(var(--helmx-window-height) - 48px)); }
+  }
+
+  .task-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-width: 0; }
+  .task-toolbar > .search-box { flex: 1 1 112px; min-width: 0; max-width: 320px; margin-inline-end: auto; }
+  .task-toolbar > button { flex: none; }
+
+  .task-view-body { padding: 0; gap: 0; overflow: clip; }
+  .task-view-items {
+    flex: 1; min-width: 0; min-height: 0;
+    padding: 4px 16px max(16px, env(safe-area-inset-bottom));
+    overflow: hidden auto; overscroll-behavior: contain; scroll-padding-top: 40px;
+    background: var(--bg-subtle);
+  }
+  .task-view-items > section + section { margin-top: 16px; }
+  .task-view-items > .empty-state { min-height: 100%; }
+  .task-section-heading {
+    position: sticky; top: -4px; z-index: var(--z-sticky);
+    display: flex; align-items: center; gap: 8px; min-height: 36px; padding-block: 4px;
+    background: var(--bg-subtle);
+  }
+  .task-section-heading > h3 {
+    min-width: 0; margin: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 13px; font-weight: 600; color: var(--fg-secondary);
+  }
+  .task-section-heading > span { flex: none; font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+  .task-section-heading > button:first-of-type { margin-inline-start: auto; }
+  .task-section-heading > button { min-width: 0; }
+
+  .task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .task-card {
+    --task-reserve: 0px;
+    position: relative; min-width: 0; display: flex; align-items: center;
+    border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--task-card-bg);
+  }
+  .task-open {
+    flex: 1; min-width: 0; min-height: 46px; margin: 0; padding: 6px max(10px, var(--task-reserve)) 6px 10px;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'title title' 'detail source';
+    align-items: center; gap: 1px 8px;
+    border: 0; border-radius: inherit; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  }
+  .task-open:disabled { cursor: not-allowed; }
+  /* 焦点环委托：整卡按钮自身不出环，由 article.task-card:has() 画卡片级焦点（见下） */
+  .task-open:focus-visible { outline: none; box-shadow: none; }
+  .task-title {
+    grid-area: title; display: flex; align-items: center; gap: 6px; flex: none; min-width: 0; min-height: 20px;
+    font-size: 13px; line-height: 1.4; color: var(--fg);
+  }
+  .task-title > svg { flex: none; color: var(--fg-secondary); }
+  .task-title > strong { flex: 0 1 auto; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .task-title > small { order: 1; max-width: 35%; min-width: 0; overflow-x: clip; text-overflow: ellipsis; margin-left: auto; font-size: 11.5px; color: var(--fg-muted); white-space: nowrap; }
+  .task-title > .helmx-status-light { order: 2; flex: none; }
+  .task-title:not(:has(> small)) > .helmx-status-light { margin-left: auto; }
+  .task-title:has(> svg) ~ .task-detail { padding-left: 21px; }
+  .task-detail {
+    grid-area: detail; display: block; min-width: 0;
+    overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 12px; line-height: 1.45; color: var(--fg-secondary);
+  }
+  .task-summary { display: none; }
+  .task-source {
+    grid-area: source; justify-self: end; max-width: min(160px, 30cqi); text-align: right;
+    display: block; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 11.5px; line-height: 1.4; color: var(--fg-muted);
+  }
+
+  /* 右上角操作与文字共享同一份留白，避免长标题延伸到按钮下方。 */
+  .task-card:has(.task-actions > :first-child) { --task-reserve: 40px; }
+  .task-card:has(.task-actions > :nth-child(2)) { --task-reserve: 70px; }
+  .task-card:has(.task-actions > :nth-child(3)) { --task-reserve: 100px; }
+  .task-card:has(.task-actions > :nth-child(4)) { --task-reserve: 130px; }
+  .task-actions, .task-selection {
+    position: absolute; inset-inline-end: 6px; top: 50%; transform: translateY(-50%);
+    display: flex; align-items: center; gap: 2px;
+  }
+  .task-actions:empty { display: none; }
+  .task-card:has(.task-selection) { --task-reserve: 34px; }
+  .task-selection {
+    justify-content: center; width: 20px; height: 20px; pointer-events: none;
+    background: var(--accent); color: var(--fg-on-solid); border-radius: var(--radius-xs);
+  }
+  .task-card[data-active='true'] { --task-card-border: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+  .task-card[data-selected='true'] { --task-card-bg: var(--accent-bg); --task-card-border: var(--accent); }
+  .task-card:is([data-active='true'], [data-selected='true'])::after {
+    content: ''; position: absolute; inset: 6px auto 6px 0; width: 2px; background: var(--accent); pointer-events: none;
+  }
+  .task-card:has(.task-open:disabled) { opacity: 0.55; }
+  .task-card:has(.task-open[aria-pressed]):not(:has(.task-selection)) { --task-reserve: 34px; }
+  .task-card:has(.task-open[aria-pressed]):not(:has(.task-selection))::before {
+    content: ''; position: absolute; inset-inline-end: 6px; top: 50%; transform: translateY(-50%);
+    width: 20px; height: 20px; border: 1px solid var(--border-strong); border-radius: var(--radius-xs); pointer-events: none;
+  }
+  .task-card:has(.task-open:focus-visible) { box-shadow: inset 0 0 0 1px var(--border-focus); }
+
+  @media (hover: hover) and (pointer: fine) {
+    .task-card:hover:where(:not([data-selected='true'])) { --task-card-bg: var(--bg-hover); }
+    .task-card:not(:hover, :focus-within, :has(.task-actions [aria-expanded='true'])) > .task-actions {
+      opacity: 0; pointer-events: none;
+    }
+  }
+  @media (max-width: 680px) {
+    .task-actions .task-float { display: none; }
+    .task-card:has(.task-float):has(.task-actions > :nth-child(4)) { --task-reserve: 100px; }
+  }
+
+  @container (max-width: 680px) {
+    .task-toolbar > .search-box { max-width: none; }
+    .task-view-items { padding-inline: 12px; }
+    .task-source { max-width: 24cqi; }
+  }
+  @container (max-width: 420px) {
+    .task-open { padding-inline-start: 7px; column-gap: 4px; }
+    .task-title { gap: 4px; }
+    .task-title > small { max-width: 28%; }
+    .task-title:has(> svg) ~ .task-detail { padding-left: 19px; }
+    .task-source { max-width: 20cqi; }
+  }
+
+  @container (min-width: 0px) {
+    .task-view-items[data-layout='grid'] .task-grid {
+      display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 360px));
+      grid-auto-rows: clamp(160px, 18cqi, 200px);
+    }
+    .task-view-items[data-layout='grid'] .task-card {
+      border-color: var(--task-card-border); border-radius: var(--radius-md); align-items: stretch;
+    }
+    .task-view-items[data-layout='grid'] .task-card::after { display: none; }
+    .task-view-items[data-layout='grid'] .task-open {
+      display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-height: 0; padding: 12px;
+    }
+    .task-view-items[data-layout='grid'] .task-title { padding-inline-end: max(0px, calc(var(--task-reserve) - 12px)); }
+    .task-view-items[data-layout='grid'] :is(.task-actions, .task-selection),
+    .task-view-items[data-layout='grid'] .task-card:has(.task-open[aria-pressed])::before { top: 22px; }
+    .task-view-items[data-layout='grid'] .task-detail { padding-inline-start: 0; }
+    .task-view-items[data-layout='grid'] .task-card:has(.task-actions > :nth-child(3)) small { max-width: 23%; }
+    .task-view-items[data-layout='grid'] .task-summary {
+      display: block; flex: 1 1 0; min-width: 0; min-height: 0; overflow: clip;
+      padding: 8px 10px; background: var(--bg-subtle); border-radius: var(--radius-sm);
+    }
+    .task-members { display: grid; gap: 2px; min-width: 0; }
+    .task-members > span {
+      min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 12px; line-height: 1.45; color: var(--fg-secondary);
+    }
+    .task-members .helmx-status-light { margin-inline-end: 4px; }
+    .task-view-items[data-layout='grid'] .task-source { flex: none; max-width: 100%; text-align: start; margin-top: auto; }
+    .task-view-items[data-layout='grid'] .task-card:has(.task-open:focus-visible) {
+      border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .task-view-items[data-layout='grid'] .task-card:not(:hover, :focus-within, :has(.task-actions [aria-expanded='true'])):has(.task-actions) .task-title { padding-inline-end: 0; }
+    }
+  }
+  @container (max-width: 519px) {
+    .task-view-items[data-layout='grid'] .task-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @container (min-width: 892px) {
+    .task-view-items[data-layout='grid'] .task-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+}
