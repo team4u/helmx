@@ -147,11 +147,6 @@ export function PaneTargetMenuItems({ actions, target, onAction }: { actions: Pa
       {actions.canFloat && <DropdownMenuItem icon="external-link" onSelect={() => onAction(() => actions.float(target))}>
         {paneLabel(locale, 'float')}
       </DropdownMenuItem>}
-      {actions.canFloat && actions.canMini(target) && (
-        <DropdownMenuItem icon="minimize-2" onSelect={() => onAction(() => actions.float(target, true))}>
-          {paneLabel(locale, 'mini')}
-        </DropdownMenuItem>
-      )}
     </>
   )
 }

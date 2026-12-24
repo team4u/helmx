@@ -117,6 +117,23 @@ describe('workspace pane ownership', () => {
     assert.equal(q<HTMLInputElement>('.workspace-pane-slot [data-document="b"]')?.value, 'pending')
   })
 
+  test('the same conversation opens full, switches to compact and expands on repeat without losing its draft', async () => {
+    await mount()
+    await doAndSettle(() => panes.float(conv(1)))
+    const composer = '.workspace-floating-page textarea[data-composer-draft-managed]'
+    await waitForCondition(() => !!q(composer))
+    const input = q<HTMLTextAreaElement>(composer)!
+    await actType(input, 'draft across modes')
+    await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Switch to compact mode"]')!)
+    await waitForCondition(() => !!q('.helmx-modal-mini-frame .mini-task'))
+    assert.equal(store.getState().readingPaneTarget, null)
+    assert.ok(store.getState().visiblePaneConversationIds.includes(1))
+    await doAndSettle(() => panes.float(conv(1)))
+    await waitForCondition(() => q(composer) === input)
+    assert.equal(store.getState().floatingPages.length, 1)
+    assert.equal(input.value, 'draft across modes')
+  })
+
   test('a floating editor returns to its original page after minimization without a second copy', async () => {
     await mount()
     const home = q<HTMLInputElement>('[data-document="home"]')!
@@ -124,6 +141,7 @@ describe('workspace pane ownership', () => {
     await doAndSettle(() => panes.float(doc('home')))
     await waitForCondition(() => q('.workspace-floating-page [data-document="home"]') === home)
     assert.equal(document.querySelectorAll('[data-document="home"]').length, 1)
+    assert.equal(q('.workspace-floating-page button[aria-label="Switch to compact mode"]'), null)
     await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Minimize"]')!)
     await waitForCondition(() => !!q('.helmx-modal-minimized-restore'))
     assert.ok(q('.screen-window-stage [data-document="home"]') === home)

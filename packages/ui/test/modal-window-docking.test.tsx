@@ -254,7 +254,7 @@ test('ModalDialog dockable: mobile shelf restore, focus lifecycle, and KeepAlive
 })
 
 const FLOAT = 'button[aria-label="Open floating window"]'
-const MINI = 'button[aria-label="Open compact window"]'
+const MINI = 'button[aria-label="Switch to compact mode"]'
 const FLOAT_FRAME = '.helmx-modal-floating-frame'
 const MINI_FRAME = '.helmx-modal-mini-frame'
 const PEEK_FRAME = '.helmx-modal-peek-frame'
@@ -337,6 +337,18 @@ test('floating windows preserve input focus, drag and resize, maximize in place,
   })
 })
 
+test('a minimized compact view restores to its floating editor if the preview capability disappears', () => {
+  const registry = new ModalWindowRegistry()
+  const meta = { title: 'Task', titleText: 'Task', onClose: noop, allowDock: false }
+  registry.register('task', { ...meta, hasMiniContent: true }, 'floating')
+  registry.setMode('task', 'mini')
+  registry.setMode('task', 'minimized')
+  registry.updateMeta('task', meta)
+  assert.equal(registry.getEntry('task')?.mode, 'minimized')
+  registry.restore('task')
+  assert.equal(registry.getEntry('task')?.mode, 'floating')
+})
+
 test('shelf hover reuses the reading surface and compact windows snap, coexist and retain the full view', async () => {
   const reg = new ModalWindowRegistry()
   const render = (hidden = false) => (
@@ -388,18 +400,27 @@ test('shelf hover reuses the reading surface and compact windows snap, coexist a
     try {
       const readerPeek = await hover('reader')
       assert.ok(readerPeek.querySelector('#reader-inc') === reader)
-      await actClick(mustQuery(readerPeek, FLOAT))
+      await actClick(mustQuery(readerPeek, '.helmx-modal-preview-open'))
       const livePeek = await hover('live')
       assert.equal(livePeek.querySelector('#live-compact')?.textContent, 'Live output')
       assert.equal(livePeek.querySelector<HTMLElement>('.helmx-modal-main-content')?.style.display, 'none')
-      await actClick(mustQuery(livePeek, MINI))
+      assert.ok(!livePeek.querySelector(MINI))
+      await actClick(mustQuery(livePeek, '.helmx-modal-preview-open'))
+      assert.equal(reg.getEntry('live')?.mode, 'floating')
+      assert.equal(reg.getEntry('reader')?.mode, 'minimized')
+      await actClick(mustQuery(document, `${FLOAT_FRAME} ${MINI}`))
     } finally {
       vi.useRealTimers()
     }
-    assert.equal(reg.getEntry('reader')?.mode, 'floating')
     assert.equal(reg.getEntry('other-mini')?.mode, 'minimized')
+    await dragWindow(mustQuery(document, `${MINI_FRAME} .helmx-modal-compact-header`), [300, 80], [300, window.innerHeight - 1])
+    assert.equal(reg.getEntry('live')?.mode, 'minimized')
+    await actClick(mustQuery(document, '[data-modal-restore-id="live"]'))
+    assert.equal(reg.getEntry('live')?.mode, 'mini')
+    await actClick(mustQuery(document, '[data-modal-restore-id="reader"]'))
+    assert.equal(reg.getEntry('reader')?.mode, 'floating')
     const mini = mustQuery<HTMLElement>(document, MINI_FRAME)
-    const miniBody = mustQuery(mini, '.helmx-modal-mini-open')
+    const miniBody = mustQuery(mini, '.helmx-modal-preview-open')
     await dragWindow(miniBody, [window.innerWidth - 80, window.innerHeight - 100], [80, 50])
     assert.equal(reg.getEntry('live')?.miniCorner, 'top-left')
     await actClick(miniBody, { detail: 1 })

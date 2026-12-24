@@ -10,6 +10,7 @@ import { annotateRightStageFrame, rightStageFrameKey, type RightStageFrame } fro
 import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
 import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
+import { supportsMiniTask } from './mini-task-model.js'
 import { MiniTaskContent } from './MiniTaskContent.js'
 import { PageFrame, FloatedPageNotice } from './PageFrame.js'
 import { PanePicker } from './PanePicker.js'
@@ -35,7 +36,7 @@ function usePaneLabels(panes: readonly SplitPane[], workspace: PaneWorkspace) {
   })
   return panes.map((pane, idx) => {
     const item = items[idx]!
-    return { id: pane.id, canMini: workspace.paneActions.canMini(pane.target), title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
+    return { id: pane.id, title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
   })
 }
 
@@ -115,7 +116,6 @@ function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneW
     onAdd={() => paneActions.pick([], group.id)} onReplace={(id) => paneActions.pick([], group.id, id)}
     onRename={() => setRenameId(group.id)} onRemove={(id) => { void change(group.id, [], id) }}
     onFloat={paneActions.canFloat ? (id) => paneActions.float(item(id).target) : undefined}
-    onMini={paneActions.canFloat ? (id) => paneActions.float(item(id).target, true) : undefined}
     renderPane={(id, visible) => <PaneSlot pane={item(id)} visible={visible} />}
   />
 }
@@ -151,16 +151,18 @@ function PagePreview({ target, title }: { target: RightStageFrame; title: string
 function FloatingPage({ page, title, icon, statusTone, workspace }: {
   page: PaneWorkspace['windows'][number]; title: string; icon?: ReactNode; statusTone?: StatusLightTone; workspace: PaneWorkspace
 }) {
-  const { paneActions, setMode, closeWindow, focusMode } = workspace
+  const { setMode, closeWindow, focusMode } = workspace
+  const { screens } = useGroupedUi()
+  const supportsCompact = supportsMiniTask(page.target, screens)
   const { peek } = useModalWindowSnapshot()
-  const preview = page.mode === 'minimized' && peek?.id === page.id && !paneActions.canMini(page.target)
+  const preview = page.mode === 'minimized' && peek?.id === page.id && !supportsCompact
   const modeChanged = useCallback((mode: ModalWindowMode) => setMode(page.id, mode), [page.id, setMode])
   const close = useStableCallback(() => { void closeWindow(page) })
   return <ModalDialog open windowId={page.id} title={title} icon={icon} windowStatusTone={statusTone} dockable allowDock={false} size="lg" flushBody
     onWindowActivate={() => workspace.focus(page.id)}
     className="workspace-floating-page" bodyClassName="workspace-floating-body" onClose={close}
-    defaultWindowMode={page.mode === 'mini' ? 'mini' : 'floating'} onWindowModeChange={modeChanged}
-    miniContent={paneActions.canMini(page.target) ? <MiniTaskContent target={page.target} /> : undefined}>
+    defaultWindowMode="floating" onWindowModeChange={modeChanged}
+    miniContent={supportsCompact ? <MiniTaskContent target={page.target} /> : undefined}>
     {preview ? <PagePreview target={page.target} title={title} /> : (
       <PaneSlot pane={page} visible={!focusMode && page.mode !== 'mini' && page.mode !== 'minimized'} />
     )}

@@ -27,7 +27,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 
 | 指南 | 覆盖内容 |
 | --- | --- |
-| [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、分屏组、悬浮窗、实时小窗与底栏速览、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、工具详情、文件与 Diff 预览、大纲、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
+| [日常对话与工作台体验](guides/daily-conversation.md) | 移动端新建会话与笔记、标签页与输入工具、分屏组、悬浮窗、精简模式与底栏速览、插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、工具详情、文件与 Diff 预览、大纲、图片/图表灯箱、目录浏览、`Mod+K` 拼音/工作区检索与 `Alt+P` 预览 |
 | [全键盘操作指南](guides/keyboard-first.md) | `F6` 焦点区域循环与高亮、侧栏整理/方向键漫游、标签切换与找回、`Alt+Shift+F` 专注模式、`Esc` 分层退出、弹窗与抽屉焦点闭环、「当前视图」裸键与终端逃生舱 |
 | [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现与父目录继承、`@` 点名协作与 `/handoff` 目标交接、`MEMORY.md` 与每日 Dream 整理 |
 | [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片（状态、刷新、表格图表联动、`validate_spec`）、Mermaid 与 `plugin-dev` 微应用 |

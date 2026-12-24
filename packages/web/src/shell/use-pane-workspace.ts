@@ -7,7 +7,6 @@ import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-
 import { newPaneId, type SplitGroup, type SplitPane } from '../lib/split-group-model.js'
 import { useFocusMode, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePrimaryTarget, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { supportsMiniTask } from './mini-task-model.js'
 import { isPaneTarget, type PaneActions } from './pane-actions.js'
 import type { PaneHost, PanePlacement } from './pane-host.js'
 import { changeMembers, PaneEditors, paneObjectKey } from './pane-operations.js'
@@ -84,19 +83,17 @@ export function usePaneWorkspace() {
   const releaseFocus = useCallback(() => setInteracting(undefined), [])
   useIsomorphicLayoutEffect(() => { releaseFocus() }, [primary.kind === 'group' ? primary.groupId : primary.kind, focusMode, releaseFocus])
 
-  const canMini = useCallback((target: RightStageFrame) => supportsMiniTask(target, screens), [screens])
-  const float = useStableCallback((target: RightStageFrame, mini = false) => {
+  const float = useStableCallback((target: RightStageFrame) => {
     if (!canFloat || !isPaneTarget(target)) return
     const existing = store.getState().floatingPages.find((w) => keyOf(w.target) === keyOf(target))
-    const mode = mini && canMini(target) ? 'mini' : 'floating'
     if (existing) {
       setWindows((all) => all.map((win) => win.id === existing.id ? { ...win, target } : win))
-      registry?.setMode(existing.id, mode)
-      if (mode === 'floating') focus(existing.id)
+      registry?.setMode(existing.id, 'floating')
+      focus(existing.id)
       return
     }
     const id = `float:${newPaneId()}`
-    setWindows((list) => [...list, { id, mode, target }])
+    setWindows((list) => [...list, { id, mode: 'floating', target }])
   })
   const returnToPage = useStableCallback((key: string) => {
     const win = windows.find((w) => keyOf(w.target) === key)
@@ -155,8 +152,8 @@ export function usePaneWorkspace() {
     pick: (initial, groupId, replacePaneId) => setPicker({ initial, groupId, replacePaneId }),
     groups: openGroups.map(({ id, title }) => ({ id, title })),
     add: (id, target) => { void change(id, [target]); actions.activateWorkspaceTab(`group:${id}`) },
-    canFloat, float, canMini,
-  }), [actions, openGroups, change, canFloat, float, canMini])
+    canFloat, float,
+  }), [actions, openGroups, change, canFloat, float])
   const confirmPick = useStableCallback((targets: readonly RightStageFrame[]) => {
     if (picker?.groupId) void change(picker.groupId, targets, picker.replacePaneId)
     else paneActions.create(targets)

@@ -67,7 +67,7 @@ export interface ModalDialogProps {
   defaultWindowMode?: ModalWindowRestoreMode
   onWindowActivate?: () => void
   onWindowModeChange?: (mode: ModalWindowMode) => void
-  /** A compact rendering for the mini window and shelf preview. */
+  /** Enables compact mode in the floating title bar. Shelf previews reuse the same read-only summary. */
   miniContent?: ReactNode
   flushBody?: boolean
   headerActions?: ReactNode
@@ -267,6 +267,7 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenO
 }
 
 // The frame owns window geometry even when a consumer styles its centered dialog size.
+const FIT_COMPACT_FRAME: CSSProperties = { width: '100%', height: 'auto', maxWidth: 'none', maxHeight: '100%' }
 const FIT_WINDOW_FRAME: CSSProperties = { width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none' }
 
 const RESIZE_EDGES = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const
@@ -443,12 +444,8 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     if (isFloating) registry?.setFloatingMaximized(windowId, !maximized)
     else requestMode(maximized ? 'modal' : 'fullscreen')
   }
-  const floatButton = (size: 'sm' | 'xs') => (
-    <IconButton icon="layout" size={size} label={t(uiCopy.floatWindow)} disabled={closeDisabled} onMouseDown={keepPointerFocus} onClick={() => requestMode('floating')} />
-  )
-  const miniButton = (size: 'sm' | 'xs') => (
-    <IconButton icon="square" size={size} label={t(uiCopy.miniWindow)} disabled={closeDisabled} onMouseDown={keepPointerFocus} onClick={() => requestMode('mini')} />
-  )
+  const titleLabel = props['aria-label'] || resolvedTitleText || t(uiCopy.restoreWindow)
+  const expandLabel = `${t(uiCopy.expandWindow)}: ${titleLabel}`
   const minimizeButton = (size: 'sm' | 'xs') => (
     <IconButton icon="minus" size={size} label={t(uiCopy.minimizeWindow)} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={() => requestMode('minimized')} />
   )
@@ -457,14 +454,20 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   )
   const windowControls = canMinimize || canDock || showFullscreenToggle ? (
     <span className="helmx-modal-window-controls">
+      {isFloating && hasMiniContent && (
+        <IconButton icon="picture-in-picture-2" size="sm" label={t(uiCopy.compactWindow)} disabled={closeDisabled}
+          onMouseDown={keepPointerFocus} onClick={() => requestMode('mini')} />
+      )}
       {canMinimize && minimizeButton('sm')}
       {canDock && (
         <IconButton icon="panel-right" size="sm" variant={isDocked ? 'secondary' : 'ghost'} aria-pressed={isDocked}
           label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)} disabled={closeDisabled}
           onClick={() => requestMode(isDocked ? 'modal' : 'docked')} />
       )}
-      {canFloat && !isFloating && floatButton('sm')}
-      {canFloat && hasMiniContent && miniButton('sm')}
+      {canFloat && !isFloating && (
+        <IconButton icon="external-link" size="sm" label={t(uiCopy.floatWindow)} disabled={closeDisabled}
+          onMouseDown={keepPointerFocus} onClick={() => requestMode('floating')} />
+      )}
       {showFullscreenToggle && (
         <IconButton icon={maximized ? 'minimize-2' : 'maximize-2'} size="sm" variant={maximized ? 'secondary' : 'ghost'} aria-pressed={maximized}
           label={maximized ? t(isFloating ? uiCopy.restoreWindow : uiCopy.exitFullscreen) : t(isFloating ? uiCopy.maximizeWindow : uiCopy.enterFullscreen)}
@@ -475,7 +478,6 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const contentSizeClass = isDocked ? 'helmx-modal-docked' : isEffectiveFullscreen ? 'helmx-modal-fullscreen' : SIZE_CLASS[size]
   const contentProps = modalContentProps(props, contentSizeClass, contentRef, isModalSurface)
   const className = contentProps.className
-  const titleLabel = props['aria-label'] || resolvedTitleText || t(uiCopy.restoreWindow)
   const useCompactBody = isMini || (peek !== null && hasMiniContent)
   const shell = (
     <>
@@ -483,23 +485,22 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
         <div className="helmx-modal-compact-header" data-mini-drag={isMini || undefined}>
           <span className="truncate">{titleLabel}</span>
           <span className="helmx-modal-window-controls">
-            {floatButton('xs')}
-            {isMini ? minimizeButton('xs') : hasMiniContent && miniButton('xs')}
+            {isMini && minimizeButton('xs')}
             {closeButton('xs')}
           </span>
         </div>
       )}
       <Activity mode={hidden || useCompactBody ? 'hidden' : 'visible'}>
-        <div className="helmx-modal-main-content">
+        <div className="helmx-modal-main-content" inert={peek !== null || undefined}>
           <ModalDialogShell props={props} closeLabel={closeLabel} windowControls={windowControls} closeNode={closeButton('sm')} />
         </div>
       </Activity>
-      {useCompactBody && <div className="helmx-modal-compact-body" inert={isMini || undefined}>{miniContent}</div>}
-      {isMini && (
-        <button type="button" data-mini-drag className="helmx-modal-mini-open" disabled={closeDisabled} aria-label={`${t(uiCopy.floatWindow)}: ${titleLabel}`}
+      {useCompactBody && <div className="helmx-modal-compact-body" inert>{miniContent}</div>}
+      {(isMini || peek) && (
+        <button type="button" data-mini-drag={isMini || undefined} className="helmx-modal-preview-open" disabled={closeDisabled} aria-label={expandLabel} title={t(uiCopy.expandWindow)}
           onMouseDown={keepPointerFocus} onClick={(event) => {
             const dragged = geometry.consumeDragClick()
-            if (event.detail === 0 || !dragged) requestMode('floating')
+            if (peek || event.detail === 0 || !dragged) requestMode('floating')
           }} />
       )}
       {isFloating && !maximized && RESIZE_EDGES.map((edge) => <div key={edge} data-window-resize={edge} aria-hidden="true" />)}
@@ -557,7 +558,8 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                 </DialogContent>
               ) : (
                 <div ref={attachContent} className={className} role="complementary" tabIndex={-1} aria-label={peek ? `${t(uiCopy.peekWindow)}: ${titleLabel}` : titleLabel}
-                  style={geometry.rect ? FIT_WINDOW_FRAME : undefined}
+                  style={useCompactBody ? FIT_COMPACT_FRAME : geometry.rect ? FIT_WINDOW_FRAME : undefined}
+                  data-anchor-bottom={Boolean(peek || (isMini && entry?.miniCorner.startsWith('bottom'))) || undefined}
                   data-window-mode={effectiveMode} data-dragging={geometry.dragging || undefined} data-drop-to-shelf={geometry.dropping || undefined}
                 >
                   {shellHost === null && shell}

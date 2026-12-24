@@ -31,7 +31,6 @@ const terminalUi: PluginUiContribution[] = [{
 const makePaneActions = () => ({
   create: vi.fn(), pick: vi.fn(), float: vi.fn(), add: vi.fn(),
   canFloat: true,
-  canMini: (target: RightStageFrame) => target.kind === 'conversation',
   groups: [{ id: 'existing', title: 'Morning review' }],
 })
 
@@ -112,11 +111,11 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
       await actClick(menuItem('Add to Morning review'))
       assert.deepEqual(actions.add.mock.calls, [['existing', conversation(2)]])
       await openTabContext(tab(2))
-      await actClick(menuItem('Open in live mini window'))
-      assert.deepEqual(actions.float.mock.calls, [[conversation(2), true]])
-      await openTabContext(tab(2))
+      const windowActions = [...document.querySelectorAll('[role="menuitem"]')]
+        .map((item) => item.textContent?.trim()).filter((label) => label?.startsWith('Open in ') && label.endsWith('window'))
+      assert.deepEqual(windowActions, ['Open in floating window'])
       await actClick(menuItem('Open in floating window'))
-      assert.deepEqual(actions.float.mock.calls.at(-1), [conversation(2)])
+      assert.deepEqual(actions.float.mock.calls, [[conversation(2)]])
       await openTabContext(tab(2))
       await actClick(menuItem('Tile multiple tabs…'))
       assert.deepEqual(actions.pick.mock.calls, [[[conversation(2)]]])
@@ -180,7 +179,6 @@ test('the split opener and command palette both offer pane actions with the curr
       assert.deepEqual(actions.pick.mock.calls, [[[conversation(1)]]])
       await act(async () => { store.actions.openFilePreview({ conversationId: 1, path: file.path, startLine: file.startLine, mode: 'pinned' }) })
       await openMenu(mustQuery(document, 'button[aria-label="Open menu"]'))
-      assert.ok(![...document.querySelectorAll('[role="menuitem"]')].some((item) => item.textContent?.trim() === 'Open in live mini window'))
       await actClick(menuItem('Open in floating window'))
       assert.deepEqual(actions.float.mock.calls, [[file]])
 

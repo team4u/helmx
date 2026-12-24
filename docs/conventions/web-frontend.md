@@ -77,7 +77,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 - **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`；与内联 `RightStageShell` 保持双向互斥——切入内联右侧舞台时自动取消侧边停靠，点击侧边停靠时收起 `rightStack`）；
 - **悬浮窗（`floating`）**。复用 `ModalDialog` 和 `ModalWindowRegistry`，桌面端允许移动、缩放、最大化和拖到底栏。窗口没有遮罩，不占右侧停靠位。
-- **实时小窗（`mini`）与速览**。`miniContent` 提供轻量任务内容。悬停最小化条目时复用同一预览，离开后收起。完整悬浮窗和小窗各有一个可见位置，替换时将原窗口最小化。
+- **精简模式（`mini`）与速览**。所有页面入口统一使用「在悬浮窗中打开」。仅有 `miniContent` 的完整悬浮窗显示精简按钮。精简模式与悬停速览共用只读内容，点击正文展开完整悬浮窗。完整和精简模式各可显示一个窗口，切换时自动最小化原有同模式窗口。
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 

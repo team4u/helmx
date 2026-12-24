@@ -78,7 +78,7 @@ export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDis
     }
   }, [mode, registry, entry, maximized, rect])
 
-  const isShelfDrop = (y: number): boolean => mode === 'floating' && !closeDisabled && y >= window.innerHeight - SHELF_DROP_HEIGHT
+  const isShelfDrop = (y: number): boolean => (mode === 'floating' || mode === 'mini') && !closeDisabled && y >= window.innerHeight - SHELF_DROP_HEIGHT
 
   const nextDragRect = (event: PointerEvent, current: WindowGesture): WindowRect => {
     const available = readWindowBounds(top, hasShelf)
