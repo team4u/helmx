@@ -152,7 +152,7 @@ export function createStoreNavActions(
 
   const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source, onPromote }: PreviewOpenIntent): void => {
     const nav = store.getNavSlice()
-    if (mode === undefined) {
+    if (mode === undefined || nav.primaryTarget.kind === 'group') {
       if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
         const active = source?.isConnected ? source : document.activeElement
         store.previews.origin = active instanceof HTMLElement && active !== document.body ? active : null
@@ -377,6 +377,7 @@ export function createStoreNavActions(
         store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.targetNotReady'), body: typeof target === 'string' ? target : store.ttInternal('shell.nav.invalidTarget') })
         return
       }
+      if (opts?.split && store.getPrimaryTarget().kind === 'group') return
       if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
       // `highlightEntryId` is sugar for the conversation entry anchor so every highlight jump also lands in the shareable hash.
       const anchored: ResolvedTarget = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { ...resolved, entryId: opts.highlightEntryId } : resolved
@@ -401,13 +402,17 @@ export function createStoreNavActions(
       }
 
       const screens = store.getGroupedUi().screens
+      if (anchored.kind === 'group') {
+        store.pendingHistoryMode = null
+        return
+      }
       if (isDuplicateOfPrimaryTarget(anchored, nav.primaryTarget, screens)) {
         const anchor = highlightedEntry ? { target: anchored, highlightedEntry } : undefined
         if (anchored.kind === 'screen' && !isSameResolvedTarget(anchored, nav.primaryTarget)) {
           tabs.openPrimary(anchored, { ...(opts.focus === false ? { focus: false } : {}) })
         }
         const current = store.getNavSlice()
-        if (resolvedReplace) {
+        if (resolvedReplace && resolvedReplace.kind !== 'group') {
           const replaceKey = rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
           const withoutFrom = tabs.isRightTabDirty(replaceKey) ? current.rightStage : closeRightStageTab(current.rightStage, replaceKey)
           if (withoutFrom !== current.rightStage) {
@@ -421,7 +426,7 @@ export function createStoreNavActions(
       }
 
       const frame = annotateRightStageFrame<RightStageFrame>(anchored, screens)
-      const replaceKey = resolvedReplace === undefined
+      const replaceKey = resolvedReplace === undefined || resolvedReplace.kind === 'group'
         ? undefined
         : (() => {
             const annotated = annotateRightStageFrame(resolvedReplace, screens)
@@ -518,6 +523,7 @@ export function createStoreNavActions(
       tabs.openPrimary(restored.target, {
         placement: { stage: restored.rightStage, collapsed: restored.rightCollapsed, maximized: restored.rightMaximized },
         rightLocked: restored.rightLocked,
+        suspendedLockedRight: restored.suspendedLockedRight,
       })
     },
 
