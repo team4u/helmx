@@ -10,6 +10,14 @@
     overflow: hidden;
   }
 
+  .split-group-layout > .helmx-tab-strip { flex: none; }
+
+  .split-group-layout[data-single] .split-group-pane-toolbar:not(:has(.split-group-page-header:not(:empty), .helmx-pane-toolbar-actions:not(:empty))),
+  .split-group-layout[data-single] .split-group-pane-icon,
+  .split-group-layout[data-single] .split-group-pane-title > .helmx-pane-toolbar-title { display: none; }
+
+  .split-group-layout[data-single] .split-group-pane-toolbar { box-shadow: none; }
+
   .split-group-stage {
     display: grid;
     flex: 1 1 0;

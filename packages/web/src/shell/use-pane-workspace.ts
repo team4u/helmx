@@ -47,7 +47,12 @@ export function usePaneWorkspace() {
   }), [groups, workspace.strip.tabs])
   const destinations = useMemo(() => {
     const byKey = new Map<string, SplitPane>()
-    if (group) for (const pane of group.panes) byKey.set(keyOf(pane.target), pane)
+    if (group) {
+      const only = group.mode === 'single' ? group.focusedId : group.maximizedId
+      for (const pane of group.panes) {
+        if (!only || pane.id === only) byKey.set(keyOf(pane.target), pane)
+      }
+    }
     if (!focusMode) for (const win of windows) {
       if (win.mode !== 'minimized') byKey.set(keyOf(win.target), win)
     }
@@ -57,7 +62,7 @@ export function usePaneWorkspace() {
   const setMeta = useCallback((key: string, value: ScreenTabMetaUpdate | null) => {
     const previous = editors.metadata.get(key)
     if (!value && !previous) return
-    if (previous && value && previous.dirty === value.dirty && previous.title === value.title && previous.icon === value.icon && previous.statusTone === value.statusTone) return
+    if (previous && value && previous.dirty === value.dirty && previous.title === value.title && previous.icon === value.icon && previous.statusTone === value.statusTone && previous.statusLabel === value.statusLabel) return
     if (value) editors.metadata.set(key, value)
     else editors.metadata.delete(key)
     setMetadata(new Map(editors.metadata))
@@ -149,6 +154,8 @@ export function usePaneWorkspace() {
   const paneActions = useMemo<PaneActions>(() => ({
     create: (targets) => actions.createSplitGroup(targets.filter(isPaneTarget)),
     pick: (initial, groupId, replacePaneId) => setPicker({ initial, groupId, replacePaneId }),
+    rename: setRenameId,
+    move: (keys: readonly string[], mode: 'single' | 'tiled', groupId?: string) => actions.groupWorkspaceTabs(keys, mode, groupId),
     groups: openGroups.map(({ id, title }) => ({ id, title })),
     add: (id, target, ...more) => { void change(id, [target, ...more]); actions.activateWorkspaceTab(`group:${id}`) },
     canFloat, float,
@@ -184,7 +191,7 @@ export function usePaneWorkspace() {
     for (const [key, pane] of destinations) {
       const { target, id } = pane
       const slot = slots.get(id)
-      if (!slot) continue
+      if (!slot?.isConnected) continue
       const groupId = id.startsWith('float:') ? undefined : group?.id
       const workbench = target.kind === 'conversation' ? () => {
         const frame: RightStageFrame = { kind: 'workbench', conversationId: target.conversationId, tab: 'artifacts' }
@@ -234,7 +241,10 @@ export function usePaneWorkspace() {
         const check = await prepareRelease(pane, id)
         if (!check) {
           actions.activateWorkspaceTab(`group:${id}`)
-          update(id, { focusedId: pane.id, maximizedId: pane.id })
+          const current = store.getState().splitGroups[id]
+          if (current?.panes.some((item) => item.id === pane.id && keyOf(item.target) === keyOf(pane.target))) {
+            update(id, { focusedId: pane.id, maximizedId: current.mode === 'single' ? undefined : pane.id })
+          }
           return false
         }
         checks.push(check)
