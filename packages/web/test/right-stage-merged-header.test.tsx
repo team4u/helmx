@@ -30,16 +30,17 @@ describe('right-stage-merged-header', () => {
       await waitForCondition(() => q('.right-stage-shell.is-inline .right-stage-tab-bar [role="tab"]') !== null)
       const strip = q('.right-stage-tab-bar', host!)!
       assert.equal(strip.getAttribute('data-collapse'), 'never')
+      assert.equal(qa('.helmx-tab-strip-end button[aria-haspopup="menu"]', strip).length, 1)
       // The shared strip owns the opt-out: no compact dropdown trigger is rendered for the host.
       assert.ok(strip.querySelector('.helmx-tab-strip-compact') === null)
       assert.equal(q('.right-stage-tab-count-btn'), null)
       assert.equal(q('.right-stage-back-btn'), null)
       assert.equal(q('.workbench-host-topbar'), null)
       assert.ok(strip.querySelector('.helmx-tab-strip-after-list .right-stage-wb-picker-btn'))
-      for (const cls of ['right-stage-more-btn', 'right-stage-maximize-btn', 'right-stage-collapse-btn']) {
+      for (const cls of ['helmx-tab-strip-menu-btn', 'right-stage-maximize-btn', 'right-stage-collapse-btn']) {
         assert.ok(q(`.${cls}`, strip) !== null, `missing ${cls}`)
       }
-      await act(async () => { q<HTMLButtonElement>('.right-stage-tab-bar .right-stage-more-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
+      await act(async () => { q<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
       await waitForCondition(() => q('[role="menu"]', document.body) !== null)
       assert.ok(qa('[role="menuitem"]', document.body).some((el) => /Swap left and right/.test(el.textContent ?? '')))
       await actKey(q('[role="menu"]', document.body)!, 'Escape')
@@ -84,10 +85,12 @@ describe('right-stage-merged-header', () => {
       assert.ok(q('.right-stage-back-btn', dialog) === null && q('.right-stage-tab-count-btn', dialog) === null)
       assert.equal(dialog.querySelector('.right-stage-tab-bar')!.getAttribute('data-collapse'), 'never')
       // Overlay actions omit desktop-only layout controls.
-      assert.ok(q('.right-stage-more-btn', dialog) !== null && q('.right-stage-collapse-btn', dialog) !== null && q('.right-stage-wb-picker-btn', dialog) !== null)
-      await act(async () => { q('.right-stage-more-btn', dialog)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
+      assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-menu-btn', dialog) !== null && q('.right-stage-collapse-btn', dialog) !== null && q('.right-stage-wb-picker-btn', dialog) !== null)
+      await act(async () => { q('.right-stage-tab-bar .helmx-tab-strip-menu-btn', dialog)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
       await waitForCondition(() => q('[role="menu"]', dialog) !== null)
-      assert.equal(qa('[role="menuitem"]', dialog).length, 1)
+      const entries = qa('[role="menuitem"]', dialog).map((item) => item.textContent)
+      assert.ok(entries.some((text) => text?.includes('Lock right panel')))
+      assert.ok(!entries.includes('Swap left and right'))
       await actKey(q('[role="menu"]', dialog)!, 'Escape')
       assert.equal(q('.right-stage-maximize-btn', dialog), null)
       assert.equal(q('.workbench-host-topbar'), null)

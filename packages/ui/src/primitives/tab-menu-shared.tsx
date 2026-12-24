@@ -8,7 +8,8 @@ import { Kbd } from './InlineTags.js'
 import type { ResolvedTabMenuData, TabMenuCallbacks, TabMenuLabels } from './tab-group-model.js'
 
 export interface TabMenuSectionsProps {
-  data: ResolvedTabMenuData
+  data: ResolvedTabMenuData | null
+  containerItems?: ReactNode
   activeKey: string
   labels: TabMenuLabels
   callbacks: TabMenuCallbacks
@@ -16,8 +17,11 @@ export interface TabMenuSectionsProps {
   closeShortcut?: string
 }
 
-export function TabMenuSections({ data, activeKey, labels, callbacks, onActionDone, closeShortcut }: TabMenuSectionsProps): ReactNode {
+export function TabMenuSections({ data, containerItems, activeKey, labels, callbacks, onActionDone, closeShortcut }: TabMenuSectionsProps): ReactNode {
+  if (!data) return containerItems
   const menu = data.builtIn
+  const hasTabActions = data.hasCustom || menu?.canPin || menu?.showClose
+  const hasBatch = menu?.showCloseOthers || menu?.showCloseToRight || menu?.showCloseAll
   // Never show the active-tab close shortcut when targeting an inactive background tab.
   const shortcut = data.target.key === activeKey ? closeShortcut?.trim() : undefined
   const key = data.target.key
@@ -26,7 +30,7 @@ export function TabMenuSections({ data, activeKey, labels, callbacks, onActionDo
   return (
     <>
       {data.hasCustom && data.custom}
-      {data.hasCustom && menu !== null && <DropdownMenuSeparator />}
+      {data.hasCustom && (menu?.canPin || menu?.showClose) && <DropdownMenuSeparator />}
       {menu !== null && (
         <>
           {menu.canPin && <DropdownMenuItem icon="check" onSelect={run(() => callbacks.onPin?.(key))}>{labels.pin}</DropdownMenuItem>}
@@ -35,7 +39,13 @@ export function TabMenuSections({ data, activeKey, labels, callbacks, onActionDo
               {labels.close}
             </DropdownMenuItem>
           )}
-          {(menu.canPin || menu.showClose) && (menu.showCloseOthers || menu.showCloseToRight || menu.showCloseAll) && <DropdownMenuSeparator />}
+        </>
+      )}
+      {hasTabActions && (containerItems != null || hasBatch) && <DropdownMenuSeparator />}
+      {containerItems}
+      {containerItems != null && hasBatch && <DropdownMenuSeparator />}
+      {menu !== null && (
+        <>
           {menu.showCloseOthers && (
             <DropdownMenuItem disabled={!menu.canCloseOthers} onSelect={run(() => callbacks.onCloseOthers?.(key))}>{labels.closeOthers}</DropdownMenuItem>
           )}

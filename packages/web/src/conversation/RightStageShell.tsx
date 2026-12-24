@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import { createPortal } from 'react-dom'
 import {
   Badge, Button, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle,
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenuItem, DropdownMenuSeparator,
   FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
@@ -124,7 +124,7 @@ function RightStageTabBar({
   const labels = useMemo<TabStripLabels>(() => ({
     pin: t('shell.tabs.pin'), close: t('common.close'), closeOthers: t('shell.tabs.closeOthers'),
     closeToRight: t('shell.tabs.closeToRight'), closeAll: t('shell.tabs.closeAll'), allTabs: t('shell.tabs.allTabs'),
-    tabActions: t('shell.tabs.tabActions'),
+    tabActions: t('conv.rightStage.more'),
     openTabsCount: (count: number) => (count === 1 ? t('shell.tabs.openTabsOne') : t('shell.tabs.openTabsCount', { count })),
   }), [t])
 
@@ -168,34 +168,27 @@ function RightStageTabBar({
           triggerIcon="plus" triggerLabel={t('conv.rightStage.openSplitMenu')} triggerClassName="right-stage-wb-picker-btn" badgeTone={unopenedBadgeTone}
         />
       }
+      beforeMenu={rightLocked && <LockRightStageButton locked onToggle={actions.toggleRightLocked} />}
+      containerMenuItems={
+        <>
+          <DropdownMenuItem icon={rightLocked ? 'pin-off' : 'pin'} onSelect={actions.toggleRightLocked}>
+            {t(rightLocked ? 'conv.rightStage.unlockSplit' : 'conv.rightStage.lockSplit')}
+          </DropdownMenuItem>
+          {inline && (activeSwapElig.eligible || activeSwapElig.reason === 'dirty') && (
+            <DropdownMenuItem icon="columns" disabled={!activeSwapElig.eligible} title={resolveRightFrameSwapTooltip(activeSwapElig, t)}
+              onSelect={() => onSwapWithPrimary?.(rightStage.activeKey)}>
+              {t('conv.rightStage.swapWithPrimary')}
+            </DropdownMenuItem>
+          )}
+          {onConvert && (
+            <DropdownMenuItem icon="layout-grid" onSelect={onConvert}>
+              {t('conv.rightStage.convert')}
+            </DropdownMenuItem>
+          )}
+        </>
+      }
       trailing={
         <div className="right-stage-tab-trailing">
-          {rightLocked && <LockRightStageButton locked onToggle={actions.toggleRightLocked} />}
-          <DropdownMenu>
-            <Tooltip content={t('conv.rightStage.more')} side="bottom">
-              <DropdownMenuTrigger asChild>
-                <IconButton variant="ghost" size="sm" icon="more" className="right-stage-more-btn" aria-label={t('conv.rightStage.more')} />
-              </DropdownMenuTrigger>
-            </Tooltip>
-            <DropdownMenuPortal>
-              <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
-                <DropdownMenuItem icon={rightLocked ? 'pin-off' : 'pin'} onSelect={actions.toggleRightLocked}>
-                  {t(rightLocked ? 'conv.rightStage.unlockSplit' : 'conv.rightStage.lockSplit')}
-                </DropdownMenuItem>
-                {inline && (
-                  <DropdownMenuItem icon="columns" disabled={!activeSwapElig.eligible} title={resolveRightFrameSwapTooltip(activeSwapElig, t)}
-                    onSelect={() => onSwapWithPrimary?.(rightStage.activeKey)}>
-                    {t('conv.rightStage.swapWithPrimary')}
-                  </DropdownMenuItem>
-                )}
-                {onConvert && (
-                  <DropdownMenuItem icon="layout-grid" onSelect={onConvert}>
-                    {t('conv.rightStage.convert')}
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenuPortal>
-          </DropdownMenu>
           {inline ? <MaximizeRightStageButton maximized={rightMaximized} onToggle={actions.toggleRightMaximized} /> : null}
           <Tooltip content={t('conv.rightStage.collapseTitle', { shortcut: formatModShortcut('J') })} side="bottom">
             <IconButton variant="ghost" size="sm" className="right-stage-collapse-btn" icon={<HelmxIcon name="panel-right-close" size={14} />} aria-label={t('conv.rightStage.collapse')} onClick={actions.collapseRightStage} />

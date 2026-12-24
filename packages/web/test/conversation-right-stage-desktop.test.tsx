@@ -449,6 +449,7 @@ describe('conversation-right-stage-desktop', () => {
 
     for (const key of ['wb:primary:artifacts', 'file:1:src/app.ts', 'artifact:art-ctx-1']) {
       const ctx = await openCtx(key)
+      assert.ok(!ctx.items.some((el) => el.textContent?.includes('Lock right panel')))
       assert.ok(ctx.items.length > 0 && !ctx.items.some((el) => el.textContent?.trim() === 'Move to main'))
       await dismiss()
       assert.ok(ctx.tabItem.getAttribute('data-context-menu-open') === null && document.activeElement === ctx.trigger)
@@ -472,7 +473,7 @@ describe('conversation-right-stage-desktop', () => {
     await openConv(1); await doAndSettle(() => storeHandle!.closeRightStage())
     await doAndSettle(() => storeHandle!.openRightWorkbench({ tab: 'artifacts' }))
     const openMore = async () => {
-      await act(async () => { q('.right-stage-more-btn', host!)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
+      await act(async () => { q('.right-stage-tab-bar .helmx-tab-strip-menu-btn', host!)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
       await waitForCondition(() => q('[role="menu"]', document.body) !== null)
       return menuItems()
     }
@@ -480,7 +481,7 @@ describe('conversation-right-stage-desktop', () => {
     await actClick((await openMore()).find((item) => item.textContent?.includes('Lock right panel'))!); await waitForCondition(() => storeHandle!.rightLocked === true)
     await openConv(2); await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 2)
     assert.ok(q('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:1:artifacts"]', host!)!.textContent?.includes('#1'))
-    assert.equal((await openSwap()).getAttribute('aria-disabled'), 'true')
+    assert.deepEqual((await openMore()).map((item) => item.textContent?.trim()), ['Unlock right panel'])
     await dismiss()
     await actClick(q('.right-stage-lock-btn', host!)!); await waitForCondition(() => storeHandle!.rightLocked === false)
 

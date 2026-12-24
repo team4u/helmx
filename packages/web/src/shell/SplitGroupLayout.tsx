@@ -261,6 +261,20 @@ export function SplitGroupLayout({
     )
   }
   const add = <IconButton icon="plus" size="sm" label={paneLabel(locale, 'add')} onClick={onAdd} />
+  const groupItems = (
+    <>
+      {narrow && active && <DropdownMenuItem icon="x" onSelect={() => onRemove(active.id)}>{labels.remove}</DropdownMenuItem>}
+      <DropdownMenuItem icon="edit" onSelect={onRename}>{paneLabel(locale, 'rename')}</DropdownMenuItem>
+      {!narrow && (
+        <DropdownMenuItem icon="layers" disabled={!canDissolve} onSelect={onDissolve}
+          description={canDissolve ? undefined : paneLabel(locale, 'cantDissolve')}>
+          {paneLabel(locale, 'dissolve')}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem icon="x" onSelect={onCloseGroup}>{paneLabel(locale, 'closeGroup')}</DropdownMenuItem>
+    </>
+  )
   const actions = (
     <>
       {narrow && (
@@ -287,21 +301,14 @@ export function SplitGroupLayout({
           )}
         </>
       )}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild><IconButton icon="more" size="sm" label={labels.groupMenu} /></DropdownMenuTrigger>
-        <DropdownMenuContent portalled>
-          {narrow && active && <DropdownMenuItem icon="x" onSelect={() => onRemove(active.id)}>{labels.remove}</DropdownMenuItem>}
-          <DropdownMenuItem icon="edit" onSelect={onRename}>{paneLabel(locale, 'rename')}</DropdownMenuItem>
-          {!narrow && (
-            <DropdownMenuItem icon="layers" disabled={!canDissolve} onSelect={onDissolve}
-              description={canDissolve ? undefined : paneLabel(locale, 'cantDissolve')}>
-              {paneLabel(locale, 'dissolve')}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem icon="x" onSelect={onCloseGroup}>{paneLabel(locale, 'closeGroup')}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {!tabbed && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><IconButton icon="more" size="sm" label={labels.groupMenu} /></DropdownMenuTrigger>
+          <DropdownMenuContent portalled>
+            {groupItems}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </>
   )
   return (
@@ -309,7 +316,8 @@ export function SplitGroupLayout({
       {tabbed ? (
         <TabStrip variant="panel" collapse="never" ariaLabel={title} items={items} activeKey={active?.id ?? ''}
           onActivate={onFocusPane} onClose={onRemove} onReorder={onReorder} renderMenuItems={(item) => memberItems(item.key)}
-          afterList={add} trailing={actions} labels={{ close: labels.remove, tabActions: labels.paneMenu, allTabs: labels.switchPane,
+          afterList={add} beforeMenu={actions} containerMenuItems={groupItems}
+          labels={{ close: labels.remove, tabActions: labels.groupMenu, allTabs: labels.switchPane,
             openTabsCount: (count) => `${labels.switchPane} (${count})` }} />
       ) : (
         <PaneToolbar label={title} density="compact" actions={actions}

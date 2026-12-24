@@ -158,7 +158,7 @@ test('WorkspaceTabBar SplitOpenMenu, RightStageShell Lock, Mod+J split-mode Omni
     assert.ok(store.getRightOpen())
     assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
-    await openMenuAndClick(container.querySelector('.right-stage-more-btn'), 'Lock right panel')
+    await openMenuAndClick(container.querySelector('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Lock right panel')
     const lockBtn = container.querySelector<HTMLButtonElement>('.right-stage-lock-btn')!
     assert.ok(store.getNavSlice().rightLocked && lockBtn.getAttribute('aria-pressed') === 'true')
 

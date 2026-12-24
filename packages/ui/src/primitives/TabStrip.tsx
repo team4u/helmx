@@ -78,6 +78,9 @@ export interface TabStripProps {
   onCloseToRight?: (key: string) => void
   onCloseAll?: () => void
   renderMenuItems?: (item: TabStripItem, closeMenu: () => void) => ReactNode
+  /** Strip-wide actions appear only in the toolbar menu, never on a background tab. */
+  containerMenuItems?: ReactNode
+  beforeMenu?: ReactNode
   leading?: ReactNode
   afterList?: ReactNode
   trailing?: ReactNode
@@ -113,7 +116,7 @@ const bindMapRef = <T extends Element>(map: Map<string, T>, key: string) => (nod
 
 export function TabStrip({
   items, activeKey, variant = 'panel', ariaLabel, onActivate, selectedKeys, onToggleSelection, onReorder, onPin, onClose, onCloseOthers,
-  onCloseToRight, onCloseAll, renderMenuItems, leading, afterList, trailing, overflowGroups,
+  onCloseToRight, onCloseAll, renderMenuItems, containerMenuItems, beforeMenu, leading, afterList, trailing, overflowGroups,
   overflowGroupThreshold = 4, compactSections, labels, closeShortcut, visible = true, className, collapse = 'auto',
 }: TabStripProps): ReactNode {
   const resolvedLabels: ResolvedTabStripLabels = useMemo(
@@ -260,12 +263,13 @@ export function TabStrip({
   const closeStripMenu = useCallback(() => setStripMenuOpen(false), [])
   const activeStripItem = useMemo(() => (activeKey ? (items.find((i) => i.key === activeKey) ?? null) : null), [items, activeKey])
 
+  const hasContainerMenu = hasRenderableMenuItems(containerMenuItems)
   const stripMenuData = useMemo(() => {
     void stripMenuOpen
     return activeStripItem
-      ? buildTabMenuData(items, activeStripItem, menuCallbacks, renderMenuItems, closeStripMenu, true)
+      ? buildTabMenuData(items, activeStripItem, menuCallbacks, renderMenuItems, closeStripMenu, true, hasContainerMenu)
       : buildCloseAllFallbackMenu(items, onCloseAll)
-  }, [activeStripItem, items, menuCallbacks, onCloseAll, renderMenuItems, closeStripMenu, stripMenuOpen])
+  }, [activeStripItem, items, menuCallbacks, onCloseAll, renderMenuItems, closeStripMenu, stripMenuOpen, hasContainerMenu])
 
   const contextMenuTargetItem = useMemo(
     () => (tabContextMenu.target !== null ? (items.find((i) => i.key === tabContextMenu.target) ?? null) : null),
@@ -289,11 +293,12 @@ export function TabStrip({
     [reorder.isReordering, visible, items, menuCallbacks, renderMenuItems, closeTabContextMenu, tabContextMenu],
   )
 
-  useEffect(() => { if (stripMenuData === null && stripMenuOpen) setStripMenuOpen(false) }, [stripMenuData, stripMenuOpen])
+  const showMenu = stripMenuData !== null || hasContainerMenu
+  useEffect(() => { if (!showMenu && stripMenuOpen) setStripMenuOpen(false) }, [showMenu, stripMenuOpen])
   useEffect(() => { if (tabContextMenu.open && contextMenuData === null) closeTabContextMenu() }, [tabContextMenu.open, contextMenuData, closeTabContextMenu])
 
   const showOverflowTrigger = isOverflowing || hasMultipleTabs
-  const hasEndCluster = showOverflowTrigger || stripMenuData !== null || hasSlot(trailing)
+  const hasEndCluster = showOverflowTrigger || hasSlot(beforeMenu) || showMenu || hasSlot(trailing)
   const tabIconSize = variant === 'workspace' ? 14 : 13
   const closeIconSize = variant === 'workspace' ? 13 : 12
   const trimmedShortcut = closeShortcut?.trim()
@@ -506,7 +511,8 @@ export function TabStrip({
             </div>
           )}
 
-          {stripMenuData && (
+          {beforeMenu}
+          {showMenu && (
             <DropdownMenu open={visible && stripMenuOpen} onOpenChange={(nextOpen) => { if (nextOpen) closeTabContextMenu(); setStripMenuOpen(nextOpen) }}>
               <DropdownMenuTrigger asChild>
                 <button type="button" className="helmx-tab-strip-menu-btn" aria-label={resolvedLabels.tabActions} title={resolvedLabels.tabActions}>
@@ -514,7 +520,7 @@ export function TabStrip({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent portalled align="end" sideOffset={4}>
-                <TabMenuSections data={stripMenuData} activeKey={activeKey} labels={resolvedLabels} callbacks={menuCallbacks} onActionDone={closeStripMenu} closeShortcut={closeShortcut} />
+                <TabMenuSections containerItems={hasContainerMenu ? containerMenuItems : null} data={stripMenuData} activeKey={activeKey} labels={resolvedLabels} callbacks={menuCallbacks} onActionDone={closeStripMenu} closeShortcut={closeShortcut} />
               </DropdownMenuContent>
             </DropdownMenu>
           )}

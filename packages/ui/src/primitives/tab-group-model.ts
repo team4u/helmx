@@ -106,8 +106,16 @@ export function buildTabMenuData(
   renderMenuItems: ((item: TabStripItem, closeMenu: () => void) => ReactNode) | undefined,
   closeMenu: () => void,
   requireBatchForClose: boolean,
+  withContainer = false,
 ): ResolvedTabMenuData | null {
   const builtIn = computeTabMenu(items, targetItem.key, cb)
+  // The merged toolbar already exposes ×. Keep the full close menu on right-click.
+  if (withContainer && builtIn) {
+    builtIn.showClose = false
+    builtIn.showCloseOthers &&= builtIn.canCloseOthers
+    builtIn.showCloseToRight &&= builtIn.canCloseToRight
+    builtIn.showCloseAll &&= items.filter((item) => !item.fixed).length > 1
+  }
   const custom = renderMenuItems ? renderMenuItems(targetItem, closeMenu) : null
   const hasCustom = hasRenderableMenuItems(custom)
   return hasCustom || hasActionableBuiltInTabMenu(builtIn, cb, requireBatchForClose) ? { target: targetItem, builtIn, custom, hasCustom } : null

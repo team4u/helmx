@@ -220,7 +220,7 @@ test('the opener adds content and the desktop panel menu converts the active pai
       await actKey(menu, 'Escape')
       await act(async () => { store.actions.openFilePreview({ conversationId: 1, path: file.path, startLine: file.startLine, mode: 'pinned' }) })
       await rerender(<PaneActionsContext.Provider value={actions}><RightStageShell inline activeConversationId={1} renderTargetPane={() => null} /></PaneActionsContext.Provider>)
-      await openMenu(mustQuery(document, '.right-stage-more-btn'))
+      await openMenu(mustQuery(document, '.right-stage-tab-bar .helmx-tab-strip-menu-btn'))
       await actClick(menuItem('Convert to a tiled tab group'))
       assert.deepEqual(actions.create.mock.calls, [[[conversation(1), file]]])
 

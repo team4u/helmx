@@ -294,7 +294,7 @@ describe('split group interactions', () => {
     assert.deepEqual(visiblePanes(host), ['beta'])
     assert.equal(alpha.dataset.visible, 'false')
     assert.ok(pane(host, 'alpha').inert)
-    await openMenuAndClick(button(host, 'Pane actions'), 'Move to another group…')
+    await openMenuAndClick(button(host, 'Tab group actions'), 'Move to another group…')
     assert.deepEqual(onTransfer.mock.calls, [['beta']])
     await actClick(mustQuery<HTMLButtonElement>(host, '[role="tab"][data-tab-key="alpha"]'))
     assert.ok(content(host, 'alpha') === alpha)
@@ -303,7 +303,8 @@ describe('split group interactions', () => {
     assert.equal(onAdd.mock.calls.length, 1)
     await actClick(button(host, 'Tile panes'))
     assert.deepEqual(onMode.mock.calls, [['tiled']])
-    await openMenuAndClick(button(host, 'Pane actions'), 'Close pane')
+    assert.equal(host.querySelectorAll('.helmx-tab-strip-end button[aria-haspopup="menu"]').length, 1)
+    await actClick(button(host, 'Close pane Alpha'))
     assert.deepEqual(onRemove.mock.calls, [['alpha']])
   })
 
