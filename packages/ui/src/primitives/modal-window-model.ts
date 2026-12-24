@@ -239,7 +239,9 @@ export class ModalWindowRegistry {
     rec.meta = meta
     const invalidMode = !this.allowedByWindow(rec.mode, meta)
     const invalidRestore = !this.allowedByWindow(rec.restoreMode, meta)
-    if (invalidRestore) rec.restoreMode = 'modal'
+    if (invalidRestore) {
+      rec.restoreMode = rec.restoreMode === 'mini' && this.allowedByWindow('floating', meta) ? 'floating' : 'modal'
+    }
     if (invalidMode) {
       this.setMode(id, rec.mode === 'mini' && this.canEnter('floating', meta) ? 'floating' : 'modal')
     } else if (changed || invalidRestore) this.commit()

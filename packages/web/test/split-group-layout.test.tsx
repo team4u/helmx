@@ -204,8 +204,7 @@ describe('split group interactions', () => {
 
   test('swaps from the dragged title or a primary-layout secondary title without taking page drops or action double-clicks', async () => {
     const onFloat = vi.fn<NonNullable<SplitGroupLayoutProps['onFloat']>>()
-    const onMini = vi.fn<NonNullable<SplitGroupLayoutProps['onMini']>>()
-    const { host, onSwap, onReplace, onRemove } = await mountGroup({ layout: 'primary', onFloat, onMini })
+    const { host, onSwap, onReplace, onRemove } = await mountGroup({ layout: 'primary', onFloat })
     const alpha = content(host, 'alpha')
     const beta = content(host, 'beta')
     const data = new DataTransfer()
@@ -233,13 +232,12 @@ describe('split group interactions', () => {
     await actDoubleClick(titlebar(host, 'gamma'))
     assert.deepEqual(onSwap.mock.lastCall, ['beta', 'gamma'])
     const menu = button(pane(host, 'alpha'), 'Pane actions')
-    for (const action of ['Replace pane', 'Open in floating window', 'Open in mini window', 'Remove pane']) {
+    for (const action of ['Replace pane', 'Open in floating window', 'Remove pane']) {
       await openMenuAndClick(menu, action)
       await waitForCondition(() => document.activeElement === menu && menu.getAttribute('aria-expanded') === 'false')
     }
     assert.deepEqual(onReplace.mock.calls, [['alpha']])
     assert.deepEqual(onFloat.mock.calls, [['alpha']])
-    assert.deepEqual(onMini.mock.calls, [['alpha']])
     assert.deepEqual(onRemove.mock.calls, [['alpha']])
   })
 

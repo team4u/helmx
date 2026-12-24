@@ -92,6 +92,7 @@ import Menu from 'lucide-react/icons/menu'
 import MessageCircle from 'lucide-react/icons/message-circle'
 import MessageSquare from 'lucide-react/icons/message-square'
 import MessageSquareWarning from 'lucide-react/icons/message-square-warning'
+import PictureInPicture2 from 'lucide-react/icons/picture-in-picture-2'
 import Minimize2 from 'lucide-react/icons/minimize-2'
 import Minus from 'lucide-react/icons/minus'
 import Monitor from 'lucide-react/icons/monitor'
@@ -167,7 +168,7 @@ const ICON_MAP = {
   activity: Activity, bell: Bell, 'bell-off': BellOff, sun: Sun, moon: Moon, monitor: Monitor, system: Monitor,
   more: MoreHorizontal, 'more-horizontal': MoreHorizontal, minus: Minus, delete: Delete,
   download: Download, upload: Upload, maximize: Maximize2, 'maximize-2': Maximize2, menu: Menu,
-  minimize: Minimize2, 'minimize-2': Minimize2, 'zoom-in': ZoomIn, 'zoom-out': ZoomOut,
+  minimize: Minimize2, 'minimize-2': Minimize2, 'picture-in-picture-2': PictureInPicture2, 'zoom-in': ZoomIn, 'zoom-out': ZoomOut,
   'external-link': ExternalLink, 'arrow-down': ArrowDown, 'arrow-down-to-line': ArrowDownToLine,
   'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, 'arrow-up': ArrowUp, 'arrow-up-right': ArrowUpRight,
   'bookmark-plus': BookmarkPlus, eraser: Eraser, 'grip-vertical': GripVertical, 'help-circle': CircleQuestionMark,
