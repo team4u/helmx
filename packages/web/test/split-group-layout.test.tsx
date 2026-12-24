@@ -67,7 +67,7 @@ async function mountGroup(initial: Partial<SplitGroupLayoutProps> = {}, options:
     const [ratios, setRatios] = useState(initial.ratios)
     return (
       <SplitGroupLayout
-        mode="tiled" otherGroups={[]}
+        mode="tiled" canTransfer={false}
         onDissolve={vi.fn()} onCloseGroup={vi.fn()} onTransfer={vi.fn()} onMode={vi.fn()} onReorder={vi.fn()}
         {...initial}
         title="Workspace pair" panes={panes} layout={layout} focusedId={focusedId} maximizedId={maximizedId} ratios={ratios}
@@ -284,7 +284,7 @@ describe('split group interactions', () => {
     const onMode = vi.fn()
     const onTransfer = vi.fn()
     const { host, onRemove, onAdd } = await mountGroup({
-      mode: 'single', onMode, onTransfer, otherGroups: [{ id: 'next', title: 'Next' }],
+      mode: 'single', onMode, onTransfer, canTransfer: true,
     })
     const alpha = content(host, 'alpha')
     await actClick(alpha)
@@ -294,8 +294,8 @@ describe('split group interactions', () => {
     assert.deepEqual(visiblePanes(host), ['beta'])
     assert.equal(alpha.dataset.visible, 'false')
     assert.ok(pane(host, 'alpha').inert)
-    await openMenuAndClick(button(host, 'Pane actions'), 'Move to group · Next')
-    assert.deepEqual(onTransfer.mock.calls, [['beta', 'next']])
+    await openMenuAndClick(button(host, 'Pane actions'), 'Move to another group…')
+    assert.deepEqual(onTransfer.mock.calls, [['beta']])
     await actClick(mustQuery<HTMLButtonElement>(host, '[role="tab"][data-tab-key="alpha"]'))
     assert.ok(content(host, 'alpha') === alpha)
     assert.equal(alpha.textContent, '1')

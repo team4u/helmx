@@ -155,20 +155,21 @@ export function GroupMenuItems({ groupId, actions, closeMenu }: {
   </>
 }
 
-export function GroupDestinationPicker({ actions, onSelect, onClose }: {
-  actions: PaneActions
+export function GroupDestinationPicker({ groups, from, onSelect, onClose }: {
+  groups: PaneActions['groups']
+  from?: string
   onSelect: (id?: string) => void
   onClose: () => void
 }) {
   const { locale, t } = useWebLocale()
   const [query, setQuery] = useState('')
-  const matches = actions.groups.filter(({ title }) => title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-  const title = paneLabel(locale, 'join')
+  const matches = groups.filter(({ id, title }) => id !== from && title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const title = paneLabel(locale, from ? 'transfer' : 'join')
   return <ModalDialog open size="sm" title={title} onClose={onClose} initialFocus="first-field" closeLabel={t('common.close')}>
     <Stack gap="sm">
-      {actions.groups.length >= 6 && <SearchBox value={query} onChange={setQuery} ariaLabel={title} placeholder={title} />}
+      {groups.length >= 6 && <SearchBox value={query} onChange={setQuery} ariaLabel={title} placeholder={title} />}
       <List density="compact" label={title}>
-        <ListRow leading={<HelmxIcon name="plus" size={14} />} title={paneLabel(locale, 'newGroup')} onSelect={() => onSelect()} />
+        {!from && <ListRow leading={<HelmxIcon name="plus" size={14} />} title={paneLabel(locale, 'newGroup')} onSelect={() => onSelect()} />}
         {matches.map(({ id, title }) => <ListRow key={id} leading={<HelmxIcon name="folder" size={14} />} title={title} onSelect={() => onSelect(id)} />)}
       </List>
     </Stack>

@@ -109,11 +109,11 @@ function CompanionPages({ workspace }: { workspace: PaneWorkspace }) {
 
 function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneWorkspace }) {
   const panes = usePaneLabels(group.panes, workspace)
-  const { moveSplitPaneToTab, transferGroupPane, dissolveGroup, closeWorkspaceTab } = useStoreActions()
+  const { moveSplitPaneToTab, dissolveGroup, closeWorkspaceTab } = useStoreActions()
   const { focus, change, paneActions, update } = workspace
   const item = (id: string) => group.panes.find((p) => p.id === id)!
   return <SplitGroupLayout
-    mode={group.mode} otherGroups={paneActions.groups.filter(({ id }) => id !== group.id)}
+    mode={group.mode} canTransfer={paneActions.groups.length > 1}
     onMode={(mode) => update(group.id, { mode, maximizedId: undefined })}
     onReorder={(id, index) => {
       const ordered = [...group.panes]
@@ -123,7 +123,7 @@ function GroupLayout({ group, workspace }: { group: SplitGroup; workspace: PaneW
       ordered.splice(index, 0, item(id))
       update(group.id, { panes: ordered })
     }}
-    onTransfer={(id, toGroupId) => transferGroupPane(group.id, id, toGroupId)}
+    onTransfer={(paneId) => workspace.setJoining({ from: group.id, paneId })}
     onDissolve={() => dissolveGroup(group.id)}
     onCloseGroup={() => closeWorkspaceTab(`group:${group.id}`)}
     panes={panes} title={group.title} layout={group.layout} ratios={group.ratios} focusedId={group.focusedId} maximizedId={group.maximizedId}
@@ -206,7 +206,7 @@ export function WorkspacePanes({ children }: { children: ReactNode }) {
         {children}
         <CompanionPages workspace={workspace} />
         {workspace.windows.length > 0 && <FloatingPages workspace={workspace} />}
-        {workspace.joining && <GroupDestinationPicker actions={paneActions} onSelect={workspace.chooseDestination} onClose={() => workspace.setJoining(undefined)} />}
+        {workspace.joining && <GroupDestinationPicker groups={paneActions.groups} from={'from' in workspace.joining ? workspace.joining.from : undefined} onSelect={workspace.chooseDestination} onClose={() => workspace.setJoining(undefined)} />}
         {picker && <PanePicker moveTabs={picker.moveTabs} adding={!!picker.groupId && !picker.replacePaneId} initial={picker.initial} single={!!picker.replacePaneId} onConfirm={confirmPick} onClose={() => setPicker(undefined)} />}
         {rename && <RenameGroup group={rename} onClose={() => setRenameId(undefined)} onSave={(title) => { update(rename.id, { title }); setRenameId(undefined) }} />}
       </WorkspaceContext.Provider>

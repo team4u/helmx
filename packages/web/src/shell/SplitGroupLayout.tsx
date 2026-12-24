@@ -33,10 +33,10 @@ export interface SplitGroupLayoutProps {
   }[]
   title: string
   mode: SplitGroup['mode']
-  otherGroups: readonly Pick<SplitGroup, 'id' | 'title'>[]
+  canTransfer: boolean
   onMode: (mode: SplitGroup['mode']) => void
   onReorder: (id: string, index: number) => void
-  onTransfer: (id: string, groupId: string) => void
+  onTransfer: (id: string) => void
   onDissolve: () => void
   onCloseGroup: () => void
   layout: SplitGroupLayoutMode
@@ -69,7 +69,7 @@ const copy = {
     layouts: { auto: 'Automatic', columns: 'Columns', rows: 'Rows', grid: 'Grid', primary: 'Primary and secondary' },
     groupMenu: 'Tab group actions', paneMenu: 'Pane actions',
     tiled: 'Tile panes', single: 'Show one tab', layout: 'Layout', reset: 'Reset sizes',
-    transfer: 'Move to group', primary: 'Make primary pane',
+    primary: 'Make primary pane',
     remove: 'Close pane', moveToTab: 'Move to standalone tab',
     maximize: 'Maximize pane', restore: 'Restore layout', promote: 'Swap with primary pane',
     switchPane: 'Switch panes', search: 'Find a pane', empty: 'No panes', noMatches: 'No matching panes',
@@ -81,7 +81,7 @@ const copy = {
     layouts: { auto: '自动布局', columns: '左右平铺', rows: '上下平铺', grid: '网格布局', primary: '主副布局' },
     groupMenu: '标签组操作', paneMenu: '窗格操作',
     tiled: '平铺', single: '单页', layout: '布局', reset: '重置尺寸',
-    transfer: '移到标签组', primary: '设为主窗格',
+    primary: '设为主窗格',
     remove: '关闭窗格', moveToTab: '移到独立标签页',
     maximize: '放大窗格', restore: '恢复布局', promote: '与主窗格交换',
     switchPane: '切换窗格', search: '查找窗格', empty: '没有窗格', noMatches: '没有匹配的窗格',
@@ -180,7 +180,7 @@ function SplitGroupSeparator({ divider, sizes, defaultShares, controls, label, h
 }
 
 export function SplitGroupLayout({
-  panes, title, mode, otherGroups, onMode, onReorder, onTransfer, onDissolve, onCloseGroup, layout, focusedId, maximizedId, ratios,
+  panes, title, mode, canTransfer, onMode, onReorder, onTransfer, onDissolve, onCloseGroup, layout, focusedId, maximizedId, ratios,
   onLayout, onFocusPane, onMaximize, onRatios, onSwap, onAdd, onRename, onReplace, onRemove, onMoveToTab, onFloat, renderPane,
 }: SplitGroupLayoutProps) {
   const { locale, t } = useWebLocale()
@@ -247,17 +247,15 @@ export function SplitGroupLayout({
     const first = panes[0]
     return (
       <>
-        {first && (first.id !== id || layout !== 'primary') && (
+        {!tabbed && first && (first.id !== id || layout !== 'primary') && (
           <DropdownMenuItem icon="arrow-left" onSelect={() => {
             if (first.id !== id) onSwap(first.id, id)
             if (layout !== 'primary') onLayout('primary')
           }}>{layout === 'primary' ? labels.promote : labels.primary}</DropdownMenuItem>
         )}
         {pane.canMoveToTab && <DropdownMenuItem icon="arrow-up-right" onSelect={() => onMoveToTab(id)}>{labels.moveToTab}</DropdownMenuItem>}
-        {otherGroups.map((group) => (
-          <DropdownMenuItem key={group.id} icon="layout-grid" onSelect={() => onTransfer(id, group.id)}>{labels.transfer} · {group.title}</DropdownMenuItem>
-        ))}
-        {onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(id)}>{paneLabel(locale, 'float')}</DropdownMenuItem>}
+        {canTransfer && <DropdownMenuItem icon="folder" onSelect={() => onTransfer(id)}>{paneLabel(locale, 'transfer')}</DropdownMenuItem>}
+        {onFloat && <DropdownMenuItem icon="picture-in-picture-2" onSelect={() => onFloat(id)}>{paneLabel(locale, 'float')}</DropdownMenuItem>}
         <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(id)}>{paneLabel(locale, 'replace')}</DropdownMenuItem>
       </>
     )
@@ -272,7 +270,7 @@ export function SplitGroupLayout({
       {!narrow && (
         <>
           {!tabbed && add}
-          <IconButton icon={tabbed ? 'layout-grid' : 'panel-right'} size="sm" label={tabbed ? labels.tiled : labels.single}
+          <IconButton icon={tabbed ? 'layout-grid' : 'square'} size="sm" label={tabbed ? labels.tiled : labels.single}
             onClick={() => onMode(tabbed ? 'tiled' : 'single')} />
           {!tabbed && (
             <DropdownMenu>

@@ -93,15 +93,10 @@ describe('workspace pane ownership', () => {
     await waitForCondition(() => q('.screen-window-stage [data-document="other"]') === editor)
     assert.equal(editor.value, 'draft in group')
     assert.deepEqual(requests, [])
-    assert.deepEqual(store.getState().splitGroups[group.id]?.panes, [group.panes[0]])
-    const tabs = store.getWorkspaceTabs().strip
-    assert.equal(tabs.tabs.find((t) => t.key === tabs.activeKey)?.preview, false)
-    await doAndSettle(() => store.actions.activateWorkspaceTab(key))
-    const home = q('[data-document="home"]')!
-    await doAndSettle(() => store.actions.moveSplitPaneToTab(group.panes[0]!.id))
-    await waitForCondition(() => q('.screen-window-stage [data-document="home"]') === home)
     const after = store.getWorkspaceTabs()
-    assert.equal(after.strip.tabs.length, tabs.tabs.length - 1)
+    const { tabs, activeKey } = after.strip
+    assert.equal(tabs.find((tab) => tab.key === activeKey)?.preview, false)
+    assert.equal(tabs.filter((tab) => tab.label === 'home').length, 1)
     assert.ok(!after.strip.tabs.some((t) => t.key === key))
     assert.ok(!after.recentlyClosed.some((t) => t.key === key))
     assert.equal(store.getState().splitGroups[group.id], undefined)

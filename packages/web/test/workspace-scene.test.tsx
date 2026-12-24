@@ -663,7 +663,7 @@ describe('Split groups in the workspace scene', () => {
       assert.equal(activeSplitGroup(store).maximizedId, group.panes[1]!.id)
       assert.equal(item()?.label, 'Inbox')
       assert.equal(item()?.title, 'Inbox')
-      assert.equal(item()?.subtitle, '2 panes')
+      assert.equal(item()?.subtitle, '2 members')
       store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
       store.actions.openTarget({ kind: 'group', groupId: group.id }, { split: true })
       store.actions.moveWorkspaceTabToRightStage(key)

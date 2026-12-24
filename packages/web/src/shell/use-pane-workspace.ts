@@ -35,7 +35,10 @@ export function usePaneWorkspace() {
     if (next !== previous) store.commitInternal({ floatingPages: next })
   }, [store])
   const [picker, setPicker] = useState<Picker>()
-  const [joining, setJoining] = useState<{ target: RightStageFrame; tabKey?: string }>()
+  const [joining, setJoining] = useState<
+    | { target: RightStageFrame; tabKey?: string }
+    | { from: string; paneId: string }
+  >()
   const [renameId, setRenameId] = useState<string>()
   const [slots, setSlots] = useState<ReadonlyMap<string, HTMLElement>>(() => new Map())
   const [interacting, setInteracting] = useState<string>()
@@ -162,7 +165,9 @@ export function usePaneWorkspace() {
   const chooseDestination = useStableCallback((id?: string) => {
     if (!joining) return
     setJoining(undefined)
-    if (!id) selectTabs([joining.target], 'single')
+    if ('from' in joining) {
+      if (id) actions.transferGroupPane(joining.from, joining.paneId, id)
+    } else if (!id) selectTabs([joining.target], 'single')
     else if (joining.tabKey) actions.groupWorkspaceTabs([joining.tabKey], 'single', id)
     else paneActions.add(id, joining.target)
   })
@@ -170,8 +175,6 @@ export function usePaneWorkspace() {
     move: actions.groupWorkspaceTabs, rename: setRenameId, join, selectTabs,
     create: (targets) => actions.createSplitGroup(targets.filter(isPaneTarget)),
     pick: (initial, groupId, replacePaneId) => setPicker({ initial, groupId, replacePaneId }),
-    rename: setRenameId,
-    move: (keys: readonly string[], mode: 'single' | 'tiled', groupId?: string) => actions.groupWorkspaceTabs(keys, mode, groupId),
     groups: openGroups.map(({ id, title }) => ({ id, title })),
     add: (id, target, ...more) => { void change(id, [target, ...more]); actions.activateWorkspaceTab(`group:${id}`) },
     canFloat, float,
