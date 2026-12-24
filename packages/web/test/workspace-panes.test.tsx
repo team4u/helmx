@@ -217,11 +217,41 @@ describe('workspace pane ownership', () => {
     assert.equal(input.value, 'draft across minimization')
   })
 
+  test('floating a background tab preserves selection and restores its position', async () => {
+    await mount()
+    await doAndSettle(() => store.actions.openTarget(conv(1), { tabMode: 'pinned' }))
+    const before = store.getState().workspaceTabs.strip
+    await doAndSettle(() => panes.float(doc('home')))
+    assert.equal(store.getState().workspaceTabs.strip.activeKey, before.activeKey)
+    assert.equal(store.getState().workspaceTabs.strip.tabs.length, before.tabs.length - 1)
+    await doAndSettle(() => store.actions.restoreFloatingPage(store.getState().floatingPages[0]!.id))
+    assert.deepEqual(store.getState().workspaceTabs.strip.tabs.map(tab => tab.key), before.tabs.map(tab => tab.key))
+  })
+
+  test('floating a group member moves it out of the layout and restores it to that group', async () => {
+    await mount()
+    await doAndSettle(() => panes.create([doc('one'), doc('two'), doc('three')]))
+    const group = currentGroup()
+    await doAndSettle(() => panes.float(doc('two'), group.id))
+    await waitForCondition(() => !!q('.workspace-floating-page [data-document="two"]'))
+    assert.equal(currentGroup().panes.length, 2)
+    assert.equal(q('.workspace-page-notice'), null)
+    await doAndSettle(() => store.actions.restoreFloatingPage(store.getState().floatingPages[0]!.id))
+    assert.equal(currentGroup().panes.length, 3)
+    assert.equal(currentGroup().id, group.id)
+    assert.equal(store.getState().floatingPages.length, 0)
+  })
+
   test('a floating editor returns to its original page after minimization without a second copy', async () => {
     await mount()
     const home = q<HTMLInputElement>('[data-document="home"]')!
     await actType(home, 'still here')
+    const original = store.getState().workspaceTabs
     await doAndSettle(() => panes.float(doc('home')))
+    const moved = store.getState().workspaceTabs
+    assert.ok(!moved.strip.tabs.some(tab => tab.key === original.strip.activeKey))
+    assert.deepEqual(moved.recentlyClosed, original.recentlyClosed)
+    assert.equal(q('.workspace-page-notice'), null)
     await waitForCondition(() => q('.workspace-floating-page [data-document="home"]') === home)
     assert.equal(document.querySelectorAll('[data-document="home"]').length, 1)
     await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Minimize"]')!)
@@ -229,7 +259,21 @@ describe('workspace pane ownership', () => {
     assert.ok(q('.screen-window-stage [data-document="home"]') === home)
     await actClick(q<HTMLButtonElement>('.helmx-modal-minimized-restore')!)
     await waitForCondition(() => q('.workspace-floating-page [data-document="home"]') === home)
+    await actClick(q<HTMLButtonElement>('.workspace-floating-page button[aria-label="Return to tab bar"]')!)
+    await waitForCondition(() => !q('.workspace-floating-page'))
+    assert.equal(store.getState().workspaceTabs.strip.activeKey, original.strip.activeKey)
+    assert.ok(q('[data-document="home"]') === home)
     assert.equal(home.value, 'still here')
+  })
+
+  test('floating the last split tab collapses the empty right stage', async () => {
+    await mount()
+    await doAndSettle(() => store.actions.openTarget(doc('right'), { split: true }))
+    await waitForCondition(() => !!q('.right-stage-body [data-document="right"]'))
+    await doAndSettle(() => panes.float(doc('right')))
+    assert.equal(store.getRightStage().tabs.length, 0)
+    assert.equal(store.getRightOpen(), false)
+    assert.ok(q('.workspace-floating-page [data-document="right"]'))
   })
 
   test('a dirty right-side editor stays unique when its document is added to a group', async () => {

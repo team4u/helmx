@@ -15,7 +15,7 @@ export interface PaneActions {
   create: (targets: readonly RightStageFrame[]) => void
   pick: (initial: readonly RightStageFrame[], groupId?: string, replacePaneId?: string) => void
   canFloat: boolean
-  float: (target: RightStageFrame) => void
+  float: (target: RightStageFrame, groupId?: string) => void
   add: (groupId: string, target: RightStageFrame, ...more: RightStageFrame[]) => void
   groups: readonly { id: string; title: string }[]
 }
@@ -91,6 +91,7 @@ const PANE_LABELS = {
   tile: { en: 'Tile', 'zh-CN': '平铺' },
   convert: { en: 'Convert to tiled tab group', 'zh-CN': '转为平铺标签组' },
   tileActivity: { en: 'Tile active tasks', 'zh-CN': '平铺活动任务' },
+  restoreTab: { en: 'Return to tab bar', 'zh-CN': '放回标签栏' },
   float: { en: 'Open in floating window', 'zh-CN': '在悬浮窗中打开' },
   search: { en: 'Search panes', 'zh-CN': '搜索成员' },
   empty: { en: 'No matching members', 'zh-CN': '没有匹配的成员' },

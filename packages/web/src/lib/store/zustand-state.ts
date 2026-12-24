@@ -2,7 +2,7 @@
  * Single Zustand vanilla store backing `HelmxExternalStore`:
  * keeps all derived slices referentially stable so `useStore` + `Object.is` never triggers spurious re-renders.
  */
-import type { ModalWindowMode, ScreenTabMetaUpdate } from '@helmx/ui'
+import type { ScreenTabMetaUpdate } from '@helmx/ui'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
 import {
@@ -39,7 +39,7 @@ import {
   rightStageActiveAsResolvedTarget,
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
-import type { WorkspaceGroups, SplitPane } from '../split-group-model.js'
+import type { WorkspaceGroups, FloatingPage } from '../split-group-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
 import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
@@ -99,7 +99,7 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
-  floatingPages: readonly (SplitPane & { mode: ModalWindowMode })[]
+  floatingPages: readonly FloatingPage[]
   splitGroups: WorkspaceGroups
   rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
   visiblePaneConversationIds: readonly number[]

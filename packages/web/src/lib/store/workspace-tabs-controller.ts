@@ -1563,6 +1563,64 @@ export class StoreWorkspaceTabsController {
     } else this.store.commitInternal({ splitGroups: { ...groups, [group.id]: next } })
   }
 
+  floatPage = (target: RightStageFrame, groupId?: string): void => {
+    if (this.disposed || !this.store.getAuthenticated()) return
+    const { floatingPages, splitGroups } = this.store.getStateInternal()
+    const screens = this.store.getGroupedUi().screens
+    const key = paneObjectKey(target, screens)
+    const existing = floatingPages.find((page) => paneObjectKey(page.target, screens) === key)
+    const group = groupId ? splitGroups[groupId] : undefined
+    const member = group?.panes.find((pane) => paneObjectKey(pane.target, screens) === key)
+    if (groupId && (!member || !this.isOpenGroup(groupId))) return
+    const remaining = group && pruneSplitGroupPanes(group, (frame) => frame === member?.target)
+    const state = this.getState()
+    const source = group ? `group:${group.id}` : key
+    const index = state.strip.tabs.findIndex((tab) => tab.key === source)
+    if (this.tabs.inFlight.primary.has(source) || state.strip.tabs[index]?.fixed) return
+    const right = this.store.getRightStage().tabs.find((frame) => paneObjectKey(frame, screens) === key)
+    if (right && this.tabs.inFlight.split.has(rightStageFrameKey(right))) return
+    if (right && this.isRightTabDirty(rightStageFrameKey(right))) {
+      this.notifyDirtyRightFrameBlocked()
+      return
+    }
+    const page = {
+      id: existing?.id ?? `float:${newPaneId()}`, mode: 'floating' as const, target,
+      groupId: index < 0 ? existing?.groupId : remaining?.id,
+      tabIndex: index < 0 ? existing?.tabIndex : index,
+    }
+    this.store.runInBatch(() => {
+      this.store.commitInternal({ floatingPages: existing ? floatingPages.map((win) => win === existing ? page : win) : [...floatingPages, page] })
+      if (right) this.guardedCloseRightTabs([rightStageFrameKey(right)], { force: true })
+      if (index >= 0 && !remaining) {
+        const catalog = this.buildCatalog()
+        const next = detachWorkspaceTab(state, source, catalog, this.tabs.dynamicMeta)
+        this.commitAfterClose(state.strip.activeKey, next, catalog)
+      }
+      if (group) this.shrinkGroup(group, remaining ?? null)
+    })
+  }
+
+  restoreFloatingPage = (id: string): void => {
+    const { floatingPages, splitGroups } = this.store.getStateInternal()
+    const page = floatingPages.find((win) => win.id === id)
+    if (!page || this.disposed || !this.store.getAuthenticated()) return
+    const group = page.groupId && this.isOpenGroup(page.groupId) ? splitGroups[page.groupId] : undefined
+    const target = rightStageFrameAsResolvedTarget(page.target)
+    const screens = this.store.getGroupedUi().screens
+    const key = paneObjectKey(page.target, screens)
+    if (this.tabs.inFlight.primary.has(key) || (page.groupId && this.tabs.inFlight.primary.has(`group:${page.groupId}`))) return
+    this.store.runInBatch(() => {
+      if (group) {
+        this.updateSplitGroup(changeMembers(group, [page.target], undefined, screens))
+        this.activateTab(`group:${group.id}`)
+      } else if (target) {
+        this.store.navActions.openTarget(target, { tabMode: 'pinned' })
+        if (page.tabIndex !== undefined) this.reorderTab(key, page.tabIndex)
+      } else return
+      this.store.commitInternal({ floatingPages: floatingPages.filter((win) => win !== page) })
+    })
+  }
+
   moveSplitPaneToTab = (paneId: string): boolean => {
     const primary = this.store.getPrimaryTarget()
     if (this.disposed || !this.store.getAuthenticated() || primary.kind !== 'group') return false
@@ -1583,6 +1641,8 @@ export class StoreWorkspaceTabsController {
       transferGroupPane: this.transferGroupPane,
       createSplitGroup: this.createSplitGroup,
       updateSplitGroup: this.updateSplitGroup,
+      floatPage: this.floatPage,
+      restoreFloatingPage: this.restoreFloatingPage,
       moveSplitPaneToTab: this.moveSplitPaneToTab,
       closeTarget: this.closeTarget,
       activateWorkspaceTab: this.activateTab,

@@ -4,14 +4,13 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { bindPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { type RightStageFrame } from '../lib/right-stage-model.js'
 import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
-import { newPaneId, type WorkspaceGroup, type SplitPane } from '../lib/split-group-model.js'
+import { type FloatingPage, type WorkspaceGroup, type SplitPane } from '../lib/split-group-model.js'
 import { useFocusMode, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePrimaryTarget, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { workspacePaneTarget, isPaneTarget, type GroupMode, type PaneActions } from './pane-actions.js'
 import type { PaneHost, PanePlacement } from './pane-host.js'
 import { changeMembers, PaneEditors, paneObjectKey } from './pane-operations.js'
 
-interface FloatingPage extends SplitPane { mode: ModalWindowMode }
 interface Picker { initial: readonly RightStageFrame[]; groupId?: string; replacePaneId?: string; moveTabs?: GroupMode }
 
 export function usePaneWorkspace() {
@@ -91,17 +90,14 @@ export function usePaneWorkspace() {
   const releaseFocus = useCallback(() => setInteracting(undefined), [])
   useIsomorphicLayoutEffect(() => { releaseFocus() }, [primary.kind === 'group' ? primary.groupId : primary.kind, focusMode, releaseFocus])
 
-  const float = useStableCallback((target: RightStageFrame) => {
+  const float = useStableCallback((target: RightStageFrame, groupId?: string) => {
     if (!canFloat || !isPaneTarget(target)) return
     const existing = store.getState().floatingPages.find((w) => keyOf(w.target) === keyOf(target))
+    actions.floatPage(target, groupId)
     if (existing) {
-      setWindows((all) => all.map((win) => win.id === existing.id ? { ...win, target } : win))
       registry?.setMode(existing.id, 'floating')
       focus(existing.id)
-      return
     }
-    const id = `float:${newPaneId()}`
-    setWindows((list) => [...list, { id, mode: 'floating', target }])
   })
   const returnToPage = useStableCallback((key: string) => {
     const win = windows.find((w) => keyOf(w.target) === key)

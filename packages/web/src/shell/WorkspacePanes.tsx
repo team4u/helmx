@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { Button, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphicLayoutEffect, type ModalWindowMode, type StatusLightTone } from '@helmx/ui'
+import { Button, IconButton, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphicLayoutEffect, type ModalWindowMode, type StatusLightTone } from '@helmx/ui'
 import { ArtifactPreviewSurface } from '../conversation/ArtifactPreviewSurface.js'
 import { BoundWorkbenchPane } from '../conversation/RightStageShell.js'
 import { WorkspaceFileSurface } from '../conversation/WorkspaceFileSurface.js'
@@ -126,7 +126,7 @@ function GroupLayout({ group, workspace }: { group: WorkspaceGroup; workspace: P
     onMoveToTab={(id) => {
       if (moveSplitPaneToTab(id)) workspace.host.returnToPage(workspace.keyOf(item(id).target))
     }}
-    onFloat={paneActions.canFloat ? (id) => paneActions.float(item(id).target) : undefined}
+    onFloat={paneActions.canFloat ? (id) => paneActions.float(item(id).target, group.id) : undefined}
     renderPane={(id, visible) => <PaneSlot pane={item(id)} visible={visible} />}
   />
 }
@@ -156,10 +156,14 @@ function RenameGroup({ group, onClose, onSave }: { group: { title: string }; onC
 function FloatingPage({ page, title, icon, statusTone, workspace }: {
   page: PaneWorkspace['windows'][number]; title: string; icon?: ReactNode; statusTone?: StatusLightTone; workspace: PaneWorkspace
 }) {
+  const { locale } = useWebLocale()
+  const { restoreFloatingPage } = useStoreActions()
   const { setMode, closeWindow, focusMode } = workspace
   const modeChanged = useCallback((mode: ModalWindowMode) => setMode(page.id, mode), [page.id, setMode])
   const close = useStableCallback(() => { void closeWindow(page) })
   return <ModalDialog open windowId={page.id} title={title} icon={icon} windowStatusTone={statusTone} dockable allowDock={false} size="lg" flushBody
+    headerActions={(canPromoteRightFrame(page.target) || workspace.paneActions.groups.some((group) => group.id === page.groupId)) && <IconButton icon="arrow-up-right" size="sm"
+      label={paneLabel(locale, 'restoreTab')} onClick={() => restoreFloatingPage(page.id)} />}
     onWindowActivate={() => workspace.focus(page.id)}
     className="workspace-floating-page" bodyClassName="workspace-floating-body" onClose={close}
     defaultWindowMode="floating" onWindowModeChange={modeChanged}>

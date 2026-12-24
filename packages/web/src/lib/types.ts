@@ -338,6 +338,8 @@ export interface HelmxStoreValue {
   dissolveGroup(groupId: string): void
   transferGroupPane(groupId: string, paneId: string, toGroupId: string): void
   updateSplitGroup(group: WorkspaceGroup): void
+  floatPage(target: RightStageFrame, groupId?: string): void
+  restoreFloatingPage(id: string): void
   moveSplitPaneToTab(paneId: string): boolean
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void

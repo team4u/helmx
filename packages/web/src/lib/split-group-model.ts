@@ -15,6 +15,12 @@ export interface SplitPane {
   target: RightStageFrame
 }
 
+export interface FloatingPage extends SplitPane {
+  mode: import('@helmx/ui').ModalWindowMode
+  tabIndex?: number
+  groupId?: string
+}
+
 export interface WorkspaceGroup {
   mode: 'single' | 'tiled'
   id: string
