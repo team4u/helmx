@@ -3,15 +3,15 @@
  * folder vaults (`mode="link"`) and managing mounted vaults (`mode="manage"`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, Button, Callout, ConfirmDialog, ModalDialog, Field, IconButton, Input, List, ListRow,
-  Select, Stack, Switch, isImeComposingEvent, type SelectOption,
+  Select, Stack, Switch, isImeComposingEvent, useIsomorphicLayoutEffect, type SelectOption,
 } from '@helmx/ui'
-import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin-client'
+import { DirectoryInput, useHostNodes, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
-import { NOTES_COPY, notesActionFailed, notesVaultAutoCommitNotice, notesVaultRenamedNotice, notesVaultUnlinkedNotice, notesVaultUnlinkConfirmBody } from './copy.ts'
+import { NOTES_COPY, notesActionFailed, notesVaultActionFailed, notesVaultAutoCommitNotice, notesVaultRenamedNotice, notesVaultUnlinkedNotice, notesVaultUnlinkConfirmBody } from './copy.ts'
 
 export type VaultDialogMode = 'link' | 'manage' | null
 
@@ -43,17 +43,23 @@ const INITIAL_LINK_FORM: LinkFormState = {
   nodeId: 'local', path: '', label: '', autoCommit: false, submitting: false, error: undefined,
 }
 
-export function VaultManagerDialog({
+export function VaultManagerDialog(props: VaultManagerDialogProps): ReactNode {
+  const { mode } = props
+  return mode === null ? null : <VaultManagerWindow key={mode} {...props} mode={mode} />
+}
+
+function VaultManagerWindow({
   mode, locale, vaults, activeVaultId, inline, onClose, onSwitchMode,
   onSelectVault, onAddVault, onRenameVault, onToggleAutoCommit, onRemoveVault,
-}: VaultManagerDialogProps): ReactNode {
+}: VaultManagerDialogProps & { mode: Exclude<VaultDialogMode, null> }): ReactNode {
+  const ctx = usePluginContext()
   const t = usePluginTranslator()
   const hostNodes = useHostNodes()
   const [linkForm, setLinkForm] = useState<LinkFormState>(INITIAL_LINK_FORM)
   const [renaming, setRenaming] = useState<{ id: string; draft: string; busy: boolean } | null>(null)
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set())
-  const [manageSuccess, setManageSuccess] = useState<string | undefined>(undefined)
-  const [manageError, setManageError] = useState<string | undefined>(undefined)
+  const [manageFeedback, setManageFeedback] = useState<Record<string, { message: string; tone: 'ok' | 'err' }>>({})
+  const manageWindow = useRef<symbol | null>(null)
   const [pendingUnlink, setPendingUnlink] = useState<NotesVaultInfo | null>(null)
   const [unlinkingBusy, setUnlinkingBusy] = useState(false)
 
@@ -78,10 +84,36 @@ export function VaultManagerDialog({
     return out
   }, [hostNodes, t])
 
-  useEffect(() => {
-    if (mode === 'link') setLinkForm(INITIAL_LINK_FORM)
-    else if (mode === 'manage') { setRenaming(null); setManageError(undefined); setManageSuccess(undefined); setPendingUnlink(null) }
+  useIsomorphicLayoutEffect(() => {
+    if (mode !== 'manage') return
+    manageWindow.current = Symbol()
+    setRenaming((current) => current?.busy ? { ...current, busy: false } : current)
+    setTogglingIds((current) => current.size > 0 ? new Set() : current)
+    setPendingUnlink(null)
+    setUnlinkingBusy(false)
+    return () => { manageWindow.current = null }
   }, [mode])
+
+  const beginManageAction = (vault: NotesVaultInfo, operation: 'rename' | 'auto-commit' | 'unlink', label: string) => {
+    const window = manageWindow.current
+    const isCurrent = () => window !== null && manageWindow.current === window
+    const key = `${operation}:${vault.id}`
+    setManageFeedback((previous) => {
+      const next = { ...previous }
+      delete next[`${key}:ok`]
+      delete next[`${key}:err`]
+      return next
+    })
+    const report = (message: string, tone: 'ok' | 'err') => {
+      if (isCurrent()) setManageFeedback((previous) => ({ ...previous, [`${key}:${tone}`]: { message, tone } }))
+      else ctx.notify(message, tone === 'ok' ? 'success' : 'error')
+    }
+    return {
+      isCurrent,
+      succeed: (message: string) => report(message, 'ok'),
+      fail: (err: unknown) => report(notesVaultActionFailed(label, vault.label, err, locale), 'err'),
+    }
+  }
 
   const submitLink = async (): Promise<void> => {
     const trimmedPath = linkForm.path.trim()
@@ -103,49 +135,51 @@ export function VaultManagerDialog({
     }
   }
 
-  const submitRename = async (vaultId: string): Promise<void> => {
-    if (renaming === null || renaming.id !== vaultId || renaming.busy) return
+  const submitRename = async (vault: NotesVaultInfo): Promise<void> => {
+    if (renaming === null || renaming.id !== vault.id || renaming.busy) return
     const trimmed = renaming.draft.trim()
     if (trimmed === '') return
-    setRenaming((prev) => (prev !== null ? { ...prev, busy: true } : null))
-    setManageError(undefined)
-    setManageSuccess(undefined)
+    const submitted = { ...renaming, busy: true }
+    setRenaming(submitted)
+    const action = beginManageAction(vault, 'rename', t(NOTES_COPY.vaultRenameAction))
     try {
-      const updated = await onRenameVault(vaultId, trimmed)
-      setManageSuccess(notesVaultRenamedNotice(updated.label, locale))
-      setRenaming(null)
+      const updated = await onRenameVault(vault.id, trimmed)
+      action.succeed(notesVaultRenamedNotice(updated.label, locale))
+      if (action.isCurrent()) setRenaming((current) => current === submitted ? null : current)
     } catch (err) {
-      setManageError(notesActionFailed(err, locale))
-      setRenaming((prev) => (prev !== null ? { ...prev, busy: false } : null))
+      action.fail(err)
+      if (action.isCurrent()) setRenaming((current) => current === submitted ? { ...submitted, busy: false } : current)
     }
   }
 
-  const handleToggleAutoCommit = async (vaultId: string, nextAutoCommit: boolean): Promise<void> => {
-    if (onToggleAutoCommit === undefined || togglingIds.has(vaultId)) return
-    setTogglingIds((prev) => new Set(prev).add(vaultId))
-    setManageError(undefined)
-    setManageSuccess(undefined)
+  const handleToggleAutoCommit = async (vault: NotesVaultInfo, nextAutoCommit: boolean): Promise<void> => {
+    if (onToggleAutoCommit === undefined || togglingIds.has(vault.id)) return
+    setTogglingIds((prev) => new Set(prev).add(vault.id))
+    const action = beginManageAction(vault, 'auto-commit', t(NOTES_COPY.vaultAutoCommitLabel))
     try {
-      const updated = await onToggleAutoCommit(vaultId, nextAutoCommit)
-      setManageSuccess(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, locale))
+      const updated = await onToggleAutoCommit(vault.id, nextAutoCommit)
+      action.succeed(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, locale))
     } catch (err) {
-      setManageError(notesActionFailed(err, locale))
+      action.fail(err)
     } finally {
-      setTogglingIds((prev) => { const next = new Set(prev); next.delete(vaultId); return next })
+      if (action.isCurrent()) setTogglingIds((prev) => { const next = new Set(prev); next.delete(vault.id); return next })
     }
   }
 
   const confirmUnlink = async (): Promise<void> => {
-    if (pendingUnlink === null || unlinkingBusy) return
+    const vault = pendingUnlink
+    if (vault === null || unlinkingBusy) return
+    setPendingUnlink(null)
     setUnlinkingBusy(true)
-    setManageError(undefined)
-    setManageSuccess(undefined)
+    const action = beginManageAction(vault, 'unlink', t(NOTES_COPY.vaultUnlinkAction))
     try {
-      await onRemoveVault(pendingUnlink.id)
-      setManageSuccess(notesVaultUnlinkedNotice(pendingUnlink.label, locale))
+      await onRemoveVault(vault.id)
+      action.succeed(notesVaultUnlinkedNotice(vault.label, locale))
+    } catch (err) {
+      action.fail(err)
+    } finally {
+      if (action.isCurrent()) setUnlinkingBusy(false)
     }
-    catch (err) { setManageError(notesActionFailed(err, locale)) }
-    finally { setPendingUnlink(null); setUnlinkingBusy(false) }
   }
 
   if (mode === 'link') {
@@ -207,7 +241,7 @@ export function VaultManagerDialog({
   return (
     <>
       <ModalDialog size="md" fullscreenOnMobile
-        open={mode === 'manage'} onClose={onClose} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
+        open onClose={onClose} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
         onEscapeKeyDown={(event) => { if (renaming !== null) { event.preventDefault(); setRenaming(null) } }}
         footer={
           <>
@@ -218,8 +252,9 @@ export function VaultManagerDialog({
         }
       >
         <Stack gap="md">
-          {manageError !== undefined ? <Callout tone="err"><div className="break-word" role="alert">{manageError}</div></Callout> :
-            manageSuccess !== undefined ? <Callout tone="ok"><span role="status">{manageSuccess}</span></Callout> : null}
+          {Object.entries(manageFeedback).map(([key, { message, tone }]) => (
+            <Callout key={key} tone={tone}><div className="break-word" role={tone === 'err' ? 'alert' : 'status'}>{message}</div></Callout>
+          ))}
           <List>
             {vaults.map((vault) => {
               const displayLabel = vault.isDefault ? t(NOTES_COPY.defaultVaultLabel) : vault.label
@@ -240,11 +275,11 @@ export function VaultManagerDialog({
                           disabled={renaming.busy} maxLength={80}
                           onKeyDown={(ev) => {
                             if (isImeComposingEvent(ev)) return
-                            if (ev.key === 'Enter') { ev.preventDefault(); void submitRename(vault.id) }
+                            if (ev.key === 'Enter') { ev.preventDefault(); void submitRename(vault) }
                             else if (ev.key === 'Escape') { ev.preventDefault(); setRenaming(null) }
                           }}
                         />
-                        <Button variant="primary" size="xs" pending={renaming.busy} disabled={renaming.busy || renaming.draft.trim() === ''} onClick={() => void submitRename(vault.id)}>
+                        <Button variant="primary" size="xs" pending={renaming.busy} disabled={renaming.busy || renaming.draft.trim() === ''} onClick={() => void submitRename(vault)}>
                           {t(NOTES_COPY.save)}
                         </Button>
                         <Button variant="ghost" size="xs" disabled={renaming.busy} onClick={() => setRenaming(null)}>{t(NOTES_COPY.cancel)}</Button>
@@ -266,7 +301,7 @@ export function VaultManagerDialog({
                           <div className="notes-vault-autocommit-row flex-row flex-wrap gap-2">
                             <Switch
                               checked={vault.autoCommit === true} disabled={togglingIds.has(vault.id)}
-                              onChange={(checked) => void handleToggleAutoCommit(vault.id, checked)}
+                              onChange={(checked) => void handleToggleAutoCommit(vault, checked)}
                               label={t(NOTES_COPY.vaultAutoCommitLabel)}
                             />
                             <span className="notes-vault-autocommit-hint text-muted">{t(NOTES_COPY.vaultAutoCommitHint)}</span>
@@ -287,9 +322,9 @@ export function VaultManagerDialog({
                           <>
                             <IconButton
                               variant="ghost" size="xs" icon="edit" label={t(NOTES_COPY.vaultRenameAction)}
-                              onClick={() => { setRenaming({ id: vault.id, draft: vault.label, busy: false }); setManageError(undefined) }}
+                              onClick={() => setRenaming({ id: vault.id, draft: vault.label, busy: false })}
                             />
-                            <IconButton variant="ghost" size="xs" icon="trash-2" label={t(NOTES_COPY.vaultUnlinkAction)} onClick={() => setPendingUnlink(vault)} />
+                            <IconButton variant="ghost" size="xs" icon="trash-2" label={t(NOTES_COPY.vaultUnlinkAction)} disabled={unlinkingBusy} onClick={() => setPendingUnlink(vault)} />
                           </>
                         ) : null}
                       </div>

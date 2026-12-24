@@ -4,13 +4,13 @@
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  Button, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText,
+  Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, ModalDialog, SearchBox, Stack, resolveLocalizedText,
 } from '@helmx/ui'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { NOTES_COPY, NOTES_EDITOR_COPY, notesActionFailed, notesConfirmDeleteFolderBody } from './copy.ts'
+import { NOTES_COPY, NOTES_EDITOR_COPY, notesActionFailed, notesConfirmDeleteFolderBody, notesFolderKeptAfterMoveFailed } from './copy.ts'
 import {
   getParentFolder, isAlreadyExistsError, normalizeFolderParam, validateClientFolderPath,
-  type ClientFolderValidationError,
+  type ClientFolderValidationError, type CreateFolderResult,
 } from './models.ts'
 import { validateClientNoteTitle, type NoteTitleValidationError } from './note-title.ts'
 
@@ -41,7 +41,7 @@ export interface MoveNoteDialogProps {
   locale: HelmxLocale
   inline?: boolean
   onClose: () => void
-  onCreateFolder: (folderPath: string) => Promise<unknown>
+  onCreateFolder: (folderPath: string) => Promise<CreateFolderResult>
   onMoveNote: (path: string, destFolder: string) => Promise<unknown>
 }
 
@@ -221,17 +221,18 @@ export function MoveNoteDialog({
   const [selectedFolder, setSelectedFolder] = useState('')
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [newFolderDraft, setNewFolderDraft] = useState('')
+  const [keptFolders, setKeptFolders] = useState<string[]>([])
   const [error, setError] = useState<string | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (target === null) return
     setSearch(''); setSelectedFolder(getParentFolder(target.path))
-    setCreatingFolder(false); setNewFolderDraft(''); setError(undefined); setSubmitting(false)
+    setCreatingFolder(false); setNewFolderDraft(''); setKeptFolders([]); setError(undefined); setSubmitting(false)
   }, [target])
 
   const t = (entry: (typeof NOTES_COPY)[keyof typeof NOTES_COPY]): string => resolveLocalizedText(entry, locale)
-  const sortedFolders = useMemo(() => [...new Set(folders.filter((f) => f !== ''))].sort((a, b) => a.localeCompare(b)), [folders])
+  const sortedFolders = useMemo(() => [...new Set([...folders, ...keptFolders].filter((f) => f !== ''))].sort((a, b) => a.localeCompare(b)), [folders, keptFolders])
   const normalizedQuery = search.trim().toLowerCase()
   const filteredFolders = useMemo(
     () => (normalizedQuery === '' ? sortedFolders : sortedFolders.filter((f) => f.toLowerCase().includes(normalizedQuery))),
@@ -251,13 +252,24 @@ export function MoveNoteDialog({
     if (destFolder === currentFolder) { onClose(); return }
     setSubmitting(true)
     setError(undefined)
+    let createdFolder: string | undefined
     try {
       if (creatingFolder && !sortedFolders.includes(destFolder)) {
-        try { await onCreateFolder(destFolder) } catch (err) { if (!isAlreadyExistsError(err)) throw err }
+        try {
+          const result = await onCreateFolder(destFolder)
+          createdFolder = result?.path || destFolder
+          destFolder = createdFolder
+        } catch (err) { if (!isAlreadyExistsError(err)) throw err }
       }
       await onMoveNote(target.path, destFolder)
       onClose()
     } catch (err) {
+      if (createdFolder !== undefined) {
+        const folder = createdFolder
+        setKeptFolders((current) => [...current, folder])
+        setSelectedFolder(folder)
+        setCreatingFolder(false)
+      }
       setError(
         isAlreadyExistsError(err)
           ? resolveLocalizedText(NOTES_EDITOR_COPY.titleAlreadyExistsError, locale)
@@ -301,6 +313,9 @@ export function MoveNoteDialog({
       }
     >
       <Stack gap="sm">
+        {keptFolders.map((folder) => (
+          <Callout key={folder} tone="warn"><span role="status">{notesFolderKeptAfterMoveFailed(folder, locale)}</span></Callout>
+        ))}
         <SearchBox
           surface="subtle" size="sm" value={search} onChange={setSearch}
           placeholder={t(NOTES_COPY.searchFoldersPlaceholder)} ariaLabel={t(NOTES_COPY.searchFoldersPlaceholder)}
