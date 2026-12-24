@@ -58,6 +58,7 @@ import type {
   WaitTerminalInput,
 } from './terminal/contracts.js'
 import { applyPreferencesSave, extractTerminalFolderName, filterTerminalsByScope, normalizePreferencesDoc, normalizeWorkspaceCwd, type TerminalScopeGuardContext } from './terminal/presets.js'
+import { streamTerminalPreview, TERMINAL_PREVIEW_ROUTE } from './terminal/preview-stream.js'
 import { TERMINAL_SHORTCUTS } from './terminal/shortcuts.js'
 import { clampCols, clampRows } from './terminal/tmux-commands.js'
 
@@ -254,6 +255,8 @@ const TERMINAL_COMMANDS = [
   { id: 'clear-terminal', title: { en: 'Clear Terminal', 'zh-CN': '清屏终端' }, description: { en: 'Clear the active terminal screen and tmux scrollback buffer.', 'zh-CN': '清空当前终端屏幕与 tmux 回溯缓冲区。' }, icon: 'eraser', keywords: ['terminal', 'clear', 'scrollback', 'reset', '终端', '清屏'] },
 ] as const
 
+const TERMINAL_PREVIEW_CLIENT = { module: 'screen.tsx', export: 'TerminalActivityPreview' }
+
 export function createTerminalPlugin(): PluginDefinition {
   const assets = resolvePluginClientAssets(C.TERMINAL_PLUGIN_ID, 'terminal', 'terminal_plugin_client_missing')
   return {
@@ -266,6 +269,7 @@ export function createTerminalPlugin(): PluginDefinition {
     icon: 'terminal',
     version: '0.1.0',
     ...assets,
+    clientEntries: [TERMINAL_PREVIEW_CLIENT],
     ...(assets.prebuiltClientDir === undefined ? { npmDependencies: buildSourceModeNpmDependencies() } : {}),
     definePlugin(ctx) {
       const identityDoc = ctx.doc<TerminalIdentityDoc>(C.TERMINAL_IDENTITY_DOC, { ownerId: '', createdAt: 0 }, { public: false, durable: true })
@@ -306,7 +310,7 @@ export function createTerminalPlugin(): PluginDefinition {
         return { restricted: true, conversationNodeId: convNodeId, conversationCwd: conv.cwd, platform: rawPlatform === 'win32' ? 'win32' : 'posix' }
       }
 
-      const resolveScopeGuard = async (context: PluginActionContext): Promise<TerminalScopeGuardContext | undefined> => {
+      const resolveScopeGuard = async (context: Pick<PluginActionContext, 'conversationId'>): Promise<TerminalScopeGuardContext | undefined> => {
         if (context.conversationId === undefined) return undefined
         const conv = getConversationOrUndefined(ctx.host, context.conversationId)
         if (conv === undefined) {
@@ -679,6 +683,17 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       )
 
+      ctx.route({
+        method: 'GET',
+        path: TERMINAL_PREVIEW_ROUTE,
+        async handler(req, { params }) {
+          const id = params['id'] ?? ''
+          const session = manager.getOpenSession(id)
+          const scope = await resolveScopeGuard({ conversationId: session.conversationId })
+          return streamTerminalPreview(manager.openPreview(id, scope), req.signal)
+        },
+      })
+
       // Binary Route: Uploaded / Pasted / Dropped Attachment
       ctx.route({
         method: 'POST',
@@ -825,6 +840,7 @@ export function createTerminalPlugin(): PluginDefinition {
             markRead: { actionId: 'mark_read', itemIdParam: 'id', tones: ['done'] },
           },
         },
+        activityPreview: { export: TERMINAL_PREVIEW_CLIENT.export, screenParam: 'id', workbenchPanel: C.TERMINAL_PANEL_ID },
         client: { module: 'screen.tsx', export: 'TerminalWorkspaceScreen' },
       })
       ctx.ui.workbenchPanel({

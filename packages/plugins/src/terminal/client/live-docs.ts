@@ -163,6 +163,30 @@ export const useTerminalList = (
   runtimeById: ReadonlyMap<string, TerminalRuntimeDetail>,
 ): TerminalListItem[] => useMemo(() => synthesizeTerminalList(docs.sessions, docs.summaryById, runtimeById, nodes), [docs.sessions, docs.summaryById, runtimeById, nodes])
 
+export function useWorkbenchSelectedTerminal(conversationId: number | undefined) {
+  return usePersistedState<string>('workbench-selected-terminal', '', {
+    scopeKey: conversationId !== undefined ? `conv:${conversationId}` : undefined,
+    tier: 'session', enabled: conversationId !== undefined,
+    parse: (raw) => typeof raw === 'string' ? raw : undefined,
+  })
+}
+
+export function resolveTerminalWorkbenchSelection(
+  terminals: readonly TerminalListItem[], conversationId: number | undefined, nodeId: string, cwd: string,
+  selectedId: string, params: Readonly<Record<string, unknown>> | undefined,
+) {
+  const scopedTerminals = terminals.filter((item) =>
+    (conversationId !== undefined && item.conversationId === conversationId) || (cwd !== '' && item.nodeId === nodeId && item.cwd === cwd),
+  )
+  const scopedIds = new Set(scopedTerminals.map((item) => item.id))
+  const otherNodeTerminals = terminals.filter((item) => item.nodeId === nodeId && !scopedIds.has(item.id))
+  const explicitId = typeof params?.['terminalId'] === 'string' ? params['terminalId'] :
+    typeof params?.['id'] === 'string' ? params['id'] : undefined
+  const activeTerminal = (explicitId ? terminals.find((item) => item.id === explicitId) : undefined) ??
+    (selectedId ? [...scopedTerminals, ...otherNodeTerminals].find((item) => item.id === selectedId) : undefined) ?? scopedTerminals[0]
+  return { scopedTerminals, otherNodeTerminals, activeTerminal, explicitId }
+}
+
 export function useTerminalPreferences(override?: TerminalPreferencesDoc): TerminalPreferencesDoc {
   const raw = usePluginDoc(TERMINAL_PREFERENCES_DOC)
   return useMemo(() => override ?? parsePreferencesDoc(raw), [override, raw])

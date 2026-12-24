@@ -189,6 +189,7 @@ export function MobileShortcutDeck({
 export interface MobileControlsProps {
   disabled?: boolean
   sendDisabled?: boolean
+  canAutoFocus?: () => boolean
   onBlockedAttempt?: () => void
   visibility?: KeybarVisibilityOverride
   isVisible?: boolean
@@ -218,7 +219,7 @@ export interface MobileControlsProps {
 
 export function MobileControls(props: MobileControlsProps): ReactNode {
   const {
-    disabled = false, sendDisabled, onBlockedAttempt, visibility = 'auto', isVisible = true,
+    disabled = false, sendDisabled, canAutoFocus, onBlockedAttempt, visibility = 'auto', isVisible = true,
     defaultSendBoxOpen = true, onSendSequence, onOpenSelectMode, modifiers: modifiersProp,
     onModifiersChange, terminalId, nodeId, activePresetId, activeProcess, foregroundCommand,
     processOverride = null, onProcessOverrideChange, getXterm, onPanelOpenChange, onActivePanelChange,
@@ -465,7 +466,7 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
           onSaveDraftAsMacro={onSaveDraftAsMacro} activeModifiers={effectiveModifiers} onModifierIntercept={onSendSequence}
           onConsumeOnceModifiers={consumeOnceModifiers} onClearModifiers={clearAllModifiers}
           onClose={() => { setAutoFocusSendBox(false); setSendBoxOverride(false) }}
-          autoFocus={autoFocusSendBox} pendingInsert={pendingSendBoxInsert} onConsumePendingInsert={handleConsumePendingInsert}
+          autoFocus={autoFocusSendBox} canAutoFocus={canAutoFocus} pendingInsert={pendingSendBoxInsert} onConsumePendingInsert={handleConsumePendingInsert}
           onUploadAttachments={onUploadAttachments}
         />
       ) : null}
