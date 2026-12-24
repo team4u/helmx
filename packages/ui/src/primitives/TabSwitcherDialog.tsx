@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,6 +64,7 @@ export interface TabSwitcherGroup {
   directoryLabel?: string
   onOpenDirectory?: () => void
   onCloseGroup?: () => void
+  actions?: ReactNode
 }
 
 export interface TabSwitcherSection { label: string; items: ReadonlyArray<TabSwitcherActionItem>; onSelect: (key: string) => void }
@@ -96,6 +98,7 @@ export interface TabSwitcherDialogProps {
   /** 标题与计数仅保留给读屏（`sr-only`），视觉上只留 leadingActions。 */
   hideTitle?: boolean
   items: ReadonlyArray<TabStripItem>
+  renderItemAction?: (key: string) => ReactNode
   activeKey: string
   onActivate: (key: string) => void
   onClose?: (key: string) => void
@@ -104,6 +107,7 @@ export interface TabSwitcherDialogProps {
   menuItems?: ReactNode
   groups?: ReadonlyArray<TabSwitcherGroup>
   groupThreshold?: number
+  showSingleGroup?: boolean
   extraSections?: ReadonlyArray<TabSwitcherSection>
   getItemSubtitle?: (item: TabStripItem) => ReactNode
   getGroupedItemSubtitle?: (item: TabStripItem) => ReactNode
@@ -146,8 +150,8 @@ function SwitcherRowButton({
 }
 
 export function TabSwitcherDialog({
-  open, onOpenChange, title, modes, activeMode, onModeChange, swipeModes = true, customBody, leadingActions, hideTitle = false, items, activeKey,
-  onActivate, onClose, onPin, headerActions, menuItems, groups, groupThreshold = 4, extraSections,
+  open, onOpenChange, title, modes, activeMode, onModeChange, swipeModes = true, customBody, leadingActions, hideTitle = false, items, renderItemAction, activeKey,
+  onActivate, onClose, onPin, headerActions, menuItems, groups, groupThreshold = 4, showSingleGroup = false, extraSections,
   getItemSubtitle, getGroupedItemSubtitle, searchThreshold = 6, searchPlaceholder, emptyText, labels,
   inline, portalContainer, onCloseAutoFocus, className,
 }: TabSwitcherDialogProps): ReactNode {
@@ -161,7 +165,28 @@ export function TabSwitcherDialog({
   const activeRowRef = useRef<HTMLDivElement | null>(null)
   const scrolledOnOpenRef = useRef(false)
   const scrollRafRef = useRef<number | null>(null)
-  const [query, setQuery] = useState('')
+  const [queries, setQueries] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const positions = useRef(new Map<string, number>())
+  const hasModes = Boolean(modes && modes.length >= 2)
+  const hasCustomBody = customBody !== undefined
+  const resolvedActiveMode =
+    hasModes && activeMode !== undefined ? (modes!.some((m) => m.id === activeMode) ? activeMode : modes![0]?.id) : undefined
+
+  const mode = resolvedActiveMode ?? ''
+  const query = queries.get(mode) ?? ''
+  const setQuery = (value: string) => setQueries((prev) => new Map(prev).set(mode, value))
+  // Keep the filter and reading position local to each mode for this opening.
+  const switchMode = onModeChange && ((next: string) => {
+    if (next === mode) return
+    const body = contentRef.current?.querySelector('.helmx-mobile-sheet-body')
+    if (body) positions.current.set(mode, body.scrollTop)
+    onModeChange(next)
+  })
+  useLayoutEffect(() => {
+    if (!open) { positions.current.clear(); return }
+    const body = contentRef.current?.querySelector('.helmx-mobile-sheet-body')
+    if (body && mode) body.scrollTop = positions.current.get(mode) ?? 0
+  }, [open, mode])
   const [menuOpen, setMenuOpen] = useState(false)
 
   const cancelScroll = (): void => {
@@ -180,7 +205,7 @@ export function TabSwitcherDialog({
   }
 
   useEffect(() => {
-    if (!open) { setQuery(''); setMenuOpen(false); scrolledOnOpenRef.current = false; cancelScroll(); return }
+    if (!open) { setQueries((prev) => prev.size ? new Map() : prev); setMenuOpen(false); scrolledOnOpenRef.current = false; cancelScroll(); return }
     if (!scrolledOnOpenRef.current && activeRowRef.current) centerActiveRow(activeRowRef.current)
     return cancelScroll
   }, [open])
@@ -188,11 +213,6 @@ export function TabSwitcherDialog({
   useNavigationDismiss(open, () => { setMenuOpen(false); onOpenChange(false) })
 
   const resolvedTitle = hasRenderable(title) ? title : (labels?.title ?? t(uiCopy.openTabs))
-  const hasModes = Boolean(modes && modes.length >= 2)
-  const hasCustomBody = customBody !== undefined
-  const resolvedActiveMode =
-    hasModes && activeMode !== undefined ? (modes!.some((m) => m.id === activeMode) ? activeMode : modes![0]?.id) : undefined
-
   const modeItems = useMemo<ReadonlyArray<SegmentedControlItem<string>>>(
     () =>
       hasModes
@@ -215,7 +235,7 @@ export function TabSwitcherDialog({
 
   const modeIds = useMemo(() => (hasModes ? modes!.map((m) => m.id) : []), [hasModes, modes])
   useTabSwipe(contentEl, {
-    items: modeIds, value: resolvedActiveMode ?? modes?.[0]?.id, onValueChange: onModeChange,
+    items: modeIds, value: resolvedActiveMode ?? modes?.[0]?.id, onValueChange: switchMode,
     enabled: open && swipeModes && hasModes && onModeChange !== undefined && !menuOpen,
   })
 
@@ -243,10 +263,10 @@ export function TabSwitcherDialog({
       })
 
     const rawGroups = buildTabDisplayGroups(items, groups, groupThreshold, {
-      preserveItemOrder: true,
+      preserveItemOrder: true, allowSingleGroup: showSingleGroup,
       makeUngrouped: (leftover) => ({ id: '__ungrouped', label: resolvedTitle ? String(resolvedTitle) : t(uiCopy.openTabs), itemKeys: leftover.map((i) => i.key) }),
     })
-    if (rawGroups.length < 2) return { isGrouped: false, groupedSections: [], entries: filterItems(items, false) }
+    if (!rawGroups.length) return { isGrouped: false, groupedSections: [], entries: filterItems(items, false) }
 
     const flat: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
     const sections: Array<{ group: TabSwitcherGroup; entries: Array<{ item: TabStripItem; subtitle: ReactNode }>; startIndex: number; closableCount: number }> = []
@@ -258,7 +278,7 @@ export function TabSwitcherDialog({
       }
     }
     return { isGrouped: true, groupedSections: sections, entries: flat }
-  }, [items, groups, groupThreshold, getItemSubtitle, getGroupedItemSubtitle, normalizedQuery, resolvedTitle, t])
+  }, [items, groups, groupThreshold, showSingleGroup, getItemSubtitle, getGroupedItemSubtitle, normalizedQuery, resolvedTitle, t])
 
   const filteredExtraSections = useMemo(() => {
     if (!extraSections?.length) return []
@@ -350,6 +370,7 @@ export function TabSwitcherDialog({
             <TabIndicatorSlot statusTone={item.statusTone} statusLabel={item.statusLabel} statusClassName="helmx-tab-switcher-status" dirty={isDirty} dirtyClassName="helmx-tab-switcher-dirty" />
           </span>
         )}
+        {renderItemAction?.(item.key)}
         {hasAnyClosable && (
           <div className="helmx-tab-switcher-row-actions">
             {!isFixed && onClose ? (
@@ -369,7 +390,7 @@ export function TabSwitcherDialog({
         inline={inline}
         portalContainer={portalContainer}
         ref={assignContentRef}
-        className={joinClass('helmx-tab-switcher', className)}
+        className={joinClass('helmx-tab-switcher', className)} data-mode={resolvedActiveMode}
         closeLabel={closeLabel}
         bodyId={hasCustomBody ? undefined : listboxId}
         onKeyDown={handleContentKeyDown}
@@ -393,7 +414,7 @@ export function TabSwitcherDialog({
                 <DialogTitle className="sr-only">{resolvedTitle}</DialogTitle>
                 <SegmentedControl
                   size="sm" value={resolvedActiveMode} defaultValue={activeMode === undefined ? modes![0]?.id : undefined}
-                  onValueChange={onModeChange}
+                  onValueChange={switchMode}
                   aria-label={labels?.modesAriaLabel ?? (typeof resolvedTitle === 'string' && resolvedTitle.trim() ? resolvedTitle : t(uiCopy.openTabs))}
                   className="helmx-tab-switcher-modes" items={modeItems}
                 />
@@ -449,8 +470,9 @@ export function TabSwitcherDialog({
                           <span className="helmx-tab-switcher-group-label">{section.group.label}</span>
                           <span className="helmx-tab-switcher-group-count tabular-nums">{section.entries.length}</span>
                         </span>
-                        {(showDirectory || showCloseGroup) && (
+                        {(showDirectory || showCloseGroup || section.group.actions) && (
                           <span className="helmx-tab-switcher-group-actions">
+                            {section.group.actions}
                             {showDirectory && (
                               <Button variant="ghost" size="xs" className="helmx-tab-switcher-group-dir-btn" onClick={() => { section.group.onOpenDirectory?.(); onOpenChange(false) }}>
                                 {section.group.directoryLabel}

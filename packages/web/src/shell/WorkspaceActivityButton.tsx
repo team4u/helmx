@@ -16,7 +16,7 @@ export function WorkspaceActivityButton({ onOpen }: WorkspaceActivityButtonProps
   const { setActiveModal } = useStoreActions()
   const summary = useGlobalActivity()
 
-  const isOpen = activeModal?.kind === 'task-view'
+  const isOpen = activeModal?.kind === 'command-palette' && activeModal.initialScope === 'activity'
   const totalCount = summary.counts.total
   const hasActivity = totalCount > 0 && summary.highestTone !== null
   const shortcut = formatAltShiftShortcut('A')
@@ -36,7 +36,7 @@ export function WorkspaceActivityButton({ onOpen }: WorkspaceActivityButtonProps
         data-testid="workspace-activity-trigger"
         data-activity-count={String(totalCount)}
         data-status-tone={hasActivity ? summary.highestTone! : undefined}
-        onClick={onOpen ?? (() => setActiveModal(isOpen ? null : { kind: 'task-view' }))}
+        onClick={onOpen ?? (() => setActiveModal(isOpen ? null : { kind: 'command-palette', initialScope: 'activity' }))}
       >
         <HelmxIcon name="activity" size={14} />
         {hasActivity && <StatusLight tone={summary.highestTone!} size="sm" decorative className="workspace-activity-status" />}

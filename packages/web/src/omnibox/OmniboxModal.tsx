@@ -282,7 +282,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     if (isAltLetterKey(e, 'c') && canFilterToSurface) { e.preventDefault(); if (contextOnly) handleClearContextOnly(); else handleEnableContextOnly(); return }
     if (isAltLetterKey(e, 'p')) { e.preventDefault(); if (selectedRow && canPreviewOmniboxItem(selectedRow)) { setPreviewCmd(null); setItemPreviewOpen((p) => !p) }; return }
     if ((e.key === 'F2' && isPlainKey(e)) || isAltLetterKey(e, 'r')) { if (selectedRow?.conv) { e.preventDefault(); handleStartRename(selectedRow) }; return }
-    if (isAltShiftActivityKey(e)) { e.preventDefault(); catalog.openActivityModal(); return }
+    if (isAltShiftActivityKey(e)) { e.preventDefault(); if (effectiveScope === 'activity') close(); else { setPreviewCmd(null); handleSelectScope('activity') }; return }
     if (isAltLetterKey(e, 'm')) { e.preventDefault(); if (selectedRow && resolveOmniboxItemDismissAction(selectedRow)) void catalog.dismissItemIndicatorFromOmnibox(selectedRow); return }
     if (isAltCloseTabKey(e)) { e.preventDefault(); if (selectedRow?.workspaceTabClosable && selectedRow.workspaceTabKey) catalog.closeWorkspaceTabFromOmnibox(selectedRow.workspaceTabKey); return }
     if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && search.query === '' && contextOnly) { e.preventDefault(); handleClearContextOnly(); return }

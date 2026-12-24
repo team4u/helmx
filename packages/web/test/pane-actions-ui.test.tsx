@@ -150,7 +150,8 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
 
 test('narrow task view keeps tab controls and hides split creation', async () => {
   const media = mockMatchMedia((query) => query.includes('max-width'))
-  const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1)] })
+  const store = makeTestStore({ localePreference: 'en', primaryTarget: conversation(1), conversations: [makeConversation(1), makeConversation(2)] })
+  store.actions.openTarget(conversation(2))
   const actions = makePaneActions()
   function Switcher() {
     const [open, setOpen] = useState(true)
@@ -160,9 +161,11 @@ test('narrow task view keeps tab controls and hides split creation', async () =>
     await withStoreRoot(store, <PaneActionsContext.Provider value={actions}><Switcher /></PaneActionsContext.Provider>, async () => {
       const taskView = mustQuery<HTMLElement>(document, '.task-view')
       assert.ok(taskView.querySelector('.task-more, .task-float') === null)
-      await openMenu(mustQuery(taskView, '.task-tabs-menu'))
-      assert.ok(menuItem('Grid view'))
-      assert.ok(!document.querySelector('[role="menu"]')?.textContent?.includes('Tile multiple tabs'))
+      assert.ok(taskView.matches('.helmx-tab-switcher.helmx-mobile-sheet'))
+      await openMenu(mustQuery(taskView, '.helmx-tab-switcher-more-btn'))
+      const menu = mustQuery(document, '[role="menu"]')
+      assert.ok(menu.textContent?.includes('Close others'))
+      assert.doesNotMatch(menu.textContent ?? '', /Grid view|Tile multiple tabs|Move to right panel/)
     }, { tooltip: true })
   } finally { store.dispose(); media.restore() }
 })

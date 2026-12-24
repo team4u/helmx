@@ -617,7 +617,7 @@ describe('helmx-store-shortcuts', () => {
         await act(async () => capturedStore?.setActiveModal(null))
       } finally { window.removeEventListener('helmx:shortcut', claimAct) }
       assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.activeModal, { kind: 'task-view' })
+      assert.deepEqual(capturedStore?.activeModal, { kind: 'command-palette', initialScope: 'activity' })
       await act(async () => capturedStore?.setActiveModal(null))
 
       // Alt+[/]/W/Shift+T tabs (close prior standby/screen tabs so only c/1 + c/2 remain)

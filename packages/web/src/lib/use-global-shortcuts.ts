@@ -219,11 +219,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       }
 
       if (isAltShiftActivityKey(event)) {
-        if (activeModal?.kind === 'task-view') { consume(); store.navActions.setActiveModal(null); return }
         if (activeModal !== null || hasBlockingActivityDialog()) return
         const claimed = dispatch({ action: 'toggle-activity' }, true).defaultPrevented
         consume()
-        if (!claimed) store.navActions.setActiveModal({ kind: 'task-view' })
+        if (!claimed) store.navActions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
         return
       }
 

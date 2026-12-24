@@ -297,15 +297,15 @@ try {
     if (desktop) {
       assert.deepEqual(await verticalBounds('.workspace-tab-bar'), { top: 0, bottom: 36 })
       await browser('click', '[data-testid="workspace-activity-trigger"]')
-      await browser('wait', '.task-view')
-      assert.deepEqual(await verticalBounds('.task-view-backdrop'), { top: 0, bottom: height })
+      await browser('wait', '.palette-modal')
+      assert.deepEqual(await verticalBounds('.palette-backdrop'), { top: 0, bottom: height })
       assert.equal(await browser('eval', `(() => {
         const tab = document.querySelector('.workspace-tab-bar [role="tab"]').getBoundingClientRect();
-        return document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2)?.matches('.task-view-backdrop');
+        return document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2)?.matches('.palette-backdrop');
       })()`), 'true')
-      await clearsControls('.task-view .helmx-modal-header-actions button:last-child', titlebar, height)
-      await browser('click', '.task-view .helmx-modal-header-actions button:last-child')
-      await browser('wait', '--fn', `!document.querySelector('.task-view')`)
+      await clearsControls('.palette-close-btn', titlebar, height)
+      await browser('click', '.palette-close-btn')
+      await browser('wait', '--fn', `!document.querySelector('.palette-modal')`)
     } else if (titlebar) {
       await browser('click', '.mobile-nav-toggle')
       await browser('wait', '.sidebar-backdrop')

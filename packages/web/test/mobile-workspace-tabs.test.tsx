@@ -175,23 +175,21 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(countBtn)
     const switcher = host.querySelector<HTMLElement>('.task-view')!
-    assert.ok(switcher.textContent?.includes('Task view'))
+    assert.ok(switcher.querySelector('.helmx-tab-switcher-title:not(.sr-only)') === null)
+    assert.ok(switcher.querySelector('.task-grid') === null)
     for (const scope of ['Activity', 'Open']) {
       assert.ok([...switcher.querySelectorAll('button')].some((button) => button.textContent?.includes(scope)))
     }
-    const range = () => switcher.querySelector<HTMLElement>('.task-view-items')!
-    assert.equal(range().dataset.layout, 'list')
-    await openMenuAndClick(switcher.querySelector('.task-tabs-menu'), 'Grid view', { scope: document, exact: true })
-    assert.equal(range().dataset.layout, 'grid')
+    assert.ok(switcher.matches('.helmx-mobile-sheet.helmx-tab-switcher'))
+    assert.ok(switcher.querySelector('.helmx-tab-switcher-search') === null)
     for (const value of ['activity', 'open']) {
       await clickAndFlush(switcher.querySelector<HTMLElement>(`[data-task-scope="${value}"]`)!)
-      assert.equal(range().dataset.taskRange, value)
-      assert.equal(range().dataset.layout, 'grid')
+      assert.equal(switcher.dataset.mode, value)
     }
-    const getRowKeys = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>('.task-card[data-tab-key]')].map((el) => el.getAttribute('data-tab-key'))
+    const getRowKeys = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row[data-tab-key]')].map((el) => el.getAttribute('data-tab-key'))
     assert.deepEqual(getRowKeys(switcher), ['c/1', 'c/2', 'c/3'])
 
-    await clickAndFlush(switcher.querySelector<HTMLButtonElement>('[data-tab-key="c/3"] .task-open')!)
+    await clickAndFlush(switcher.querySelector<HTMLButtonElement>('[data-tab-key="c/3"] .helmx-tab-switcher-item')!)
     assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.task-view') === null)
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.pane-topbar .pane-actions .helmx-tab-count-btn')!)
@@ -207,6 +205,17 @@ describe('mobile-workspace-tabs', () => {
     await clickAndFlush(countBtn6)
     const searchInput = host.querySelector<HTMLInputElement>('.task-view input:not([type]), .task-view input[type="text"], .task-view input[type="search"]')
     assert.ok(searchInput !== null && document.activeElement !== searchInput)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, 'Chat 5')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const sheet = host.querySelector<HTMLElement>('.helmx-tab-switcher')!
+    assert.deepEqual(getRowKeys(sheet), ['c/5'])
+    await clickAndFlush(sheet.querySelector<HTMLElement>('[data-task-scope="activity"]')!)
+    assert.ok(sheet.querySelector('.helmx-tab-switcher-search') === null)
+    await clickAndFlush(sheet.querySelector<HTMLElement>('[data-task-scope="open"]')!)
+    assert.equal(sheet.querySelector('input')?.value, 'Chat 5')
+    assert.deepEqual(getRowKeys(sheet), ['c/5'])
 
     host = await mountMobileScreen(store, '', <>
       <div data-pane="primary"><AgentStandbyPane profileId="assistant" /></div>
@@ -282,7 +291,7 @@ describe('mobile-workspace-tabs', () => {
 
     const host = await mountMobileScreen(store, 'Clean Chat')
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    const closeDirtyBtn = host.querySelector<HTMLButtonElement>(`[data-tab-key="${dirtyKey}"] .task-close`)!
+    const closeDirtyBtn = host.querySelector<HTMLButtonElement>(`[data-tab-key="${dirtyKey}"] .helmx-tab-switcher-close`)!
     await clickAndFlush(closeDirtyBtn)
     await flushMacrotask(0)
     assert.ok(store.getWorkspaceTabs().strip.activeKey === dirtyKey && host.querySelector('.task-view') === null)
@@ -359,8 +368,8 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const sw1 = host.querySelector<HTMLElement>('.task-view')!
-    assert.equal(sw1.querySelectorAll('.task-card[data-tab-key]').length, 1)
-    const singleMenu = sw1.querySelector('.task-tabs-menu')
+    assert.equal(sw1.querySelectorAll('.helmx-tab-switcher-row[data-tab-key]').length, 1)
+    const singleMenu = sw1.querySelector('.helmx-tab-switcher-more-btn')
     if (singleMenu) {
       await actPointerDown(singleMenu)
       await flushMacrotask(0)
@@ -376,14 +385,14 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const sw2 = host.querySelector<HTMLElement>('.task-view')!
-    assert.equal(sw2.querySelectorAll('.task-card[data-tab-key]').length, 2)
+    assert.equal(sw2.querySelectorAll('.helmx-tab-switcher-row[data-tab-key]').length, 2)
 
-    const moreBtn = sw2.querySelector<HTMLButtonElement>('.task-tabs-menu')!
+    const moreBtn = sw2.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
     await actPointerDown(moreBtn)
     await flushMacrotask(0)
     const menuItems = queryAllByRole<HTMLElement>(document, 'menuitem')
     const labels = menuItems.map((el) => el.textContent?.trim())
-    assert.ok(!labels.includes('Move to right panel'))
+    assert.ok(!labels.includes('Move to right panel') && !labels.includes('Grid view'))
     for (const label of ['Reopen closed tab', 'Close others', 'Close all']) assert.ok(labels.includes(label))
     assert.ok(menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')))
 
@@ -391,7 +400,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.task-view') === null)
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    await openMenuAndClick(host.querySelector('.task-view .task-tabs-menu'), 'Close others', { scope: document, exact: true })
+    await openMenuAndClick(host.querySelector('.task-view .helmx-tab-switcher-more-btn'), 'Close others', { scope: document, exact: true })
     await flushMacrotask(0)
     assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key), ['c/3'])
   })
@@ -434,8 +443,8 @@ describe('mobile-workspace-tabs', () => {
     )
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
     const switcher = host.querySelector<HTMLElement>('.task-view')!
-    assert.ok(switcher.querySelector('.task-view-items') !== null)
-    assert.equal(switcher.querySelectorAll('.task-card[data-tab-key]').length, 0)
+    assert.ok(switcher.querySelector('.helmx-mobile-sheet-body') !== null)
+    assert.equal(switcher.querySelectorAll('.helmx-tab-switcher-row[data-tab-key]').length, 0)
     assert.ok(switcher.textContent?.includes('No open tabs'))
   })
 })

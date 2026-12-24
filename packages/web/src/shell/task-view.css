@@ -1,11 +1,11 @@
 @layer host-components {
-  .helmx-modal.task-view {
+  .helmx-modal.task-view-desktop {
     --task-card-bg: var(--bg-elevated);
     --task-card-border: var(--border);
     container-type: inline-size;
   }
   @media (min-width: 681px) {
-    .helmx-modal.task-view { max-width: 1100px; height: min(82dvh, calc(var(--helmx-window-height) - 48px)); }
+    .helmx-modal.task-view-desktop { max-width: 1100px; height: min(82dvh, calc(var(--helmx-window-height) - 48px)); }
   }
 
   .task-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-width: 0; }

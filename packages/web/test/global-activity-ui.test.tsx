@@ -105,12 +105,12 @@ describe('global-activity-ui', () => {
     })
     assert.ok(trigger.classList.contains('is-active') && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.textContent?.trim() === '' && trigger.querySelector('.workspace-activity-status') !== null)
 
-    await actClick(trigger); assert.deepEqual(store.getActiveModal(), { kind: 'task-view' }); assert.ok(trigger.classList.contains('is-open'))
+    await actClick(trigger); assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' }); assert.ok(trigger.classList.contains('is-open'))
     await actClick(trigger); assert.equal(store.getActiveModal(), null)
 
     await mountWithStore(store, <WorkspaceActivityButton />, true)
     await actClick(mustQuery<HTMLButtonElement>(document, '[data-testid="workspace-activity-trigger"]'))
-    assert.deepEqual(store.getActiveModal(), { kind: 'task-view' })
+    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
 
     await act(async () => { store.actions.setActiveModal(null); store.actions.setFocusMode(true) })
     assert.ok((await mountWithStore(store, <WorkspaceTabBar />, true)).querySelector('.workspace-tab-bar') === null)
@@ -191,11 +191,11 @@ describe('global-activity-ui', () => {
       const input2 = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
       await actKey(input2, 'p', { code: 'KeyP', altKey: true }); await flushMacrotask(0)
       assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
-      await actKey(input2, 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0); assert.deepEqual(store.getActiveModal(), { kind: 'task-view' })
+      await actKey(input2, 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0); assert.equal(closes, 2)
 
       await openOmni(store)
       await actKey(mustQuery<HTMLInputElement>(document, '.palette-search-box input'), 'A', { code: 'KeyA', altKey: true, shiftKey: true }); await flushMacrotask(0)
-      assert.deepEqual(store.getActiveModal(), { kind: 'task-view' })
+      assert.ok(document.querySelector('[data-omnibox-scope="activity"]')?.getAttribute('data-state') === 'active' && document.querySelector('[data-testid="omnibox-item-preview"]') === null)
       store.dispose()
 
       // 3) Alt+M dismiss on errored child #30, Mark all read on Completed, and 409 rollback
@@ -218,18 +218,19 @@ describe('global-activity-ui', () => {
         },
       })
 
+      setViewport(390, true)
       const tasks = await mountWithStore(dStore, <TaskView inline onClose={() => {}} />, true)
       await flushMacrotask(20)
       assert.deepEqual([...patches], [])
       assert.deepEqual([...actions], [])
       assert.ok(tasks.textContent?.includes('Finished report'))
       assert.ok(tasks.textContent?.includes('Failed workflow'))
-      const done = mustQuery<HTMLElement>(tasks, '[data-task-key="activity-scope:conv:4"]')
+      const done = mustQuery<HTMLElement>(tasks, '[data-tab-key="activity-scope:conv:4"]')
       await actClick(mustQuery<HTMLButtonElement>(done, '.task-read'))
       await flushMacrotask(20)
       assert.deepEqual(patches.map(({ body }) => body), [{ unread: false, expectedStateSeq: 7 }])
       assert.equal(done.isConnected, false)
-      assert.ok(tasks.querySelector('[data-task-key="activity-scope:conv:5"]') !== null)
+      assert.ok(tasks.querySelector('[data-tab-key="activity-scope:conv:5"]') !== null)
       await actClick(mustQuery<HTMLButtonElement>(tasks, '.task-read-all'))
       await flushMacrotask(20)
       assert.equal(patches.filter((patch) => patch.body.unread === false).length, 2)
@@ -239,6 +240,7 @@ describe('global-activity-ui', () => {
       await act(async () => { for (const notice of dStore.getNotices()) dStore.actions.dismissNotice(notice.id) })
       patches.length = 0
       actions.length = 0
+      setViewport(1280, false)
       await openOmni(dStore, 'activity', 30)
       const dInput = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
       const dPrev = mustQuery<HTMLElement>(document, '[data-testid="omnibox-item-preview"]')
@@ -306,12 +308,12 @@ describe('global-activity-ui', () => {
 
     await actClick(tabsBtn); await flushMacrotask(0)
     const sw = mustQuery<HTMLElement>(host, '.task-view')
-    assert.ok(sw.querySelector('[data-task-range="open"]') !== null)
+    assert.ok(sw.matches('[data-mode="open"]'))
     await actClick(mustQuery<HTMLElement>(sw, '[data-task-scope="activity"]'))
     await flushMacrotask(0)
     assert.ok(host.querySelector('.task-view') === sw && store.getActiveModal() === null)
-    assert.ok(sw.querySelector('[data-task-range="activity"]') !== null)
-    assert.ok(sw.textContent?.includes('CI Build') && sw.querySelectorAll('.task-card').length === 2)
+    assert.ok(sw.matches('[data-mode="activity"]'))
+    assert.ok(sw.textContent?.includes('CI Build') && sw.querySelectorAll('.helmx-tab-switcher-row').length === 2)
     await actKey(sw, 'Escape'); await flushMacrotask(0)
     assert.ok(host.querySelector('.task-view') === null)
 
@@ -322,7 +324,7 @@ describe('global-activity-ui', () => {
     assert.ok(emptySw.textContent?.includes('No open tabs'))
     await actClick(mustQuery<HTMLElement>(emptySw, '[data-task-scope="activity"]'))
     await flushMacrotask(0)
-    assert.equal(emptySw.querySelectorAll('.task-card').length, 2)
+    assert.equal(emptySw.querySelectorAll('.helmx-tab-switcher-row').length, 2)
     await act(async () => { store.actions.setActiveModal(null) })
     await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
     })

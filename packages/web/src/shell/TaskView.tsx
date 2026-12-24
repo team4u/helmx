@@ -1,7 +1,7 @@
 import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
-  HelmxIcon, IconButton, ModalDialog, SearchBox, SegmentedControl, StatusLight, resolveLocalizedText, useModalWindowRegistry, useNavigationDismiss, usePersistedState, useTabSwipe,
+  HelmxIcon, IconButton, ModalDialog, SearchBox, SegmentedControl, StatusLight, resolveLocalizedText, useModalWindowRegistry, useNavigationDismiss, usePersistedState, TabSwitcherDialog, type TabSwitcherGroup, type TabStripItem,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, useHelmxExternalStore, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
@@ -9,7 +9,7 @@ import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import type { RightStageFrame } from '../lib/right-stage-model.js'
 import { resolveOmniboxItemDismissAction } from '../omnibox/item-helpers.js'
-import { isPaneTarget, PaneActionsContext, paneLabel } from './pane-actions.js'
+import { isPaneTarget, type PaneActions, PaneActionsContext, paneLabel } from './pane-actions.js'
 import { PanePicker, PaneTargetMenuItems } from './PanePicker.js'
 import { isAltShiftActivityKey } from './shortcuts-model.js'
 import { useGlobalActivity } from './use-global-activity.js'
@@ -23,6 +23,7 @@ import './task-view.css'
 
 const scopes = ['activity', 'open'] as const
 type Scope = typeof scopes[number]
+type PaneSelection = { initial: readonly RightStageFrame[]; groupId?: string }
 type Layout = 'grid' | 'list'
 interface TaskViewProps {
   initialScope?: Scope
@@ -49,11 +50,10 @@ function VisiblePreview({ card }: { card: TaskCardData }) {
   </div>
 }
 
-function TaskCard({ card, active, grid, mobile, selecting, selected, onActivate, onSelect, close, read, afterClose, pick }: {
+function TaskCard({ card, active, grid, selecting, selected, onActivate, onSelect, close, read, afterClose, pick }: {
   card: TaskCardData
   active: boolean
   grid: boolean
-  mobile: boolean
   selecting: boolean
   selected: boolean
   onActivate: () => void
@@ -80,12 +80,12 @@ function TaskCard({ card, active, grid, mobile, selecting, selected, onActivate,
   const dismiss = resolveOmniboxItemDismissAction(item)
   return <article className="task-card" data-active={active} data-selected={selected} data-tab-key={card.tabKey}
     data-task-key={card.key} onContextMenu={(event) => {
-      if (!mobile && panes && target && !selecting) { event.preventDefault(); setMenu(true) }
+      if (panes && target && !selecting) { event.preventDefault(); setMenu(true) }
     }}>
     <button type="button" className="task-open" aria-label={[card.title, card.status, card.source].filter(Boolean).join(' · ')} aria-pressed={selecting ? selected : undefined}
       disabled={selecting && !target}
       onClick={(event) => {
-        if (selecting || (!mobile && target && panes && (event.ctrlKey || event.metaKey))) onSelect()
+        if (selecting || (target && panes && (event.ctrlKey || event.metaKey))) onSelect()
         else onActivate()
       }}>
       <span className="task-title">
@@ -99,7 +99,7 @@ function TaskCard({ card, active, grid, mobile, selecting, selected, onActivate,
     {selecting ? selected && <span className="task-selection"><HelmxIcon name="check" size={14} /></span> : (
       <div className="task-actions">
         {item && dismiss && <IconButton className="task-read" icon={dismiss.kind === 'clear-conv-error' ? 'x' : 'check'} size="sm" label={t(dismiss.labelKey)} onClick={read} />}
-        {!mobile && target && panes && <>
+        {target && panes && <>
           {panes.canFloat && <IconButton className="task-float" icon="external-link" size="sm" label={paneLabel(locale, 'float')} onClick={() => afterClose(() => panes.float(target))} />}
           <DropdownMenu open={menu} onOpenChange={setMenu}>
             <DropdownMenuTrigger asChild><IconButton className="task-more" icon="more" size="sm" label={t('shell.tasks.more')} /></DropdownMenuTrigger>
@@ -115,18 +115,31 @@ function TaskCard({ card, active, grid, mobile, selecting, selected, onActivate,
   </article>
 }
 
-export function TaskView({ initialScope = 'activity', onClose, portalContainer, inline }: TaskViewProps) {
-  const { t, locale } = useWebLocale()
+export function TaskView({ initialScope = 'activity', ...props }: TaskViewProps) {
+  const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const [scope, setScope] = useState(initialScope)
+  const [picker, setPicker] = useState<PaneSelection>()
+  const pick = useCallback((initial: readonly RightStageFrame[], groupId?: string) => setPicker({ initial, groupId }), [])
+  useEffect(() => { if (mobile) setPicker(undefined) }, [mobile])
+  const model = useTaskModel(scope, props.onClose, mobile ? undefined : pick)
+  const view = { ...props, model, setScope }
+  return mobile ? <MobileTaskSwitcher {...view} />
+    : <DesktopTaskView {...view} picker={picker} pick={pick} cancelPick={() => setPicker(undefined)} />
+}
+
+type ViewProps = Omit<TaskViewProps, 'initialScope'> & {
+  model: ReturnType<typeof useTaskModel>
+  setScope: (value: Scope) => void
+}
+
+function useTaskModel(scope: Scope, onClose: () => void, pick: PaneActions['pick'] | undefined) {
   const store = useHelmxExternalStore()
   const actions = useStoreActions()
-  const { screens } = useGroupedUi()
   const registry = useModalWindowRegistry()
-  const panes = useContext(PaneActionsContext)
   const { tabs, activeKey } = useWorkspaceTabs().strip
   const activity = useGlobalActivity()
   const { activityItems, dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox } = useActivityItems(activity, actions.pushNotice)
 
-  const [scope, setScope] = useState(initialScope)
   useEffect(() => {
     const closeOnShortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isAltShiftActivityKey(event)) return
@@ -136,8 +149,100 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
     document.addEventListener('keydown', closeOnShortcut)
     return () => document.removeEventListener('keydown', closeOnShortcut)
   }, [onClose])
-  const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
-  const [layout, setLayout] = usePersistedState<Layout>(mobile ? 'task-view-mobile' : 'task-view-desktop', mobile ? 'list' : 'grid', {
+  const navigating = useRef(false)
+  const afterClose = useCallback((run: () => void) => {
+    navigating.current = true
+    onClose()
+    run()
+  }, [onClose])
+  const controls = useTaskTabControls({ onClose, afterClose, onPick: pick })
+  const sections = useTaskSections(scope, activityItems, controls.groups, activity.groups)
+  const tabsByKey = new Map(tabs.map((tab) => [tab.key, tab]))
+  const activate = (card: TaskCardData) => afterClose(() => {
+    if (store && card.target) locateTask(store, registry, card.target, card.tabKey)
+    else if (card.tabKey) actions.activateWorkspaceTab(card.tabKey)
+  })
+  return {
+    scope, actions, controls, sections, tabsByKey, activeKey, activity, navigating, afterClose, activate,
+    dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
+  }
+}
+
+function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer }: ViewProps) {
+  const { t } = useWebLocale()
+  const {
+    scope, actions, controls, sections, tabsByKey, activeKey, activity, navigating, activate,
+    dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
+  } = model
+  const open = scope === 'open'
+  const entries = new Map<string, TaskCardData>()
+  const groups: TabSwitcherGroup[] = []
+  for (const section of sections) {
+    const keys = section.cards.map((card) => {
+      entries.set(card.key, card)
+      return card.key
+    })
+    const markAll = section.key === 'unread_done' && section.cards.some(({ activityItem }) => resolveOmniboxItemDismissAction(activityItem))
+    groups.push({
+      ...section.group, id: section.key, label: section.label, itemKeys: keys,
+      ...(markAll && { actions: <Button size="xs" variant="ghost" className="task-read-all" onClick={() => void markAllDoneActivityReadFromOmnibox()}>
+        {t('shell.activity.markAllDoneRead')}
+      </Button> }),
+    })
+  }
+  const items = [...entries.values()].map((card): TabStripItem => {
+    const tab = open && card.tabKey ? tabsByKey.get(card.tabKey) : undefined
+    if (tab) return tab
+    const detail = card.detail && card.detail !== card.title ? card.detail : card.source
+    const subtitle = [card.status, detail !== card.status && detail].filter(Boolean).join(' · ')
+    return {
+      key: card.key, label: card.title, fixed: true, subtitle, title: card.search,
+      ...(card.icon && { icon: card.icon }), ...(card.tone && { statusTone: card.tone, statusLabel: card.status }),
+    }
+  })
+  const subtitle = (item: TabStripItem, grouped: boolean) =>
+    open && tabsByKey.has(item.key) ? controls.subtitle(item, grouped) : item.subtitle
+  return <TabSwitcherDialog open inline={inline} portalContainer={portalContainer} className="mobile-workspace-tab-switcher task-view"
+    title={t('shell.tasks.title')} hideTitle activeMode={scope}
+    modes={scopes.map((id) => ({
+      id, label: <span data-task-scope={id}>{t(id === 'activity' ? 'shell.tasks.activity' : 'shell.tasks.open')}</span>,
+      ...(id === 'activity' && activity.highestTone ? { statusTone: activity.highestTone, statusLabel: activity.summaryText } : {}),
+    }))}
+    onModeChange={(next) => { if (next === 'open' || next === 'activity') setScope(next) }}
+    onOpenChange={(next) => { if (!next && !navigating.current) onClose() }}
+    onCloseAutoFocus={(event) => { if (navigating.current) event.preventDefault() }}
+    items={items} activeKey={open ? activeKey : ''} groups={groups} groupThreshold={open ? 4 : 1} showSingleGroup={!open}
+    onActivate={(key) => { const card = entries.get(key); if (card) activate(card) }}
+    getItemSubtitle={(item) => subtitle(item, false)} getGroupedItemSubtitle={(item) => subtitle(item, true)}
+    {...(open ? { onClose: controls.closeTab, onPin: actions.pinWorkspaceTab, menuItems: controls.menuItems } : {})}
+    renderItemAction={(key) => {
+      const item = entries.get(key)?.activityItem
+      const action = resolveOmniboxItemDismissAction(item)
+      return item && action && <IconButton icon={action.kind === 'clear-conv-error' ? 'x' : 'check'} size="sm" className="task-read"
+        label={t(action.labelKey)} onClick={() => void dismissItemIndicatorFromOmnibox(item)} />
+    }}
+    emptyText={t(open ? 'shell.tabs.emptyTabs' : 'shell.activity.emptyTitle')}
+    labels={{
+      close: t('common.close'), moreActions: t('shell.tabs.tabActions'), closeTab: t('common.close'),
+      closeGroup: t('shell.tabs.closeGroup'), pin: t('shell.tabs.pin'),
+      searchPlaceholder: t(open ? 'shell.tabs.searchPlaceholder' : 'shell.activity.searchPlaceholder'),
+      noResultsText: t('shell.tasks.noResults'),
+    }} />
+}
+
+function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, picker, pick, cancelPick }: ViewProps & {
+  picker: PaneSelection | undefined
+  pick: PaneActions['pick']
+  cancelPick: () => void
+}) {
+  const { t, locale } = useWebLocale()
+  const { screens } = useGroupedUi()
+  const panes = useContext(PaneActionsContext)
+  const {
+    scope, controls, sections, tabsByKey, activeKey, navigating, afterClose, activate,
+    dismissItemIndicatorFromOmnibox, markAllDoneActivityReadFromOmnibox,
+  } = model
+  const [layout, setLayout] = usePersistedState<Layout>('task-view-desktop', 'grid', {
     tier: 'local', parse: (value) => value === 'grid' || value === 'list' ? value : undefined,
   })
   const [queries, setQueries] = useState({ activity: '', open: '' })
@@ -145,25 +250,11 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
   const setQuery = (value: string) => setQueries((prev) => ({ ...prev, [scope]: value }))
   const search = useDeferredValue(query.trim().toLowerCase())
   const [selection, setSelection] = useState<readonly string[] | null>(null)
-  const navigating = useRef(false)
-  const afterClose = useCallback((run: () => void) => {
-    navigating.current = true
-    onClose()
-    run()
-  }, [onClose])
-  const [picker, setPicker] = useState<{ initial: readonly RightStageFrame[]; groupId?: string }>()
-  const pick = useCallback((initial: readonly RightStageFrame[], groupId?: string) => setPicker({ initial, groupId }), [])
-  useEffect(() => {
-    if (!mobile) return
-    setSelection(null)
-    setPicker(undefined)
-  }, [mobile])
   useNavigationDismiss(true, () => {
-    if (picker) setPicker(undefined)
+    if (picker) cancelPick()
     else if (selection) setSelection(null)
     else onClose()
   })
-  const controls = useTaskTabControls({ onClose, afterClose, onPick: pick })
   const itemsRef = useRef<HTMLDivElement>(null)
   const positions = useRef({ activity: 0, open: 0 })
   useLayoutEffect(() => {
@@ -174,18 +265,12 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
     positions.current[scope] = itemsRef.current?.scrollTop ?? 0
     setScope(next)
   }
-  useTabSwipe(itemsRef, {
-    items: scopes, value: scope, onValueChange: switchScope,
-    enabled: mobile && !selection && !picker, excludedClasses: ['task-actions'],
-  })
-  const sections = useTaskSections(scope, activityItems, controls.groups, activity.groups)
-  const tabsByKey = new Map(tabs.map((tab) => [tab.key, tab]))
   const visible = !search ? sections : sections.map((section) => ({
     ...section,
     cards: section.cards.filter((card) => card.search.includes(search)),
   })).filter((section) => section.cards.length > 0)
   const targets = new Map<string, RightStageFrame>()
-  if (!mobile && panes) {
+  if (panes) {
     for (const { cards } of sections) for (const { target } of cards) {
       if (target && isPaneTarget(target)) targets.set(taskObjectKey(target, screens), target)
     }
@@ -193,13 +278,9 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
   const chosen = selection?.flatMap((key) => targets.get(key) ?? []) ?? []
   const first = chosen[0]
   const toggle = (key: string) => setSelection((old) => old?.includes(key) ? old.filter((k) => k !== key) : [...(old ?? []), key])
-  const activate = (card: TaskCardData) => afterClose(() => {
-    if (store && card.target) locateTask(store, registry, card.target, card.tabKey)
-    else if (card.tabKey) actions.activateWorkspaceTab(card.tabKey)
-  })
   const header = <SegmentedControl<Scope> size="sm" value={scope} onValueChange={switchScope} disabled={!!selection}
     aria-label={t('shell.tasks.title')} items={scopes.map((value) => ({
-      value, label: <span data-task-scope={value}>{t(value === 'activity' ? 'shell.tasks.activity' : 'shell.tasks.open')}</span>,
+      value, label: t(value === 'activity' ? 'shell.tasks.activity' : 'shell.tasks.open'),
     }))} />
   const layoutLabel = t(layout === 'grid' ? 'shell.tasks.list' : 'shell.tasks.grid')
   const layoutIcon = layout === 'grid' ? 'layout-list' : 'layout-grid'
@@ -207,18 +288,17 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
   const tabMenu = scope === 'open' && controls.menuItems
   const canSelect = targets.size > 0
   const menu = <>
-    {!mobile && <IconButton icon={layoutIcon} size="sm" label={layoutLabel} onClick={toggleLayout} />}
-    {(mobile || tabMenu) && <DropdownMenu>
-      <DropdownMenuTrigger asChild><IconButton icon="more" className="task-tabs-menu" size="sm" label={t(mobile ? 'shell.tasks.more' : 'shell.tabs.tabActions')} /></DropdownMenuTrigger>
+    <IconButton icon={layoutIcon} size="sm" label={layoutLabel} onClick={toggleLayout} />
+    {tabMenu && <DropdownMenu>
+      <DropdownMenuTrigger asChild><IconButton icon="more" className="task-tabs-menu" size="sm" label={t('shell.tabs.tabActions')} /></DropdownMenuTrigger>
       <DropdownMenuContent align="end" inline={inline}>
-        {mobile && <DropdownMenuItem icon={layoutIcon} onSelect={toggleLayout}>{layoutLabel}</DropdownMenuItem>}
         {tabMenu}
       </DropdownMenuContent>
     </DropdownMenu>}
   </>
   const toolbar = <div className="task-toolbar">
     <SearchBox value={query} onChange={setQuery} ariaLabel={t('shell.tasks.search')} placeholder={t('shell.tasks.search')} />
-    {!mobile && panes && selection && <>
+    {panes && selection && <>
       <Button size="sm" disabled={chosen.length < 2} onClick={() => afterClose(() => panes.create(chosen))}>{t('shell.tasks.create')} ({chosen.length})</Button>
       {first && panes.groups.length > 0 && <DropdownMenu>
         <DropdownMenuTrigger asChild><IconButton icon="plus" label={paneLabel(locale, 'addTo')} size="sm" /></DropdownMenuTrigger>
@@ -226,18 +306,17 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
       </DropdownMenu>}
       <IconButton icon="x" label={t('shell.tasks.cancel')} size="sm" onClick={() => setSelection(null)} />
     </>}
-    {!mobile && canSelect && !selection && <IconButton icon="check-square" size="sm" label={t('shell.tasks.select')} onClick={() => setSelection([])} />}
-    {mobile && !selection && menu}
+    {canSelect && !selection && <IconButton icon="check-square" size="sm" label={t('shell.tasks.select')} onClick={() => setSelection([])} />}
   </div>
   return (
     <>
       <ModalDialog open onClose={onClose} inline={inline} portalContainer={portalContainer} size="lg" fullscreenOnMobile
-        title={t('shell.tasks.title')} titleExtra={header} headerActions={mobile ? undefined : menu} toolbar={toolbar} initialFocus="container"
+        title={t('shell.tasks.title')} titleExtra={header} headerActions={menu} toolbar={toolbar} initialFocus="container"
         onEscapeKeyDown={(event) => {
           if (selection && !picker) { event.preventDefault(); setSelection(null) }
         }}
         onCloseAutoFocus={(event) => { if (navigating.current) event.preventDefault() }}
-        overlayClassName="task-view-backdrop" className="task-view" bodyClassName="task-view-body" flushBody>
+        overlayClassName="task-view-backdrop" className="task-view task-view-desktop" bodyClassName="task-view-body" flushBody>
         <div ref={itemsRef} className="task-view-items" data-layout={layout} data-task-range={scope} onKeyDown={(event) => {
           if (!event.key.startsWith('Arrow') || !(event.target instanceof HTMLElement) || !event.target.matches('.task-open')) return
           const cards = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.task-open:enabled')]
@@ -262,7 +341,7 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
               const item = card.activityItem
               const tab = card.tabKey && scope === 'open' ? tabsByKey.get(card.tabKey) : undefined
               const key = card.target && taskObjectKey(card.target, screens)
-              return <TaskCard pick={pick} key={card.key} card={card} active={card.tabKey === activeKey} mobile={mobile} grid={layout === 'grid'}
+              return <TaskCard pick={pick} key={card.key} card={card} active={card.tabKey === activeKey} grid={layout === 'grid'}
                 selecting={selection !== null} selected={!!key && !!selection?.includes(key)} afterClose={afterClose}
                 onSelect={() => { if (key && panes) toggle(key) }} onActivate={() => activate(card)}
                 {...(tab && !tab.fixed ? { close: () => controls.closeTab(tab.key) } : {})}
@@ -271,7 +350,7 @@ export function TaskView({ initialScope = 'activity', onClose, portalContainer, 
           </section>)}
         </div>
       </ModalDialog>
-      {picker && panes && <PanePicker initial={picker.initial} single={false} onClose={() => setPicker(undefined)}
+      {picker && panes && <PanePicker initial={picker.initial} single={false} onClose={cancelPick}
         onConfirm={(frames) => afterClose(() => {
           const [head, ...rest] = frames
           if (picker.groupId && head) panes.add(picker.groupId, head, ...rest)

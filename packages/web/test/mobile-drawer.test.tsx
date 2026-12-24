@@ -193,7 +193,7 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       '<div data-radix-popper-content-wrapper=""><div>Popover</div></div>',
       '<div class="helmx-workbench-view"><div class="helmx-select-popover"><div role="listbox">Select</div></div></div>',
       '<div class="right-stage-overlay-dialog" role="dialog"><div class="helmx-workbench-view"><div role="listbox">File</div></div></div>',
-      '<div role="dialog" class="helmx-modal helmx-modal-fullscreen task-view">Tasks</div>',
+      '<div role="dialog" class="helmx-modal helmx-mobile-sheet helmx-tab-switcher task-view">Tasks</div>',
     ]) {
       host.innerHTML = html
       assert.equal(hasBlockingOverlay(document), true, html)
@@ -377,39 +377,39 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     await actClick(navTabsBtn)
     const taskView = getTaskView()
     assert.ok(taskView !== null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
-    // 移动端复用同一个全屏 ModalDialog：根节点即 role=dialog（portalContainer 仍挂在 shell 内），标题 Task view，Scope 分段默认落在「已打开」
+    // 移动端复用同一个底部 MobileSheet：根节点即 role=dialog（portalContainer 仍挂在 shell 内），标题 Task view，Scope 分段默认落在「已打开」
     assert.ok(getByRole(document, 'dialog', { name: 'Task view' }) === taskView)
     assert.ok(taskView.querySelector('[data-task-scope="activity"]') !== null && taskView.querySelector('[data-task-scope="open"]') !== null)
-    assert.ok(taskView.querySelector('[data-task-range="open"]') !== null && taskView.querySelector('[data-task-range="activity"]') === null)
+    assert.ok(taskView.matches('[data-mode="open"]') && !taskView.matches('[data-mode="activity"]'))
 
-    // 左右滑不切换 Scope：任务视图停留在「已打开」卡片列表，抽屉也不被连带打开
+    // 边界处不循环，向左滑动也不打开抽屉
     await actSwipe(taskView, [[280, 320], [256, 321], [195, 322]], 900)
     await flushMacrotask(0)
     assert.ok(getTaskView() === taskView && !shell.classList.contains('sidebar-open'))
-    assert.ok(taskView.querySelector('[data-task-range="open"]') !== null && taskView.querySelector('.task-view-items') !== null)
+    assert.ok(taskView.matches('[data-mode="open"]') && taskView.querySelector('.helmx-mobile-sheet-body') !== null)
 
-    // 「活动」不再是二次弹窗：点击 Scope 分段在同层切到活动视图（不开命令面板、不收抽屉），再点「已打开」切回卡片列表
+    // 「活动」不再是二次弹窗：点击 Scope 分段在同层切到活动视图（不开命令面板、不收抽屉），再点「已打开」切回紧凑列表
     await actClick(taskView.querySelector<HTMLElement>('[data-task-scope="activity"]'))
-    await waitForCondition(() => taskView.querySelector('[data-task-range="activity"]') !== null)
-    assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="open"]') === null)
+    await waitForCondition(() => taskView.matches('[data-mode="activity"]'))
+    assert.ok(getTaskView() === taskView && !taskView.matches('[data-mode="open"]'))
     assert.ok(document.querySelector('.palette-modal') === null && !shell.classList.contains('sidebar-open') && hasBlockingOverlay(document))
     assert.ok(taskView.contains(document.activeElement))
     await actClick(taskView.querySelector<HTMLElement>('[data-task-scope="open"]'))
-    await waitForCondition(() => taskView.querySelector('[data-task-range="open"]') !== null)
-    assert.ok(getTaskView() === taskView && taskView.querySelector('[data-task-range="activity"]') === null && taskView.querySelector('.task-view-items') !== null)
+    await waitForCondition(() => taskView.matches('[data-mode="open"]'))
+    assert.ok(getTaskView() === taskView && !taskView.matches('[data-mode="activity"]') && taskView.querySelector('.helmx-mobile-sheet-body') !== null)
 
-    const body = taskView.querySelector<HTMLElement>('.task-open') ?? taskView.querySelector<HTMLElement>('.task-view-items')!
+    const body = taskView.querySelector<HTMLElement>('.helmx-tab-switcher-item') ?? taskView.querySelector<HTMLElement>('.helmx-mobile-sheet-body')!
     const swipe = async (node: HTMLElement, x: number, y: number) => {
       await actTouch(node, 'touchstart', [{ clientX: 180, clientY: 260 }])
       await actTouch(node, 'touchmove', [{ clientX: x, clientY: y }])
       await actTouch(node, 'touchend', [{ clientX: x, clientY: y }])
     }
     await swipe(body, 213, 401)
-    assert.ok(taskView.querySelector('[data-task-range="open"]'))
+    assert.ok(taskView.matches('[data-mode="open"]'))
     await swipe(body, 300, 262)
-    assert.ok(taskView.querySelector('[data-task-range="activity"]'))
-    await swipe(taskView.querySelector<HTMLElement>('.task-view-items')!, 62, 259)
-    assert.ok(taskView.querySelector('[data-task-range="open"]') && getTaskView() === taskView)
+    assert.ok(taskView.matches('[data-mode="activity"]'))
+    await swipe(taskView.querySelector<HTMLElement>('.helmx-mobile-sheet-body')!, 62, 259)
+    assert.ok(taskView.matches('[data-mode="open"]') && getTaskView() === taskView)
 
     // Esc 关闭任务视图并把焦点还给底栏「标签页」触发按钮
     await actKey(taskView, 'Escape')

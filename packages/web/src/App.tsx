@@ -624,11 +624,12 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         </main>
         <ModalDockStageSlot />
         <ViewerWindowStage ArtifactPreviewModal={ArtifactPreviewModal} WorkspaceFilePreviewModal={WorkspaceFilePreviewModal} HubChangelogModal={HubChangelogModal} SkillPreviewModal={SkillPreviewModal} />
-        {activeModal?.kind === 'task-view' && <TaskView onClose={closeModal} />}
         {activeModal?.kind === 'command-palette' && (
-          <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>
-            <OmniboxModal onClose={closeModal} splitMode={activeModal.splitMode === true} {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} />
-          </Suspense>
+          isDrawerViewport && activeModal.initialScope === 'activity' ? <TaskView onClose={closeModal} /> : (
+            <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>
+              <OmniboxModal onClose={closeModal} splitMode={activeModal.splitMode === true} {...(activeModal.initialScope !== undefined ? { initialScope: activeModal.initialScope } : {})} />
+            </Suspense>
+          )
         )}
         {activeModal?.kind === 'shortcuts' && (
           <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('modals.shortcuts.loading')} iconSize={13} /></div>}>

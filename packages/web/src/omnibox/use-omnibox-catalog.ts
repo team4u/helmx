@@ -88,7 +88,6 @@ export interface OmniboxCatalog {
   confirmActionPending: boolean
   confirmPendingAction: () => void
   cancelPendingAction: () => void
-  openActivityModal: () => void
   openShortcutsModal: () => void
   executeItem: (item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => void
   closeWorkspaceTabFromOmnibox: (tabKey: string) => void
@@ -219,7 +218,7 @@ export function useOmniboxCatalog({
 
   const openActivityModal = useCallback(() => {
     skipCloseAutoFocusRef.current = true
-    actions.setActiveModal({ kind: 'task-view' })
+    actions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
   }, [actions.setActiveModal])
 
   const invokePluginCommand = useCallback((cmd: QualifiedCommand) => {
@@ -456,7 +455,7 @@ export function useOmniboxCatalog({
     parsed: view.parsed, effectiveScope: view.effectiveScope, effectiveContextOnly: view.effectiveContextOnly,
     sections: view.sections, rows: view.rows, scopeCounts: view.scopeCounts, activityHighestTone,
     hasMoreLocal: view.hasMoreLocal, previewCmd, setPreviewCmd, pendingConfirmAction, confirmActionPending,
-    confirmPendingAction, cancelPendingAction, openActivityModal, openShortcutsModal, executeItem, closeWorkspaceTabFromOmnibox,
+    confirmPendingAction, cancelPendingAction, openShortcutsModal, executeItem, closeWorkspaceTabFromOmnibox,
     renameConversationFromOmnibox, toggleArchiveConversationFromOmnibox, dismissItemIndicatorFromOmnibox,
     markAllDoneActivityReadFromOmnibox, copyTextFromOmnibox, openDirectoryTarget, handleCloseAutoFocus,
   }

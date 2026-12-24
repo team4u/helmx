@@ -4,6 +4,7 @@ import type { TabStripItem } from './tab-strip-model.js'
 export interface TabGroupDescriptor { readonly id: string; readonly label: string; readonly itemKeys: ReadonlyArray<string> }
 export interface ResolvedTabDisplayGroup<G extends TabGroupDescriptor> { readonly group: G; readonly items: TabStripItem[] }
 export interface BuildTabDisplayGroupsOptions<G extends TabGroupDescriptor> {
+  readonly allowSingleGroup?: boolean
   readonly preserveItemOrder?: boolean
   readonly makeUngrouped?: (leftover: TabStripItem[]) => G
 }
@@ -31,14 +32,15 @@ export interface ComputedTabMenu {
 export interface ResolvedTabMenuData { target: TabStripItem; builtIn: ComputedTabMenu | null; custom: ReactNode; hasCustom: boolean }
 export interface TabMenuLabels { close: string; closeOthers: string; closeToRight: string; closeAll: string; pin: string }
 
-/** Partition `items` into semantic groups only when `items.length >= threshold` and >= 2 groups are non-empty. */
+/** Partition `items` into semantic groups only when `items.length >= threshold` and enough groups are non-empty. */
 export function buildTabDisplayGroups<G extends TabGroupDescriptor>(
   items: ReadonlyArray<TabStripItem>,
   groups: ReadonlyArray<G> | undefined,
   threshold = 4,
   options?: BuildTabDisplayGroupsOptions<G>,
 ): Array<ResolvedTabDisplayGroup<G>> {
-  if (!groups || groups.length < 2 || items.length < threshold) return []
+  const minGroups = options?.allowSingleGroup ? 1 : 2
+  if (!groups || groups.length < minGroups || items.length < threshold) return []
   const byKey = new Map(items.map((item) => [item.key, item]))
   const rankByKey = new Map(items.map((item, idx) => [item.key, idx]))
   const assigned = new Set<string>()
@@ -55,7 +57,7 @@ export function buildTabDisplayGroups<G extends TabGroupDescriptor>(
       resolved.push({ group, items: matched })
     }
   }
-  if (resolved.length < 2) return []
+  if (resolved.length < minGroups) return []
   if (options?.makeUngrouped) {
     const leftover = items.filter((item) => !assigned.has(item.key))
     if (leftover.length > 0) resolved.push({ group: options.makeUngrouped(leftover), items: leftover })
