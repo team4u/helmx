@@ -1,5 +1,6 @@
 /** Conversation pane: top bar (title / actions), timeline + outline, Composer (with AskDock), and confirm dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
@@ -151,30 +152,33 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     openRightWorkbench({ tab: resolveActiveWorkbenchTab(workbenchTab, workbenchTabs), conversationId })
   }
 
+  const header = (
+    <header ref={headerRef} className="pane-topbar conversation-topbar">
+      <ConversationTitleGroup
+        leading={hostNavigation.leading}
+        conversation={conversation} profileLabel={profile?.name?.trim() || conversation.profileId} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}
+        onTitleDraftChange={setTitleDraft} onRenameCommit={() => { setRenaming(false); void actions.saveTitle(titleDraft) }}
+        onRenameCancel={() => setRenaming(false)} parentConversationId={parentConversationId} hideParentLink={isSplit === true}
+        parentTitle={parentTitle} onOpenParent={() => { if (parentConversationId !== undefined) openTarget({ kind: 'conversation', conversationId: parentConversationId }, isSplit ? { split: true } : undefined) }}
+        forkedFrom={forkedFrom} forkSourceTitle={forkSourceTitle}
+        onOpenForkSource={() => { if (forkedFrom !== undefined && forkSourceSummary !== undefined) openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId }, isSplit ? { split: true } : undefined) }}
+      />
+      <ConversationPaneActions
+        conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
+        compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
+        archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
+        outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
+        workbench={{ tabs: workbenchTabs, active: !isSplit && rightOpen }}
+        moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
+        onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
+        onNewThread={startNewThread} onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
+        onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
+      />
+    </header>
+  )
   return (
     <div className="helmx-pane" data-conversation-staged={staged ? 'true' : 'false'}>
-      <header ref={headerRef} className="pane-topbar conversation-topbar">
-        <ConversationTitleGroup
-          leading={hostNavigation.leading}
-          conversation={conversation} profileLabel={profile?.name?.trim() || conversation.profileId} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}
-          onTitleDraftChange={setTitleDraft} onRenameCommit={() => { setRenaming(false); void actions.saveTitle(titleDraft) }}
-          onRenameCancel={() => setRenaming(false)} parentConversationId={parentConversationId} hideParentLink={isSplit === true}
-          parentTitle={parentTitle} onOpenParent={() => { if (parentConversationId !== undefined) openTarget({ kind: 'conversation', conversationId: parentConversationId }, isSplit ? { split: true } : undefined) }}
-          forkedFrom={forkedFrom} forkSourceTitle={forkSourceTitle}
-          onOpenForkSource={() => { if (forkedFrom !== undefined && forkSourceSummary !== undefined) openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId }, isSplit ? { split: true } : undefined) }}
-        />
-        <ConversationPaneActions
-          conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
-          compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
-          archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
-          outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
-          workbench={{ tabs: workbenchTabs, active: !isSplit && rightOpen }}
-          moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
-          onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
-          onNewThread={startNewThread} onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
-          onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
-        />
-      </header>
+      {hostNavigation.headerSlot ? createPortal(header, hostNavigation.headerSlot) : header}
       <ConversationVisibilityContext.Provider value={visibility}>
         <ConversationTimeline
           conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems} readingActive={staged}

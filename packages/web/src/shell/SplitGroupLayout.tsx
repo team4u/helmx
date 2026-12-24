@@ -19,7 +19,7 @@ import './split-group-layout.css'
 export type { SplitGroupLayoutMode } from './split-group-layout-model.js'
 
 export interface SplitGroupLayoutProps {
-  panes: readonly { id: string; title: string; statusTone?: StatusLightTone; icon?: ReactNode }[]
+  panes: readonly { id: string; title: string; statusTone?: StatusLightTone; icon?: ReactNode; canMini?: boolean }[]
   title: string
   layout: SplitGroupLayoutMode
   focusedId: string
@@ -60,7 +60,7 @@ const copy = {
   'zh-CN': {
     layouts: { auto: '自动布局', columns: '左右平铺', rows: '上下平铺', grid: '网格布局', primary: '主副布局' },
     groupMenu: '分屏组操作', paneMenu: '窗格操作', add: '添加窗格', rename: '重命名分屏组',
-    replace: '替换窗格', remove: '移除窗格', float: '在浮窗中打开', mini: '在迷你窗中打开',
+    replace: '替换窗格', remove: '移除窗格', float: '在浮窗中打开', mini: '在实时小窗中打开',
     maximize: '放大窗格', restore: '恢复布局', promote: '与主窗格交换',
     switchPane: '切换窗格', search: '查找窗格', empty: '没有窗格', noMatches: '没有匹配的窗格',
     resize: { column: '调整列宽', row: '调整行高' },
@@ -298,7 +298,9 @@ export function SplitGroupLayout({
                   <div
                     className="split-group-pane-title"
                     draggable={canDrag}
-                    onDoubleClick={promote}
+                    onDoubleClick={(event) => {
+                      if (!(event.target instanceof Element && event.target.closest('button, input, a'))) promote?.()
+                    }}
                     onDragStart={(event) => {
                       if (!canDrag) { event.preventDefault(); return }
                       dragSourceRef.current = pane.id
@@ -307,6 +309,7 @@ export function SplitGroupLayout({
                     }}
                     onDragEnd={clearDrag}
                   >
+                    <div className="split-group-page-header" />
                     {pane.icon && <span className="split-group-pane-icon" aria-hidden="true">{pane.icon}</span>}
                     <span id={`${paneDomId(index)}-title`} className="helmx-pane-toolbar-title" title={pane.title}>{pane.title}</span>
                   </div>
@@ -323,7 +326,7 @@ export function SplitGroupLayout({
                         {promote && <DropdownMenuItem icon="arrow-left" onSelect={promote}>{labels.promote}</DropdownMenuItem>}
                         <DropdownMenuItem icon="refresh-cw" onSelect={() => onReplace(pane.id)}>{labels.replace}</DropdownMenuItem>
                         {onFloat && <DropdownMenuItem icon="external-link" onSelect={() => onFloat(pane.id)}>{labels.float}</DropdownMenuItem>}
-                        {onMini && <DropdownMenuItem icon="minimize-2" onSelect={() => onMini(pane.id)}>{labels.mini}</DropdownMenuItem>}
+                        {onMini && pane.canMini !== false && <DropdownMenuItem icon="minimize-2" onSelect={() => onMini(pane.id)}>{labels.mini}</DropdownMenuItem>}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem icon="x" onSelect={() => onRemove(pane.id)}>{labels.remove}</DropdownMenuItem>
                       </DropdownMenuContent>

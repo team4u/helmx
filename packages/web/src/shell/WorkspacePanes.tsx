@@ -35,7 +35,7 @@ function usePaneLabels(panes: readonly SplitPane[], workspace: PaneWorkspace) {
   })
   return panes.map((pane, idx) => {
     const item = items[idx]!
-    return { id: pane.id, title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
+    return { id: pane.id, canMini: workspace.paneActions.canMini(pane.target), title: item.label, statusTone: item.statusTone, icon: item.icon ? <HelmxIcon name={item.icon} size={13} /> : undefined }
   })
 }
 

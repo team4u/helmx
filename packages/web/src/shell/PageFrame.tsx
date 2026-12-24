@@ -1,6 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, ScreenTopbarTrailingContext, useScreenTopbarTrailing } from '@helmx/ui'
+import { Button, ScreenTopbarNavigationContext, ScreenTopbarTrailingContext, useScreenTopbarTrailing } from '@helmx/ui'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { PanePlacement } from './pane-host.js'
@@ -20,12 +20,15 @@ export function PageFrame({ placement, children }: { placement?: PanePlacement; 
     else (slot ?? el).appendChild(container)
   }, [container, slot])
   const trailing = useScreenTopbarTrailing()
+  const headerSlot = slot?.closest('.split-group-pane')?.querySelector<HTMLElement>('.split-group-page-header')
   const body = (
     <PaneShortcutContext.Provider value={placement?.id}>
       <ScreenTopbarTrailingContext.Provider value={placement ? null : trailing}>
-        <div className="workspace-page-body" onFocusCapture={placement?.focus} onPointerDownCapture={placement?.focus}>
-          {children}
-        </div>
+        <ScreenTopbarNavigationContext.Provider value={{ headerSlot }}>
+          <div className="workspace-page-body" onFocusCapture={placement?.focus} onPointerDownCapture={placement?.focus}>
+            {children}
+          </div>
+        </ScreenTopbarNavigationContext.Provider>
       </ScreenTopbarTrailingContext.Provider>
     </PaneShortcutContext.Provider>
   )

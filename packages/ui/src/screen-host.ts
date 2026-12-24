@@ -57,6 +57,7 @@ export const ScreenTopbarTrailingContext = createContext<ReactNode>(null)
 export const useScreenTopbarTrailing = (): ReactNode => useContext(ScreenTopbarTrailingContext)
 
 export interface ScreenTopbarNavigationState {
+  readonly headerSlot?: HTMLElement | null
   /** Explicit: the host merged its stage navigation into this frame's topbar (compact overlay). */
   readonly merged?: boolean
   readonly leading?: ReactNode

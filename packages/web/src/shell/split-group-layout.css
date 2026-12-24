@@ -91,3 +91,17 @@
     .split-group-separator[data-dragging]:hover { color: var(--accent); }
   }
 }
+@layer app {
+  .split-group-page-header:empty { display: none; }
+  .split-group-page-header:not(:empty) { flex: 1; min-width: 0; }
+  .split-group-page-header:not(:empty) ~ .split-group-pane-icon,
+  .split-group-page-header:not(:empty) ~ .helmx-pane-toolbar-title { display: none; }
+  .split-group-pane .split-group-page-header > .pane-topbar {
+    height: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; background: transparent; border: none; gap: 4px;
+  }
+  .split-group-page-header .pane-actions { gap: 2px; }
+  .split-group-page-header .pane-title { font-size: var(--control-font-md); }
+  @container (max-width: 580px) {
+    .split-group-page-header .pane-cwd-subtitle, .split-group-page-header .pane-parent-link { display: none; }
+  }
+}
