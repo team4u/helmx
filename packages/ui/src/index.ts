@@ -62,7 +62,7 @@ export {
   type DialogTitleProps, type DialogDescriptionProps, type DialogCloseProps, type DialogTriggerProps,
 } from './primitives/Dialog.js'
 export {
-  subscribeOverlayStack, getOpenOverlayCount, useHasOpenOverlay, isImeComposingEvent, useDialogFocusReturn,
+  subscribeOverlayStack, getOpenOverlayCount, useHasOpenOverlay, useTopOverlayContent, isImeComposingEvent, useDialogFocusReturn,
   OverlayLayerContext, FloatingLayerRegistryContext, useRegisterFloatingLayer,
   type OverlayLayer, type FloatingLayerRegistry,
   type ImeComposingEventLike, type DialogFocusReturnOptions, type DialogFocusReturnHandlers,

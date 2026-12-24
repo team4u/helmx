@@ -10,6 +10,7 @@ import {
   type GitHubAlertKind, type HelmxIconName,
 } from '@helmx/ui'
 import { parseArtifactUrl, type MarkdownViewProps } from '@helmx/plugin-client'
+import { MarkdownNoticeContext } from './markdown-notice-context.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
@@ -491,7 +492,8 @@ function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
 const pendingWorkspaceLinks = new WeakMap<ReturnType<typeof useStoreActions>['openFilePreview'], AbortController>()
 
 function WorkspaceMarkdownLink({ fileRef, children }: { fileRef: ResolvedWorkspaceFileTarget; children: ReactNode }): ReactNode {
-  const { openFilePreview, pushNotice } = useStoreActions()
+  const { openFilePreview, pushNotice: globalNotice } = useStoreActions()
+  const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice
   const store = useHelmxExternalStore()
   const { t } = useWebLocale()
   const boundary = useKeepAliveBoundary()
@@ -535,7 +537,8 @@ function MarkdownAnchor({ localHref, onActivate, children, ...props }: Omit<Comp
   localHref?: string
   onActivate: (event: MouseEvent<HTMLAnchorElement>) => void | Promise<void>
 }): ReactNode {
-  const { pushNotice } = useStoreActions()
+  const { pushNotice: globalNotice } = useStoreActions()
+  const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice
   const { t } = useWebLocale()
   const request = useRef<Promise<void> | null>(null)
   const [pending, setPending] = useState(false)
@@ -645,7 +648,8 @@ export const MarkdownView = memo(function MarkdownView({
   text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, blockAccessory, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const mode = useContext(PreviewModeContext)
-  const { openArtifactPreview, openFilePreview, pushNotice } = useStoreActions()
+  const { openArtifactPreview, openFilePreview, pushNotice: globalNotice } = useStoreActions()
+  const pushNotice = useContext(MarkdownNoticeContext) ?? globalNotice
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
   const { t } = useWebLocale()

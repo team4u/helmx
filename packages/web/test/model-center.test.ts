@@ -19,6 +19,7 @@ import { ModelDetailDialog } from '../src/models/ModelDetailDialog.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
+import { deferred } from './helpers/fixtures.js'
 
 ensureHappyDom()
 
@@ -334,6 +335,41 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       })
     },
   )
+})
+
+test('ModelCenter keeps the current navigation when a custom gateway mutation settles after leaving its dialog', async () => {
+  const pendingCreate = deferred<Response>()
+  const pendingDelete = deferred<Response>()
+  const gateway: ProviderConfig = { id: 'existing-gateway', protocol: 'openai', baseUrl: 'https://example.com/v1', models: ['model'], enabled: true }
+  let writes = 0
+  await withFetchStub(async (input, init) => {
+    const path = String(input)
+    if (path === '/api/providers' && init?.method === 'PUT') return ++writes === 1 ? pendingCreate.promise : pendingDelete.promise
+    return jsonOk(path === '/api/models/default' ? {} : [])
+  }, () => withModelCenter(e(ModelCenter, { inlineDialog: true }), {
+    primaryTarget: { kind: 'models', providerId: 'new' }, providers: [gateway],
+    actionOverrides: { refreshAssets: async () => {} },
+  }, async ({ container, store }) => {
+    await actType(container.querySelector<HTMLInputElement>('#model-drawer-custom-id'), 'test-gateway')
+    await actType(container.querySelector<HTMLInputElement>('#model-drawer-base-url'), 'https://example.com/v1')
+    await actType(container.querySelector<HTMLTextAreaElement>('#model-drawer-custom-models'), 'test-model')
+    await actClick(buttonByText(container, 'Create gateway'))
+    assert.equal(writes, 1)
+    await act(async () => { store.actions.openTarget({ kind: 'models', providerId: gateway.id }) })
+    await act(async () => pendingCreate.resolve(jsonOk({ ok: true })))
+    await waitForCondition(() => store.getNotices().length === 1)
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'models', providerId: gateway.id })
+    assert.match(store.getNotices()[0]?.title ?? '', /test-gateway/)
+
+    await actClick(buttonByText(container, 'Delete gateway'))
+    await actClick(buttonByText(container, 'Confirm deletion'))
+    assert.equal(writes, 2)
+    await act(async () => { store.actions.openTarget({ kind: 'models', providerId: 'openai' }) })
+    await act(async () => pendingDelete.resolve(jsonOk({ ok: true })))
+    await waitForCondition(() => store.getNotices().length === 2)
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'models', providerId: 'openai' })
+    assert.match(store.getNotices()[1]?.title ?? '', /existing-gateway/)
+  }))
 })
 
 test('ModelCenter reports catalogue refresh diagnostics and uses a single line for success', async () => {

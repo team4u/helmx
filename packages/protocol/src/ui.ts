@@ -350,6 +350,8 @@ export interface PreviewToolbarSlotProps {
   readonly loaded: boolean
   readonly textExceeded?: boolean
   readonly surface: 'modal' | 'surface'
+  /** Report an action result in the preview while its modal remains open. */
+  readonly onFeedback?: (message: string, tone: UiNoticeLevel, body?: string) => void
 }
 
 const COMMAND_TARGET_MAX_LENGTH = 512

@@ -171,6 +171,8 @@ export const notesGitInitializedNotice = (locale: HelmxLocale): string =>
   loc(locale, 'Initialized local Git repository for this vault', '已为当前笔记库初始化本地 Git 仓库')
 export const notesVaultLinkedNotice = (label: string, locale: HelmxLocale): string =>
   loc(locale, `Linked vault "${label}"`, `已关联笔记本「${label}」`)
+export const notesVaultActionFailed = (action: string, label: string, err: unknown, locale: HelmxLocale): string =>
+  loc(locale, `${action} failed for vault "${label}": ${errMsg(err)}`, `笔记本「${label}」${action}失败：${errMsg(err)}`)
 export const notesVaultRenamedNotice = (label: string, locale: HelmxLocale): string =>
   loc(locale, `Renamed vault to "${label}"`, `已将笔记本重命名为「${label}」`)
 export const notesVaultAutoCommitNotice = (label: string, enabled: boolean, locale: HelmxLocale): string =>
@@ -221,6 +223,8 @@ export const notesDoneShortcutTitle = (locale: HelmxLocale): string =>
 export const notesFolderActionsAria = (name: string, locale: HelmxLocale): string => loc(locale, `Folder actions for ${name}`, `目录「${name}」操作`)
 export const notesNoteActionsAria = (title: string, locale: HelmxLocale): string => loc(locale, `Note actions for ${title}`, `笔记「${title}」操作`)
 export const notesFolderCreatedNotice = (folderPath: string, locale: HelmxLocale): string => loc(locale, `Created folder "${folderPath}"`, `已创建目录「${folderPath}」`)
+export const notesFolderKeptAfterMoveFailed = (folderPath: string, locale: HelmxLocale): string =>
+  loc(locale, `The new folder "${folderPath}" was kept after the move failed.`, `移动失败后，新建目录「${folderPath}」已保留。`)
 export const notesFolderRenamedNotice = (oldPath: string, newPath: string, locale: HelmxLocale): string => loc(locale, `Renamed folder "${oldPath}" to "${newPath}"`, `已将目录「${oldPath}」重命名为「${newPath}」`)
 export const notesFolderDeletedNotice = (folderPath: string, noteCount: number, locale: HelmxLocale, deletedAssetCount = 0): string => {
   if (noteCount === 0) return loc(locale, `Deleted folder "${folderPath}"`, `已删除目录「${folderPath}」`)

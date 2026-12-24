@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   isPluginSummaryActive, resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
 } from '@helmx/protocol/browser'
+import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { notify, useAsyncOps } from '../../centers/center-hooks.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { ApiClientError, coreRpc, pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
@@ -43,10 +44,10 @@ export function usePluginConfigLoader(open: boolean, pluginId: string | undefine
 
 interface DialogActionsState {
   actionError: { text: string; enableRequest?: ApiClientError } | null; editingSource: boolean; sourceDraft: string
-  updateDoctorReport: PluginDoctorReport | null; confirmRemoveOpen: boolean; inUseConfirm: PluginInUseConfirm | null
+  actionSuccess: string | null; updateDoctorReport: PluginDoctorReport | null; confirmRemoveOpen: boolean; inUseConfirm: PluginInUseConfirm | null
 }
 const INITIAL_ACTIONS: DialogActionsState = {
-  actionError: null, editingSource: false, sourceDraft: '',
+  actionError: null, actionSuccess: null, editingSource: false, sourceDraft: '',
   updateDoctorReport: null, confirmRemoveOpen: false, inUseConfirm: null,
 }
 
@@ -68,7 +69,8 @@ export function usePluginDialogActions({
   const actionBusy = pendingAction !== undefined || toggling || externalUpdating
   const patch = (p: Partial<DialogActionsState>) => setState((prev) => ({ ...prev, ...p }))
 
-  useEffect(() => { ops.invalidate('action'); setState(INITIAL_ACTIONS) }, [open, plugin?.id, ops])
+  useIsomorphicLayoutEffect(() => () => ops.invalidate('action'), [open, plugin?.id, ops])
+  useEffect(() => { setState(INITIAL_ACTIONS) }, [open, plugin?.id])
 
   const { actionError } = state
   const enableRequest = actionError?.enableRequest
@@ -99,11 +101,18 @@ export function usePluginDialogActions({
 
   const handleToggle = (target: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => runAction(target.id, 'toggle', async (isCurrent) => {
     const enabled = targetEnabled ?? !target.enabled
-    patch({ actionError: null, inUseConfirm: null })
+    const name = resolveLocalizedText(target.name, locale) || target.id
+    patch({ actionError: null, actionSuccess: null, inUseConfirm: null })
     try {
       await onToggleEnabled(target, enabled, options)
+      const message = t(enabled ? 'plugins.notice.enabled' : 'plugins.notice.disabled', { name })
+      if (isCurrent()) patch({ actionSuccess: message })
+      else notify(actions?.pushNotice, 'success', message)
     } catch (err) {
-      if (!isCurrent()) return
+      if (!isCurrent()) {
+        notify(actions?.pushNotice, 'error', t(enabled ? 'plugins.notice.enableFailed' : 'plugins.notice.disableFailed', { name }), pluginToggleErrorText(err, t))
+        return
+      }
       if (!enabled && !options?.force && isPluginConflict(err, 'plugin_in_use')) {
         const usages = extractPluginUsages(err.details)
         if (usages.length > 0) {
@@ -121,16 +130,18 @@ export function usePluginDialogActions({
     if (state.editingSource && (!nextSource || !isInstallSourceSubmittable(nextSource))) return
     const target = plugin
     await runAction(target.id, 'update', async (isCurrent) => {
-      patch({ actionError: null, updateDoctorReport: null })
+      const name = resolveLocalizedText(target.name, locale) || target.id
+      patch({ actionError: null, actionSuccess: null, updateDoctorReport: null })
       try {
         const result = nextSource !== undefined ? await pluginsApi.update(target.id, { source: nextSource }) : await pluginsApi.update(target.id)
-        notify(actions?.pushNotice, 'success', t('plugins.package.updateNotice', {
-          name: resolveLocalizedText(target.name, locale) || target.id, detail: formatUpdateResultDetail(result, t),
-        }))
-        if (isCurrent()) patch({ editingSource: false, sourceDraft: '' })
+        const message = t('plugins.package.updateNotice', { name, detail: formatUpdateResultDetail(result, t) })
+        if (isCurrent()) patch({ editingSource: false, sourceDraft: '', actionSuccess: message })
+        else notify(actions?.pushNotice, 'success', message)
         onPackageChanged?.()
       } catch (err) {
-        if (isCurrent()) patch({ actionError: { text: pluginPackageErrorText(err, t('plugins.package.action.update'), t) }, updateDoctorReport: extractDoctorReport(err) })
+        const text = pluginPackageErrorText(err, t('plugins.package.action.update'), t)
+        if (isCurrent()) patch({ actionError: { text }, updateDoctorReport: extractDoctorReport(err) })
+        else notify(actions?.pushNotice, 'error', t('plugins.package.updateFailedNotice', { name }), text)
       }
     })
   }
@@ -139,7 +150,7 @@ export function usePluginDialogActions({
     if (!plugin?.managed) return
     const target = plugin
     await runAction(target.id, 'remove', async (isCurrent) => {
-      patch({ actionError: null })
+      patch({ actionError: null, actionSuccess: null })
       try {
         await pluginsApi.remove(target.id)
         notify(actions?.pushNotice, 'success', t('plugins.package.removeNotice', { name: resolveLocalizedText(target.name, locale) || target.id }))
@@ -162,10 +173,10 @@ export function usePluginDialogActions({
 
 export interface PluginDiagnosticsState {
   manifest: PluginManifestProjection | null; checkedAt: number | null; testing: boolean; reloading: boolean
-  doctorReport: PluginDoctorReport | null; testError: string | null; reloadError: string | null
+  doctorReport: PluginDoctorReport | null; testError: string | null; reloadError: string | null; reloadSuccess: string | null
 }
 const INITIAL_DIAGNOSTICS: PluginDiagnosticsState = {
-  manifest: null, checkedAt: null, testing: false, reloading: false, doctorReport: null, testError: null, reloadError: null,
+  manifest: null, checkedAt: null, testing: false, reloading: false, doctorReport: null, testError: null, reloadError: null, reloadSuccess: null,
 }
 
 export function usePluginDiagnostics(
@@ -176,6 +187,7 @@ export function usePluginDiagnostics(
   const [diag, setDiag] = useState<PluginDiagnosticsState>(INITIAL_DIAGNOSTICS)
   const ops = useAsyncOps<'manifest' | 'test' | 'reload'>()
   const pluginId = plugin?.id
+  useIsomorphicLayoutEffect(() => () => ops.invalidate(), [open, pluginId, ops])
   // The kernel manifest projects current registrations (actions / routes / providers / client modules) only while the
   // plugin is active, so it is re-read whenever the live active state flips: a plugin that was disabled when the
   // drawer opened shows its providers right after being enabled in the same drawer, and an in-flight response from
@@ -228,21 +240,26 @@ export function usePluginDiagnostics(
   const handleReloadPlugin = async () => {
     if (!plugin || plugin.id.startsWith('builtin:') || diag.reloading) return
     const isCurrent = ops.begin('reload')
-    const target = plugin
-    setDiag((p) => ({ ...p, reloading: true, reloadError: null }))
+    const name = resolveLocalizedText(plugin.name, locale) || plugin.id
+    const id = plugin.id
+    setDiag((p) => ({ ...p, reloading: true, reloadError: null, reloadSuccess: null }))
     try {
-      const result = await coreRpc.call('plugins.reload', { id: target.id })
-      if (!isCurrent()) return
-      setDiag((p) => ({ ...p, reloading: false }))
-      // A reload may change the plugin's registrations while its summary stays active: re-read the manifest projection.
-      void loadManifest()
-      notify(actions?.pushNotice, 'success', t('plugins.diagnostics.reloadNotice', {
-        name: resolveLocalizedText(target.name, locale) || target.id,
-        status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
-      }))
+      const result = await coreRpc.call('plugins.reload', { id })
+      const reloadSuccess = t('plugins.diagnostics.reloadNotice', {
+        name, status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
+      })
+      if (isCurrent()) {
+        setDiag((p) => ({ ...p, reloading: false, reloadSuccess }))
+        // A reload can change registrations before the live summary changes.
+        void loadManifest()
+      } else {
+        notify(actions?.pushNotice, 'success', reloadSuccess)
+      }
       onPackageChanged?.()
     } catch (err) {
-      if (isCurrent()) setDiag((p) => ({ ...p, reloading: false, reloadError: errorText(err) }))
+      const reloadError = errorText(err)
+      if (isCurrent()) setDiag((p) => ({ ...p, reloading: false, reloadError }))
+      else notify(actions?.pushNotice, 'error', t('plugins.diagnostics.reloadFailedNotice', { name }), reloadError)
     }
   }
 

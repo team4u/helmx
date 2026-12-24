@@ -3,10 +3,10 @@
  * `MODEL_PROVIDER_DETAIL_SECTION_SLOT` (`MagpieProviderDetailSection`), never duplicated as a plugin-drawer settings panel.
  */
 import './styles.css'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, EmptyState, formatTime, HelmxIcon, KvGrid, List, ListRow, LoadingState, ScreenSection, Stack } from '@helmx/ui'
-import { usePluginAction, usePluginConfig, usePluginContext, usePluginDoc, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginAction, usePluginConfig, usePluginDoc, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { boolLabel, parseStatus, quotaRowRemainingText, quotaRowTone, type MagpieStatusView } from './models.ts'
 import { resolveRefreshIntervalSec, resolveShowQuotaStatus } from './quota-model.ts'
 import { noteMagpieManualRefresh } from './auto-refresh.ts'
@@ -71,7 +71,7 @@ function QuotaList({ quotas }: { quotas: MagpieStatusView['quotas'] }): ReactNod
 }
 
 export function MagpieSettingsPanel(): ReactNode {
-  const ctx = usePluginContext()
+  const [refreshed, setRefreshed] = useState(false)
   const t = usePluginTranslator()
   const doc = usePluginDoc<MagpieStatusView>('status')
   const config = usePluginConfig()
@@ -81,7 +81,7 @@ export function MagpieSettingsPanel(): ReactNode {
   const refreshAction = usePluginAction({
     onSuccess: () => {
       noteMagpieManualRefresh()
-      ctx.notify(t(C.refreshedNotice), 'success')
+      setRefreshed(true)
     },
   })
 
@@ -91,10 +91,11 @@ export function MagpieSettingsPanel(): ReactNode {
         title={<><HelmxIcon name="server" size={13} /><span>{t(C.title)}</span></>}
         titleExtra={status.summaryText || undefined}
       >
-        {refreshAction.error !== undefined && <Callout tone="err"><span>{refreshAction.error}</span></Callout>}
+        {refreshAction.error !== undefined && <Callout tone="err"><span role="alert">{refreshAction.error}</span></Callout>}
+        {refreshed && <Callout tone="ok"><span role="status">{t(C.refreshedNotice)}</span></Callout>}
         {doc === undefined ? <LoadingState label={t(C.loading)} /> : <StatusSummary status={status} refreshIntervalSec={refreshIntervalSec} />}
         <div>
-          <Button variant="secondary" size="sm" icon="refresh-cw" pending={refreshAction.pending} onClick={() => void refreshAction.run('refresh', {})}>
+          <Button variant="secondary" size="sm" icon="refresh-cw" pending={refreshAction.pending} onClick={() => { setRefreshed(false); void refreshAction.run('refresh', {}) }}>
             {refreshAction.pending ? t(C.refreshing) : t(C.refresh)}
           </Button>
         </div>

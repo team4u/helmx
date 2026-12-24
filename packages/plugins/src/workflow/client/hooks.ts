@@ -5,7 +5,7 @@
  * - `useWorkflowArgsState`, `useWorkflowTargetOptions`, `usePersistedIdList`, `useResumeFailedRuns`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
-import { resolveLocalizedText, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
+import { resolveLocalizedText, useIsomorphicLayoutEffect, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
   schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
@@ -104,8 +104,46 @@ export function usePersistedIdList(key: string, options: { scopeKey: string | un
   return { ids, idSet, add, remove, toggle }
 }
 
+type WorkflowRunMutationOptions = Pick<RunPluginActionOptions<unknown>, 'key' | 'onError' | 'onSuccess'>
+
+// Run details can disappear while a mutation is pending. The dialog's callbacks
+// still need the outcome to decide where to surface it.
+export function useWorkflowRunMutation(reportAfterUnmount: boolean) {
+  const ctx = usePluginContext(), { locale, t } = useT()
+  const mounted = useRef(false)
+  const inFlight = useRef(false)
+  const [pendingKey, setPendingKey] = useState<string>()
+  useIsomorphicLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  const run = async (actionId: 'abort' | 'run', input: unknown, options: WorkflowRunMutationOptions): Promise<void> => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setPendingKey(options.key ?? actionId)
+    let result: unknown
+    try {
+      result = await ctx.callAction(actionId, input)
+    } catch (err) {
+      if (mounted.current || reportAfterUnmount) {
+        const label = t(actionId === 'abort' ? COPY.abort : options.key?.startsWith('rerun:') ? COPY.rerun : options.key?.startsWith('replay:') ? COPY.replay : COPY.resume)
+        const message = actionFailedNotice(label, err instanceof Error ? err.message : String(err), locale)
+        if (options.onError) options.onError(message, err)
+        else ctx.notify(message, 'error')
+      }
+      return
+    } finally {
+      inFlight.current = false
+      setPendingKey(undefined)
+    }
+    if (mounted.current || reportAfterUnmount) options.onSuccess?.(result)
+  }
+  return { pendingKey, pending: pendingKey !== undefined, run }
+}
+
 export function launchExistingWorkflowRun(
-  actionCtl: Pick<ReturnType<typeof usePluginAction>, 'run'>,
+  actionCtl: { run: (actionId: 'run', input: unknown, options: WorkflowRunMutationOptions) => Promise<unknown> },
   { run, kind, args, onSuccess, onError }: {
     run: Pick<WorkflowRunSummary, 'id' | 'conversationId'>
     kind: 'resume' | 'replay' | 'rerun'

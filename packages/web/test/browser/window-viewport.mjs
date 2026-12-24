@@ -203,6 +203,56 @@ try {
     await click('Ask AI')
     console.log(`Window viewport ${width}×${height}, titlebar inset ${top}px: passed`)
   }
+  await browser('open', 'http://127.0.0.1:3201/')
+  await browser('set', 'viewport', '1280', '800')
+  await click('Archive conversation')
+  const toast = '.toast-overlay'
+  const visibleToast = `${toast}:not([hidden])`
+  const toastIsHidden = async () => {
+    await browser('wait', '--fn', `(() => {
+      const toast = document.querySelector('.toast-overlay[hidden][inert]');
+      return toast?.getAttribute('aria-live') === 'off' && getComputedStyle(toast).display === 'none';
+    })()`)
+    assert.doesNotMatch(await browser('snapshot', '-i'), /Undo archive/)
+  }
+  await browser('wait', visibleToast)
+  const toastButton = await rect('.toast-custom-action-btn')
+  await click('Open details')
+  await toastIsHidden()
+  assert.equal(await browser('eval', `Boolean(document.elementFromPoint(${(toastButton.left + toastButton.right) / 2}, ${(toastButton.top + toastButton.bottom) / 2})?.closest('.helmx-modal-backdrop'))`), 'true')
+  await click('Confirm from details')
+  await browser('wait', '[role="alertdialog"]')
+  assert.doesNotMatch(await browser('snapshot'), /Background update/)
+  await browser('press', 'Escape')
+  await browser('wait', '--fn', `!document.querySelector('[role="alertdialog"]')`)
+  await toastIsHidden()
+  await click('Done')
+  await browser('wait', visibleToast)
+  assert.match(await browser('snapshot'), /Background update/)
+  await browser('focus', '.toast-custom-action-btn')
+  await browser('press', 'Enter')
+  await browser('wait', '--text', 'Archive undone')
+
+  await click('Open diagram')
+  await browser('wait', '.helmx-modal-fullscreen')
+  await toastIsHidden()
+  await click('Dock to side')
+  await browser('wait', '.helmx-modal-docked')
+  await browser('wait', visibleToast)
+  await browser('focus', '.helmx-modal-docked button[aria-label="Minimize"]')
+  await browser('press', 'Enter')
+  await browser('wait', '[data-modal-restore-id]')
+  await browser('wait', visibleToast)
+  await click('Open provider configuration')
+  await toastIsHidden()
+  await click('Save configuration')
+  await browser('wait', '--text', 'Saved provider configuration for Fixture provider')
+  assert.match(await browser('snapshot', '-s', '[role="dialog"]'), /Saved provider configuration for Fixture provider/)
+  await click('Close')
+  await browser('wait', visibleToast)
+  assert.doesNotMatch(await browser('snapshot', '-s', visibleToast), /Saved provider configuration for Fixture provider/)
+  console.log('Toast modal, local save, keyboard Undo, docking and minimize: passed')
+
   // Mount the real app and reproduce the update notice with system chrome at either edge.
   for (const { width, height, titlebar } of cases) {
     const desktop = width > 860
@@ -265,6 +315,34 @@ try {
     }
     console.log(`App update notice at ${width}×${height}: passed`)
   }
+
+  const sendNotice = async (title) => {
+    await browser('wait', '--fn', `document.documentElement.dataset.fixtureEvents === 'ready'`)
+    await browser('eval', `window.dispatchEvent(new CustomEvent('fixture-notice', { detail: ${JSON.stringify(title)} }))`)
+  }
+  const assertNoticeIn = async (owner, title) => {
+    await browser('wait', `${owner} ${visibleToast}`)
+    assert.match(await browser('snapshot'), new RegExp(title))
+    assert.equal(await browser('eval', `!document.querySelector('${owner} .toast-overlay').closest('[aria-hidden="true"], [inert]')`), 'true')
+  }
+  await browser('set', 'viewport', '420', '740')
+  await browser('open', 'http://127.0.0.1:3201/?notice=0.14.420#/a/assistant')
+  await browser('wait', '.mobile-nav-toggle')
+  await sendNotice('Mobile notice')
+  await browser('wait', visibleToast)
+  await browser('click', '.mobile-nav-toggle')
+  await assertNoticeIn('.helmx-sidebar[role="dialog"]', 'Mobile notice')
+  await browser('press', 'Escape')
+  await assertNoticeIn('.helmx-shell', 'Mobile notice')
+
+  await browser('open', 'http://127.0.0.1:3201/?notice=0.14.420#/a/assistant?right=overview')
+  await browser('wait', '.right-stage-overlay-dialog')
+  await sendNotice('Workbench notice')
+  await assertNoticeIn('.right-stage-overlay-dialog', 'Workbench notice')
+  await browser('press', 'Escape')
+  await browser('wait', '--fn', `!document.querySelector('.right-stage-overlay-dialog')`)
+  await assertNoticeIn('.helmx-shell', 'Workbench notice')
+  console.log('Toast mobile navigation and narrow workbench: passed')
 
   // A header may need a second line when less than a usable row fits beside the system buttons.
   await browser('open', 'http://127.0.0.1:3201/?x=0&y=0&width=132&height=36')

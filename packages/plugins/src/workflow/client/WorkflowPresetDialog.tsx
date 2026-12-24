@@ -22,7 +22,7 @@ import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers
 
 export interface PresetDraftSeed {
   name?: string; description?: string; workflowName?: string; nodeId?: string; cwd?: string; profileId?: string
-  args?: Record<string, unknown>; dateRules?: WorkflowDateRule[]; confirmBeforeRun?: boolean; pinned?: boolean
+  args?: Record<string, unknown>; argsRedacted?: boolean; dateRules?: WorkflowDateRule[]; confirmBeforeRun?: boolean; pinned?: boolean
 }
 export interface WorkflowPresetDialogProps {
   preset?: WorkflowPresetView; initialDraft?: PresetDraftSeed; savedWorkflows: ReadonlyArray<SavedWorkflowView>; inline?: boolean
@@ -56,6 +56,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
   const ctx = usePluginContext(), { locale, t } = useT(), isCreate = preset === undefined
   const [drawerTab, setDrawerTab] = useState<'config' | 'runs'>('config')
   const [draft, setDraft] = useState(() => buildPresetDraft(preset, initialDraft, savedWorkflows))
+  const [saveFeedback, setSaveFeedback] = useState<{ id: string; message: string }>()
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const patchDraft = (patch: Partial<typeof draft>) => setDraft((p) => ({ ...p, ...patch }))
 
@@ -85,6 +86,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
   const dateFields = useMemo(() => collectWorkflowDateFields(argsState.fields), [argsState.fields])
 
   const handleSave = useCallback(() => {
+    setSaveFeedback(undefined)
     const trimmedName = draft.name.trim()
     if (!trimmedName) return argsState.setError(t(COPY.presetsNameRequired))
     if (!draft.workflowName.trim()) return argsState.setError(t(COPY.presetsWorkflowRequired))
@@ -102,12 +104,12 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
       onSuccess: (raw) => {
         const parsed = parseWorkflowPresetSaveResult(raw)
         if (!parsed) return argsState.setError(t(COPY.presetsSaveInvalid))
-        ctx.notify(presetSavedNotice(parsed.preset.name, parsed.created, locale), 'success')
+        setSaveFeedback({ id: parsed.preset.id, message: presetSavedNotice(parsed.preset.name, parsed.created, locale) })
         onSaved(parsed.preset)
       },
       onError: argsState.applyServerError,
     })
-  }, [draft, argsState, preset, saveCtl, ctx, locale, onSaved, governedDateFields, dateFields])
+  }, [draft, argsState, preset, saveCtl, locale, onSaved, governedDateFields, dateFields])
 
   const unhealthy = preset !== undefined && preset.health.status !== 'ok'
   const renderConfigForm = () => (
@@ -167,6 +169,8 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           </>
         }
       >
+        {initialDraft?.argsRedacted && <Callout tone="warn"><span role="status">{t(COPY.runArgsRedactedNotice)}</span></Callout>}
+        {saveFeedback && (isCreate || saveFeedback.id === preset?.id) && <Callout tone="ok"><span role="status">{saveFeedback.message}</span></Callout>}
         {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
         {isCreate ? renderConfigForm() : (
           <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : 'config')}>

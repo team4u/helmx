@@ -8,6 +8,7 @@ import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { PluginClientContext, PluginClientHostContext, type MarkdownViewProps } from '@helmx/plugin-client'
+import { deferred } from '@helmx/test-kit'
 import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 import {
@@ -612,6 +613,32 @@ describe('notes-client-interactions', () => {
       await clickMenuItemByText(stageHost, 'Delete'); await settle(); assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       await clickAndSettle(buttonByText(stageHost, 'Delete'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'delete')?.input, { path: 'topics/Refined Idea.md' })
+    })
+  })
+
+  test('moving to a new folder keeps both requests in the original vault after navigation', async () => {
+    const folder = deferred<{ created: boolean; path: string; nodeId: string; vault: string }>()
+    const vaults = [makeVault('work', 'Work Docs', '/mock/work'), makeVault('personal', 'Personal Notes', '/mock/personal')]
+    const mem = createNotesMemoryActions({ onAction: (id) => {
+      if (id === 'vaults') return { vaults }
+      if (id === 'create_folder') return folder.promise
+    } })
+    await withNotesMounted({ onAction: mem.onAction }, { vault: 'work' }, async ({ stageHost, harness, getParams }) => {
+      const card = findCard(stageHost, 'Quick Architecture Idea')
+      await openDropdownMenu(card.querySelector<HTMLButtonElement>('.notes-card-more-btn')!)
+      await clickMenuItemByText(stageHost, 'Move to...')
+      await actClick(buttonByText(stageHost, 'New folder'))
+      await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="e.g. projects/alpha"]'), 'archive')
+      await actClick(buttonByText(stageHost, 'Move'))
+      assert.deepEqual(harness.logs.actions.find((event) => event.actionId === 'create_folder')?.input, { vault: 'work', path: 'archive' })
+      await act(async () => harness.ctx.openScreen('screen:builtin:notes/library?vault=personal'))
+      assert.equal(getParams()['vault'], 'personal')
+      assert.ok(stageHost.querySelector('[role="dialog"]') === null)
+      await act(async () => folder.resolve({ created: true, path: 'archive', nodeId: 'local', vault: 'work' }))
+      await waitForCondition(() => harness.logs.actions.some((event) => event.actionId === 'rename'))
+      assert.deepEqual(harness.logs.actions.find((event) => event.actionId === 'rename')?.input, {
+        vault: 'work', path: 'inbox/2026-04/20260412-1030-idea.md', newPath: 'archive/20260412-1030-idea.md',
+      })
     })
   })
 

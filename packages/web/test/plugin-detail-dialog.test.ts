@@ -215,11 +215,10 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
       await actClick(buttonByText(container, 'Reset')!)
       assert.deepEqual(setCalls.at(-1), { endpoint: null })
       assert.equal(reloads, 1)
+      assert.equal(container.querySelector('[role="status"]')?.textContent, 'Restored Endpoint to its default')
       await actClick(buttonByText(container, 'Clear')!)
-      assert.deepEqual(store.getNotices().map((n) => [n.level, n.title, n.body]), [
-        ['success', 'Restored Endpoint to its default', undefined],
-        ['success', 'Cleared Access token', undefined],
-      ])
+      assert.equal(container.querySelector('[role="status"]')?.textContent, 'Cleared Access token')
+      assert.deepEqual(store.getNotices(), [])
     }),
   )
   await withMountedRoot(e(PluginConfigForm, { pluginId: 'test:required', locale: 'en', onSaved: () => {}, config: { values: { token: 'abc' }, schema: configSchema({ token: { type: 'string', title: '必填令牌' } }, ['token']), sources: { token: 'configured' } } }), ({ container }) => {

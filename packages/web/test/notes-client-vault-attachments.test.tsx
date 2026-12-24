@@ -417,9 +417,12 @@ describe('notes-client-vault-attachments', () => {
 
       await clickAndSettle(switches[0])
       assert.deepEqual(crud.updatedCalls.at(-1), { id: 'ext-own', autoCommit: true })
-      assert.ok(harness.logs.notices.at(-1)?.message.includes('Enabled auto-commit'))
+      assert.match(stageHost.querySelector('[role="dialog"] .callout-ok [role="status"]')?.textContent ?? '', /Enabled auto-commit/)
+      assert.deepEqual(harness.logs.notices, [])
       await clickAndSettle(stageHost.querySelectorAll('button[role="switch"]')[0])
       assert.deepEqual(crud.updatedCalls.at(-1), { id: 'ext-own', autoCommit: false })
+      assert.match(stageHost.querySelector('[role="dialog"] .callout-ok [role="status"]')?.textContent ?? '', /Disabled auto-commit/)
+      assert.deepEqual(harness.logs.notices, [])
 
       await clickAndSettle(buttonByText(stageHost, 'Link Folder'))
       const linkSwitch = stageHost.querySelector<HTMLButtonElement>('button[role="switch"]')!

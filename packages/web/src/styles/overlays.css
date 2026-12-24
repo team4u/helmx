@@ -14,6 +14,7 @@
   max-height: max(0px, calc(100dvh - var(--toast-top) - env(safe-area-inset-bottom)));
   pointer-events: none;
 }
+.toast-overlay[hidden] { display: none; }
 .toast-items {
   display: flex;
   flex-direction: column;

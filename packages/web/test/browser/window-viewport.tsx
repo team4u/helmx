@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { PluginClientContext, createPluginClientContext } from '@helmx/plugin-client'
-import { Button, Input, ModalDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
+import { PluginClientContext, PluginClientHostContext, createPluginClientContext } from '@helmx/plugin-client'
+import { Button, Input, ModalDialog, ConfirmDialog, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
 import { MermaidPreviewModal } from '../../../plugins/src/mermaid/client/MermaidPreviewModal.tsx'
 import { MarkdownView } from '../../src/conversation/MarkdownView.js'
 import { preloadWebLocale } from '../../src/i18n/catalog.js'
@@ -9,20 +9,30 @@ import { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 import { createPluginClientHostPort } from '../../src/lib/plugin-client-host.js'
 import { HelmxExternalStoreContext } from '../../src/lib/store-context.js'
 import { parseLocationHash } from '../../src/lib/url-hash-model.js'
+import { ToastOverlay } from '../../src/shell/ToastOverlay.js'
+import { ModelDetailDialog } from '../../src/models/ModelDetailDialog.js'
+import type { ProviderItem } from '../../src/models/model-center-model.js'
 import '../../src/styles.css'
 import '../../src/responsive.css'
 
 const columns = Array.from({ length: 12 }, (_, i) => `Long column heading ${i + 1}`)
 const table = [columns, columns.map(() => '---'), columns].map((row) => `| ${row.join(' | ')} |`).join('\n')
+const sampleProvider: ProviderItem = {
+  id: 'fixture-model', name: 'Fixture provider', type: 'commercial', configured: true, modelsCount: 1,
+  models: [{ id: 'model', name: 'Model', enabled: true }],
+}
 const diagram = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="30"/></svg>'
 
 const sampleTabs = Array.from({ length: 25 }, (_, index) => ({ key: String(index), label: `Conversation tab ${index}` }))
 
-function Fixture() {
+function Fixture({ store }: { store: HelmxExternalStore }) {
   const [showConversationHeader, setShowConversationHeader] = useState(false)
   const [splitPreview, setSplitPreview] = useState(false)
   const [mermaid, setMermaid] = useState(false)
   const [drawer, setDrawer] = useState(false)
+  const [confirmation, setConfirmation] = useState(false)
+  const [providerOpen, setProviderOpen] = useState(false)
+  const [undone, setUndone] = useState(false)
   const [selected, setSelected] = useState(false)
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const [choice, setChoice] = useState('first')
@@ -68,6 +78,15 @@ function Fixture() {
       </Dialog>
       <Button onClick={() => setMermaid(true)}>Open diagram</Button>
       <Button onClick={() => setDrawer(true)}>Open details</Button>
+      <div>
+        <Button onClick={() => store.pushNotice({
+          type: 'notification', level: 'success', title: 'Conversation archived', durationMs: 60_000,
+          action: { label: 'Undo archive', onAction: () => setUndone(true) },
+        })}>Archive conversation</Button>
+        <Button onClick={() => setProviderOpen(true)}>Open provider configuration</Button>
+      </div>
+      <ModelDetailDialog provider={sampleProvider} open={providerOpen} onClose={() => setProviderOpen(false)} onSave={() => {}} />
+      {undone && <span role="status">Archive undone</span>}
       <Popover>
         <Popover.Trigger asChild><Button>Open popover</Button></Popover.Trigger>
         <Popover.Content side="top" portalled>Popover content</Popover.Content>
@@ -84,6 +103,11 @@ function Fixture() {
         footer={<Button onClick={() => setDrawer(false)}>Done</Button>}>
         <fieldset hidden disabled><Input aria-label="Unavailable field" /></fieldset>
         <Input aria-label="Draft" />
+        <Button onClick={() => {
+          store.pushNotice({ type: 'notification', level: 'warning', title: 'Background update' })
+          setConfirmation(true)
+        }}>Confirm from details</Button>
+        <ConfirmDialog open={confirmation} onOpenChange={setConfirmation} title="Confirm details" description="Review the change" onConfirm={() => {}} />
         <Select value={choice} onChange={(event) => setChoice(event.target.value)} direction="up" aria-label="Choice"
           options={[{ value: 'first', label: 'First item' }, { value: 'second', label: 'Second item' }]} />
         <DropdownMenu>
@@ -92,6 +116,7 @@ function Fixture() {
         </DropdownMenu>
       </ModalDialog>
       <ModalMinimizedBar />
+      <ToastOverlay />
     </main>
   )
 }
@@ -136,7 +161,16 @@ if (noticeVersion !== null) {
       case '/api/events': return new Response(new ReadableStream({
         start(controller) {
           const data = { bootId: 'window-viewport', seq: 1, conversations: [], pendingAsks: [], plugins: [], ui: [] }
-          controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(data)}\n\n`))
+          const encode = new TextEncoder()
+          controller.enqueue(encode.encode(`event: snapshot\ndata: ${JSON.stringify(data)}\n\n`))
+          let seq = data.seq
+          const signal = options?.signal
+          window.addEventListener('fixture-notice', (notice) => {
+            if (!(notice instanceof CustomEvent)) return
+            const frame = { seq: ++seq, event: { type: 'notification', level: 'warning', title: notice.detail } }
+            controller.enqueue(encode.encode(`event: notification\ndata: ${JSON.stringify(frame)}\n\n`))
+          }, signal ? { signal } : undefined)
+          document.documentElement.dataset.fixtureEvents = 'ready'
         },
       }), { headers: { 'content-type': 'text/event-stream' } })
       case '/api/profiles': return Response.json([{ id: 'assistant', name: 'Assistant' }])
@@ -151,14 +185,17 @@ if (noticeVersion !== null) {
 } else {
   const store = new HelmxExternalStore(parseLocationHash(''))
   store.setLocale('en')
-  const mermaidContext = createPluginClientContext(createPluginClientHostPort(store), 'builtin:mermaid', 1)
+  const hostPort = createPluginClientHostPort(store)
+  const mermaidContext = createPluginClientContext(hostPort, 'builtin:mermaid', 1)
   await preloadWebLocale('en')
   createRoot(root).render(
     <WindowViewportProvider titlebar={providerTitlebar}>
       <HelmxExternalStoreContext.Provider value={store}>
-        <PluginClientContext.Provider value={mermaidContext}>
-          <ModalWindowProvider><Fixture /></ModalWindowProvider>
-        </PluginClientContext.Provider>
+        <PluginClientHostContext.Provider value={hostPort}>
+          <PluginClientContext.Provider value={mermaidContext}>
+            <ModalWindowProvider><Fixture store={store} /></ModalWindowProvider>
+          </PluginClientContext.Provider>
+        </PluginClientHostContext.Provider>
       </HelmxExternalStoreContext.Provider>
     </WindowViewportProvider>,
   )

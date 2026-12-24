@@ -1,17 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { schemaFormErrorsFrom, type HelmxLocale } from '@helmx/protocol/browser'
+import { schemaFormErrorsFrom, type HelmxLocale, type UiNoticeLevel } from '@helmx/protocol/browser'
 import {
   buildSchemaFormInitialState, extractSchemaFormFields, SchemaForm,
   type SchemaFieldControlCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
 import { Badge, Button, EmptyState, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
 import { CollapsibleSettingsGroup, StatusCallout } from '../../centers/CenterPrimitives.js'
-import { notify } from '../../centers/center-hooks.js'
-import { buildModelPickerControlCopy, useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
+import { buildModelPickerControlCopy } from '../../conversation/model-picker-adapter.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
 import { errorText } from '../../lib/error-text.js'
-import { useOptionalSearchFocusAnchor, useOptionalStoreActions } from '../../lib/store-context.js'
+import { useOptionalSearchFocusAnchor } from '../../lib/store-context.js'
 import {
   buildPluginConfigPatch, buildResetFieldPayload, canResetPluginConfigField, configPathValue, isPluginConfigFieldModified,
   matchesPluginConfigSearch, pluginConfigAnchor, pluginConfigDraftAt, pluginConfigErrorKey, pluginConfigFieldMatches,
@@ -40,9 +39,9 @@ function countFields(fields: readonly SchemaFormFieldSpec[]): number {
 
 export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved, inline = false, submitRef }: PluginConfigFormProps): React.JSX.Element {
   const t = useMemo(() => createWebTranslator(locale), [locale])
-  const actions = useOptionalStoreActions()
   const focusRequest = useOptionalSearchFocusAnchor()
-  const { onNotice } = useModelPickerControlAdapter()
+  const [feedback, setFeedback] = useState<{ message: string; tone: UiNoticeLevel; body?: string } | null>(null)
+  const onNotice = (message: string, tone: UiNoticeLevel, body?: string) => setFeedback({ message, tone, body })
   const { fields, issue } = useMemo(() => extractSchemaFormFields(config.schema, { locale, allowSecrets: true }), [config.schema, locale])
   const baseline = useMemo(() => buildSchemaFormInitialState(fields, config.values).values, [fields, config.values])
   const previousBaseline = useRef(baseline)
@@ -115,19 +114,20 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     setWriting(true)
     setSavePending(reset === undefined)
     setRequestError(null)
+    setFeedback(null)
     try {
       await pluginsApi.setConfig(pluginId, payload)
       if (reset === undefined) {
         setValues(previousBaseline.current)
-        notify(actions?.pushNotice, 'success', t('plugins.config.savedNotice', { name: pluginName || pluginId }))
+        onNotice(t('plugins.config.savedNotice', { name: pluginName || pluginId }), 'success')
       } else {
         setValues((prev) => updatePluginConfigDraft(prev, reset.path, pluginConfigDraftAt(previousBaseline.current, reset.path)))
-        notify(actions?.pushNotice, 'success',
-          t(reset.field.secret ? 'plugins.config.clearedNotice' : 'plugins.config.resetNotice', { field: reset.field.label }))
+        onNotice(t(reset.field.secret ? 'plugins.config.clearedNotice' : 'plugins.config.resetNotice', { field: reset.field.label }), 'success')
       }
       setSubmitAttempted(false)
       await onSaved()
     } catch (err) {
+      setFeedback(null)
       const fields = schemaFormErrorsFrom(err)
       if (Object.keys(fields).length > 0) setSearchQuery('')
       setRequestError({ message: errorText(err), fields, retry: reset === undefined ? () => saveRef.current() : () => void writePatch(payload, reset) })
@@ -170,7 +170,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
       key={`${isSearching}/${revealedAnchor?.seq ?? ''}`}
       fields={specs} values={values} touched={configTouched} fieldErrors={fieldErrors} disabled={writing} inline={inline}
       browseNodeId="local" locale={locale} fieldCopy={fieldCopy} copy={{ unsetLabel: t('plugins.config.unsetOption') }} onNotice={onNotice}
-      onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => { setRequestError(null); setValues((prev) => updatePluginConfigDraft(prev, [key], value)) }}
+      onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => { setRequestError(null); setFeedback(null); setValues((prev) => updatePluginConfigDraft(prev, [key], value)) }}
       presentField={(field, path) => {
         if (findField(fields, path) === undefined) return {}
         const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path)
@@ -226,6 +226,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
       {requestError ? (
         <StatusCallout tone="err" selectable onRetry={requestError.retry} retryLabel={t('common.retry')} retryDisabled={writing}>{requestError.message}</StatusCallout>
       ) : submitAttempted && validation.firstError !== undefined && <StatusCallout tone="err" selectable>{validation.firstError}</StatusCallout>}
+      {feedback && <StatusCallout tone={feedback.tone === 'success' ? 'ok' : feedback.tone === 'error' ? 'err' : feedback.tone === 'warning' ? 'warn' : 'info'} role={feedback.tone === 'error' ? 'alert' : 'status'} breakWord>{feedback.message}{feedback.body ? ` ${feedback.body}` : ''}</StatusCallout>}
       <div><Button variant="primary" size="sm" icon="check" disabled={writing || !hasChanges} pending={savePending} onClick={save}>{t('common.saveConfiguration')}</Button></div>
     </Stack>
   )

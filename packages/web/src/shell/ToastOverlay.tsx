@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Button, HelmxIcon, IconButton, getOpenOverlayCount, subscribeOverlayStack, useIsomorphicLayoutEffect } from '@helmx/ui'
+import { Button, HelmxIcon, IconButton, useIsomorphicLayoutEffect, useTopOverlayContent } from '@helmx/ui'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -60,7 +60,7 @@ function isDocumentRootEventTarget(target: EventTarget | null): boolean {
 }
 
 interface ToastOverlayProps {
-  scopedToDialog?: boolean
+  container?: HTMLElement | null
   onView?: (target: ResolvedTarget) => void
 }
 
@@ -70,9 +70,7 @@ const subscribeToVisibility = (listener: () => void) => {
   return () => document.removeEventListener('visibilitychange', listener)
 }
 
-const getServerOverlayCount = () => 0
-
-function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
+function ToastOverlayList({ notices, container = null, onView }: ToastOverlayProps & { notices: ReadonlyArray<ToastNotice> }) {
   const authenticated = useAuthenticated()
   const conversations = useConversations()
   const plugins = usePlugins()
@@ -100,8 +98,8 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
   const overflowRef = useRef<HTMLButtonElement | null>(null)
   const isMobile = useIsMobileViewport()
   const pageVisible = useSyncExternalStore(subscribeToVisibility, isDocumentVisible, isDocumentVisible)
-  const overlayCount = useSyncExternalStore(subscribeOverlayStack, getOpenOverlayCount, getServerOverlayCount)
-  const suspended = overlayCount > (scopedToDialog ? 1 : 0)
+  const topOverlayContent = useTopOverlayContent()
+  const suspended = topOverlayContent !== undefined && !topOverlayContent?.contains(container)
   const engagedIds = useMemo(() => {
     const ids = new Set(pendingActionIds)
     if (hoveredId !== null) ids.add(hoveredId)
@@ -117,8 +115,8 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
   useIsomorphicLayoutEffect(() => {
     const visible = new Set(visibleNotices.map(({ id }) => id))
     const next = new Set(suspended || !pageVisible ? [] : visibleNotices.filter(({ id }) => !engagedIds.has(id) && !clippedIds.has(id)).map(({ id }) => id))
-    if (hoveredId !== null && !visible.has(hoveredId)) setHoveredId(null)
-    if (focusedId !== null && !visible.has(focusedId)) setFocusedId(null)
+    if (hoveredId !== null && (suspended || !visible.has(hoveredId))) setHoveredId(null)
+    if (focusedId !== null && (suspended || !visible.has(focusedId))) setFocusedId(null)
     for (const id of runningTimersRef.current) {
       if (!next.has(id)) pauseNoticeTimer(id)
     }
@@ -133,7 +131,7 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
 
   useEffect(() => {
     const list = listRef.current
-    if (list === null || typeof IntersectionObserver !== 'function') return
+    if (suspended || list === null || typeof IntersectionObserver !== 'function') return
     const observer = new IntersectionObserver((entries) => {
       setClippedIds((previous) => {
         const next = new Set(previous)
@@ -149,7 +147,7 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
     }, { root: list, threshold: 0.99 })
     for (const item of list.querySelectorAll('.toast-item')) observer.observe(item)
     return () => observer.disconnect()
-  }, [visibleNotices])
+  }, [suspended, visibleNotices])
 
   const cycleNotices = () => {
     const visibleIds = new Set(visibleNotices.map(({ id }) => id))
@@ -217,7 +215,7 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
     const onWindowKeyDownCapture = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return
+      if (suspended || event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return
       const overlay = overlayRef.current
       if (overlay === null) return
       const rawTarget = isDocumentRootEventTarget(event.target) ? document.activeElement : event.target
@@ -235,7 +233,7 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
     return () => {
       window.removeEventListener('keydown', onWindowKeyDownCapture, { capture: true })
     }
-  }, [dismissWithFocusReturn])
+  }, [dismissWithFocusReturn, suspended])
 
   // Keep Tab / Shift+Tab trapped inside an enclosing modal dialog when ToastOverlay is rendered
   // via a React portal from App into the open drawer DOM (synthetic Tab bypasses DialogContent).
@@ -314,8 +312,10 @@ function ToastOverlayList({ notices, scopedToDialog, onView }: ToastOverlayProps
       ref={overlayRef}
       className="toast-overlay"
       data-helmx-toast-overlay="true"
+      hidden={suspended}
+      inert={suspended || undefined}
       role="region"
-      aria-live="polite"
+      aria-live={suspended ? 'off' : 'polite'}
       aria-label={t('shell.toast.region')}
       onKeyDown={handleOverlayKeyDown}
       onFocus={(event) => {

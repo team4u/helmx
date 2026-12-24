@@ -8,9 +8,11 @@ import {
   SearchBox, Select, Stack, useIsomorphicLayoutEffect, useListKeyboardNav, useReadingPosition, type BadgeTone,
 } from '@helmx/ui'
 import { CenterTabSwitch, StatusCallout } from '../centers/CenterPrimitives.js'
+import { MarkdownNoticeContext } from '../conversation/markdown-notice-context.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { errorText } from '../lib/error-text.js'
+import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { getSkillSourceBadge, resolveSkillOwnerTarget, skillsApi } from './skill-center-model.js'
 import {
@@ -148,6 +150,8 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const setActivePath = (path: string) => setSelected({ skillKey, path })
   const [viewMode, setViewMode] = useState<'rich' | 'source'>('rich')
   const [codeWrapped, setCodeWrapped] = useState(false)
+  const [linkNotice, setLinkNotice] = useState<Parameters<HelmxStoreActions['pushNotice']>[0] | null>(null)
+  useEffect(() => { setLinkNotice(null) }, [open, skillKey, activePath])
   const loadGenRef = useRef(0)
 
   const files = useMemo(() => buildSkillFileList(skill?.references, t), [skill?.references, t])
@@ -229,12 +233,13 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
           </>
         }
       />
+      {linkNotice && <StatusCallout tone="err" breakWord>{linkNotice.title}{linkNotice.body ? ` ${linkNotice.body}` : ''}</StatusCallout>}
       <div ref={scrollRef} className="skill-reader-scroll flex-1 flex-col gap-2" tabIndex={0} role="region" aria-label={activeDisplayPath}>
         <div ref={bodyRef} className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
           {error ? <StatusCallout tone="err">{t('skills.drawer.readFailed', { error })}</StatusCallout>
             : loading && content === '' ? <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
             : content === '' ? <EmptyState compact icon="file-text" className="skill-reader-placeholder" title={t('skills.drawer.fileEmpty')} />
-            : richText ? <div className="skill-reader-doc selectable"><MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></div>
+            : richText ? <div className="skill-reader-doc selectable"><MarkdownNoticeContext.Provider value={setLinkNotice}><MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></MarkdownNoticeContext.Provider></div>
             : <div className="skill-reader-code flex-col"><CodeBlockView code={content} showLineNumbers language={skillFileLanguage(activePath)} hideHeader wrap={codeWrapped} /></div>}
         </div>
       </div>

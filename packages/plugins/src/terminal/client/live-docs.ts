@@ -332,6 +332,7 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
   const [renamingItem, setRenamingItem] = useState<TerminalListItem | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renaming, setRenaming] = useState(false)
+  const [renameError, setRenameError] = useState<string | null>(null)
   const [confirmPruneOpen, setConfirmPruneOpen] = useState(false)
   const [pruningExited, setPruningExited] = useState(false)
 
@@ -361,14 +362,15 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
     else setPendingCloseItem(item)
   }, [executeClose])
 
-  const startRename = useCallback((item: TerminalListItem): void => { setRenamingItem(item); setRenameDraft(item.title) }, [])
+  const startRename = useCallback((item: TerminalListItem): void => { setRenamingItem(item); setRenameDraft(item.title); setRenameError(null) }, [])
 
   const confirmRename = useCallback(async (): Promise<void> => {
     const nextTitle = renameDraft.trim()
     if (!renamingItem || nextTitle === '') return
     setRenaming(true)
+    setRenameError(null)
     try { await ctx.callAction('rename', { id: renamingItem.id, title: nextTitle }); setRenamingItem(null) }
-    catch (err) { ctx.notify(formatErrorMessage(err), 'error') }
+    catch (err) { setRenameError(formatErrorMessage(err)) }
     finally { setRenaming(false) }
   }, [ctx, renamingItem, renameDraft])
 
@@ -381,7 +383,7 @@ export function useTerminalActions({ requestIdPrefix, onDuplicated, onClosed }: 
 
   return {
     pendingCloseItem, setPendingCloseItem, closing, renamingItem, setRenamingItem, renameDraft, setRenameDraft,
-    renaming, confirmPruneOpen, setConfirmPruneOpen, pruningExited, restart, duplicate, executeClose, requestClose,
+    renaming, renameError, confirmPruneOpen, setConfirmPruneOpen, pruningExited, restart, duplicate, executeClose, requestClose,
     startRename, confirmRename, confirmPruneExited,
   }
 }

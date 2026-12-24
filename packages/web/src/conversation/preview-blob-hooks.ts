@@ -86,7 +86,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
   }, [])
   useKeepAliveCleanup(dispose)
 
-  const fetchBlob = useStableCallback(async (target: PreviewResource<T>, refreshing: boolean): Promise<string | undefined> => {
+  const fetchBlob = useStableCallback(async (target: PreviewResource<T>, refreshing: boolean): Promise<true | string | undefined> => {
     target.request?.abort()
     const controller = new AbortController()
     target.request = controller
@@ -98,7 +98,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
       if (controller.signal.aborted) return
       if (content === null) {
         publish(target, { state: { phase: 'empty' }, refreshing: false, refreshError: null })
-        return
+        return true
       }
       const unchanged = previous !== undefined && await sameBlob(previous.blob, content.blob)
       if (controller.signal.aborted) return
@@ -106,6 +106,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
       const blobUrl = unchanged ? previous.blobUrl : URL.createObjectURL(blob)
       target.urls.add(blobUrl)
       publish(target, { state: { ...content, phase: 'loaded', blob, blobUrl }, refreshing: false, refreshError: null })
+      return true
     } catch (error) {
       if (controller.signal.aborted) return
       const message = errorText(error)
@@ -142,7 +143,7 @@ export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal
     }
   }, [key, blobUrl, snapshot])
 
-  const revalidate = useStableCallback(async (): Promise<string | undefined> => {
+  const revalidate = useStableCallback(async (): Promise<true | string | undefined> => {
     const target = resource.current
     if (target?.key !== key || boundary?.isHidden() || target.snapshot.state.phase === 'loading') return
     return fetchBlob(target, true)
@@ -468,8 +469,7 @@ export const useOpenWorkspaceFile = (): ((req: OpenWorkspaceFileRequest) => Prom
 
 export function useArtifactPreview({ artifactId, conversationId }: { artifactId: string; conversationId?: number }) {
   const convArtifacts = useConversationArtifacts(conversationId)
-  const { loadConversationArtifacts, pushNotice } = useStoreActions()
-  const { t } = useWebLocale()
+  const { loadConversationArtifacts } = useStoreActions()
   const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }))
   const [viewState, setViewState] = useState<{ id: string; view: 'rich' | 'source' }>({ id: artifactId, view: 'rich' })
   const view = viewState.id === artifactId ? viewState.view : 'rich'
@@ -495,11 +495,7 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
     markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey: artifactId,
   })
 
-  const download = useCallback((): void => {
-    void artifactsApi.downloadToBrowser(artifactId, name).catch((error: unknown) =>
-      pushNotice({ type: 'notification', level: 'error', title: t('conv.artifact.downloadFailed'), body: error instanceof Error ? error.message : String(error) }),
-    )
-  }, [artifactId, name, pushNotice, t])
+  const download = useCallback(() => artifactsApi.downloadToBrowser(artifactId, name), [artifactId, name])
 
   const retry = useCallback((): void => { void revalidate() }, [revalidate])
   return {
@@ -513,8 +509,7 @@ export function useWorkspaceFilePreview({
 }: {
   conversationId: number; path: string; startLine?: number; endLine?: number; active?: boolean; onWindowModeChange?: (mode: ModalWindowMode) => void
 }) {
-  const { openFilePreview, pushNotice } = useStoreActions()
-  const { t } = useWebLocale()
+  const { openFilePreview } = useStoreActions()
   const isActive = active !== false
   const resetKey = workspaceFileRequestKey({ conversationId, path })
   const { state, refreshing, refreshError, revalidate } = usePreviewBlob(resetKey, async (signal) =>
@@ -583,13 +578,7 @@ export function useWorkspaceFilePreview({
     if (restored) refreshVisible(true)
   })
 
-  const handleManualRefresh = useCallback((): void => {
-    void revalidate().then((message) => {
-      if (message !== undefined) {
-        pushNotice({ type: 'notification', level: 'error', title: t('conv.workspaceFile.refreshFailed'), body: message })
-      }
-    })
-  }, [revalidate, pushNotice, t])
+  const handleManualRefresh = revalidate
 
   const activeMeta = state.phase === 'loaded' ? state : undefined
   const insideCwd = activeMeta?.insideCwd ?? !isOutsideCwdPath(path)
@@ -609,11 +598,7 @@ export function useWorkspaceFilePreview({
     () => (startLine !== undefined ? { start: startLine, ...(endLine !== undefined ? { end: endLine } : {}) } : undefined),
     [startLine, endLine],
   )
-  const download = useCallback((): void => {
-    void conversationsApi.downloadWorkspaceFileToBrowser(conversationId, path, fileName).catch((error: unknown) =>
-      pushNotice({ type: 'notification', level: 'error', title: t('conv.artifact.downloadFailed'), body: errorText(error) }),
-    )
-  }, [conversationId, path, fileName, pushNotice, t])
+  const download = useCallback(() => conversationsApi.downloadWorkspaceFileToBrowser(conversationId, path, fileName), [conversationId, path, fileName])
 
   return {
     state, refreshing, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',

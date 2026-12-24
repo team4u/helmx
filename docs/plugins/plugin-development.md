@@ -507,7 +507,7 @@ function PanelBody(): ReactNode {
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
-| `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface }`)；挂载在产物与工作区文件预览工具栏（弹窗与右侧舞台共享），仅放 `sm (28px)` 紧凑动作按钮 |
+| `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface, onFeedback? }`)。挂载在产物与工作区文件预览工具栏，仅放 `sm (28px)` 动作按钮。弹窗提供 `onFeedback(message, tone, body?)`，调用它可就地显示操作结果或错误。内联预览可使用 `ctx.notify` |
 
 ### `settingsPanel` 只放真正的设置，不重复导航
 

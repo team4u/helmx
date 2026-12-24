@@ -2,9 +2,10 @@
  * Shared launch & argument form building blocks (`WorkflowArgsForm`, `WorkflowTargetFields`, `WorkflowLaunchForm`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Callout, Field, SegmentedControl, Select, Textarea, resolveLocalizedText } from '@helmx/ui'
-import { DirectoryInput, SchemaForm, usePluginContext } from '@helmx/plugin-client'
+import type { UiNoticeLevel } from '@helmx/protocol/browser'
+import { DirectoryInput, SchemaForm } from '@helmx/plugin-client'
 import { COPY } from './copy.js'
 import { dateRuleDraftPointers, dateRulePointer, type WorkflowDateRuleDraft } from './date-rule-model.js'
 import type { ArgsFormFieldSpec } from './models.js'
@@ -20,7 +21,8 @@ export interface WorkflowArgsFormProps {
 
 export function WorkflowArgsForm({ state, inline, browseNodeId, governedDateFields }: WorkflowArgsFormProps): ReactNode {
   const { fields, mode, onModeChange, jsonDraft, onJsonDraftChange, formValues, touched, onFieldChange, fieldErrors, error } = state
-  const ctx = usePluginContext(), { locale, t } = useT()
+  const { locale, t } = useT()
+  const [notice, setNotice] = useState<{ message: string; tone: UiNoticeLevel; body?: string }>()
   const formCopy = useMemo(() => ({ unsetLabel: resolveLocalizedText(COPY.libArgsEnumUnset, locale) }), [locale])
   const presentField = governedDateFields?.size ? (_field: ArgsFormFieldSpec, path: readonly string[]) => ({
     hidden: governedDateFields.has(dateRulePointer(path)),
@@ -43,7 +45,7 @@ export function WorkflowArgsForm({ state, inline, browseNodeId, governedDateFiel
         <SchemaForm
           className="wf-args-form-fields flex-col gap-2" fields={fields} values={formValues} touched={touched} onFieldChange={onFieldChange}
           fieldErrors={fieldErrors} size="md" inline={inline} browseNodeId={browseNodeId} locale={locale} copy={formCopy}
-          presentField={presentField} onNotice={(message, tone) => ctx.notify(message, tone)}
+          presentField={presentField} onNotice={(message, tone, body) => setNotice({ message, tone, body })}
         />
       ) : (
         <div className="wf-args-json-wrap flex-col gap-1">
@@ -51,7 +53,10 @@ export function WorkflowArgsForm({ state, inline, browseNodeId, governedDateFiel
           <Textarea rows={5} mono className="wf-lib-args-input w-full" invalid={error !== undefined} placeholder={t(COPY.replayArgsPlaceholder)} value={jsonDraft} onChange={(e) => onJsonDraftChange(e.target.value)} />
         </div>
       )}
-      {error ? <Callout tone="err">{error}</Callout> : null}
+      {error ? <Callout tone="err"><span role="alert">{error}</span></Callout> : null}
+      {notice && <Callout tone={notice.tone === 'error' ? 'err' : notice.tone === 'warning' ? 'warn' : notice.tone === 'success' ? 'ok' : 'info'}>
+        <span role={notice.tone === 'error' ? 'alert' : 'status'}>{notice.message}{notice.body ? ` ${notice.body}` : ''}</span>
+      </Callout>}
     </div>
   )
 }
@@ -117,7 +122,7 @@ export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
     </>
   ) : targetBlock
   const argsBlock = mode === 'conversation' && !showArgsInConversation ? null : (
-    <WorkflowArgsForm state={argsState} inline={targetProps.inline} browseNodeId={browseNodeId ?? (targetProps.nodeId || 'local')} governedDateFields={governedDateFields} />
+    <WorkflowArgsForm key={targetProps.resetKey} state={argsState} inline={targetProps.inline} browseNodeId={browseNodeId ?? (targetProps.nodeId || 'local')} governedDateFields={governedDateFields} />
   )
   const dateRulesBlock = dateRules !== undefined && onDateRulesChange !== undefined
     ? <WorkflowDateRulesEditor fields={argsState.fields} drafts={dateRules} onChange={(next) => { argsState.setError(undefined); onDateRulesChange(next) }} size={targetProps.selectSize ?? 'md'} inline={targetProps.inline} />

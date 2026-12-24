@@ -8,6 +8,7 @@ import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import {
@@ -17,6 +18,7 @@ import {
   useRightStage, useSidebarCollapsed, useSkills, useStoreActions, useTemplates,
   useThemePreferencesState, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
+import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import { executeMarkAllDoneActivityRead, executeOmniboxDismissAction } from '../shell/activity-dismiss.js'
 import { buildGlobalActivityScopeItems } from '../shell/activity-model.js'
@@ -42,6 +44,7 @@ import { clearOmniboxSuggestCache } from './use-omnibox-search.js'
 import { buildAsyncWorkspaceFileItems, type OmniboxWorkspaceFileHit } from './workspace-files.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
+type OmniboxFeedback = Parameters<HelmxStoreActions['pushNotice']>[0]
 
 export interface UseOmniboxCatalogOptions {
   onClose: () => void
@@ -59,6 +62,8 @@ export interface ExecuteOmniboxItemOptions { forceSplit?: boolean; secondary?: b
 
 export interface OmniboxCatalog {
   close: () => void
+  feedback: OmniboxFeedback | null
+  runFeedbackAction: () => Promise<void>
   activePanel: ReturnType<typeof resolveFocusedPanel>
   activeSurface: OmniboxSurfaceContext
   activeSurfaceSpec: OmniboxActiveSurfaceSpec
@@ -141,7 +146,45 @@ export function useOmniboxCatalog({
     }
   }, [badgeDocs, pendingBadgeDocs, authenticated, actions.ensurePluginDoc])
 
-  const close = useCallback(() => onClose(), [onClose])
+  const [feedback, setFeedback] = useState<OmniboxFeedback | null>(null)
+  const feedbackRef = useRef<OmniboxFeedback | null>(null)
+  const openRef = useRef(true)
+  const globalNotice = actions.pushNotice
+  const releaseFeedback = useCallback(() => {
+    openRef.current = false
+    const last = feedbackRef.current
+    feedbackRef.current = null
+    if (last?.action) globalNotice(last)
+  }, [globalNotice])
+  useEffect(() => {
+    openRef.current = true
+    return releaseFeedback
+  }, [releaseFeedback])
+  const showFeedback = useCallback((notice: OmniboxFeedback) => {
+    if (!openRef.current) { globalNotice(notice); return }
+    const previous = feedbackRef.current
+    if (previous?.action && previous.tag !== notice.tag) globalNotice(previous)
+    feedbackRef.current = notice
+    setFeedback(notice)
+  }, [globalNotice])
+  const runFeedbackAction = useCallback(async () => {
+    const notice = feedbackRef.current
+    if (!notice?.action) return
+    feedbackRef.current = null
+    setFeedback(null)
+    try {
+      await notice.action.onAction()
+    } catch (err) {
+      showFeedback({
+        type: 'notification', level: 'error',
+        title: t('shell.toast.actionFailedTitle', { action: notice.action.label }), body: errorText(err),
+      })
+    }
+  }, [showFeedback, t])
+  const close = useCallback(() => {
+    releaseFeedback()
+    onClose()
+  }, [releaseFeedback, onClose])
   const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
   const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, activePanel, rightOpen)
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
@@ -349,31 +392,31 @@ export function useOmniboxCatalog({
     if (trimmed === conv.title) return true
     try {
       await conversationsApi.patch(conv.id, { title: trimmed })
-      actions.pushNotice({ type: 'notification', level: 'success', title: t('conv.pane.conversationRenamed') })
+      showFeedback({ type: 'notification', level: 'success', title: t('conv.pane.conversationRenamed') })
       return true
     } catch (err: unknown) {
-      actions.pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.renameFailed'), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
+      showFeedback({ type: 'notification', level: 'error', title: t('conv.pane.renameFailed'), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
       return false
     }
-  }, [actions, t])
+  }, [showFeedback, t])
 
   const toggleArchiveConversationFromOmnibox = useCallback(async (item: OmniboxItem): Promise<void> => {
     const conv = item.conv
     if (!conv || !isConversationArchivable(conv)) return
     const nextArchived = !isConversationArchived(conv)
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: nextArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice: actions.pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: nextArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice: showFeedback, t })
     } catch (err: unknown) {
-      actions.pushNotice({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
+      showFeedback({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }
-  }, [actions, externalStore, t])
+  }, [showFeedback, externalStore, t])
 
   const copyTextFromOmnibox = useCallback((text: string) => {
-    void copyToClipboard(text).then((ok) => actions.pushNotice({
+    void copyToClipboard(text).then((ok) => showFeedback({
       type: 'notification', level: ok ? 'success' : 'error',
       title: t(ok ? 'modals.omnibox.action.copiedPath' : 'conv.message.copyFailed'),
     }))
-  }, [actions, t])
+  }, [showFeedback, t])
 
   const mutateDismissed = (ids: ReadonlyArray<string>, add: boolean) => {
     setOptimisticallyDismissedIds((prev) => {
@@ -389,10 +432,10 @@ export function useOmniboxCatalog({
     dismissInFlightRef.current.add(item.id)
     if (item.activity !== undefined) mutateDismissed([item.id], true)
     try {
-      const ok = await executeOmniboxDismissAction(action, { conversations, invokePluginAction: actions.invokePluginAction, pushNotice: actions.pushNotice, t })
+      const ok = await executeOmniboxDismissAction(action, { conversations, invokePluginAction: actions.invokePluginAction, pushNotice: showFeedback, t })
       if (!ok && item.activity !== undefined) mutateDismissed([item.id], false)
     } finally { dismissInFlightRef.current.delete(item.id) }
-  }, [conversations, actions.invokePluginAction, actions.pushNotice, t])
+  }, [conversations, actions.invokePluginAction, showFeedback, t])
 
   const markAllDoneActivityReadFromOmnibox = useCallback(async (): Promise<void> => {
     const doneItems = activityItems.filter((i) => i.activity?.bucket === 'unread_done' && resolveOmniboxItemDismissAction(i) !== null)
@@ -401,10 +444,10 @@ export function useOmniboxCatalog({
     dismissInFlightRef.current.add(batchKey)
     mutateDismissed(doneItems.map((i) => i.id), true)
     try {
-      const failedIds = await executeMarkAllDoneActivityRead(activityItems, { conversations, invokePluginAction: actions.invokePluginAction, pushNotice: actions.pushNotice, t })
+      const failedIds = await executeMarkAllDoneActivityRead(activityItems, { conversations, invokePluginAction: actions.invokePluginAction, pushNotice: showFeedback, t })
       if (failedIds.length > 0) mutateDismissed(failedIds, false)
     } finally { dismissInFlightRef.current.delete(batchKey) }
-  }, [activityItems, conversations, actions.invokePluginAction, actions.pushNotice, t])
+  }, [activityItems, conversations, actions.invokePluginAction, showFeedback, t])
 
   const openDirectoryTarget = useCallback((target: ResolvedTarget) => {
     skipCloseAutoFocusRef.current = true
@@ -417,7 +460,7 @@ export function useOmniboxCatalog({
   }, [])
 
   return {
-    close, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
+    close, feedback, runFeedbackAction, activePanel, activeSurface, activeSurfaceSpec: domainCatalog.activeSurfaceSpec, background,
     activeConversation, scopedPluginCommands, invokePluginCommand,
     parsed: view.parsed, effectiveScope: view.effectiveScope, effectiveContextOnly: view.effectiveContextOnly,
     sections: view.sections, rows: view.rows, scopeCounts: view.scopeCounts, activityHighestTone,

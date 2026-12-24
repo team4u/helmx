@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useState } from 'react'
-import type { PromptModelScope } from '@helmx/protocol/browser'
+import type { PromptModelScope, UiNoticeLevel } from '@helmx/protocol/browser'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import {
@@ -66,6 +66,7 @@ export function CenterTabSwitch<T extends string = string>({
 }
 
 export interface CenterModelPickerProps {
+  inlineFeedback?: boolean
   buttonId: string; ariaLabel: string; placeholder: string; resetLabel?: string
   model: string; thinkingLevel?: string; chain?: 'conversation' | 'compaction' | 'raw'
   size?: 'sm' | 'md'; disabled?: boolean; allowTiers?: boolean; excludeAgentTurnModels?: boolean
@@ -74,22 +75,28 @@ export interface CenterModelPickerProps {
   onApply: (model: string, level: string | undefined) => void; onReset: () => void
 }
 export function CenterModelPicker({
-  buttonId, ariaLabel, placeholder, resetLabel, model, thinkingLevel, chain = 'conversation',
+  buttonId, ariaLabel, placeholder, resetLabel, model, thinkingLevel, inlineFeedback, chain = 'conversation',
   size, disabled, allowTiers, excludeAgentTurnModels, omitOpenModelsCenter = false, presetScopeMode, onApply, onReset,
 }: CenterModelPickerProps): React.JSX.Element {
   const hostModels = useHostModels()
   const pickerAdapter = useModelPickerControlAdapter()
+  const [feedback, setFeedback] = useState<{ message: string; tone: UiNoticeLevel; body?: string } | null>(null)
+  const onNotice: typeof pickerAdapter.onNotice = inlineFeedback ? (message, tone, body) => setFeedback({ message, tone, body }) : pickerAdapter.onNotice
   const adapterProps = omitOpenModelsCenter ? { copy: pickerAdapter.copy, onNotice: pickerAdapter.onNotice } : pickerAdapter
   const activeThinkingLevel = chain === 'raw' ? (thinkingLevel ?? '') : resolveDefaultChainThinkingLevel(hostModels, model, thinkingLevel, chain)
   const effectiveReset = resetLabel ?? placeholder
   return (
-    <ModelPickerControl
-      variant="field" size={size} buttonId={buttonId} buttonAriaLabel={ariaLabel} buttonTitle={model || placeholder}
-      placeholderLabel={placeholder} effectiveModel={model} activeThinkingLevel={activeThinkingLevel}
-      resetLabel={effectiveReset} resetTitle={effectiveReset} enableShortcut={false} allowTiers={allowTiers}
-      excludeAgentTurnModels={excludeAgentTurnModels} presetScopeMode={presetScopeMode} disabled={disabled}
-      {...adapterProps} onApply={(m, l) => onApply(m, l ?? undefined)} onResetDefault={onReset}
-    />
+    <>
+      <ModelPickerControl
+        variant="field" size={size} buttonId={buttonId} buttonAriaLabel={ariaLabel} buttonTitle={model || placeholder}
+        placeholderLabel={placeholder} effectiveModel={model} activeThinkingLevel={activeThinkingLevel}
+        resetLabel={effectiveReset} resetTitle={effectiveReset} enableShortcut={false} allowTiers={allowTiers}
+        excludeAgentTurnModels={excludeAgentTurnModels} presetScopeMode={presetScopeMode} disabled={disabled}
+        {...adapterProps} onNotice={onNotice} onApply={(m, l) => { setFeedback(null); onApply(m, l ?? undefined) }} onResetDefault={onReset}
+      />
+      {feedback && <StatusCallout tone={feedback.tone === 'error' ? 'err' : feedback.tone === 'warning' ? 'warn' : feedback.tone === 'success' ? 'ok' : 'info'}
+        role={feedback.tone === 'error' ? 'alert' : 'status'}>{feedback.message}{feedback.body ? ` ${feedback.body}` : ''}</StatusCallout>}
+    </>
   )
 }
 

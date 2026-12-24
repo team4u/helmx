@@ -35,7 +35,7 @@ const UI_HOST_EXPORTS = [
   'beginHorizontalSwipe', 'moveHorizontalSwipe', 'endHorizontalSwipe', 'resolveAdjacentSwipeValue',
   'hasActiveHorizontalSwipeSelection', 'isHorizontalSwipeExcludedTarget', 'useIsomorphicLayoutEffect',
   'FieldContext', 'useFieldContext', 'useFieldControlProps', 'mergeAriaDescribedBy',
-  'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useDialogFocusReturn',
+  'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useTopOverlayContent', 'useDialogFocusReturn',
   'OverlayLayerContext', 'FloatingLayerRegistryContext', 'useRegisterFloatingLayer',
   'findTopOpenPopper', 'dispatchCloseWatcherEscape', 'useCloseWatcher',
   'FloatingPortalContainerHost', 'WindowViewportProvider', 'useWindowHeader',

@@ -74,6 +74,7 @@ export interface WorkflowRunDetailProps {
   onRequestInspect?: () => void; onRetryInspect?: () => void; hasResult: boolean; hasResolvedResult: boolean; resolvedResult?: unknown
   collapsibleResult?: boolean; resultOpen?: boolean; onToggleResult?: () => void; showModeRow?: boolean; showPhasesHeading?: boolean; drawerMode?: boolean
   onOpenWorkflow?: (name: string) => void; onOpenPreset?: (presetId: string) => void; onSelectRun?: (runId: string) => void
+  onActionFeedback?: (message: string, tone: 'info' | 'err') => void
   onAbort?: () => void; abortPending?: boolean; abortDisabled?: boolean
   /** 卡头状态灯画的是子树有效状态；运行自身状态与之不同时详情需保留自身事实（读屏标签不可见）。 */
   selfStatusDiffers?: boolean
@@ -216,7 +217,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
                       <ExecutionNodeRow
                         key={node.id} node={node} run={run} parentConversationId={ownerConvId} childrenNodes={childrenByNodeId.get(node.id)}
                         inspectedNode={inspectedNodeById?.get(node.id)} inspectLoading={inspectLoading} inspectError={inspectError}
-                        onRequestInspect={onRequestInspect} onRetryInspect={onRetryInspect}
+                        onRequestInspect={onRequestInspect} onRetryInspect={onRetryInspect} onActionFeedback={props.onActionFeedback}
                       />
                     ))}
                   </div>

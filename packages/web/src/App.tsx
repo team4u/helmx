@@ -279,6 +279,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const panesRef = useRef<HTMLDivElement | null>(null)
   const primaryPaneRef = useRef<HTMLDivElement | null>(null)
   const rightPaneRef = useRef<HTMLDivElement | null>(null)
+  const drawerContentRef = useRef<HTMLElement | null>(null)
+  const [drawerContent, setDrawerContent] = useState<HTMLElement | null>(null)
   const [rightStageOverlay, setRightStageOverlay] = useState<HTMLDivElement | null>(null)
   const mainStageRef = useRef<HTMLElement | null>(null)
   const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null)
@@ -472,12 +474,21 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     pendingOverlay()
   }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
-  useIsomorphicLayoutEffect(() => {
-    const container = rightStageOverlay ?? shellEl
-    if (container && toastPortalHost && !isMobileDrawerOpen && toastPortalHost.parentElement !== container) {
-      container.appendChild(toastPortalHost)
-    }
-  }, [shellEl, toastPortalHost, isMobileDrawerOpen, rightStageOverlay])
+  const moveToastHost = useCallback((container: HTMLElement | null) => {
+    if (container && toastPortalHost && toastPortalHost.parentElement !== container) container.appendChild(toastPortalHost)
+  }, [toastPortalHost])
+  // Place the host inside the newly attached dialog before Radix hides its DOM siblings from assistive technology.
+  const assignDrawerContent = useCallback((node: HTMLElement | null) => {
+    drawerContentRef.current = node
+    moveToastHost(node)
+    setDrawerContent(node)
+  }, [moveToastHost])
+  const assignRightStageOverlay = useCallback((node: HTMLDivElement | null) => {
+    if (drawerContentRef.current === null) moveToastHost(node)
+    setRightStageOverlay(node)
+  }, [moveToastHost])
+  const toastContainer = isMobileDrawerOpen ? drawerContent : rightStageOverlay ?? shellEl
+  useIsomorphicLayoutEffect(() => { moveToastHost(toastContainer) }, [moveToastHost, toastContainer])
   useEffect(() => () => { toastPortalHost?.remove() }, [toastPortalHost])
   const revealToastTarget = useCallback((target: ResolvedTarget) => {
     if (isMobileDrawerOpen) {
@@ -491,7 +502,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
       if (!hasDialogOpen()) primaryPaneRef.current?.focus({ preventScroll: true })
     })
   }, [isMobileDrawerOpen, openTarget, externalStore, rightStageOverlay, collapseRightStage])
-  const toast = <ToastOverlay scopedToDialog={isMobileDrawerOpen || rightStageOverlay !== null} onView={revealToastTarget} />
+  const toast = <ToastOverlay container={toastContainer} onView={revealToastTarget} />
   useToastAnchor({ shell: shellEl, host: toastPortalHost, drawerOpen: isMobileDrawerOpen, rightOverlay: rightStageOverlay })
 
   if (!authReady) return <div className="app-loading-screen"><LoadingState label={t('shell.loading.connecting')} iconSize={14} /></div>
@@ -538,7 +549,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           drawerOpen={sidebarOpen}
           sidebarRef={sidebarRef}
           portalContainer={shellEl}
-          toastPortalHost={toastPortalHost}
+          onDrawerContent={assignDrawerContent}
           onClose={closeMobileSidebar}
           onNavigateClose={closeMobileSidebarFromNavigation}
           onCloseAutoFocus={handleMobileDrawerCloseAutoFocus}
@@ -592,7 +603,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
                 onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
                 onFocusCapture={showInlineRightStage ? focusSplit : undefined}
               >
-                <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} overlayRef={setRightStageOverlay} />
+                <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} overlayRef={assignRightStageOverlay} />
               </div>
             )}
           </div>
