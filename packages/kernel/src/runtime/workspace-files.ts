@@ -21,7 +21,7 @@ export interface ConversationFileContent {
   workspacePath?: string
 }
 
-interface ReadWorkspaceFileDeps {
+export interface ReadWorkspaceFileDeps {
   nodeId: string; cwd: string; rawPath: string; scope?: ConversationFileReadScope
   envFabric: ExecutionTargetPort; redact?: (text: string) => string; signal?: AbortSignal
 }
@@ -30,7 +30,9 @@ interface WorkspaceReadTarget {
   nodeId: string; cwd: string; rawPath: string; scope: ConversationFileReadScope
   cwdNorm: string; lexicalAbs?: string; lexicalShape: 'posix' | 'win32' | undefined; signal?: AbortSignal
 }
-interface WorkspaceFileBytes { rawBytes: Uint8Array; resolvedPath: string; insideCwd: boolean; workspacePath?: string }
+type WorkspaceFileAccess = {
+  resolvedPath: string; insideCwd: boolean; workspacePath?: string
+} & ({ requestedPath: string } | { rawBytes: Uint8Array })
 
 const isTildePath = (p: string): boolean => p === '~' || p.startsWith('~/') || p.startsWith('~\\')
 const assertNotAborted = (signal?: AbortSignal): void => { if (signal?.aborted) throw new HelmxError('aborted', 'workspace file read cancelled', 499) }
@@ -85,7 +87,7 @@ function mapRemoteFileError(error: FileError, rawPath: string): HelmxError {
   return new HelmxError('file_read_failed', error.message, 502)
 }
 
-async function readLocalWorkspaceFile(target: WorkspaceReadTarget): Promise<WorkspaceFileBytes> {
+async function readLocalWorkspaceFile(target: WorkspaceReadTarget, inspectOnly: boolean): Promise<WorkspaceFileAccess> {
   const { rawPath, scope, cwdNorm, lexicalShape, signal } = target
   const lexicalAbs = target.lexicalAbs!
   assertNotAborted(signal)
@@ -113,6 +115,7 @@ async function readLocalWorkspaceFile(target: WorkspaceReadTarget): Promise<Work
     if (st.size > MAX_ARTIFACT_BYTES) {
       throw new HelmxError('file_too_large', `file size ${st.size} exceeds ${MAX_ARTIFACT_BYTES} byte limit`, 413, { maxBytes: MAX_ARTIFACT_BYTES, actualBytes: st.size })
     }
+    if (inspectOnly) return { requestedPath: lexicalAbs, resolvedPath: targetReal, insideCwd }
     const read = await readArtifactBytesFromHandle(handle)
     if (!read.ok) {
       if (read.code === 'artifact_too_large') {
@@ -128,7 +131,7 @@ async function readLocalWorkspaceFile(target: WorkspaceReadTarget): Promise<Work
   } finally { await handle.close() }
 }
 
-async function readRemoteWorkspaceFile(envFabric: ExecutionTargetPort, target: WorkspaceReadTarget): Promise<WorkspaceFileBytes> {
+async function readRemoteWorkspaceFile(envFabric: ExecutionTargetPort, target: WorkspaceReadTarget, inspectOnly: boolean): Promise<WorkspaceFileAccess> {
   const { nodeId, cwd, rawPath, scope, cwdNorm, lexicalShape, signal } = target
   if (!envFabric.isOnline(nodeId)) throw new HelmxError('node_offline', `node ${nodeId} is offline, cannot read remote workspace file`, 409, { nodeId })
   assertNotAborted(signal)
@@ -167,6 +170,7 @@ async function readRemoteWorkspaceFile(envFabric: ExecutionTargetPort, target: W
     if (opened.size > MAX_ARTIFACT_BYTES) {
       throw new HelmxError('file_too_large', `file size ${opened.size} exceeds ${MAX_ARTIFACT_BYTES} byte limit`, 413, { maxBytes: MAX_ARTIFACT_BYTES, actualBytes: opened.size })
     }
+    if (inspectOnly) return { requestedPath: lexicalAbs, resolvedPath: targetReal, insideCwd }
     const readR = await reader.read(0, MAX_ARTIFACT_BYTES + 1, ctx)
     if (!readR.ok) throw mapRemoteFileError(readR.error, rawPath)
     const readBytes = readR.value
@@ -184,8 +188,8 @@ async function readRemoteWorkspaceFile(envFabric: ExecutionTargetPort, target: W
   } finally { await reader.close(BACKGROUND_CONTEXT) }
 }
 
-export async function readWorkspaceFile(deps: ReadWorkspaceFileDeps): Promise<ConversationFileContent> {
-  const { nodeId, cwd, rawPath, envFabric, redact, signal } = deps
+async function accessWorkspaceFile(deps: ReadWorkspaceFileDeps, inspectOnly: boolean): Promise<WorkspaceFileAccess> {
+  const { nodeId, cwd, rawPath, envFabric, signal } = deps
   const scope: ConversationFileReadScope = deps.scope ?? 'workspace'
   if (typeof rawPath !== 'string' || !rawPath.trim()) throw new HelmxError('invalid_path', 'path must be a non-empty string', 400)
   if (rawPath.length > 1024) throw new HelmxError('invalid_path', 'path length must be <= 1024 characters', 400)
@@ -216,10 +220,25 @@ export async function readWorkspaceFile(deps: ReadWorkspaceFileDeps): Promise<Co
   }
 
   const target: WorkspaceReadTarget = { nodeId, cwd, rawPath, scope, cwdNorm, ...(lexicalAbs !== undefined ? { lexicalAbs } : {}), lexicalShape, signal }
-  const { rawBytes, resolvedPath, insideCwd, workspacePath } = nodeId === 'local'
-    ? await readLocalWorkspaceFile(target)
-    : await readRemoteWorkspaceFile(envFabric, target)
+  return nodeId === 'local'
+    ? readLocalWorkspaceFile(target, inspectOnly)
+    : readRemoteWorkspaceFile(envFabric, target, inspectOnly)
+}
 
+export async function inspectWorkspaceFile(deps: ReadWorkspaceFileDeps) {
+  const file = await accessWorkspaceFile(deps, true)
+  const { resolvedPath } = file
+  // Observe replacement of a link as well as edits to its already-authorized referent.
+  const targets = [{ path: resolvedPath }]
+  if ('requestedPath' in file && file.requestedPath !== resolvedPath) targets.push({ path: file.requestedPath })
+  return { resolvedPath, targets }
+}
+
+export async function readWorkspaceFile(deps: ReadWorkspaceFileDeps): Promise<ConversationFileContent> {
+  const { redact } = deps
+  const file = await accessWorkspaceFile(deps, false)
+  if (!('rawBytes' in file)) throw new HelmxError('file_read_failed', 'missing workspace file bytes', 500)
+  const { rawBytes, resolvedPath, insideCwd, workspacePath } = file
   const name = basenameForShape(resolvedPath)
   const detected = detectWorkspaceFileMime(name, rawBytes)
   const base = { name, resolvedPath, insideCwd, ...(workspacePath !== undefined ? { workspacePath } : {}) }

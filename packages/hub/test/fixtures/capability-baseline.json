@@ -16,6 +16,7 @@
     "conversations delete",
     "conversations entry",
     "conversations file",
+    "conversations file-watch",
     "conversations fork",
     "conversations get",
     "conversations grep",

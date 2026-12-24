@@ -1,6 +1,7 @@
 /** Conversation commands: CRUD, turn/context lifecycle, file download, and SSE watchers. */
 import {
   CONVERSATION_CORE_OPERATIONS,
+  isConversationFileWatchFrame,
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
   validateConversationPaginationInput,
@@ -11,6 +12,7 @@ import {
   type ConversationSummary,
 } from '@helmx/protocol'
 import { booleanPositionalHint, flagValue } from '../args.js'
+import { runWithSignalAbort } from '../stream.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { formatConversationTiming, projectConversationForHuman } from '../timing.js'
@@ -91,18 +93,46 @@ function printTurnWaitOrSubmissionResult(ctx: CommandContext, result: unknown, i
   printResult(ctx, result)
 }
 
+function fileTarget(ctx: CommandContext) {
+  const { conversationId: id, arg: filePath } = parseOptionalConvAndRequiredArg(
+    ctx,
+    'path',
+    'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
+  )
+  if (filePath.trim() === '') throw new CliError('workspace file path cannot be empty', 'invalid_path')
+  return { id, filePath }
+}
+
+const CONVERSATIONS_FILE_WATCH_COMMAND: CommandSpec = {
+  path: ['conversations', 'file-watch'],
+  description: 'Watch a workspace file until interrupted (GET /api/conversations/:id/files/watch)',
+  flags: [CURRENT_CONVERSATION_FLAG],
+  positional: '[id] <path>',
+  async run(ctx: CommandContext) {
+    const { id, filePath } = fileTarget(ctx)
+    const hub = await ctx.hub()
+    await runWithSignalAbort(async ({ signal }) => {
+      await hub.streamNdjson('GET', `/api/conversations/${id}/files/watch?path=${encodeURIComponent(filePath)}`, {
+        signal,
+        onLine(value) {
+          if (!isConversationFileWatchFrame(value)) throw new CliError('Invalid file watch frame', 'invalid_response')
+          if (value.type === 'error') throw new CliError(value.error.message, value.error.code)
+          const text = value.type === 'ready' ? `ready (${value.mode})` : value.type
+          ctx.io.out(`${ctx.json ? JSON.stringify(value) : text}\n`)
+        },
+      })
+      if (!signal.aborted) throw new CliError('File watch stream disconnected', 'stream_disconnected')
+    })
+  },
+}
+
 const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
   path: ['conversations', 'file'],
   description: 'Read a file in a conversation workspace (GET /api/conversations/:id/files/content)',
   flags: [CURRENT_CONVERSATION_FLAG, { name: 'output', type: 'string', help: 'output file path (resolved against CLI caller cwd)' }],
   positional: '[id] <path>',
   async run(ctx: CommandContext) {
-    const { conversationId: id, arg: filePath } = parseOptionalConvAndRequiredArg(
-      ctx,
-      'path',
-      'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
-    )
-    if (filePath.trim() === '') throw new CliError('workspace file path cannot be empty', 'invalid_path')
+    const { id, filePath } = fileTarget(ctx)
     await downloadOrReadText(ctx, `/api/conversations/${id}/files/content?path=${encodeURIComponent(filePath)}`, {
       what: 'workspace file',
       isText: (ct) => {
@@ -326,6 +356,7 @@ export function conversationsCommands(): CommandSpec[] {
     eventsWatchCommand(),
     ...commandsFromOperations(CRUD_OPS, CONVERSATIONS_CONFIG),
     CONVERSATIONS_FILE_COMMAND,
+    CONVERSATIONS_FILE_WATCH_COMMAND,
     conversationsWatchCommand(),
   ]
 }
