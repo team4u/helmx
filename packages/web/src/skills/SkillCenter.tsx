@@ -61,7 +61,7 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
   }, [scope, skills, t])
 
   const selectedNodeRecord = useMemo(() => (nodeId ? nodes.find((n) => n.id === nodeId) : undefined), [nodes, nodeId])
-  const shadowedIds = scopedCatalog.catalog?.shadowedNodeSkillIds ?? []
+  const shadowedIds = [...new Set([...(scopedCatalog.catalog?.shadowedHubSkillIds ?? []), ...(scopedCatalog.catalog?.shadowedNodeSkillIds ?? [])])].sort()
   const nodeUnavailable = scopedCatalog.catalog?.nodeUnavailable
   const scopeLoadError = scopedCatalog.error
   const scopeLoading = scope !== undefined && scopedCatalog.loading

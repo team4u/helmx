@@ -10,7 +10,7 @@ import fsp, { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, sym
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HelmxError, MAX_SKILL_FILE_BYTES } from '@helmx/protocol'
-import { readTextFile } from '@helmx/env-io'
+import { FileNotFoundError, readTextFile } from '@helmx/env-io'
 import { cleanupDir, snapshotFiles } from '@helmx/test-kit/node'
 import { SkillService } from '../src/index.js'
 import { captureError, isErrno, isHelmx, seedSkill } from './helpers/platform-fixtures.js'
@@ -105,8 +105,8 @@ test('skills: list/readFile, traversal/symlink rejection, and MAX_SKILL_FILE_BYT
   await writeFile(join(evilSkill, 'SKILL.md'), 'malicious')
   await symlink(evilSkill, join(dataDir, 'skills', 'evil-link'))
   await symlink(join(dataDir, 'skills', 'demo'), join(dataDir, 'skills', 'inner-link'))
-  await assert.rejects(() => skills.readFile('evil-link'), /symlink|out of bounds/)
-  await assert.rejects(() => skills.readFile('inner-link'), /symlink|out of bounds/)
+  await assert.rejects(() => skills.readFile('evil-link'), FileNotFoundError)
+  await assert.rejects(() => skills.readFile('inner-link'), FileNotFoundError)
 
   // Oversized file -> 413
   const bigDir = join(dataDir, 'skills', 'too-big')

@@ -2,7 +2,7 @@
  * TOCTOU-safe bounded UTF-8 file reader over any `ExecutionEnv`-shaped environment (SDK-free).
  */
 import { targetPathShape } from '@helmx/protocol'
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readlinkSync, realpathSync } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, readlinkSync, realpathSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
 const BINARY_PROBE_BYTES = 8192
@@ -35,6 +35,9 @@ export interface BoundedFileReaderEnv<TCtx> {
 export interface ReadFileBoundedOptions<TCtx> {
   maxBytes: number
   withinDir?: string
+  /** Require the previously resolved directory to still be canonical. */
+  requireCanonicalRoot?: boolean
+  rejectSymlinks?: boolean
   decoder?: TextDecoder
   rejectBinary?: boolean
   context: TCtx
@@ -80,6 +83,10 @@ function openNoFollowFlags(): number {
   return flags
 }
 
+export function sameCanonicalPath(a: string, b: string): boolean {
+  return isPathWithin(a, b) && isPathWithin(b, a)
+}
+
 function verifyLocalOpenedContainment(
   realPath: string,
   canonicalRoot: string,
@@ -89,7 +96,7 @@ function verifyLocalOpenedContainment(
     const shape = targetPathShape(canonicalRoot)
     const verifiedRoot = realpathSync.native(canonicalRoot)
     const verifiedFile = realpathSync.native(realPath)
-    if (!isPathWithin(verifiedFile, verifiedRoot) || !isPathWithin(realPath, verifiedRoot)) return refused({ stage: 'outside_dir' })
+    if (!sameCanonicalPath(verifiedRoot, canonicalRoot) || !isPathWithin(verifiedFile, verifiedRoot) || !isPathWithin(realPath, verifiedRoot)) return refused({ stage: 'outside_dir' })
     const eq = (a: string, b: string) => (shape === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
     if (eq(verifiedFile, verifiedRoot)) return refused({ stage: 'not_regular_file', fileKind: 'directory' })
     const rootSep = shape === 'win32' ? '\\' : sep
@@ -131,6 +138,48 @@ function verifyLocalOpenedContainment(
   }
 }
 
+/** Read the verified descriptor when the caller already runs on the target filesystem. */
+export function readLocalFileBounded(path: string, root: string, maxBytes: number, rejectSymlinks = false): BoundedFileReadResult {
+  try {
+    const real = realpathSync.native(path)
+    if (!isPathWithin(real, root) || (rejectSymlinks && !sameCanonicalPath(path, real))) return refused({ stage: 'outside_dir' })
+    const fd = openSync(real, openNoFollowFlags())
+    try {
+      const opened = fstatSync(fd)
+      if (!opened.isFile()) return refused({ stage: 'not_regular_file', fileKind: opened.isDirectory() ? 'directory' : 'special' })
+      if (opened.size > maxBytes) return refused({ stage: 'size_exceeded', size: opened.size, maxBytes })
+      const verify = (): boolean => {
+        if (!sameCanonicalPath(realpathSync.native(real), real)) return false
+        const live = lstatSync(real)
+        if (live.isSymbolicLink() || live.dev !== opened.dev || live.ino !== opened.ino) return false
+        if (process.platform === 'linux') {
+          try { return sameCanonicalPath(readlinkSync(`/proc/self/fd/${fd}`), real) } catch { /* procfs may be unavailable */ }
+        }
+        return true
+      }
+      if (!verify()) return refused({ stage: 'outside_dir' })
+      const buffer = Buffer.allocUnsafe(opened.size + 1)
+      let bytes = 0
+      while (bytes < buffer.length) {
+        const count = readSync(fd, buffer, bytes, buffer.length - bytes, bytes)
+        if (count === 0) break
+        bytes += count
+      }
+      const after = fstatSync(fd)
+      if (!verify()) return refused({ stage: 'outside_dir' })
+      if (opened.size !== after.size || opened.mtimeMs !== after.mtimeMs || opened.ctimeMs !== after.ctimeMs) {
+        return refused({ stage: 'file_changed', beforeSize: opened.size, afterSize: after.size, beforeMtime: opened.mtimeMs, afterMtime: after.mtimeMs })
+      }
+      if (bytes !== opened.size) return refused({ stage: 'size_mismatch', bytesRead: bytes, stableSize: opened.size })
+      return { kind: 'content', text: buffer.toString('utf8', 0, bytes) }
+    } finally { closeSync(fd) }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'absent' }
+    return refused({ stage: 'open', code: code ?? 'unknown', message: String(error) })
+  }
+}
+
 /** Bounded TOCTOU-safe UTF-8 file read with optional canonical `withinDir` containment. */
 export async function readFileBounded<TCtx>(
   env: BoundedFileReaderEnv<TCtx>,
@@ -145,12 +194,14 @@ export async function readFileBounded<TCtx>(
   const canonical = await env.canonicalPath(path, ctx)
   if (!canonical.ok) return mapAbsentOrRefuse('canonical', canonical.error)
   const realPath = canonical.value
+  if (options.rejectSymlinks === true && !sameCanonicalPath(realPath, path)) return refused({ stage: 'outside_dir' })
 
   let canonicalRoot: string | undefined
   if (options.withinDir !== undefined) {
     const rootCanon = await env.canonicalPath(options.withinDir, ctx)
     if (!rootCanon.ok) return mapAbsentOrRefuse('canonical', rootCanon.error)
     canonicalRoot = rootCanon.value
+    if (options.requireCanonicalRoot === true && !sameCanonicalPath(canonicalRoot, options.withinDir)) return refused({ stage: 'outside_dir' })
     if (!isPathWithin(realPath, canonicalRoot)) return refused({ stage: 'outside_dir' })
   }
 
@@ -170,7 +221,7 @@ export async function readFileBounded<TCtx>(
       } else {
         const postCanon = await env.canonicalPath(path, ctx)
         if (!postCanon.ok) return mapAbsentOrRefuse('canonical', postCanon.error)
-        if (!isPathWithin(postCanon.value, canonicalRoot) || postCanon.value !== realPath) return refused({ stage: 'outside_dir' })
+        if (!sameCanonicalPath(postCanon.value, realPath)) return refused({ stage: 'outside_dir' })
       }
     }
 
@@ -192,6 +243,12 @@ export async function readFileBounded<TCtx>(
     if (options.rejectBinary === true) {
       const limit = Math.min(bytes.byteLength, BINARY_PROBE_BYTES)
       for (let i = 0; i < limit; i += 1) if (bytes[i] === 0) return refused({ stage: 'binary_file', size: bytes.byteLength })
+    }
+    if (canonicalRoot !== undefined && options.requireCanonicalRoot === true) {
+      // Verify the opened coordinate again before returning data from a previously authorized directory.
+      const post = await env.canonicalPath(realPath, ctx)
+      if (!post.ok) return mapAbsentOrRefuse('canonical', post.error)
+      if (!sameCanonicalPath(post.value, realPath)) return refused({ stage: 'outside_dir' })
     }
     const decoder = options.decoder ?? (cachedUtf8Decoder ??= new TextDecoder('utf-8'))
     return { kind: 'content', text: decoder.decode(bytes) }

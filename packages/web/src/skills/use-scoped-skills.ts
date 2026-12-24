@@ -14,21 +14,23 @@ export function useScopedSkillCatalog(
   scope: SkillScope | undefined, t: WebMessageTranslator, reloadSeq: number = 0,
   transport?: Pick<ScopedSkillTransport, 'listCatalog'>,
 ): ScopedSkillCatalogState {
-  const [state, setState] = useState<ScopedSkillCatalogState>(IDLE_CATALOG)
+  const [snapshot, setSnapshot] = useState<{ key: string; state: ScopedSkillCatalogState }>()
   const genRef = useRef(0)
   const nodeId = scope?.nodeId
   const cwd = scope?.cwd
+  const conversationId = scope?.conversationId
+  const key = JSON.stringify([nodeId, cwd, conversationId, reloadSeq])
 
   useEffect(() => {
     const gen = ++genRef.current
-    if (nodeId === undefined) { setState(IDLE_CATALOG); return }
-    setState((p) => (p.loading && p.catalog === null && p.error === null ? p : { loading: true, catalog: null, error: null }))
-    fetchScopedSkillCatalog(cwd ? { nodeId, cwd } : { nodeId }, t, transport)
-      .then((catalog) => { if (genRef.current === gen) setState({ loading: false, catalog, error: null }) })
-      .catch((err: unknown) => { if (genRef.current === gen) setState({ loading: false, catalog: null, error: errorText(err) }) })
-  }, [nodeId, cwd, t, reloadSeq, transport])
+    if (nodeId === undefined) return
+    setSnapshot(undefined)
+    fetchScopedSkillCatalog({ nodeId, ...(cwd ? { cwd } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }, t, transport)
+      .then((catalog) => { if (genRef.current === gen) setSnapshot({ key, state: { loading: false, catalog, error: null } }) })
+      .catch((err: unknown) => { if (genRef.current === gen) setSnapshot({ key, state: { loading: false, catalog: null, error: errorText(err) } }) })
+  }, [nodeId, cwd, conversationId, t, key, transport])
 
-  return state
+  return scope === undefined ? IDLE_CATALOG : snapshot?.key === key ? snapshot.state : { ...IDLE_CATALOG, loading: true }
 }
 
 export interface SkillKitsState { loading: boolean; kitsBySkillId: ReadonlyMap<string, SkillKitStatusSummary>; error: string | null }

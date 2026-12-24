@@ -59,6 +59,10 @@ export interface ProfileReader {
 export interface SkillReader {
   list(): Promise<SkillSummary[]>
   get(skillId: string): Promise<SkillSummary | undefined>
+  listResolved(untilId?: string): Promise<{
+    entries: Array<{ summary: SkillSummary; directory: string; readFile(path?: string): string }>
+    shadowedSkillIds: string[]
+  }>
   /** Read one file inside a skill bundle (default `SKILL.md`; traversal and symlink escapes are rejected). */
   readFile(skillId: string, path?: string): Promise<string>
 }

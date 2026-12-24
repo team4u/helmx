@@ -205,13 +205,13 @@ test('CORE_OPERATIONS enforces action exclusion allowlist, domain policies, and 
   const status: CoreOperationSpec = SKILL_KITS_STATUS_OPERATION
   const record: CoreOperationSpec = SKILL_KITS_RECORD_OPERATION
   const exp: CoreOperationSpec = SKILL_KITS_EXPORT_OPERATION
-  assert.deepEqual([status.http.method, status.http.path, status.http.queryParams, status.http.bodyMode, status.http.methodNotAllowed], ['GET', '/api/skills/kits', ['nodeId', 'cwd'], 'none', true])
+  assert.deepEqual([status.http.method, status.http.path, status.http.queryParams, status.http.bodyMode, status.http.methodNotAllowed], ['GET', '/api/skills/kits', ['nodeId', 'cwd', 'conversationId'], 'none', true])
   assert.deepEqual([record.http.method, record.http.path, record.http.pathParams, record.http.pathValidators, record.http.bodyMode, record.http.methodNotAllowed], ['POST', '/api/skills/kits/:id/record', { id: 'id' }, { id: 'id' }, 'optional', true])
   assert.deepEqual([exp.http.method, exp.http.path, exp.http.bodyMode, exp.http.methodNotAllowed], ['POST', '/api/skills/kits/export', 'required', true])
   assert.equal(exp.inputSchema, REQUEST_SCHEMAS.skillKitExport)
   assert.equal(exp.http.bodySchema, REQUEST_SCHEMAS.skillKitExport)
   assert.equal(compileValidator(exp.inputSchema), compileValidator(REQUEST_SCHEMAS.skillKitExport))
-  assert.deepEqual(Object.keys((record.inputSchema as { properties: Record<string, unknown> }).properties).sort(), ['cwd', 'id', 'nodeId', 'plugins', 'profiles', 'remove', 'templates'])
+  assert.deepEqual(Object.keys((record.inputSchema as { properties: Record<string, unknown> }).properties).sort(), ['conversationId', 'cwd', 'id', 'nodeId', 'plugins', 'profiles', 'remove', 'templates'])
   assert.deepEqual((record.inputSchema as { required: string[] }).required, ['id'])
   assert.deepEqual([status.delegate, record.delegate, exp.delegate], [
     { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_STATUS },

@@ -577,8 +577,8 @@ export interface HelmxHostKitSyncApi {
   getStagingRoot(): string
   getInstalledPluginsDir(): string
   resolveLocalSkillDir(skill: SkillSummary, scope: KitSyncScope): string | undefined
-  listSkills(scope: KitSyncScope): Promise<SkillSummary[]>
-  readRemoteSkillFile(skillId: string, relPath: string, scope: KitSyncScope): Promise<string>
+  listSkills(scope: KitSyncScope, conversationId?: number): Promise<SkillSummary[]>
+  readRemoteSkillFile(skill: SkillSummary, relPath: string, scope: KitSyncScope): Promise<string>
   listTemplates(): Promise<PromptTemplate[]>
   containsSecret(text: string): boolean
   assertWritable(): void

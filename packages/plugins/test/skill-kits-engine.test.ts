@@ -56,7 +56,7 @@ function makeEngine(stub: PortStub, overrides: Partial<KitSyncEngineDeps> = {}):
     },
     readRemoteSkillFile: async (sid, rel, scope) => {
       if (!stub.scopedRead) throw new HelmxError('unsupported', 'scoped reader unavailable', 501)
-      return stub.scopedRead(sid, rel, scope)
+      return stub.scopedRead(sid.id, rel, scope)
     },
     listTemplates: () => b.templates.list(), containsSecret: (t) => b.stash.containsSecret(t), assertWritable: () => {},
     getRegisteredTiers: () => stub.registeredTiers ?? {}, isModelDisabled: (p, m) => (stub.disabledModels ?? new Set()).has(`${p}/${m}`),

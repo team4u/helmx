@@ -179,6 +179,17 @@ describe('env-io bounded-file-reader', () => {
     assert.deepEqual(thrownEnv.calls.close, [BG_CTX])
   })
 
+  test('a resolved skill directory cannot be rebound to a new symlink target before open', async () => {
+    const { env, calls } = createFakeEnv('remote:test', {
+      '/workspace/skill': { canonicalPath: '/outside/skill' },
+      '/workspace/skill/SKILL.md': { canonicalPath: '/outside/skill/SKILL.md' },
+    })
+    assert.deepEqual(await readFileBounded(env, '/workspace/skill/SKILL.md', {
+      withinDir: '/workspace/skill', requireCanonicalRoot: true, maxBytes: 128, context: BG_CTX,
+    }), { kind: 'refused', failure: { stage: 'outside_dir' } })
+    assert.deepEqual(calls.open, [])
+  })
+
   test('readFileBounded node:local post-open verification catches intermediate symlink swaps', async (t) => {
     if (process.platform === 'win32') t.skip('POSIX symlink swap test requires unprivileged symlink creation')
     const base = useTempDir(t, 'helmx-envio-bounded-')

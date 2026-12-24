@@ -166,7 +166,7 @@ export const Composer = memo(function Composer({
   }
 
   const conversationProfile = useMemo(() => profiles.find((p) => p.id === conversation.profileId), [profiles, conversation.profileId])
-  const conversationScope = useMemo(() => conversationSkillScope(conversation), [conversation.nodeId, conversation.cwd])
+  const conversationScope = useMemo(() => conversationSkillScope(conversation), [conversation.id, conversation.nodeId, conversation.cwd])
   const sendWithTemplateValidation = useCallback(
     async (busyMode?: WhenBusy, strict?: boolean): Promise<void> => {
       if (!validateComposerTemplate(sendState.templateSession, templateHandleRef)) {
