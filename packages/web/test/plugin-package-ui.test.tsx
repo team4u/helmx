@@ -172,12 +172,14 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
 
 test('PluginDetailDialog：更新与启停互斥，延迟更新结算后恢复按钮', async () => {
   const gate = deferred<PluginUpdateResult>()
+  const pendingUpdate = deferred<PluginUpdateResult>()
+  const store = makeTestStore({ locale: 'en' })
   let updates = 0
   let toggles = 0
   await withApiStubs(pluginsApi, {
     getConfig: emptyConfig,
-    update: async () => { updates++; return gate.promise },
-  }, () => withMountedRoot(drawerEl({ onToggleEnabled: async () => { toggles++ } }), async ({ container }) => {
+    update: async () => { updates++; return updates === 1 ? gate.promise : pendingUpdate.promise },
+  }, () => withStoreRoot(store, drawerEl({ onToggleEnabled: async () => { toggles++ } }), async ({ container, rerender }) => {
     const update = buttonByText(container, 'Update plugin')
     const enable = buttonByText(container, 'Enable plugin')
     await act(async () => {
@@ -193,6 +195,14 @@ test('PluginDetailDialog：更新与启停互斥，延迟更新结算后恢复�
     assert.equal(buttonByText(container, 'Update plugin').disabled, false)
     await actClick(enable)
     assert.equal(toggles, 1)
+    assert.deepEqual(store.getNotices(), [])
+
+    await actClick(buttonByText(container, 'Update plugin'))
+    await rerender(drawerEl({ open: false }))
+    await act(async () => pendingUpdate.resolve(updateResult('my-plugin', { version: '2.0.0' })))
+    const [result] = store.getNotices()
+    assert.match(result?.title ?? '', /2\.0\.0/)
+    assert.equal(store.getNotices().length, 1)
   }))
 })
 

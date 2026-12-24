@@ -208,7 +208,7 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
     id: 'local-vllm', name: 'Local vLLM', custom: true, dynamic: true, configured, protocol: 'openai',
     baseUrl: 'http://127.0.0.1:8000/v1', gatewayModels: ['qwen-72b'], models: [{ id: 'qwen-72b', name: 'qwen-72b', enabled: true }],
   })
-  await withDrawer({ provider: makeCustom(false), onTestConnection: () => (++calls === 1 ? firstTest.promise : Promise.resolve({ success: true, latencyMs: 5, message: 'fresh ok' })) }, {}, async ({ container, rerender }) => {
+  await withDrawer({ provider: makeCustom(false), onTestConnection: () => (++calls === 1 ? firstTest.promise : Promise.resolve({ success: true, latencyMs: 5, message: 'fresh ok' })) }, {}, async ({ container, rerender, store }) => {
     const apiKeyInput = container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!
     const urlInput = container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!
     const chip = container.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
@@ -228,6 +228,14 @@ test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided set
     await rerender(drawerEl({ provider: makeProvider({ id: 'anthropic', name: 'Anthropic', models: [{ id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet', enabled: true }] }), onTestConnection: onTest }))
     await act(async () => { pendingOpenAi.resolve({ success: true, latencyMs: 42, message: 'Stale OpenAI OK' }); await Promise.resolve() })
     assert.doesNotMatch(container.textContent ?? '', /Stale OpenAI OK/)
+
+    const pendingSave = deferred<void>()
+    await rerender(drawerEl({ provider: makeProvider(), onSave: () => pendingSave.promise }))
+    await actClick(buttonByText(container, 'Save configuration')!)
+    await rerender(drawerEl({ provider: makeProvider({ id: 'anthropic', name: 'Anthropic' }) }))
+    await act(async () => pendingSave.resolve())
+    assert.doesNotMatch(container.textContent ?? '', /Saved provider configuration for OpenAI/)
+    assert.match(store.getNotices().at(-1)?.title ?? '', /Saved provider configuration for OpenAI/)
   })
 
   // 2. Guided 4-step checklist, whitespace key block, dynamic test/sync/default

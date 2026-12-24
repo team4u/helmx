@@ -44,7 +44,7 @@ export function PluginDetailDialog({
   useSearchFocusAnchor()
 
   const ops = usePluginDialogActions({ open, plugin, toggling, externalUpdating, actions, locale, t, onToggleEnabled, onPackageChanged, onRemoved })
-  const diagnostics = usePluginDiagnostics(open, plugin, { locale, t, onPackageChanged })
+  const diagnostics = usePluginDiagnostics(open, plugin, { actions, locale, t, onPackageChanged })
   const settingsPanels = pluginDrawerSettingsPanels(groupedUi, plugin)
   const pluginScreens = pluginDrawerScreens(plugin, groupedUi)
   const primaryScreen = pluginScreens[0] ?? null

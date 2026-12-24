@@ -119,9 +119,8 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           bodyText = '# Active Refocused\n\nFresh'; await act(async () => { window.dispatchEvent(new Event('focus')) }); await flush()
           assert.equal(fetchCount, 2); assert.match(host.textContent ?? '', /Active Refocused/)
           failIo = true; await refreshViaMenu()
-          assert.match(host.querySelector('[role="alert"]')?.textContent ?? '', /Disk timeout/)
           assert.match(host.textContent ?? '', /Sync failed/)
-          assert.deepEqual(s16.getNotices(), [])
+          assert.equal(s16.getNotices().at(-1)?.body, 'Disk timeout')
         })
       })
 

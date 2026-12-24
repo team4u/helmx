@@ -3,10 +3,10 @@ import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, 
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, ConfirmDialog, ModalDialog, EmptyState, Field, HelperText,
-  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
+  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
-import { useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
+import { notify, useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -91,8 +91,9 @@ export function ModelDetailDialog({
   const hasUnsavedConnectionEdits = Boolean(!isNewCustom && provider && (draft.apiKey !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())))
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
+  useIsomorphicLayoutEffect(() => () => ops.invalidate(), [open, provider?.id, isNewCustom, ops])
   useEffect(() => {
-    ops.invalidate(); setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
+    setConfirmDialog('none'); setAsyncState({ ...INITIAL_ASYNC, success: initialSuccess ?? null }); setSubmitAttempted(false); setSelectedDefaultId('')
     if (!open) return
     setDraft(toInitialDraft(providerRef.current, isNewCustom))
     setCatalogView({ filter: '', expanded: false })
@@ -110,6 +111,11 @@ export function ModelDetailDialog({
     finally { if (isCurrent()) setAsyncState((p) => ({ ...p, [busy]: false })) }
     return ok
   }, [ops])
+
+  const reportSuccess = (isCurrent: () => boolean, message: string) => {
+    if (isCurrent()) setAsyncState((p) => ({ ...p, success: message }))
+    else notify(actions?.pushNotice, 'success', message)
+  }
 
   const patchDraft = (p: Partial<ProviderDraft>) => setDraft((prev) => ({ ...prev, ...p }))
   const setModelsEnabled = (ids: ReadonlySet<string> | null, enabled: boolean) =>
@@ -172,10 +178,9 @@ export function ModelDetailDialog({
         })
       } else if (draft.apiKey.trim()) {
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
-        if (!isCurrent()) return
         await actions?.refreshAssets?.()
       } else return
-      if (isCurrent()) setAsyncState((p) => ({ ...p, success: t('models.notice.providerUpdated', { name: (provider.custom && draft.customLabel.trim()) || provider.name || provider.id }) }))
+      reportSuccess(isCurrent, t('models.notice.providerUpdated', { name: (provider.custom && draft.customLabel.trim()) || provider.name || provider.id }))
     })
   }
 
@@ -188,12 +193,10 @@ export function ModelDetailDialog({
     }
     await runOp('del', 'deleting', async (isCurrent) => {
       await coreRpc.call('credentials.delete', { id: provider.id })
-      if (!isCurrent()) return
-      patchDraft({ apiKey: '' })
+      if (isCurrent()) patchDraft({ apiKey: '' })
       await actions?.refreshAssets?.()
-      if (!isCurrent()) return
-      setAsyncState((p) => ({ ...p, success: t('models.notice.secretDeleted', { name: provider.name }) }))
-      setConfirmDialog('none')
+      reportSuccess(isCurrent, t('models.notice.secretDeleted', { name: provider.name }))
+      if (isCurrent()) setConfirmDialog('none')
     })
   }
 
@@ -201,12 +204,11 @@ export function ModelDetailDialog({
     if (!provider) return
     await runOp('refresh', 'refreshingCatalog', async (isCurrent) => {
       const res = await assetsApi.refreshModels([provider.id])
-      if (!isCurrent()) return
       await actions?.refreshAssets?.()
-      if (!isCurrent()) return
       const err = res.errors?.[provider.id]
-      if (err || res.aborted) setAsyncState((p) => ({ ...p, saveError: err || t('models.refresh.cancelled') }))
-      else setAsyncState((p) => ({ ...p, success: t('models.notice.catalogResynced', { name: provider.name }) }))
+      if (err || res.aborted) {
+        if (isCurrent()) setAsyncState((p) => ({ ...p, saveError: err || t('models.refresh.cancelled') }))
+      } else reportSuccess(isCurrent, t('models.notice.catalogResynced', { name: provider.name }))
     })
   }
 
@@ -404,9 +406,8 @@ export function ModelDetailDialog({
                           <Button variant="secondary" size="sm" icon="check" pending={asyncState.settingDefault} disabled={!resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
                             onClick={() => void runOp('default', 'settingDefault', async (isCurrent) => {
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
-                              if (!isCurrent()) return
                               await actions?.refreshAssets?.()
-                              if (isCurrent()) setAsyncState((p) => ({ ...p, success: t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }) }))
+                              reportSuccess(isCurrent, t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
                             })}>
                             {t('models.drawer.setDefaultAction')}
                           </Button>

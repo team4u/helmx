@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps, type UiNoticeLevel } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -22,12 +22,15 @@ import {
   useSelectionAsk,
   type HelmxIconName,
   type ModalWindowMode,
+  useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { StatusCallout } from '../centers/CenterPrimitives.js'
+import { notify } from '../centers/center-hooks.js'
 import { errorText } from '../lib/error-text.js'
 import { MarkdownNoticeContext } from './markdown-notice-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { PreviewHistoryContext, type DocumentModal } from '../lib/preview-model.js'
+import { useStoreActions } from '../lib/store-context.js'
+import { previewKey, PreviewHistoryContext, type DocumentModal } from '../lib/preview-model.js'
 import { isEditableShortcutTarget, isModModifier } from '../shell/shortcuts-model.js'
 import { usePreviewReader } from './use-preview-reader.js'
 import { formatBytes } from '../lib/format.js'
@@ -133,6 +136,7 @@ export function PreviewShell({
   onReferenceToComposer, referenceTitle, onAskSelection, onDragStartSource,
 }: PreviewShellProps): ReactNode {
   const { t } = useWebLocale()
+  const { pushNotice } = useStoreActions()
   const hostNavigation = useScreenTopbarNavigation()
   const isMobile = useIsMobileViewport()
   const history = useContext(PreviewHistoryContext)
@@ -164,29 +168,43 @@ export function PreviewShell({
 
   useEffect(() => { selectionAsk.clear(false) }, [title, loaded, preview.view, selectionAsk.clear])
 
-  const feedbackKey = JSON.stringify(source)
+  const feedbackKey = previewKey(doc)
+  const [windowMode, setWindowMode] = useState<ModalWindowMode>('modal')
+  const showInlineFeedback = surface === 'modal' && active && windowMode !== 'minimized'
+  const feedbackScope = useMemo(() => showInlineFeedback ? { key: feedbackKey } : null, [feedbackKey, showInlineFeedback])
+  const currentFeedbackScope = useRef<typeof feedbackScope>(null)
+  useIsomorphicLayoutEffect(() => {
+    currentFeedbackScope.current = feedbackScope
+    return () => { currentFeedbackScope.current = null }
+  }, [feedbackScope])
   const [feedback, setFeedback] = useState<{ key: string; message: string; tone: UiNoticeLevel; body?: string; refresh?: boolean } | null>(null)
-  const showFeedback = useCallback((message: string, tone: UiNoticeLevel, body?: string) => {
-    setFeedback({ key: feedbackKey, message, tone, body })
-  }, [feedbackKey])
+  const showFeedback = useCallback((message: string, tone: UiNoticeLevel, body?: string, refresh = false) => {
+    if (feedbackScope !== null && currentFeedbackScope.current === feedbackScope) {
+      setFeedback({ key: feedbackScope.key, message, tone, body, refresh })
+    } else {
+      notify(pushNotice, tone, message, body)
+    }
+  }, [feedbackScope, pushNotice])
   const showMarkdownNotice = useCallback<NonNullable<React.ContextType<typeof MarkdownNoticeContext>>>(
     (notice) => showFeedback(notice.title, notice.level, notice.body), [showFeedback],
   )
-  const visibleFeedback = feedback?.key === feedbackKey && (!feedback.refresh || preview.state.phase !== 'error') ? feedback : null
+  const visibleFeedback = showInlineFeedback && feedback?.key === feedbackKey && (!feedback.refresh || preview.state.phase !== 'error') ? feedback : null
   const handleDownload = async () => {
     setFeedback(null)
-    try { await preview.download(); showFeedback(t('conv.preview.downloadStarted'), 'info') }
-    catch (err) { showFeedback(t('conv.artifact.downloadFailed'), 'error', errorText(err)) }
+    try {
+      await preview.download()
+      if (surface === 'modal') showFeedback(t('conv.preview.downloadStarted'), 'info')
+    } catch (err) { showFeedback(t('conv.artifact.downloadFailed'), 'error', errorText(err)) }
   }
   const handleRefresh = async (refresh: () => void | Promise<true | string | undefined>) => {
     setFeedback(null)
     const result = await refresh()
-    if (result === true) showFeedback(t('conv.workspaceFile.refreshed'), 'success')
-    else if (typeof result === 'string') setFeedback({ key: feedbackKey, message: t('conv.workspaceFile.refreshFailed'), tone: 'error', body: result, refresh: true })
+    if (result === true && surface === 'modal') showFeedback(t('conv.workspaceFile.refreshed'), 'success')
+    else if (typeof result === 'string') showFeedback(t('conv.workspaceFile.refreshFailed'), 'error', result, true)
   }
 
   const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
-    () => ({ source, name, mime: preview.mime, markdown: preview.markdown, loaded, textExceeded, surface, onFeedback: showFeedback }),
+    () => ({ source, name, mime: preview.mime, markdown: preview.markdown, loaded, textExceeded, surface, onFeedback: surface === 'modal' ? showFeedback : undefined }),
     [source, name, preview.mime, preview.markdown, loaded, textExceeded, surface, showFeedback],
   )
 
@@ -302,7 +320,7 @@ export function PreviewShell({
           </Callout>
         ) : null}
         {preview.state.phase === 'loaded' ? (
-          <MarkdownNoticeContext.Provider value={showMarkdownNotice}>
+          <MarkdownNoticeContext.Provider value={surface === 'modal' ? showMarkdownNotice : null}>
             <FilePreviewBody
               name={name}
               mime={preview.mime}
@@ -352,7 +370,7 @@ export function PreviewShell({
           closeWatcher={false}
           windowId={presentation.windowId}
           windowTitle={title}
-          onWindowModeChange={presentation.onWindowModeChange}
+          onWindowModeChange={(mode) => { setWindowMode(mode); presentation.onWindowModeChange?.(mode) }}
           inline={presentation.inline}
           onClose={presentation.onClose}
           onCloseAutoFocus={presentation.onCloseAutoFocus}

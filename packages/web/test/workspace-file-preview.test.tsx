@@ -515,6 +515,35 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       })
     })
 
+    // A successful retry learns the resolved path. It should still report against the original request.
+    await withObjectUrlShim(async () => {
+      const pendingDownload = deferred<Response>()
+      let available = false
+      let downloadStarted = false
+      await withFetchStub(async (input) => {
+        if (!String(input).includes('inline=1')) { downloadStarted = true; return pendingDownload.promise }
+        return available
+          ? new Response(new Blob(['# Recovered'], { type: 'text/markdown' }), {
+            status: 200, headers: { 'x-helmx-resolved-path': encodeURIComponent('/repo/missing.md') },
+          })
+          : jsonOk({ error: { code: 'not_found', message: 'Not found' } }, 404)
+      }, async () => {
+        const store = makeTestStore({ conversations: [conv(8, '/repo')] })
+        await withMountedRoot(previewModalEl(store, { conversationId: 8, path: 'missing.md', onClose: () => {}, inline: true }), async ({ rerender }) => {
+          await waitForCondition(() => document.querySelector('.preview-modal-error-row') !== null)
+          available = true
+          await clickAndFlush(document.querySelector('.preview-modal-error-row button'))
+          assert.equal(document.querySelector('[role="dialog"] [role="status"]')?.textContent, 'File refreshed')
+          await actClick(document.querySelector('button[aria-label="Download"]'))
+          assert.equal(downloadStarted, true)
+          await rerender(e(React.Fragment))
+          await act(async () => pendingDownload.resolve(jsonOk({ error: { code: 'io_error', message: 'Download failed late' } }, 500)))
+          await waitForCondition(() => store.getNotices().length === 1)
+          assert.equal(store.getNotices()[0]?.body, 'Download failed late')
+        })
+      })
+    })
+
     // Minimized suppresses refresh and revalidates on restore
     await withObjectUrlShim(async () => {
       let fetches = 0
