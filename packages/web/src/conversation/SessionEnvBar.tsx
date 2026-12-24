@@ -6,7 +6,8 @@ import { conversationsApi } from '../lib/api.js'
 import { isImeComposing } from '../lib/ime.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
-import { ENV_BLOCKER_CLEAR, envDraftError, envDraftOnNodeChange, type EnvDraft, type SessionEnvBlocker } from './composer-model.js'
+import { ENV_BLOCKER_CLEAR, envDraftError, type EnvDraft, type SessionEnvBlocker } from './composer-model.js'
+import { useEnvNodeHome } from './use-env-node-home.js'
 
 export function SessionEnvBar({
   conversation, sendBlocked, onBlockerChange,
@@ -22,12 +23,14 @@ export function SessionEnvBar({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const lastCoordsRef = useRef<EnvDraft>({ nodeId: currentNodeId, cwd: conversation.cwd })
+  const { resolving, error: homeError, onNodeChange, clearError, cancelPending } = useEnvNodeHome(setDraft)
+  const shownError = error ?? homeError
 
   const draftNode = nodes.find((n) => n.id === draft.nodeId)
   const unchanged = draft.nodeId === confirmed.nodeId && draft.cwd === confirmed.cwd
   const validationError = envDraftError(draft, t)
   const dirty = !unchanged
-  const blocked = saving || dirty
+  const blocked = saving || resolving || dirty
   const blocker: SessionEnvBlocker = blocked ? { blocked: true, reason: saving ? t('composer.env.blockerSaving') : t('composer.env.saveOrCancelFirst') } : ENV_BLOCKER_CLEAR
 
   useEffect(() => { onBlockerChange(blocker) }, [blocker.blocked, blocker.reason, onBlockerChange])
@@ -43,7 +46,7 @@ export function SessionEnvBar({
     if (saving || sendBlocked || unchanged) return
     const err = envDraftError(draft, t)
     if (err !== null) { setError(err); return }
-    setSaving(true); setError(null)
+    setSaving(true); setError(null); clearError()
     try {
       const saved = await conversationsApi.patch(conversation.id, { nodeId: draft.nodeId, cwd: draft.cwd.trim() })
       const next: EnvDraft = { nodeId: saved.nodeId || 'local', cwd: saved.cwd }
@@ -54,17 +57,17 @@ export function SessionEnvBar({
     } finally { setSaving(false) }
   }
 
-  const cancel = (): void => { if (!saving) { setDraft(confirmed); setError(null) } }
+  const cancel = (): void => { if (!saving) { cancelPending(); setDraft(confirmed); setError(null) } }
 
   return (
     <div className="composer-env-bar" data-dirty={dirty ? 'true' : undefined}>
       <ComposerEnvFields
-        nodeId={draft.nodeId} cwd={draft.cwd} disabled={saving || sendBlocked}
+        nodeId={draft.nodeId} cwd={draft.cwd} disabled={saving || resolving || sendBlocked}
         nodeAriaLabel={t('composer.env.nodeAria')} cwdAriaLabel={t('composer.env.cwdAria')}
         cwdPlaceholder={draft.nodeId === currentNodeId ? t('composer.env.cwdPlaceholderSameNode') : t('composer.env.cwdPlaceholder')}
-        cwdInvalid={error !== null}
-        onNodeChange={(nextNodeId) => { setError(null); setDraft((p) => envDraftOnNodeChange(p, nextNodeId)) }}
-        onCwdChange={(nextCwd) => { setError(null); setDraft((p) => ({ ...p, cwd: nextCwd })) }}
+        cwdInvalid={shownError !== null}
+        onNodeChange={(nextNodeId) => { setError(null); onNodeChange(draft, nextNodeId) }}
+        onCwdChange={(nextCwd) => { setError(null); clearError(); setDraft((p) => ({ ...p, cwd: nextCwd })) }}
         onCwdKeyDown={(e) => {
           if (isImeComposing(e)) return
           if (e.key === 'Enter') { e.preventDefault(); void save() }
@@ -77,7 +80,7 @@ export function SessionEnvBar({
           <Button size="sm" disabled={saving} onClick={cancel}>{t('common.cancel')}</Button>
         </span>
       ) : null}
-      {error !== null ? <ErrorText live className="composer-env-error" title={error}>{error}</ErrorText>
+      {shownError !== null ? <ErrorText live className="composer-env-error" title={shownError}>{shownError}</ErrorText>
         : draftNode !== undefined && !draftNode.online && draft.nodeId !== 'local' ? <span className="composer-env-warn">{t('composer.env.nodeOfflineAfterSave')}</span> : null}
       <span className="composer-env-hint">{t('composer.env.lockedHint')}</span>
     </div>

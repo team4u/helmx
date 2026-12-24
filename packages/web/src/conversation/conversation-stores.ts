@@ -797,16 +797,34 @@ export function resolveStandbyModelDefaultEnv(
   return { ...(nodeId !== undefined ? { nodeId } : {}), ...(cwd !== undefined ? { cwd } : {}) }
 }
 
+export interface StandbyDefaultEnv {
+  nodeId: string
+  cwd?: string
+}
+
+/** Single source of truth for the environment shown on the standby page and used by conversation creation. */
+export function resolveStandbyDefaultEnv(
+  draft: Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd'>,
+  profile?: Pick<Profile, 'nodeId' | 'cwd'>,
+  modelDefaultEnv?: StandbyModelDefaultEnv,
+): StandbyDefaultEnv {
+  if (draft.envCustomized) {
+    const cwd = (draft.envCwd ?? '').trim()
+    return { nodeId: draft.envNodeId || 'local', ...(cwd ? { cwd } : {}) }
+  }
+  const nodeId = modelDefaultEnv?.nodeId ?? profile?.nodeId ?? 'local'
+  const cwd = modelDefaultEnv?.cwd ??
+    (profile === undefined || profile.nodeId === undefined || profile.nodeId === nodeId ? profile?.cwd?.trim() || undefined : undefined)
+  return { nodeId, ...(cwd ? { cwd } : {}) }
+}
+
 export function buildStandbyCreateInit(
   profileId: string,
   draft: Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd' | 'model'>,
   modelDefaultEnv?: StandbyModelDefaultEnv,
+  profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): ConversationInit {
-  const envInit = draft.envCustomized
-    ? { nodeId: draft.envNodeId || 'local', cwd: (draft.envCwd ?? '').trim() }
-    : modelDefaultEnv !== undefined
-      ? { ...(modelDefaultEnv.nodeId !== undefined ? { nodeId: modelDefaultEnv.nodeId } : {}), ...(modelDefaultEnv.cwd !== undefined ? { cwd: modelDefaultEnv.cwd } : {}) }
-      : {}
+  const envInit = resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv)
   return { profileId, ...envInit, ...(draft.model ? { model: draft.model } : {}) }
 }
 
@@ -845,6 +863,7 @@ export async function executeStandbySend(
   t: WebMessageTranslator,
   modelDefaultEnv?: StandbyModelDefaultEnv,
   modelPreflight?: StandbySendModelPreflight,
+  profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
   const record = getStandbyDraft(key)
   const payload = record.text.trim()
@@ -872,7 +891,7 @@ export async function executeStandbySend(
   let conversationId = record.conversationId
   try {
     if (conversationId === undefined) {
-      const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv))
+      const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
       conversationId = created.id
       updateStandbyDraft(key, { conversationId })

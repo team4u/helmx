@@ -6,7 +6,7 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  * Pure .ts module (Fast Refresh safe).
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import type { HelmxLocale } from '@helmx/protocol/browser'
+import type { HelmxLocale, Profile } from '@helmx/protocol/browser'
 import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { createComposerCommandRegistry, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
@@ -327,6 +327,7 @@ export function useStandbySend(input: {
   inheritedCwd: string | undefined
   modelDefaultEnv?: StandbyModelDefaultEnv
   modelPreflight?: StandbySendModelPreflight
+  profile?: Pick<Profile, 'nodeId' | 'cwd'>
   isSplit?: boolean
   commandPendingRef: RefObject<boolean>
   executeStandbyPluginCommand: (cmd: QualifiedCommand, mode: 'token' | 'clear', invokeMeta?: ComposerCommandInvokeMeta) => void
@@ -334,7 +335,7 @@ export function useStandbySend(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbySendActions {
-  const { draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, isSplit, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
+  const { draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, profile, isSplit, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
   const { primaryTarget, rightTarget } = useLocationTargets()
   const draftPersistence = useComposerDraftPersistence()
@@ -364,7 +365,7 @@ export function useStandbySend(input: {
         draftPersistence.clearSavedDraft(scopeKey)
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
       },
-    }, t, modelDefaultEnv, modelPreflight), [draftKey, draftPersistence, uiState, scopeKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight])
+    }, t, modelDefaultEnv, modelPreflight, profile), [draftKey, draftPersistence, uiState, scopeKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)

@@ -13,6 +13,7 @@ import {
   resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 import {
   getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, resetStandbyDrafts,
@@ -287,21 +288,28 @@ describe('standby-pane UX', () => {
   })
 
   test('StandbyEnvBar focus, caret="end" focus preservation, and .helmx-md-host--hidden focus recovery', async () => {
-    const clickCustom = (host: HTMLElement) => actClick(qa<HTMLButtonElement>('.agent-standby-env-bar button', host).find((b) => b.textContent?.trim() === 'Custom')!)
-    setTouch(false)
-    const r1 = await mountStandby(makeStandbyStore())
-    await clickCustom(r1.host)
-    await waitForCondition(() => q('input.composer-env-cwd-input', r1.host) !== null)
-    const cwdIn = q<HTMLInputElement>('input.composer-env-cwd-input', r1.host)!
-    await expectFocus(cwdIn)
-    await actType(cwdIn, '/tmp/custom'); assert.equal(cwdIn.value, '/tmp/custom')
-    cleanup()
+    const restoreFetch = stubFetch((input) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://localhost')
+      if (url.pathname === '/api/nodes/local/dirs') return Promise.resolve(jsonOk({ nodeId: 'local', path: '/root', home: '/root', parent: null, entries: [], truncated: false }))
+      return Promise.resolve(jsonOk({}, 404))
+    })
+    try {
+      const clickCustom = (host: HTMLElement) => actClick(qa<HTMLButtonElement>('.agent-standby-env-bar button', host).find((b) => b.textContent?.trim() === 'Custom')!)
+      setTouch(false)
+      const r1 = await mountStandby(makeStandbyStore())
+      await clickCustom(r1.host)
+      await waitForCondition(() => q<HTMLInputElement>('input.composer-env-cwd-input', r1.host)?.value === '/root')
+      const cwdIn = q<HTMLInputElement>('input.composer-env-cwd-input', r1.host)!
+      await expectFocus(cwdIn)
+      await actType(cwdIn, '/tmp/custom'); assert.equal(cwdIn.value, '/tmp/custom')
+      cleanup()
 
-    setTouch(true)
-    const r2 = await mountStandby(makeStandbyStore())
-    await clickCustom(r2.host); await flushRaf()
-    assert.ok(q('input.composer-env-cwd-input', r2.host) !== null && document.activeElement !== q('input.composer-env-cwd-input', r2.host))
-    cleanup()
+      setTouch(true)
+      const r2 = await mountStandby(makeStandbyStore())
+      await clickCustom(r2.host); await flushRaf()
+      assert.ok(q('input.composer-env-cwd-input', r2.host) !== null && document.activeElement !== q('input.composer-env-cwd-input', r2.host))
+      cleanup()
+    } finally { restoreFetch() }
 
     // caret="end"
     setTouch(false)
@@ -438,5 +446,20 @@ describe('standby-pane UX', () => {
     assert.equal(envStore.getRightStage().tabs.length, 1)
     assert.equal(getStandbyDraft(boundKey).text, 'Install psmux for me\n')
     assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input', splitPane)?.value, 'C:\\work\\repo')
+  })
+
+  test('standby profile node tag follows the new-conversation default env, not the last conversation node', async () => {
+    setTouch(false)
+    resetStandbyDrafts()
+    const store = makeStandbyStore({
+      conversations: [makeConversation({ id: 7, profileId: 'assistant', nodeId: 'remote-1' })],
+    })
+    const root = await mountStandby(store)
+    assert.equal(q('.agent-standby-profile-trigger .remote-node-tag', root.host), null)
+    cleanup()
+
+    const pinned = await mountStandby(makeStandbyStore(), 'coder')
+    assert.equal(q('.agent-standby-intro .remote-node-tag', pinned.host)?.textContent, '@remote-1')
+    cleanup()
   })
 })

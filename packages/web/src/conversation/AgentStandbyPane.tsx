@@ -28,6 +28,7 @@ import {
   inheritedEnvOf,
   isAnchoredConversationProgressed,
   isCoarseTouchViewport,
+  resolveStandbyDefaultEnv,
   resolveStandbyEffectiveModel,
   resolveStandbyModelDefaultEnv,
   resolveStandbyModelReadiness,
@@ -90,10 +91,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
   )
   const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles), [profileCandidates, profiles])
-  const currentRemoteNodeId = useMemo(() => {
-    const matched = standbyProfileOptions.find((o) => o.profileId === profileId)
-    return matched ? matched.remoteNodeId : (profile?.nodeId && profile.nodeId !== 'local' ? profile.nodeId : null)
-  }, [standbyProfileOptions, profileId, profile?.nodeId])
   const standbyReady = assetsLoaded && profile !== undefined && humanSelectable
   const label = profile?.name || profileId
 
@@ -131,6 +128,8 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
 
   const envError = standbyEnvError(draft, t)
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
+  const defaultEnv = useMemo(() => resolveStandbyDefaultEnv(draft, profile, modelDefaultEnv), [draft, profile, modelDefaultEnv])
+  const currentRemoteNodeId = defaultEnv.nodeId !== 'local' ? defaultEnv.nodeId : null
   const hasUsableModel = useMemo(
     () => hostModels === undefined || hostModels.models.some((m) => m.available && m.disabled !== true) || (hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true),
     [hostModels],
@@ -163,7 +162,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const canAutoSend = useCallback(() => canAutoSendRef.current, [])
 
   const { submitDraft } = useStandbySend({
-    draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, isSplit,
+    draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, profile, isSplit,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
@@ -244,7 +243,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
                 onReturnFocus={returnFocusToTextarea}
                 onFallbackFocusComposer={fallbackFocusComposer}
               />
-              <StandbyEnvBar draftKey={draftKey} draft={draft} profile={profile} modelDefaultEnv={modelDefaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />
+              <StandbyEnvBar draftKey={draftKey} draft={draft} defaultEnv={defaultEnv} disabled={configLocked} onResetToDefault={resetEnvToDefault} />
             </div>
             {modelReadiness !== 'ready' ? (
               <div className="callout callout-warn" role="status">

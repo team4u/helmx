@@ -25,6 +25,7 @@ import {
   requestStandbyFocus,
   resetEnvStandbyDraft,
   resetStandbyDrafts,
+  resolveStandbyDefaultEnv,
   resolveStandbyModelDefaultEnv,
   resolveStandbyModelReadiness,
   setStandbyDraftInputMeta,
@@ -123,7 +124,7 @@ describe('standby-model', () => {
     const defLog = makeLog()
     updateStandbyDraft(key, { text: '默认配置' })
     await run(key, 'assistant', makeDeps(defLog))
-    assert.deepEqual(defLog.creates, [{ profileId: 'assistant' }])
+    assert.deepEqual(defLog.creates, [{ profileId: 'assistant', nodeId: 'local' }])
     assert.deepEqual([defLog.patches.length, defLog.submits[0]!.payload.attachments], [0, undefined])
 
     const awayLog = makeLog()
@@ -142,7 +143,7 @@ describe('standby-model', () => {
     const ovLog = makeLog()
     updateStandbyDraft(key, { text: '单轮覆盖首发', model: 'faux/glm-4.6', thinkingLevel: 'low', nextTurnModel: 'anthropic/claude-opus-4-6', nextTurnThinkingLevel: 'max' })
     assert.equal(await run(key, 'assistant', makeDeps(ovLog)), 'sent')
-    assert.deepEqual(ovLog.creates, [{ profileId: 'assistant', model: 'faux/glm-4.6' }])
+    assert.deepEqual(ovLog.creates, [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }])
     assert.deepEqual(ovLog.patches, [{ id: 9, thinkingLevel: 'low' }])
     assert.deepEqual(ovLog.submits, [{ id: 9, payload: { text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' } as DepLog['submits'][number]['payload'] }])
   })
@@ -229,9 +230,18 @@ describe('standby-model', () => {
   })
 
   test('pure helpers: createInit, envError, admitFiles (size & fake-File), inheritedEnv, manageAction, draftKey, resetEnv, appendText', () => {
-    assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }), { profileId: 'p' })
+    assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }), { profileId: 'p', nodeId: 'local' })
     assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: true, envNodeId: 'remote', envCwd: ' /w ', model: '' }), { profileId: 'p', nodeId: 'remote', cwd: '/w' })
     assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: true, envNodeId: undefined, envCwd: '/abs', model: 'faux/m' }), { profileId: 'p', nodeId: 'local', cwd: '/abs', model: 'faux/m' })
+
+    // Standby tag and create init share resolveStandbyDefaultEnv (no leaking last conversation node).
+    const draftOff = { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }
+    assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'local' }), { nodeId: 'local' })
+    assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'code', cwd: '/root/code' }), { nodeId: 'code', cwd: '/root/code' })
+    assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'code' }, { nodeId: 'gpu-1', cwd: '/srv/repo' }), { nodeId: 'gpu-1', cwd: '/srv/repo' })
+    assert.deepEqual(resolveStandbyDefaultEnv(draftOff, { nodeId: 'code', cwd: '/root/code' }, { cwd: '/srv/repo' }), { nodeId: 'code', cwd: '/srv/repo' })
+    assert.deepEqual(resolveStandbyDefaultEnv({ envCustomized: true, envNodeId: 'gpu-2', envCwd: ' /repo ' }, { nodeId: 'code' }, { nodeId: 'gpu-1' }), { nodeId: 'gpu-2', cwd: '/repo' })
+    assert.deepEqual(buildStandbyCreateInit('assistant', draftOff, undefined, { nodeId: 'code' }), { profileId: 'assistant', nodeId: 'code' })
 
     assert.equal(standbyEnvError({ envCustomized: false, envNodeId: undefined, envCwd: undefined }, enT), null)
     assert.equal(standbyEnvError({ envCustomized: true, envNodeId: 'r', envCwd: '' }, enT), 'Enter the working directory on the target node (absolute path)')

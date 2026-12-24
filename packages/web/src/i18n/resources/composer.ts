@@ -153,6 +153,7 @@ export const composerMessages = defineMessages({
   'composer.env.lockedHint': ['Locked after the first message is sent', '首条消息发送后锁定'],
   'composer.env.errorRequired': ['Enter the working directory on the target node (absolute path)', '请填写目标节点上的工作目录（绝对路径）'],
   'composer.env.errorAbsolute': ['Working directory must be an absolute path (POSIX / or Windows drive letter)', '工作目录必须是绝对路径（POSIX / 或 Windows 盘符开头）'],
+  'composer.env.homeUnavailable': ['Could not resolve the home directory on {node}; select a working directory manually', '无法获取 {node} 的用户主目录，请手动选择工作目录'],
   'composer.env.subtitleTooltip': ['Agent: {profileLabel} · Node: {nodeId} · Working directory: {cwd}', '智能体：{profileLabel} · 节点：{nodeId} · 工作目录：{cwd}'],
   'composer.env.notSet': ['(not set)', '(未设置)'],
   'composer.env.nodeUnknownOption': ['{nodeId} (unknown)', '{nodeId}（未知）'],

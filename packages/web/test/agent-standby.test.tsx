@@ -71,7 +71,7 @@ describe('agent-standby', () => {
       const input = await waitForComposerEditor(document, '.agent-standby-pane .composer-textarea')
       act(() => { typeInto(input, '你好，Start new topic') })
       await act(async () => { pressEnter(input); pressEnter(input) })
-      assert.deepEqual(state.createCalls, [{ profileId: 'coder' }])
+      assert.deepEqual(state.createCalls, [{ profileId: 'coder', nodeId: 'local' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
       assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic' } }])
@@ -230,7 +230,7 @@ describe('agent-standby', () => {
     assert.ok(q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
     await typeAndSend(textarea(MAIN_LABEL), 'Default model发送')
     await waitForCondition(() => state.createCalls.length === 1)
-    assert.deepEqual(state.createCalls[0], { profileId: 'assistant' })
+    assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'local' })
     resetStandbyHarness(false)
 
     state.modelsOverride = { models: [], thinkingLevels: {} }
@@ -254,7 +254,7 @@ describe('agent-standby', () => {
     assert.ok(q('.agent-standby-pane .callout-warn') === null)
     await act(async () => { pressEnter(noDefIn) })
     await waitForCondition(() => noDefStore.getPrimaryTarget().kind === 'conversation')
-    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
+    assert.deepEqual([state.createCalls[0], state.patchCalls], [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }, [{ id: 9, body: { thinkingLevel: 'high' } }]])
     resetStandbyHarness(false)
 
     state.modelsOverride = TWO_MODELS
@@ -268,7 +268,7 @@ describe('agent-standby', () => {
     await typeAndSend(textarea(MAIN_LABEL), '单轮模型首发')
     await waitForCondition(() => state.submitCalls.length === 1 && state.patchCalls.length === 1)
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
-      { profileId: 'assistant', model: 'faux/glm-4.6' },
+      { profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' },
       [{ id: 9, body: { thinkingLevel: 'low' } }],
       { text: '单轮模型首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
     ])
