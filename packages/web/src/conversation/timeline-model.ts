@@ -79,7 +79,7 @@ export interface TurnFailureSegment {
   attempts: TurnFailureAttempt[]
 }
 export type AssistantSegment =
-  | { kind: 'text'; key: string; text: string }
+  | { kind: 'text'; key: string; text: string; interim?: true }
   | { kind: 'step-group'; key: string; stepCount: number; steps: FoldableStep[]; active?: boolean }
   | { kind: 'tool'; key: string; tool: ToolTrace }
   | TurnFailureSegment
@@ -588,6 +588,7 @@ interface RawSegment {
   tool?: ToolTrace
   responseDurationMs?: number
   live?: 'generation' | 'flat'
+  interim?: true
   failedAttempt?: true
 }
 
@@ -620,8 +621,8 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
       if (!seg.text) continue
       flush()
       const last = out.at(-1)
-      if (last?.kind === 'text') last.text += seg.text
-      else out.push({ kind: 'text', key: `text:${out.filter((item) => item.kind === 'text').length}`, text: seg.text })
+      if (last?.kind === 'text' && last.interim === seg.interim) last.text += seg.text
+      else out.push({ kind: 'text', key: `text:${out.filter((item) => item.kind === 'text').length}`, text: seg.text, ...(seg.interim ? { interim: true } : {}) })
       continue
     }
     const step: FoldableStep =
@@ -1067,6 +1068,9 @@ function appendAssistantEntry(
     const content = Array.isArray(msg.content) ? msg.content : undefined
     const emitter = createStepSteerEmitter(acc, externalSteps, resolvedSteers, toolViewByName, true)
     if (content) {
+      // A tool-use message can carry progress text on either side of the call.
+      const lastBlock = content.at(-1)
+      const interim = msg.stopReason === 'toolUse' || (isStringRecord(lastBlock) && (lastBlock.type === 'toolCall' || lastBlock.type === 'tool_use'))
       const responseMs = durationMs && durationMs > 0 && isEligibleProcessContent(content) ? durationMs : undefined
       let responseAttached = responseMs === undefined
       for (let bi = 0; bi < content.length; bi++) {
@@ -1080,7 +1084,7 @@ function appendAssistantEntry(
           acc.segments.push({ kind: 'thinking', key: `think:${key}`, text: thinking, ...(!responseAttached && responseMs !== undefined ? { responseDurationMs: responseMs } : {}), ...(failed ? { failedAttempt: true } : {}) })
           responseAttached = true
         } else if (b.type === 'text') {
-          if (typeof b.text === 'string' && b.text !== '') acc.segments.push({ kind: 'text', key: `text:${key}`, text: b.text, ...(failed ? { failedAttempt: true } : {}) })
+          if (typeof b.text === 'string' && b.text !== '') acc.segments.push({ kind: 'text', key: `text:${key}`, text: b.text, ...(interim ? { interim: true } : {}), ...(failed ? { failedAttempt: true } : {}) })
         } else if ((b.type === 'toolCall' || b.type === 'tool_use') && !failed) {
           const callId = typeof b.id === 'string' ? b.id : typeof b.callId === 'string' ? b.callId : undefined
           const toolKey = `tool:${callId ?? key}`
@@ -1187,6 +1191,7 @@ function mergeLiveIntoTurn(
   const persistedLastThinking = persisted.findLast((s): s is RawSegment => s.kind === 'thinking')?.text
   const persistedLastText = persisted.findLast((s): s is RawSegment => s.kind === 'text')?.text
   const genContent = live?.generation?.message?.content
+  const interim = genContent?.some((part) => part?.type === 'toolCall')
   const applicable = isLiveExternalTraceApplicable(acc, live, externalLive)
   const externalSteps = applicable && Array.isArray(externalLive.toolSteps) ? externalLive.toolSteps : []
   const resolvedSteers = applicable ? resolveSteeredAnchors(externalLive.steeredInputs, liveSteeredItems) : []
@@ -1210,7 +1215,7 @@ function mergeLiveIntoTurn(
       } else if (b?.type === 'text') {
         if (!b.text.trim()) continue
         sawGenText = true
-        if (!persisted.some((s) => s.kind === 'text' && s.text === b.text)) acc.segments.push({ kind: 'text', key: `text:live:${bi}`, text: b.text })
+        if (!persisted.some((s) => s.kind === 'text' && s.text === b.text)) acc.segments.push({ kind: 'text', key: `text:live:${bi}`, text: b.text, ...(interim ? { interim: true } : {}) })
       }
     }
   }
@@ -1238,7 +1243,7 @@ function mergeLiveIntoTurn(
     registerTurnTool(acc, tool)
   }
   if (!sawGenText && typeof live?.text === 'string' && live.text.trim() !== '' && !persistedLastText?.startsWith(live.text)) {
-    acc.segments.push({ kind: 'text', key: 'text:live', text: live.text })
+    acc.segments.push({ kind: 'text', key: 'text:live', text: live.text, ...(interim ? { interim: true } : {}) })
   }
 }
 

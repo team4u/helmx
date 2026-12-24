@@ -105,7 +105,7 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
 export type StandaloneTaskBatchKind = 'subagent' | 'swarm-dispatch'
 export type TurnRenderBlock =
   | Extract<AssistantSegment, { kind: 'failure' }>
-  | { readonly kind: 'text'; readonly key: string; readonly text: string; readonly segmentIndex: number }
+  | { readonly kind: 'text'; readonly key: string; readonly text: string; readonly segmentIndex: number; readonly interim?: true }
   | { readonly kind: 'step-group'; readonly key: string; readonly segment: Extract<AssistantSegment, { kind: 'step-group' }> }
   | { readonly kind: 'tool'; readonly key: string; readonly tool: ToolTrace }
   | { readonly kind: 'tool-batch'; readonly key: string; readonly batchKind: StandaloneTaskBatchKind; readonly tools: ReadonlyArray<ToolTrace>; readonly summary: ToolCollectionSummary }
@@ -131,7 +131,7 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
       batchKind = nextKind; batchTools.push(seg.tool); return
     }
     flush()
-    if (seg.kind === 'text') blocks.push({ kind: 'text', key: seg.key, text: seg.text, segmentIndex: i })
+    if (seg.kind === 'text') blocks.push({ ...seg, segmentIndex: i })
     else if (seg.kind === 'step-group') blocks.push({ kind: 'step-group', key: seg.key, segment: seg })
     else if (seg.kind === 'failure') blocks.push(seg)
     else blocks.push({ kind: 'tool', key: seg.key, tool: seg.tool })
@@ -172,7 +172,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
     !hasOpenProcess &&
     options.blocked !== true
   const answerStart = canPresentAnswer
-    ? blocks.findLastIndex((block) => block.kind !== 'text') + 1
+    ? blocks.findLastIndex((block) => block.kind !== 'text' || block.interim || !block.text.trim()) + 1
     : blocks.length
   const processBlocks = blocks.slice(0, answerStart)
   const answerBlocks = blocks.slice(answerStart).filter((block) => block.kind === 'text')

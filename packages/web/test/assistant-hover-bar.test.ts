@@ -116,6 +116,17 @@ test('执行过程总开关可以收起和重新展开', async () => {
     assert.equal(body.hidden, true)
   })
 
+  await withMountedRoot(renderTimelineTree(conv, entries.slice(0, 3)), async ({ host, rerender }) => {
+    const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+    assert.equal(body.hidden, false)
+    await actClick(host.querySelector('.msg-ai-process .helmx-timeline-row-body'))
+    await rerender(renderTimelineTree(conv, entries.slice(0, 3)))
+    assert.equal(body.hidden, true)
+    await actClick(host.querySelector('.msg-ai-process .helmx-timeline-row-body'))
+    await rerender(renderTimelineTree(conv, entries))
+    assert.equal(body.hidden, false)
+  })
+
   const liveConv = makeConv({ status: 'working' })
   await withMountedRoot(renderTimelineTree(liveConv, entries.slice(0, 2), { live: { conversationId: 1, text: '', tools: [{ callId: 'call-collapse', toolName: 'bash', status: 'running' }], updatedAt: 1 } }), async ({ host }) => {
     const toggle = host.querySelector<HTMLButtonElement>('.msg-ai-process .helmx-timeline-row-body')!
@@ -124,6 +135,22 @@ test('执行过程总开关可以收起和重新展开', async () => {
     await actClick(toggle)
     assert.equal(toggle.getAttribute('aria-expanded'), 'false')
     assert.equal(body.hidden, true)
+  })
+})
+
+test('等待处理只影响尾回合，历史回复保留正文和折叠状态', async () => {
+  const entries = [
+    makeUserEntry('第一问', { id: 1 }), makeAssistantEntry('历史结论', { id: 2 }),
+    makeUserEntry('第二问', { id: 3 }), makeAssistantEntry('等待确认', { id: 4 }),
+  ]
+  const conv = makeConv({ status: 'blocked', pendingAskCount: 1 })
+  await withMountedRoot(renderTimelineTree(conv, entries), async ({ host, rerender }) => {
+    const [history, current] = host.querySelectorAll('.msg-ai-block')
+    assert.match(history!.textContent!, /历史结论/)
+    assert.ok(!history!.querySelector('.msg-ai-process'))
+    assert.match(current!.querySelector('.msg-ai-process-body')!.textContent!, /等待确认/)
+    await rerender(renderTimelineTree({ ...conv, status: 'idle', pendingAskCount: 0 }, entries))
+    assert.ok(!current!.querySelector('.msg-ai-process'))
   })
 })
 

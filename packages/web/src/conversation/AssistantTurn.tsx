@@ -93,7 +93,8 @@ function AssistantTurnContent({
     return -1
   }, [turn.segments])
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
-  const isBlocked = conversation.status === 'blocked' || hasPendingAsk
+  const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
+  const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked }), [turn, isBlocked])
   const renderBlocks = useMemo(() => [...presentation.processBlocks, ...presentation.answerBlocks], [presentation])
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
@@ -101,7 +102,7 @@ function AssistantTurnContent({
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
-  const liveTrackActive = turn.live || ((isTrailingTurn ?? isLatestTurn) && isBlocked)
+  const liveTrackActive = turn.live || isBlocked
   const needsLiveClock =
     liveTrackActive &&
     (isBlocked
@@ -110,7 +111,7 @@ function AssistantTurnContent({
   const liveNowMs = useSharedNowMs(needsLiveClock)
   const liveTiming = liveTrackActive ? resolveConversationTiming(conversation, liveNowMs) : undefined
 
-  const isGenerating = isAssistantTurnBusy(turn, conversation, { isLatestTurn })
+  const isGenerating = isAssistantTurnBusy(turn, conversation, { isLatestTurn: isCurrentTurn })
   const hasBgActivity = !isGenerating && isAssistantTurnBusy(turn, conversation, { activeToolCallIds })
 
   const timeMs = turn.settledAt ?? turn.startedAt
@@ -143,14 +144,15 @@ function AssistantTurnContent({
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t) : ''
   const modelShort = turn.model ? assistantModelShortLabel(turn.model) : ''
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
-  const liveStatus = liveTrackActive && isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
+  const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const hasLiveProgress = liveStatus !== undefined
   const liveGroup = useMemo(() => hasLiveProgress
     ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
       ?? renderBlocks.findLast((block) => block.kind === 'step-group')
     : undefined, [hasLiveProgress, renderBlocks])
   const processBodyId = useId()
-  const defaultProcessOpen = turn.live || presentation.hasOpenProcess || presentation.answerState === 'interrupted' || activeFailure !== undefined
+  const defaultProcessOpen = turn.live || presentation.hasOpenProcess || activeFailure !== undefined ||
+    (turn.isFinalChunk !== false && presentation.answerState !== 'complete')
   const [processOverride, setProcessOverride] = useState<boolean | null>(null)
   useEffect(() => { setProcessOverride(null) }, [turn.key])
   useEffect(() => {

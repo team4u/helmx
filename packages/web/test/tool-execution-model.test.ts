@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import type { ConversationEntry } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { buildTimelineItems, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from '../src/conversation/timeline-model.js'
 import {
@@ -102,6 +103,28 @@ test('presentAssistantTurn separates process text and final answer while preserv
   assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).answerBlocks, [])
   assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).answerBlocks, [])
   assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).answerBlocks, [])
+})
+
+test('工具调用后的同条进度和下一条最终回答各自保留，复制只取结论', () => {
+  const entries: ConversationEntry[] = [
+    { id: 1, kind: 'helmx.input', data: { text: '检查项目', origin: 'human' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'c', name: 'bash', arguments: {} }, { type: 'text', text: '正在检查' },
+    ] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'bash', content: 'ok' }] },
+  ]
+  const view = () => presentAssistantTurn(buildTimelineItems(entries).find((item) => item.kind === 'assistant')!)
+  assert.equal(view().answerState, 'empty')
+  const live = buildTimelineItems(entries.slice(0, 1), { live: {
+    conversationId: 1, text: '正在检查', updatedAt: 1, tools: [],
+    generation: { taskId: 1, attempt: 1, message: { content: [
+      { type: 'toolCall', name: 'bash' }, { type: 'text', text: '正在检查' },
+    ] } },
+  } }).find((item) => item.kind === 'assistant')!
+  assert.equal(presentAssistantTurn(live).answerState, 'empty')
+  entries.push({ id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '通过' }] }] })
+  assert.deepEqual(view().answerBlocks.map((block) => block.text), ['通过'])
+  assert.deepEqual(view().processBlocks.map((block) => block.kind === 'text' ? block.text : block.kind), ['step-group', '正在检查'])
 })
 
 test('presentAssistantTurn keeps tool-stage text in the process when retry is aborted before any new content', () => {
