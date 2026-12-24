@@ -11,7 +11,7 @@ import type { HelmxIconName, ScreenTabMetaUpdate, TabStripItem } from '@helmx/ui
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import {
   activeRightStageFrame, canPromoteRightFrame, DEFAULT_WORKBENCH_TAB, normalizeWorkbenchTab,
-  resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageState,
+  rightStageFrameKey, type RightStageState,
 } from '../lib/right-stage-model.js'
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
@@ -97,23 +97,11 @@ function formatLineRangeSuffix(startLine?: number, endLine?: number): string {
   return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > startLine ? `:${startLine}-${endLine}` : `:${startLine}`
 }
 
-export function resolveEffectiveRightWorkbenchConvId({
-  frame, primaryConversationId, rightLocked = false, lockedWorkbenchConversationId,
-}: {
-  readonly frame: RightStageFrame | undefined; readonly primaryConversationId: number | undefined
-  readonly rightLocked?: boolean; readonly lockedWorkbenchConversationId?: number
-}): number | undefined {
-  if (frame === undefined) return rightLocked && lockedWorkbenchConversationId !== undefined ? lockedWorkbenchConversationId : primaryConversationId
-  if (frame.kind === 'workbench') return frame.conversationId ?? (rightLocked && lockedWorkbenchConversationId !== undefined ? lockedWorkbenchConversationId : primaryConversationId)
-  return resolveRightWorkbenchConversationId(frame, primaryConversationId)
-}
-
 export function resolveRightFrameLabel({
-  frame, conversations, activeConversationDetailTitle, primaryConversationId, rightLocked = false,
-  lockedWorkbenchConversationId, artifactNames, groupedUi, locale, t,
+  frame, conversations, activeConversationDetailTitle, primaryConversationId, artifactNames, groupedUi, locale, t,
 }: {
   frame: RightStageFrame; conversations: ReadonlyArray<ConversationSummary>; activeConversationDetailTitle?: string
-  primaryConversationId?: number; rightLocked?: boolean; lockedWorkbenchConversationId?: number
+  primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>; dirtyTabKeys?: ReadonlySet<string>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>; locale: HelmxLocale; t: WebMessageTranslator
 }): string {
@@ -127,8 +115,7 @@ export function resolveRightFrameLabel({
     const meta = resolveRightWorkbenchTabMeta(normalized, groupedUi)
     const baseLabel = meta.spec !== undefined ? resolveLocalizedText(meta.spec.label, locale)
       : normalized === DEFAULT_WORKBENCH_TAB ? t('conv.workbench.artifactsTab') : t('common.workbench')
-    const effectiveConvId = frame.conversationId ?? (rightLocked ? lockedWorkbenchConversationId : undefined)
-    return effectiveConvId !== undefined && effectiveConvId !== primaryConversationId ? `#${effectiveConvId} · ${baseLabel}` : baseLabel
+    return frame.conversationId !== undefined && frame.conversationId !== primaryConversationId ? `#${frame.conversationId} · ${baseLabel}` : baseLabel
   }
   if (frame.kind === 'file') {
     const clean = frame.path.trim()
@@ -173,11 +160,10 @@ export const resolveRightFrameSwapTooltip = (eligibility: RightFrameSwapEligibil
   eligibility.eligible ? t('conv.rightStage.swapWithPrimary') : t(eligibility.reason === 'dirty' ? 'conv.rightStage.swapWithPrimaryDirty' : 'conv.rightStage.swapWithPrimaryUnsupported')
 
 export function buildRightStageTabStripItems({
-  rightStage, conversations, background, activeConversationDetailTitle, primaryConversationId, rightLocked = false,
-  lockedWorkbenchConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, locale, t,
+  rightStage, conversations, background, activeConversationDetailTitle, primaryConversationId, artifactNames, dirtyTabKeys, dynamicMetaByKey, groupedUi, locale, t,
 }: {
   rightStage: RightStageState; conversations: ReadonlyArray<ConversationSummary>; background?: ConversationBackgroundIndex
-  activeConversationDetailTitle?: string; primaryConversationId?: number; rightLocked?: boolean; lockedWorkbenchConversationId?: number
+  activeConversationDetailTitle?: string; primaryConversationId?: number
   artifactNames?: ReadonlyMap<string, string>; dirtyTabKeys?: ReadonlySet<string>; dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>; locale: HelmxLocale; t: WebMessageTranslator
 }): TabStripItem[] {
@@ -187,7 +173,7 @@ export function buildRightStageTabStripItems({
     const dynamicMeta = frame.kind === 'screen' ? dynamicMetaByKey?.get(key) : undefined
     const baseLabel = resolveRightFrameLabel({
       frame, conversations, activeConversationDetailTitle: isActive ? activeConversationDetailTitle : undefined,
-      primaryConversationId, rightLocked, lockedWorkbenchConversationId, artifactNames, groupedUi, locale, t,
+      primaryConversationId, artifactNames, groupedUi, locale, t,
     })
     const label = dynamicMeta?.title?.trim() || baseLabel
     const status = frame.kind === 'conversation'

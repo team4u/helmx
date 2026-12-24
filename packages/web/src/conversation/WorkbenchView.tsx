@@ -7,9 +7,8 @@ import { artifactsApi } from '../lib/api.js'
 import { formatBytes, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationDetail, useConversationSummary,
-  useConversations, usePrimaryTarget, useSseConnected, useStoreActions,
+  useConversations, useSseConnected, useStoreActions,
 } from '../lib/store-context.js'
-import type { WorkbenchParamsState } from '../lib/store/types.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { isArtifactLineageAuthorized } from './composer-drag-drop.js'
 import { dispatchComposerInsert, type ComposerInsertAttachment } from './conversation-stores.js'
@@ -125,8 +124,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
   const conversations = useConversations()
-  const primaryTarget = usePrimaryTarget()
-  const parentConversationId = summary?.parentConversationId
+  const parentConversationId = (summary ?? detail)?.parentConversationId
   const parentArtifactsRaw = useConversationArtifacts(parentConversationId)
   const parentSummary = useConversationSummary(parentConversationId)
   const allArtifactsMap = useSyncExternalStore(
@@ -149,7 +147,6 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const subtaskGroups = useMemo(() => collectRelatedSubtaskArtifacts({ rootConversationId: conversationId, conversations, artifactsByConversation: allArtifactsMap }), [conversationId, conversations, allArtifactsMap])
   const parentArtifacts = useMemo(() => (Array.isArray(parentArtifactsRaw) ? parentArtifactsRaw : []), [parentArtifactsRaw])
   const hasRelatedArtifacts = parentArtifacts.length > 0 || subtaskGroups.length > 0
-  const targetConvId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : conversationId
 
   const handlePreview = (artifact: PublicArtifactMetadata, sourceConvId: number, event: PreviewModifiers) => {
     const group = sourceConvId === conversationId
@@ -165,15 +162,15 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       .finally(() => setDownloadingId((cur) => (cur === artifact.id ? null : cur)))
   }
   const handleReference = (artifact: PublicArtifactMetadata, sourceConvId: number) => {
-    const authorized = isArtifactLineageAuthorized(conversations, targetConvId, sourceConvId)
+    const authorized = isArtifactLineageAuthorized(conversations, conversationId, sourceConvId)
     const delivered = dispatchComposerInsert({
-      conversationId: targetConvId,
+      conversationId,
       ...(authorized
         ? { attachments: [{ artifactId: artifact.id, name: artifact.name, mimeType: artifact.mimeType, size: artifact.size, sourceConversationId: sourceConvId }] }
         : { insertText: buildArtifactTextReference(artifact.id, artifact.name) }),
       focus: true,
     })
-    if (!delivered) openTarget({ kind: 'conversation', conversationId: targetConvId })
+    if (!delivered) openTarget({ kind: 'conversation', conversationId })
     pushNotice({ type: 'notification', level: 'success', title: t('conv.preview.referencedNotice') })
   }
 
@@ -284,29 +281,31 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   )
 }
 
-function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, isTabActive, fullBleed, label, onDirtyChange }: {
+function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, active, fullBleed, label, onDirtyChange }: {
   tab: WorkbenchTab; conversationId: number; conversation: ConversationSummary | undefined
-  params: Readonly<Record<string, unknown>> | undefined; isTabActive: boolean; fullBleed: boolean; label: string
-  onDirtyChange?: (tabId: string, dirty: boolean) => void
+  params: Readonly<Record<string, string>> | undefined; active: boolean; fullBleed: boolean; label: string
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const paneRef = useRef<HTMLDivElement | null>(null)
   const conversations = useConversations()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const handleDirtyChange = useCallback((dirty: boolean) => onDirtyChange?.(tab.id, dirty), [onDirtyChange, tab.id])
   const slotProps = useMemo(() => (conversation === undefined && params === undefined && onDirtyChange === undefined ? undefined : {
     ...(conversation !== undefined ? { conversation } : {}),
     ...(params !== undefined ? { params } : {}),
-    ...(onDirtyChange !== undefined ? { onDirtyChange: handleDirtyChange } : {}),
-  }), [conversation, params, onDirtyChange, handleDirtyChange])
+    ...(onDirtyChange !== undefined ? { onDirtyChange } : {}),
+  }), [conversation, params, onDirtyChange])
 
   useEffect(() => {
     const el = paneRef.current
-    if (el === null) return
+    if (!active || el === null) return
     const onInsert = (event: Event) => {
       const detail = (event as CustomEvent<WorkbenchComposerInsertDetail | undefined>).detail
       if (!detail || typeof detail !== 'object' || (detail.conversationId !== undefined && detail.conversationId !== conversationId)) return
-      const authorized = detail.attachments?.filter((a) => a.sourceConversationId === undefined || isArtifactLineageAuthorized(conversations, conversationId, a.sourceConversationId))
+      const authorized = detail.attachments?.flatMap((attachment) => {
+        const sourceConversationId = attachment.sourceConversationId ?? conversationId
+        return isArtifactLineageAuthorized(conversations, conversationId, sourceConversationId) ? [{ ...attachment, sourceConversationId }] : []
+      })
       event.preventDefault()
       const delivered = dispatchComposerInsert({
         conversationId,
@@ -329,57 +328,29 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, isT
     el.addEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, onInsert)
     el.addEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, onLocate)
     return () => { el.removeEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, onInsert); el.removeEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, onLocate) }
-  }, [conversationId, conversations, openTarget, pushNotice, t])
+  }, [active, conversationId, conversations, openTarget, pushNotice, t])
 
   return (
-    <div ref={paneRef} className={`workbench-plugin-body${fullBleed ? ' is-full-bleed' : ''}`} hidden={!isTabActive} style={isTabActive ? undefined : { display: 'none' }}>
+    <div ref={paneRef} className={`workbench-plugin-body${fullBleed ? ' is-full-bleed' : ''}`}>
       <PluginUiView pluginId={tab.pluginId!} spec={tab.spec!} conversationId={conversationId} label={label} slotProps={slotProps} />
     </div>
   )
 }
 
 export interface WorkbenchSurfaceBodyProps {
-  conversationId: number | undefined; conversation: ConversationSummary | undefined; activeTab: string
-  tabs: ReadonlyArray<WorkbenchTab>; params?: WorkbenchParamsState | null; showFooter?: boolean
+  conversationId: number; conversation: ConversationSummary | undefined; activeTab: string
+  tabs: ReadonlyArray<WorkbenchTab>; params?: Readonly<Record<string, string>>; showFooter?: boolean
   onResetInvalidTab?: (validTab: string) => void; onDirtyChange?: (dirty: boolean) => void; active?: boolean
 }
 
 export function WorkbenchSurfaceBody({
-  conversationId, conversation, activeTab: currentTab, tabs, params = null, showFooter = true, onResetInvalidTab, onDirtyChange, active = true,
+  conversationId, conversation, activeTab: currentTab, tabs, params, showFooter = true, onResetInvalidTab, onDirtyChange, active = true,
 }: WorkbenchSurfaceBodyProps) {
   const sseConnected = useSseConnected()
   const { t } = useWebLocale()
-  const dirtyTabsRef = useRef<Map<string, boolean>>(new Map())
-  const onDirtyChangeRef = useRef(onDirtyChange); onDirtyChangeRef.current = onDirtyChange
-  const lastConvIdRef = useRef(conversationId)
-  if (lastConvIdRef.current !== conversationId) { lastConvIdRef.current = conversationId; dirtyTabsRef.current.clear() }
-  const handlePanelDirtyChange = useCallback((tabId: string, dirty: boolean) => {
-    if (dirty) dirtyTabsRef.current.set(tabId, true); else dirtyTabsRef.current.delete(tabId)
-    onDirtyChangeRef.current?.(dirtyTabsRef.current.size > 0)
-  }, [])
-  useEffect(() => { onDirtyChangeRef.current?.(dirtyTabsRef.current.size > 0) }, [conversationId])
-
   const effectiveTab = resolveActiveWorkbenchTab(currentTab, tabs)
-  const activePanel = tabs.find((tab) => tab.id === effectiveTab && tab.pluginId !== undefined)
+  const activePanel = tabs.find((tab) => tab.id === effectiveTab && tab.pluginId !== undefined && tab.spec !== undefined)
   const footerParts = buildWorkbenchFooter(tabs)
-
-  const [visitedState, setVisitedState] = useState<{ conversationId: number | undefined; tabIds: string[] }>(() => ({
-    conversationId, tabIds: activePanel !== undefined ? [activePanel.id] : [],
-  }))
-  const visitedTabIds = useMemo(() => {
-    const base = visitedState.conversationId === conversationId ? visitedState.tabIds : []
-    return activePanel !== undefined && !base.includes(activePanel.id) ? [...base, activePanel.id] : base
-  }, [visitedState, conversationId, activePanel])
-
-  useEffect(() => {
-    setVisitedState((prev) => {
-      if (prev.conversationId !== conversationId) return { conversationId, tabIds: activePanel !== undefined ? [activePanel.id] : [] }
-      if (activePanel !== undefined && !prev.tabIds.includes(activePanel.id)) return { conversationId, tabIds: [...prev.tabIds, activePanel.id] }
-      return prev
-    })
-  }, [conversationId, activePanel])
-
-  const mountedPluginTabs = useMemo(() => tabs.filter((tab) => tab.pluginId !== undefined && tab.spec !== undefined && visitedTabIds.includes(tab.id)), [tabs, visitedTabIds])
 
   useEffect(() => {
     if (active && sseConnected && conversation !== undefined && effectiveTab !== currentTab) onResetInvalidTab?.(effectiveTab)
@@ -388,26 +359,19 @@ export function WorkbenchSurfaceBody({
   return (
     <div className="workbench-surface-container">
       <div className={`workbench-body${(activePanel?.spec?.layout ?? 'padded') === 'full-bleed' ? ' is-full-bleed' : ''}`} tabIndex={0} role="region" aria-label={activePanel?.label ?? t('conv.workbench.artifactsTab')}>
-        {conversationId === undefined ? (
-          <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
-        ) : (
-          <>
-            {effectiveTab === 'artifacts' ? <ArtifactsTab key={conversationId} conversationId={conversationId} /> : activePanel === undefined ? <EmptyState compact title={t('conv.workbench.tabUnavailable')} /> : null}
-            {mountedPluginTabs.map((tab) => (
-              <WorkbenchPluginTabPane
-                key={`${conversationId}:${tab.id}`}
-                tab={tab}
-                conversationId={conversationId}
-                conversation={conversation}
-                params={params !== null && params.tab === tab.id && (params.conversationId === undefined || params.conversationId === conversationId) ? params.params : undefined}
-                isTabActive={tab.id === effectiveTab}
-                fullBleed={tab.spec?.layout === 'full-bleed'}
-                label={t('conv.workbench.panelLabel', { label: tab.label })}
-                onDirtyChange={onDirtyChange !== undefined ? handlePanelDirtyChange : undefined}
-              />
-            ))}
-          </>
-        )}
+        {effectiveTab === 'artifacts' ? <ArtifactsTab key={conversationId} conversationId={conversationId} /> : activePanel !== undefined ? (
+          <WorkbenchPluginTabPane
+            key={`${conversationId}:${activePanel.id}`}
+            tab={activePanel}
+            conversationId={conversationId}
+            conversation={conversation}
+            params={effectiveTab === currentTab ? params : undefined}
+            active={active}
+            fullBleed={activePanel.spec?.layout === 'full-bleed'}
+            label={t('conv.workbench.panelLabel', { label: activePanel.label })}
+            onDirtyChange={onDirtyChange}
+          />
+        ) : <EmptyState compact title={t('conv.workbench.tabUnavailable')} />}
       </div>
       {showFooter && footerParts.length > 0 ? (
         <div className="workbench-footer">{footerParts.map((part) => <Badge key={part} tone="neutral">{part}</Badge>)}</div>

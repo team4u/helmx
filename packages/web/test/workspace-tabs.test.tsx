@@ -1581,7 +1581,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     reStore.actions.openRightConversation(2)
     reStore.actions.openFilePreview({ conversationId: 1, path: 'README.md', mode: 'preview' })
     reStore.actions.reorderRightTab('file:1:README.md', 0)
-    assert.deepEqual([reStore.getNavSlice().rightStage.tabs.map(rightStageFrameKey), reStore.getNavSlice().rightStage.previewKey], [['file:1:README.md', 'wb:primary:artifacts', 'c:2'], 'file:1:README.md'])
+    assert.deepEqual([reStore.getNavSlice().rightStage.tabs.map(rightStageFrameKey), reStore.getNavSlice().rightStage.previewKey], [['file:1:README.md', 'wb:1:artifacts', 'c:2'], 'file:1:README.md'])
   })
 
   test('pruneMissing (live + cold-boot hydration) and deleted profile pruning with dirty/error protection', () => {
