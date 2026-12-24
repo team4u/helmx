@@ -133,10 +133,29 @@ export interface ScopedFsRemoveDirOptions extends ScopedFsRemoveFileOptions {
   recursive?: boolean
 }
 
+export interface ScopedWatchTarget {
+  /** Relative to rootPath. Use the empty string for the root itself. */
+  path: string
+  recursive?: boolean
+  exclude?: { hidden?: boolean; names?: readonly string[] }
+}
+
+/** Hints only. A directory invalidates its subtree. Reconcile after overflow. */
+export type ScopedFileChange =
+  | { kind: 'paths'; paths: readonly string[] }
+  | { kind: 'overflow' }
+  | { kind: 'failed'; error: { code: string; message: string } }
+
+export interface ScopedFileWatcher {
+  readonly mode: 'native' | 'polling'
+  stop(): Promise<void>
+}
+
 export interface ScopedNodeFs {
   readonly nodeId: string
   readonly rootPath: string
   canonicalRoot(signal?: AbortSignal): Promise<string>
+  watch(target: ScopedWatchTarget, onChange: (change: ScopedFileChange) => void, signal?: AbortSignal): Promise<ScopedFileWatcher>
   stat(relPath: string, signal?: AbortSignal): Promise<ScopedFsStat>
   readText(relPath: string, opts?: ScopedFsReadTextOptions): Promise<ScopedFsReadTextResult>
   readTextTail(relPath: string, opts?: ScopedFsReadTextTailOptions): Promise<ScopedFsReadTextTailResult>
