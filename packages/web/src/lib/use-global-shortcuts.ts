@@ -93,9 +93,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const rightOpen = store.getRightOpen()
       const rightMaximized = store.getRightMaximized()
       const scope = focusedPaneShortcutScope(store)
-      // Window chrome and read-only previews must never operate on a pane underneath them.
+      // Window controls must never operate on a pane underneath them.
       if (event.key === 'Escape' || isAltCloseTabKey(event)) {
-        const frame = targetEl?.closest('.helmx-modal-floating-frame, .helmx-modal-mini-frame, .helmx-modal-peek-frame')
+        const frame = targetEl?.closest('.helmx-modal-floating-frame')
         if (frame && (!scope || frame.querySelector('.workspace-pane-slot')?.getAttribute('data-pane-id') !== scope.id)) {
           store.navActions.clearEscAbortPrompt()
           return

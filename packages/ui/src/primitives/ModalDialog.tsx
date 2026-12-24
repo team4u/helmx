@@ -64,13 +64,9 @@ export interface ModalDialogProps {
   /** Allow a dockable window to be parked beside the main stage. Defaults to true. */
   allowDock?: boolean
   allowMinimize?: boolean
-  /** Disable shelf hover when the minimized body has no read-only representation. */
-  allowPeek?: boolean
   defaultWindowMode?: ModalWindowRestoreMode
   onWindowActivate?: () => void
   onWindowModeChange?: (mode: ModalWindowMode) => void
-  /** Enables compact mode in the floating title bar. Shelf previews reuse the same read-only summary. */
-  miniContent?: ReactNode
   flushBody?: boolean
   headerActions?: ReactNode
   toolbar?: ReactNode
@@ -233,7 +229,7 @@ function modalBackdropClass(fullscreen: boolean, fullscreenOnMobile?: boolean, c
 }
 
 function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenOnMobile, dockWidthCss, overlayClassName, rect, children }: {
-  mode: ModalWindowMode | 'peek'
+  mode: ModalWindowMode
   hidden: boolean
   isEffectiveFullscreen: boolean
   fullscreenOnMobile?: boolean
@@ -255,8 +251,7 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenO
   return (
     <div
       data-plugin-id={pluginScopeId}
-      data-window-mode={mode === 'peek' ? 'minimized' : mode}
-      data-window-surface={mode}
+      data-window-mode={mode}
       className={wrapperClass}
       style={wrapperStyle}
       hidden={hidden || undefined}
@@ -269,7 +264,6 @@ function DockableFrameWrapper({ mode, hidden, isEffectiveFullscreen, fullscreenO
 }
 
 // The frame owns window geometry even when a consumer styles its centered dialog size.
-const FIT_COMPACT_FRAME: CSSProperties = { width: '100%', height: 'auto', maxWidth: 'none', maxHeight: '100%' }
 const FIT_WINDOW_FRAME: CSSProperties = { width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none' }
 
 const RESIZE_EDGES = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const
@@ -303,13 +297,12 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const [insideRightStage, setInsideRightStage] = useState(false)
 
   const {
-    open, onClose, title, windowTitle, icon, size = 'md', allowDock = true, allowMinimize = true, allowPeek = true,
+    open, onClose, title, windowTitle, icon, size = 'md', allowDock = true, allowMinimize = true,
     defaultWindowMode = 'modal', onWindowModeChange, closeDisabled = false, closeLabel = t(uiCopy.close),
-    inline, closeWatcher, overlayClassName, miniContent,
+    inline, closeWatcher, overlayClassName,
   } = props
-  const hasMiniContent = hasRenderable(miniContent)
   const resolvedTitleText = (windowTitle?.trim() || extractModalWindowTitleText(title)).trim()
-  const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, allowPeek, windowSize: size, hasMiniContent }
+  const windowMeta = { title, statusTone: props.windowStatusTone, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock, allowMinimize, windowSize: size }
   const optionsRef = useRef({ windowMeta, defaultWindowMode })
   optionsRef.current = { windowMeta, defaultWindowMode }
   const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode === 'fullscreen' ? 'fullscreen' : 'modal')
@@ -343,7 +336,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       const inRightPane = Boolean(anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'))
       registry.updateMeta(windowId, { ...optionsRef.current.windowMeta, allowDock: allowDock && !inRightPane })
     }
-  }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, allowPeek, hasMiniContent, size])
+  }, [open, registry, windowId, title, resolvedTitleText, icon, props.windowStatusTone, closeDisabled, onClose, allowDock, allowMinimize, size])
 
   const entry = snap.entries.find((e) => e.id === windowId)
   const canDock = allowDock && registry !== null && snap.canDock && !insideRightStage
@@ -353,19 +346,16 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const initialMode = savedWindow.current?.mode ?? defaultWindowMode
   const rawMode = entry?.mode ?? (registry === null ? fallbackMode : initialMode)
   const effectiveMode = rawMode === 'docked' && !canDock ? nonDock
-    : (rawMode === 'floating' || rawMode === 'mini') && !canFloat ? nonDock
-      : rawMode === 'mini' && !hasMiniContent ? 'floating' : rawMode
+    : rawMode === 'floating' && !canFloat ? nonDock : rawMode
   const isModalSurface = effectiveMode === 'modal' || effectiveMode === 'fullscreen'
   const isDocked = effectiveMode === 'docked'
   const isMinimized = effectiveMode === 'minimized'
   const isFloating = effectiveMode === 'floating'
-  const isMini = effectiveMode === 'mini'
-  const peek = isMinimized && snap.peek?.id === windowId ? snap.peek : null
-  const hidden = (snap.floatingWindowsHidden && (isFloating || isMini)) || (isMinimized && peek === null)
+  const hidden = isMinimized || (snap.floatingWindowsHidden && isFloating)
   const isEffectiveFullscreen = isModalSurface && (effectiveMode === 'fullscreen' || size === 'fullscreen')
   const geometry = useModalWindowGeometry({
-    mode: !open || hidden ? null : isFloating ? 'floating' : isMini ? 'mini' : peek ? 'peek' : null,
-    registry, entry, anchor: peek?.anchor, closeDisabled, hasShelf: snap.minimizedEntries.length > 0,
+    enabled: open && isFloating && !hidden,
+    registry, entry, closeDisabled, hasShelf: snap.minimizedEntries.length > 0,
     onMinimize: () => requestMode('minimized'),
   })
 
@@ -386,7 +376,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
 
   useIsomorphicLayoutEffect(() => {
     if (!open) scrollPositions.current.clear()
-    if (!open || hidden || isMini || (peek && hasMiniContent)) return
+    if (!open || hidden) return
     const container = contentRef.current
     for (const [el, pos] of scrollPositions.current) {
       if (!container?.contains(el)) scrollPositions.current.delete(el)
@@ -395,7 +385,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
         if (el.scrollLeft !== pos.left) el.scrollLeft = pos.left
       }
     }
-  }, [open, hidden, effectiveMode, peek, hasMiniContent])
+  }, [open, hidden, effectiveMode])
 
   const minimizeFromFocus = useRef(false)
   const prevMode = useRef(effectiveMode)
@@ -447,20 +437,15 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     else requestMode(maximized ? 'modal' : 'fullscreen')
   }
   const titleLabel = props['aria-label'] || resolvedTitleText || t(uiCopy.restoreWindow)
-  const expandLabel = `${t(uiCopy.expandWindow)}: ${titleLabel}`
-  const minimizeButton = (size: 'sm' | 'xs') => (
-    <IconButton icon="minus" size={size} label={t(uiCopy.minimizeWindow)} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={() => requestMode('minimized')} />
+  const minimizeButton = () => (
+    <IconButton icon="minus" size="sm" label={t(uiCopy.minimizeWindow)} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={() => requestMode('minimized')} />
   )
-  const closeButton = (size: 'sm' | 'xs') => (
-    <IconButton icon="x" size={size} label={closeLabel} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={onClose} />
+  const closeButton = () => (
+    <IconButton icon="x" size="sm" label={closeLabel} disabled={closeDisabled} onMouseDown={preserveFocus} onClick={onClose} />
   )
   const windowControls = canMinimize || canDock || showFullscreenToggle ? (
     <span className="helmx-modal-window-controls">
-      {isFloating && hasMiniContent && (
-        <IconButton icon="picture-in-picture-2" size="sm" label={t(uiCopy.compactWindow)} disabled={closeDisabled}
-          onMouseDown={keepPointerFocus} onClick={() => requestMode('mini')} />
-      )}
-      {canMinimize && minimizeButton('sm')}
+      {canMinimize && minimizeButton()}
       {canDock && (
         <IconButton icon="panel-right" size="sm" variant={isDocked ? 'secondary' : 'ghost'} aria-pressed={isDocked}
           label={isDocked ? t(uiCopy.undockToModal) : t(uiCopy.dockToSide)} disabled={closeDisabled}
@@ -480,31 +465,13 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const contentSizeClass = isDocked ? 'helmx-modal-docked' : isEffectiveFullscreen ? 'helmx-modal-fullscreen' : SIZE_CLASS[size]
   const contentProps = modalContentProps(props, contentSizeClass, contentRef, isModalSurface)
   const className = contentProps.className
-  const useCompactBody = isMini || (peek !== null && hasMiniContent)
   const shell = (
     <>
-      {(isMini || peek) && (
-        <div className="helmx-modal-compact-header" data-mini-drag={isMini || undefined}>
-          <span className="truncate">{titleLabel}</span>
-          <span className="helmx-modal-window-controls">
-            {isMini && minimizeButton('xs')}
-            {closeButton('xs')}
-          </span>
-        </div>
-      )}
-      <Activity mode={hidden || useCompactBody ? 'hidden' : 'visible'}>
-        <div className="helmx-modal-main-content" inert={peek !== null || undefined}>
-          <ModalDialogShell props={props} closeLabel={closeLabel} windowControls={windowControls} closeNode={closeButton('sm')} />
+      <Activity mode={hidden ? 'hidden' : 'visible'}>
+        <div className="helmx-modal-main-content">
+          <ModalDialogShell props={props} closeLabel={closeLabel} windowControls={windowControls} closeNode={closeButton()} />
         </div>
       </Activity>
-      {useCompactBody && <div className="helmx-modal-compact-body" inert>{miniContent}</div>}
-      {(isMini || peek) && (
-        <button type="button" data-mini-drag={isMini || undefined} className="helmx-modal-preview-open" disabled={closeDisabled} aria-label={expandLabel} title={t(uiCopy.expandWindow)}
-          onMouseDown={keepPointerFocus} onClick={(event) => {
-            const dragged = geometry.consumeDragClick()
-            if (peek || event.detail === 0 || !dragged) requestMode('floating')
-          }} />
-      )}
       {isFloating && !maximized && RESIZE_EDGES.map((edge) => <div key={edge} data-window-resize={edge} aria-hidden="true" />)}
     </>
   )
@@ -515,7 +482,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
       <Dialog open={open} modal={false} overlayActive={open && isModalSurface} inline={inline} closeWatcher={closeWatcher}
         onOpenChange={(isOpen) => { if (!isOpen && isModalSurface && !closeDisabled) onClose() }}>
         {open && <DialogPortal inline={inline}>
-          <DockableFrameWrapper mode={peek ? 'peek' : effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
+          <DockableFrameWrapper mode={effectiveMode} hidden={hidden} isEffectiveFullscreen={isEffectiveFullscreen} rect={geometry.rect}
             fullscreenOnMobile={props.fullscreenOnMobile} dockWidthCss={formatModalDockWidthCss(snap.dockRatio)} overlayClassName={overlayClassName}>
             <div className="helmx-modal-event-scope"
               onFocusCapture={isFloating ? props.onWindowActivate : undefined}
@@ -527,7 +494,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                 }
               }}
               onScrollCapture={(event) => {
-                if (hidden || useCompactBody || !(event.target instanceof HTMLElement) || !shellHost?.contains(event.target)) return
+                if (hidden || !(event.target instanceof HTMLElement) || !shellHost?.contains(event.target)) return
                 const el = event.target
                 for (const tracked of scrollPositions.current.keys()) {
                   if (!shellHost.contains(tracked)) scrollPositions.current.delete(tracked)
@@ -539,8 +506,6 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                 contentProps.onKeyDown?.(event)
                 if (!event.defaultPrevented) handleModalTabKeyDown(event)
               }}
-              onMouseDown={peek ? keepPointerFocus : undefined}
-              onPointerEnter={peek ? registry?.cancelPeekDismiss : undefined} onPointerLeave={peek ? registry?.schedulePeekDismiss : undefined}
               onPointerDown={geometry.onPointerDown} onPointerMove={geometry.onPointerMove} onPointerUp={geometry.onPointerUp}
               onPointerCancel={geometry.onPointerCancel} onLostPointerCapture={geometry.onPointerCancel}
               onDoubleClick={isFloating && !closeDisabled ? (event) => {
@@ -559,9 +524,8 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                   {shellHost === null && shell}
                 </DialogContent>
               ) : (
-                <div ref={attachContent} className={className} role="complementary" tabIndex={-1} aria-label={peek ? `${t(uiCopy.peekWindow)}: ${titleLabel}` : titleLabel}
-                  style={useCompactBody ? FIT_COMPACT_FRAME : geometry.rect ? FIT_WINDOW_FRAME : undefined}
-                  data-anchor-bottom={Boolean(peek || (isMini && entry?.miniCorner.startsWith('bottom'))) || undefined}
+                <div ref={attachContent} className={className} role="complementary" tabIndex={-1} aria-label={titleLabel}
+                  style={geometry.rect ? FIT_WINDOW_FRAME : undefined}
                   data-window-mode={effectiveMode} data-dragging={geometry.dragging || undefined} data-drop-to-shelf={geometry.dropping || undefined}
                 >
                   {shellHost === null && shell}

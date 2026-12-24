@@ -171,12 +171,9 @@ function MinimizedWindowItem({ entry, registry, regionRef, nextId }: {
 }): ReactNode {
   const t = useUiTranslator()
   const top = useWindowControlsBottom()
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const press = useRef<{ pointerId: number; x: number; y: number } | null>(null)
   const dragged = useRef(false)
   const [dragging, setDragging] = useState(false)
-  const clearHover = () => clearTimeout(timer.current)
-  useEffect(() => clearHover, [])
 
   const label = entry.titleText || t(uiCopy.restoreWindow)
   const icon = typeof entry.icon === 'string' ? <HelmxIcon name={entry.icon || 'layers'} size={13} /> : entry.icon ?? <HelmxIcon name="layers" size={13} />
@@ -188,17 +185,7 @@ function MinimizedWindowItem({ entry, registry, regionRef, nextId }: {
   const preserveFocus = (event: { preventDefault(): void }) => { if (entry.canFloat) event.preventDefault() }
 
   return (
-    <div className="helmx-modal-minimized-item" data-dragging={dragging || undefined}
-      onPointerEnter={(event) => {
-        if (!entry.canPeek || event.pointerType === 'touch' || event.buttons !== 0) return
-        const anchor = event.currentTarget
-        if (registry.getSnapshot().peek?.id === entry.id) registry.cancelPeekDismiss()
-        else timer.current = setTimeout(() => { if (anchor.isConnected) registry.showPeek(entry.id, anchor) }, 300)
-      }}
-      onPointerLeave={() => {
-        clearHover()
-        if (registry.getSnapshot().peek?.id === entry.id) registry.schedulePeekDismiss()
-      }}>
+    <div className="helmx-modal-minimized-item" data-dragging={dragging || undefined}>
       <button
         type="button" className="helmx-modal-minimized-restore" data-modal-restore-id={entry.id}
         data-floatable={canDrag || undefined}
@@ -206,8 +193,6 @@ function MinimizedWindowItem({ entry, registry, regionRef, nextId }: {
         onMouseDown={preserveFocus}
         onPointerDown={(event) => {
           dragged.current = false
-          clearHover()
-          registry.clearPeek()
           if (!canDrag || event.button !== 0 || event.pointerType === 'touch') return
           press.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
           event.currentTarget.setPointerCapture?.(event.pointerId)
@@ -263,7 +248,7 @@ export function ModalMinimizedBar({ regionLabel }: ModalMinimizedBarProps = {}):
   return (
     <div ref={regionRef} className="helmx-modal-minimized-bar" role="region"
       aria-label={regionLabel ?? t(uiCopy.minimizedWindowsRegion)}
-      onScroll={registry.clearPeek} onPointerDown={(event) => registry.noteShelfPointerDown(event.nativeEvent)}>
+      onPointerDown={(event) => registry.noteShelfPointerDown(event.nativeEvent)}>
       {snap.minimizedEntries.map((entry, idx) => (
         <MinimizedWindowItem key={entry.id} entry={entry} registry={registry} regionRef={regionRef}
           nextId={(snap.minimizedEntries[idx + 1] ?? snap.minimizedEntries[idx - 1])?.id} />

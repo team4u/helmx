@@ -5,7 +5,6 @@ export interface WindowRect {
   height: number
 }
 
-export type WindowCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
 export type WindowResizeEdge = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw'
 
 export const WINDOW_DIMENSIONS = {
@@ -56,21 +55,4 @@ export function resizeWindowRect(rect: WindowRect, edge: WindowResizeEdge, dx: n
   const nextRight = edge.includes('e') ? clamp(right + dx, x + minWidth, maxRight) : right
   const nextBottom = edge.includes('s') ? clamp(bottom + dy, y + minHeight, maxBottom) : bottom
   return { x, y, width: nextRight - x, height: nextBottom - y }
-}
-
-export function cornerWindowRect(corner: WindowCorner, bounds: WindowRect): WindowRect {
-  const width = Math.min(320, bounds.width)
-  const height = Math.min(190, bounds.height)
-  return {
-    x: corner.endsWith('left') ? bounds.x : bounds.x + bounds.width - width,
-    y: corner.startsWith('top') ? bounds.y : bounds.y + bounds.height - height,
-    width,
-    height,
-  }
-}
-
-export function nearestWindowCorner(rect: WindowRect, bounds: WindowRect): WindowCorner {
-  const vertical = rect.y + rect.height / 2 < bounds.y + bounds.height / 2 ? 'top' : 'bottom'
-  const horizontal = rect.x + rect.width / 2 < bounds.x + bounds.width / 2 ? 'left' : 'right'
-  return `${vertical}-${horizontal}`
 }
