@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test, vi } from 'vitest'
+import { test } from 'vitest'
 import React, { useState } from 'react'
 import { renderToString } from 'react-dom/server'
 import { actClick, actKey, actMouse, actPointer, actRender, assertIncludesAll, flushMacrotask, makeRect, mockViewport, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
@@ -254,10 +254,7 @@ test('ModalDialog dockable: mobile shelf restore, focus lifecycle, and KeepAlive
 })
 
 const FLOAT = 'button[aria-label="Open floating window"]'
-const MINI = 'button[aria-label="Switch to compact mode"]'
 const FLOAT_FRAME = '.helmx-modal-floating-frame'
-const MINI_FRAME = '.helmx-modal-mini-frame'
-const PEEK_FRAME = '.helmx-modal-peek-frame'
 
 async function dragWindow(target: Element, start: [number, number], end: [number, number]) {
   await actPointer(target, 'pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, clientX: start[0], clientY: start[1] })
@@ -270,8 +267,8 @@ test('floating windows preserve input focus, drag and resize, maximize in place,
   const modes: ModalWindowMode[] = []
   let dockActivations = 0
   let closed = 0
-  const render = (open: boolean) => (
-    <ModalWindowProvider registry={reg} onDockActivate={() => { dockActivations += 1 }}>
+  const render = (open: boolean, hideFloatingWindows = false) => (
+    <ModalWindowProvider registry={reg} hideFloatingWindows={hideFloatingWindows} onDockActivate={() => { dockActivations += 1 }}>
       <div data-helmx-panel="split"><textarea id="split-input" /></div>
       <ModalMinimizedBar />
       <ModalDialog open={open} dockable allowDock={false} defaultWindowMode="floating" windowId="doc" title="Document"
@@ -318,6 +315,9 @@ test('floating windows preserve input focus, drag and resize, maximize in place,
       await actRender(() => { window.dispatchEvent(new Event('resize')) })
     }
     await dragWindow(title, [resized!.x + 40, resized!.y + 14], [resized!.x + 40, window.innerHeight - 2])
+    await rerender(render(true, true))
+    assert.ok(!document.querySelector('.helmx-modal-minimized-bar'))
+    await rerender(render(true))
     const shelf = mustQuery<HTMLElement>(document, '.helmx-modal-minimized-bar')
     const restore = mustQuery(shelf, '[data-modal-restore-id="doc"]')
     assert.ok(document.activeElement === input)
@@ -337,102 +337,26 @@ test('floating windows preserve input focus, drag and resize, maximize in place,
   })
 })
 
-test('a minimized compact view restores to its floating editor if the preview capability disappears', () => {
+test('a floating window parks on narrow screens and restores its state in a modal', async () => {
   const registry = new ModalWindowRegistry()
-  const meta = { title: 'Task', titleText: 'Task', onClose: noop, allowDock: false }
-  registry.register('task', { ...meta, hasMiniContent: true }, 'floating')
-  registry.setMode('task', 'mini')
-  registry.setMode('task', 'minimized')
-  registry.updateMeta('task', meta)
-  assert.equal(registry.getEntry('task')?.mode, 'minimized')
-  registry.restore('task')
-  assert.equal(registry.getEntry('task')?.mode, 'floating')
-})
-
-test('shelf hover reuses the reading surface and compact windows snap, coexist and retain the full view', async () => {
-  const reg = new ModalWindowRegistry()
-  const render = (hidden = false) => (
-    <ModalWindowProvider registry={reg} hideFloatingWindows={hidden}>
-      <textarea id="compose" /><ModalMinimizedBar />
-      <ModalDialog open dockable allowDock={false} defaultWindowMode="floating" windowId="reader" title="Reader" onClose={noop}>
-        <StatefulChild id="reader" />
-      </ModalDialog>
-      <ModalDialog open dockable allowDock={false} defaultWindowMode="mini" windowId="live" title="Live" onClose={noop}
-        miniContent={<div id="live-compact">Live output</div>}>
-        <StatefulChild id="live-full" />
-      </ModalDialog>
-      <ModalDialog open dockable allowDock={false} defaultWindowMode="mini" windowId="other-mini" title="Other" onClose={noop}
-        miniContent={<div>Other compact</div>}>
-        <div>Other full view</div>
+  const render = (canDock: boolean) => (
+    <ModalWindowProvider registry={registry} canDock={canDock}>
+      <ModalMinimizedBar />
+      <ModalDialog open dockable defaultWindowMode="floating" windowId="editor" title="Editor" onClose={noop}>
+        <StatefulChild id="editor" />
       </ModalDialog>
     </ModalWindowProvider>
   )
-  await withMountedRoot(render(), async ({ rerender }) => {
-    const composer = mustQuery<HTMLTextAreaElement>(document, '#compose')
-    const reader = mustQuery(document, '#reader-inc')
-    const full = mustQuery(document, '#live-full-inc')
-    assert.equal(reg.getEntry('reader')?.mode, 'floating')
-    assert.equal(reg.getEntry('other-mini')?.mode, 'mini')
-    assert.equal(reg.getEntry('live')?.mode, 'minimized')
-    await actRender(() => reg.setMode('live', 'floating'))
-    await actClick(full)
-    await actRender(() => reg.setMode('live', 'minimized'))
-    await actRender(() => composer.focus())
-    await actRender(() => reg.setMode('reader', 'minimized'))
-    const hover = async (id: string) => {
-      const label = mustQuery<HTMLElement>(document, `[data-modal-restore-id="${id}"]`)
-      const item = label.parentElement!
-      item.getBoundingClientRect = () => makeRect({ left: 24, top: window.innerHeight - 34, width: 100, height: 24 })
-      await actPointer(item, 'pointerover', { pointerType: 'mouse' })
-      await actRender(() => { vi.advanceTimersByTime(299) })
-      assert.ok(!document.querySelector(PEEK_FRAME))
-      await actRender(() => { vi.advanceTimersByTime(1) })
-      const frame = mustQuery(document, PEEK_FRAME)
-      await actPointer(item, 'pointerout', { pointerType: 'mouse', relatedTarget: frame.querySelector('.helmx-modal') })
-      await actPointer(frame.querySelector('.helmx-modal'), 'pointerover', { pointerType: 'mouse', relatedTarget: item })
-      await actRender(() => { vi.advanceTimersByTime(200) })
-      assert.ok(frame.isConnected)
-      assert.ok(document.activeElement === composer)
-      assert.equal(getOpenOverlayCount(), 0)
-      return frame
-    }
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const readerPeek = await hover('reader')
-      assert.ok(readerPeek.querySelector('#reader-inc') === reader)
-      await actClick(mustQuery(readerPeek, '.helmx-modal-preview-open'))
-      const livePeek = await hover('live')
-      assert.equal(livePeek.querySelector('#live-compact')?.textContent, 'Live output')
-      assert.equal(livePeek.querySelector<HTMLElement>('.helmx-modal-main-content')?.style.display, 'none')
-      assert.ok(!livePeek.querySelector(MINI))
-      await actClick(mustQuery(livePeek, '.helmx-modal-preview-open'))
-      assert.equal(reg.getEntry('live')?.mode, 'floating')
-      assert.equal(reg.getEntry('reader')?.mode, 'minimized')
-      await actClick(mustQuery(document, `${FLOAT_FRAME} ${MINI}`))
-    } finally {
-      vi.useRealTimers()
-    }
-    assert.equal(reg.getEntry('other-mini')?.mode, 'minimized')
-    await dragWindow(mustQuery(document, `${MINI_FRAME} .helmx-modal-compact-header`), [300, 80], [300, window.innerHeight - 1])
-    assert.equal(reg.getEntry('live')?.mode, 'minimized')
-    await actClick(mustQuery(document, '[data-modal-restore-id="live"]'))
-    assert.equal(reg.getEntry('live')?.mode, 'mini')
-    await actClick(mustQuery(document, '[data-modal-restore-id="reader"]'))
-    assert.equal(reg.getEntry('reader')?.mode, 'floating')
-    const mini = mustQuery<HTMLElement>(document, MINI_FRAME)
-    const miniBody = mustQuery(mini, '.helmx-modal-preview-open')
-    await dragWindow(miniBody, [window.innerWidth - 80, window.innerHeight - 100], [80, 50])
-    assert.equal(reg.getEntry('live')?.miniCorner, 'top-left')
-    await actClick(miniBody, { detail: 1 })
-    assert.equal(reg.getEntry('live')?.mode, 'mini')
-    await actClick(miniBody)
-    assert.equal(reg.getEntry('live')?.mode, 'floating')
-    assert.equal(reg.getEntry('reader')?.mode, 'minimized')
-    assert.ok(document.getElementById('live-full-inc') === full && full.textContent === 'count:1')
-    assert.ok(document.activeElement === composer)
-    await rerender(render(true))
-    assert.ok(mustQuery(document, FLOAT_FRAME).hasAttribute('hidden') && !document.querySelector('.helmx-modal-minimized-bar'))
-    await rerender(render())
-    assert.ok(!mustQuery(document, FLOAT_FRAME).hasAttribute('hidden') && document.querySelector('.helmx-modal-minimized-bar'))
+  await withMountedRoot(render(true), async ({ rerender }) => {
+    const button = mustQuery(document, '#editor-inc')
+    await actClick(button)
+    await rerender(render(false))
+    assert.equal(registry.getEntry('editor')?.mode, 'minimized')
+    const restore = mustQuery(document, '[data-modal-restore-id="editor"]')
+    assert.ok(!restore.hasAttribute('data-floatable'))
+    await actClick(restore)
+    assert.equal(registry.getEntry('editor')?.mode, 'modal')
+    assert.ok(document.getElementById('editor-inc') === button)
+    assert.equal(button.textContent, 'count:1')
   })
 })

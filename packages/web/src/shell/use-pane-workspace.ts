@@ -19,8 +19,7 @@ export function usePaneWorkspace() {
   const actions = useStoreActions()
   const registry = useModalWindowRegistry()
   const focusMode = useFocusMode()
-  const { peek, canDock } = useModalWindowSnapshot()
-  const peekId = peek?.id
+  const { canDock } = useModalWindowSnapshot()
   const canFloat = canDock && !focusMode
   const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
@@ -50,7 +49,7 @@ export function usePaneWorkspace() {
     const byKey = new Map<string, SplitPane>()
     if (group) for (const pane of group.panes) byKey.set(keyOf(pane.target), pane)
     if (!focusMode) for (const win of windows) {
-      if (win.mode !== 'minimized' && win.mode !== 'mini') byKey.set(keyOf(win.target), win)
+      if (win.mode !== 'minimized') byKey.set(keyOf(win.target), win)
     }
     return byKey
   }, [group, windows, keyOf, focusMode])
@@ -101,7 +100,7 @@ export function usePaneWorkspace() {
   })
   const setMode = useCallback((id: string, mode: ModalWindowMode) => {
     setWindows((list) => list.some((w) => w.id === id && w.mode !== mode) ? list.map((w) => w.id === id ? { ...w, mode } : w) : list)
-    if (mode === 'mini' || mode === 'minimized') setInteracting((active) => active === id ? undefined : active)
+    if (mode === 'minimized') setInteracting((active) => active === id ? undefined : active)
   }, [setWindows])
   const shared = useStableCallback((key: string, paneId: string, groupId?: string) => {
     const state = store.getState()
@@ -213,16 +212,13 @@ export function usePaneWorkspace() {
     for (const { target } of placements.values()) {
       if ('conversationId' in target && target.conversationId !== undefined) ids.add(target.conversationId)
     }
-    if (!focusMode) for (const win of windows) {
-      if ((win.mode === 'mini' || peekId === win.id) && win.target.kind === 'conversation') ids.add(win.target.conversationId)
-    }
     const state = store.getState()
     const readingPaneTarget = active?.target.kind === 'conversation' || active?.target.kind === 'screen' ? active.target : null
     const unchanged = state.visiblePaneConversationIds.length === ids.size && state.visiblePaneConversationIds.every((id) => ids.has(id))
     if (!unchanged || state.readingPaneTarget !== readingPaneTarget) store.commitInternal({
       visiblePaneConversationIds: unchanged ? state.visiblePaneConversationIds : [...ids], readingPaneTarget,
     })
-  }, [store, placements, active, peekId, windows, focusMode])
+  }, [store, placements, active])
   useIsomorphicLayoutEffect(() => () => {
     if (!store.isDisposed()) store.commitInternal({ visiblePaneConversationIds: [], readingPaneTarget: null })
   }, [store])

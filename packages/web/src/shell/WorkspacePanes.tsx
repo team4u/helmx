@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { Button, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphicLayoutEffect, useModalWindowSnapshot, type ModalWindowMode, type StatusLightTone } from '@helmx/ui'
+import { Button, HelmxIcon, Input, KeepAliveBoundary, ModalDialog, useIsomorphicLayoutEffect, type ModalWindowMode, type StatusLightTone } from '@helmx/ui'
 import { ArtifactPreviewSurface } from '../conversation/ArtifactPreviewSurface.js'
 import { BoundWorkbenchPane } from '../conversation/RightStageShell.js'
 import { WorkspaceFileSurface } from '../conversation/WorkspaceFileSurface.js'
@@ -10,8 +10,6 @@ import { annotateRightStageFrame, canPromoteRightFrame, rightStageFrameKey, type
 import type { SplitGroup, SplitPane } from '../lib/split-group-model.js'
 import { useConversationBackgroundSlice, useConversations, useGroupedUi, usePrimaryTarget, useRightTabMeta, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { supportsMiniTask } from './mini-task-model.js'
-import { MiniTaskContent } from './MiniTaskContent.js'
 import { PageFrame, FloatedPageNotice } from './PageFrame.js'
 import { PanePicker } from './PanePicker.js'
 import { PaneActionsContext } from './pane-actions.js'
@@ -150,22 +148,13 @@ function FloatingPage({ page, title, icon, statusTone, workspace }: {
   page: PaneWorkspace['windows'][number]; title: string; icon?: ReactNode; statusTone?: StatusLightTone; workspace: PaneWorkspace
 }) {
   const { setMode, closeWindow, focusMode } = workspace
-  const { screens } = useGroupedUi()
-  const supportsCompact = supportsMiniTask(page.target, screens)
-  const { peek } = useModalWindowSnapshot()
-  const { target } = page
-  const canRead = target.kind === 'file' || target.kind === 'artifact'
-  const preview = page.mode === 'minimized' && peek?.id === page.id && canRead
   const modeChanged = useCallback((mode: ModalWindowMode) => setMode(page.id, mode), [page.id, setMode])
   const close = useStableCallback(() => { void closeWindow(page) })
   return <ModalDialog open windowId={page.id} title={title} icon={icon} windowStatusTone={statusTone} dockable allowDock={false} size="lg" flushBody
     onWindowActivate={() => workspace.focus(page.id)}
     className="workspace-floating-page" bodyClassName="workspace-floating-body" onClose={close}
-    defaultWindowMode="floating" onWindowModeChange={modeChanged} allowPeek={supportsCompact || canRead}
-    miniContent={supportsCompact ? <MiniTaskContent target={page.target} /> : undefined}>
-    {preview ? (target.kind === 'file' ? <WorkspaceFileSurface {...target} active={false} /> : <ArtifactPreviewSurface {...target} active={false} />) : (
-      <PaneSlot pane={page} visible={!focusMode && page.mode !== 'mini' && page.mode !== 'minimized'} />
-    )}
+    defaultWindowMode="floating" onWindowModeChange={modeChanged}>
+    <PaneSlot pane={page} visible={!focusMode && page.mode !== 'minimized'} />
   </ModalDialog>
 }
 

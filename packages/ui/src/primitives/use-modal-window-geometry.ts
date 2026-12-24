@@ -1,7 +1,7 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import {
-  clampWindowRect, centeredWindowRect, cornerWindowRect, nearestWindowCorner, readWindowBounds, resizeWindowRect,
+  clampWindowRect, centeredWindowRect, readWindowBounds, resizeWindowRect,
   WINDOW_SHELF_HEIGHT, type WindowRect, type WindowResizeEdge,
 } from './modal-window-geometry.js'
 import type { ModalWindowEntry, ModalWindowRegistry } from './modal-window-model.js'
@@ -21,11 +21,10 @@ interface WindowGesture {
   moved: boolean
 }
 
-export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDisabled, hasShelf, onMinimize }: {
-  mode: 'floating' | 'mini' | 'peek' | null
+export function useModalWindowGeometry({ enabled, registry, entry, closeDisabled, hasShelf, onMinimize }: {
+  enabled: boolean
   registry: ModalWindowRegistry | null
   entry: ModalWindowEntry | undefined
-  anchor: HTMLElement | undefined
   closeDisabled: boolean
   hasShelf: boolean
   onMinimize: () => void
@@ -35,11 +34,10 @@ export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDis
   const [dragRect, setDragRect] = useState<WindowRect | null>(null)
   const [dropping, setDropping] = useState(false)
   const gesture = useRef<WindowGesture | null>(null)
-  const suppressClick = useRef(false)
-  const maximized = mode === 'floating' && entry?.floatingMaximized === true
+  const maximized = enabled && entry?.floatingMaximized === true
 
   useIsomorphicLayoutEffect(() => {
-    if (mode === null) return
+    if (!enabled) return
     const sync = () => {
       const next = readWindowBounds(top, hasShelf)
       setBounds((prev) => prev?.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height ? prev : next)
@@ -47,50 +45,36 @@ export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDis
     sync()
     window.addEventListener('resize', sync)
     return () => window.removeEventListener('resize', sync)
-  }, [mode, top, hasShelf])
+  }, [enabled, top, hasShelf])
 
   useIsomorphicLayoutEffect(() => {
     gesture.current = null
-    suppressClick.current = false
     setDragRect(null)
     setDropping(false)
-  }, [mode, entry?.id])
+  }, [enabled, entry?.id])
 
   const rect = (() => {
-    if (bounds === null || mode === null) return undefined
+    if (bounds === null || !enabled) return undefined
     if (dragRect !== null) return dragRect
     if (maximized) return bounds
-    if (mode === 'mini') return cornerWindowRect(entry?.miniCorner ?? 'bottom-right', bounds)
-    if (mode === 'peek' && anchor) {
-      const position = anchor.getBoundingClientRect()
-      const height = Math.min(entry?.hasMiniContent ? 216 : 460, Math.max(0, position.top - bounds.y - 4))
-      const width = Math.min(entry?.hasMiniContent ? 420 : 620, bounds.width)
-      const x = Math.min(Math.max(position.left, bounds.x), bounds.x + bounds.width - width)
-      return { x, y: Math.max(bounds.y, position.top - height - 4), width, height }
-    }
     const size = entry?.floatingSize ?? DEFAULT_SIZE
     return entry?.floatingRect ? clampWindowRect(entry.floatingRect, bounds) : centeredWindowRect(size.width, size.height, bounds)
   })()
 
   useIsomorphicLayoutEffect(() => {
-    if (mode === 'floating' && registry !== null && entry && !entry.floatingRect && !maximized && rect) {
+    if (enabled && registry !== null && entry && !entry.floatingRect && !maximized && rect) {
       registry.moveFloating(entry.id, rect)
     }
-  }, [mode, registry, entry, maximized, rect])
+  }, [enabled, registry, entry, maximized, rect])
 
-  const isShelfDrop = (y: number): boolean => (mode === 'floating' || mode === 'mini') && !closeDisabled && y >= window.innerHeight - SHELF_DROP_HEIGHT
+  const isShelfDrop = (y: number): boolean => !closeDisabled && y >= window.innerHeight - SHELF_DROP_HEIGHT
 
   const nextDragRect = (event: PointerEvent, current: WindowGesture): WindowRect => {
     const available = readWindowBounds(top, hasShelf)
-    const base = mode === 'mini' ? current.rect : clampWindowRect(current.rect, available)
+    const base = clampWindowRect(current.rect, available)
     const dx = event.clientX - current.x
     const dy = event.clientY - current.y
     if (current.edge) return resizeWindowRect(base, current.edge, dx, dy, available)
-    if (mode === 'mini') return {
-      ...base,
-      x: Math.min(Math.max(base.x + dx, available.x), available.x + available.width - base.width),
-      y: Math.min(Math.max(base.y + dy, available.y), available.y + available.height - base.height),
-    }
     return clampWindowRect({ ...base, x: base.x + dx, y: base.y + dy }, available)
   }
 
@@ -99,23 +83,16 @@ export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDis
     maximized,
     dropping,
     dragging: dragRect !== null,
-    consumeDragClick: () => {
-      const consumed = suppressClick.current
-      suppressClick.current = false
-      return consumed
-    },
     onPointerDown(event: PointerEvent<HTMLDivElement>) {
-      if (rect === undefined || event.button !== 0 || gesture.current || maximized || (mode !== 'floating' && mode !== 'mini')) return
+      if (rect === undefined || event.button !== 0 || gesture.current || maximized || !enabled) return
       const target = event.target
       if (!(target instanceof Element) || !event.currentTarget.contains(target)) return
       const edge = target.getAttribute('data-window-resize') as WindowResizeEdge | null
-      const fromHandle = target.closest(mode === 'mini' ? '[data-mini-drag]' : '.helmx-modal-header')
+      const fromHandle = target.closest('.helmx-modal-header')
       const interactive = target.closest(INTERACTIVE_DESCENDANT_SELECTOR)
-      if (!edge && (!fromHandle || (interactive && !interactive.matches('[data-mini-drag]')))) return
+      if (!edge && (!fromHandle || interactive)) return
       event.preventDefault()
-      suppressClick.current = false
       gesture.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, rect, edge: edge ?? undefined, moved: false }
-      // Capture on the hit target so a tap on the compact body still activates its button.
       target.setPointerCapture?.(event.pointerId)
     },
     onPointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -133,11 +110,9 @@ export function useModalWindowGeometry({ mode, registry, entry, anchor, closeDis
       setDragRect(null)
       setDropping(false)
       if (!current.moved || registry === null || entry === undefined) return
-      suppressClick.current = true
       const next = nextDragRect(event, current)
       if (!current.edge && isShelfDrop(event.clientY)) onMinimize()
-      else if (mode === 'floating') registry.moveFloating(entry.id, next)
-      else if (mode === 'mini') registry.setMiniCorner(entry.id, nearestWindowCorner(next, readWindowBounds(top, hasShelf)))
+      else registry.moveFloating(entry.id, next)
     },
     onPointerCancel(event: PointerEvent<HTMLDivElement>) {
       if (gesture.current?.pointerId !== event.pointerId) return

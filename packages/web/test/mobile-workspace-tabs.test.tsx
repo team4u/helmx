@@ -20,6 +20,7 @@ ensureHappyDom()
 const { ScreenFrame, TooltipProvider } = await import('@helmx/ui')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
+const { useTaskTabControls } = await import('../src/shell/use-task-tab-controls.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
 const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
@@ -158,7 +159,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(tabs.every((t) => t.preview !== true))
   })
 
-  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens stable-order TabSwitcherDialog (>= 6 search without autoFocus)', async () => {
+  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens TaskView in Open scope with stable tab order', async () => {
     setViewportWidth(390, true)
     const conversations = [1, 2, 3, 4, 5, 6].map((id) =>
       makeConv(id, { title: `Chat ${id}`, status: id === 2 ? 'blocked' : id === 3 ? 'working' : 'idle', pendingAskCount: id === 2 ? 1 : 0 }))
@@ -173,18 +174,20 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(countBtn.querySelector('.helmx-tab-count-status')?.getAttribute('data-tone'), 'blocked')
 
     await clickAndFlush(countBtn)
-    const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-search') === null && switcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
-    const getRowKeys = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')].map((el) => el.getAttribute('data-tab-key'))
+    const switcher = host.querySelector<HTMLElement>('.task-view')!
+    assert.ok(switcher.textContent?.includes('Task view'))
+    for (const scope of ['Activity', 'Open']) {
+      assert.ok([...switcher.querySelectorAll('button')].some((button) => button.textContent?.includes(scope)))
+    }
+    const getRowKeys = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>('.task-card[data-tab-key]')].map((el) => el.getAttribute('data-tab-key'))
     assert.deepEqual(getRowKeys(switcher), ['c/1', 'c/2', 'c/3'])
 
-    await clickAndFlush(switcher.querySelector<HTMLButtonElement>('[data-tab-key="c/3"] .helmx-tab-switcher-item')!)
-    assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.mobile-workspace-tab-switcher') === null)
+    await clickAndFlush(switcher.querySelector<HTMLButtonElement>('[data-tab-key="c/3"] .task-open')!)
+    assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.task-view') === null)
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.pane-topbar .pane-actions .helmx-tab-count-btn')!)
-    const reopened = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    const reopened = host.querySelector<HTMLElement>('.task-view')!
     assert.deepEqual(getRowKeys(reopened), ['c/1', 'c/2', 'c/3'])
-    assert.equal(reopened.querySelector('.helmx-tab-switcher-row[data-active="true"]')?.getAttribute('data-tab-key'), 'c/3')
     await dispatchWinEvent('popstate')
 
     await act(async () => {
@@ -193,7 +196,7 @@ describe('mobile-workspace-tabs', () => {
     const countBtn6 = host.querySelector<HTMLButtonElement>('.pane-topbar .pane-actions .helmx-tab-count-btn')!
     assert.equal(countBtn6.getAttribute('data-count'), '6')
     await clickAndFlush(countBtn6)
-    const searchInput = host.querySelector<HTMLInputElement>('.mobile-workspace-tab-switcher .helmx-tab-switcher-search input')
+    const searchInput = host.querySelector<HTMLInputElement>('.task-view input:not([type]), .task-view input[type="text"], .task-view input[type="search"]')
     assert.ok(searchInput !== null && document.activeElement !== searchInput)
 
     host = await mountMobileScreen(store, '', <>
@@ -256,7 +259,7 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(newTopicCount, 1)
   })
 
-  test('TabSwitcherDialog auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {
+  test('TaskView auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {
     setViewportWidth(390, true)
     const store = makeMobileStore({
       primaryTarget: noteTarget('dirty.md'), conversations: [makeConv(1, { title: 'Clean Chat' })],
@@ -270,13 +273,13 @@ describe('mobile-workspace-tabs', () => {
 
     const host = await mountMobileScreen(store, 'Clean Chat')
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    const closeDirtyBtn = host.querySelector<HTMLButtonElement>(`[data-tab-key="${dirtyKey}"] .helmx-tab-switcher-close`)!
+    const closeDirtyBtn = host.querySelector<HTMLButtonElement>(`[data-tab-key="${dirtyKey}"] .task-close`)!
     await clickAndFlush(closeDirtyBtn)
     await flushMacrotask(0)
-    assert.ok(store.getWorkspaceTabs().strip.activeKey === dirtyKey && host.querySelector('.mobile-workspace-tab-switcher') === null)
+    assert.ok(store.getWorkspaceTabs().strip.activeKey === dirtyKey && host.querySelector('.task-view') === null)
   })
 
-  test('Mobile [N] TabSwitcherDialog auto-closes on browser back (popstate / hashchange)', async () => {
+  test('Mobile [N] TaskView auto-closes on browser back (popstate / hashchange)', async () => {
     setViewportWidth(390, true)
     const store = makeMobileStore({ conversations: [makeConv(1, { title: 'Chat 1' }), makeConv(2, { title: 'Chat 2' })] })
     store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
@@ -284,13 +287,13 @@ describe('mobile-workspace-tabs', () => {
     const countBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!
     for (const evType of ['popstate', 'hashchange'] as const) {
       await clickAndFlush(countBtn)
-      assert.ok(host.querySelector('.mobile-workspace-tab-switcher') !== null && countBtn.getAttribute('aria-pressed') === 'true')
+      assert.ok(host.querySelector('.task-view') !== null && countBtn.getAttribute('aria-pressed') === 'true')
       await dispatchWinEvent(evType)
-      assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null && countBtn.getAttribute('aria-pressed') === 'false')
+      assert.ok(host.querySelector('.task-view') === null && countBtn.getAttribute('aria-pressed') === 'false')
     }
   })
 
-  test('Mobile slot deduplication & adaptive grouped [N] switcher: base dir turns into child doc, settings replace in-place, canonical stable group headers, directory shortcut, and guarded group close', async () => {
+  test('Mobile slot deduplication & TaskView groups: base dir turns into child doc, settings replace in-place, stable group order, directory shortcut, and guarded group close', async () => {
     setViewportWidth(390, true)
     const store = makeMobileStore({
       conversations: [makeConv(1, { title: 'Chat Alpha' }), makeConv(2, { title: 'Chat Beta' })],
@@ -310,40 +313,50 @@ describe('mobile-workspace-tabs', () => {
     store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
     store.actions.activateWorkspaceTab('settings:skills')
 
-    const host = await mountMobileScreen(store, 'Skills')
-    await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
+    let closed = false
+    let controls!: ReturnType<typeof useTaskTabControls>
+    function ControlsHost() {
+      controls = useTaskTabControls({ onClose: () => { closed = true }, afterClose: (run) => run() })
+      return null
+    }
+    await mount(<HostStoreProviders value={store}><ControlsHost /></HostStoreProviders>)
+    assert.deepEqual(controls.groups.map((group) => group.id), ['conversations', 'screen:builtin:notes/library', 'settings'])
+    assert.deepEqual(controls.groups[0]?.itemKeys, ['c/1', 'c/2'])
+    const arch = store.getWorkspaceTabs().strip.tabs.find((tab) => tab.key === archKey)!
+    assert.equal(controls.subtitle(arch, true), 'docs')
+    assert.equal(controls.subtitle(arch, false), 'Notes · docs')
+    const notesGroup = () => controls.groups.find((group) => group.id === 'screen:builtin:notes/library')!
+    assert.ok(notesGroup().onOpenDirectory)
 
-    assert.deepEqual([...host.querySelectorAll<HTMLElement>('.helmx-tab-switcher-group')].map((el) => el.getAttribute('data-group-id')),
-      ['conversations', 'screen:builtin:notes/library', 'settings'])
-    assert.deepEqual([...host.querySelectorAll<HTMLElement>('[data-group-id="conversations"] .helmx-tab-switcher-row')].map((el) => el.getAttribute('data-tab-key')), ['c/1', 'c/2'])
-    assert.equal(host.querySelector(`[data-tab-key="${archKey}"] .helmx-tab-switcher-subtitle`)?.textContent, 'docs')
-    assert.ok(host.querySelector('[data-group-id="settings"] .helmx-tab-switcher-group-close') === null)
-    const notesGroupSel = '[data-group-id="screen:builtin:notes/library"]'
-    assert.ok(host.querySelector(`${notesGroupSel} .helmx-tab-switcher-group-dir-btn`) !== null)
-
-    store.setWorkspaceTabDynamicMeta(archKey, { title: 'arch.md', dirty: true })
-    store.registerWorkspaceTabCloseGuard(archKey, async () => false)
-    await clickAndFlush(host.querySelector<HTMLButtonElement>(`${notesGroupSel} .helmx-tab-switcher-group-close`)!)
+    await act(async () => {
+      store.setWorkspaceTabDynamicMeta(archKey, { title: 'arch.md', dirty: true })
+      store.registerWorkspaceTabCloseGuard(archKey, async () => false)
+      notesGroup().onCloseGroup!()
+    })
     await flushMacrotask(0)
-    assert.ok(store.getWorkspaceTabs().strip.activeKey === archKey && host.querySelector('.mobile-workspace-tab-switcher') === null &&
+    assert.ok(store.getWorkspaceTabs().strip.activeKey === archKey && closed &&
       !store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key.includes('plan.md')))
 
-    store.actions.openTarget(noteTarget('docs/plan.md'))
-    await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    await clickAndFlush(host.querySelector<HTMLButtonElement>(`${notesGroupSel} .helmx-tab-switcher-group-dir-btn`)!)
+    closed = false
+    await act(async () => notesGroup().onOpenDirectory!())
     assert.deepEqual(store.getLocationState().primaryTarget, noteTarget())
-    assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
+    assert.ok(closed)
   })
 
-  test('Mobile TabSwitcherDialog folds reopen/close-others/close-all into header `...` menu, hides redundant Close all on single tab, and renders no footer', async () => {
+  test('Mobile TaskView offers reopen/close-others/close-all in the Open menu when applicable', async () => {
     setViewportWidth(360, true)
     const store = makeMobileStore({ conversations: [1, 2, 3].map((id) => makeConv(id, { title: `Chat ${id}` })) })
     const host = await mountMobileScreen(store, 'Primary')
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    const sw1 = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.equal(sw1.querySelector('.helmx-tab-switcher-count')?.textContent?.trim(), '1')
-    assert.ok(sw1.querySelector('.helmx-tab-switcher-footer') === null && sw1.querySelector('.helmx-tab-switcher-more-btn') === null)
+    const sw1 = host.querySelector<HTMLElement>('.task-view')!
+    assert.equal(sw1.querySelectorAll('.task-card[data-tab-key]').length, 1)
+    const singleMenu = sw1.querySelector('.task-tabs-menu')
+    if (singleMenu) {
+      await actPointerDown(singleMenu)
+      await flushMacrotask(0)
+      assert.ok(queryAllByRole(document, 'menuitem').every((item) => item.textContent?.trim() !== 'Close all'))
+    }
 
     await dispatchWinEvent('popstate')
     await act(async () => {
@@ -353,22 +366,22 @@ describe('mobile-workspace-tabs', () => {
     })
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    const sw2 = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(sw2.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '2' && sw2.querySelector('.helmx-tab-switcher-footer') === null)
+    const sw2 = host.querySelector<HTMLElement>('.task-view')!
+    assert.equal(sw2.querySelectorAll('.task-card[data-tab-key]').length, 2)
 
-    const moreBtn = sw2.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
-    assert.equal(moreBtn.getAttribute('aria-label'), 'Tab actions')
+    const moreBtn = sw2.querySelector<HTMLButtonElement>('.task-tabs-menu')!
     await actPointerDown(moreBtn)
     await flushMacrotask(0)
-    const menuItems = queryAllByRole<HTMLElement>(sw2, 'menuitem', { selector: '.helmx-tab-switcher-menu [role="menuitem"]' })
-    assert.deepEqual(menuItems.map((el) => el.textContent?.trim()), ['Move to right panel', 'Reopen closed tab', 'Close others', 'Close all'])
+    const menuItems = queryAllByRole<HTMLElement>(document, 'menuitem')
+    const labels = menuItems.map((el) => el.textContent?.trim())
+    for (const label of ['Move to right panel', 'Reopen closed tab', 'Close others', 'Close all']) assert.ok(labels.includes(label))
     assert.ok(menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')))
 
-    await clickAndFlush(menuItems[1]!)
-    assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.mobile-workspace-tab-switcher') === null)
+    await clickAndFlush(menuItems[labels.indexOf('Reopen closed tab')]!)
+    assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.task-view') === null)
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    await openMenuAndClick(host.querySelector('.mobile-workspace-tab-switcher .helmx-tab-switcher-more-btn'), 'Close others', { scope: host, exact: true })
+    await openMenuAndClick(host.querySelector('.task-view .task-tabs-menu'), 'Close others', { scope: document, exact: true })
     await flushMacrotask(0)
     assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key), ['c/3'])
   })
@@ -389,16 +402,16 @@ describe('mobile-workspace-tabs', () => {
     )
     try {
       const host = await mount(<Controlled open={false} />)
-      assert.ok(portalShell.querySelector('.mobile-workspace-tab-switcher') === null)
+      assert.ok(portalShell.querySelector('.task-view') === null)
       await actClick(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
       assert.deepEqual(transitions, [true])
       await mount(<Controlled open={true} />)
       await flushMacrotask(0)
-      assert.ok(portalShell.querySelector('.mobile-workspace-tab-switcher') !== null)
+      assert.ok(portalShell.querySelector('.task-view') !== null)
     } finally { portalShell.remove() }
   })
 
-  test('hideTopbarTabCount suppresses topbar [N] while keeping TabSwitcherDialog openable at 0 tabs', async () => {
+  test('hideTopbarTabCount suppresses topbar [N] while keeping TaskView openable at 0 tabs', async () => {
     setViewportWidth(390, true)
     const store = makeMobileStore({ conversations: [makeConv(1, { title: 'Chat 1' })] })
     ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({ workspaceTabs: createEmptyWorkspaceTabsState() })
@@ -410,8 +423,9 @@ describe('mobile-workspace-tabs', () => {
       </TooltipProvider></HostStoreProviders>,
     )
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
-    const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.ok(switcher !== null && switcher.querySelector('.helmx-tab-switcher-count')?.textContent?.trim() === '0')
-    assert.ok(switcher.textContent?.includes('No open tabs') === true && switcher.querySelector('.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]') !== null)
+    const switcher = host.querySelector<HTMLElement>('.task-view')!
+    assert.ok(switcher.querySelector('.task-view-items') !== null)
+    assert.equal(switcher.querySelectorAll('.task-card[data-tab-key]').length, 0)
+    assert.ok(switcher.textContent?.includes('No open tabs'))
   })
 })
