@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { afterAll, test, vi, type TestContext } from 'vitest'
-import fs, { existsSync } from 'node:fs'
+import fs, { existsSync, realpathSync } from 'node:fs'
 import fsp, { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -175,6 +175,13 @@ test('skills: ensureSkill bootstrap, restore, skip-unchanged mtime, read-only, b
   await symlink(realRoot, join(d2, 'skills'))
   await s2.ensureSkill({ id: 'demo-guard', skillMd: asset.skillMd, references: { 'rules/table.md': '# r\n' } })
   assert.ok((await s2.readFile('demo-guard', 'references/rules/table.md')).includes('# r'))
+
+  // A configured root whose canonical path differs (a symlink here, an 8.3 short name on Windows) must make the
+  // saved summary identical to the one `list()` reports: configured spelling in `sourceRoot`/`origin.path`, canonical in `resolvedDirectory`.
+  const viaAlias = await s2.saveCustomSkill('alias-saved', { skillMd: '---\nname: Alias\n---\nbody\n' })
+  assert.deepEqual((await s2.list()).find(({ id }) => id === 'alias-saved'), viaAlias)
+  assert.equal(viaAlias.sourceRoot, join(d2, 'skills'))
+  assert.deepEqual([viaAlias.origin?.path, viaAlias.origin?.resolvedDirectory], [join(d2, 'skills', 'alias-saved'), realpathSync.native(join(realRoot, 'alias-saved'))])
 
   const evilDir = await freshDataDir()
   await symlink(evilDir, join(realRoot, 'linked-skill'))
@@ -359,7 +366,8 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   await seedSkill(dataDir, 'demo', ['references/keep.md', 'references/retired.md'])
   await seedPreservedContent(dataDir)
   const before = await snapshotTree(dataDir)
-  const dir = join(dataDir, 'skills', 'demo')
+  // The service renames through the canonical root; on Windows that expands `os.tmpdir()`'s 8.3 short name.
+  const dir = realpathSync.native(join(dataDir, 'skills', 'demo'))
   const next = { skillMd: '---\nname: demo v2\n---\nv2\n', references: { 'references/a.md': '# a\n', 'references/b.md': '# b\n' } }
 
   const fWrite = failFsCalls(t, 'renameSync', (_s, d) => /[\\/]\.demo\.[0-9a-f-]+\.staging[\\/]references[\\/]b\.md$/.test(d ?? ''))
@@ -416,7 +424,8 @@ test('skills: synchronous single-turn commit, staging/swap/rollback/cleanup fail
   assert.ok(existsSync(details.previous) && existsSync(details.staging) && !existsSync(dir))
   fCrash.restore()
 
-  const skillsRoot = join(dataDir, 'skills')
+  // Residue inspection walks the canonical root (see `dir` above).
+  const skillsRoot = realpathSync.native(join(dataDir, 'skills'))
   const uuid = '3b241101-e2bb-4255-8caf-4136c566a962'
   const foreign = [
     '.demo.not-a-uuid.previous', `.demox.${uuid}.previous`,
