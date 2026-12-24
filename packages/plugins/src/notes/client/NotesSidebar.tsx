@@ -27,6 +27,8 @@ export interface NotesSidebarProps {
   expandedDirs: ReadonlySet<string>
   portalContainer?: HTMLElement | null
   onSelectVault: (vaultId: string) => void
+  onRefresh: () => void
+  refreshing: boolean
   onOpenLinkFolder: () => void
   onOpenManageVaults: () => void
   onQueryChange: (query: string) => void
@@ -173,7 +175,7 @@ function renderTreeNodes(nodes: readonly NoteTreeNode[], depth: number, cb: Rend
 export function NotesSidebar(props: NotesSidebarProps): ReactNode {
   const {
     locale, vaults, activeVaultId, tree, totalNoteCount, folder, selectedPath, query, expandedDirs,
-    portalContainer, onSelectVault, onOpenLinkFolder, onOpenManageVaults, onQueryChange, onSelectAllNotes,
+    onRefresh, refreshing, portalContainer, onSelectVault, onOpenLinkFolder, onOpenManageVaults, onQueryChange, onSelectAllNotes,
     onToggleDir, onSelectFolder, onSelectNote, onOpenNoteSplit, onResetFilters,
     onCreateNoteInFolder, onRequestCreateFolder, onRequestRenameFolder, onRequestDeleteFolder,
     onRequestRenameNote, onRequestMoveNote, onRequestDeleteNote, onNavigate,
@@ -303,6 +305,7 @@ export function NotesSidebar(props: NotesSidebarProps): ReactNode {
           <div className="notes-sidebar-group flex-col">
             <div className="notes-sidebar-heading-row flex-row">
               <div className="notes-sidebar-heading text-muted flex-1">{t(NOTES_COPY.sectionFolders)}</div>
+              <IconButton variant="ghost" size="xs" icon="refresh-cw" label={t(NOTES_COPY.refresh)} pending={refreshing} onClick={onRefresh} />
               {onRequestCreateFolder !== undefined ? (
                 <IconButton
                   variant="ghost" size="xs" icon="plus" className="notes-sidebar-new-folder-btn shrink-0"

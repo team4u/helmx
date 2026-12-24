@@ -44,7 +44,7 @@ function createVaultCrudHandler(
     if (actionId === 'add_vault') {
       addedCalls.push(structuredClone(input))
       const created = makeVault(opts.newId, String(input['label'] ?? opts.defaultLabel), String(input['path']), {
-        nodeId: String(input['nodeId'] ?? 'local'), ...(input['autoCommit'] !== undefined ? { autoCommit: input['autoCommit'] === true } : {}),
+        nodeId: String(input['nodeId'] ?? 'local'),
       })
       vaultsList.push(created); return structuredClone(created)
     }
@@ -52,7 +52,6 @@ function createVaultCrudHandler(
       updatedCalls.push(structuredClone(input))
       const target = vaultsList.find((v) => v['id'] === input['id'])!
       if (typeof input['label'] === 'string') target['label'] = input['label']
-      if (typeof input['autoCommit'] === 'boolean') target['autoCommit'] = input['autoCommit']
       return structuredClone(target)
     }
     if (actionId === 'remove_vault') {
@@ -302,7 +301,7 @@ describe('notes-client-vault-attachments', () => {
         if (id === 'vaults') return { vaults: [makeVault('default', 'Default Vault', '/vaults/default')] }
         if (id === 'index') return structuredClone(hubIndex)
         if (id === 'read' && input['path'] === 'topics/overview.md') return { ...makeNoteFixture('topics/overview.md', 'Architecture Spec', noteContent, { modifiedAt: 1_710_000_000_000, sha256: 'sha-current-v2' }), backlinks: [{ vault: 'default', path: 'topics/linked.md', title: 'Linked Reference', line: 5, excerpt: 'Mentions Architecture Spec.' }] }
-        if (id === 'history') return { gitAvailable: true, canInitGit: false, autoCommit: true, isOwnRepo: true, entries: [{ rev: 'aaaaaaa111111111111111111111111111111111', shortRev: 'aaaaaaa', date: '2026-12-04T10:00:00Z', timestamp: 1_710_000_000_000, author: 'Tester', subject: 'Initial architecture spec' }] }
+        if (id === 'history') return { gitAvailable: true, canInitGit: false, entries: [{ rev: 'aaaaaaa111111111111111111111111111111111', shortRev: 'aaaaaaa', date: '2026-12-04T10:00:00Z', timestamp: 1_710_000_000_000, author: 'Tester', subject: 'Initial architecture spec' }] }
         if (id === 'revision') return { rev: String(input['rev'] ?? ''), path: String(input['path'] ?? ''), content: 'Old historical version.\n' }
         if (id === 'save') { saveCalls.push(structuredClone(input)); const c = String(input['content'] ?? ''); return { path: String(input['path'] ?? ''), content: c, sha256: 'sha-restored-v3', modifiedAt: Date.now(), size: c.length } }
         return {}
@@ -399,39 +398,21 @@ describe('notes-client-vault-attachments', () => {
     })
   })
 
-  test('Vault autoCommit switches in Manage/Link drawers and quiet History panel without auto-commit banners', async () => {
-    const vaultsList = [makeVault('default', 'Default Vault', '/vaults/default', { autoCommit: true }), makeVault('ext-own', 'Own Repo', '/vaults/own', { autoCommit: false }), makeVault('ext-parent', 'Parent Repo', '/repo/notes', { autoCommit: false })]
-    let historyScenario: 'own-off-empty' | 'parent-off' = 'own-off-empty'
+  test('Manual Git initialization opens empty history and restores focus to the invoking control', async () => {
+    const vaultsList = [makeVault('default', 'Default Vault', '/vaults/default'), makeVault('ext-own', 'Own Repo', '/vaults/own')]
+    let initialized = false
     const crud = createVaultCrudHandler(vaultsList, {
       newId: 'linked-new', defaultLabel: 'Linked New',
       onIndex: (v) => singleNoteIndex(v === 'ext-own' ? '/vaults/own' : v === 'ext-parent' ? '/repo/notes' : '/vaults/default', 'doc.md', 'Vault Note'),
       onRead: (v) => ({ vault: v, ...makeNoteFixture('doc.md', 'Vault Note', '---\ntitle: "Vault Note"\n---\n\nBody.\n', { size: 36, sha256: 'sha-doc-1' }), tags: [] }),
-      onExtra: (id) => id === 'history' ? { gitAvailable: true, canInitGit: false, autoCommit: historyScenario === 'own-off-empty' ? Boolean((vaultsList.find((v) => v['id'] === 'ext-own') as Record<string, unknown> | undefined)?.['autoCommit']) : false, isOwnRepo: historyScenario === 'own-off-empty', entries: [] } : {},
+      onExtra: (id) => {
+        if (id === 'init_git') initialized = true
+        return id === 'history' ? { gitAvailable: initialized, canInitGit: !initialized, entries: [] } : {}
+      },
     })
     setBuiltinClientStub({ docs: { meta: { rev: 0 }, sources: { vaults: vaultsList.slice(1) } }, conversations: [] })
 
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, { vault: 'ext-own', path: 'doc.md' }, async ({ stageHost, sidebarSlot, harness }) => {
-      await settle(); await openSwitcherAndPick(sidebarSlot!, 'Manage vaults')
-      const switches = [...stageHost.querySelectorAll<HTMLButtonElement>('button[role="switch"]')]
-      assert.ok(switches.length === 2 && switches[0]!.getAttribute('aria-checked') === 'false' && (stageHost.textContent ?? '').includes('Requires this folder to be its own Git repository'))
-
-      await clickAndSettle(switches[0])
-      assert.deepEqual(crud.updatedCalls.at(-1), { id: 'ext-own', autoCommit: true })
-      assert.match(stageHost.querySelector('[role="dialog"] .callout-ok [role="status"]')?.textContent ?? '', /Enabled auto-commit/)
-      assert.deepEqual(harness.logs.notices, [])
-      await clickAndSettle(stageHost.querySelectorAll('button[role="switch"]')[0])
-      assert.deepEqual(crud.updatedCalls.at(-1), { id: 'ext-own', autoCommit: false })
-      assert.match(stageHost.querySelector('[role="dialog"] .callout-ok [role="status"]')?.textContent ?? '', /Disabled auto-commit/)
-      assert.deepEqual(harness.logs.notices, [])
-
-      await clickAndSettle(buttonByText(stageHost, 'Link Folder'))
-      const linkSwitch = stageHost.querySelector<HTMLButtonElement>('button[role="switch"]')!
-      assert.equal(linkSwitch.getAttribute('aria-checked'), 'false')
-      await actType(stageHost.querySelector<HTMLInputElement>('input[placeholder="/path/to/your/notes"]')!, '/vaults/new-auto')
-      await clickAndSettle(linkSwitch); await clickAndSettle(buttonByText(stageHost, 'Link Folder'))
-      assert.ok(crud.addedCalls.length === 1 && crud.addedCalls[0]!['autoCommit'] === true)
-
-      await openSwitcherAndPick(sidebarSlot!, 'Own Repo'); await clickAndSettle(findCardMain(stageHost, 'Vault Note'))
+    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, onAction: crud.onAction }, { vault: 'ext-own', path: 'doc.md' }, async ({ stageHost, harness }) => {
       const menuTrigger = queryTabMenuBtn(stageHost)
       const waitForHistory = async (): Promise<HTMLElement> => {
         await waitForCondition(() => stageHost.querySelector('.notes-history-panel')?.textContent?.includes('No recorded revisions yet') === true)
@@ -441,6 +422,8 @@ describe('notes-client-vault-attachments', () => {
         await openDropdownMenu(menuTrigger)
         await waitForCondition(() => menuTrigger.getAttribute('aria-expanded') === 'true' && stageHost.querySelector('[role="menu"]') !== null)
         await clickMenuItemByText(stageHost, 'Version History')
+        await waitForCondition(() => stageHost.textContent?.includes('Initialize Git') === true)
+        await clickAndSettle(buttonByText(stageHost, 'Initialize Git'))
         return waitForHistory()
       }
       const closeHistory = async (panel: HTMLElement, focusTarget: HTMLElement): Promise<void> => {
@@ -450,15 +433,10 @@ describe('notes-client-vault-attachments', () => {
       }
 
       const ownHistory = await openHistoryFromMenu()
-      assert.ok(!ownHistory.textContent?.includes('Auto-commit is off for this vault'))
-      assert.ok(![...ownHistory.querySelectorAll('button')].some((b) => b.textContent?.includes('Enable auto-commit')))
       await closeHistory(ownHistory, menuTrigger)
 
-      historyScenario = 'parent-off'
-      const parentHistory = await openHistoryFromMenu()
-      assert.ok(!parentHistory.textContent?.includes('inside a parent Git repository'))
-      assert.ok(![...parentHistory.querySelectorAll('button')].some((b) => b.textContent?.includes('Enable auto-commit')))
-      await closeHistory(parentHistory, menuTrigger)
+      assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'init_git').map((a) => a.input), [{ vault: 'ext-own' }])
+      assert.equal(harness.logs.actions.some((a) => a.actionId === 'revision'), false)
 
       const edit = buttonByText(stageHost, 'Edit')
       await act(async () => { edit.focus(); dispatchNotesCommand('note-history') })

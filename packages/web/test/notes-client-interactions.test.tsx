@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, test } from 'vitest'
+import { describe, test, vi } from 'vitest'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol/browser'
@@ -31,7 +31,7 @@ describe('notes-client-interactions', () => {
     await withNotesMounted({ locale: 'en', hostedSidebar: true, conversations: [], metaRev: 1, onAction: mem.onAction }, {}, async ({ host, stageHost, sidebarSlot, getParams, harness }) => {
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
       for (const sel of ['select', 'input[type="search"]', 'button button', '.screen-toolbar', '.helmx-master-detail']) assert.equal(host.querySelectorAll(sel).length, 0)
-      assert.ok(sidebarSlot?.querySelector('.notes-sidebar-inner') !== null && host.querySelector('button[aria-label="Refresh"]') !== null)
+      assert.ok(sidebarSlot?.querySelector('.notes-sidebar-inner') !== null && sidebarSlot?.querySelector('.notes-sidebar-heading-row button[aria-label="Refresh"]') !== null)
       for (const sel of ['.notes-folders-popover-trigger', '.notes-tabstrip', '.notes-tag-bar']) assert.ok(stageHost.querySelector(sel) === null)
 
       const assistantBtn = buttonByText(host, 'Assistant')
@@ -386,6 +386,119 @@ describe('notes-client-interactions', () => {
       await actClick(buttonByText(stageHost, '在全部笔记中查看 1 条匹配')); await flushAct(1)
       assert.ok(getParams()['folder'] === undefined && searchInput.value === 'Architecture' && stageHost.querySelectorAll('.notes-card').length === 1 && (stageHost.querySelector('.notes-card-title')?.textContent ?? '').includes('Quick Architecture Idea'))
     })
+  })
+
+  test('vault watch authenticates, scopes changes, keeps missing files readable and reconciles on wake', async () => {
+    const path = 'topics/overview.md'
+    let missing = false
+    const saveStarted = deferred<void>()
+    const allowSave = deferred<void>()
+    const mem = createNotesMemoryActions({ beforeSave: async () => {
+      saveStarted.resolve()
+      await allowSave.promise
+    }, onAction(id) {
+      if (id === 'read' && missing) throw Object.assign(new Error('not_found'), { status: 404 })
+    } })
+    const sockets: Socket[] = []
+    class Socket {
+      onopen?: () => void
+      onmessage?: (event: { data: string }) => void
+      sent: unknown[] = []
+      closed = false
+      constructor(readonly url: string) { sockets.push(this) }
+      send(data: string) { this.sent.push(JSON.parse(data)) }
+      close() { this.closed = true }
+      async frame(data: object) {
+        await act(async () => this.onmessage?.({ data: JSON.stringify(data) }))
+        await settle()
+      }
+    }
+    const browser = (window as unknown as Window & { happyDOM: { setURL(url: string): void } }).happyDOM
+    const originalUrl = window.location.href
+    browser.setURL('https://example.test/')
+    vi.stubGlobal('WebSocket', Socket)
+    const ticket = vi.fn(async () => ({ ticket: 'test-ticket', expiresAt: Date.now() + 5000 }))
+    try {
+      await withNotesMounted({ locale: 'en', observeHost: true, metaRev: 1, onAction: mem.onAction, requestChannelTicket: ticket }, { path }, async ({ harness, host, stageHost, setActive, sidebarSlot }) => {
+        const calls = (id: string) => harness.logs.actions.filter((a) => a.actionId === id)
+        assert.deepEqual(ticket.mock.calls.at(-1), ['watch', { vault: 'default' }])
+        const socket = sockets.at(-1)!
+        assert.match(socket.url, /\/ws\/plugins\/builtin%3Anotes\/watch$/)
+        socket.onopen!()
+        assert.deepEqual(socket.sent, [{ type: 'auth', ticket: 'test-ticket' }])
+        await socket.frame({ type: 'ok' })
+        assert.equal(socket.closed, false)
+        const count = calls('read').length
+        await socket.frame({ type: 'ready', mode: 'native' })
+        const firstIndex = calls('index').length
+        const peer = createHarness({ locale: 'en', observeHost: true, onAction: mem.onAction, requestChannelTicket: ticket })
+        const second = await peer.mount({ path: 'topics/linked.md' })
+        try {
+          assert.equal(sockets.length, 1)
+          await socket.frame({ type: 'changed', paths: ['topics/linked.md'], tree: true, overflow: false })
+          assert.equal(peer.logs.actions.filter((a) => a.actionId === 'read' && a.input['live'] === true).length, 1)
+          assert.equal(calls('index').length, firstIndex + 1)
+          assert.equal(peer.logs.actions.filter((a) => a.actionId === 'index' && a.input['live'] === true).length, 0)
+        } finally { second.unmount() }
+        assert.equal(socket.closed, false)
+        assert.equal(calls('index').at(-1)?.input['live'], true)
+        const changed = { type: 'changed', paths: ['topics/other.md'], tree: false, overflow: false }
+        await socket.frame(changed)
+        assert.equal(calls('read').length, count)
+        const indices = calls('index').length
+        mem.noteStore[path] = makeNoteFixture(path, 'Vault Overview', 'Updated by watcher.', { sha256: 'live-1' })
+        const reader = stageHost.querySelector<HTMLElement>('.notes-reader-body')!
+        reader.scrollTop = 320
+        await socket.frame({ ...changed, paths: ['topics'] })
+        assert.equal(reader.scrollTop, 320)
+        assert.equal(calls('index').length, indices)
+        assert.equal(calls('read').at(-1)?.input['live'], true)
+        assert.match(stageHost.textContent!, /Updated by watcher/)
+        missing = true
+        await socket.frame({ ...changed, paths: [path], tree: true })
+        assert.equal(calls('index').length, indices + 1)
+        assert.match(stageHost.textContent!, /moved or been deleted/)
+        assert.match(stageHost.textContent!, /Updated by watcher/)
+        assert.ok(buttonByText(stageHost, 'Copy full note'))
+        missing = false
+        await socket.frame({ ...changed, paths: [], overflow: true })
+        assert.doesNotMatch(stageHost.textContent!, /moved or been deleted/)
+        await actClick(sidebarSlot!.querySelector('.notes-sidebar-heading-row button[aria-label="Refresh"]'))
+        assert.equal(calls('index').at(-1)?.input['live'], undefined)
+        await setActive(false)
+        assert.ok(socket.closed)
+        await socket.frame({ ...changed, paths: [path] })
+        assert.equal(calls('index').at(-1)?.input['live'], undefined)
+        mem.noteStore[path] = makeNoteFixture(path, 'Vault Overview', 'Updated while hidden.', { sha256: 'live-2' })
+        await setActive(true)
+        const resumed = sockets.at(-1)!
+        assert.notEqual(resumed, socket)
+        await resumed.frame({ type: 'ready', mode: 'polling' })
+        assert.match(stageHost.textContent!, /Updated while hidden/)
+        await resumed.frame({ type: 'failed', code: 'offline', message: 'node unavailable' })
+        assert.ok(resumed.closed)
+        assert.match(stageHost.textContent!, /node unavailable/)
+        await waitForCondition(() => sockets.length === 3)
+        mem.noteStore[path] = makeNoteFixture(path, 'Vault Overview', 'After reconnect.', { sha256: 'live-3' })
+        await sockets[2]!.frame({ type: 'ready', mode: 'native' })
+        assert.match(stageHost.textContent!, /After reconnect/)
+        assert.doesNotMatch(stageHost.textContent!, /node unavailable/)
+        assert.equal(ticket.mock.calls.length, 3)
+
+        const editor = await enterEdit(host)
+        await setWysiwygBody(stageHost, 'Local body before write')
+        await actKey(editor, 's', { ctrlKey: true })
+        await saveStarted.promise
+        const before = calls('read').length
+        await sockets[2]!.frame({ ...changed, paths: [path] })
+        assert.equal(calls('read').length, before)
+        await act(async () => allowSave.resolve())
+        await waitForCondition(() => calls('read').length === before + 1)
+        assert.equal(calls('read').at(-1)?.input['live'], true)
+        assert.doesNotMatch(stageHost.textContent!, /Modified on disk/)
+        assert.match(getWysiwygBody(stageHost), /Local body before write/)
+      })
+    } finally { browser.setURL(originalUrl); vi.unstubAllGlobals() }
   })
 
   test('Live meta.rev auto-refresh & split CTA routing: refreshes clean reading/editing notes while preserving dirty draft & flagging external conflict', async () => {

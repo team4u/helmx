@@ -6,6 +6,10 @@ import { resolveLocalizedText } from '@helmx/ui'
 
 export const NOTES_COPY = {
   screenTitle: { en: 'Notes Library', 'zh-CN': '笔记库' },
+  watchUnsupported: { en: 'Live sync is unavailable. Refresh the folder list or reload the note from disk.', 'zh-CN': '当前环境不支持自动同步。可手动刷新目录或重新加载正文。' },
+  watchFailed: { en: 'Live sync interrupted. Retrying…', 'zh-CN': '自动同步中断，正在重连…' },
+  saveCopy: { en: 'Save as new note', 'zh-CN': '另存为新笔记' },
+  diskUnavailable: { en: 'Unable to read this note. It may have moved or been deleted. Save a copy or reload when the file is available.', 'zh-CN': '无法读取笔记，文件可能已移动或删除。可另存为新笔记，或在文件恢复后重新加载。' },
   refresh: { en: 'Refresh', 'zh-CN': '刷新' },
   openAssistant: { en: 'Assistant', 'zh-CN': '笔记助手' },
   openAssistantTitle: { en: 'Open Notes Assistant', 'zh-CN': '唤出笔记助手' },
@@ -112,8 +116,6 @@ export const NOTES_COPY = {
   vaultUnlinkConfirmButton: { en: 'Unlink', 'zh-CN': '取消关联' },
   vaultRenamePlaceholder: { en: 'Vault display name', 'zh-CN': '输入笔记本名称' },
   vaultOpenAction: { en: 'Open', 'zh-CN': '切换至此' },
-  vaultAutoCommitLabel: { en: 'Auto-commit', 'zh-CN': '自动提交' },
-  vaultAutoCommitHint: { en: 'Requires this folder to be its own Git repository', 'zh-CN': '需要该文件夹是独立 Git 仓库' },
   versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
   newFolder: { en: 'New folder', 'zh-CN': '新建目录' },
   newSubfolder: { en: 'New subfolder', 'zh-CN': '新建子目录' },
@@ -175,8 +177,6 @@ export const notesVaultActionFailed = (action: string, label: string, err: unkno
   loc(locale, `${action} failed for vault "${label}": ${errMsg(err)}`, `笔记本「${label}」${action}失败：${errMsg(err)}`)
 export const notesVaultRenamedNotice = (label: string, locale: HelmxLocale): string =>
   loc(locale, `Renamed vault to "${label}"`, `已将笔记本重命名为「${label}」`)
-export const notesVaultAutoCommitNotice = (label: string, enabled: boolean, locale: HelmxLocale): string =>
-  enabled ? loc(locale, `Enabled auto-commit for "${label}"`, `已为「${label}」开启自动提交`) : loc(locale, `Disabled auto-commit for "${label}"`, `已为「${label}」关闭自动提交`)
 export const notesVaultUnlinkedNotice = (label: string, locale: HelmxLocale): string =>
   loc(locale, `Unlinked vault "${label}" (files on disk were kept intact)`, `已取消关联「${label}」（磁盘文件已完整保留）`)
 export const notesVaultUnlinkConfirmBody = (label: string, vaultPath: string, locale: HelmxLocale): string =>
