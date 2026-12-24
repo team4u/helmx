@@ -243,7 +243,15 @@ try {
   await browser('press', 'Enter')
   await browser('wait', '[data-modal-restore-id]')
   await browser('wait', visibleToast)
-  console.log('Toast modal, keyboard Undo, docking and minimize: passed')
+  await click('Open provider configuration')
+  await toastIsHidden()
+  await click('Save configuration')
+  await browser('wait', '--text', 'Saved provider configuration for Fixture provider')
+  assert.match(await browser('snapshot', '-s', '[role="dialog"]'), /Saved provider configuration for Fixture provider/)
+  await click('Close')
+  await browser('wait', visibleToast)
+  assert.doesNotMatch(await browser('snapshot', '-s', visibleToast), /Saved provider configuration for Fixture provider/)
+  console.log('Toast modal, local save, keyboard Undo, docking and minimize: passed')
 
   // Mount the real app and reproduce the update notice with system chrome at either edge.
   for (const { width, height, titlebar } of cases) {
