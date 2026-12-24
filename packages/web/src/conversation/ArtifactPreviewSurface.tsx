@@ -1,5 +1,6 @@
-import { useCallback, useMemo, type DragEvent, type ReactNode } from 'react'
+import { useCallback, useContext, useMemo, type DragEvent, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversations, usePrimaryTarget, useStoreActions } from '../lib/store-context.js'
 import { dispatchComposerInsert } from './conversation-stores.js'
@@ -31,7 +32,8 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
     ? { kind: 'modal', ariaLabel: t('conv.artifact.previewAria', { name: preview.name }), ...modal, preferToolbar: preview.markdown }
     : { kind: 'surface', surfaceKind: 'artifact' }
 
-  const targetConvId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : (conversationId ?? preview.meta?.conversationId)
+  const paneId = useContext(PaneShortcutContext)
+  const targetConvId = !paneId && primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : (conversationId ?? preview.meta?.conversationId)
   const canDeliver = targetConvId !== undefined && targetConvId > 0
 
   const buildDirectAttachment = () => {

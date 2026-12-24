@@ -1,8 +1,10 @@
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationForkSource, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
+import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { errorText } from '../lib/error-text.js'
 import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
@@ -192,13 +194,14 @@ export function ConversationTimeline({
     },
   })
 
+  const paneId = useContext(PaneShortcutContext)
   useEffect(() => {
     const onShortcut = (ev: Event) => {
-      const detail = ev instanceof CustomEvent ? (ev.detail as { action?: unknown; panel?: unknown } | null) : null
-      if (!detail || detail.action !== 'toggle-process-groups' || (detail.panel !== 'primary' && detail.panel !== 'split')) return
+      const detail = (ev as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
+      if (detail?.action !== 'toggle-process-groups') return
       const root = rootRef.current
       if (!root || root.closest('.conversation-drawer') !== null) return
-      if (detail.panel !== (root.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel') ?? 'primary')) return
+      if (!matchesVisiblePaneShortcut(root, detail, 'primary', paneId)) return
       const targetTurnKey = latestProcessTurnKeyRef.current
       if (!targetTurnKey) return
       const turn = scroll.innerRef.current?.querySelector('[data-latest-process-turn="true"]')
@@ -211,7 +214,7 @@ export function ConversationTimeline({
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [scroll.innerRef])
+  }, [paneId, scroll.innerRef])
 
   const highlightClass = (anchorId: string, entryIds?: ReadonlyArray<number>): string => {
     const ids = entryIds?.length ? entryIds.map(String) : [anchorId]

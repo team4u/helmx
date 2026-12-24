@@ -97,7 +97,7 @@ import {
 } from './types.js'
 import { isBriefNotice, isTransientNotice, shouldReplaceNotice } from './toast-notice-model.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
-import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
+import { hydrateSplitGroupsFromScene, loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
 
 export type {
   AuthSlice, CatalogSlice, ConversationBackgroundSlice, HelmxStoreActions, HelmxZustandState, HelmxZustandStore,
@@ -174,6 +174,7 @@ export class HelmxExternalStore {
       bootLocation,
       needsHomeLanding: this.bootNeedsHomeLanding,
       initialUiPreferences,
+      initialSplitGroups: hydrateSplitGroupsFromScene(bootScene),
       ...(bootResolution ? { initialRightStage: bootResolution.rightStage, initialRightCollapsed: bootResolution.rightCollapsed, initialRightMaximized: bootResolution.rightMaximized, initialRightLocked: bootResolution.rightLocked } : {}),
     })
     this.lastSyncedLocation = this.zustand.getState().locationState
@@ -333,7 +334,7 @@ export class HelmxExternalStore {
   setSidebarWorkingSet = (ids: readonly number[]): void => { this.sidebarWorkingSetIds = ids }
   getSidebarWorkingSet = (): readonly number[] => this.sidebarWorkingSetIds
   getRightStage = (): RightStageState => this.getStateInternal().nav.rightStage
-  getRightTarget = (): ResolvedTarget | null => this.getStateInternal().nav.rightTarget
+  getRightTarget = (): NavSlice['rightTarget'] => this.getStateInternal().nav.rightTarget
   getRightOpen = (): boolean => this.getStateInternal().nav.rightOpen
   getRightMaximized = (): boolean => this.getStateInternal().nav.rightMaximized
   getFocusedPanel = (): FocusedPanel => this.getStateInternal().nav.focusedPanel
@@ -362,7 +363,7 @@ export class HelmxExternalStore {
       profiles: s.catalog.profiles, profilesLoaded: s.catalog.profilesLoaded, assetsLoaded: s.catalog.assetsLoaded,
       models: s.catalog.models, providers: s.catalog.providers, credentials: s.catalog.credentials, skills: s.catalog.skills,
       actions: s.catalog.actions, pluginConfigCatalog: s.catalog.pluginConfigCatalog, templates: s.catalog.templates,
-      conversationArtifacts: s.conversationArtifacts, loadErrors: s.loadErrors, workspaceTabs: s.workspaceTabs,
+      conversationArtifacts: s.conversationArtifacts, loadErrors: s.loadErrors, workspaceTabs: s.workspaceTabs, splitGroups: s.splitGroups,
       ...s.nav, notices: s.notices, ...this.actions,
     }
     this.snapshotSourceState = s

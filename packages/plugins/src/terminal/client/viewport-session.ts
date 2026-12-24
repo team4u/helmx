@@ -16,6 +16,7 @@ import {
   type TerminalListItem,
 } from './types.ts'
 import { TerminalWsClient } from './ws-client.ts'
+import { registerTerminalViewportControl } from './viewport-control.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
 import {
   XtermManager,
@@ -116,6 +117,7 @@ export interface ViewportSessionSnapshot {
   mobileActivePanel: MobileBottomPanel
   lockedStageSize: LockedStageSize | null
   pageVisible: boolean
+  ownsControls: boolean
   uploadingAttachmentCount: number
   fileDragOver: boolean
 }
@@ -206,7 +208,8 @@ export class TerminalViewportSession {
   private panController: MobileViewportPanController | null = null
   private runtime: ViewportRuntime | undefined
   private lastSyncedTheme: string | null = null
-  private lastFocusSync: { ws: TerminalWsClient; focused: boolean } | null = null
+  private controls: ReturnType<typeof registerTerminalViewportControl> | undefined
+  private active = false
   private lastUnlockedStageSize: LockedStageSize | null = null
   private syncStageSizeFn: () => void = () => {}
   private copiedTimer: ReturnType<typeof setTimeout> | null = null
@@ -232,17 +235,17 @@ export class TerminalViewportSession {
       mobileKeyboardOpen: false, mobilePanelLocked: false, mobileActivePanel: 'none',
       lockedStageSize: null,
       pageVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
-      uploadingAttachmentCount: 0, fileDragOver: false,
+      uploadingAttachmentCount: 0, fileDragOver: false, ownsControls: false,
     }
     this.desktopKeybindingRunner = createKeybindingRunner((seq) => this.sendMobileSequence(seq))
     this.controller = {
       toggleSendBox: () => {
         const next = !this.snap.desktopSendBoxOpen
-        if (!next && !this.xtermNativeKeyboardDisabled) this.manager?.focus()
+        if (!next) this.focusManager()
         this.patch({ desktopSendBoxOpen: next })
       },
       insertToSendBox: (text) => this.insertToSendBox(text),
-      focusTerminal: () => { if (!this.xtermNativeKeyboardDisabled) this.manager?.focus() },
+      focusTerminal: () => { this.focusManager() },
       openSearch: () => this.openSearch(),
       closeSearch: () => this.closeSearch(),
       openUrlExtractor: () => this.openUrlDrawer(),
@@ -275,12 +278,17 @@ export class TerminalViewportSession {
   }
 
   private get baseNativeKbDisabled(): boolean {
-    return !this.host.props.active || this.snap.selectMode || (this.host.keybarChecked && this.snap.mobileActivePanel !== 'none')
+    return !this.canControl() || this.snap.selectMode || (this.host.keybarChecked && this.snap.mobileActivePanel !== 'none')
   }
   get xtermNativeKeyboardDisabled(): boolean { return this.baseNativeKbDisabled || this.snap.touchSelecting }
   getXterm = () => this.manager?.getTerminal() ?? null
   getManager = () => this.manager
-  focusManager = (): void => { this.manager?.focus() }
+  canControl = (): boolean => this.controls?.owns() === true
+  focusManager = (): boolean => {
+    if (this.xtermNativeKeyboardDisabled || !this.manager) return false
+    this.manager.focus()
+    return true
+  }
   revealTransientStatusNow = (): void => this.patch({ transientGraceElapsed: true })
   reconnectNow = (): void => { this.wsClient?.reconnectNow() }
   cancelDesktopKeybindingRunner = (): void => { this.desktopKeybindingRunner.cancel() }
@@ -322,9 +330,9 @@ export class TerminalViewportSession {
     const wsClient = new TerminalWsClient({
       terminalId: terminal.id,
       ctx,
-      getInitialSize: () => this.manager?.getFittedSize() ?? null,
       isActive: () => this.host.props.active,
       ...wsOptionsOverride,
+      canControl: this.canControl,
       onPhaseChange: (phase, reason) => { this.patch({ connectionPhase: phase, statusReason: reason }); wsOptionsOverride?.onPhaseChange?.(phase, reason) },
       onReconnectAttempt: (attempt) => { this.patch({ reconnectFailures: attempt }); wsOptionsOverride?.onReconnectAttempt?.(attempt) },
       onReset: (frame) => { this.manager?.applyReset(frame); wsOptionsOverride?.onReset?.(frame) },
@@ -381,7 +389,7 @@ export class TerminalViewportSession {
         wsClient.sendData(out)
       },
       onResize: (cols, rows) => wsClient.sendResize(cols, rows),
-      onFocusChange: (focused) => { if (focused && this.host.props.active && this.snap.pageVisible) wsClient.sendFocus(true) },
+      canHandleKeys: this.canControl,
       onClipboardCopy: () => this.flashCopiedNotice(),
       onPasteFiles: (files) => void this.handlePasteFilesToTerminal(files),
       isAgentTerminal: () => this.host.props.terminal.presetId !== 'shell',
@@ -404,6 +412,34 @@ export class TerminalViewportSession {
     this.manager = manager
     this.lastSyncedTheme = this.host.effectiveTerminalTheme
     manager.mount(container)
+    const textarea = manager.getTerminal()?.textarea
+    const textareaTabIndex = textarea?.getAttribute('tabindex') ?? null
+    const stage = this.host.getEl('stage') ?? container
+    this.controls = registerTerminalViewportControl({
+      stage, terminalId: terminal.id,
+      active: () => this.active && this.host.effectiveActive && this.snap.pageVisible && this.host.keepAliveBoundary?.isHidden() !== true,
+      changed: (ownsControls) => {
+        this.patch({ ownsControls })
+        if (!ownsControls) {
+          wsClient.sendFocus(false)
+          manager.blur()
+          this.desktopKeybindingRunner.cancel()
+        } else {
+          manager.fitIfVisible(false, true)
+          const size = manager.getFittedSize()
+          if (size) wsClient.sendResize(size.cols, size.rows)
+          wsClient.sendFocus(true)
+        }
+        if (textarea) {
+          if (!ownsControls) textarea.tabIndex = -1
+          else if (textareaTabIndex === null) textarea.removeAttribute('tabindex')
+          else textarea.setAttribute('tabindex', textareaTabIndex)
+        }
+        syncXtermTextareaMobileLock(manager.getTerminal(), !ownsControls || this.xtermNativeKeyboardDisabled)
+      },
+    })
+    this.controls.sync()
+    if (!this.canControl() && textarea) textarea.tabIndex = -1
     wsClient.connect()
     this.patch({ scrollbackState: { scrolledUp: false, newLines: 0 }, pendingMobileLink: null })
 
@@ -452,12 +488,13 @@ export class TerminalViewportSession {
         detachTouch()
         this.syntheticDataBatch = null
         panController.dispose()
+        this.controls?.dispose()
+        this.controls = undefined
         wsClient.dispose()
         manager.dispose()
         this.panController = null
         this.wsClient = null
         this.manager = null
-        this.lastFocusSync = null
       },
     }
     this.runtime = runtime
@@ -465,7 +502,9 @@ export class TerminalViewportSession {
   }
 
   setActive(active: boolean): void {
+    this.active = active
     this.manager?.setActive(active)
+    this.controls?.sync()
     if (active) this.wsClient?.notifyActive()
   }
 
@@ -479,7 +518,7 @@ export class TerminalViewportSession {
         autoFocusBlocked || this.xtermNativeKeyboardDisabled || this.snap.searchOpen ||
         this.snap.desktopSendBoxOpen || this.snap.selectMode || this.snap.urlDrawerOpen
       if (shouldAutoFocusTerminalCanvas({ active: this.host.props.active, isMobile: this.host.isMobileLayout, autoFocusOnActivate, blocked, container: this.host.getEl('container') })) {
-        this.manager?.focus()
+        this.focusManager()
       }
     }
     if (typeof requestAnimationFrame === 'function') {
@@ -491,18 +530,6 @@ export class TerminalViewportSession {
   }
 
   syncTextareaLock(): void { syncXtermTextareaMobileLock(this.manager?.getTerminal() ?? null, this.xtermNativeKeyboardDisabled) }
-
-  syncWsFocus(visible: boolean): () => void {
-    const sync = (focused: boolean): void => {
-      const ws = this.wsClient
-      if (ws && (this.lastFocusSync?.ws !== ws || this.lastFocusSync.focused !== focused)) {
-        this.lastFocusSync = { ws, focused }
-        ws.sendFocus(focused)
-      }
-    }
-    sync(visible)
-    return () => sync(false)
-  }
 
   syncOptions(): void {
     if (this.lastSyncedTheme !== this.host.effectiveTerminalTheme) {
@@ -520,6 +547,7 @@ export class TerminalViewportSession {
     const onVis = (): void => {
       const nowVisible = document.visibilityState === 'visible'
       this.patch({ pageVisible: nowVisible })
+      this.controls?.sync()
       if (!wasVisible && nowVisible && this.host.props.active) this.manager?.handleVisibilityRestore()
       wasVisible = nowVisible
     }
@@ -528,9 +556,9 @@ export class TerminalViewportSession {
   }
 
   attachPendingMobileLinkDismiss(): (() => void) | undefined {
-    if (!this.host.effectiveActive || !this.snap.pendingMobileLink || typeof document === 'undefined' || typeof window === 'undefined') return undefined
+    if (!this.canControl() || !this.snap.pendingMobileLink || typeof document === 'undefined' || typeof window === 'undefined') return undefined
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || isImeComposingEvent(e) || !isTerminalElementVisible(this.host.getEl('mobileLink'))) return
+      if (!this.canControl() || e.defaultPrevented || isImeComposingEvent(e) || !isTerminalElementVisible(this.host.getEl('mobileLink'))) return
       if (e.key === 'Escape') { e.preventDefault(); this.patch({ pendingMobileLink: null }) }
     }
     const onOutside = (e: Event): void => {
@@ -681,14 +709,13 @@ export class TerminalViewportSession {
   openSearch(): void {
     this.patch({ searchOpen: true })
     const input = this.host.getEl('search') as HTMLInputElement | null
-    input?.focus()
-    input?.select()
+    if (this.canControl()) { input?.focus(); input?.select() }
   }
 
   closeSearch = (): void => {
     this.patch({ searchOpen: false, searchQuery: '', searchRegexError: false, searchMatch: { resultIndex: -1, resultCount: 0 } })
     this.manager?.clearSearch()
-    if (!this.xtermNativeKeyboardDisabled) this.manager?.focus()
+    this.focusManager()
   }
 
   runSearch(direction: 'next' | 'prev', query: string, incremental = false): void {
@@ -724,12 +751,12 @@ export class TerminalViewportSession {
     this.manager?.scrollToBottom()
     this.patch({ scrollbackState: { scrolledUp: false, newLines: 0 } })
     if (this.host.isMobileLayout) this.mobilePanBus.resetToCursor('always')
-    if (!this.xtermNativeKeyboardDisabled) this.manager?.focus()
+    this.focusManager()
   }
 
   sendMobileSequence = (seq: string): void => {
     const cleaned = stripTerminalQueryResponses(seq)
-    if (!cleaned) return
+    if (!cleaned || !this.canControl()) return
     const payload = cleaned === '\x1a' && this.host.props.terminal.presetId !== 'shell' ? '\x1f' : cleaned
     if (this.wsClient?.isInputLocked) {
       if (!isNonKeyboardTerminalData(payload)) this.revealTransientStatusNow()
@@ -796,7 +823,7 @@ export class TerminalViewportSession {
 
   uploadTerminalAttachments = async (files: readonly File[]): Promise<string[]> => {
     const targetId = this.host.props.terminal.id
-    if (files.length === 0 || !targetId) return []
+    if (!this.canControl() || files.length === 0 || !targetId) return []
     const controller = new AbortController()
     this.uploadAborts.add(controller)
     let remaining = files.length
@@ -826,7 +853,7 @@ export class TerminalViewportSession {
   }
 
   private async handlePasteFilesToTerminal(files: readonly File[]): Promise<void> {
-    if (this.wsClient?.isInputLocked) return
+    if (!this.canControl() || this.wsClient?.isInputLocked) return
     const targetId = this.host.props.terminal.id
     const paths = await this.uploadTerminalAttachments(files)
     if (paths.length === 0 || this.host.props.terminal.id !== targetId) return
@@ -840,14 +867,14 @@ export class TerminalViewportSession {
   }
 
   handleCanvasDragEnter = (e: { dataTransfer: DataTransfer | null; preventDefault(): void }): void => {
-    if (this.wsClient?.isInputLocked || !dataTransferHasFileDrag(e.dataTransfer)) return
+    if (!this.canControl() || this.wsClient?.isInputLocked || !dataTransferHasFileDrag(e.dataTransfer)) return
     e.preventDefault()
     this.fileDragDepth += 1
     this.patch({ fileDragOver: true })
   }
 
   handleCanvasDragOver = (e: { dataTransfer: DataTransfer | null; preventDefault(): void }): void => {
-    if (this.wsClient?.isInputLocked || !dataTransferHasFileDrag(e.dataTransfer) || !e.dataTransfer) return
+    if (!this.canControl() || this.wsClient?.isInputLocked || !dataTransferHasFileDrag(e.dataTransfer) || !e.dataTransfer) return
     e.preventDefault()
     e.dataTransfer.dropEffect = 'copy'
     if (!this.snap.fileDragOver) this.patch({ fileDragOver: true })
@@ -861,7 +888,7 @@ export class TerminalViewportSession {
   handleCanvasDrop = (e: { dataTransfer: DataTransfer | null; preventDefault(): void; stopPropagation(): void }): void => {
     this.fileDragDepth = 0
     this.patch({ fileDragOver: false })
-    if (this.wsClient?.isInputLocked) return
+    if (!this.canControl() || this.wsClient?.isInputLocked) return
     const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer)
     if (files.length === 0 && skippedDirectories.length === 0) return
     e.preventDefault()

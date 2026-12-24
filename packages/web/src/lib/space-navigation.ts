@@ -58,7 +58,7 @@ export const isQuickEntryScreenTarget = (target: ResolvedTarget, quickKeys: Read
   target.kind === 'screen' && quickKeys.has(`${target.pluginId}/${target.screenId}`)
 
 export const activeBaseSpaceForTarget = (target: ResolvedTarget, quickKeys: ReadonlySet<string>): SidebarSpace | null =>
-  isQuickEntryScreenTarget(target, quickKeys) ? null : spaceForTarget(target)
+  target.kind === 'group' || isQuickEntryScreenTarget(target, quickKeys) ? null : spaceForTarget(target)
 
 export function matchesScreenEntryTarget(current: ResolvedTarget | null, entryTarget: ResolvedTarget): boolean {
   if (!current || current.kind !== 'screen' || entryTarget.kind !== 'screen') return false
@@ -138,6 +138,9 @@ export function applyRouteParamsPatch<T extends { params?: Record<string, string
   return base as T
 }
 
+type ParamTarget = Extract<ResolvedTarget, { kind: 'screen' | 'overview' }>
+export function applyScreenParamsPatch(current: ParamTarget, validEntries: ReadonlyArray<[string, string | undefined]>): ParamTarget
+export function applyScreenParamsPatch(current: ResolvedTarget, validEntries: ReadonlyArray<[string, string | undefined]>): ResolvedTarget
 export function applyScreenParamsPatch(current: ResolvedTarget, validEntries: ReadonlyArray<[string, string | undefined]>): ResolvedTarget {
   return current.kind === 'screen' || current.kind === 'overview' ? applyRouteParamsPatch(current, validEntries) : current
 }

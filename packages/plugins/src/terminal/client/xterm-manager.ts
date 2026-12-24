@@ -266,6 +266,7 @@ export function resolveHydrationScrollAnchorLine(buf: ScrollAnchorBufferLike, an
 export interface XtermManagerOptions {
   leaseId: string; theme?: 'light' | 'dark'; fontSize: number; active: boolean
   resizeDebounceMs?: number; mobileHeightSettleMs?: number; isMobile?: () => boolean; copyOnSelectEnabled?: boolean
+  canHandleKeys?: () => boolean
   onData?: (data: string) => void; onResize?: (cols: number, rows: number) => void; onFocusChange?: (focused: boolean) => void
   onClipboardCopy?: (text: string) => void; onPasteFiles?: (files: File[]) => void; onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onAgentCtrlVInsecureHint?: () => void; onAgentUndo?: () => void; isAgentTerminal?: () => boolean
@@ -362,7 +363,7 @@ export class XtermManager {
       this.disposables.push(this.searchAddon.onDidChangeResults((r) => options.onSearchResults?.({ resultIndex: r.resultIndex, resultCount: r.resultCount })))
     }
 
-    this.terminal.attachCustomKeyEventHandler?.(createTerminalKeyEventHandler({
+    const handleKey = createTerminalKeyEventHandler({
       getTerminal: () => (this.disposed ? null : this.terminal),
       onCopied: (text) => this.opts.onClipboardCopy?.(text),
       onPaste: (text) => { if (typeof this.terminal.paste === 'function') this.terminal.paste(text); else options.onData?.(text) },
@@ -370,7 +371,8 @@ export class XtermManager {
       onAgentCtrlVInsecureHint: options.onAgentCtrlVInsecureHint, onAgentUndo: options.onAgentUndo,
       isAgentTerminal: options.isAgentTerminal, onOpenSearch: options.onOpenSearch, onZoom: options.onZoom,
       onToggleSendBox: options.onToggleSendBox, onOpenShortcuts: options.onOpenShortcuts, onClearTerminal: options.onClearTerminal,
-    }))
+    })
+    this.terminal.attachCustomKeyEventHandler?.((event) => options.canHandleKeys?.() !== false && handleKey(event))
 
     if (typeof this.terminal.parser?.registerOscHandler === 'function') {
       this.disposables.push(this.terminal.parser.registerOscHandler(52, (data) => {
@@ -413,7 +415,7 @@ export class XtermManager {
 
     if (this.opts.onPasteFiles) {
       const onPaste = (ev: Event): void => {
-        if (this.disposed) return
+        if (this.disposed || this.opts.canHandleKeys?.() === false) return
         const ce = ev as ClipboardEvent, files = extractPastedFilesFromClipboardData(ce.clipboardData)
         if (!files.length) return
         ce.preventDefault(); ce.stopPropagation(); this.opts.onPasteFiles?.(files)

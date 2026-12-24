@@ -91,6 +91,12 @@ const ActivitySchema = TB.strictObj({
   markRead: TB.opt(MarkReadSchema),
 })
 
+const ActivityPreviewSchema = TB.strictObj({
+  export: TB.pattern(/^[A-Za-z_$][A-Za-z0-9_$]*$/),
+  screenParam: TB.pattern(/^(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9._-]+$/),
+  workbenchPanel: TB.opt(TB.pattern(UI_SPEC_PATTERNS.screenParamKey)),
+})
+
 const CompletionSourceSchema = TB.union([
   TB.strictObj({
     kind: TB.lit('action'),
@@ -129,7 +135,7 @@ const TimelineMatchMetaSchema = TB.strictObj({ renderer: TB.nonEmpty })
 /** TypeBox schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
 export const UI_SPEC_SCHEMAS = Object.freeze({
   'sidebar.item': TB.obj({ badge: TB.opt(SidebarBadgeSchema) }),
-  screen: TB.obj({ keywords: TB.opt(Keywords), workspaceTabs: TB.opt(WorkspaceTabsSchema), activity: TB.opt(ActivitySchema) }),
+  screen: TB.obj({ keywords: TB.opt(Keywords), workspaceTabs: TB.opt(WorkspaceTabsSchema), activity: TB.opt(ActivitySchema), activityPreview: TB.opt(ActivityPreviewSchema) }),
   'timeline.renderer': TB.obj({ matchMeta: TB.opt(TimelineMatchMetaSchema), coalesceAdjacent: TB.optBool }),
   'markdown.codeBlock': TB.obj({ languages: TB.arr(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
   'tool.view': TB.obj({
@@ -171,7 +177,7 @@ type _UiLocks = [
   AssertExact<Static<typeof TabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
   AssertExact<Static<typeof WorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
   AssertExact<Static<typeof ActivitySchema>, ScreenActivitySpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS.screen>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS.screen>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity' | 'activityPreview'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['settings.panel']>, Pick<SettingsPanelSpec, 'keywords'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target'>>,
   AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,

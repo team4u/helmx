@@ -79,6 +79,7 @@ import { useVersionWatcher } from './shell/use-version-watcher.js'
 import { createVersionBannerBus, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
 import { ViewerWindowStage } from './shell/ViewerWindowStage.js'
+import { WorkspacePanes, SplitGroupStage } from './shell/WorkspacePanes.js'
 import { WorkspaceHeader } from './shell/WorkspaceHeader.js'
 import { AppearancePreferencesSync } from './ui/AppearancePreferencesSync.js'
 import { SplitResizeHandle } from './ui/SplitResizeHandle.js'
@@ -164,6 +165,7 @@ function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 
   const { panel, ...tabOptions } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
+    case 'group': return <SplitGroupStage />
     case 'conversation': return null
     case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} profileId={target.profileId} nodeId={target.nodeId} cwd={target.cwd} {...splitProps} />
     case 'screen': return panel === 'split' ? (
@@ -518,7 +520,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   if (!authenticated) return <AuthGate />
 
   return (
-    <ModalWindowProvider registry={modalWindowRegistry} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
+    <ModalWindowProvider registry={modalWindowRegistry} hideFloatingWindows={focusMode} canDock={!isDrawerViewport} onDockActivate={handleModalDockActivate} onDockRatioCommit={saveModalDockRatio}>
+      <WorkspacePanes>
       <div
         ref={assignShellRef}
         className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${focusMode ? ' is-focus-mode' : ''}${showMobileBottomNav ? ' has-mobile-bottom-nav' : ''}${hasDockedModal ? ' has-modal-dock' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed && !focusMode ? ' is-resizing-sidebar' : ''}`}
@@ -607,7 +610,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
               </div>
             )}
           </div>
-          <ModalMinimizedBar />
+          {!focusMode && <ModalMinimizedBar />}
           {showMobileBottomNav && (
             <MobileBottomNav
               tabSwitcherOpen={mobileTabSwitcherOpen}
@@ -632,6 +635,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
         )}
         {toastPortalHost ? createPortal(toast, toastPortalHost) : toast}
       </div>
+      </WorkspacePanes>
     </ModalWindowProvider>
   )
 }

@@ -58,6 +58,7 @@ export interface SendBoxProps {
   onFocus?: () => void
   onClose?: () => void
   autoFocus?: boolean
+  canAutoFocus?: () => boolean
   className?: string
   mentionDebounceMs?: number
   activeModifiers?: MobileModifierState
@@ -95,7 +96,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
   const {
     terminalId, nodeId, activePresetId, activeProcess, foregroundCommand, processOverride = null,
     preferencesOverride, disabled = false, mode = 'mobile', getXterm, onSendSequence, onRunKeybinding,
-    onOpenShortcutsManager, onSaveDraftAsMacro, onFocus, onClose, autoFocus = false, className,
+    onOpenShortcutsManager, onSaveDraftAsMacro, onFocus, onClose, autoFocus = false, canAutoFocus, className,
     mentionDebounceMs = 120, activeModifiers, onModifierIntercept, onConsumeOnceModifiers,
     onClearModifiers, pendingInsert, onConsumePendingInsert, onUploadAttachments, onBlockedAttempt,
   } = props
@@ -196,8 +197,8 @@ export function SendBox(props: SendBoxProps): ReactNode {
     if (!autoFocus) { didAutoFocusRef.current = false; return }
     if (didAutoFocusRef.current) return
     didAutoFocusRef.current = true
-    if (textareaRef.current) focusAndSetCaret(textareaRef.current, latestRef.current.text.length)
-  }, [autoFocus])
+    if (textareaRef.current && canAutoFocus?.() !== false) focusAndSetCaret(textareaRef.current, latestRef.current.text.length)
+  }, [autoFocus, canAutoFocus])
 
   const renderActiveTemplateSnapshot = useCallback((): string => {
     const { templateSession: sess, activeTemplateParsed: parsed, text: curText } = latestRef.current

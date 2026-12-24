@@ -1,8 +1,9 @@
 import { useMemo, type ReactNode } from 'react'
 import { Kbd, ModalDialog } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useGroupedUi, useLocationTargets } from '../lib/store-context.js'
+import { useGroupedUi, useHelmxExternalStore, useLocationTargets } from '../lib/store-context.js'
 import { buildShortcutCatalog } from '../shell/shortcuts-model.js'
 
 export interface ShortcutsModalProps {
@@ -14,7 +15,9 @@ export function ShortcutsModal({ onClose, inline = false }: ShortcutsModalProps)
   const { locale, t } = useWebLocale()
   const groupedUi = useGroupedUi()
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
-  const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, resolveFocusedPanel(focusedPanel, rightOpen), rightOpen)
+  const store = useHelmxExternalStore()
+  const paneScope = store ? focusedPaneShortcutScope(store) : undefined
+  const activeTarget = paneScope?.target ?? activeTargetForPanel(primaryTarget, rightTarget, resolveFocusedPanel(focusedPanel, rightOpen), rightOpen)
 
   const sections = useMemo(
     () => buildShortcutCatalog({ pluginCommands: groupedUi.commands, composerCompleters: groupedUi.composerCompleters, activeTarget, locale, t }),

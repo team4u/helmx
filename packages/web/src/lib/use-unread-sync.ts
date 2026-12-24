@@ -4,6 +4,7 @@ import { createWebTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from './api.js'
 import { isPageActive } from './browser-notification.js'
 import { activeRightStageFrame } from './right-stage-model.js'
+import { useHelmxSelector } from './store-context.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isArtifactsWatermarkCurrent } from './sync-watermarks.js'
@@ -34,11 +35,13 @@ export function useUnreadSync({
   rightStage,
   activeModal,
 }: UseUnreadSyncOptions): UseUnreadSyncResult {
+  const paneIds = useHelmxSelector((s) => s.visiblePaneConversationIds)
+  const readingTarget = useHelmxSelector((s) => s.readingPaneTarget)
   const unreadClearInFlight = useRef(new Set<number>())
   const unreadClearedSeq = useRef(new Map<number, number>())
 
   const visibleConversationIds = useCallback((): number[] => {
-    const ids = new Set<number>()
+    const ids = new Set(store.getState().visiblePaneConversationIds)
     const primary = store.getPrimaryTarget()
     if (primary.kind === 'conversation') ids.add(primary.conversationId)
     if (store.getRightOpen()) {
@@ -57,6 +60,11 @@ export function useUnreadSync({
 
   const clearVisibleConversationUnread = useCallback(
     function clearUnread(id: number, candidate?: ConversationSummary): void {
+      // Monitoring a live pane is independent of acknowledging its result, including after SSE reconnect.
+      const { readingPaneTarget, visiblePaneConversationIds } = store.getState()
+      if (readingPaneTarget !== null || visiblePaneConversationIds.includes(id)) {
+        if (readingPaneTarget?.kind !== 'conversation' || readingPaneTarget.conversationId !== id) return
+      }
       const summary = candidate ?? store.getConversationSummary(id)
       if (!summary) return
       const clearedSeq = unreadClearedSeq.current.get(id)
@@ -125,7 +133,11 @@ export function useUnreadSync({
         ensureArtifacts(right.conversationId)
       }
     }
-  }, [authenticated, primaryTarget, rightOpen, rightStage, activeModal, store, visibleConversationIds, clearVisibleConversationUnread])
+  }, [authenticated, primaryTarget, rightOpen, rightStage, activeModal, store, visibleConversationIds, clearVisibleConversationUnread, paneIds])
+
+  useEffect(() => {
+    if (readingTarget?.kind === 'conversation') clearVisibleConversationUnread(readingTarget.conversationId)
+  }, [readingTarget, clearVisibleConversationUnread])
 
   useEffect(() => {
     if (!authenticated || typeof document === 'undefined' || typeof window === 'undefined') return

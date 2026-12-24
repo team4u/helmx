@@ -1,8 +1,12 @@
+import { StatusLight } from './StatusLight.js'
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { IconButton } from './Button.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
+import { clampWindowRect, readWindowBounds } from './modal-window-geometry.js'
+import { useWindowControlsBottom } from './window-viewport.js'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { findFallbackFocusTarget } from './primitive-helpers.js'
 import {
   clampModalDockRatio,
@@ -16,6 +20,7 @@ import {
   stepModalDockRatio,
   useModalWindowRegistry,
   useModalWindowSnapshot,
+  type ModalWindowEntry,
 } from './modal-window-model.js'
 
 export interface ModalWindowProviderProps {
@@ -24,6 +29,7 @@ export interface ModalWindowProviderProps {
   onDockActivate?: () => void
   onDockRatioCommit?: (ratio: number) => void
   registry?: ModalWindowRegistry
+  hideFloatingWindows?: boolean
   children: ReactNode
 }
 
@@ -33,6 +39,7 @@ export function ModalWindowProvider({
   onDockActivate,
   onDockRatioCommit,
   registry: externalRegistry,
+  hideFloatingWindows = false,
   children,
 }: ModalWindowProviderProps): ReactNode {
   const [internalRegistry] = useState(
@@ -47,6 +54,10 @@ export function ModalWindowProvider({
   useEffect(() => {
     registry.setCanDock(canDock)
   }, [registry, canDock])
+
+  useIsomorphicLayoutEffect(() => {
+    registry.setFloatingWindowsHidden(hideFloatingWindows)
+  }, [registry, hideFloatingWindows])
 
   return <ModalWindowManagerContext.Provider value={registry}>{children}</ModalWindowManagerContext.Provider>
 }
@@ -152,66 +163,111 @@ export interface ModalMinimizedBarProps {
   regionLabel?: string
 }
 
+function MinimizedWindowItem({ entry, registry, regionRef, nextId }: {
+  entry: ModalWindowEntry
+  registry: ModalWindowRegistry
+  regionRef: { current: HTMLDivElement | null }
+  nextId?: string
+}): ReactNode {
+  const t = useUiTranslator()
+  const top = useWindowControlsBottom()
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const press = useRef<{ pointerId: number; x: number; y: number } | null>(null)
+  const dragged = useRef(false)
+  const [dragging, setDragging] = useState(false)
+  const clearHover = () => clearTimeout(timer.current)
+  useEffect(() => clearHover, [])
+
+  const label = entry.titleText || t(uiCopy.restoreWindow)
+  const icon = typeof entry.icon === 'string' ? <HelmxIcon name={entry.icon || 'layers'} size={13} /> : entry.icon ?? <HelmxIcon name="layers" size={13} />
+  const canDrag = entry.canFloat && !entry.closeDisabled
+  const resetDrag = () => {
+    press.current = null
+    setDragging(false)
+  }
+  const preserveFocus = (event: { preventDefault(): void }) => { if (entry.canFloat) event.preventDefault() }
+
+  return (
+    <div className="helmx-modal-minimized-item" data-dragging={dragging || undefined}
+      onPointerEnter={(event) => {
+        if (!entry.canFloat || event.pointerType === 'touch' || event.buttons !== 0) return
+        const anchor = event.currentTarget
+        if (registry.getSnapshot().peek?.id === entry.id) registry.cancelPeekDismiss()
+        else timer.current = setTimeout(() => { if (anchor.isConnected) registry.showPeek(entry.id, anchor) }, 300)
+      }}
+      onPointerLeave={() => {
+        clearHover()
+        if (registry.getSnapshot().peek?.id === entry.id) registry.schedulePeekDismiss()
+      }}>
+      <button
+        type="button" className="helmx-modal-minimized-restore" data-modal-restore-id={entry.id}
+        data-floatable={canDrag || undefined}
+        title={`${t(uiCopy.restoreWindow)}: ${label}`} aria-label={`${t(uiCopy.restoreWindow)}: ${label}`}
+        onMouseDown={preserveFocus}
+        onPointerDown={(event) => {
+          dragged.current = false
+          clearHover()
+          registry.clearPeek()
+          if (!canDrag || event.button !== 0 || event.pointerType === 'touch') return
+          press.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+          event.currentTarget.setPointerCapture?.(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          const start = press.current
+          if (!start || start.pointerId !== event.pointerId) return
+          if (Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 6) {
+            dragged.current = true
+            setDragging(true)
+          }
+        }}
+        onPointerUp={(event) => {
+          if (press.current?.pointerId !== event.pointerId) return
+          resetDrag()
+          const shelf = regionRef.current?.getBoundingClientRect()
+          if (!dragged.current || !shelf || (event.clientX >= shelf.left && event.clientX <= shelf.right && event.clientY >= shelf.top && event.clientY <= shelf.bottom)) return
+          const { width, height } = entry.floatingRect ?? entry.floatingSize
+          registry.moveFloating(entry.id, clampWindowRect({ x: event.clientX - width / 2, y: event.clientY - 18, width, height }, readWindowBounds(top)))
+        }}
+        onPointerCancel={resetDrag}
+        onLostPointerCapture={resetDrag}
+        onClick={(event) => {
+          if (!dragged.current || event.detail === 0) registry.restore(entry.id)
+          dragged.current = false
+        }}>
+        <span className="helmx-modal-minimized-icon" aria-hidden="true">{icon}</span>
+        <span className="helmx-modal-minimized-title">{label}</span>
+        {entry.statusTone && <StatusLight tone={entry.statusTone} size="sm" decorative />}
+      </button>
+      <IconButton icon="x" size="xs" variant="ghost" className="helmx-modal-minimized-close" label={`${t(uiCopy.close)}: ${label}`}
+        disabled={entry.closeDisabled} onMouseDown={preserveFocus}
+        onClick={(event) => {
+          const item = event.currentTarget.parentElement
+          const hadFocus = item?.contains(document.activeElement) === true
+          entry.close()
+          if (!hadFocus) return
+          const sibling = Array.from(regionRef.current?.querySelectorAll<HTMLButtonElement>('[data-modal-restore-id]') ?? [])
+            .find((button) => button.getAttribute('data-modal-restore-id') === nextId)
+          ;(sibling ?? findFallbackFocusTarget({ excludeRoot: item }))?.focus({ preventScroll: true })
+        }} />
+    </div>
+  )
+}
+
 export function ModalMinimizedBar({ regionLabel }: ModalMinimizedBarProps = {}): ReactNode {
   const t = useUiTranslator()
   const registry = useModalWindowRegistry()
   const snap = useModalWindowSnapshot()
-  if (registry === null || snap.minimizedEntries.length === 0) return null
+  const regionRef = useRef<HTMLDivElement | null>(null)
+  if (registry === null || snap.floatingWindowsHidden || snap.minimizedEntries.length === 0) return null
 
   return (
-    <div
-      className="helmx-modal-minimized-bar"
-      role="region"
+    <div ref={regionRef} className="helmx-modal-minimized-bar" role="region"
       aria-label={regionLabel ?? t(uiCopy.minimizedWindowsRegion)}
-      onPointerDown={(event) => registry.noteShelfPointerDown(event.nativeEvent)}
-    >
-      {snap.minimizedEntries.map((entry, idx) => {
-        const label = entry.titleText !== '' ? entry.titleText : t(uiCopy.restoreWindow)
-        const renderedIcon =
-          typeof entry.icon === 'string'
-            ? <HelmxIcon name={entry.icon || 'layers'} size={13} />
-            : entry.icon ?? <HelmxIcon name="layers" size={13} />
-        return (
-          <div key={entry.id} className="helmx-modal-minimized-item">
-            <button
-              type="button"
-              className="helmx-modal-minimized-restore"
-              data-modal-restore-id={entry.id}
-              title={`${t(uiCopy.restoreWindow)}: ${label}`}
-              aria-label={`${t(uiCopy.restoreWindow)}: ${label}`}
-              onClick={() => registry.restore(entry.id)}
-            >
-              <span className="helmx-modal-minimized-icon" aria-hidden="true">{renderedIcon}</span>
-              <span className="helmx-modal-minimized-title">{label}</span>
-            </button>
-            <IconButton
-              icon="x"
-              size="xs"
-              variant="ghost"
-              className="helmx-modal-minimized-close"
-              label={`${t(uiCopy.close)}: ${label}`}
-              disabled={entry.closeDisabled}
-              onClick={() => {
-                const siblingEntry = snap.minimizedEntries[idx + 1] ?? snap.minimizedEntries[idx - 1]
-                entry.close()
-                if (typeof document === 'undefined') return
-                if (siblingEntry !== undefined) {
-                  const btn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-modal-restore-id]')).find(
-                    (b) => b.getAttribute('data-modal-restore-id') === siblingEntry.id && b.isConnected,
-                  )
-                  if (btn !== undefined) {
-                    btn.focus({ preventScroll: true })
-                    return
-                  }
-                }
-                if (document.activeElement === document.body || document.activeElement === null) {
-                  findFallbackFocusTarget()?.focus({ preventScroll: true })
-                }
-              }}
-            />
-          </div>
-        )
-      })}
+      onScroll={registry.clearPeek} onPointerDown={(event) => registry.noteShelfPointerDown(event.nativeEvent)}>
+      {snap.minimizedEntries.map((entry, idx) => (
+        <MinimizedWindowItem key={entry.id} entry={entry} registry={registry} regionRef={regionRef}
+          nextId={(snap.minimizedEntries[idx + 1] ?? snap.minimizedEntries[idx - 1])?.id} />
+      ))}
     </div>
   )
 }

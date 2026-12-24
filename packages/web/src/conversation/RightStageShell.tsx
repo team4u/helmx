@@ -3,8 +3,8 @@ import { PreviewModeContext } from '../lib/preview-model.js'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Badge, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
-  FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
+  Badge, Button, Dialog, EmptyState, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
+  FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
 } from '@helmx/ui'
@@ -13,21 +13,26 @@ import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   activeRightStageFrame, canPromoteRightFrame, collectRightStageConversationFrameIds,
-  computeRightStageKeptAliveKeys, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
-  rightStageFrameKey, type RightStageFrame, type RightStageState,
+  collectOpenWorkbenchTabs, computeRightStageKeptAliveKeys, DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
+  rightFrameParamsEqual, resolveRightWorkbenchConversationId, rightStageFrameKey, type RightStageFrame, type RightStageState,
 } from '../lib/right-stage-model.js'
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
-  useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi,
+  useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi, useHelmxExternalStore,
   useLocationTargets, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
-  useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
+  useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences, useWorkspaceTabs,
 } from '../lib/store-context.js'
+import { applyRouteParamsPatch, partitionScreenParamsPatch } from '../lib/space-navigation.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
 import { isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useScreenTabBinding } from '../screens/use-screen-tab-binding.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
+import { usePaneHost } from '../shell/pane-host.js'
+import { paneObjectKey } from '../shell/pane-operations.js'
+import { FloatedPageNotice } from '../shell/PageFrame.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
@@ -39,7 +44,7 @@ import {
   ConversationDirtySinkContext, busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
 import {
-  buildRightStageTabStripItems, resolveEffectiveRightWorkbenchConvId, resolveRightFrameParentInfo,
+  buildRightStageTabStripItems, resolveRightFrameParentInfo,
   resolveRightFrameSwapEligibility, resolveRightFrameSwapTooltip, resolveRightStageAriaLabel, resolveRightWorkbenchPanelIcon,
 } from './right-stage-view-model.js'
 import { useActivityFrameLifecycle } from './use-activity-frame-lifecycle.js'
@@ -102,15 +107,10 @@ function RightStageTabBar({
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedSummary ?? scopedDetail)
 
-  const openWorkbenchTabIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (workbenchScopeConvId !== undefined) {
-      for (const frame of rightStage.tabs) {
-        if (frame.kind === 'workbench' && (frame.conversationId ?? activeConversationId) === workbenchScopeConvId) ids.add(frame.tab)
-      }
-    }
-    return ids
-  }, [rightStage.tabs, workbenchScopeConvId, activeConversationId])
+  const openWorkbenchTabIds = useMemo(
+    () => collectOpenWorkbenchTabs(rightStage, workbenchScopeConvId, activeConversationId),
+    [rightStage, workbenchScopeConvId, activeConversationId],
+  )
 
   const unopenedWorkbenchTabs = useMemo(() => availableWorkbenchTabs.filter((p) => !openWorkbenchTabIds.has(p.id)), [availableWorkbenchTabs, openWorkbenchTabIds])
   // The strip never folds (`collapse="never"`), so unopened panels/views are reached through the
@@ -197,47 +197,71 @@ function RightStageTabBar({
   )
 }
 
-function FlattenedWorkbenchFrame({
-  frame, primaryConversationId, rightLocked, lockedWorkbenchConversationId, isVisible, onResetInvalidTab, onDirtyChange,
-}: {
-  frame: Extract<RightStageFrame, { kind: 'workbench' }>; primaryConversationId: number | undefined
-  rightLocked: boolean; lockedWorkbenchConversationId: number | undefined; isVisible: boolean
-  onResetInvalidTab: (tab: string) => void; onDirtyChange: (dirty: boolean) => void
-}) {
-  const convId = resolveEffectiveRightWorkbenchConvId({ frame, primaryConversationId, rightLocked, lockedWorkbenchConversationId })
-  const summary = useConversationSummary(convId)
-  const detail = useConversationDetail(convId)
+export interface BoundWorkbenchPaneProps {
+  conversationId: number
+  tab: string
+  params?: Record<string, string>
+  visible: boolean
+  onDirtyChange: (dirty: boolean) => void
+  onPaneParams?: ScreenParamsScope['setParams']
+  onResetInvalidTab?: (tab: string) => void
+}
+
+export function BoundWorkbenchPane(props: BoundWorkbenchPaneProps) {
+  return <BoundWorkbenchContent key={`${props.conversationId}:${props.tab}`} {...props} />
+}
+
+function BoundWorkbenchContent({ conversationId, tab, params, visible, onDirtyChange, onPaneParams, onResetInvalidTab }: BoundWorkbenchPaneProps) {
+  const summary = useConversationSummary(conversationId)
+  const detail = useConversationDetail(conversationId)
   const conversation = summary ?? detail
-  const tabs = useWorkbenchTabs(convId, conversation)
-  const { workbenchParams } = useWorkbenchState()
-  const { setScreenParams } = useStoreActions()
-  const routeParams = frame.params ?? EMPTY_WORKBENCH_ROUTE_PARAMS
-  const setWorkbenchRouteParams = useCallback(
-    (patch: Record<string, string | undefined>, options?: { push?: boolean }) =>
-      setScreenParams(patch, { split: true, ...(options?.push === true ? { push: true } : {}) }),
-    [setScreenParams],
+  const tabs = useWorkbenchTabs(conversationId, conversation)
+  const { loadConversationDetail } = useStoreActions()
+  useEffect(() => {
+    if (visible && conversation === undefined) void loadConversationDetail(conversationId)
+  }, [visible, conversation, conversationId, loadConversationDetail])
+  // A panel's own route updates must not replay the arguments that originally opened it.
+  const [snapshot, setSnapshot] = useState(() => ({ current: params, expected: params, launch: params }))
+  const input = rightFrameParamsEqual(snapshot.current, params) ? snapshot : {
+    current: params, expected: params, launch: rightFrameParamsEqual(snapshot.expected, params) ? snapshot.launch : params,
+  }
+  if (input !== snapshot) setSnapshot(input)
+  const setParams = useStableCallback<Parameters<ScreenParamsScope['setParams']>, void>((patch, options) => {
+    if (!visible || onPaneParams === undefined) return
+    const { validEntries } = partitionScreenParamsPatch(patch)
+    setSnapshot((previous) => ({ ...previous, expected: applyRouteParamsPatch({ params: previous.expected }, validEntries).params }))
+    onPaneParams(patch, options)
+  })
+  const hasPaneParams = onPaneParams !== undefined
+  const scope = useMemo<ScreenParamsScope | null>(
+    () => hasPaneParams ? { params: params ?? EMPTY_WORKBENCH_ROUTE_PARAMS, setParams, isSplit: true } : null,
+    [hasPaneParams, params, setParams],
   )
-  const scope = useMemo<ScreenParamsScope>(() => ({ params: routeParams, setParams: setWorkbenchRouteParams, isSplit: true }), [routeParams, setWorkbenchRouteParams])
+  const screenHost = useMemo(() => ({ hosted: false, active: visible }), [visible])
   const hostNavigation = useScreenTopbarNavigation()
   const headerRef = useWindowHeader<HTMLElement>()
-  const activeWorkbenchLabel = tabs.find((tab) => tab.id === frame.tab)?.label ?? frame.tab
+  const activeWorkbenchLabel = tabs.find((item) => item.id === tab)?.label ?? tab
   const hasHostNavigation = hostNavigation.leading !== undefined || hostNavigation.trailing !== undefined
   return (
     <ScreenParamsContext.Provider value={scope}>
-      <div className="right-stage-wb-frame">
-        {hasHostNavigation ? (
-          <header ref={headerRef} className="pane-topbar workbench-host-topbar">
-            <div className="pane-title-group">
-              {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
-              <span className="pane-title">{activeWorkbenchLabel}</span>
+      <ScreenHostContext.Provider value={screenHost}>
+        <PreviewModeContext value="preview">
+          <div className="right-stage-wb-frame" hidden={!visible} inert={!visible} style={visible ? undefined : { display: 'none' }}>
+            {hasHostNavigation ? (
+              <header ref={headerRef} className="pane-topbar workbench-host-topbar">
+                <div className="pane-title-group">
+                  {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
+                  <span className="pane-title">{activeWorkbenchLabel}</span>
+                </div>
+                {hostNavigation.trailing !== undefined ? <div className="pane-actions">{hostNavigation.trailing}</div> : null}
+              </header>
+            ) : null}
+            <div className="helmx-workbench-view" data-workbench-panel={tab}>
+              <WorkbenchSurfaceBody conversationId={conversationId} conversation={conversation} activeTab={tab} tabs={tabs} params={input.launch} onResetInvalidTab={onResetInvalidTab} onDirtyChange={onDirtyChange} active={visible} />
             </div>
-            {hostNavigation.trailing !== undefined ? <div className="pane-actions">{hostNavigation.trailing}</div> : null}
-          </header>
-        ) : null}
-        <div className="helmx-workbench-view" data-workbench-panel={frame.tab}>
-          <WorkbenchSurfaceBody conversationId={convId} conversation={conversation} activeTab={frame.tab} tabs={tabs} params={workbenchParams} onResetInvalidTab={onResetInvalidTab} onDirtyChange={onDirtyChange} active={isVisible} />
-        </div>
-      </div>
+          </div>
+        </PreviewModeContext>
+      </ScreenHostContext.Provider>
     </ScreenParamsContext.Provider>
   )
 }
@@ -246,12 +270,16 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
   frameKey: string; conversationId: number; isActive: boolean; onPromoteToPrimary: () => void
 }): ReactNode {
   const { loadConversationDetail } = useStoreActions()
+  const { placements, returnToPage } = usePaneHost()
+  const key = `c/${conversationId}`
+  const floating = placements.has(key)
   const dirtySink = useActivityFrameLifecycle({ frameDirtyKey: `right-stage:${frameKey}`, conversationId, visible: isActive, loadConversationDetail })
   return (
     <ConversationDirtySinkContext.Provider value={dirtySink}>
       <RightStageFrameWrapper active={isActive} visible={isActive}>
         <div className="right-stage-conv-frame">
-          <ConversationPane conversationId={conversationId} isSplit onPromoteToPrimary={onPromoteToPrimary} staged={isActive} />
+          {floating ? <FloatedPageNotice onReturn={() => returnToPage(key)} /> :
+            <ConversationPane conversationId={conversationId} isSplit onPromoteToPrimary={onPromoteToPrimary} staged={isActive} />}
         </div>
       </RightStageFrameWrapper>
     </ConversationDirtySinkContext.Provider>
@@ -266,12 +294,10 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
  * interaction-only behaviour (shortcut scoping, title/sidebar claims, lifecycle flushes).
  */
 function RightStageAuxiliaryFrameHost({
-  frameKey, frame, isActive, isVisible, primaryConversationId, rightLocked, lockedWorkbenchConversationId,
-  onResetInvalidTab, renderTargetPane, onPinTab, onCloseTab,
+  frameKey, frame, isActive, isVisible, primaryConversationId, renderTargetPane, onPinTab, onCloseTab,
 }: {
   frameKey: string; frame: Exclude<RightStageFrame, { kind: 'conversation' }>; isActive: boolean; isVisible: boolean
-  primaryConversationId: number | undefined; rightLocked: boolean; lockedWorkbenchConversationId: number | undefined
-  onResetInvalidTab: (tab: string) => void
+  primaryConversationId: number | undefined
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
   onPinTab: () => void
   onCloseTab: (options?: { force?: boolean }) => void
@@ -279,8 +305,28 @@ function RightStageAuxiliaryFrameHost({
   const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('split', frameKey)
   const handleDirtyChange = useCallback((dirty: boolean) => onTabMetaChange({ dirty }), [onTabMetaChange])
 
-  const body: ReactNode = frame.kind === 'workbench' ? (
-    <FlattenedWorkbenchFrame frame={frame} primaryConversationId={primaryConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId} isVisible={isVisible} onResetInvalidTab={onResetInvalidTab} onDirtyChange={handleDirtyChange} />
+  const { t, locale } = useWebLocale()
+  const store = useHelmxExternalStore()
+  const { placements, returnToPage, metadata } = usePaneHost()
+  const { screens } = useGroupedUi()
+  const key = paneObjectKey(frame, screens)
+  const rightDirty = useRightTabMeta().get(frameKey)?.dirty
+  const { setScreenParams, setWorkbenchTab, openTarget } = useStoreActions()
+  const updateWorkbenchParams = useCallback<ScreenParamsScope['setParams']>((patch, options) => {
+    const nav = store?.getNavSlice()
+    if (nav?.rightOpen && nav.rightStage.activeKey === frameKey) setScreenParams(patch, { ...options, split: true })
+  }, [frameKey, setScreenParams, store])
+  const workbenchConversationId = frame.kind === 'workbench' ? (frame.conversationId ?? primaryConversationId) : undefined
+  const body: ReactNode = !rightDirty && placements.has(key) ? <FloatedPageNotice onReturn={() => returnToPage(key)} />
+    : !rightDirty && frame.kind === 'screen' && metadata.get(key)?.dirty ? (
+      <div className="workspace-page-notice"><Button size="sm" onClick={() => openTarget(frame)}>
+        {locale === 'zh-CN' ? '转到已打开的页面' : 'Go to open page'}
+      </Button></div>
+    ) : frame.kind === 'workbench' ? (
+    workbenchConversationId !== undefined ? <BoundWorkbenchPane
+      conversationId={workbenchConversationId} tab={frame.tab} params={frame.params} visible={isVisible}
+      onDirtyChange={handleDirtyChange} onPaneParams={updateWorkbenchParams} onResetInvalidTab={setWorkbenchTab}
+    /> : <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
   ) : frame.kind === 'file' ? (
     <div className="right-stage-target-frame" data-right-frame-kind="file" data-conversation-id={frame.conversationId} data-file-path={frame.path} data-start-line={frame.startLine} data-end-line={frame.endLine}>
       <WorkspaceFileSurface conversationId={frame.conversationId} path={frame.path} startLine={frame.startLine} endLine={frame.endLine} active={isVisible} />
@@ -342,12 +388,6 @@ export function RightStageShell({
   if (stageHostRef.current === null && typeof document !== 'undefined') stageHostRef.current = document.createElement('div')
   if (stageHostRef.current !== null) stageHostRef.current.className = 'right-stage-stage-host'
 
-  const lastUnlockedConvIdRef = useRef<number | undefined>(activeConversationId)
-  const lockedWorkbenchConvIdRef = useRef<number | undefined>(undefined)
-  if (!rightLocked) { lockedWorkbenchConvIdRef.current = undefined; lastUnlockedConvIdRef.current = activeConversationId }
-  else if (lockedWorkbenchConvIdRef.current === undefined) lockedWorkbenchConvIdRef.current = lastUnlockedConvIdRef.current ?? activeConversationId
-  const lockedWorkbenchConversationId = rightLocked ? lockedWorkbenchConvIdRef.current : undefined
-
   const activeFrame = activeRightStageFrame(rightStage)
   const hasLiveRightTabs = rightStage.tabs.length > 0 && activeFrame !== undefined
   const isVisibleStage = rightOpen && hasLiveRightTabs
@@ -372,23 +412,15 @@ export function RightStageShell({
   useRetainedConversationWindows(convWindows, 'right', inline)
 
   const activeConvDetail = useConversationDetail(activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined)
-  const workbenchScopeConvId = useMemo(
-    () => resolveEffectiveRightWorkbenchConvId({ frame: activeFrame, primaryConversationId: activeConversationId, rightLocked, lockedWorkbenchConversationId }),
-    [activeFrame, activeConversationId, rightLocked, lockedWorkbenchConversationId],
-  )
+  const workbenchScopeConvId = resolveRightWorkbenchConversationId(activeFrame, activeConversationId)
   const workbenchScopedSummary = useConversationSummary(workbenchScopeConvId)
   const workbenchScopedDetail = useConversationDetail(workbenchScopeConvId)
   const workbenchScopedConv = workbenchScopedSummary ?? workbenchScopedDetail
   const availableWorkbenchTabsForNav = useWorkbenchTabs(workbenchScopeConvId, workbenchScopedConv)
-  const openWorkbenchTabIdsForNav = useMemo(() => {
-    const ids = new Set<string>()
-    if (workbenchScopeConvId !== undefined) {
-      for (const frame of rightStage.tabs) {
-        if (frame.kind === 'workbench' && (frame.conversationId ?? activeConversationId) === workbenchScopeConvId) ids.add(frame.tab)
-      }
-    }
-    return ids
-  }, [rightStage.tabs, workbenchScopeConvId, activeConversationId])
+  const openWorkbenchTabIdsForNav = useMemo(
+    () => collectOpenWorkbenchTabs(rightStage, workbenchScopeConvId, activeConversationId),
+    [rightStage, workbenchScopeConvId, activeConversationId],
+  )
   const unopenedWorkbenchTabsForNav = useMemo(
     () => availableWorkbenchTabsForNav.filter((p) => !openWorkbenchTabIdsForNav.has(p.id)),
     [availableWorkbenchTabsForNav, openWorkbenchTabIdsForNav],
@@ -442,9 +474,9 @@ export function RightStageShell({
 
   const tabItems = useMemo(() => buildRightStageTabStripItems({
     rightStage, conversations, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
-    primaryConversationId: activeConversationId, rightLocked, lockedWorkbenchConversationId, artifactNames,
+    primaryConversationId: activeConversationId, artifactNames,
     dirtyTabKeys: dirtyTabKeySet, dynamicMetaByKey: screenDynamicMetaByKey, groupedUi, locale, t,
-  }), [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, rightLocked, lockedWorkbenchConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t])
+  }), [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t])
 
   // Dirty frames are never evicted from keep-alive: their drafts only live in the mounted instance.
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES, dirtyTabKeySet), [rightStage, dirtyTabKeySet])
@@ -464,8 +496,7 @@ export function RightStageShell({
   const renderAuxFrame = (frame: Exclude<RightStageFrame, { kind: 'conversation' }>, key: string) => (
     <RightStageAuxiliaryFrameHost
       key={key} frameKey={key} frame={frame} isActive={key === rightStage.activeKey} isVisible={isVisibleStage && key === rightStage.activeKey}
-      primaryConversationId={activeConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId}
-      onResetInvalidTab={actions.setWorkbenchTab} renderTargetPane={renderTargetPane}
+      primaryConversationId={activeConversationId} renderTargetPane={renderTargetPane}
       onPinTab={() => actions.pinRightTab(key)} onCloseTab={(options) => actions.closeRightTab(key, options)}
     />
   )

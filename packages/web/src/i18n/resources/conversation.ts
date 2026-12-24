@@ -186,7 +186,7 @@ export const conversationMessages = defineMessages({
   'conv.pane.newTopicOpenDisplacedDraft': ['Open that draft', '打开那份草稿'],
   'conv.pane.newTopicDraftDefaultEnv': ['the default environment', '默认环境'],
   'conv.pane.workbenchWithPanels': ['Workbench: {panels}', '工作台：{panels}'],
-  'conv.pane.workbenchTitle': ['Toggle workbench ({shortcut})', '展开 / 收起右侧工作台 ({shortcut})'],
+  'conv.pane.restoreRightStage': ['Restore right panel', '恢复右侧分屏'],
   'conv.pane.moreActions': ['More conversation actions', '更多会话操作'],
   'conv.pane.renameConversation': ['Rename conversation', '重命名会话'],
   'conv.pane.compactContext': ['Compact context (/compact)', '精简上下文 (/compact)'],

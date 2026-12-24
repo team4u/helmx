@@ -19,6 +19,7 @@ import type { HubChangelogModalProps } from '../modals/HubChangelogModal.js'
 import type { SkillPreviewModalProps } from '../skills/SkillPreviewModal.js'
 import {
   applyViewerWindowModeChange,
+  isParkedViewerMode,
   isTransientOverlayModal,
   isViewerModal,
   pruneDeletedConversationsFromPool,
@@ -63,7 +64,7 @@ export function ViewerWindowStage({
     restoreSuspendedSpec: null,
   })
   const catalogLoadedRef = useRef(false)
-  const parkedOrigins = useRef(new Map<string, HTMLElement>())
+  const parkedOrigins = useRef(new Map<string, WeakRef<HTMLElement>>())
 
   if (activeModal !== prevActiveModal) {
     if (!isTransientOverlayModal(prevActiveModal) && isTransientOverlayModal(activeModal)) {
@@ -91,14 +92,9 @@ export function ViewerWindowStage({
     pendingRef.current = { matchedParkedKey: null, restoreSuspendedSpec: null }
     if (matchedParkedKey !== null && registry !== null) {
       const entry = registry.getEntry(matchedParkedKey)
-      if (entry?.mode === 'minimized') {
-        const willDock = entry.restoreMode === 'docked' && registry.getSnapshot().canDock
-        registry.restore(matchedParkedKey)
-        if (willDock) {
-          if (externalStore) externalStore.pendingHistoryMode = 'replace'
-          setActiveModal(null)
-        }
-      } else if (entry?.mode === 'docked') {
+      if (entry?.mode === 'minimized') registry.restore(matchedParkedKey)
+      const restored = registry.getEntry(matchedParkedKey)
+      if (restored && isParkedViewerMode(restored.mode)) {
         if (externalStore) externalStore.pendingHistoryMode = 'replace'
         setActiveModal(null)
       }
@@ -108,15 +104,10 @@ export function ViewerWindowStage({
   })
 
   useIsomorphicLayoutEffect(() => {
-    if (conversations.length > 0) {
-      catalogLoadedRef.current = true
-      const validIds = new Set(conversations.map((c) => c.id))
-      setPool((cur) => pruneDeletedConversationsFromPool(cur, validIds))
-      return
-    }
+    if (conversations.length > 0) catalogLoadedRef.current = true
     if (!catalogLoadedRef.current) return
-    catalogLoadedRef.current = false
-    setPool((cur) => (cur.length === 0 ? cur : []))
+    const validIds = new Set(conversations.map((c) => c.id))
+    setPool((cur) => pruneDeletedConversationsFromPool(cur, validIds))
   }, [conversations])
 
   const activeModalRef = useRef(activeModal)
@@ -134,16 +125,16 @@ export function ViewerWindowStage({
     setPool((cur) => applyViewerWindowModeChange(cur, key, mode))
     const curModal = readCurrentModal()
     const memory = externalStore?.previews
-    if (mode === 'docked' || mode === 'minimized') {
+    if (isParkedViewerMode(mode)) {
       if (isViewerModal(curModal) && viewerModalKey(curModal) === key) {
         if (isDocumentModal(spec) && memory?.origin) {
-          parkedOrigins.current.set(key, memory.origin)
+          parkedOrigins.current.set(key, new WeakRef(memory.origin))
           memory.origin = null
         }
         setActiveModal(null)
       }
     } else if (!isTransientOverlayModal(curModal)) {
-      const origin = parkedOrigins.current.get(key)
+      const origin = parkedOrigins.current.get(key)?.deref()
       if (memory && origin && curModal !== spec) memory.origin = origin.isConnected ? origin : null
       setActiveModal(spec)
     }
@@ -226,11 +217,11 @@ export function ViewerWindowStage({
         return (
           <Suspense
             key={key}
-            fallback={
-              <div className={parked ? 'screen-loading' : 'screen-loading screen-loading-overlay'}>
+            fallback={parked ? null : (
+              <div className="screen-loading screen-loading-overlay">
                 <LoadingState label={loadingLabel} iconSize={13} />
               </div>
-            }
+            )}
           >
             {content}
           </Suspense>

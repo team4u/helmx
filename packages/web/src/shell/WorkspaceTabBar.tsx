@@ -1,8 +1,10 @@
-import { useCallback, useMemo, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
+  Button,
   DropdownMenuItem,
   HelmxIcon,
   IconButton,
+  Stack,
   TabStrip,
   Tooltip,
   formatShortcutDisplay,
@@ -31,7 +33,9 @@ import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/typ
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import { openNewTopic } from './new-topic-navigation.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, resolveNewTopicTarget } from './shortcuts-model.js'
+import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, isModModifier, resolveNewTopicTarget } from './shortcuts-model.js'
+import { PaneTargetMenuItems } from './PanePicker.js'
+import { isPaneGroupTab, paneLabel, PaneActionsContext, splitPaneTargets, uniquePaneTargets, workspacePaneTarget } from './pane-actions.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
@@ -61,6 +65,35 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const externalStore = useHelmxExternalStore()
   const { locale, t } = useWebLocale()
   const { tabs, activeKey } = workspaceTabs.strip
+  const paneActions = useContext(PaneActionsContext)
+  const groupActive = isPaneGroupTab(activeKey)
+  const activeGroup = groupActive ? paneActions?.groups.find((group) => `group:${group.id}` === activeKey) : undefined
+  const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set())
+  const paneTargets = useMemo(() => {
+    const targets = tabs.flatMap((tab) => {
+      const target = workspacePaneTarget(workspaceTabs, tab.key)
+      return target ? [[tab.key, target] as const] : []
+    })
+    return new Map(targets)
+  }, [tabs, workspaceTabs])
+  const selectedKeys = useMemo(() => new Set([...selection].filter((key) => paneTargets.has(key))), [paneTargets, selection])
+  useEffect(() => {
+    if (!paneActions) setSelection((prev) => prev.size === 0 ? prev : new Set())
+    else if (selectedKeys.size !== selection.size) setSelection(selectedKeys)
+  }, [paneActions, selectedKeys, selection.size])
+  const selectedTargets = uniquePaneTargets([...paneTargets].flatMap(([key, target]) => selectedKeys.has(key) ? [target] : []), groupedUi.screens)
+  const toggleSelection = (key: string, event: MouseEvent | KeyboardEvent): boolean => {
+    if (!paneActions || event.altKey || event.shiftKey || !isModModifier({ key: '', ctrlKey: event.ctrlKey, metaKey: event.metaKey })) return false
+    if (paneTargets.has(key)) {
+      setSelection((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+    }
+    return true
+  }
 
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicTarget = useMemo(
@@ -83,7 +116,13 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const primaryConversationId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
   const primarySummaryLoaded = useConversationSummary(primaryConversationId) !== undefined
   const primaryDetailFailed = useLoadError(primaryConversationId !== undefined ? `conversation:${primaryConversationId}` : undefined) !== undefined
-  const conversationOwnsRestore = primarySummaryLoaded && !primaryDetailFailed
+  const hasOtherRightContent = rightStage.tabs.some((frame) => frame.kind !== 'workbench'
+    || (frame.conversationId !== undefined && frame.conversationId !== primaryConversationId))
+  const conversationOwnsRestore = primarySummaryLoaded && !primaryDetailFailed && !hasOtherRightContent
+  const convertTargets = useMemo(
+    () => paneActions && rightOpen ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryConversationId) : [],
+    [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryConversationId],
+  )
 
   const closeShortcut = !rightOpen || focusedPanel === 'primary' ? formatShortcutDisplay('Alt+W') : undefined
 
@@ -119,10 +158,24 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
       const group = resolveWorkspaceTabGroup(item.key, { groupedUi, locale, t })
       const showOpenDirectory = group.directoryTarget !== undefined && item.key !== group.id
-      const canMoveToRight = item.fixed !== true && (item.key !== activeKey || tabs.length > 1)
-      if (!canMoveToRight && !showOpenDirectory && !canReopenClosed) return null
+      const canMoveToRight = !groupActive && !isPaneGroupTab(item.key) && item.fixed !== true && (item.key !== activeKey || tabs.length > 1)
+      const target = paneTargets.get(item.key)
+      const showPanePicker = paneActions && (target !== undefined || item.key === activeKey)
+      const canConvert = paneActions && item.key === activeKey && convertTargets.length >= 2
+      if (!canMoveToRight && !showOpenDirectory && !canReopenClosed && !showPanePicker && !canConvert) return null
       return (
         <>
+          {paneActions && target && <PaneTargetMenuItems actions={paneActions} target={target} onAction={(run) => { closeMenu(); run() }} />}
+          {showPanePicker && !target && (
+            <DropdownMenuItem icon={activeGroup ? 'plus' : 'layout-grid'} onSelect={() => { closeMenu(); paneActions.pick([], activeGroup?.id) }}>
+              {paneLabel(locale, activeGroup ? 'add' : 'chooseTabs')}
+            </DropdownMenuItem>
+          )}
+          {canConvert && (
+            <DropdownMenuItem icon="columns" onSelect={() => { closeMenu(); paneActions.create(convertTargets) }}>
+              {paneLabel(locale, 'convert')}
+            </DropdownMenuItem>
+          )}
           {canMoveToRight && (
             <DropdownMenuItem icon="panel-right" onSelect={() => { closeMenu(); actions.moveWorkspaceTabToRightStage(item.key) }}>
               {t('shell.tabs.moveToRightSplit')}
@@ -141,7 +194,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         </>
       )
     },
-    [canReopenClosed, groupedUi, locale, actions, t, activeKey, tabs.length],
+    [canReopenClosed, groupedUi, locale, actions, t, activeKey, tabs.length, paneActions, activeGroup, groupActive, paneTargets, convertTargets],
   )
 
   const trailing = useMemo<ReactNode>(() => {
@@ -159,11 +212,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         />
       </Tooltip>
     )
-    // One restore entry per state: a loaded conversation restores its collapsed right stage from
-    // the `Workbench` toggle in its own top bar; every other primary target (and a conversation
-    // still loading or showing its load-error page) uses this button. With no right tab at all the
-    // split opener remains next to that toggle (pick anything vs. go straight to the workbench).
-    const restoreControl = rightOpen || conversationOwnsRestore || rightStage.tabs.length === 0 ? null : (
+    const restoreControl = groupActive || rightOpen || conversationOwnsRestore || rightStage.tabs.length === 0 ? null : (
       <Tooltip content={t('shell.split.expandRightWithShortcut', { shortcut: modJ })} side="bottom">
         <IconButton
           variant="ghost"
@@ -177,7 +226,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         />
       </Tooltip>
     )
-    const splitControl = rightOpen || rightStage.tabs.length > 0 ? null : (
+    const splitControl = groupActive || rightOpen || rightStage.tabs.length > 0 ? null : (
       <SplitOpenMenu
         triggerIcon="panel-right"
         triggerLabel={t('shell.split.openPicker')}
@@ -193,7 +242,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         {focusButton}
       </div>
     )
-  }, [actions, conversationOwnsRestore, rightOpen, rightStage.tabs.length, t])
+  }, [actions, conversationOwnsRestore, groupActive, rightOpen, rightStage.tabs.length, t])
 
   const labels = useMemo<TabStripLabels>(
     () => ({
@@ -205,8 +254,9 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       allTabs: t('shell.tabs.allTabs'),
       openTabsCount: (count: number) => (count === 1 ? t('shell.tabs.openTabsOne') : t('shell.tabs.openTabsCount', { count })),
       tabActions: t('shell.tabs.tabActions'),
+      batchSelected: paneLabel(locale, 'selected'),
     }),
-    [t],
+    [locale, t],
   )
 
   if (!shouldShowWorkspaceTabBar(workspaceTabs, { isMobileViewport, homeLandingPending, focusMode, rightMaximized: rightOpen && rightMaximized && isInlineRightStage })) {
@@ -222,6 +272,8 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       activeKey={activeKey}
       overflowGroups={overflowGroups}
       onActivate={actions.activateWorkspaceTab}
+      selectedKeys={paneActions ? selectedKeys : undefined}
+      onToggleSelection={paneActions ? toggleSelection : undefined}
       onReorder={actions.reorderWorkspaceTab}
       onPin={actions.pinWorkspaceTab}
       onClose={actions.closeWorkspaceTab}
@@ -229,7 +281,17 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       onCloseToRight={actions.closeWorkspaceTabsToRight}
       onCloseAll={actions.closeAllWorkspaceTabs}
       renderMenuItems={renderMenuItems}
-      afterList={afterList}
+      afterList={paneActions && selectedKeys.size > 0 ? (
+        <Stack direction="horizontal" gap="xs" align="center">
+          <IconButton icon="x" size="sm" label={t('common.cancel')} onClick={() => setSelection(new Set())} />
+          <Button
+            variant="primary" size="sm" icon="layout-grid" disabled={selectedTargets.length < 2}
+            onClick={() => { if (selectedTargets.length >= 2) { setSelection(new Set()); paneActions.create(selectedTargets) } }}
+          >
+            {`${paneLabel(locale, 'tile')} (${selectedTargets.length})`}
+          </Button>
+        </Stack>
+      ) : afterList}
       trailing={trailing}
       labels={labels}
       closeShortcut={closeShortcut}

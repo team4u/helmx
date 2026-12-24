@@ -3,6 +3,7 @@ import { useWindowHeader } from './window-viewport.js'
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -58,6 +59,7 @@ export interface TabStripLabels {
   allTabs?: string
   openTabsCount?: (count: number) => string
   tabActions?: string
+  batchSelected?: string
 }
 
 export interface TabStripProps {
@@ -66,6 +68,9 @@ export interface TabStripProps {
   variant?: TabStripVariant
   ariaLabel: string
   onActivate: (key: string) => void
+  selectedKeys?: ReadonlySet<string>
+  /** Return true when a modifier gesture toggles selection instead of activating the tab. */
+  onToggleSelection?: (key: string, event: ReactMouseEvent | ReactKeyboardEvent) => boolean
   onReorder?: (fromKey: string, toIndex: number) => void
   onPin?: (key: string) => void
   onClose?: (key: string) => void
@@ -107,7 +112,7 @@ const bindMapRef = <T extends Element>(map: Map<string, T>, key: string) => (nod
 }
 
 export function TabStrip({
-  items, activeKey, variant = 'panel', ariaLabel, onActivate, onReorder, onPin, onClose, onCloseOthers,
+  items, activeKey, variant = 'panel', ariaLabel, onActivate, selectedKeys, onToggleSelection, onReorder, onPin, onClose, onCloseOthers,
   onCloseToRight, onCloseAll, renderMenuItems, leading, afterList, trailing, overflowGroups,
   overflowGroupThreshold = 4, compactSections, labels, closeShortcut, visible = true, className, collapse = 'auto',
 }: TabStripProps): ReactNode {
@@ -125,6 +130,7 @@ export function TabStrip({
     [labels],
   )
 
+  const batchSelectionDescriptionId = useId()
   const headerRef = useWindowHeader()
   const listRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
@@ -331,16 +337,22 @@ export function TabStrip({
 
   const renderPopoverRow = (item: TabStripItem): ReactNode => {
     const isActive = item.key === activeKey
+    const isSelected = selectedKeys?.has(item.key) === true
     return (
       <div key={item.key} className="helmx-tab-strip-popover-row">
         <PopoverItem
           active={isActive}
-          selected={isActive}
+          selected={isActive || isSelected}
           aria-current={isActive ? 'true' : undefined}
           className="helmx-tab-strip-popover-item"
           icon={item.icon !== undefined ? <span className="helmx-tab-strip-popover-leading"><HelmxIcon name={item.icon} size={13} /></span> : undefined}
-          trailing={renderTabIndicator(item) ?? undefined}
-          onClick={() => { onActivate(item.key); setOverflowOpen(false) }}
+          trailing={isSelected ? <HelmxIcon name="check" size={13} /> : (renderTabIndicator(item) ?? undefined)}
+          aria-pressed={isSelected || undefined}
+          onClick={(event) => {
+            if (onToggleSelection?.(item.key, event)) return
+            onActivate(item.key)
+            setOverflowOpen(false)
+          }}
         >
           <span className={joinClass('helmx-tab-strip-popover-label', item.preview ? 'is-preview' : undefined)}>{item.label}</span>
         </PopoverItem>
@@ -361,6 +373,7 @@ export function TabStrip({
       data-reordering={reorder.isReordering ? 'true' : undefined}
       data-collapse={collapse}
     >
+      {!!selectedKeys?.size && labels?.batchSelected && <span id={batchSelectionDescriptionId} hidden>{labels.batchSelected}</span>}
       {hasSlot(leading) && <div className="helmx-tab-strip-leading">{leading}</div>}
       <div
         ref={listRef} role="tablist" tabIndex={-1} aria-label={ariaLabel} aria-orientation="horizontal"
@@ -371,6 +384,7 @@ export function TabStrip({
       >
         {items.map((item, itemIndex) => {
           const isActive = item.key === activeKey
+          const isSelected = selectedKeys?.has(item.key) === true
           const isFixed = item.fixed === true
           const isPreview = item.preview === true
           const isDirty = item.dirty === true
@@ -388,7 +402,7 @@ export function TabStrip({
                 isDirty ? 'is-dirty' : undefined, hasIndicator ? 'has-indicator' : undefined, closable ? 'is-closable' : undefined,
               )}
               style={offsetX !== 0 ? { transform: `translateX(${offsetX}px)` } : undefined}
-              data-window-no-drag="" data-tab-key={item.key} data-active={isActive ? 'true' : undefined} data-fixed={isFixed ? 'true' : undefined}
+              data-window-no-drag="" data-tab-key={item.key} data-batch-selected={isSelected || undefined} data-active={isActive ? 'true' : undefined} data-fixed={isFixed ? 'true' : undefined}
               data-preview={isPreview ? 'true' : undefined} data-dirty={isDirty ? 'true' : undefined}
               data-dragging={reorder.draggingKey === item.key ? 'true' : undefined}
               data-context-menu-open={tabContextMenu.isOpenFor(item.key) ? 'true' : undefined}
@@ -402,10 +416,20 @@ export function TabStrip({
                 ref={bindMapRef(tabButtonRefs.current, item.key)}
                 type="button" role="tab" aria-selected={isActive} tabIndex={item.key === tabStopKey ? 0 : -1}
                 data-tab-key={item.key} title={item.title ?? item.label} className="helmx-tab-strip-trigger"
-                onClick={() => onActivate(item.key)}
-                onDoubleClick={() => { if (isPreview && !isFixed && onPin) onPin(item.key) }}
+                aria-describedby={isSelected && labels?.batchSelected ? batchSelectionDescriptionId : undefined}
+                onClick={(event) => { if (!onToggleSelection?.(item.key, event)) onActivate(item.key) }}
+                onKeyDown={(event) => {
+                  if ((event.key === ' ' || event.key === 'Enter') && !event.repeat && !isImeComposingEvent(event) && onToggleSelection?.(item.key, event)) {
+                    event.preventDefault()
+                  }
+                }}
+                onDoubleClick={(event) => {
+                  if (onToggleSelection && (event.ctrlKey || event.metaKey)) return
+                  if (isPreview && !isFixed && onPin) onPin(item.key)
+                }}
               >
                 {item.icon !== undefined && <span className="helmx-tab-strip-icon" aria-hidden="true"><HelmxIcon name={item.icon} size={tabIconSize} /></span>}
+                {isSelected && <HelmxIcon name="check" size={tabIconSize} className="helmx-tab-strip-selection-mark" />}
                 <span className="helmx-tab-strip-label">{item.label}</span>
                 {!closable && renderTabIndicator(item)}
               </button>

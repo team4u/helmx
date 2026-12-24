@@ -4,7 +4,7 @@ import { makeConversation } from './helpers/fixtures.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type RightStageFrame } from '../src/lib/types.js'
 import {
-  activateRightStageTab, activeRightConversationId, activeRightStageFrame, activeRightWorkbenchTab, annotateRightStageFrame,
+  activateRightStageTab, activeRightConversationId, activeRightStageFrame, activeRightWorkbenchTab, annotateRightStageFrame, bindRightWorkbenchFrames,
   canPromoteRightFrame, closeRightStageTab, closeRightStageTabSet,
   collectRightStageConversationFrameIds, collectRightStageConversationIds, computeRightStageKeptAliveKeys,
   DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE,
@@ -19,7 +19,7 @@ import {
 } from '../src/lib/right-stage-model.js'
 import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
 import {
-  buildRightStageTabStripItems, resolveEffectiveRightWorkbenchConvId, resolveRightFrameLabel,
+  buildRightStageTabStripItems, resolveRightFrameLabel,
   resolveRightFrameParentInfo, resolveRightFrameSwapEligibility, resolveRightFrameSwapTooltip,
 } from '../src/conversation/right-stage-view-model.js'
 
@@ -252,8 +252,12 @@ test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁
     makeConversation(11, { title: 'Subtask A', profileId: 'code', status: 'working', parentConversationId: 10 }),
   ]
   const unscopedWb: RightStageFrame = { kind: 'workbench', tab: 'artifacts' }
-  assert.equal(resolveEffectiveRightWorkbenchConvId({ frame: unscopedWb, primaryConversationId: 20, rightLocked: true, lockedWorkbenchConversationId: 10 }), 10)
-  assert.equal(resolveRightFrameLabel({ frame: unscopedWb, conversations, primaryConversationId: 20, rightLocked: true, lockedWorkbenchConversationId: 10, groupedUi, locale: 'en', t: en }), '#10 · Artifacts')
+  const stage = openRightStageTab(EMPTY_RIGHT_STAGE, { ...unscopedWb, params: { file: 'README.md' } })
+  const bound = bindRightWorkbenchFrames(stage, 10)
+  const boundFrame = activeRightStageFrame(bound)!
+  assert.equal(bound.activeKey, 'wb:10:artifacts')
+  assert.equal(resolveRightWorkbenchConversationId(boundFrame, 20), 10)
+  assert.equal(resolveRightFrameLabel({ frame: boundFrame, conversations, primaryConversationId: 20, groupedUi, locale: 'en', t: en }), '#10 · Artifacts')
 
   const subtaskFrame: RightStageFrame = { kind: 'conversation', conversationId: 11 }
   assert.deepEqual(resolveRightFrameParentInfo(subtaskFrame, conversations), { parentId: 10, label: '#10 Parent Task' })

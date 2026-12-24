@@ -33,7 +33,7 @@ ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
-const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
+const { BoundWorkbenchPane, RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
 const { HELMX_ARTIFACT_DRAG_MIME } = await import('../src/conversation/composer-drag-drop.js')
 
@@ -760,7 +760,7 @@ describe('timeline-workbench-ux', () => {
       }
       await actClick(pickerItems.find((el) => labelText(el).startsWith('Changes'))!)
       assert.ok(document.querySelector('.pane-more-popover [role="menuitem"]') === null)
-      assert.equal(store.getRightStage().activeKey, 'wb:primary:plugin:builtin:changes/changes')
+      assert.equal(store.getRightStage().activeKey, 'wb:1:plugin:builtin:changes/changes')
       assert.ok(strip.querySelector('[role="tab"][aria-selected="true"] svg.lucide-file-diff') !== null)
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'accent')
 
@@ -779,6 +779,71 @@ describe('timeline-workbench-ux', () => {
       await act(async () => { store.actions.expandRightStage() })
       assert.ok(document.querySelector('.pane-more-popover [role="menuitem"]') === null)
     })
+  })
+
+  test('会话工作台从其他分屏页打开，第二次点击恢复原页，组内按钮只调用传入的回调', async () => {
+    const convs = [makeConv(1), makeConv(2)]
+    const store = makeTestStore({ conversations: convs, conversationDetails: detailsMap(convs) })
+    store.actions.openRightConversation(2)
+    const ui = mountNode()
+    await ui.render(store, e(ConversationPane, { conversationId: 1 }))
+    const trigger = ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
+    assert.equal(trigger.getAttribute('aria-pressed'), 'false')
+    assert.doesNotMatch(trigger.title, /\bJ\b/)
+    await actClick(trigger)
+    const openStage = store.getRightStage()
+    assert.equal(openStage.activeKey, 'wb:1:artifacts')
+    assert.deepEqual(openStage.tabs, [{ kind: 'conversation', conversationId: 2 }, { kind: 'workbench', conversationId: 1, tab: 'artifacts' }])
+    assert.equal(trigger.getAttribute('aria-pressed'), 'true')
+    await actClick(trigger)
+    assert.deepEqual(store.getRightStage().tabs, openStage.tabs)
+    assert.equal(store.getRightStage().activeKey, 'c:2')
+
+    let openedInGroup = 0
+    await ui.render(store, e(ConversationPane, { conversationId: 1, isSplit: true, onOpenPaneWorkbench: () => { openedInGroup++ } }))
+    await actClick(ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn'))
+    assert.equal(openedInGroup, 1)
+    assert.equal(store.getRightStage().activeKey, 'c:2')
+
+    await act(async () => store.actions.closeRightTab('c:2'))
+    await ui.render(store, e(ConversationPane, { conversationId: 1 }))
+    const mainTrigger = ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
+    await actClick(mainTrigger)
+    assert.equal(store.getNavSlice().rightCollapsed, true)
+    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'workbench', conversationId: 1, tab: 'artifacts' }])
+    await actClick(mainTrigger)
+    assert.equal(store.getNavSlice().rightOpen, true)
+  })
+
+  test('BoundWorkbenchPane 将插件参数写回所属组面板并报告脏态', async () => {
+    const { usePluginContext, useScreenParams } = await import('@helmx/plugin-client')
+    const panel = 'plugin:sample/bound'
+    seedPluginClientModule('sample', 'index.tsx', {
+      BoundPanel: (props: { params?: Record<string, string>; onDirtyChange?: (dirty: boolean) => void }) => {
+        const scope = useScreenParams()
+        const ctx = usePluginContext()
+        return e('button', { onClick: () => { scope?.setParams({ file: 'updated.md' }); props.onDirtyChange?.(true) } }, `#${ctx.conversationId} ${props.params?.file}`)
+      },
+    }, 'h1')
+    const convs = [makeConv(1), makeConv(2)]
+    const store = makeTestStore({
+      conversations: convs, conversationDetails: detailsMap(convs),
+      plugins: [makePlugin({ id: 'sample', clientHashes: { 'index.tsx': 'h1' } })],
+      uiContributions: [{ pluginId: 'sample', surface: 'workbench.panel', spec: { id: 'bound', label: 'Bound', client: { module: 'index.tsx', export: 'BoundPanel' } } }],
+    })
+    store.actions.openRightConversation(2)
+    const patches: Array<Record<string, string | undefined>> = []
+    const dirty: boolean[] = []
+    const ui = mountNode()
+    await ui.render(store, e(BoundWorkbenchPane, {
+      conversationId: 2, tab: panel, params: { file: 'initial.md' }, visible: true,
+      onPaneParams: (patch) => patches.push(patch), onDirtyChange: (value) => dirty.push(value),
+    }))
+    await waitForCondition(() => ui.host.textContent?.includes('#2 initial.md') === true)
+    await actClick(buttonByText(ui.host, '#2 initial.md'))
+    assert.deepEqual(patches, [{ file: 'updated.md' }])
+    assert.deepEqual(dirty, [true])
+    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 2 }])
   })
 
   test('ArtifactsTab 分类筛选/搜索、关联回合跳转、引用回填/拖放与父子任务关联分组（含未授权跨会话回退）', async () => {
@@ -869,11 +934,22 @@ describe('timeline-workbench-ux', () => {
       assert.equal(delivered[1]!.attachments.length, 0)
       assert.match(delivered[1]!.insertText ?? '', /artifact:art-child/)
 
-      // 子会话视角只有父会话产物：标题带真实父会话号，计数只算父会话产物
-      await ui.render(store, e(RightStageShell, { activeConversationId: 2, inline: true, renderTargetPane: () => null }))
-      await waitForCondition(() => Boolean(ui.host.querySelector('.artifact-related-section .artifact-spill-toggle')?.textContent?.includes('Parent conversation #1 artifacts')))
-      assert.match(ui.host.querySelector('.artifact-related-section .artifact-spill-toggle')?.textContent ?? '', /Parent conversation #1 artifacts6/)
-      assert.ok(ui.host.querySelector('[data-artifact-id="art-child"]') !== null)
+      // 子会话工作台从父会话产物列表引用时，目标是子会话，血缘授权仍生效。
+      const childInserts: NormalizedComposerInsertPayload[] = []
+      const unregisterChild = registerComposerInsertTarget({ conversationId: 2, panel: 'split', isActive: () => true, apply: (payload) => childInserts.push(payload) })
+      try {
+        await act(async () => store.actions.openRightWorkbench({ tab: 'artifacts', conversationId: 2 }))
+        await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+        const parentToggle = () => ui.host.querySelector<HTMLButtonElement>('[data-right-frame-visible="true"] .artifact-related-section .artifact-spill-toggle')
+        await waitForCondition(() => Boolean(parentToggle()?.textContent?.includes('Parent conversation #1 artifacts')))
+        assert.match(parentToggle()?.textContent ?? '', /Parent conversation #1 artifacts6/)
+        await actClick(parentToggle()!)
+        await actClick(ui.host.querySelector<HTMLButtonElement>('[data-right-frame-visible="true"] [data-artifact-id="art-r1"] button[aria-label="Reference in composer"]'))
+        assert.equal(childInserts[0]?.attachments[0]?.artifactId, 'art-r1')
+        assert.equal(delivered.length, 2)
+      } finally {
+        unregisterChild()
+      }
     } finally {
       unregister()
       clearPendingComposerInserts()

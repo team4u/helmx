@@ -1,11 +1,12 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, test } from 'vitest'
 import { PLUGIN_CLIENT_SHARED_EXPORTS } from '@helmx/protocol'
 import { ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import * as SDK from '../src/index.js'
-import { ScreenParamsContext, usePanelShortcut, usePluginCommand } from '../src/index.js'
+import { PaneShortcutContext, ScreenParamsContext, usePanelShortcut, usePluginCommand } from '../src/index.js'
 import { actEvent, e, makeStubPluginCtx, resetHappyDom, withMountedRoot, withPluginCtx } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -74,5 +75,25 @@ test('usePanelShortcut calls preventDefault on cancelable helmx:shortcut only wh
     shouldClaim = true
     assert.equal((await fire({ action: 'focus-composer', panel: 'split' }, true)).defaultPrevented, true)
     assert.deepEqual(calls, ['ignored', 'claimed'])
+  })
+})
+
+
+test('pane context isolates matching plugin commands with or without a ref through portals', async () => {
+  const calls: Array<string | undefined> = []
+  function Consumer({ paneId, withRef }: { paneId?: string; withRef?: boolean }) {
+    const ref = React.useRef<HTMLButtonElement>(null)
+    usePluginCommand('quick-action', () => { calls.push(paneId) }, withRef ? { containerRef: ref } : undefined)
+    return createPortal(e('button', { ref }, paneId ?? 'main'), document.body)
+  }
+  const pane = (paneId?: string, withRef?: boolean) => e(PaneShortcutContext.Provider, { value: paneId }, e(Consumer, { paneId, withRef }))
+  assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('PaneShortcutContext'))
+  await withMountedRoot(withPluginCtx(makeStubPluginCtx('ext:tool'), pane(), pane('group:one'), pane('float:one', true)), async () => {
+    const detail = { action: 'run-plugin-command', pluginId: 'ext:tool', commandId: 'quick-action', panel: 'primary' }
+    await fire({ ...detail, paneId: 'group:one' })
+    await fire({ ...detail, paneId: 'float:one' })
+    await fire({ ...detail, paneId: 'group:missing' })
+    await fire(detail)
+    assert.deepEqual(calls, ['group:one', 'float:one', undefined])
   })
 })

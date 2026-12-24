@@ -138,7 +138,7 @@ function handleSampleAction(pluginId: string, actionId: string, input: Record<st
 function makeChangesWorkbenchElement(
   store: ReturnType<typeof makeTestStore>,
   conversation: ConversationSummary,
-  params: Record<string, unknown>,
+  params: Record<string, string>,
 ) {
   return e(HostStoreProviders, { value: store }, e(WorkbenchSurfaceBody, {
     conversationId: conversation.id,
@@ -148,7 +148,7 @@ function makeChangesWorkbenchElement(
       id: 'plugin:builtin:changes/changes', label: 'Changes', order: 25, count: 0, tone: 'neutral', pluginId: 'builtin:changes',
       spec: { id: 'changes', label: 'Changes', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' } },
     }],
-    params: { tab: 'plugin:builtin:changes/changes', conversationId: conversation.id, params },
+    params,
   }))
 }
 
@@ -399,7 +399,7 @@ describe('changes-client-interactions', () => {
       summary: { totalFiles: 1, additions: 3, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 }, files: [makeFileEntry('wt-file.ts', 'A', 3, 0)],
     }
     const scopes = (root: ParentNode) => [...root.querySelectorAll('[aria-label="Diff scope"] [role="tab"]')].map((el) => el.textContent?.trim())
-    const mountScope = (detail: ConversationDetail, params: Record<string, unknown>, check: (host: HTMLElement) => void, workspace: Record<string, unknown> = noCommitsWorkspace) => {
+    const mountScope = (detail: ConversationDetail, params: Record<string, string>, check: (host: HTMLElement) => void, workspace: Record<string, unknown> = noCommitsWorkspace) => {
       const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary, worktreePlugin], conversationDetails: { 1: detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
       return withFetchStub(async (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -509,6 +509,32 @@ describe('changes-client-interactions', () => {
       await clickAndFlush(buttonByText(container, 'Commits'))
       assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { file: undefined } })
     })
+  })
+
+  test('工作台深链选中文件后切换范围，路由清除文件时保留新范围', async () => {
+    const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
+    const pluginId = 'builtin:changes'
+    const tab = 'plugin:builtin:changes/changes'
+    const conv = makeConv(1)
+    const store = makeTestStore({
+      conversations: [conv], conversationDetails: { 1: { ...conv, entries: [] } },
+      plugins: [makePlugin({ id: pluginId, actions: ['inspect_workspace', 'inspect_workspace_file'], clientHashes: { 'workbench.tsx': 'seeded' } })],
+      uiContributions: [{ pluginId, surface: 'workbench.panel', spec: { id: 'changes', label: 'Changes', client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' } } }],
+    })
+    seedPluginClientModule(pluginId, 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
+    store.actions.openRightWorkbench({ tab, conversationId: 1, params: { scope: 'working', file: 'src/app.ts' } })
+    const el = e(HostStoreProviders, { value: store }, e(RightStageShell, { inline: true, activeConversationId: 1, renderTargetPane: () => null }))
+    await withFetchStub(async (input, init) => {
+      const action = String(input).split('/').at(-1) ?? ''
+      const body = JSON.parse(String(init?.body ?? '{}')) as { input?: Record<string, unknown> }
+      return jsonOk(handleSampleAction(pluginId, action, body.input ?? {}))
+    }, () => withMountedRoot(el, async ({ host }) => {
+      await waitForCondition(() => host.querySelector('.chg-viewer-body') !== null)
+      const scopes = mustQuery(host, '[aria-label="Diff scope"]')
+      await clickAndFlush(buttonByText(scopes, 'Commits'))
+      await waitForCondition(() => buttonByText(scopes, 'Commits').getAttribute('aria-selected') === 'true')
+      assert.deepEqual(store.getLocationState().rightFrame, { kind: 'workbench', conversationId: 1, tab, params: { scope: 'working' } })
+    }))
   })
 
   test('点击 diff 行号定位文件、划词询问、拖放写 context ref、非 Git 按轮视图与跨会话注入拦截', async () => {

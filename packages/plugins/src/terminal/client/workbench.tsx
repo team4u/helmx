@@ -17,6 +17,7 @@ import {
 } from './types.ts'
 import {
   createTerminalRuntimeStore, useTerminalActions,
+  resolveTerminalWorkbenchSelection, useWorkbenchSelectedTerminal,
   useTerminalList, useTerminalLiveDocs, useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
@@ -31,8 +32,6 @@ export interface TerminalWorkbenchPanelProps extends Partial<WorkbenchPanelProps
   xtermCtors?: XtermAddonConstructors
 }
 
-const parseSelectedTerminalId = (raw: unknown): string | undefined => (typeof raw === 'string' ? raw : undefined)
-
 export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -46,10 +45,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const targetCwd = conversation?.cwd ?? ''
   const liveDocs = useTerminalLiveDocs()
 
-  const [selectedId, setSelectedId] = usePersistedState<string>('workbench-selected-terminal', '', {
-    scopeKey: conversationId !== undefined ? `conv:${conversationId}` : undefined,
-    tier: 'session', enabled: conversationId !== undefined, parse: parseSelectedTerminalId,
-  })
+  const [selectedId, setSelectedId] = useWorkbenchSelectedTerminal(conversationId)
   const [, setRecentCwds] = usePersistedState<Record<string, string[]>>('recent-cwds', {}, {
     tier: 'local', parse: parsePersistedRecentCwds,
   })
@@ -67,28 +63,9 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   })
   const allTerminals = useTerminalList(liveDocs, nodes, runtimeById)
 
-  const scopedTerminals = useMemo(
-    () => allTerminals.filter((item) =>
-      (conversationId !== undefined && item.conversationId === conversationId) ||
-      (targetCwd !== '' && item.nodeId === targetNodeId && item.cwd === targetCwd),
-    ),
-    [allTerminals, conversationId, targetNodeId, targetCwd],
-  )
-  const otherNodeTerminals = useMemo(() => {
-    const scopedIds = new Set(scopedTerminals.map((i) => i.id))
-    return allTerminals.filter((i) => i.nodeId === targetNodeId && !scopedIds.has(i.id))
-  }, [allTerminals, scopedTerminals, targetNodeId])
-  const selectableTerminals = useMemo(() => [...scopedTerminals, ...otherNodeTerminals], [scopedTerminals, otherNodeTerminals])
-
-  const explicitParamId = typeof props.params?.['terminalId'] === 'string'
-    ? props.params['terminalId']
-    : typeof props.params?.['id'] === 'string' ? props.params['id'] : undefined
-
-  const activeTerminal = useMemo(
-    () => (explicitParamId ? allTerminals.find((i) => i.id === explicitParamId) : undefined) ??
-      (selectedId ? selectableTerminals.find((i) => i.id === selectedId) : undefined) ??
-      scopedTerminals[0],
-    [explicitParamId, allTerminals, selectedId, selectableTerminals, scopedTerminals],
+  const { scopedTerminals, otherNodeTerminals, activeTerminal } = useMemo(
+    () => resolveTerminalWorkbenchSelection(allTerminals, conversationId, targetNodeId, targetCwd, selectedId, props.params),
+    [allTerminals, conversationId, targetNodeId, targetCwd, selectedId, props.params],
   )
 
   const activeTerminalId = activeTerminal?.id
@@ -148,7 +125,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     <div className="term-workbench" data-testid="terminal-workbench">
       <PaneToolbar
         surface="transparent" density="compact" className="term-workbench-bar" label={t(TERMINAL_COPY.workbenchQuickLaunch)}
-        start={selectableTerminals.length > 0 ? (
+        start={scopedTerminals.length + otherNodeTerminals.length > 0 ? (
           <div className="term-workbench-select">
             <Select size="sm" inline={props.inlineDialog} value={activeTerminal?.id ?? ''} options={selectOptions} onChange={(e) => focusCreated(e.target.value)} />
           </div>

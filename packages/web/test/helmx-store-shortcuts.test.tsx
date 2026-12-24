@@ -1,17 +1,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { createPortal } from 'react-dom'
 import type { ConversationSummary, PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, openMenuAndClick } from './helpers/dom-interactions.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 import {
   SIDEBAR_COLLAPSED_STORAGE_KEY,
   formatModShiftShortcut,
-  formatModShortcut,
   getStoredSidebarCollapsed,
   hasAnyOpenOverlay,
   hasBlockingAlertDialog,
@@ -25,6 +25,11 @@ import {
   persistSidebarCollapsed,
   type HelmxShortcutDetail,
 } from '../src/shell/shortcuts-model.js'
+import { usePanelShortcut } from '@helmx/plugin-client'
+import { bindPaneShortcutScope, focusedPaneShortcutScope, PaneShortcutContext, type PaneShortcutScope } from '../src/lib/pane-shortcuts.js'
+import { useGlobalShortcuts } from '../src/lib/use-global-shortcuts.js'
+import { useFocusComposerShortcut } from '../src/conversation/conversation-stores.js'
+import { makeTestStore } from './helpers/fixtures.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
@@ -103,6 +108,150 @@ describe('helmx-store-shortcuts', () => {
   afterEach(() => {
     harness.cleanup()
     capturedStore = undefined
+  })
+
+  test('scoped shortcuts dispatch to one primary pane and cycle nested and portalled regions', async () => {
+    const store = makeTestStore({ authenticated: true, primaryTarget: { kind: 'conversation', conversationId: 1 } })
+    const calls: string[] = []
+    const target = { kind: 'conversation', conversationId: 2 } as const
+    const group: PaneShortcutScope = { id: 'group:two', target, close: () => calls.push('close-group') }
+    const floating: PaneShortcutScope = {
+      id: 'float:two', target, close: () => calls.push('close-float'),
+      restore: () => calls.push('restore-float'), workbench: () => calls.push('workbench-float'),
+    }
+    let unbind = () => {}
+    function focusScope(scope?: PaneShortcutScope) {
+      unbind()
+      unbind = scope ? bindPaneShortcutScope(store, scope) : () => {}
+    }
+    function PaneInput({ label }: { label: string }) {
+      const ref = React.useRef<HTMLTextAreaElement>(null)
+      useFocusComposerShortcut({ textareaRef: ref })
+      usePanelShortcut(ref, 'toggle-model-picker', () => { calls.push(`model:${label}`) })
+      usePanelShortcut(ref, 'toggle-next-turn-picker', () => { calls.push(`next:${label}`); return true })
+      usePanelShortcut(ref, 'toggle-process-groups', () => { calls.push(`process:${label}`) })
+      usePanelShortcut(ref, 'toggle-outline', () => { calls.push(`outline:${label}`); return true })
+      return <textarea ref={ref} aria-label={label} />
+    }
+    function Panes() {
+      useGlobalShortcuts(store)
+      return <>
+        <div data-helmx-panel="primary">
+          <div data-pane-id={group.id} data-helmx-panel="primary" onFocus={() => focusScope(group)}>
+            <PaneShortcutContext.Provider value={group.id}><PaneInput label="group" /></PaneShortcutContext.Provider>
+          </div>
+          <div data-pane-id="group:hidden" data-helmx-panel="primary" hidden><button>Hidden</button></div>
+          <div onFocus={() => focusScope()}><PaneInput label="main" /></div>
+        </div>
+        {createPortal(<div role="dialog" data-pane-id={floating.id} data-helmx-panel="primary" onFocus={() => focusScope(floating)}>
+          <PaneShortcutContext.Provider value={floating.id}><PaneInput label="float" /></PaneShortcutContext.Provider>
+        </div>, document.body)}
+      </>
+    }
+    const mounted = await mountDomRoot(<Panes />)
+    try {
+      const main = document.querySelector<HTMLTextAreaElement>('[aria-label="main"]')!
+      const tile = document.querySelector<HTMLTextAreaElement>('[aria-label="group"]')!
+      const float = document.querySelector<HTMLTextAreaElement>('[aria-label="float"]')!
+      act(() => main.focus())
+      assert.equal(dispatchWindowKey({ key: 'F6' }, main).defaultPrevented, true)
+      assert.ok(document.activeElement === tile)
+      assert.equal(focusedPaneShortcutScope(store)?.id, group.id)
+      dispatchWindowKey({ key: 'l', ctrlKey: true }, tile)
+      dispatchWindowKey({ key: 'l', ctrlKey: true, shiftKey: true }, tile)
+      dispatchWindowKey({ key: 'o', ctrlKey: true }, tile)
+      assert.equal(dispatchWindowKey(modInit('g'), tile).defaultPrevented, true)
+      assert.equal(dispatchWindowKey(modInit('j'), tile).defaultPrevented, false)
+      dispatchWindowKey({ key: 'w', altKey: true }, tile)
+
+      dispatchWindowKey({ key: 'F6' }, tile)
+      assert.ok(document.activeElement === float)
+      assert.equal(focusedPaneShortcutScope(store)?.id, floating.id)
+      act(() => float.blur())
+      assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
+      assert.ok(document.activeElement === float)
+      dispatchWindowKey(modInit('j'), float)
+      dispatchWindowKey({ key: 'Escape' }, float)
+      dispatchWindowKey({ key: 'w', altKey: true }, float)
+      assert.deepEqual(calls, ['model:group', 'next:group', 'process:group', 'outline:group', 'close-group', 'workbench-float', 'restore-float', 'close-float'])
+      assert.equal(store.getRightOpen(), false)
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+
+      // From a portal outside the registered region, the focused scope anchors reverse traversal.
+      await withDom('<button>Portal focus</button>', (portalButton) => {
+        act(() => portalButton.focus())
+        dispatchWindowKey({ key: 'F6', shiftKey: true }, portalButton)
+        assert.ok(document.activeElement === tile)
+      })
+      dispatchWindowKey({ key: 'F6', shiftKey: true }, tile)
+      assert.ok(document.activeElement === main)
+      assert.equal(focusedPaneShortcutScope(store), undefined)
+      dispatchWindowKey({ key: 'l', ctrlKey: true }, main)
+      assert.equal(calls.at(-1), 'model:main')
+    } finally {
+      unbind()
+      mounted.unmount()
+    }
+  })
+
+  test('plugin shortcut targeting follows the bound screen even over a different primary screen', async () => {
+    const store = makeTestStore({
+      authenticated: true,
+      primaryTarget: { kind: 'screen', pluginId: 'ext:preview', screenId: 'library' },
+      uiContributions: [{
+        pluginId: 'ext:preview', surface: 'commandPalette',
+        spec: { id: 'find', title: 'Find', screenIds: ['reader'], shortcut: 'N', target: 'command:find' },
+      }],
+    })
+    function Shortcuts() { useGlobalShortcuts(store); return null }
+    const mounted = await mountDomRoot(<Shortcuts />)
+    let unbind = () => {}
+    try {
+      await withShortcutListener((details) => {
+        assert.equal(dispatchWindowKey({ key: 'n' }).defaultPrevented, false)
+        const scope = { id: 'float:reader', target: { kind: 'screen' as const, pluginId: 'ext:preview', screenId: 'reader' }, close: () => {} }
+        unbind = bindPaneShortcutScope(store, scope)
+        assert.equal(dispatchWindowKey({ key: 'n' }).defaultPrevented, true)
+        assert.deepEqual(details, [{ action: 'run-plugin-command', panel: 'primary', paneId: 'float:reader', pluginId: 'ext:preview', commandId: 'find' }])
+        scope.target = { ...scope.target, screenId: 'library' }
+        assert.equal(dispatchWindowKey({ key: 'n' }).defaultPrevented, false)
+        unbind()
+        assert.equal(dispatchWindowKey({ key: 'n' }).defaultPrevented, false)
+      })
+    } finally {
+      unbind()
+      mounted.unmount()
+    }
+  })
+
+  test('Escape confirmation belongs to the focused binding even for two copies of the same conversation', async () => {
+    const conversations = [makeShortcutConversation(1, { status: 'working' }), makeShortcutConversation(2, { status: 'working' })]
+    harness.installFetch({ conversations })
+    const store = makeTestStore({ authenticated: true, conversations, primaryTarget: { kind: 'conversation', conversationId: 1 } })
+    function Shortcuts() { useGlobalShortcuts(store); return null }
+    const mounted = await mountDomRoot(<Shortcuts />)
+    const target = { kind: 'conversation', conversationId: 2 } as const
+    // The integration store reconciles the prompt against the focused pane's target.
+    const reconcile = vi.spyOn(store.navActions, 'reconcileEscAbort').mockImplementation(() => {})
+    const unbindGroup = bindPaneShortcutScope(store, { id: 'group:two', target, close: () => {} })
+    let unbindFloat = () => {}
+    try {
+      assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
+      assert.ok(store.getNotices().some((notice) => notice.target?.kind === 'conversation' && notice.target.conversationId === 2))
+      unbindFloat = bindPaneShortcutScope(store, { id: 'float:two', target, close: () => {} })
+      unbindGroup()
+      assert.equal(focusedPaneShortcutScope(store)?.id, 'float:two')
+      assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
+      assert.deepEqual(harness.getAbortCalls(), [])
+      assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
+      await waitForCondition(() => harness.getAbortCalls().length === 1)
+      assert.deepEqual(harness.getAbortCalls(), [2])
+    } finally {
+      unbindFloat()
+      unbindGroup()
+      reconcile.mockRestore()
+      mounted.unmount()
+    }
   })
 
   test('shortcuts-model DOM/localStorage helpers: persistence, editable targets, overlay/dialog/inline-input guards', async () => {
@@ -565,7 +714,7 @@ describe('helmx-store-shortcuts', () => {
     await act(async () => { newTopicButtons[1]!.focus() })
     assert.ok((document.body.querySelector('.helmx-tooltip-content')?.textContent ?? '').includes(formatModShiftShortcut('O')))
     assert.ok(primaryPane.querySelector('.conversation-topbar button[aria-label="New topic"]') === null)
-    assert.ok(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title.includes(formatModShortcut('J')))
+    assert.doesNotMatch(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title ?? '', /\bJ\b/)
     assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
 
     // Ctrl+; and Mod+I routing when right workbench is focused, plus claimable Mod+I when maximized

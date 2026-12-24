@@ -886,6 +886,27 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     await assert.rejects(hostProv.exec('code2', '/bin/sh', ['-c', 'echo ok'], { timeoutMs: 5_000 }), isHelmxErr('node_pipe_timeout', 504))
   })
 
+  it('reads a plain bounded terminal preview and observes partial output without attaching a channel client', async () => {
+    const { provider, lastPipe } = makeFakeTmuxProvider()
+    const actor = makeTestActor(provider)
+    try {
+      await actor.attach()
+      const pipe = lastPipe()!
+      assert.match(await actor.readPreview(), /initial snapshot line/)
+      const capture = pipe.writtenCommands.find((command) => command.includes('capture-pane -p -S -5'))
+      assert.ok(capture?.startsWith('capture-pane -p -S -5'))
+      assert.equal(actor.getDetailedRuntime().attachedClients, 0)
+      let changes = 0
+      let closed = false
+      const unsubscribe = actor.subscribePreview(() => { changes++ }, () => { closed = true })
+      pipe.pushStdout('%output %0 partial-without-newline\n')
+      await waitForCondition(() => changes > 0)
+      unsubscribe()
+      actor.dispose()
+      assert.equal(closed, false)
+    } finally { actor.dispose() }
+  })
+
   it('handles slow-client 512KiB backpressure, hydration queue overflow, same-chunk %end replay, ping/pong, and focus resize debounce', async () => {
     // 1. Backpressure + unfocused/focused resize debounce + hidden client reconnect
     const { provider, lastPipe } = makeFakeTmuxProvider({ paneMeta: tmuxPaneMetaLine({ cursorX: 2, cursorY: 1, width: 100, height: 30 }) })

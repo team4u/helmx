@@ -19,19 +19,10 @@ import { scrollListItemIntoView, useListHoverGuard, type ListHoverPointerEvent }
 import type { PluginClientModelsPort } from '../host-port.js'
 import { formatErrorMessage } from '../client-utils.js'
 import { useAsyncRequest, useLatest } from '../internal/hooks.js'
+import { usePanelShortcut, type HelmxPanel } from './pane-shortcut.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
 
 export { formatModelShortName }
-
-export type HelmxPanel = 'primary' | 'split'
-export const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
-
-export interface HelmxShortcutEventDetail {
-  action: 'toggle-model-picker' | 'toggle-process-groups' | 'run-plugin-command' | 'toggle-plus-menu' | 'focus-composer' | string
-  panel: HelmxPanel
-  pluginId?: string
-  commandId?: string
-}
 
 export interface ModelRowDisplay { name: string; source: string }
 
@@ -91,42 +82,6 @@ export const initialModelActiveIndex = (models: ReadonlyArray<{ id: string }>, q
 export function stepActiveIndex(current: number, length: number, delta: 1 | -1): number {
   if (length <= 0) return -1
   return current < 0 || current >= length ? (delta > 0 ? 0 : length - 1) : (current + delta + length) % length
-}
-
-export function resolveElementPanel(el: Element | null | undefined, fallback: HelmxPanel = 'primary'): HelmxPanel {
-  const attr = el?.closest?.('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-  return attr === 'primary' || attr === 'split' ? attr : fallback
-}
-
-export const isShortcutPanelMatch = (el: Element | null | undefined, targetPanel: unknown, fallback: HelmxPanel = 'primary'): boolean =>
-  (targetPanel === 'primary' || targetPanel === 'split') && resolveElementPanel(el, fallback) === targetPanel
-
-/**
- * Claim protocol for host-dispatched panel shortcuts: the host dispatches ONE cancelable
- * `helmx:shortcut` per keypress to the focused panel and consumes the original key only when a
- * consumer claims it (`handler` returns `true` → `preventDefault`). `helmx:shortcut` is a window
- * broadcast, so every mounted consumer in that panel hears it; an already-claimed event is skipped
- * so two visible consumers never both act on one keypress. The handler owns its own gating
- * (visibility, inert, open state) and must only claim after actually handling the action.
- */
-export function usePanelShortcut(
-  rootRef: { current: Element | null },
-  action: HelmxShortcutEventDetail['action'],
-  handler: (event: Event) => boolean | void,
-  fallback: HelmxPanel = 'primary',
-): void {
-  const handlerRef = useLatest(handler)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onShortcut = (event: Event): void => {
-      if (event.defaultPrevented) return
-      const detail = (event as CustomEvent<Partial<HelmxShortcutEventDetail> | undefined>).detail
-      if (detail == null || detail.action !== action || !isShortcutPanelMatch(rootRef.current, detail.panel, fallback)) return
-      if (handlerRef.current(event) === true) event.preventDefault()
-    }
-    window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-    return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  }, [rootRef, action, fallback, handlerRef])
 }
 
 const MODEL_PICKER_COPY_ENTRIES = {

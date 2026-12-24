@@ -8,7 +8,6 @@ import * as React from 'react'
 import { act, useState } from 'react'
 import { ModalDialog, ModalDockStageSlot, ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry } from '@helmx/ui'
 import {
-  MAX_VIEWER_POOL_SIZE,
   applyViewerWindowModeChange,
   loadModalDockRatio,
   pruneDeletedConversationsFromPool,
@@ -30,7 +29,7 @@ afterEach(() => resetHappyDom())
 const makeSummary = (id: number) => makeConversation({ id, title: `Conv ${id}`, profileId: 'default', cwd: '/workspace', model: 'faux/model' })
 
 describe('viewer-window-pool', () => {
-  test('pure state machine: dock ratio clamping, parked/transient Mod+K suspend-restore, LRU eviction, skill-preview keys & conv pruning', () => {
+  test('pure state machine: dock ratio clamping, parked/transient Mod+K suspend-restore, retained shelf items, skill-preview keys & conv pruning', () => {
     const mem = new Map<string, string>()
     const io = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v) } }
     assert.equal(loadModalDockRatio(io), 0.42)
@@ -60,11 +59,13 @@ describe('viewer-window-pool', () => {
     assert.deepEqual(onNav.pool.map((i) => i.key), ['artifact:a1'])
 
     pool = onNav.pool
-    for (let idx = 2; idx <= MAX_VIEWER_POOL_SIZE + 1; idx += 1) {
+    for (let idx = 2; idx <= 8; idx += 1) {
       pool = reconcileViewerPoolOnActiveModal(pool, null, { kind: 'artifact-preview', artifactId: `a${idx}`, conversationId: idx }).pool
       pool = applyViewerWindowModeChange(pool, `artifact:a${idx}`, 'minimized')
     }
-    assert.ok(pool.length === MAX_VIEWER_POOL_SIZE && !pool.some((i) => i.key === 'artifact:a1'))
+    assert.equal(pool.length, 8)
+    assert.equal(pool[0]?.key, 'artifact:a1')
+    assert.ok(pool.every((item) => item.parked))
     pool = pruneDeletedConversationsFromPool(pool, new Set([3, 5]))
     assert.deepEqual(pool.map((i) => i.key), ['artifact:a3', 'artifact:a5'])
     assert.deepEqual(removeViewerByKey(pool, 'artifact:a3').map((i) => i.key), ['artifact:a5'])
@@ -82,7 +83,7 @@ describe('viewer-window-pool', () => {
     assert.deepEqual(pruneDeletedConversationsFromPool(restored.pool, new Set([2])).map((i) => i.key), ['skill:hub:helmx-cli'])
   })
 
-  test('ViewerWindowStage DOM: docks without unmount, opens concurrent file modal, updates in place, and prunes deleted conv', async () => {
+  test('ViewerWindowStage retains floating previews across navigation and replaces them without losing their shelf entries', async () => {
     function StubArtifact({ artifactId, windowId, onWindowModeChange, onClose }: ArtifactPreviewModalProps) {
       const [mode, setMode] = useState<'rich' | 'source'>('rich')
       return (
@@ -119,16 +120,19 @@ describe('viewer-window-pool', () => {
         const toggle = document.getElementById('toggle-spec-1') as HTMLButtonElement
         await actClick(toggle); assert.equal(toggle.textContent, 'mode:source')
 
-        await act(async () => registry.setMode('artifact:spec-1', 'docked'))
+        await act(async () => registry.setMode('artifact:spec-1', 'floating'))
         assert.ok(store.getActiveModal() === null && document.getElementById('toggle-spec-1') === toggle && toggle.textContent === 'mode:source')
+
+        await act(async () => store.actions.openTarget({ kind: 'conversation', conversationId: 2 }))
+        assert.ok(document.getElementById('toggle-spec-1') === toggle && registry.getEntry('artifact:spec-1')?.mode === 'floating')
 
         const fileModal = { kind: 'workspace-file' as const, conversationId: 2, path: 'README.md', startLine: 10 }
         await act(async () => store.actions.setActiveModal(fileModal))
         assert.deepEqual(store.getActiveModal(), fileModal)
         assert.ok(document.getElementById('toggle-spec-1') === toggle && document.getElementById('file-2-README.md')?.textContent === 'README.md:10')
 
-        await act(async () => registry.setMode('file:2:README.md', 'docked'))
-        assert.deepEqual([store.getActiveModal(), registry.getEntry('artifact:spec-1')?.mode, registry.getEntry('file:2:README.md')?.mode], [null, 'minimized', 'docked'])
+        await act(async () => registry.setMode('file:2:README.md', 'floating'))
+        assert.deepEqual([store.getActiveModal(), registry.getEntry('artifact:spec-1')?.mode, registry.getEntry('file:2:README.md')?.mode], [null, 'minimized', 'floating'])
 
         await act(async () => store.actions.setActiveModal({ ...fileModal, startLine: 42 }))
         assert.ok(store.getActiveModal() === null && document.getElementById('file-2-README.md')?.textContent === 'README.md:42')
@@ -139,6 +143,11 @@ describe('viewer-window-pool', () => {
 
         await act(async () => store.updateLive((prev) => ({ ...prev, conversations: [makeSummary(2)] })))
         assert.ok(!document.getElementById('toggle-spec-1') && !document.getElementById('skill-preview-1-git-commit') && document.getElementById('file-2-README.md')?.textContent === 'README.md:42')
+
+        await act(async () => store.actions.setActiveModal({ kind: 'skill-preview', skillId: 'helmx-cli' }))
+        await act(async () => registry.setMode('skill:hub:helmx-cli', 'minimized'))
+        await act(async () => store.updateLive((prev) => ({ ...prev, conversations: [] })))
+        assert.ok(!registry.getEntry('file:2:README.md') && registry.getEntry('skill:hub:helmx-cli')?.mode === 'minimized')
       },
     )
   })

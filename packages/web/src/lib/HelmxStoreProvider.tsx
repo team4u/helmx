@@ -13,7 +13,7 @@ import { isDocumentModal, PreviewHistoryContext } from './preview-model.js'
 import { collectRightStageConversationIds } from './right-stage-model.js'
 import {
   HelmxExternalStoreContext, useActiveModal, useAuthenticated, useConversationDetail, useHighlightedEntry,
-  useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
+  useHelmxSelector, useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
   useThemePreferencesState,
 } from './store-context.js'
 import { applyDocumentLocale } from './theme-preferences.js'
@@ -77,6 +77,7 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   const { primaryTarget, rightOpen } = useLocationTargets()
   const rightStage = useRightStage()
   const activeModal = useActiveModal()
+  const visiblePaneConversationIds = useHelmxSelector((s) => s.visiblePaneConversationIds)
   const locationState = useLocationState()
   const { locale, localePreference } = useThemePreferencesState()
 
@@ -100,13 +101,13 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   useEffect(() => { if (authenticated) void store.actions.refreshAssets() }, [authenticated, store])
 
   useEffect(() => {
-    const visible = new Set<number>()
+    const visible = new Set(visiblePaneConversationIds)
     if (primaryTarget.kind === 'conversation') visible.add(primaryTarget.conversationId)
     if (rightOpen) for (const id of collectRightStageConversationIds(rightStage)) visible.add(id)
     const modalId = modalConversationId(activeModal)
     if (modalId !== undefined) visible.add(modalId)
     store.requests.syncVisibleConversations(visible)
-  }, [primaryTarget, rightOpen, rightStage, activeModal, store])
+  }, [primaryTarget, rightOpen, rightStage, activeModal, store, visiblePaneConversationIds])
 
   const unreadSync = useUnreadSync({ store, authenticated, primaryTarget, rightOpen, rightStage, activeModal })
   const { resetUnreadSync } = unreadSync

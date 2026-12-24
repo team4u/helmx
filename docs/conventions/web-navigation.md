@@ -201,6 +201,13 @@ flowchart LR
 
 ---
 
+### 分屏组与任务窗口
+
+- `#/group/<id>` 对应 `group:<id>` 标签。`WorkspaceScene` 保存成员、顺序、布局、比例、焦点和放大状态。组内只放具体页面，工作台必须绑定来源会话。组内打开分屏会添加或定位窗格。进入组时暂存锁定的右屏，离开时恢复。找不到本地组时提示用户。
+- `PageFrame` 在标签页、可见窗格和悬浮窗之间移动同一个编辑器。`paneObjectKey` 决定页面身份，`paneId` 确定命令目标。修改页面参数只更新该位置。文档改名时同步替换组成员、浮窗和编辑器键。关闭时按现存引用检查草稿和关闭回调。
+- `visiblePaneConversationIds` 决定哪些会话需要实时更新。`readingPaneTarget` 单独决定当前阅读对象。观察小窗、底栏速览或其他并排任务不会自动清掉它们的未读标记。
+- 浮窗位置、小窗吸附角和底栏状态属于当前页面运行期。它们不写入组链接。专注模式隐藏浮窗，窄屏切换为单窗格浏览。
+
 ## 6. 全局导航快捷键体系
 
 [use-global-shortcuts.ts](../../packages/web/src/lib/use-global-shortcuts.ts) 与 [shortcuts-model.ts](../../packages/web/src/shell/shortcuts-model.ts) 集中维护宿主单源快捷键，并与协议层 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 的 `RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+G`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）严格对齐：

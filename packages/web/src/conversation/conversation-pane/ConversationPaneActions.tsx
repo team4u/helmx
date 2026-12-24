@@ -7,7 +7,6 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
-import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
 import { describeWorkbenchPanels, type WorkbenchTab } from '../workbench-model.js'
@@ -17,17 +16,17 @@ export interface ConversationPaneActionsProps {
   conversation: ConversationSummary; isSplit?: boolean; isCompacting: boolean; compactPending: boolean
   actionPending: string | null; archived: boolean; canManageArchive: boolean
   outline: ConversationPaneOutline; showOutline?: boolean; timelineHasItems: boolean
-  workbench: { tabs: ReadonlyArray<WorkbenchTab>; active: boolean }
+  workbench: { tabs: ReadonlyArray<WorkbenchTab>; active?: boolean }
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
-  onNewThread: () => void; onOpenWorkbench: () => void; onPromoteToPrimary?: () => void
+  onNewThread: () => void; onOpenWorkbench?: () => void; onRestoreRightStage?: () => void; onPromoteToPrimary?: () => void
   onRequestReset: () => void; onRequestDelete: () => void
 }
 
 export function ConversationPaneActions({
   conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
   outline, showOutline = true, timelineHasItems, workbench, moreOpen, onMoreOpenChange,
-  runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onPromoteToPrimary, onRequestReset, onRequestDelete,
+  runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onPromoteToPrimary, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
@@ -37,10 +36,8 @@ export function ConversationPaneActions({
   const suppressCloseFocusRef = useRef(false)
 
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
-  const showWorkbench = !isSplit
   const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
   const workbenchLabel = workbenchPanels === '' ? t('common.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
-  const workbenchTitle = `${t('conv.pane.workbenchTitle', { shortcut: formatModShortcut('J') })}${workbenchPanels === '' ? '' : ` · ${workbenchPanels}`}`
   const showOutlineEntry = showOutline && timelineHasItems
 
   return (
@@ -55,11 +52,14 @@ export function ConversationPaneActions({
           onLoadEarlierHistory={outline.loadEarlierHistory} onSelectTarget={outline.onSelectTarget}
         />
       ) : null}
-      {showWorkbench ? (
+      {onRestoreRightStage !== undefined ? (
+        <IconButton size="sm" icon="panel-right-open" className="conv-right-stage-restore-btn" label={t('conv.pane.restoreRightStage')} onClick={onRestoreRightStage} />
+      ) : null}
+      {onOpenWorkbench !== undefined ? (
         <Button
           size="sm" variant={workbench.active ? 'primary' : 'secondary'} icon={<HelmxIcon name="panel-right" size={12} />}
           className="conv-workbench-btn"
-          aria-label={workbenchLabel} title={workbenchTitle} aria-pressed={workbench.active} onClick={onOpenWorkbench}
+          aria-label={workbenchLabel} title={workbenchLabel} aria-pressed={workbench.active} onClick={onOpenWorkbench}
         >
           <span className="pane-action-label">{t('common.workbench')}</span>
         </Button>

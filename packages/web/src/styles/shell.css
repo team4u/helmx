@@ -167,3 +167,11 @@
 }
 .global-notice-detail { color: var(--fg-muted); }
 .global-notice-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.workspace-page-home:not([hidden]), .workspace-page-frame, .workspace-page-body { display: contents; }
+.workspace-pane-slot { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; height: 100%; }
+.workspace-page-notice { flex: 1; display: grid; place-items: center; }
+.workspace-pane-slot { width: 100%; overflow: hidden; container-type: inline-size; }
+.workspace-pane-slot .helmx-pane > .pane-topbar { min-height: 36px; height: 36px; padding: 0 8px; }
+.workspace-pane-slot .workspace-page-body > .helmx-pane { min-height: 0; min-width: 0; }
+.workspace-floating-body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.workspace-pane-slot .pane-topbar .pane-title { min-width: 0; }

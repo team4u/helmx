@@ -13,9 +13,10 @@ import {
 import type { OmniboxScope } from '../omnibox/types.js'
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import type { ModelDescriptor } from './api.js'
-import type { RightStageFrame, RightStageState, RightStageTabMode } from './right-stage-model.js'
+import type { RightStageFrame, RightStageState, RightStageTabMode, RightStageTarget } from './right-stage-model.js'
+import type { SplitGroup } from './split-group-model.js'
 import type { SessionDocKey } from './session-docs.js'
-import { parseTargetValue } from './target-path-model.js'
+import { isValidSplitGroupId, parseTargetValue } from './target-path-model.js'
 
 export { isPrototypeParamKey, parseScreenTargetQuery, SCREEN_PARAM_KEY_PATTERN }
 export type { RightStageFrame, RightStageState, RightStageTabMode, SessionDocKey }
@@ -40,6 +41,7 @@ export type ResolvedTarget =
   | { kind: 'conversation'; conversationId: number; entryId?: number }
   | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
+  | { kind: 'group'; groupId: string }
   | { kind: 'overview'; params?: Record<string, string> }
   | { kind: 'plugins'; pluginId?: string; tab?: PluginsCenterTab; coreOwner?: string; coreAction?: string }
   | { kind: 'profiles'; profileId?: string; tab?: ProfilesCenterTab; templateId?: string }
@@ -136,6 +138,10 @@ export const CENTER_TARGETS = ['profiles', 'models', 'skills', 'nodes', 'plugins
 
 export function resolveTargetString(rawTarget: string, conversations: ReadonlyArray<ConversationSummary>): ResolvedTarget | null {
   const target = rawTarget.trim()
+  if (target.startsWith('group:')) {
+    const groupId = target.slice(6)
+    return isValidSplitGroupId(groupId) ? { kind: 'group', groupId } : null
+  }
   if (target === 'overview') return { kind: 'overview' }
   if (target.startsWith('overview?')) {
     const params = parseScreenTargetQuery(target.slice('overview?'.length))
@@ -176,6 +182,7 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
     case 'conversation': return a.conversationId === (b as typeof a).conversationId
     case 'agent': { const x = b as typeof a; return a.profileId === x.profileId && (a.nodeId ?? undefined) === (x.nodeId ?? undefined) && (a.cwd ?? undefined) === (x.cwd ?? undefined) }
     case 'screen': { const x = b as typeof a; return a.pluginId === x.pluginId && a.screenId === x.screenId && sameParams(a.params, x.params) }
+    case 'group': return a.groupId === (b as typeof a).groupId
     case 'overview': return sameParams(a.params, (b as typeof a).params)
     case 'plugins': {
       const x = b as typeof a
@@ -281,8 +288,9 @@ export interface HelmxStoreValue {
   templates: PromptTemplate[]
   primaryTarget: ResolvedTarget
   workspaceTabs: WorkspaceTabsControllerState
+  splitGroups: Readonly<Record<string, SplitGroup>>
   rightStage: RightStageState
-  rightTarget: ResolvedTarget | null
+  rightTarget: RightStageTarget | null
   rightOpen: boolean
   rightCollapsed: boolean
   rightMaximized: boolean
@@ -325,6 +333,8 @@ export interface HelmxStoreValue {
   getPluginSessionDoc(pluginId: string, docName: string, conversationId: number): Promise<unknown>
   retrySessionDoc(key: SessionDocKey): void
   openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
+  createSplitGroup(targets: readonly RightStageFrame[], title?: string): void
+  updateSplitGroup(group: SplitGroup): void
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void
   pinWorkspaceTab(key: string): void

@@ -6,6 +6,7 @@ import {
   useConversationBackgroundSlice,
   useConversations,
   useGroupedUi,
+  useHelmxSelector,
   useLocationTargets,
   usePluginDocsSubset,
   usePlugins,
@@ -32,7 +33,11 @@ export function useGlobalActivity(): GlobalActivitySummary {
   const { profiles } = useProfilesSlice()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
-  const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
+  const location = useLocationTargets()
+  const reading = useHelmxSelector((s) => s.readingPaneTarget)
+  const primaryTarget = reading ?? location.primaryTarget
+  const rightTarget = reading ? null : location.rightTarget
+  const rightOpen = !reading && location.rightOpen
   const rightStage = useRightStage()
   const activeModal = useActiveModal()
   const workspaceTabs = useWorkspaceTabs()

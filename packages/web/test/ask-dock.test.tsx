@@ -22,6 +22,7 @@ import { jsonOk, stubFetchJson, type FetchJsonStubHandle, type RecordedFetchCall
 import { deferred, makeAsk, makeConversation, makeTestStore } from './helpers/fixtures.js'
 
 ensureHappyDom()
+const { PaneShortcutContext, bindPaneShortcutScope } = await import('../src/lib/pane-shortcuts.js')
 const { AskDock } = await import('../src/conversation/AskDock.js')
 const { TraceRow } = await import('../src/conversation/TimelineRows.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
@@ -139,6 +140,39 @@ describe('ask-dock', () => {
     assert.equal(inputs.length, 2)
     assert.notEqual(inputs[0]!.id, inputs[1]!.id)
     for (const card of document.querySelectorAll('.ask-dock')) assert.equal(card.querySelector('label')?.htmlFor, card.querySelector('input')?.id)
+  })
+
+  test('duplicate visible Ask Docks only accept window shortcuts in the focused pane', async () => {
+    const ask = choiceAsk('shared-keyboard')
+    const store = makeStore({ pendingAsks: [ask] })
+    const pane = (paneId?: string) => e('div', { 'data-helmx-panel': 'primary', 'data-pane-id': paneId },
+      e(PaneShortcutContext.Provider, { value: paneId }, e(AskDock, { conversationId: 1 })))
+    const target = { kind: 'conversation', conversationId: 1 } as const
+    const unbind = bindPaneShortcutScope(store, { id: 'float:ask', target, close: () => {} })
+    try {
+      await withMountedRoot(e(TestStoreProvider, { value: store }, pane(), pane('group:ask'), pane('float:ask')), async () => {
+        assert.equal(cards().length, 3)
+        assert.ok(document.activeElement === radiosIn(cards()[2])[0])
+        act(() => (document.activeElement as HTMLElement).blur())
+        await tabKey(document.body, '2')
+        assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
+          ['false', 'false'], ['false', 'false'], ['false', 'true'],
+        ])
+        unbind()
+        const unbindNext = bindPaneShortcutScope(store, { id: 'group:ask', target, close: () => {} })
+        try {
+          act(() => (document.activeElement as HTMLElement).blur())
+          await tabKey(document.body, '1')
+          assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
+            ['false', 'false'], ['true', 'false'], ['false', 'true'],
+          ])
+        } finally {
+          unbindNext()
+        }
+      })
+    } finally {
+      unbind()
+    }
   })
 
   test('i18n live switching (en <-> zh-CN) for static copy & bilingual LocalizedText AskSpec, plus 409 CAS conflict guidance', async () => {

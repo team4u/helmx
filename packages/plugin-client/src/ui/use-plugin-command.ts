@@ -1,17 +1,18 @@
 /**
  * Narrow plugin command shortcut consumer (`usePluginCommand`).
  */
-import { useEffect } from 'react'
+import { useContext, useEffect } from 'react'
 import { useScreenTabHost } from '@helmx/ui'
 import { useLatest } from '../internal/hooks.js'
 import { usePluginContext } from '../plugin-context.js'
 import { useScreenParams } from '../screen-params.js'
 import {
   HELMX_SHORTCUT_EVENT,
-  isShortcutPanelMatch,
+  matchesPaneShortcut,
+  PaneShortcutContext,
   type HelmxPanel,
   type HelmxShortcutEventDetail,
-} from './model-picker-model.js'
+} from './pane-shortcut.js'
 
 export interface UsePluginCommandOptions {
   enabled?: boolean
@@ -26,6 +27,7 @@ export function usePluginCommand(
   const { pluginId } = usePluginContext()
   const { active } = useScreenTabHost()
   const screenParams = useScreenParams()
+  const paneId = useContext(PaneShortcutContext)
   const enabled = options?.enabled !== false
   const containerRef = options?.containerRef
   const fallbackPanel: HelmxPanel = screenParams?.isSplit === true ? 'split' : 'primary'
@@ -43,11 +45,11 @@ export function usePluginCommand(
       ) {
         return
       }
-      if (isShortcutPanelMatch(containerRef?.current, detail.panel, fallbackPanel)) {
+      if (matchesPaneShortcut(containerRef?.current, detail, fallbackPanel, paneId)) {
         handlerRef.current()
       }
     }
     window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
     return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  }, [enabled, active, pluginId, commandId, containerRef, fallbackPanel, handlerRef])
+  }, [enabled, active, pluginId, commandId, containerRef, fallbackPanel, paneId, handlerRef])
 }

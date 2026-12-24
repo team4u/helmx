@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Button,
   DropdownMenuItem,
@@ -28,6 +28,8 @@ import {
 import { isSameResolvedTarget, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
+import { PaneTargetMenuItems } from './PanePicker.js'
+import { isPaneGroupTab, paneLabel, PaneActionsContext, splitPaneTargets, workspacePaneTarget } from './pane-actions.js'
 import { formatAltShiftShortcut } from './shortcuts-model.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
@@ -157,6 +159,8 @@ function MobileWorkspaceTabSwitcher({ open: switcherOpen, onOpenChange: setSwitc
   const { profiles } = useProfilesSlice()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
+  const paneActions = useContext(PaneActionsContext)
+  const pendingPaneActionRef = useRef<(() => void) | null>(null)
   const pendingCloseKeysRef = useRef<Set<string> | null>(null)
   const { tabs, activeKey } = workspaceTabs.strip
   const tabCount = tabs.length
@@ -218,6 +222,13 @@ function MobileWorkspaceTabSwitcher({ open: switcherOpen, onOpenChange: setSwitc
     (event: Event) => {
       const openActivity = pendingActivityOpenRef.current
       pendingActivityOpenRef.current = false
+      const paneAction = pendingPaneActionRef.current
+      pendingPaneActionRef.current = null
+      if (paneAction !== null) {
+        event.preventDefault()
+        paneAction()
+        return
+      }
       if (!openActivity) return
       event.preventDefault()
       actions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
@@ -279,18 +290,41 @@ function MobileWorkspaceTabSwitcher({ open: switcherOpen, onOpenChange: setSwitc
   const leadingActions = useMemo<ReactNode>(() => <WorkspaceActivityButton onOpen={handleOpenActivity} />, [handleOpenActivity])
 
   const activeTabItem = useMemo(() => tabs.find((tab) => tab.key === activeKey), [tabs, activeKey])
-  const canMoveActiveToRight = activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
-  const canExpandCollapsedRight = !rightOpen && rightStage.tabs.length > 0
+  const groupActive = isPaneGroupTab(activeKey)
+  const activeGroup = groupActive ? paneActions?.groups.find((group) => `group:${group.id}` === activeKey) : undefined
+  const paneTarget = workspacePaneTarget(workspaceTabs, activeKey)
+  const primaryConversationId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
+  const convertTargets = useMemo(
+    () => paneActions && rightOpen ? splitPaneTargets(workspaceTabs, rightStage, groupedUi.screens, primaryConversationId) : [],
+    [paneActions, rightOpen, workspaceTabs, rightStage, groupedUi.screens, primaryConversationId],
+  )
+  const canMoveActiveToRight = !groupActive && activeTabItem !== undefined && activeTabItem.fixed !== true && tabCount > 1
+  const canExpandCollapsedRight = !groupActive && !rightOpen && rightStage.tabs.length > 0
 
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
-    if (!focusMode && !canExpandCollapsedRight && !canMoveActiveToRight && !canReopenClosed && !hasBatchClose) return undefined
+    if (!focusMode && !canExpandCollapsedRight && !canMoveActiveToRight && !canReopenClosed && !hasBatchClose && !paneActions) return undefined
     const closeAnd = (fn: () => void) => () => {
       setSwitcherOpen(false)
       fn()
     }
+    const afterSwitcher = (fn: () => void) => {
+      pendingPaneActionRef.current = fn
+      setSwitcherOpen(false)
+    }
     return (
       <>
+        {paneActions && paneTarget && <PaneTargetMenuItems actions={paneActions} target={paneTarget} onAction={afterSwitcher} />}
+        {paneActions && !paneTarget && (
+          <DropdownMenuItem icon={activeGroup ? 'plus' : 'layout-grid'} onSelect={() => afterSwitcher(() => paneActions.pick([], activeGroup?.id))}>
+            {paneLabel(locale, activeGroup ? 'add' : 'chooseTabs')}
+          </DropdownMenuItem>
+        )}
+        {paneActions && convertTargets.length >= 2 && (
+          <DropdownMenuItem icon="columns" onSelect={() => afterSwitcher(() => paneActions.create(convertTargets))}>
+            {paneLabel(locale, 'convert')}
+          </DropdownMenuItem>
+        )}
         {focusMode && <DropdownMenuItem icon="minimize-2" onSelect={closeAnd(actions.toggleFocusMode)}>{t('shell.focusMode.exit')}</DropdownMenuItem>}
         {canExpandCollapsedRight && (
           <DropdownMenuItem icon="panel-right-open" onSelect={closeAnd(actions.expandRightStage)}>
@@ -312,7 +346,7 @@ function MobileWorkspaceTabSwitcher({ open: switcherOpen, onOpenChange: setSwitc
         {hasClosableAll && <DropdownMenuItem onSelect={closeAnd(actions.closeAllWorkspaceTabs)}>{t('shell.tabs.closeAll')}</DropdownMenuItem>}
       </>
     )
-  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, setSwitcherOpen, t])
+  }, [focusMode, canExpandCollapsedRight, canMoveActiveToRight, canReopenClosed, hasClosableOthers, hasClosableAll, actions, handleCloseOthers, rightStage.tabs.length, setSwitcherOpen, t, locale, paneActions, paneTarget, convertTargets, activeGroup])
 
   return (
     <TabSwitcherDialog

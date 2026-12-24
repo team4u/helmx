@@ -129,6 +129,8 @@
 .helmx-tab-strip-panel .helmx-tab-strip-item.is-active { color: var(--fg); border-bottom-color: var(--fg); transition: none; }
 .helmx-tab-strip-item.is-active .helmx-tab-strip-trigger { font-weight: 500; }
 .helmx-tab-strip-item.is-active .helmx-tab-strip-icon { color: var(--fg-secondary); }
+.helmx-tab-strip-item[data-batch-selected='true'] .helmx-tab-strip-selection-mark { color: var(--accent); flex-shrink: 0; }
+.helmx-tab-strip-item[data-batch-selected='true'] .helmx-tab-strip-label { color: var(--fg); }
 
 .helmx-tab-strip-trigger {
   appearance: none; display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 100%; margin: 0; padding: 0 10px;

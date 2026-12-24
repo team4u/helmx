@@ -1,0 +1,30 @@
+.mini-task {
+  min-width: 0;
+  padding: 0;
+  color: var(--fg);
+  font-size: var(--control-font-sm);
+  line-height: 1.45;
+}
+
+.mini-task-conversation { display: grid; gap: 5px; }
+.mini-task-status { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mini-task-status > :last-child { margin-inline-start: auto; }
+.mini-task-action, .mini-task-progress, .mini-task-excerpt { min-width: 0; margin: 0; color: var(--fg-secondary); }
+.mini-task-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: clip;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.mini-task-reply {
+  display: flex;
+  flex-direction: column-reverse;
+  max-block-size: 4lh;
+  min-width: 0;
+  overflow: clip;
+  color: var(--fg-secondary);
+}
+.mini-task-reply p { flex: none; margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.mini-task-error { color: var(--err); }

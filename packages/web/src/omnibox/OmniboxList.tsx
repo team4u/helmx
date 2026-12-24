@@ -9,7 +9,7 @@ export interface OmniboxListProps extends Pick<
   OmniboxRowProps,
   | 'searchText' | 'navRowTitle' | 'background' | 't'
   | 'onExecute' | 'onCloseTab' | 'onPreviewItem' | 'onStartRename' | 'onCommitRename'
-  | 'onCancelRename' | 'onToggleArchive' | 'onCopyText' | 'onDismissIndicator' | 'onHover'
+  | 'onCancelRename' | 'onToggleArchive' | 'onCopyText' | 'onDismissIndicator' | 'onHover' | 'onPaneAction' | 'allowSplit'
 > {
   listboxId: string
   rows: ReadonlyArray<OmniboxItem>
@@ -29,7 +29,7 @@ export function OmniboxList({
   listboxId, rows, sections, searchText, selectedIdx, renamingItemId = null, rowIndexById,
   navRowTitle, background, t, onExecute, onCloseTab, onPreviewItem, onStartRename, onCommitRename,
   onCancelRename, onToggleArchive, onCopyText, onDismissIndicator, onSectionAction, onOpenDirectory,
-  onHover, onJumpScope, onEnableContextOnly, showLoadMore = false, onLoadMore,
+  onHover, onPaneAction, allowSplit, onJumpScope, onEnableContextOnly, showLoadMore = false, onLoadMore,
 }: OmniboxListProps): React.JSX.Element | null {
   if (rows.length === 0 && !showLoadMore) return null
   const loadMoreId = 'omnibox:load-more'
@@ -85,7 +85,7 @@ export function OmniboxList({
                   searchText={searchText} navRowTitle={navRowTitle} background={background} t={t}
                   onExecute={onExecute} onCloseTab={onCloseTab} onPreviewItem={onPreviewItem}
                   onStartRename={onStartRename} onCommitRename={onCommitRename} onCancelRename={onCancelRename}
-                  onToggleArchive={onToggleArchive} onCopyText={onCopyText} onDismissIndicator={onDismissIndicator} onHover={onHover}
+                  onToggleArchive={onToggleArchive} onCopyText={onCopyText} onDismissIndicator={onDismissIndicator} onHover={onHover} onPaneAction={onPaneAction} allowSplit={allowSplit}
                 />
               )
             })}
