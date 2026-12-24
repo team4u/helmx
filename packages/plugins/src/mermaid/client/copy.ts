@@ -5,6 +5,8 @@ export const MERMAID_COPY = {
   zoomIn: { en: 'Zoom in', 'zh-CN': '放大预览' },
   copySource: { en: 'Copy source', 'zh-CN': '复制源码' },
   renderFailed: { en: 'Mermaid render failed', 'zh-CN': 'Mermaid 渲染失败' },
+  generating: { en: 'Generating diagram…', 'zh-CN': '正在生成图表…' },
+  interrupted: { en: 'Diagram generation interrupted', 'zh-CN': '图表生成已中断' },
   rendering: { en: 'Rendering Mermaid diagram...', 'zh-CN': '正在渲染 Mermaid 图表...' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
   previewTitle: { en: 'Mermaid preview', 'zh-CN': 'Mermaid 图预览' },
