@@ -28,7 +28,9 @@ test('CLI grep accepts --current and validates query arguments before sending th
   })
   const current = { extraEnv: { HELMX_CONVERSATION_ID: '9' } }
   await json(['conversations', 'grep', '--current', '--pattern', 'needle'], current)
-  assert.deepEqual(lastHit()?.body, { conversationIds: [9], pattern: 'needle' })
+  assert.deepEqual(lastHit()?.body, { conversationIds: [9], pattern: 'needle', afterResetOnly: true })
+  await json(['conversations', 'grep', '--current', '--pattern', 'needle', '--after-reset-only=false'], current)
+  assert.deepEqual(lastHit()?.body, { conversationIds: [9], pattern: 'needle', afterResetOnly: false })
   const before = hits.length
   await fail(['conversations', 'grep', '9'], 'invalid_flag_value')
   await fail(['conversations', 'grep', '9', '--current', '--pattern', 'needle'], 'conflicting_flags', current)

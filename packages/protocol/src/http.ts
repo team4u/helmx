@@ -82,7 +82,8 @@ export type ConversationGrepRole = (typeof CONVERSATION_GREP_ROLES)[number]
 export type ConversationGrepToolPhase = (typeof CONVERSATION_GREP_TOOL_PHASES)[number]
 
 export interface ConversationGrepOptions {
-  conversationIds: number[]
+  /** Omit to search the calling conversation since its latest reset. */
+  conversationIds?: number[]
   pattern?: string
   roles?: ConversationGrepRole[]
   toolName?: string

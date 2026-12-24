@@ -130,7 +130,13 @@ export function createConversationCommands(
 
     'conversations.queued_input': async (input) => (await conversations.readQueuedInput(input.conversationId as number, input.submissionId as number)) ?? null,
 
-    'conversations.grep': (input, caller) => conversations.grepConversation(input as unknown as ConversationGrepOptions, caller.signal),
+    'conversations.grep': (input, caller) => {
+      const options = input as ConversationGrepOptions
+      const query = options.conversationIds === undefined && caller.conversationId !== undefined
+        ? { ...options, conversationIds: [caller.conversationId], afterResetOnly: options.afterResetOnly ?? true }
+        : options
+      return conversations.grepConversation(query, caller.signal)
+    },
 
     'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input as Parameters<typeof normalizeConversationInit>[0])),
 

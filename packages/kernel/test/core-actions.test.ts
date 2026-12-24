@@ -167,10 +167,14 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.ok((manifest.inputSchema.properties as Record<string, unknown>).maxPerConversation)
     assert.equal((await runActionTool(k, { describe: true, actionId: 'core:skills.read' }, 1)).isError, undefined)
 
-    // Zero prompt bloat: plugin actions appear in <available_actions>, core:* never does
+    // The history hint is tool guidance. The action catalog still excludes core:* manifests.
+    let stripRunAction = false
     await k.plugins.register({
       id: 'test:prompt-spy',
       definePlugin: (ctx) => {
+        ctx.hook.onBeforeTurn((turn) => stripRunAction
+          ? { action: 'transform', value: { ...turn, tools: turn.tools.filter((tool) => tool.name !== 'run_action') } }
+          : undefined)
         ctx.action({
           id: 'ping', description: 'probe', inputSchema: { type: 'object', additionalProperties: false },
           outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
@@ -178,12 +182,20 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         })
       },
     })
-    const capturedSections: Array<{ id: string; text: string }> = []
-    k.__faux.setResponses([(c) => { capturedSections.push(...systemSectionsOf(c.messages)); return fauxAssistantMessage('ok') }])
-    await k.conversations.submitInput(1, 'check prompt')
-    await k.conversations.waitForIdle(1)
-    const promptActions = capturedSections.find((s) => s.id === 'prompt.actions')
+    const turns: ReturnType<typeof systemSectionsOf>[] = []
+    for (const strip of [false, true]) {
+      stripRunAction = strip
+      k.__faux.setResponses([(ctx) => {
+        turns.push(systemSectionsOf(ctx.messages))
+        return fauxAssistantMessage('ok')
+      }])
+      await k.conversations.submitInput(1, 'check prompt')
+      await k.conversations.waitForIdle(1)
+    }
+    const promptActions = turns[0]!.find((s) => s.id === 'prompt.actions')
     assert.ok(promptActions && promptActions.text.includes('test:prompt-spy.ping') && !promptActions.text.includes('core:'))
+    assert.ok(turns[0]!.some((s) => s.id === 'prompt.tools.run_action' && s.text.includes('core:conversations.grep')))
+    assert.ok(!turns[1]!.some((s) => s.text.includes('core:conversations.grep')))
   })
 
   it('core:conversations lifecycle, FTS search/rewind->entry, list filters, and mutations', async (t) => {
@@ -930,6 +942,35 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.equal((await grep({ pattern: secretVal })).hits.length, 0)
     assert.equal((await grep({ pattern: 'pre_reset_marker' })).hits.length, 1)
     assert.equal((await grep({ pattern: 'pre_reset_marker', afterResetOnly: true })).hits.length, 0)
+
+    const current = (options: Record<string, unknown>, cid = conv.id) => postOk(k, 'conversations', 'grep', options, cid)
+    const old = { pattern: 'pre_reset_marker' }
+    assert.equal((await current(old)).hits.length, 0)
+    assert.equal((await current({ ...old, afterResetOnly: false })).hits.length, 1)
+    assert.equal((await current({ ...old, conversationIds: [conv.id] }, other.id)).hits.length, 1)
+    await apiErr(k, 'POST', '/api/conversations/grep', 400, 'validation_error', old)
+    await postErr(k, 'conversations', 'grep', old, 400, 'validation_error')
+    await postErr(k, 'conversations', 'grep', { ...old, conversationIds: [] }, 400, 'validation_error', conv.id)
+
+    const query = { pattern: 'needle_multi', roles: ['user'], limit: 1 }
+    const page = await current(query)
+    assert.equal(page.hits[0].conversationId, conv.id)
+    assert.ok(page.nextCursor)
+    const more = { ...query, cursor: page.nextCursor }
+    const earlier = (await current(more)).hits[0]
+    assert.ok(earlier.entryId < page.hits[0].entryId)
+    await postErr(k, 'conversations', 'grep', more, 400, 'validation_error', other.id)
+    await postErr(k, 'conversations', 'grep', { ...more, afterResetOnly: false }, 400, 'validation_error', conv.id)
+
+    const fork = await k.conversations.forkConversation(conv.id, { entryId: earlier.entryId })
+    const recalled = await runActionTool(k, { actionId: 'core:conversations.grep', input: query }, fork.id)
+    assert.ok(!recalled.isError, recalled.text)
+    const [hit] = JSON.parse(recalled.text).hits
+    assert.equal(hit.conversationId, fork.id)
+    assert.equal(hit.entryId, earlier.entryId)
+    const ref = { conversationId: hit.conversationId, entryId: hit.entryId }
+    assert.equal((await postOk(k, 'conversations', 'entry', ref)).data.origin, 'human')
+    assert.equal((await postOk(k, 'conversations', 'get', { conversationId: fork.id, aroundEntryId: hit.entryId, limit: 1 })).entries[0].id, hit.entryId)
 
     const gp1 = await grep({ pattern: 'needle_multi', limit: 1 })
     assert.equal(gp1.hits.length, 1)

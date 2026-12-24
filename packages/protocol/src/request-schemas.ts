@@ -151,7 +151,9 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationPromote: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationBulkDelete: TB.strictObj({ ids: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 1000 }) }),
   conversationGrep: TB.strictObj({
-    conversationIds: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 20, uniqueItems: true }),
+    conversationIds: TB.opt(TB.arr(TB.safePosInt, {
+      minItems: 1, maxItems: 20, uniqueItems: true, description: 'Omit to search only the calling conversation (requires conversation context).',
+    })),
     pattern: TB.opt(Type.String({ minLength: 1, maxLength: 500, description: 'Case-insensitive literal text' })),
     roles: TB.opt(TB.arr(TB.en(CONVERSATION_GREP_ROLES), {
       minItems: 1, maxItems: CONVERSATION_GREP_ROLES.length, uniqueItems: true,
@@ -161,7 +163,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
     toolPhase: TB.opt(TB.en(CONVERSATION_GREP_TOOL_PHASES)),
     toolCallId: TB.opt(Type.String({ minLength: 1, maxLength: 256 })),
     isError: TB.optBool,
-    afterResetOnly: TB.optBool,
+    afterResetOnly: TB.opt(Type.Boolean({ description: 'Search only since the last reset. Defaults to true for omitted conversationIds, false for explicit IDs.' })),
     limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100, description: 'Maximum hits per page (default: 20)' })),
     cursor: TB.opt(Type.String({ minLength: 1, maxLength: 512 })),
   }, {

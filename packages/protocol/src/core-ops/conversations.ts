@@ -235,7 +235,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.grep', {
     description:
-      'Find visible messages and individual tool calls or results in 1–20 conversations. Provide literal pattern or a role/tool filter. Thinking requires an explicit role. Scans newest first within each conversation. Reuse the query with nextCursor to continue.',
+      'Find visible messages and tool calls or results. Omit conversationIds for the current conversation since its last reset, or specify 1–20 IDs for full visible history. Provide literal pattern or a role/tool filter. Thinking requires an explicit role. Scans newest first within each conversation. Reuse the query with nextCursor to continue.',
     inputSchema: REQUEST_SCHEMAS.conversationGrep,
     cli: { command: ['conversations', 'grep'], positional: optPos('conversationIds', 'id...') },
     action: { idempotent: true, readOnly: true },

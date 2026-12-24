@@ -9,6 +9,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { CompactionTask, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { HelmxEventFrame } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
+import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { MAX_QUEUED_INPUTS } from '../src/runtime/conversation-service/input-rewind.js'
 import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
@@ -235,6 +236,32 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const final = await k.conversations.getConversationDetail(1, { limit: 50 })
     assert.ok(final.entries.some((e) => e.kind === 'helmx.rewind') && hasInput(final.entries, 'new issue replacing history') && hasReply(final.entries, 'new reply after overwrite'))
     assert.ok(!final.entries.some((e) => e.kind === 'pi.compaction') && !notices.some((n) => n.title === 'Current context does not need compaction'))
+  })
+
+  it('keeps one recall hint after repeated compaction and retrieves the original input', async (t) => {
+    const k = await openCompact(t)
+    await seedLargeContext(k, k.__faux)
+    const query = { pattern: 'round-1-unique-marker' }
+    const original = (await k.conversations.grepConversation({ conversationIds: [1], ...query, roles: ['user'] })).hits[0]!
+    for (let round = 1; round <= 2; round++) {
+      k.__faux.setResponses([fauxAssistantMessage(`summary ${round}`)])
+      await k.conversations.compactConversation(1)
+      await k.conversations.waitForIdle(1)
+      const sections: string[] = []
+      k.__faux.setResponses([(ctx) => {
+        sections.push(...systemSectionsOf(ctx.messages).map((section) => section.text))
+        return fauxAssistantMessage('ok')
+      }])
+      await k.conversations.submitInput(1, 'continue')
+      await k.conversations.waitForIdle(1)
+      assert.equal(sections.filter((text) => text.includes('core:conversations.grep')).length, 1)
+      const { entries } = await k.conversations.getConversationDetail(1, { limit: 100 })
+      assert.equal(entries.filter((e) => e.kind === 'pi.compaction').length, round)
+      assert.ok(!JSON.stringify(entries).includes('core:conversations.grep'))
+      const result = await k.plugins.invokeAction('core:conversations', 'grep', { ...query, roles: ['user'] }, { conversationId: 1 }, { surface: 'run_action' })
+      assert.equal((result as { hits: Array<{ entryId: number }> }).hits.at(-1)?.entryId, original.entryId)
+      if (round === 1) await seedLargeContext(k, k.__faux)
+    }
   })
 
   it.for([

@@ -210,6 +210,7 @@ const CONVERSATIONS_CONFIG = {
     },
     'conversations.grep': (input: Record<string, unknown>, ctx: CommandContext) => {
       input['conversationIds'] = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
+      if (ctx.flags.get('current') === true) input['afterResetOnly'] ??= true
     },
     'conversations.send': (input: Record<string, unknown>, ctx: CommandContext) => {
       const useCurrent = ctx.flags.get('current') === true

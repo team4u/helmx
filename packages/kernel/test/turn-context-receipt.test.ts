@@ -155,6 +155,7 @@ describe('KernelRuntime real conversation.turn_context integration', () => {
     const parent = await kernel.conversations.createConversation({ title: 'parent' })
     const parentR = await runTurn(parent.id, 'hello parent')
     assert.ok(parentR.sections.some((s) => s.id === 'test:ephemeral'))
+    assert.ok(parentR.sections.some((s) => s.id === 'prompt.tools.run_action'))
 
     // 1. Same-model fork freezes exact parent prefix
     const sameR = await runTurn((await forkInherited(parent.id)).id, 'side question')

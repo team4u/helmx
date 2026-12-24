@@ -133,6 +133,9 @@ export async function grepConversationEntries(
   validateOrThrow(REQUEST_SCHEMAS.conversationGrep, options, 'Invalid conversations.grep input')
   signal?.throwIfAborted()
   const { conversationIds, toolName, toolCallId, toolPhase, isError, afterResetOnly, cursor } = options
+  if (conversationIds === undefined) {
+    throw new HelmxError('validation_error', 'Pass conversationIds when calling conversations.grep outside a conversation', 400)
+  }
   const roles = [...(options.roles ?? DEFAULT_ROLES)].sort()
   const needle = options.pattern?.toLowerCase()
   const limit = options.limit ?? DEFAULT_GREP_LIMIT
