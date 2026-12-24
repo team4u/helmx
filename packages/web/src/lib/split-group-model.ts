@@ -15,7 +15,8 @@ export interface SplitPane {
   target: RightStageFrame
 }
 
-export interface SplitGroup {
+export interface WorkspaceGroup {
+  mode: 'single' | 'tiled'
   id: string
   title: string
   panes: readonly SplitPane[]
@@ -25,11 +26,14 @@ export interface SplitGroup {
   ratios?: readonly number[]
 }
 
+export type SplitGroup = WorkspaceGroup
 export type SplitGroups = Readonly<Record<string, SplitGroup>>
 
 export interface PersistedSplitGroup extends Omit<SplitGroup, 'panes'> {
   panes: readonly { id: string; targetToken: string }[]
 }
+
+const isGroupMode = (value: unknown): value is WorkspaceGroup['mode'] => value === 'single' || value === 'tiled'
 
 const LAYOUTS: ReadonlySet<unknown> = new Set(['auto', 'columns', 'rows', 'grid', 'primary'])
 
@@ -63,7 +67,7 @@ function settleGroupPanes(group: SplitGroup, panes: readonly SplitPane[], focus 
 }
 
 export function normalizeSplitGroup(group: SplitGroup, screens?: RightStageScreenCatalog): SplitGroup | null {
-  if (!isValidSplitGroupId(group.id) || !LAYOUTS.has(group.layout)) return null
+  if (!isGroupMode(group.mode) || !isValidSplitGroupId(group.id) || !LAYOUTS.has(group.layout)) return null
   const panes: SplitPane[] = []
   const ids = new Set<string>()
   const targets = new Map<string, string>()
@@ -101,8 +105,8 @@ export function serializeSplitGroup(group: SplitGroup): PersistedSplitGroup {
 
 export function parsePersistedSplitGroup(raw: unknown): SplitGroup | null {
   if (raw === null || typeof raw !== 'object') return null
-  const { id, title, panes, layout, focusedId, maximizedId, ratios } = raw as Record<string, unknown>
-  if (typeof id !== 'string' || typeof title !== 'string' || typeof focusedId !== 'string' || !Array.isArray(panes) || !LAYOUTS.has(layout)) return null
+  const { id, title, mode, panes, layout, focusedId, maximizedId, ratios } = raw as Record<string, unknown>
+  if (!isGroupMode(mode) || typeof id !== 'string' || typeof title !== 'string' || typeof focusedId !== 'string' || !Array.isArray(panes) || !LAYOUTS.has(layout)) return null
   const decoded: SplitPane[] = []
   for (const pane of panes) {
     if (!pane || typeof pane !== 'object' || typeof pane.id !== 'string' || typeof pane.targetToken !== 'string') continue
@@ -110,7 +114,7 @@ export function parsePersistedSplitGroup(raw: unknown): SplitGroup | null {
     if (target) decoded.push({ id: pane.id, target })
   }
   return normalizeSplitGroup({
-    id, title, layout: layout as SplitGroup['layout'], focusedId, panes: decoded,
+    id, title, mode, layout: layout as SplitGroup['layout'], focusedId, panes: decoded,
     ...(typeof maximizedId === 'string' ? { maximizedId } : {}),
     ...(decoded.length === panes.length && Array.isArray(ratios) ? { ratios } : {}),
   })
