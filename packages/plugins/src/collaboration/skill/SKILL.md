@@ -12,7 +12,9 @@ These tools work for independent top-level conversations. A project is optional.
 
 Keep ordinary follow-ups in the current conversation. When the user wants a separate topic or to resume an earlier one, search for distinctive terms and verify the original conversation. Prefer the current project's search when available. Check subsequent corrections and distinguish tentative proposals from decisions.
 
-Use `collaboration_suggest_discussion` (`builtin:collaboration.suggest_discussion`) with the current `conversationId` and a `suggestions` array of 1–5 topics. Each element needs a `title` (up to 120 characters) and a `draft` (up to 2,000 characters). Include `targetConversationId` only for a verified match. Use one array even for a single topic. Write an editable question or brief in the user's language. Never put a slash command in a draft.
+Use `collaboration_suggest_discussion` (`builtin:collaboration.suggest_discussion`) with the current `conversationId` and a `suggestions` array of 1–5 topics. Each element needs a `title` (up to 120 characters) and a `draft` (up to 2,000 characters). Use one array even for a single topic. Include `targetConversationId` only for a verified match.
+
+Write in the user's language. Add an optional `description` (one line, up to 240 characters) when a short sentence would help the user choose. Omit it when the title is enough. The card shows up to two lines of the description and never previews the draft. Make the draft a self-contained, editable question or brief covering relevant decisions and open issues. Never put a slash command in a draft.
 
 The timeline lets the user choose. Starting a discussion opens an unsent draft with a source reference. Continuing a conversation leaves its input untouched. Do not send messages, delegate, fork history or track work just to propose a discussion.
 
