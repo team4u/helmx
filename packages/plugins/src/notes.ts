@@ -270,27 +270,30 @@ export function createNotesPlugin(): PluginDefinition {
         return onlineVaultIds.length === 0 ? null : { onlineVaultIds, vaultMap: new Map(vaults.map((v) => [v.id, v])) }
       }
 
+      // The host can begin closing before it reaches this plugin's stop callback.
+      const stopping = (signal: AbortSignal) => signal.aborted || ctx.host.isClosing
+
       const reconcileDefaultVaultOnTurnSettled = async (signal: AbortSignal): Promise<void> => {
         try {
           if (indexSync.isWatched(C.NOTES_DEFAULT_VAULT_ID)) return
           const { nodeId, vaultDir } = await registry.resolveDefaultVaultCoordinates()
-          if (signal.aborted || !registry.isNodeOnline(nodeId)) return
+          if (stopping(signal) || !registry.isNodeOnline(nodeId)) return
           await indexSync.syncVault({ id: C.NOTES_DEFAULT_VAULT_ID, nodeId, path: vaultDir }, signal)
-          if (!signal.aborted) bumpMetaRev()
+          if (!stopping(signal)) bumpMetaRev()
         } catch (err) {
-          if (!signal.aborted) console.warn(`[builtin:notes] reconcile failed: ${redact(String(err))}`)
+          if (!stopping(signal)) console.warn(`[builtin:notes] reconcile failed: ${redact(String(err))}`)
         }
       }
 
       const reconcileNode = async (nodeId: string, online: boolean, replaced: boolean, signal: AbortSignal) => {
-        if (signal.aborted) return
+        if (stopping(signal)) return
         const profile = await ctx.host.profiles.get(C.NOTES_PROFILE_ID).catch(() => undefined)
-        if (signal.aborted) return
+        if (stopping(signal)) return
         const isDefault = profile?.nodeId?.trim() === nodeId
         const cwd = profile?.cwd?.trim()
         if (online && isDefault && cwd) {
           await registry.ensureDefaultVaultSubdirsIfOnline(nodeId, cwd, signal).catch(() => undefined)
-          if (signal.aborted) return
+          if (stopping(signal)) return
         }
         const vaults: Pick<C.NotesVaultSource, 'id' | 'nodeId' | 'path'>[] =
           Src.readVaultSources(sourcesDoc.get()).filter(src => src.nodeId === nodeId)
@@ -306,7 +309,7 @@ export function createNotesPlugin(): PluginDefinition {
           // A scan of the previous connection may still be in the index queue and refresh its TTL.
           await Promise.allSettled(vaults.map(v => indexSync.syncVault(v, signal)))
         }
-        if (!signal.aborted) bumpMetaRev()
+        if (!stopping(signal)) bumpMetaRev()
       }
 
       const subscribeNodeChanges = (signal: AbortSignal) => {
@@ -314,7 +317,7 @@ export function createNotesPlugin(): PluginDefinition {
         const nodes = new Map<string, NodeInfo>()
         for (const node of ctx.host.nodeIpc.listNodes?.() ?? []) nodes.set(node.id, node)
         return ctx.host.onEvent('node.changed', ({ node, removed }) => {
-          if (signal.aborted || node.id === 'local') return
+          if (stopping(signal) || node.id === 'local') return
           const previous = nodes.get(node.id)
           if (removed) nodes.delete(node.id)
           else {
@@ -346,14 +349,14 @@ export function createNotesPlugin(): PluginDefinition {
           try {
             unsubNodeChanged = subscribeNodeChanges(signal)
             await ctx.host.skills.ensureSkill(readNotesSkillAsset())
-            if (signal.aborted) return
+            if (stopping(signal)) return
             bootstrapTask = bootstrapNotesProfile({ host: ctx.host, registry })
             await bootstrapTask
-            if (signal.aborted) return
+            if (stopping(signal)) return
             indexSync.get()
             bootstrapTask = indexSync.syncAllVaults(signal, { force: true }).then(() => undefined, () => undefined)
             unsubProfileChanged = ctx.host.onEvent('profile.changed', event => {
-              if (!signal.aborted && event.profile.id === C.NOTES_PROFILE_ID) {
+              if (!stopping(signal) && event.profile.id === C.NOTES_PROFILE_ID) {
                 watches.release(C.NOTES_DEFAULT_VAULT_ID)
                 bumpMetaRev()
               }
@@ -383,7 +386,7 @@ export function createNotesPlugin(): PluginDefinition {
 
       ctx.hook.onTurnSettled(async (payload) => {
         const signal = serviceController?.signal
-        if (!signal || signal.aborted) return
+        if (!signal || stopping(signal)) return
         if ((getConversationOrUndefined(ctx.host, payload.conversation.id) ?? payload.conversation).profileId !== C.NOTES_PROFILE_ID) return
         const task = reconcileDefaultVaultOnTurnSettled(signal).finally(() => { pendingTurnSettledSyncs.delete(task) })
         pendingTurnSettledSyncs.add(task)

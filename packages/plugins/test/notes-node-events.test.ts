@@ -103,6 +103,30 @@ test('Notes stops a pending node change before it can access the vault after pro
   assert.deepEqual({ scans, rev: rev() }, { scans: [], rev: before })
 })
 
+test('Notes ignores node events during Hub shutdown, including a profile lookup already in flight', async t => {
+  const { kernel, emit, rev, scans } = await openRemoteNotes(t)
+  const before = rev()
+  const started = deferred<void>()
+  const resume = deferred<void>()
+  const lookup = vi.spyOn(kernel.profiles, 'get').mockImplementationOnce(async () => {
+    started.resolve()
+    await resume.promise
+    return undefined
+  })
+  const pending = emit(null)
+  await started.promise
+  const closing = vi.spyOn(kernel, 'isClosing', 'get').mockReturnValue(true)
+  try {
+    resume.resolve()
+    await pending
+    await emit(200)
+    assert.deepEqual({ reads: lookup.mock.calls.length, scans, rev: rev() }, { reads: 1, scans: [], rev: before })
+  } finally {
+    closing.mockRestore()
+    lookup.mockRestore()
+  }
+})
+
 test('Notes restores remote default directories and both indexes across an immediate reconnect', async t => {
   const { kernel, emit, rev, scans } = await openRemoteNotes(t)
   const cwd = await openNotesTestDir(t)
