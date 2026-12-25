@@ -703,7 +703,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
       },
     }
 
-    const { tmp, activeRedactions, save, runProviderTurn } = await setupHost(t, {
+    const { host, tmp, activeRedactions, save, runProviderTurn } = await setupHost(t, {
       parentProfile: { id: 'assistant', name: 'Assistant', skills: ['notes'] },
       extraPlugins: [healthyPlugin, faultyPlugin],
     })
@@ -712,7 +712,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     mkdirSync(realTurnCwd, { recursive: true })
     const mcpOnTrace = join(tmp, 'ctx-mcp-on.json')
     const mcpOffTrace = join(tmp, 'ctx-mcp-off.json')
-    await save('ctx-mcp-on', { env: { FAKE_ACP_STATE_FILE: mcpOnTrace, FAKE_ACP_MCP_HTTP: '1' } })
+    await save('ctx-mcp-on', { env: { FAKE_ACP_STATE_FILE: mcpOnTrace, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_RESUMABLE: '1' } })
     await save('ctx-mcp-off', { env: { FAKE_ACP_STATE_FILE: mcpOffTrace, FAKE_ACP_MCP_HTTP: '0' } })
 
     const u1: Message = { role: 'user', content: 'turn 1 with mcp', timestamp: 1 }
@@ -755,6 +755,17 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.equal(observedCalls.at(-1)!.mcpConnected, false)
     assert.equal(observedCalls.at(-1)!.notesTool, undefined)
     assert.ok(String(readTrace(mcpOffTrace).find((e) => e['event'] === 'session/prompt')!['promptText']).includes('<healthy_session mcp="false" tool="none" />'))
+
+    // A new process may report different MCP support even when the allowlist has not changed.
+    await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'ctx-mcp-on' })
+    await save('ctx-mcp-on', { env: { FAKE_ACP_STATE_FILE: mcpOnTrace, FAKE_ACP_MCP_HTTP: '0', FAKE_ACP_RESUMABLE: '1' } })
+    const history: Message[] = [u1, m1, { role: 'user', content: 'turn 2 warm', timestamp: 2 }, m2]
+    const m3 = await runProviderTurn({ agentId: 'ctx-mcp-on', cwd: realTurnCwd, history, prompt: 'turn 3 after park' })
+    assert.equal(m3.stopReason, 'stop')
+    const events = readTrace(mcpOnTrace)
+    assert.deepEqual(events.filter(e => e['event'] === 'session/resume' || e['event'] === 'session/load'), [])
+    const p3 = String(events.filter(e => e['event'] === 'session/prompt').at(-1)!['promptText'])
+    assert.ok(p3.includes('<healthy_session mcp="false" tool="none" />') && p3.includes('<conversation_history_handoff>'))
 
     // Aborted provider error must NOT be swallowed
     failMode = 'abort'

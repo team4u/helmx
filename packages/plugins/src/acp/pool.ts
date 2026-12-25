@@ -133,6 +133,7 @@ export interface AcpFreshSlotOptions {
 
 export interface AcpColdResumeOptions extends AcpFreshSlotOptions {
   acpSessionId: string
+  expectedMcpConnected: boolean
 }
 
 export interface AcpTurnRunOptions {
@@ -725,6 +726,10 @@ export class AcpProcessPool {
       )
     }
     return this.openSlot(opts, async ({ transport, initInfo, mcpServers }) => {
+      // The session context was evaluated against the previous connection before routing.
+      if (opts.expectedMcpConnected !== (mcpServers.length > 0)) {
+        throw new HelmxError('acp_session_unresumable', 'ACP MCP connection changed since the session opened', 409)
+      }
       if (!initInfo.resumable && !initInfo.loadable) {
         throw new HelmxError(
           'acp_session_unresumable',

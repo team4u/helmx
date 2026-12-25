@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import {
-  HelmxError, type ConversationEntry, type ConversationSummary,
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type ConversationEntry, type ConversationSummary,
   type HelmxPluginContext, type ModelCatalog, type PluginKvHandle, type PluginSessionDocHandle,
 } from '@helmx/protocol'
 import {
@@ -19,6 +19,7 @@ import {
   normalizeBtwModel, normalizeBtwTimeoutMs, parseBtwAskQuery, parseUpstreamPlanView,
   resolvePromotedBtwTitle, sliceEntriesAfterBaseline, type BtwKvRecord, type BtwSessionState,
 } from '../src/btw.js'
+import { PROJECT_CONTEXT_CAPABILITY_ID } from '../src/contracts.js'
 import { BtwRunner } from '../src/btw/runner.js'
 import {
   btwParentTrayStatusLight, deriveBtwTraySnippet, extractBtwConversationId,
@@ -130,6 +131,7 @@ describe('btw-plugin pure helpers & client models', () => {
 
 describe('BtwRunner lifecycle & guards', () => {
   function createRunnerHarness(opts: {
+    project?: { resolve: (id: number) => { id: string } | undefined; attach: () => void }
     parentReadOnly?: boolean; idleTtlMs?: number; isClosing?: boolean
     config?: { model?: string; timeoutMs?: number; idleTtlMs?: number }
     profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; nodeId?: string; cwd?: string; model?: string }>
@@ -165,7 +167,11 @@ describe('BtwRunner lifecycle & guards', () => {
     }
     const fakeCtx = {
       pluginId: BTW_PLUGIN_ID,
-      consume: () => parentReadOnly ? [{ pluginId: 'builtin:plan', impl: { assertActionAllowed() { throw new HelmxError('action_read_only_violation', 'plan', 403) } } }] : [],
+      consume(id: string) {
+        if (id === PROJECT_CONTEXT_CAPABILITY_ID && opts.project) return [{ pluginId: 'test:projects', impl: { resolve: opts.project.resolve } }]
+        if (id !== CONVERSATION_ACTION_GUARD_CAPABILITY_ID || !parentReadOnly) return []
+        return [{ pluginId: 'builtin:plan', impl: { assertActionAllowed() { throw new HelmxError('action_read_only_violation', 'plan', 403) } } }]
+      },
       host: {
         get isClosing() { return isClosing },
         redact: opts.redact ?? ((s: string) => s),
@@ -196,7 +202,11 @@ describe('BtwRunner lifecycle & guards', () => {
           const prof = input.profileId ? profilesMap.get(input.profileId) : undefined
           return { nodeId: prof?.nodeId ?? 'local', sourceCwd: prof?.cwd ?? '/repo', parentCwd: convs.get(input.parentConversationId)?.cwd }
         },
-        invokeAction: async (pid: string, aid: string) => { if (pid === 'builtin:plan' && aid === 'get') return opts.planView; throw new HelmxError('not_found', 'unknown', 404) },
+        invokeAction: async (pid: string, aid: string) => {
+          if (pid === 'builtin:plan' && aid === 'get') return opts.planView
+          if (pid === 'test:projects' && aid === 'attach') return opts.project!.attach()
+          throw new HelmxError('not_found', 'unknown', 404)
+        },
         deliverAgentReport: async (conversationId: number, text: string, reportOpts: Record<string, unknown>) => { deliveredReports.push({ conversationId, text, opts: reportOpts }) },
         submitInputGuarded: async (id: number, text: string) => { const snap = kvMap.get(String(id)); submitted.push({ id, text, ...(snap ? { kvSnapshotAtSubmit: { ...snap } } : {}) }) },
         abortConversationGuarded: async (id: number) => { abortedIds.push(id) },
@@ -212,6 +222,24 @@ describe('BtwRunner lifecycle & guards', () => {
       setParentReadOnly: (v: boolean) => { parentReadOnly = v }, setIsClosing: (v: boolean) => { isClosing = v },
     }
   }
+
+  test('project attach failure or concurrent move rolls back /btw without submitting input', async () => {
+    for (const fail of [true, false]) {
+      let parentProject = 'alpha'
+      const h = createRunnerHarness({ project: {
+        resolve: id => ({ id: id === 10 ? parentProject : 'alpha' }),
+        attach() {
+          if (fail) throw new HelmxError('project_not_found', 'deleted', 404)
+          parentProject = 'beta'
+        },
+      } })
+      await assertRejectsCode(() => h.runner.ask(10, { question: 'Project?', keepOpen: true, wait: false }),
+        fail ? 'project_not_found' : 'project_membership_changed', fail ? 404 : 409)
+      assert.deepEqual([...h.convs.keys()], [10])
+      assert.deepEqual(h.submitted, [])
+      assert.ok(!h.kvMap.size && !h.managedLocks.size && !h.docMap.size)
+    }
+  })
 
   test('CLI reap, keepOpen replace/keep/dismiss, idle TTL, activity renewal, Plan Mode & spawn guards', async () => {
     const h = createRunnerHarness({ idleTtlMs: 30_000 })

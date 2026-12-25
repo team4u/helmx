@@ -299,7 +299,7 @@ describe('acp model whitelist, cursor routing, budgets, and read-only ask-bridge
     const baseBinding = {
       agentId: 'fake', acpSessionId: 'sess_1', nodeId: 'local', cwd: '/repo',
       syncedNonSystemCount: 2, syncedNonSystemHash: computeNonSystemPrefixHash(ns1, 2),
-      mcpAllowKey: 'k1', mcpStatus: 'mounted' as const, inFlight: false, resumable: true, loadable: false,
+      sessionContextHash: 'opening', mcpAllowKey: 'k1', mcpStatus: 'mounted' as const, inFlight: false, resumable: true, loadable: false,
     }
     const llmInterleaved = extractNonSystemMessages([sys2, u1, a1, u2, a1, { role: 'user', content: 'back to acp', timestamp: 6 }])
     for (const [label, args, kind, reason] of [
@@ -310,9 +310,17 @@ describe('acp model whitelist, cursor routing, budgets, and read-only ask-bridge
       ['llm-interleaved', { binding: baseBinding, hasWarmSlot: true, mcpAllowKey: 'k1', nonSystem: llmInterleaved }, 'fresh_new', undefined],
       ['mcp-changed', { binding: baseBinding, hasWarmSlot: false, mcpAllowKey: 'k2', nonSystem: ns2 }, 'fresh_new', 'mcp_allow_changed'],
     ] as const) {
-      const route = decideAcpTurnRoute({ agentId: 'fake', nodeId: 'local', cwd: '/repo', ...args })
+      const route = decideAcpTurnRoute({ agentId: 'fake', nodeId: 'local', cwd: '/repo', sessionContextHash: 'opening', ...args })
       assert.equal(route.kind, kind, label)
       if (reason) assert.equal('reason' in route ? route.reason : undefined, reason, label)
+    }
+
+    for (const inFlight of [false, true]) {
+      const route = decideAcpTurnRoute({
+        ...baseBinding, binding: { ...baseBinding, inFlight }, sessionContextHash: 'changed', hasWarmSlot: true, nonSystem: ns2,
+      })
+      if (inFlight) assert.ok(route.kind === 'crash_recovery' && !route.canAttemptColdResume)
+      else assert.equal(route.kind, 'fresh_new')
     }
 
     const hugeMsgs = Array.from({ length: 40 }, (_, i) => i % 2 === 0

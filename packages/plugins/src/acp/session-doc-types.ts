@@ -121,6 +121,8 @@ export interface AcpConversationBinding {
   readonly syncedNonSystemCount: number
   /** SHA-256 hex digest of the absorbed non-system message prefix. */
   readonly syncedNonSystemHash: string
+  /** Digest of the rendered opening prefix, including the empty prefix. */
+  readonly sessionContextHash: string
   /** Fingerprint of Hub URL + MCP allowActions used when this ACP session was opened. */
   readonly mcpAllowKey: string
   /** Honest MCP mount status on this binding. */
