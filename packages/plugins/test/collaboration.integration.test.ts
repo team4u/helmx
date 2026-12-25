@@ -176,6 +176,28 @@ test('项目预览只列前三条，跟进索引保留全部四条阻塞并随�
   assert.deepEqual(index().attentionScopes, { [remaining]: [scope] })
 })
 
+test('最近回报插槽随协作启停，已移出项目的目标不能从任一项目的结果页回查', async t => {
+  const { plugins, source, target, project, dispatch, report, call } = await fixture(t)
+  const slots = () => plugins.listUi().filter(view => view.pluginId === work && view.surface === 'plugin.slot'
+    && isJsonObject(view.spec) && view.spec.target === `${work}/results`)
+  assert.equal(slots().length, 1)
+  const a = await project('create', { name: 'A' })
+  const b = await project('create', { name: 'B' })
+  for (const conversationId of [source, target]) await project('attach', { projectId: a.id, conversationId })
+  const results = (id: string) => call<DispatchList>('dispatches', { scope: { pluginId: projects, id }, orderBy: 'resultAt' })
+  const { request } = await dispatch()
+  assert.equal((await results(a.id)).total, 0)
+  await report(request.dispatchId)
+  assert.equal((await results(a.id)).dispatches[0]?.reports[0]?.summary, 'Checked settings.')
+  await project('attach', { projectId: b.id, conversationId: target, fromProjectId: a.id })
+  for (const id of [a.id, b.id]) assert.deepEqual(await results(id), { total: 0, dispatches: [] })
+  await plugins.disable(work)
+  assert.equal(slots().length, 0)
+  await plugins.enable(work)
+  assert.equal(slots().length, 1)
+  assert.equal((await results(a.id)).total, 0)
+})
+
 test('跨项目委托只传工作要求，换主不改变直接回报的收件人，项目视图不混入外部回报', async t => {
   const { plugins, source, target, project, dispatch, report, conversations, call, faux } = await fixture(t)
   const a = await project('create', { name: 'A', instructions: 'sender-instructions', resources: [{ kind: 'workspace', name: 'sender-files', id: 'root', nodeId: 'local', cwd: '/sender' }] })

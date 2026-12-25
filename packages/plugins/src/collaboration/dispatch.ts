@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
+  HelmxError, compareCodeUnit, errorMessageOf, type ConversationSubmissionInfo, type ConversationSummary,
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { asDeletedConversationId, createSerialQueue, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
@@ -309,13 +309,31 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
       return record(task, input, requestId)
     }),
-    list({ scope, dispatchId, sourceConversationId, targetConversationId, offset = 0, limit = 30 }) {
+    list({ scope, dispatchId, sourceConversationId, targetConversationId, orderBy, offset = 0, limit = 30 }) {
+      const results = orderBy === 'resultAt'
+      const members = new Map<string, boolean>()
+      function eligible(task: Dispatch) {
+        if (status(task) !== 'result') return false
+        // A target may have many dispatches, including ones made before a move.
+        const { scope, targetConversationId: id } = task
+        const key = JSON.stringify([scope?.pluginId, scope?.id, id])
+        if (!members.has(key)) {
+          const target = getConversationOrUndefined(host, id)
+          const owner = scope && scopeProvider(ctx, scope.pluginId)?.impl
+          members.set(key, !!target && target.parentConversationId === undefined
+            && (!scope || (owner?.get(scope.id)?.id === scope.id && owner.resolve(id)?.id === scope.id)))
+        }
+        return members.get(key)
+      }
       const matches = tasks().filter(t => (!scope || sameScope(t.scope, scope)) && (!dispatchId || t.dispatchId === dispatchId)
-        && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId))
-        .sort((a, b) => b.createdAt - a.createdAt)
+        && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId)
+        && (!results || eligible(t)))
+        .sort((a, b) => results
+          ? b.reports.at(-1)!.createdAt - a.reports.at(-1)!.createdAt || compareCodeUnit(a.dispatchId, b.dispatchId)
+          : b.createdAt - a.createdAt)
       return { total: matches.length, dispatches: matches.slice(offset, offset + limit).map(task => {
         const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, reports, ...view } = task
-        return { ...view, status: status(task), reports: reports.map(reportHistory) }
+        return { ...view, status: status(task), reports: (results ? reports.slice(-1) : reports).map(reportHistory) }
       }) }
     },
   })

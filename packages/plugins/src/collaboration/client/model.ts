@@ -1,7 +1,15 @@
 import { usePluginLocale } from '@helmx/plugin-client'
+import type { ReportOutput } from '../dispatch-actions.ts'
 export { questionLabel, useConversationLink, useConversationComparison as useComparison, useEnvironmentCheck } from '@helmx/plugin-client'
 
 export function useText() {
   const locale = usePluginLocale()
   return (en: string, zh: string) => locale === 'zh-CN' ? zh : en
+}
+
+export function deliveryLabel(report: ReportOutput, t: ReturnType<typeof useText>) {
+  if (report.delivery === 'pending') return t('Report delivery pending', '回报待投递')
+  if (report.delivery === 'stored') return t('Report saved', '回报已保存')
+  const id = report.recipientConversationId
+  return id ? t(`Delivered to #${id}`, `已送达 #${id}`) : t('Delivered', '已送达')
 }

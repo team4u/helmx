@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import {
   HelmxError, s, type ConversationSubmissionInfo, type ConversationSummary, type HelmxAgentReportOptions,
   type PluginDefinition, type ScopedNodeFs,
@@ -528,6 +528,69 @@ test('显式跨范围委托仅投递文本和必要身份，回原会话，范�
   assert.equal(again.coordination.latest(2)?.summary, 'verified')
 })
 
+test('最近回报按最终回报时间和委托 ID 分页，同一会话的各次委托独立保留真实投递状态', async t => {
+  const f = fixture(t), h = await f.boot()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100)
+  t.onTestFinished(() => { clock.mockRestore() })
+  const first = await h.dispatch()
+  await h.report(first.dispatchId, 'earlier issue', { kind: 'blocked' })
+  clock.mockReturnValue(200)
+  const second = await h.dispatch({ ...request, requestId: 'second' })
+  const third = await h.dispatch({ ...request, requestId: 'third' })
+  const waiting = await h.dispatch({ ...request, requestId: 'waiting' })
+  await h.report(waiting.dispatchId, 'still waiting', { kind: 'blocked' })
+  await h.dispatch({ ...request, requestId: 'no report' })
+  const tied = [second.dispatchId, third.dispatchId].sort()
+  clock.mockReturnValue(300)
+  await h.report(tied[1]!, 'sent')
+  f.group.mainConversationId = 2
+  await h.report(tied[0]!, 'saved')
+  clock.mockReturnValue(400)
+  delete f.group.mainConversationId
+  await h.report(first.dispatchId, 'final', { entryId: 23 })
+  const query = { scope, orderBy: 'resultAt', limit: 2 }
+  const page = await h.list(query)
+  assert.equal(page.total, 3)
+  assert.deepEqual(page.dispatches.map(d => d.dispatchId), [first.dispatchId, tied[0]])
+  assert.deepEqual(page.dispatches.flatMap(d => d.reports.map(r => [r.kind, r.summary, r.createdAt, r.delivery, r.entryId])), [
+    ['result', 'final', 400, 'pending', 23], ['result', 'saved', 300, 'stored', undefined],
+  ])
+  const last = await h.list({ ...query, offset: 2 })
+  assert.deepEqual(last.dispatches.map(d => d.dispatchId), [tied[1]])
+  assert.equal(last.dispatches[0]?.reports[0]?.recipientConversationId, 1)
+  assert.equal(last.dispatches[0]?.reports[0]?.delivery, 'delivered')
+  const history = await h.list({ scope })
+  assert.equal(history.total, 5)
+  assert.deepEqual(history.dispatches.at(-1)?.reports.map(r => r.kind), ['blocked', 'result'])
+  await assertRejectsCode(() => h.list({ orderBy: 'invalid' }), 'validation_error')
+})
+
+test('最近回报先核验原范围和当前目标，再计数分页，不能用委托 ID 绕过归属校验', async t => {
+  const f = fixture(t), h = await f.boot()
+  const kept = await h.dispatch()
+  const moved = await h.dispatch({ ...request, requestId: 'moved', targetConversationId: 3 })
+  const direct = await h.dispatch({ ...request, requestId: 'direct', targetConversationId: 5 })
+  await h.report(kept.dispatchId, 'kept')
+  await h.report(moved.dispatchId, 'blocker', { kind: 'blocked' }, 3)
+  await h.report(moved.dispatchId, 'private', {}, 3)
+  await h.report(direct.dispatchId, 'cross-scope', {}, 5)
+  f.members.set(3, { id: 'other', workspaces: [] })
+  f.members.delete(1)
+  const query = { scope, orderBy: 'resultAt', limit: 1 }
+  const page = await h.list(query)
+  assert.equal(page.total, 1)
+  assert.deepEqual(page.dispatches.map(d => d.dispatchId), [kept.dispatchId])
+  for (const filter of [{ dispatchId: moved.dispatchId }, { targetConversationId: 3 }, { sourceConversationId: 3 },
+    { scope: { ...scope, id: 'other' } }, { scope: { ...scope, pluginId: 'other' } }]) {
+    assert.deepEqual(await h.list({ ...query, ...filter }), { total: 0, dispatches: [] })
+  }
+  assert.equal((await h.list({ orderBy: 'resultAt', dispatchId: moved.dispatchId })).total, 0)
+  assert.equal((await h.list({ orderBy: 'resultAt', dispatchId: direct.dispatchId })).total, 1)
+  assert.equal((await h.list({ scope })).total, 2)
+  await h.host.disable(scope.pluginId)
+  assert.deepEqual(await h.list(query), { total: 0, dispatches: [] })
+})
+
 test('无范围提供者时可以新建和复用会话，拒绝无效工作区、伪造范围和钩子重入', async t => {
   const f = fixture(t), h = await f.boot(false)
   await assertRejectsCode(() => h.dispatch({ ...request, scope }), 'validation_error')
@@ -612,6 +675,7 @@ test('删除目标后保留未投递的成果，目录换主触发投递后清�
   h.conversations.delete(2)
   await h.deleted(2)
   assert.ok(h.coordination.pendingMain(scope))
+  assert.deepEqual(await h.list({ scope, orderBy: 'resultAt' }), { total: 0, dispatches: [] })
   f.group.mainConversationId = 3
   await h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } })
   await f.drain()

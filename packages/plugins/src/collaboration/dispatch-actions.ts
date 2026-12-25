@@ -18,6 +18,7 @@ const reportInput = s.object({
 })
 const listInput = s.object({
   scope, dispatchId: s.optional(id), targetConversationId: s.optional(cid), sourceConversationId: s.optional(cid),
+  orderBy: s.optional(s.literal('resultAt')),
   limit: s.optional(s.integer({ minimum: 1, maximum: 100 })), offset: s.optional(s.integer({ minimum: 0 })),
 })
 const identity = { scope, dispatchId: id, sourceConversationId: cid, targetConversationId: cid }
@@ -71,7 +72,7 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     inputSchema: s.object({ dispatchId: id }), outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
   })
   ctx.action<Infer<typeof listInput>, DispatchList>({
-    id: 'dispatches', exposeToPrompt: false, description: 'List dispatches and their reports, newest dispatch first, including undelivered reports.',
+    id: 'dispatches', exposeToPrompt: false, description: 'List dispatches with all reports, newest dispatch first. Set orderBy to resultAt for final results only, newest report first, including undelivered results. Scoped results require current target membership.',
     inputSchema: listInput, outputSchema: listOutput, idempotent: true, readOnly: true, handler: handlers.list,
   })
 }
