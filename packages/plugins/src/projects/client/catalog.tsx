@@ -1,5 +1,6 @@
 import { PluginQueryState, usePluginQuery, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
 import { Badge, Button, CardGrid, EmptyState, IconButton, Screen, ScreenToolbar, SearchBox, SelectCard, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime } from '@helmx/ui'
+import type { ProjectListResult } from '../actions.js'
 import type { Project, ProjectDirectory } from '../contracts.ts'
 import { useProjectLink, useProjectStandby, useText, type ProjectSummary } from './project-model.ts'
 
@@ -39,7 +40,7 @@ export function ProjectList({ scope, directory, summaries, dialog, openProject }
 }) {
   const t = useText()
   const { params, setParams } = scope
-  const result = usePluginQuery<{ projects: Project[] }>('list', { includeArchived: true }, { revision: directory?.revision })
+  const result = usePluginQuery<ProjectListResult>('list', { includeArchived: true }, { revision: directory?.revision })
   const projects = result.data?.projects ?? []
   const archived = params.archived === '1'
   const filter = params.filter ?? ''

@@ -5,59 +5,40 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, Callout, LoadingState, SelectionAskBar, Stack, useSelectionAsk,
-  type MarkdownEditorHandle, type MarkdownEditorLoader,
+  type MarkdownEditorLoader,
 } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_DEFAULT_VAULT_ID, type NoteLinkTarget, type NoteReadResult } from './models.ts'
-import { extractNoteAssetReferences, type UploadedVaultAsset } from './asset-cache.ts'
+import { extractNoteAssetReferences } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
-import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
+import { NoteWysiwygEditor, type NoteWysiwygEditorProps } from './NoteWysiwygEditor.tsx'
 import { NoteChangesDialog } from './NoteChangesDialog.tsx'
 import type { NotePreviewResources } from './NoteInternalLinkPreview.tsx'
 import { NoteDocument } from './NoteDocument.tsx'
 import { NoteMarkdownView } from './NoteMarkdownView.tsx'
 import { NOTES_COPY } from './copy.ts'
 
-export interface NoteBodySurfaceProps {
+export interface NoteBodySurfaceProps extends Omit<NoteWysiwygEditorProps,
+  'noteTitle' | 'originalContent' | 'onLinkClick' | 'resolveImageSrc' | 'onReadLinkNote' | 'loader' | 'loadingContent'> {
   locale: HelmxLocale
-  vaultId?: string
   vaultLabels?: Readonly<Record<string, string>>
   notePath: string
   anchor?: string
   revision?: string
   anchorRequest?: number
-  sessionKey?: string
   mountId?: string
   note: NoteReadResult | undefined
   loading: boolean
   error: string | undefined
   editing: boolean
-  isActiveTab?: boolean
-  draftContent: string
-  draftTitle?: string
-  titleError?: string
-  renamingTitle?: boolean
-  isDirty: boolean
-  saving: boolean
-  completing?: boolean
   saveConflict: boolean
   previousDiskContent?: string
   showExternalChanges?: boolean
   onCloseExternalChanges?: () => void
   saveError: string | undefined
-  reloadSeq?: number
-  initialFocus?: 'title' | 'body' | null
-  portalContainer?: HTMLElement | null
-  onTitleDraftChange?: (nextTitle: string) => void
-  onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
-  onDraftChange: (value: string) => void
-  onComposingChange?: (composing: boolean) => void
-  onSave: () => void
   onOverwriteSave?: (comparedSha256: string) => void
-  onCompleteEdit?: () => void
   onRetryRead: () => void
   onCloseTab?: () => void
   onReloadFromDisk: () => void
@@ -66,27 +47,19 @@ export interface NoteBodySurfaceProps {
   previewResources?: NotePreviewResources
   readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
   onCopySection?: (anchor: string) => void
-  onAskSelection?: (selectionText: string) => void
-  onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
-  onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
-  onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   resolveImage?: MarkdownViewProps['resolveImage']
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
-  onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
-  onStageRemoveAsset?: (assetPath: string) => void
   editorLoader?: MarkdownEditorLoader
 }
 
 export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   const {
     locale, vaultId = NOTES_DEFAULT_VAULT_ID, vaultLabels, notePath, sessionKey, mountId,
-    note, loading, error, editing, isActiveTab = true, draftContent, draftTitle, titleError,
-    renamingTitle = false, isDirty, saving, completing = false, saveConflict, saveError, reloadSeq = 0,
-    initialFocus = null, portalContainer, onTitleDraftChange, onCommitTitleRename, onDraftChange,
-    onComposingChange, onSave, onOverwriteSave, onCompleteEdit, onRetryRead, onCloseTab,
-    onReloadFromDisk, onLinkClick, onOpenNoteTarget, onAskSelection, onBodyEditorReady,
-    onEditorHandleChange, onSearchNotes, resolveImage, onDownloadAsset,
-    onUploadAsset, onStageRemoveAsset, editorLoader, anchor, revision, anchorRequest, readNotePreview, previewResources, onCopySection, previousDiskContent, showExternalChanges, onCloseExternalChanges,
+    note, loading, error, editing, isActiveTab = true, draftContent, saveConflict, saveError,
+    initialFocus = null, portalContainer, onSave, onOverwriteSave, onRetryRead, onCloseTab,
+    onReloadFromDisk, onLinkClick, onOpenNoteTarget, onAskSelection, resolveImage, onDownloadAsset,
+    editorLoader, anchor, revision, anchorRequest, readNotePreview, previewResources, onCopySection,
+    previousDiskContent, showExternalChanges, onCloseExternalChanges, ...editor
   } = props
 
   const t = usePluginTranslator()
@@ -168,16 +141,11 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           onKeepDraft={onOverwriteSave ? (sha) => { setCompareOpen(false); onOverwriteSave(sha) } : undefined} /> : null}
         <NoteWysiwygEditor
           key={mountId ?? sessionKey ?? note.path}
-          vaultId={vaultId} notePath={notePath} sessionKey={sessionKey} noteTitle={note.title} draftTitle={draftTitle}
-          titleError={titleError} renamingTitle={renamingTitle} originalContent={note.content}
-          draftContent={draftContent} saving={saving} completing={completing} isActiveTab={isActiveTab} isDirty={isDirty} reloadSeq={reloadSeq}
-          initialFocus={initialFocus} portalContainer={portalContainer}
-          onTitleDraftChange={onTitleDraftChange} onCommitTitleRename={onCommitTitleRename}
-          onDraftChange={onDraftChange} onComposingChange={onComposingChange} onSave={onSave}
-          onCompleteEdit={onCompleteEdit} onAskSelection={onAskSelection} onLinkClick={onLinkClick} resolveImageSrc={resolveImage}
-          onUploadAsset={onUploadAsset} onStageRemoveAsset={onStageRemoveAsset}
-          onSearchNotes={onSearchNotes} onReadLinkNote={readNotePreview}
-          onBodyEditorReady={onBodyEditorReady} onEditorHandleChange={onEditorHandleChange}
+          {...editor}
+          vaultId={vaultId} notePath={notePath} sessionKey={sessionKey} noteTitle={note.title} originalContent={note.content}
+          draftContent={draftContent} isActiveTab={isActiveTab} initialFocus={initialFocus} portalContainer={portalContainer}
+          onSave={onSave} onAskSelection={onAskSelection} onLinkClick={onLinkClick} resolveImageSrc={resolveImage}
+          onReadLinkNote={readNotePreview}
           loader={editorLoader}
           loadingContent={loadingContent}
         />

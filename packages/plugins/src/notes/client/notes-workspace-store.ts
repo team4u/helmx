@@ -1,3 +1,4 @@
+import { splitNoteLines } from '../text-primitives.js'
 import type { MouseEvent } from 'react'
 import type {
   ContextReference,
@@ -170,14 +171,6 @@ export const INITIAL_HISTORY: HistoryState = {
   entries: [], selectedRev: null, selectedContent: null, loadingHistory: false, loadingRevision: false, restoring: false, error: null,
 }
 
-const countSavedLines = (content: string): number => {
-  if (!content) return 0
-  const n = content.replace(/\r\n?/g, '\n')
-  const lines = n.split('\n')
-  if (n.endsWith('\n')) lines.pop()
-  return lines.length
-}
-
 const resolveTitleErr = (code: Exclude<NoteTitleValidationError, 'empty'>, locale: HelmxLocale): string =>
   resolveLocalizedText(
     code === 'illegal_chars' ? NOTES_EDITOR_COPY.titleIllegalCharsError : code === 'reserved_dot' ? NOTES_EDITOR_COPY.titleReservedDotError : NOTES_EDITOR_COPY.titleTooLongError,
@@ -342,10 +335,8 @@ export class NotesWorkspaceStore {
     openNotesStores.delete(this)
     if (this.state.document) notifyNotePreviews()
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', this.beforeUnload)
-    this.linkOpenSeq += 1
-    this.searchReqSeq += 1
+    this.pause()
     this.deleteInspectReqSeq += 1
-    if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null }
     this.assetCache.disposeAll()
     // StrictMode replays setup in the same turn. Keep the session that already
     // consumed its seed until a real unmount has left the store detached.
@@ -455,14 +446,11 @@ export class NotesWorkspaceStore {
   }
 
   handleMetaRevChange(metaRev: number): void {
-    if (this.prevMetaRev === null) {
-      this.prevMetaRev = metaRev
-      invalidateNotesCacheForMetaRev(metaRev)
-      return
-    }
-    if (metaRev === this.prevMetaRev) return
+    const previous = this.prevMetaRev
+    if (previous === metaRev) return
     this.prevMetaRev = metaRev
     invalidateNotesCacheForMetaRev(metaRev)
+    if (previous === null) return
 
     void this.fetchVaults()
     void this.fetchIndex({ silent: true })
@@ -522,18 +510,14 @@ export class NotesWorkspaceStore {
     }
     const reqSeq = ++this.searchReqSeq
     const vaultId = this.host.activeVaultId
-    this.searchTimer = setTimeout(() => {
+    this.searchTimer = setTimeout(async () => {
       this.searchTimer = null
-      void (async () => {
-        try {
-          const res = (await this.host.ctx.callAction('search', { ...vaultActionParam(vaultId), query: trimmedQuery, limit: 100 })) as NotesSearchResult | undefined
-          if (this.searchReqSeq !== reqSeq) return
-          this.setState({ remoteSearchState: { key: activeSearchKey, hits: Array.isArray(res?.hits) ? res.hits : [] } })
-        } catch {
-          if (this.searchReqSeq !== reqSeq) return
-          this.setState({ remoteSearchState: { key: activeSearchKey, hits: [] } })
-        }
-      })()
+      let hits: NoteSearchHit[] = []
+      try {
+        const res = await this.host.ctx.callAction('search', { ...vaultActionParam(vaultId), query: trimmedQuery, limit: 100 }) as NotesSearchResult
+        if (Array.isArray(res?.hits)) hits = res.hits
+      } catch { /* Local search stays available without the remote supplement. */ }
+      if (this.searchReqSeq === reqSeq) this.setState({ remoteSearchState: { key: activeSearchKey, hits } })
     }, 180)
   }
 
@@ -740,7 +724,7 @@ export class NotesWorkspaceStore {
       }) as NoteSaveResult
       if (this.document !== doc || this.getSession(key)?.reloadSeq !== reloadSeq) return false
       doc.remote = undefined
-      const totalLines = countSavedLines(result.content)
+      const totalLines = splitNoteLines(result.content).length
       this.patchSession(key, (s) => ({
         ...s,
         note: { ...note, ...result, totalLines, startLine: totalLines === 0 ? 0 : 1, endLine: totalLines, hasMore: false },

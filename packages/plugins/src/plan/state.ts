@@ -97,12 +97,11 @@ export function createPlanStateManager(deps: {
   let stopping = false
   let badgeSequence = 0
   let badgesHydrated = false
-  const convQueue = createKeyedQueue<number>()
+  const { enqueue: enqueueConversation } = createKeyedQueue<number>()
   const inFlightAsks = new Map<string, PlanInFlightAsk>()
   const expectedHandoffResets = new Map<number, number>()
   const badges = new Map<string, { entry: PlanBadgeEntry; json: string; recency: number }>()
 
-  const enqueueConversation = <T>(conversationId: number, op: () => Promise<T>): Promise<T> => convQueue.enqueue(conversationId, op)
   const getRecord = (conversationId: number): PlanConversationRecord | undefined =>
     ignoreConversationNotFound(() => recordDoc.get(conversationId)) ?? undefined
   const deleteRecord = (conversationId: number): void => {
@@ -112,17 +111,10 @@ export function createPlanStateManager(deps: {
     if (shouldPersistPlanRecord(record)) recordDoc.set(conversationId, record)
     else deleteRecord(conversationId)
   }
-  const listAllRecords = (): PlanConversationRecord[] => recordDoc.listConversationIds().flatMap((id) => {
-    const record = getRecord(id)
-    return record ? [record] : []
+  const listAllRecords = (): PlanConversationRecord[] => recordDoc.listConversationIds().map(getRecord).filter(r => !!r)
+  const publishBadgesDoc = () => badgesDoc.set({
+    byConversation: Object.fromEntries(Array.from(badges, ([key, value]) => [key, value.entry])),
   })
-  const flushStorage = (): Promise<void> => recordDoc.flush()
-
-  const publishBadgesDoc = (): void => {
-    const byConversation: Record<string, PlanBadgeEntry> = {}
-    for (const [k, v] of badges) byConversation[k] = v.entry
-    badgesDoc.set({ byConversation })
-  }
 
   const pruneBadges = (): boolean => {
     if (badges.size <= MAX_PLAN_BADGE_ENTRIES) return false
@@ -134,19 +126,16 @@ export function createPlanStateManager(deps: {
     return toRemove.length > 0
   }
 
-  const applyBadgeEntry = (conversationId: number, entry: PlanBadgeEntry | undefined, recencyMs: number): boolean => {
+  const updateBadge = (conversationId: number, record?: PlanConversationRecord): boolean => {
     const key = String(conversationId)
-    const prev = badges.get(key)
+    const entry = toPlanBadgeEntry(record)
     if (!entry) return badges.delete(key)
+    const previous = badges.get(key)
     const json = JSON.stringify(entry)
+    const timestamp = planBadgeRecencyMs(record)
     badgeSequence += 1
-    const recency = recencyMs > 0 ? recencyMs : badgeSequence
-    if (prev?.json === json) {
-      prev.recency = recency
-      return false
-    }
-    badges.set(key, { entry, json, recency })
-    return true
+    badges.set(key, { entry, json, recency: timestamp > 0 ? timestamp : badgeSequence })
+    return previous?.json !== json
   }
 
   const readLiveRecords = (): PlanConversationRecord[] => {
@@ -163,7 +152,7 @@ export function createPlanStateManager(deps: {
   const hydrateProjections = (): void => {
     badges.clear()
     for (const record of readLiveRecords()) {
-      applyBadgeEntry(record.conversationId, toPlanBadgeEntry(record), planBadgeRecencyMs(record))
+      updateBadge(record.conversationId, record)
       ignoreConversationNotFound(() => planDoc.set(record.conversationId, toPlanSessionView(record)))
     }
     pruneBadges()
@@ -182,8 +171,7 @@ export function createPlanStateManager(deps: {
       if (record) planDoc.set(conversationId, toPlanSessionView(record))
       else planDoc.delete(conversationId)
     })
-    const updated = applyBadgeEntry(conversationId, toPlanBadgeEntry(record), planBadgeRecencyMs(record))
-    if (updated || pruneBadges()) publishBadgesDoc()
+    if (updateBadge(conversationId, record) || pruneBadges()) publishBadgesDoc()
   }
 
   const commitRecord = async (
@@ -193,7 +181,7 @@ export function createPlanStateManager(deps: {
   ): Promise<void> => {
     writeRecord(conversationId, next)
     try {
-      await flushStorage()
+      await recordDoc.flush()
     } catch (err) {
       if (prev !== undefined) {
         ignoreConversationNotFound(() => recordDoc.set(conversationId, prev))
@@ -249,11 +237,11 @@ export function createPlanStateManager(deps: {
   const applyModeTransition = async (
     conversationId: number,
     nextMode: PlanMode,
-    options?: { supersedePending?: boolean },
+    supersedePending = false,
   ): Promise<PlanSessionView> => {
     const current = getRecord(conversationId)
     let cancelledPendingAskId: string | undefined
-    if (current?.pendingAskId !== undefined && (nextMode === 'normal' || options?.supersedePending === true)) {
+    if (current?.pendingAskId !== undefined && (nextMode === 'normal' || supersedePending)) {
       cancelledPendingAskId = current.pendingAskId
       await cancelAskSafe(current.pendingAskId, nextMode === 'normal' ? 'cancelled' : 'superseded')
     }
@@ -264,6 +252,11 @@ export function createPlanStateManager(deps: {
     await commitRecord(conversationId, latest, nextRecord)
     return toPlanSessionView(nextRecord)
   }
+
+  const changeMode = (id: number, mode?: PlanMode) => enqueueConversation(id, async () => {
+    requireEligibleConversation(id)
+    return applyModeTransition(id, mode ?? (getRecord(id)?.mode === 'planning' ? 'normal' : 'planning'))
+  })
 
   return {
     isStopping: () => stopping,
@@ -292,7 +285,7 @@ export function createPlanStateManager(deps: {
         ? toPlanSessionView(getRecord(conversationId))
         : createEmptyPlanSessionView(),
     enterPlanningMode: (conversationId: number) =>
-      enqueueConversation(conversationId, () => applyModeTransition(conversationId, 'planning', { supersedePending: true })),
+      enqueueConversation(conversationId, () => applyModeTransition(conversationId, 'planning', true)),
     supersedePendingAsk: (conversationId: number) =>
       enqueueConversation(conversationId, async () => {
         const askId = getRecord(conversationId)?.pendingAskId
@@ -303,16 +296,8 @@ export function createPlanStateManager(deps: {
         const { pendingAskId: _removed, ...rest } = latest
         await commitRecord(conversationId, latest, rest)
       }),
-    setMode: (conversationId: number, mode: PlanMode) =>
-      enqueueConversation(conversationId, async () => {
-        requireEligibleConversation(conversationId)
-        return applyModeTransition(conversationId, mode)
-      }),
-    toggleMode: (conversationId: number) =>
-      enqueueConversation(conversationId, async () => {
-        requireEligibleConversation(conversationId)
-        return applyModeTransition(conversationId, (getRecord(conversationId)?.mode ?? 'normal') === 'planning' ? 'normal' : 'planning')
-      }),
+    setMode: (id: number, mode: PlanMode) => changeMode(id, mode),
+    toggleMode: (id: number) => changeMode(id),
     updateDraft: (conversationId: number, input: { title: string; markdown: string; expectedVersion?: number }) =>
       enqueueConversation(conversationId, async () => {
         if (stopping) throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId })
@@ -355,7 +340,7 @@ export function createPlanStateManager(deps: {
       if (!existing) return
       if (existing.pendingAskId !== undefined) await cancelAskSafe(existing.pendingAskId, 'superseded')
       deleteRecord(conversationId)
-      await flushStorage()
+      await recordDoc.flush()
       syncProjections(conversationId, undefined)
     }),
     cleanupDeletedConversation: (conversationId: number) => enqueueConversation(conversationId, async () => {
@@ -381,7 +366,7 @@ export function createPlanStateManager(deps: {
         })
       }
       if (changed) {
-        await flushStorage()
+        await recordDoc.flush()
         hydrateProjections()
       }
     },
@@ -391,7 +376,7 @@ export function createPlanStateManager(deps: {
       const active = [...inFlightAsks.values()]
       for (const task of active) void cancelAskSafe(task.askId, 'cancelled').catch(() => {})
       if (active.length > 0) await Promise.allSettled(active.map((task) => task.promise))
-      await flushStorage()
+      await recordDoc.flush()
     },
   }
 }

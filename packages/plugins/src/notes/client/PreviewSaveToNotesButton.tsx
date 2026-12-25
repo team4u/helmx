@@ -2,27 +2,19 @@
  * Preview toolbar action (`PREVIEW_TOOLBAR_SLOT`) contributed by `builtin:notes`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { HelmxLocale, LocalizedText, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { useEffect, useState, type ReactNode } from 'react'
+import type { LocalizedText, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRoot,
-  DropdownMenuTrigger, HelmxIcon, resolveLocalizedText,
+  DropdownMenuTrigger, HelmxIcon,
 } from '@helmx/ui'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { usePluginContext } from '@helmx/plugin-client'
 
-export interface ImportedNoteSummary {
-  vault?: string
-  path?: string
-  title?: string
-  target?: string
-}
+import { useNoteCreation, type CreatedNote } from './use-note-creation.ts'
+import type { NotesVaultInfo } from './models.ts'
 
-interface OnlineVaultChoice {
-  id: string
-  label: string
-  isDefault: boolean
-  nodeId: string
-}
+export interface ImportedNoteSummary extends CreatedNote {}
+type OnlineVaultChoice = Pick<NotesVaultInfo, 'id' | 'label' | 'isDefault' | 'nodeId'>
 
 export interface PreviewSaveToNotesButtonProps extends PreviewToolbarSlotProps {
   onImported?: (result: ImportedNoteSummary) => void
@@ -35,20 +27,10 @@ const PREVIEW_SAVE_COPY = {
   chooseVault: { en: 'Save to Vault', 'zh-CN': '存入笔记库' },
   defaultVaultLabel: { en: 'Default Vault', 'zh-CN': '默认笔记库' },
   defaultVaultDesc: { en: 'Save to inbox', 'zh-CN': '存入收件箱' },
-  savedFallback: { en: 'Saved to Notes.', 'zh-CN': '已转为笔记。' },
+  success: { en: 'Saved to Notes: ', 'zh-CN': '已转为笔记：' },
+  fallback: { en: 'Saved to Notes.', 'zh-CN': '已转为笔记。' },
   failedPrefix: { en: 'Failed to save to Notes: ', 'zh-CN': '转为笔记失败：' },
 } as const satisfies Record<string, LocalizedText>
-
-function parseImportedNote(raw: unknown): ImportedNoteSummary {
-  if (typeof raw !== 'object' || raw === null) return {}
-  const r = raw as Record<string, unknown>
-  return {
-    ...(typeof r.vault === 'string' ? { vault: r.vault } : {}),
-    ...(typeof r.path === 'string' ? { path: r.path } : {}),
-    ...(typeof r.title === 'string' ? { title: r.title } : {}),
-    ...(typeof r.target === 'string' ? { target: r.target } : {}),
-  }
-}
 
 function parseOnlineVaults(raw: unknown): OnlineVaultChoice[] {
   const list = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>).vaults : null
@@ -68,14 +50,6 @@ function parseOnlineVaults(raw: unknown): OnlineVaultChoice[] {
   return out
 }
 
-function formatSavedNotice(result: ImportedNoteSummary, locale: HelmxLocale): string {
-  const title = result.title?.trim() ?? ''
-  const notePath = result.path?.trim() ?? ''
-  const detail = title && notePath ? `${title} (${notePath})` : title || notePath
-  if (detail === '') return resolveLocalizedText(PREVIEW_SAVE_COPY.savedFallback, locale)
-  return locale === 'zh-CN' ? `已转为笔记：${detail}` : `Saved to Notes: ${detail}`
-}
-
 const buildSourceKey = (source: PreviewToolbarSlotProps['source']): string =>
   source.kind === 'artifact'
     ? `artifact:${source.conversationId ?? ''}:${source.artifactId}`
@@ -85,53 +59,37 @@ export function PreviewSaveToNotesButton({
   source, markdown, loaded, textExceeded, onImported, onFeedback,
 }: PreviewSaveToNotesButtonProps): ReactNode {
   const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const [pending, setPending] = useState(false)
+  const { t, pending, run, mounted } = useNoteCreation(PREVIEW_SAVE_COPY)
   const [saved, setSaved] = useState<ImportedNoteSummary | null>(null)
   const [vaults, setVaults] = useState<OnlineVaultChoice[]>([])
-  const inFlightRef = useRef(false)
-  const mountedRef = useRef(true)
 
   const canImport = markdown && loaded && textExceeded !== true && (source.kind === 'workspace-file' || source.conversationId !== undefined)
   const sourceKey = buildSourceKey(source)
 
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   useEffect(() => { setSaved(null) }, [sourceKey])
   useEffect(() => {
     if (!canImport) return
     let cancelled = false
-    void ctx.callAction('vaults', {}).then((raw) => { if (!cancelled && mountedRef.current) setVaults(parseOnlineVaults(raw)) }).catch(() => {})
+    void ctx.callAction('vaults', {}).then((raw) => { if (!cancelled && mounted.current) setVaults(parseOnlineVaults(raw)) }).catch(() => {})
     return () => { cancelled = true }
-  }, [canImport, ctx])
+  }, [canImport, ctx, mounted])
 
   if (!canImport) return null
-  const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-
-  const runImport = async (vaultId?: string): Promise<void> => {
-    if (inFlightRef.current) return
-    inFlightRef.current = true
-    if (mountedRef.current) setPending(true)
-    try {
-      const payload: Record<string, unknown> = source.kind === 'artifact'
-        ? { artifactId: source.artifactId, conversationId: source.conversationId }
-        : { sourcePath: source.resolvedPath ?? source.path, conversationId: source.conversationId, ...(source.nodeId !== undefined ? { nodeId: source.nodeId } : {}) }
-      if (vaultId && vaultId !== 'default') payload.vault = vaultId
-      const raw = await ctx.callAction('import', payload, source.conversationId !== undefined ? { conversationId: source.conversationId } : {})
-      const result = parseImportedNote(raw)
-      if (mountedRef.current) setSaved(result)
-      const message = formatSavedNotice(result, locale)
-      if (mountedRef.current && onFeedback) onFeedback(message, 'success')
-      else ctx.notify(message, 'success')
-      onImported?.(result)
-    } catch (err) {
-      const message = `${t(PREVIEW_SAVE_COPY.failedPrefix)}${err instanceof Error ? err.message : String(err)}`
-      if (mountedRef.current && onFeedback) onFeedback(message, 'error')
-      else ctx.notify(message, 'error')
-    } finally {
-      inFlightRef.current = false
-      if (mountedRef.current) setPending(false)
-    }
+  const feedback = (message: string, level: 'success' | 'error') => {
+    if (mounted.current && onFeedback) onFeedback(message, level)
+    else ctx.notify(message, level)
   }
+  const runImport = (vaultId?: string) => run(() => {
+    const payload: Record<string, unknown> = source.kind === 'artifact'
+      ? { artifactId: source.artifactId, conversationId: source.conversationId }
+      : { sourcePath: source.resolvedPath ?? source.path, conversationId: source.conversationId, ...(source.nodeId !== undefined ? { nodeId: source.nodeId } : {}) }
+    if (vaultId && vaultId !== 'default') payload.vault = vaultId
+    return ctx.callAction('import', payload, source.conversationId !== undefined ? { conversationId: source.conversationId } : {})
+  }, (result, message) => {
+    if (mounted.current) setSaved(result)
+    feedback(message, 'success')
+    onImported?.(result)
+  }, message => feedback(message, 'error'))
 
   if (saved?.target) {
     const openLabel = t(PREVIEW_SAVE_COPY.openNote)

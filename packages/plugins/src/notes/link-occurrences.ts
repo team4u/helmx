@@ -8,7 +8,7 @@
  */
 import { INLINE_LINK_RE, countLineBreaks, stripCodeRegions, stripMarkdownDestinationTitle } from './text-primitives.js'
 import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
-import { buildMarkdownSections } from './markdown-headings.js'
+import { extractRawMarkdownHeadings } from './markdown-headings.js'
 import { NOTES_BACKLINK_EXCERPT_MAX_CHARS, NOTES_MAX_LINK_OCCURRENCES_PER_NOTE } from './contracts.js'
 
 export interface NoteLinkOccurrence {
@@ -43,7 +43,11 @@ export function extractNoteLinkOccurrences(source: string, fromVaultId: string, 
   if (!source || !fromRelPath) return []
   const masked = stripCodeRegions(source)
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
-  const sections = buildMarkdownSections(source)
+  const headings = extractRawMarkdownHeadings(source, { maxLevel: 6 })
+  let nextHeading = 0
+  let heading: string | undefined
+  let cursor = 0
+  let line = 1
   const out: NoteLinkOccurrence[] = []
   for (const match of masked.matchAll(INLINE_LINK_RE)) {
     if (out.length >= NOTES_MAX_LINK_OCCURRENCES_PER_NOTE) break
@@ -53,16 +57,14 @@ export function extractNoteLinkOccurrences(source: string, fromVaultId: string, 
     const link = extractStandardMarkdownNoteLinks(match[0], fromVaultId, fromRelPath)[0]
     if (!link) continue
     const start = match.index
-    const line = 1 + countLineBreaks(masked, 0, start)
+    // Matches are ordered. Consume each line break and heading at most once.
+    line += countLineBreaks(masked, cursor, start)
+    cursor = start
     const endLine = line + countLineBreaks(masked, start, start + match[0].length)
     const lineText = lines.slice(line - 1, endLine).join('\n')
     const firstLine = lines[line - 1] ?? ''
     const linkColumn = firstLine.indexOf(rawTarget) >= 0 ? firstLine.indexOf(rawTarget) : Math.max(0, firstLine.indexOf('['))
-    let heading: string | undefined
-    for (const section of sections) {
-      if (section.line > line) break
-      heading = section.text
-    }
+    while (nextHeading < headings.length && headings[nextHeading]!.line <= line) heading = headings[nextHeading++]!.text
     out.push({
       toVault: link.toVault, toPath: link.toPath, rawTarget, line, endLine,
       excerpt: excerptAround(lineText, linkColumn, rawTarget.length, NOTES_BACKLINK_EXCERPT_MAX_CHARS),

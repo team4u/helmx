@@ -17,7 +17,7 @@ import {
 import { computePlanDraftDiff, type PlanDraftDiffResult } from './diff.ts'
 import { isPlanEligibleConversation } from './models.ts'
 import type { PlanApprovedInfo } from './types.ts'
-import { usePlanSessionView } from './use-plan-toggle.ts'
+import { usePlanConversationToggle } from './use-plan-toggle.ts'
 
 interface EditingDraftState { baseVersion: number; title: string; markdown: string }
 type PlanViewMode = 'preview' | 'diff'
@@ -107,8 +107,8 @@ function PlanApprovedCard({ approved, locale, conversationId }: { approved: Plan
 
 function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversationId: number; onDirtyChange?: (dirty: boolean) => void }): ReactNode {
   const markdownFieldId = useId()
-  const { locale, t, docState, docView, hasActionOverride, effectiveView, captureBaseDoc, applyViewOverride, formatActionError } =
-    usePlanSessionView(conversationId)
+  const { locale, t, docState, docView, hasActionOverride, effectiveView, captureBaseDoc, applyViewOverride, formatActionError, pending, toggle } =
+    usePlanConversationToggle(conversationId)
 
   const [editing, setEditing] = useState<EditingDraftState | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
@@ -132,13 +132,7 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
     if (justEnteredEdit) titleInputRef.current?.focus({ preventScroll: true })
   }, [isEditing])
 
-  const toggleAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionToggle) })
   const saveDraftAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionUpdateDraft) })
-
-  const handleToggle = (): void => {
-    const baseDoc = captureBaseDoc()
-    void toggleAction.run('toggle', { conversationId }, { conversationId, onSuccess: (raw) => applyViewOverride(baseDoc, raw) })
-  }
 
   const handleSaveDraft = (): void => {
     if (!editing || saveDraftAction.pending) return
@@ -170,7 +164,7 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
         surface="transparent" border="none" className="plan-workbench-bar" label={t(PLAN_COPY.panelTitle)}
         start={<Badge tone={modeTone} className="nowrap">{planModeLabel(effectiveView.mode, effectiveView.awaitingApproval, locale)}</Badge>}
         actions={
-          <Button size="sm" variant={isPlanning ? 'secondary' : 'primary'} icon={isPlanning ? 'x' : 'list-tree'} pending={toggleAction.pending} disabled={toggleAction.pending} aria-label={t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)} onClick={handleToggle}>
+          <Button size="sm" variant={isPlanning ? 'secondary' : 'primary'} icon={isPlanning ? 'x' : 'list-tree'} pending={pending} disabled={pending} aria-label={t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)} onClick={toggle}>
             <span className="pane-action-label">{t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)}</span>
           </Button>
         }

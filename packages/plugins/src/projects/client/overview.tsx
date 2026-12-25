@@ -7,6 +7,7 @@ import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
 } from '@helmx/ui'
+import type { CurrentProject } from '../actions.js'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { ProjectHistory, ProjectResults } from './activity.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
@@ -111,7 +112,7 @@ export function ProjectOverview(props: OverviewProps) {
   const directory = usePluginDocState<ProjectDirectory>('directory')
   const membership = usePluginSessionDocState<ProjectMembership>('membership', conversation.id)
   const revision = `${directory.data?.revision}/${membership.data?.projectId}`
-  const current = usePluginQuery<{ project: Project | null; membership: ProjectMembership | null }>('current', { conversationId: conversation.id }, { revision })
+  const current = usePluginQuery<CurrentProject>('current', { conversationId: conversation.id }, { revision })
   const candidate = current.data?.project
   const root = directory.data?.byConversation[conversation.id]
   // Membership, directory and action responses can arrive in any order during a transfer.

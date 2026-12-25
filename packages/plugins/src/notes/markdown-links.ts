@@ -136,30 +136,7 @@ export function rewriteRelativeNoteLinksByMap(
   if (!markdown || pathMap.size === 0) return { markdown, updatedCount: 0 }
   const normVault = normalizeVaultIdParam(ownerVaultId)
   const normOwner = normalizeNoteRelPath(ownerRelPath)
-  const ownerDir = path.posix.dirname(normOwner)
-  let updatedCount = 0
-
-  const rebuilt = mapNonCodeSegments(markdown, (seg) =>
-    seg.replace(INLINE_REWRITE_RE, (full, bang: string, label: string, rawInner: string) => {
-      if (bang === '!') return full
-      const parts = splitTargetAndSuffix(rawInner)
-      if (!parts) return full
-      const nextDeep = rewriteDeepLinkIfMapped(parts.rawTarget, normVault, pathMap)
-      if (nextDeep) {
-        updatedCount += 1
-        return `[${label}](${parts.leadingPrefix}${nextDeep}${parts.hashPart}${parts.trailingSuffix})`
-      }
-      const resolved = resolveRelativeMarkdownNotePath(normOwner, parts.rawTarget)
-      const mapped = resolved ? pathMap.get(resolved) : undefined
-      if (mapped && mapped !== resolved) {
-        const nextHref = encodeMarkdownLinkPath(path.posix.relative(ownerDir, mapped))
-        updatedCount += 1
-        return `[${label}](${parts.leadingPrefix}${nextHref}${parts.hashPart}${parts.trailingSuffix})`
-      }
-      return full
-    }),
-  )
-  return { markdown: rebuilt, updatedCount }
+  return rewriteLinks(markdown, normVault, normOwner, undefined, pathMap)
 }
 
 export function rewriteMovedNoteOutgoingLinks(
@@ -173,54 +150,57 @@ export function rewriteMovedNoteOutgoingLinks(
   const normVault = normalizeVaultIdParam(ownerVaultId)
   const normOldOwner = normalizeNoteRelPath(oldOwnerRelPath)
   const normNewOwner = normalizeNoteRelPath(newOwnerRelPath)
-  const newDir = path.posix.dirname(normNewOwner)
-  const dirChanged = path.posix.dirname(normOldOwner) !== newDir
-  if (!dirChanged && (!movedPathMap || movedPathMap.size === 0)) return { markdown, updatedCount: 0 }
+  return rewriteLinks(markdown, normVault, normOldOwner, normNewOwner, movedPathMap)
+}
+
+function rewriteLinks(
+  markdown: string, vault: string, owner: string, destination: string | undefined, moves?: ReadonlyMap<string, string>,
+) {
+  const newDir = path.posix.dirname(destination ?? owner)
+  const dirChanged = path.posix.dirname(owner) !== newDir
+  if (!dirChanged && !moves?.size) return { markdown, updatedCount: 0 }
+
+  function replacement(parts: NonNullable<ReturnType<typeof splitTargetAndSuffix>>, image: boolean) {
+    const { rawTarget, rawWithoutHash } = parts
+    const deepLink = !image && rewriteDeepLinkIfMapped(rawTarget, vault, moves)
+    if (deepLink) return deepLink
+    if (dirChanged) {
+      const asset = rewriteAssetHref(owner, newDir, rawTarget)
+      if (asset) return asset.nextHref
+    }
+    if (image) return
+    const resolved = resolveRelativeMarkdownNotePath(owner, rawTarget)
+    if (!resolved) return
+    const mapped = moves?.get(resolved)
+    // Incoming links count each mapped occurrence. Outgoing links count changed hrefs only.
+    if (destination === undefined && !mapped) return
+    const target = mapped ?? resolved
+    if (!dirChanged && target === resolved) return
+    const href = encodeMarkdownLinkPath(path.posix.relative(newDir, target))
+    if (destination === undefined || href !== rawWithoutHash) return href
+  }
 
   let updatedCount = 0
   const rebuilt = mapNonCodeSegments(markdown, (seg) => {
     let text = seg.replace(INLINE_REWRITE_RE, (full, bang: string, label: string, rawInner: string) => {
       const parts = splitTargetAndSuffix(rawInner)
       if (!parts) return full
-      if (bang !== '!') {
-        const nextDeep = rewriteDeepLinkIfMapped(parts.rawTarget, normVault, movedPathMap)
-        if (nextDeep) {
-          updatedCount += 1
-          return `[${label}](${parts.leadingPrefix}${nextDeep}${parts.hashPart}${parts.trailingSuffix})`
-        }
-      }
-      if (dirChanged) {
-        const asset = rewriteAssetHref(normOldOwner, newDir, parts.rawTarget)
-        if (asset) {
-          updatedCount += 1
-          return `${bang}[${label}](${parts.leadingPrefix}${asset.nextHref}${asset.hashPart}${parts.trailingSuffix})`
-        }
-      }
-      if (bang === '!') return full
-      const resolvedNote = resolveRelativeMarkdownNotePath(normOldOwner, parts.rawTarget)
-      if (resolvedNote) {
-        const finalTarget = movedPathMap?.get(resolvedNote) ?? resolvedNote
-        if (dirChanged || finalTarget !== resolvedNote) {
-          const nextHref = encodeMarkdownLinkPath(path.posix.relative(newDir, finalTarget))
-          if (nextHref !== parts.rawWithoutHash) {
-            updatedCount += 1
-            return `[${label}](${parts.leadingPrefix}${nextHref}${parts.hashPart}${parts.trailingSuffix})`
-          }
-        }
-      }
-      return full
+      const href = replacement(parts, bang === '!')
+      if (href === undefined) return full
+      updatedCount++
+      return `${bang}[${label}](${parts.leadingPrefix}${href}${parts.hashPart}${parts.trailingSuffix})`
     })
 
     if (dirChanged) {
       text = text.replace(REF_DEF_LINK_LINE_RE, (full, prefix: string, rawToken: string) => {
         const isAngle = rawToken.startsWith('<') && rawToken.endsWith('>')
-        const asset = rewriteAssetHref(normOldOwner, newDir, isAngle ? rawToken.slice(1, -1) : rawToken)
+        const asset = rewriteAssetHref(owner, newDir, isAngle ? rawToken.slice(1, -1) : rawToken)
         if (!asset) return full
         updatedCount += 1
         return `${prefix}${isAngle ? `<${asset.nextHref}${asset.hashPart}>` : `${asset.nextHref}${asset.hashPart}`}`
       })
       text = text.replace(HTML_LINK_ATTR_RE, (full, prefix: string, dq?: string, sq?: string, bare?: string) => {
-        const asset = rewriteAssetHref(normOldOwner, newDir, dq ?? sq ?? bare ?? '')
+        const asset = rewriteAssetHref(owner, newDir, dq ?? sq ?? bare ?? '')
         if (!asset) return full
         updatedCount += 1
         const val = `${asset.nextHref}${asset.hashPart}`

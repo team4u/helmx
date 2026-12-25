@@ -64,6 +64,24 @@ export function verifiedMain(group: ProjectDirectory['groups'][number], director
     && main.parentConversationId === undefined && !isConversationArchived(main)) return main.id
 }
 
+// A snapshot may arrive before a parent or temporarily contain a cycle. The catalog
+// can use the last known ancestor, while artifacts require a resolved root.
+export function projectAncestor(
+  byId: ReadonlyMap<number, ConversationSummary>, start: ConversationSummary,
+  matches?: (id: number) => boolean,
+) {
+  let current = start
+  const seen = new Set<number>()
+  while (current.parentConversationId !== undefined && !seen.has(current.id)) {
+    if (matches?.(current.id)) break
+    seen.add(current.id)
+    const parent = byId.get(current.parentConversationId)
+    if (!parent) return { current, missing: current.parentConversationId }
+    current = parent
+  }
+  return { current }
+}
+
 // The catalog needs a recent conversation and an approval target without querying every project.
 function summarize(directory: ProjectDirectory | undefined, conversations: ConversationSummary[]) {
   const groups = new Map<string, ProjectSummary>()
@@ -79,14 +97,7 @@ function summarize(directory: ProjectDirectory | undefined, conversations: Conve
     if (group && entry.mainConversationId) group.mainId = verifiedMain(entry, directory, byId.get(entry.mainConversationId))
   }
   for (const c of conversations) {
-    let root = c
-    const seen = new Set<number>()
-    while (root.parentConversationId !== undefined && !seen.has(root.id)) {
-      seen.add(root.id)
-      const parent = byId.get(root.parentConversationId)
-      if (!parent) break
-      root = parent
-    }
+    const { current: root } = projectAncestor(byId, c)
     const id = directory.byConversation[root.id]
     const group = id && groups.get(id)
     if (!group || isConversationArchived(root)) continue

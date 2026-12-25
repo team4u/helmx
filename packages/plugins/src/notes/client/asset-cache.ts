@@ -5,12 +5,11 @@
 import { resolveRelativeAssetPath } from '../asset-refs.js'
 import { advanceCodeFence, INLINE_CODE_RE, INLINE_LINK_RE, stripMarkdownDestinationTitle, type MarkdownFence } from '../text-primitives.js'
 
+import type { WriteVaultAssetResult } from '../assets.js'
+
 export { extractAllNoteAssetPaths, extractNoteAssetReferences, resolveRelativeAssetPath } from '../asset-refs.js'
 
-export interface UploadedVaultAsset {
-  path: string; name: string; mime: string; inlineSafe: boolean; size: number; sha256: string; modifiedAt: number
-  relativePath?: string; markdownLink?: string
-}
+export interface UploadedVaultAsset extends Omit<WriteVaultAssetResult, 'existsOnDisk' | 'referencedBy'> {}
 export interface AcquiredAssetBlob { url: string; mime: string; release: () => void }
 export type PluginRouteFetcher = (path: string, init?: RequestInit) => Promise<Response>
 export interface VaultAssetBlobCacheOptions {

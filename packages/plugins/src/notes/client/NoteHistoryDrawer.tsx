@@ -9,14 +9,9 @@ import {
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 
-export interface NoteHistoryEntry {
-  rev: string
-  shortRev: string
-  date: string
-  timestamp: number
-  author: string
-  subject: string
-}
+import type { NoteHistoryEntryItem } from '../contracts.js'
+
+export interface NoteHistoryEntry extends Omit<NoteHistoryEntryItem, 'path'> {}
 
 export interface NoteHistoryDrawerProps {
   open: boolean

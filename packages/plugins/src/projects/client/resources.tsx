@@ -8,6 +8,7 @@ import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, Input, List, ListRow,
   ModalDialog, ScreenSection, SegmentedControl, Select, Stack,
 } from '@helmx/ui'
+import type { ReadResourceResult } from '../context.js'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
@@ -54,10 +55,11 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const [path, setPath] = useState(item?.kind === 'workspace' ? item.cwd : item?.kind === 'file' ? item.path : '')
   const [choices, setChoices] = useState<NoteSelection[]>(() => item?.kind === 'reference' ? [{ reference: item.reference }]
     : item?.kind === 'noteScope' ? [scopeChoice(item)] : [])
-  const disabledScopes = useMemo(() => base.resources.flatMap(r => r.kind === 'noteScope' && r.id !== original?.id ? [scopeChoice(r)] : []), [base, original])
+  const others = useMemo(() => base.resources.filter(r => r.id !== original?.id), [base, original])
+  const disabledScopes = useMemo(() => others.flatMap(r => r.kind === 'noteScope' ? [scopeChoice(r)] : []), [others])
   const [selectionValid, setSelectionValid] = useState(false)
-  const disabledIds = useMemo(() => base.resources.flatMap(r => r.kind === 'reference' && r.id !== original?.id && r.reference.provider === notesId
-    ? [r.reference.id] : []), [base, original])
+  const disabledIds = useMemo(() => others.flatMap(r => r.kind === 'reference' && r.reference.provider === notesId
+    ? [r.reference.id] : []), [others])
   const [removing, setRemoving] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
   const workspace = kind === 'workspace'
@@ -67,7 +69,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const available = 64 - base.resources.length
   const remaining = Math.max(0, available - choices.length)
   const overLimit = !original && (reference ? choices.length : 1) > available
-  const existing = base.resources.filter(r => r.id !== original?.id).map(r => r.name)
+  const existing = others.map(r => r.name)
   const suggested = reference && !overLimit ? suggestResourceNames(existing, choices.map(selectionLabel)) : []
   const display = name.trim() || (reference ? suggested[0] : path.trim().split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 120))
   const duplicate = display && existing.some(n => nameKey(n) === nameKey(display))
@@ -132,7 +134,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
     {original && <ConfirmDialog danger open={removing} onOpenChange={setRemoving} title={remove}
       description={isDefault ? t('This also clears the default working directory. Files stay on disk.', '同时清除默认工作目录，磁盘文件会保留。')
         : t('The source will be kept.', '原始资料会保留。')} confirmText={t('Remove', '移除')} cancelText={t('Cancel', '取消')}
-      onConfirm={() => { setRemoving(false); update(base.resources.filter(r => r.id !== original.id), isDefault) }} />}
+      onConfirm={() => { setRemoving(false); update(others, isDefault) }} />}
   </ModalDialog>
 }
 
@@ -141,7 +143,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
   const [pages, setPages] = useState([1])
   const offset = pages.at(-1)!
   const limit = 200
-  const query = usePluginQuery<{ content: string; totalLines: number; truncated: boolean; nextOffset?: number }>('read_resource', { projectId, resourceId: file.id, offset, limit })
+  const query = usePluginQuery<ReadResourceResult>('read_resource', { projectId, resourceId: file.id, offset, limit })
   const { data } = query
   return <ModalDialog open fullscreenOnMobile size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
     meta={<span className="mono">{file.nodeId} · {file.path}</span>}

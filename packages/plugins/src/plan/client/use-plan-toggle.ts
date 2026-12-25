@@ -55,8 +55,9 @@ export interface PlanConversationToggleState {
   toggle: () => void
 }
 
-export function usePlanConversationToggle(conversationId: number): PlanConversationToggleState {
-  const { docState, effectiveView, captureBaseDoc, applyViewOverride, formatActionError } = usePlanSessionView(conversationId)
+export function usePlanConversationToggle(conversationId: number): PlanConversationToggleState & ReturnType<typeof usePlanSessionView> {
+  const session = usePlanSessionView(conversationId)
+  const { docState, captureBaseDoc, applyViewOverride, formatActionError } = session
   const toggleAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionToggle) })
 
   const toggle = (): void => {
@@ -66,7 +67,7 @@ export function usePlanConversationToggle(conversationId: number): PlanConversat
   }
 
   return {
-    effectiveView,
+    ...session,
     ...(docState.status === 'error' && docState.error ? { docError: docState.error } : {}),
     pending: toggleAction.pending,
     toggle,

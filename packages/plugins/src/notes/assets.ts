@@ -19,6 +19,7 @@ import {
   type SniffedBinaryMime,
   type TargetPathRef,
 } from '@helmx/protocol'
+import { truncateUtf8CodepointSafe } from './markdown-headings.js'
 import { hasControlChar } from '../shared-helpers.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
@@ -150,19 +151,6 @@ export function normalizeAssetRelPath(rawPath: string, options: { allowAnyVaultF
   return normalized
 }
 
-function truncateUtf8(str: string, maxBytes: number): string {
-  if (Buffer.byteLength(str, 'utf-8') <= maxBytes) return str
-  let out = ''
-  let bytes = 0
-  for (const ch of str) {
-    const chBytes = Buffer.byteLength(ch, 'utf-8')
-    if (bytes + chBytes > maxBytes) break
-    out += ch
-    bytes += chBytes
-  }
-  return out
-}
-
 function splitFilenameStemAndExt(filename: string): { stem: string; ext: string } {
   const lastDot = filename.lastIndexOf('.')
   return lastDot > 0 && lastDot < filename.length - 1
@@ -192,7 +180,7 @@ export function sanitizeAssetFilename(rawName: string): string {
     const { stem, ext } = splitFilenameStemAndExt(cleaned)
     const safeExt = ext && Buffer.byteLength(ext, 'utf-8') <= MAX_EXTENSION_UTF8_BYTES ? ext : ''
     const stemBudget = Math.max(1, MAX_SAFE_FILENAME_UTF8_BYTES - Buffer.byteLength(safeExt, 'utf-8'))
-    cleaned = `${truncateUtf8(stem, stemBudget).replace(/[.\s]+$/g, '') || 'attachment'}${safeExt}`
+    cleaned = `${truncateUtf8CodepointSafe(stem, stemBudget).replace(/[.\s]+$/g, '') || 'attachment'}${safeExt}`
   }
   assertNotMarkdownFilename(cleaned, rawName)
   return cleaned
@@ -259,30 +247,39 @@ export async function readAssetUploadStreamWithLimit(request: Request, maxBytes 
   if (request.body === null) return new Uint8Array(0)
 
   const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value || value.byteLength === 0) continue
-      totalBytes += value.byteLength
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {})
-        throw assetTooLargeError(maxBytes)
-      }
-      chunks.push(value)
-    }
+    return await readBoundedBytes(reader, maxBytes, async () => {
+      await reader.cancel().catch(() => {})
+      throw assetTooLargeError(maxBytes)
+    })
   } catch (err) {
     if (!(err instanceof HelmxError && err.code === 'notes_asset_too_large')) await reader.cancel(err).catch(() => {})
     throw err
   } finally {
     try { reader.releaseLock() } catch {}
   }
+}
 
-  const out = new Uint8Array(new ArrayBuffer(totalBytes))
+// HTTP uploads own cancellation. For node streams the caller closes the scoped file handle.
+export async function readBoundedBytes(
+  reader: ReadableStreamDefaultReader<Uint8Array>, maxBytes: number, overflow: (total: number) => Promise<never> | never,
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value?.byteLength) continue
+    total += value.byteLength
+    if (total > maxBytes) return overflow(total)
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
   let offset = 0
-  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
   return out
 }
 

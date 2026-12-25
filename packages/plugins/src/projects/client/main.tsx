@@ -4,10 +4,11 @@ import {
   usePluginContext, usePluginDocState,
 } from '@helmx/plugin-client'
 import {
-  Button, Callout, Dialog, DialogTitle, EmptyState, HelmxIcon, List, ListRow, MobileSheet, ModalDialog, SearchBox, Stack,
+  Button, Callout, EmptyState, HelmxIcon, List, ListRow, SearchBox, Stack,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
 import { projectTarget, useText } from './project-model.ts'
+import { ProjectPickerDialog } from './shared.tsx'
 import './main.css'
 
 interface SetupProps {
@@ -82,9 +83,7 @@ function MainPicker({ groupId, mobile, onNavigate, close }: SetupProps & { close
       </Stack>}
     </>}
   </Stack>
-  return mobile ? <Dialog open onOpenChange={next => { if (!next && !pending) close() }}>
-    <MobileSheet heading={<DialogTitle>{title}</DialogTitle>}>{body}</MobileSheet>
-  </Dialog> : <ModalDialog open size="sm" title={title} initialFocus="first-field" closeDisabled={pending} onClose={close}>{body}</ModalDialog>
+  return <ProjectPickerDialog mobile={mobile} title={title} pending={pending} close={close}>{body}</ProjectPickerDialog>
 }
 
 export function NewMainConversation({ groupId, cancel }: { groupId: string; cancel: () => void }) {
