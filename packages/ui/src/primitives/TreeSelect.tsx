@@ -12,6 +12,8 @@ interface TreeSelectLabel {
   title?: string
   icon?: string
   disabledReason?: string
+  /** A selected ancestor outside the rendered tree covers this node in nodes mode. */
+  included?: boolean
 }
 
 interface Branch<T> extends TreeSelectLabel {
@@ -134,7 +136,7 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
       const row = rows[i]!
       const { node, id, depth, option, start, end } = row
       const open = 'children' in node && node.children.length ? expanded?.get(id) ?? (!!query || !!node.defaultExpanded) : undefined
-      const covered = i < coveredUntil
+      const covered = i < coveredUntil || (nodesMode && !!node.included)
       const count = counts[end]! - counts[start]!
       const checked = option ? covered || selected.has(option.id) : !nodesMode && count > 0 && count === end - start
       const hasCheckbox = !!option || (!nodesMode && multiple)
@@ -142,7 +144,7 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
       const canToggle = hasCheckbox && !covered && !node.disabledReason && end > start
       // A locked branch can still be expanded to inspect its descendants.
       const disabled = open === undefined && !canToggle
-      if (nodesMode && checked && !covered) coveredUntil = row.after
+      if (nodesMode && (checked || covered)) coveredUntil = Math.max(coveredUntil, row.after)
       items.push({ row, open, parent: ancestors[depth - 1], covered, count, checked, mixed, hasCheckbox, canToggle, disabled })
       ancestors[depth] = items.length - 1
       i = open ? i + 1 : row.after
@@ -221,7 +223,7 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
     : query
       ? t({ en: 'Space toggles matching items in the group.', 'zh-CN': '空格键切换组内匹配项的选中状态。' })
       : t({ en: 'Space toggles selectable items in the group.', 'zh-CN': '空格键切换组内可选项的选中状态。' })
-  const included = t({ en: 'Included by a parent group', 'zh-CN': '上级组已包含此项' })
+  const included = t({ en: 'Included', 'zh-CN': '已包含' })
   return <div className="helmx-tree-select" role="tree" ref={tree} aria-label={label} aria-multiselectable={multiple}>
     {visible.map((item, index) => {
       const { row, open, count, checked, mixed, covered, hasCheckbox, canToggle, disabled } = item

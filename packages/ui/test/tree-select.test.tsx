@@ -344,13 +344,13 @@ test('nodes without values only disclose matches and disabled branches can still
 
 test('omitting filtered branch values preserves the selection and restores its coverage when browsing', async () => {
   const browse = <Inventory selectionMode="nodes" nodes={[group('Lab', [device('Monitor')]), device('Mouse')]} />
-  const matches = [rack('Lab', [device('Monitor', 'Already included')]), device('Mouse')]
+  const matches = [{ ...rack('Lab', [device('Monitor')]), included: true }, device('Mouse')]
   await withMountedRoot(browse, async ({ host, rerender }) => {
     const { item, button, selection, checked } = controls(host)
     await actClick(button('Select Lab'))
     await rerender(<Inventory selectionMode="nodes" nodes={matches} filterKey="mo" />)
     assert.ok(!item('Lab').querySelector('[role="checkbox"]'))
-    assert.ok(button('Monitor').disabled)
+    assert.ok(button('Monitor').disabled && checked('Monitor') === 'true')
     await actClick(button('Mouse'))
     assert.equal(selection(), 'Lab,Mouse')
     await rerender(browse)

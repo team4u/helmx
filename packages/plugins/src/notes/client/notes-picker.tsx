@@ -87,17 +87,16 @@ function Vault({
 
   const invalid = t('Invalid reference path', '路径无法引用')
   const reason = disabledReason || t('Unavailable', '不可选')
-  const included = t('Already included', '已包含')
   const whole = selected.some(c => 'kind' in c && !c.folder)
   const searchSelection = matches ? selected : undefined
   const blocked = useMemo(() => {
-    const folders = new Map<string, string>()
+    const folders = new Map<string, 'selected' | 'saved'>()
     // The vault header sits outside TreeSelect. Search also omits all folder values.
-    if (whole) folders.set('', included)
-    for (const c of searchSelection ?? []) if ('kind' in c) folders.set(c.folder, included)
-    for (const c of disabledScopes ?? []) if (inVault(c, vault)) folders.set(c.folder, reason)
+    if (whole) folders.set('', 'selected')
+    for (const c of searchSelection ?? []) if ('kind' in c) folders.set(c.folder, 'selected')
+    for (const c of disabledScopes ?? []) if (inVault(c, vault)) folders.set(c.folder, 'saved')
     return folders
-  }, [whole, searchSelection, included, disabledScopes, vault, reason])
+  }, [whole, searchSelection, disabledScopes, vault])
   const branches = useMemo(() => index.data && matches?.size !== 0 ? noteBranches(vault, index.data.tree, {
     disabled, disabledReason: reason, invalid, vaultLabel, initialPath, matches, includeScopes, blockedFolders: blocked,
   }) : [], [vault, index.data, disabled, reason, invalid, vaultLabel, initialPath, matches, includeScopes, blocked])

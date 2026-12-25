@@ -8,3 +8,6 @@
 .notes-picker-vault { display: flex; align-items: center; min-height: var(--control-h-md); padding-inline-end: 8px; gap: 6px; font-size: var(--control-font-sm); }
 .notes-picker-vault .notes-picker-folder { flex: 1; min-width: 0; justify-content: flex-start; }
 .notes-picker-contents { padding-inline-start: 16px; }
+@media (max-width: 680px) {
+  .notes-picker-tree { height: clamp(160px, 100dvh - 380px, 58dvh); }
+}

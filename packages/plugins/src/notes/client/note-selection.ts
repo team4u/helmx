@@ -66,20 +66,21 @@ export function scopeChoice(vault: NotesVaultInfo, vaultLabel: string, folder: s
 // Derive whole-note links from the vault target. Search targets can point at a specific line and revision.
 export function noteBranches(vault: NotesVaultInfo, nodes: NoteTreeNode[], options: {
   disabled: ReadonlySet<string>; disabledReason: string; invalid: string; vaultLabel: string; initialPath?: string; matches?: ReadonlySet<string>
-  includeScopes: boolean; blockedFolders: ReadonlyMap<string, string>
-}, inheritedReason = options.blockedFolders.get('')): TreeSelectNode<NoteSelection>[] {
+  includeScopes: boolean; blockedFolders: ReadonlyMap<string, 'selected' | 'saved'>
+}, inherited = options.blockedFolders.get('')): TreeSelectNode<NoteSelection>[] {
   const { disabled, disabledReason, invalid, vaultLabel, initialPath, matches, includeScopes, blockedFolders } = options
   const branches: TreeSelectNode<NoteSelection>[] = []
   for (const node of nodes) {
     const { path } = node
     const title = `${vaultLabel} · ${path}`
     if (node.kind === 'dir') {
-      const reason = inheritedReason ?? blockedFolders.get(path)
-      const children = noteBranches(vault, node.children ?? [], options, reason)
+      const state = inherited ?? blockedFolders.get(path)
+      const children = noteBranches(vault, node.children ?? [], options, state)
       const selectable = includeScopes && !matches
       if (children.length || selectable) branches.push({
         id: path, label: node.name, title, icon: 'folder', children, defaultExpanded: initialPath?.startsWith(`${path}/`),
-        ...(selectable ? { value: scopeChoice(vault, vaultLabel, path), disabledReason: reason } : {}),
+        included: state === 'selected', disabledReason: state === 'saved' ? disabledReason : undefined,
+        ...(selectable ? { value: scopeChoice(vault, vaultLabel, path) } : {}),
       })
       continue
     }
@@ -94,7 +95,8 @@ export function noteBranches(vault: NotesVaultInfo, nodes: NoteTreeNode[], optio
     branches.push({
       label, title, icon: 'file-text', value: { reference, nodeId: vault.nodeId, vaultPath: vault.path },
       detail: label !== file && label !== file.replace(/\.md$/i, '') ? file : undefined,
-      disabledReason: inheritedReason ?? (disabled.has(id) ? disabledReason : invalidPath ? invalid : undefined),
+      included: inherited === 'selected',
+      disabledReason: inherited === 'saved' || disabled.has(id) ? disabledReason : invalidPath ? invalid : undefined,
     })
   }
   return branches
