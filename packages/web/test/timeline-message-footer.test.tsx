@@ -9,7 +9,7 @@ import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { serverNow } from '../src/lib/server-clock.js'
 import { actClick, actEvent, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
-import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
+import { actPointerDown, clickMenuItem, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -84,7 +84,7 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
       await openMore(footer)
       assert.equal(document.body.querySelector('[role="menu"] .helmx-dropdown-label')?.textContent, 'Sent at 2026-11-10 14:28:30')
       assert.deepEqual(menuLabels(), ['Copy message', 'Edit and resend', 'Fork a new conversation from this message'])
-      await actClick(getByRole(document.body, 'menuitem', { name: 'Copy message', exact: true })); await flushMacrotask(0)
+      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy message', exact: true })); await flushMacrotask(0)
       assert.equal(copied.at(-1), '请检查 staged diff')
       assert.ok(store.getNotices().some((n) => n.title === 'Copied'))
 
@@ -160,7 +160,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
       // History menu: copy reply + fork, no regenerate.
       await openMore(firstFooter)
       assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
-      await actClick(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
+      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
       assert.equal(copied.at(-1), '第一答')
     })
 
@@ -177,7 +177,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
         const history = turnBlocks(host)[0]!.querySelector<HTMLElement>('.msg-ai-footer')!
         await openMore(history)
         assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
-        await actClick(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
+        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
         assert.equal(copied.at(-1), '最终结论')
       })
     })

@@ -7,7 +7,7 @@ import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
-import { actPointerDown, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
+import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
@@ -292,7 +292,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   assert.deepEqual(queryAllByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' }).map((el) => el.textContent?.replace(/Ctrl\+\/$|⌘\/$/, '').trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
   assert.match(document.querySelector('.rail-tools-menu kbd')?.textContent ?? '', /^(Ctrl\+|⌘)\/$/)
   assert.ok(document.body.querySelector('.appearance-preferences-popover') === null)
-  await actClick(getByRole(document.body, 'menuitem', { name: 'Preferences', selector: '.rail-tools-menu [role="menuitem"]' })); await flushMicrotasks()
+  await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Preferences', selector: '.rail-tools-menu [role="menuitem"]' })); await flushMicrotasks()
   await waitForCondition(() => document.body.querySelector('.appearance-preferences-popover') !== null && document.body.querySelector('.rail-tools-menu') === null)
   const zhTab = getByRole(document.body, 'tab', { name: '简体中文', exact: true, selector: '.appearance-preferences-popover [role="tab"]' })
   await act(async () => {
@@ -309,7 +309,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await actPointerDown(moreBtn); await actClick(moreBtn)
   await findByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' })
   assert.deepEqual(queryAllByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' }).map((el) => el.textContent?.replace(/^全部快捷键.*$/, 'All shortcuts').trim()), ['All shortcuts', '偏好设置', '版本与更新'])
-  await actClick(getByRole(document.body, 'menuitem', { name: '全部快捷键', selector: '.rail-tools-menu [role="menuitem"]' })); await flushMicrotasks()
+  await clickMenuItem(getByRole(document.body, 'menuitem', { name: '全部快捷键', selector: '.rail-tools-menu [role="menuitem"]' })); await flushMicrotasks()
   // 菜单项选中后 Radix 在卸载定时器里触发 onCloseAutoFocus，待开浮层在那之后才提交。
   await waitForCondition(() => store.getActiveModal()?.kind === 'shortcuts')
   await act(async () => store.actions.setActiveModal(null))

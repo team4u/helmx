@@ -5,6 +5,7 @@ import { test, vi } from 'vitest'
 import type { PluginUiContribution } from '@helmx/protocol/browser'
 import type { RightStageFrame } from '../src/lib/right-stage-model.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks, mockMatchMedia, mustQuery, waitForCondition } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -117,16 +118,16 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
         await act(async () => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 15, clientY: 15 })) })
       }
       await openTabContext(tab(2))
-      await actClick(menuItem('Add to tab group…'))
+      await clickMenuItem(menuItem('Add to tab group…'))
       assert.deepEqual(actions.join.mock.calls, [[conversation(2), 'c/2']])
       await openTabContext(tab(2))
       const windowActions = [...document.querySelectorAll('[role="menuitem"]')]
         .map((item) => item.textContent?.trim()).filter((label) => label?.startsWith('Open in ') && label.endsWith('window'))
       assert.deepEqual(windowActions, ['Open in floating window'])
-      await actClick(menuItem('Open in floating window'))
+      await clickMenuItem(menuItem('Open in floating window'))
       assert.deepEqual(actions.float.mock.calls, [[conversation(2)]])
       await openTabContext(tab(2))
-      await actClick(menuItem('Tile with other tabs…'))
+      await clickMenuItem(menuItem('Tile with other tabs…'))
       assert.deepEqual(actions.selectTabs.mock.calls, [[[conversation(2)], 'tiled']])
 
       await actClick(mustQuery(container, '[data-testid="workspace-tab-split-expand-btn"]'))
@@ -147,7 +148,7 @@ test('desktop modifier toggles preserve activation and tab menus dispatch group 
       assert.ok(!container.querySelector('[data-batch-selected]'))
       await openTabContext(groupTab)
       assert.ok(![...document.querySelectorAll('[role="menuitem"]')].some((item) => /Move to right panel/.test(item.textContent ?? '')))
-      await actClick(menuItem('Add members…'))
+      await clickMenuItem(menuItem('Add members…'))
       assert.deepEqual(actions.pick.mock.calls.at(-1), [[], 'existing'])
 
       await rerender(<WorkspaceTabBar />)
@@ -194,7 +195,7 @@ test('canceling a preselected picker returns to the same task view and preserves
       const search = mustQuery<HTMLInputElement>(taskView, '.task-toolbar input')
       await actType(search, 'Topic')
       await openMenu(mustQuery(taskView, '.task-tabs-menu'))
-      await actClick(menuItem('Tile multiple tabs…'))
+      await clickMenuItem(menuItem('Tile multiple tabs…'))
       await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 2)
       await actClick(buttonByText(document, 'Cancel'))
       await waitForCondition(() => document.querySelectorAll('[role="dialog"]').length === 1)
@@ -221,7 +222,7 @@ test('the opener adds content and the desktop panel menu converts the active pai
       await act(async () => { store.actions.openFilePreview({ conversationId: 1, path: file.path, startLine: file.startLine, mode: 'pinned' }) })
       await rerender(<PaneActionsContext.Provider value={actions}><RightStageShell inline activeConversationId={1} renderTargetPane={() => null} /></PaneActionsContext.Provider>)
       await openMenu(mustQuery(document, '.right-stage-tab-bar .helmx-tab-strip-menu-btn'))
-      await actClick(menuItem('Convert to a tiled tab group'))
+      await clickMenuItem(menuItem('Convert to a tiled tab group'))
       assert.deepEqual(actions.create.mock.calls, [[[conversation(1), file]]])
 
       await rerender(<PaneActionsContext.Provider value={actions}><OmniboxModal initialScope="commands" onClose={onClose} /></PaneActionsContext.Provider>)

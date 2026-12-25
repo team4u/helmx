@@ -10,7 +10,7 @@ import { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
 import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
-import { getByRole, getByText, queryAllByRole } from './helpers/dom-interactions.js'
+import { clickMenuItem, getByRole, getByText, queryAllByRole } from './helpers/dom-interactions.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/fixtures.js'
 import { conversationsApi, assetsApi } from '../src/lib/api.js'
@@ -318,7 +318,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actKey(ta, 'Escape')
       await act(async () => { setComposerText(ta, 'existing draft'); setComposerSelection(ta, 15) })
       await openPlusMenu()
-      await actClick(document.body.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]'))
+      await clickMenuItem(document.body.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]'))
       await flushMacrotask(0)
       assert.equal(readComposerText(ta), 'existing draft /')
       await actKey(ta, 'Escape')
@@ -638,7 +638,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     spyOpen(sEmpty)
     await mountComposer(sEmpty, emptyConv)
     await openPlusMenu()
-    await actClick(getByRole(document.body, 'menuitem', { name: '管理提示模板' }))
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: '管理提示模板' }))
     await flushMacrotask(0)
     assert.deepEqual(opened[1], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
     mounted!.unmount()
@@ -648,7 +648,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     spyOpen(standbyEmpty)
     await mountStandby(standbyEmpty, 'empty-prof')
     await openPlusMenu()
-    await actClick(getByRole(document.body, 'menuitem', { name: 'Manage prompt templates' }))
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Manage prompt templates' }))
     await flushMacrotask(0)
     assert.deepEqual(opened[2], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
     mounted!.unmount()
