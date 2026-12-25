@@ -568,11 +568,56 @@ test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内�
   assert.ok(container.querySelector('.batch-bar') === null)
 })
 
-test('编译产物：CSS 被作用域化且含窄屏容器查询', () => {
-  assert.ok(typeof css === 'string' && css.length > 0, 'table.css 被编译进产物')
-  assert.match(css, /@container \(max-width: 680px\)/)
-  assert.match(css, /data-plugin-id="builtin:json-render"/)
-  assert.match(css, /@media \(hover: hover\)/)
+test('窄容器：表头控件和筛选面板在堆叠布局仍可见，切换宽度保留草稿与选择', (t) => {
+  const { container, root } = mount(t)
+  container.dataset.pluginId = 'builtin:json-render'
+  root.render({
+    component: 'Table', rows, columns, selectable: true, pagination: { pageSize: 2 },
+    expandable: true, exportable: ['csv'], summary: [{ key: 'cost', agg: 'sum' }],
+  }, makeCtx())
+  // happy-dom 不计算容器尺寸或级联层。直接应用编译产物中命中的规则，保留选择器和优先级。
+  assert.ok(css)
+  const style = document.createElement('style')
+  document.head.appendChild(style)
+  t.onTestFinished(() => style.remove())
+  const wide = css.replace('@layer plugin-ui', '@media all')
+  style.textContent = wide.replaceAll('@container (max-width: 680px)', '@media all')
+  const button = (name: string) => {
+    const el = findButton(container, name)
+    assert.ok(el && el.checkVisibility(), name)
+    return el
+  }
+  const selectAll = button('Select all rows on this page')
+  const label = container.querySelector('thead label')!
+  assert.ok(label.checkVisibility() && label.getAttribute('for') === selectAll.id)
+  assert.ok(container.querySelectorAll('thead button').length === 8)
+  for (const column of columns) {
+    if (column.sortable) button(`Sort by ${column.label}`)
+    if (column.filterable) button(`Filter ${column.label}`)
+  }
+  assert.ok(container.querySelector('tfoot [data-label="Cost"]')?.checkVisibility())
+  assert.ok(button('Export').getAttribute('aria-label') === 'Export')
+  click(button('Next page'))
+  click(button('Sort by Cost'))
+  click(selectAll)
+  assert.ok(container.querySelector('tbody tr')?.getAttribute('data-row-key') === 'h')
+  const filter = button('Filter Cost')
+  click(filter)
+  const panel = container.querySelector('.jr-filter-panel')!
+  assert.ok(panel.checkVisibility() && document.activeElement === panel)
+  assert.ok(filter.getAttribute('aria-expanded') === 'true')
+  const input = panel.querySelector('input')!
+  setInput(input, '100')
+  style.textContent = wide
+  assert.ok(!label.checkVisibility() && button('Filter Cost') === filter)
+  assert.ok(input.isConnected && input.value === '100' && selectAll.getAttribute('aria-checked') === 'true')
+  click(button('Apply'))
+  assert.ok(document.activeElement === filter && filter.getAttribute('aria-expanded') === 'false')
+  assert.ok(filter.getAttribute('aria-pressed') === 'true' && selectAll.getAttribute('aria-checked') === 'false')
+  assert.ok(container.querySelector('tbody tr')?.getAttribute('data-row-key') === 'b')
+  click(filter)
+  React.act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  assert.ok(document.activeElement === filter && filter.getAttribute('aria-pressed') === 'true')
 })
 
 test('zh-CN：工具栏、筛选、批量、空态文案切换', (t) => {

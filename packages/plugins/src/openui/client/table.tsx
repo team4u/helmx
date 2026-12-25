@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, BatchBar, Button, Callout, Checkbox, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard,
+  Badge, BatchBar, Button, Callout, Checkbox, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard, isImeComposingEvent,
   type BadgeTone,
 } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
@@ -96,29 +96,31 @@ function LimitNotices({ notices }: { notices: TableLimitsNotice[] }): ReactNode 
 }
 
 /** Sortable / filterable column header button with `aria-sort` driven from the table context. */
-function HeaderCell({ column, label, sort, onSort, filterActive, onOpenFilter, align, filterLabel }: {
-  column: ColumnSpec; label: string; filterLabel: string
+function HeaderCell({ column, ctx, sort, onSort, filterActive, filterOpen, onOpenFilter }: {
+  column: ColumnSpec; ctx: SpecRenderContext
   sort: { key: string; order: SortOrder } | null
   onSort: (() => void) | null
   filterActive: boolean
-  onOpenFilter: (() => void) | null
-  align: ColumnSpec['align']
+  filterOpen: boolean
+  onOpenFilter: ((trigger: HTMLButtonElement) => void) | null
 }): ReactNode {
-  const sorted = sort !== null && sort.key === column.key
-  const icon = sorted ? (sort!.order === 'asc' ? 'chevron-up' : 'chevron-down') : 'chevrons-up-down'
+  const { label } = column
+  const order = sort?.key === column.key ? sort.order : null
+  const icon = order === 'asc' ? 'chevron-up' : order === 'desc' ? 'chevron-down' : 'chevrons-up-down'
+  const sortLabel = `${tc(ctx, 'sortBy')} ${label}`
   return (
-    <th scope="col" aria-sort={sorted ? (sort!.order === 'asc' ? 'ascending' : 'descending') : undefined} style={column.width ? { width: column.width } : undefined}>
-      <span className={`jr-th-inner jr-align-${align}`}>
+    <th scope="col" aria-sort={order === 'asc' ? 'ascending' : order === 'desc' ? 'descending' : undefined} style={column.width ? { width: column.width } : undefined}>
+      <span className={`jr-th-inner jr-align-${column.align}`}>
         {onSort ? (
-          <button type="button" className="jr-th-btn" onClick={onSort} title={sorted ? undefined : undefined}>
+          <Button size="sm" variant="ghost" className="jr-th-btn" onClick={onSort} aria-label={sortLabel} title={sortLabel}>
             <span>{label}</span>
-            <HelmxIcon name={icon} size={11} className={sorted ? 'jr-th-icon jr-th-icon-active' : 'jr-th-icon'} />
-          </button>
+            <HelmxIcon name={icon} size={13} className="jr-th-icon" />
+          </Button>
         ) : <span>{label}</span>}
         {onOpenFilter && (
           <IconButton
-            size="xs" variant="ghost" icon="list-filter" className={filterActive ? 'jr-th-filter jr-th-filter-active' : 'jr-th-filter'}
-            label={`${filterLabel} ${label}`} aria-pressed={filterActive} onClick={onOpenFilter}
+            size="sm" icon="list-filter" className="jr-th-filter" active={filterActive}
+            label={`${tc(ctx, 'filterLabel')} ${label}`} aria-expanded={filterOpen} onClick={(e) => onOpenFilter(e.currentTarget)}
           />
         )}
       </span>
@@ -126,12 +128,15 @@ function HeaderCell({ column, label, sort, onSort, filterActive, onOpenFilter, a
   )
 }
 
-/** Column filter popover body: enum checklist, numeric range or date range (local draft applied on confirm). */
-function FilterPanel({ column, rows, initial, locale, onApply, onClear }: {
+/** Inline column filter: enum checklist, numeric range or date range (local draft applied on confirm). */
+function FilterPanel({ column, rows, initial, locale, onApply }: {
   column: ColumnSpec; rows: Row[]; initial: ColumnFilter | undefined; locale: 'en' | 'zh-CN'
-  onApply: (filter: ColumnFilter | null) => void; onClear: () => void
+  onApply: (filter: ColumnFilter | null) => void
 }): ReactNode {
   const copyCtx = { locale } as SpecRenderContext
+  // The inline panel may be many wrapped header lines away from its trigger.
+  const panel = useRef<HTMLDivElement>(null)
+  useEffect(() => { panel.current?.focus() }, [])
   const numeric = column.format !== 'text' && column.format !== 'date'
   const date = column.format === 'date'
   const enumInfo = useMemo(() => (!numeric && !date ? enumValues(rows, column.key, column.format) : { values: [], truncated: false }), [rows, column, numeric, date])
@@ -151,7 +156,8 @@ function FilterPanel({ column, rows, initial, locale, onApply, onClear }: {
     else onApply({ op: 'eq', value: { from: fromRaw.trim() === '' ? undefined : fromRaw.trim(), to: toRaw.trim() === '' ? undefined : toRaw.trim() } })
   }
   return (
-    <div className="jr-filter-panel" role="group" aria-label={`${tc(copyCtx, 'filterLabel')} ${column.label}`}>
+    <div ref={panel} tabIndex={-1} className="jr-filter-panel" role="group" aria-label={`${tc(copyCtx, 'filterLabel')} ${column.label}`}>
+      <span className="jr-filter-title">{tc(copyCtx, 'filterLabel')} · {column.label}</span>
       {!numeric && !date && (
         enumInfo.values.length === 0 ? <div className="jr-muted">{tc(copyCtx, 'filterNoOptions')}</div> : (
           <div className="jr-filter-options">
@@ -172,17 +178,16 @@ function FilterPanel({ column, rows, initial, locale, onApply, onClear }: {
         </div>
       )}
       {date && (
-        <div className="jr-filter-range">
-          <Input size="sm" type="date" aria-label={tc(copyCtx, 'filterFrom')} value={fromRaw} onChange={(e) => setFromRaw(e.target.value)} />
-          <span className="jr-muted">–</span>
-          <Input size="sm" type="date" aria-label={tc(copyCtx, 'filterTo')} value={toRaw} onChange={(e) => setToRaw(e.target.value)} />
+        <div className="jr-filter-range jr-filter-dates">
+          <label>{tc(copyCtx, 'filterFrom')}<Input size="sm" type="date" value={fromRaw} onChange={(e) => setFromRaw(e.target.value)} /></label>
+          <label>{tc(copyCtx, 'filterTo')}<Input size="sm" type="date" value={toRaw} onChange={(e) => setToRaw(e.target.value)} /></label>
         </div>
       )}
       {enumInfo.truncated && <div className="jr-muted jr-filter-hint">{tc(copyCtx, 'filterTooMany')}</div>}
       {invalidNumber && <div className="jr-filter-error" role="alert">{tc(copyCtx, 'filterInvalidNumber')}</div>}
       {invalidDate && <div className="jr-filter-error" role="alert">{tc(copyCtx, 'filterInvalidDate')}</div>}
       <div className="jr-filter-actions">
-        <Button size="sm" variant="ghost" onClick={() => { setChecked(new Set()); setMinRaw(''); setMaxRaw(''); setFromRaw(''); setToRaw(''); onClear() }}>{tc(copyCtx, 'filterClear')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => onApply(null)}>{tc(copyCtx, 'filterClear')}</Button>
         <Button size="sm" variant="secondary" disabled={invalidNumber || invalidDate || empty} onClick={apply}>{tc(copyCtx, 'filterApply')}</Button>
       </div>
     </div>
@@ -338,6 +343,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     return new Set()
   })
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const filterTrigger = useRef<HTMLButtonElement>(null)
   const [filterColumnKey, setFilterColumnKey] = useState<string | null>(null)
   const [feedbackEpoch, setFeedbackEpoch] = useState(0)
   // Danger gating for row/batch actions reuses the controls' `resolveDangerConfirm` model and ConfirmDialog copy,
@@ -474,12 +480,17 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   }, [dispatchLocal, externalFilter, tableId])
 
   const onSearchChange = (value: string): void => { setSearch(value); setPage(1); emitFilterChange(value, columnFilters) }
-  const applyColumnFilter = (key: string, filter: ColumnFilter | null): void => {
-    setColumnFilters((prev) => { const n = new Map(prev); if (filter) n.set(key, filter); else n.delete(key); return n })
-    setPage(1)
+  const filterColumn = readOnly ? undefined : columns.find((c) => c.key === filterColumnKey && c.filterable)
+  const closeFilter = (): void => {
     setFilterColumnKey(null)
+    filterTrigger.current?.focus()
+  }
+  const applyColumnFilter = (key: string, filter: ColumnFilter | null): void => {
     const next = new Map(columnFilters)
     if (filter) next.set(key, filter); else next.delete(key)
+    setColumnFilters(next)
+    setPage(1)
+    closeFilter()
     emitFilterChange(search, next)
   }
 
@@ -528,8 +539,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   // ---- render ----
   const colSpan = Math.max(1, columns.length + (selectable ? 1 : 0) + (expandable ? 1 : 0) + (rowActions.length > 0 ? 1 : 0))
   const tableLabel = propStr(node, ctx, 'title') || undefined
-  // Read-only preview: the table stays fully browsable (sort/paginate/expansion of already-rendered rows are not
-  // mutations) but every control that dispatches, exports or edits selection is disabled or hidden.
+  // Read-only previews keep the rows visible and suppress interactions.
+  const exportLabel = tc(copyCtx, 'export')
   const showToolbar = searchable || (exportFormats.length > 0 && !readOnly)
   const activeFilterCount = columnFilters.size + (externalFilter && externalFilter.value !== externalFilter.allValue && externalFilter.value !== null && externalFilter.value !== undefined && !(typeof externalFilter.value === 'string' && (externalFilter.value === '*' || externalFilter.value.toLowerCase() === 'all')) ? 1 : 0)
   const summaryLabelCell = columns[0]?.key
@@ -560,14 +571,14 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
           {exportOptions.length > 0 && !readOnly && (
             <span className="jr-toolbar-actions">
               {exportOptions.length === 1 ? (
-                <Button size="sm" variant="secondary" icon="download" pending={exportPending} onClick={() => void copyExport(exportOptions[0]!.format)}>
-                  <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
+                <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending} onClick={() => void copyExport(exportOptions[0]!.format)}>
+                  <span className="pane-action-label">{exportLabel}</span>
                 </Button>
               ) : (
                 <DropdownMenuRoot>
                   <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="secondary" icon="download" pending={exportPending}>
-                      <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
+                    <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending}>
+                      <span className="pane-action-label">{exportLabel}</span>
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" portalled>
@@ -587,33 +598,39 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
         <div className="helmx-table-wrap jr-table-scroll">
           <table className="helmx-table jr-table" aria-label={tableLabel} aria-busy={loading || undefined}>
             <thead>
-              <tr>
+              <tr className="jr-head-row">
                 {selectable && (
                   <th scope="col" className="jr-table-select-col">
                     <Checkbox
                       checked={allVisibleSelected} indeterminate={!allVisibleSelected && someVisibleSelected} disabled={readOnly || visibleKeys.length === 0}
-                      aria-label={tc(copyCtx, 'selectAll')} onChange={toggleAllVisible}
+                      label={tc(copyCtx, 'selectAll')} onChange={toggleAllVisible}
                     />
                   </th>
                 )}
                 {columns.map((column) => (
                   <HeaderCell
-                    key={column.key} column={column} label={column.label} align={column.align} filterLabel={tc(copyCtx, 'filterLabel')}
+                    key={column.key} column={column} ctx={copyCtx}
                     sort={sort} onSort={readOnly || !(column.sortable || tableSortable) ? null : () => toggleSort(column.key)}
-                    filterActive={columnFilters.has(column.key)} onOpenFilter={readOnly || !column.filterable ? null : () => setFilterColumnKey((k) => (k === column.key ? null : column.key))}
+                    filterActive={columnFilters.has(column.key)} filterOpen={filterColumn === column}
+                    onOpenFilter={readOnly || !column.filterable ? null : (trigger) => {
+                      filterTrigger.current = trigger
+                      setFilterColumnKey((k) => (k === column.key ? null : column.key))
+                    }}
                   />
                 ))}
                 {expandable && <th scope="col" className="jr-table-expand-col"><span className="helmx-sr-only">{tc(copyCtx, 'details')}</span></th>}
                 {rowActions.length > 0 && <th scope="col" className="jr-table-actions-col">{tc(copyCtx, 'actions')}</th>}
               </tr>
-              {filterColumnKey !== null && columns.some((c) => c.key === filterColumnKey) && (
-                <tr className="jr-filter-row">
+              {filterColumn && (
+                <tr className="jr-filter-row" onKeyDown={(e) => {
+                  if (e.key !== 'Escape' || e.defaultPrevented || isImeComposingEvent(e)) return
+                  e.preventDefault()
+                  closeFilter()
+                }}>
                   <th scope="col" colSpan={colSpan}>
                     <FilterPanel
-                      key={filterColumnKey}
-                      column={columns.find((c) => c.key === filterColumnKey)!} rows={rows} locale={locale}
-                      initial={columnFilters.get(filterColumnKey)}
-                      onApply={(f) => applyColumnFilter(filterColumnKey, f)} onClear={() => applyColumnFilter(filterColumnKey, null)}
+                      key={filterColumn.key} column={filterColumn} rows={rows} locale={locale}
+                      initial={columnFilters.get(filterColumn.key)} onApply={(f) => applyColumnFilter(filterColumn.key, f)}
                     />
                   </th>
                 </tr>
@@ -650,7 +667,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                       {expandable && (
                         <td className="jr-table-expand-col">
                           <IconButton
-                            size="xs" variant="ghost" icon={isExpanded ? 'chevron-down' : 'chevron-right'} disabled={readOnly}
+                            size="sm" variant="ghost" icon={isExpanded ? 'chevron-down' : 'chevron-right'} disabled={readOnly}
                             label={isExpanded ? tc(copyCtx, 'collapseRow') : tc(copyCtx, 'expandRow')} aria-expanded={isExpanded}
                             onClick={() => setExpanded((prev) => toggleSelection(prev, key))}
                           />
@@ -707,7 +724,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                     const cell = summaryByColumn.get(column.key)
                     const aggLabel = tc(copyCtx, cell?.kind === 'avg' ? 'aggAvg' : cell?.kind === 'count' ? 'aggCount' : cell?.kind === 'min' ? 'aggMin' : cell?.kind === 'max' ? 'aggMax' : 'aggSum')
                     return (
-                      <td key={column.key} className={`jr-align-${column.align}`}>
+                      <td key={column.key} className={`jr-align-${column.align}`} data-label={cell ? column.label : undefined}>
                         {cell ? (
                           <span className="jr-summary-cell">
                             <span className="jr-muted jr-summary-label">{cell.label || aggLabel}</span>
@@ -772,9 +789,11 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
             options={pagination.pageSizeOptions.map((n) => ({ label: String(n), value: String(n) }))}
             onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n)) { setPageSize(n); setPage(1) } }}
           />
-          <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(copyCtx, 'previousPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
-          <span className="tabular-nums" aria-live="polite">{fill(tc(copyCtx, 'pageLabel'), { page: paged!.page, count: paged!.pageCount })}</span>
-          <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(copyCtx, 'nextPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />
+          <span className="jr-page-controls">
+            <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(copyCtx, 'previousPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
+            <span className="tabular-nums" aria-live="polite">{fill(tc(copyCtx, 'pageLabel'), { page: paged!.page, count: paged!.pageCount })}</span>
+            <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(copyCtx, 'nextPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />
+          </span>
         </div>
       )}
     </div>
