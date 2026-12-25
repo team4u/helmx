@@ -819,6 +819,29 @@ describe('timeline-workbench-ux', () => {
     })
   })
 
+  test('收起保留工作台面板及参数，点叉关闭最后面板后工作台默认打开产物', async () => {
+    const conv = makeConv(1)
+    const store = makeTestStore({
+      conversations: [conv], conversationDetails: detailsMap([conv]), plugins: [makePlugin({ id: 'sample' })],
+      uiContributions: [{ pluginId: 'sample', surface: 'workbench.panel', spec: {
+        id: 'queue', label: 'Queue', order: 10, json: { root: 't', elements: { t: { type: 'Text', props: { text: 'Queue' } } } },
+      } }],
+    })
+    const frame = { kind: 'workbench' as const, conversationId: 1, tab: 'plugin:sample/queue', params: { item: '42' } }
+    store.actions.openRightWorkbench(frame)
+    const ui = mountNode()
+    await ui.render(store, <><ConversationPane conversationId={1}/><RightStageShell activeConversationId={1} inline renderTargetPane={() => null}/></>)
+    const trigger = ui.host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
+    await actClick(trigger)
+    assert.ok(store.getNavSlice().rightCollapsed)
+    await actClick(trigger)
+    assert.deepEqual(store.getLocationState().rightFrame, frame)
+    await actClick(ui.host.querySelector('.right-stage-tab-bar .helmx-tab-strip-close'))
+    assert.equal(store.getRightStage().tabs.length, 0)
+    await actClick(trigger)
+    assert.deepEqual(store.getRightStage().tabs, [{ kind: 'workbench', conversationId: 1, tab: 'artifacts' }])
+  })
+
   test('会话工作台从其他分屏页打开，第二次点击恢复原页，组内按钮只调用传入的回调', async () => {
     const convs = [makeConv(1), makeConv(2)]
     const store = makeTestStore({ conversations: convs, conversationDetails: detailsMap(convs) })

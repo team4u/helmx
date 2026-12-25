@@ -1,4 +1,5 @@
 import type { PluginClientNavigationPort, WorkbenchNavigation } from '@helmx/plugin-client'
+import { isPluginSummaryActive } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import {
   getComposerDirtySummary, isStandbyDraftDirty, standbyDraftKey, subscribeComposerDirty, subscribeStandbyDrafts,
@@ -12,6 +13,21 @@ import { isInlineRightStageViewport, matchesUiScope, RIGHT_STAGE_INLINE_MIN_WIDT
 import { subscribeMediaQuery } from './use-media-query.js'
 
 type BindNavigation = NonNullable<PluginClientNavigationPort['workbenchNavigation']>
+
+export function availableWorkbenchTabIds(store: HelmxExternalStore, conversationId: number): string[] {
+  const conversation = store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
+  const ids = [WORKBENCH_ARTIFACTS_TAB_ID]
+  if (!conversation) return ids
+  const { groupedUi, pluginById, live } = store.getState()
+  for (const panel of groupedUi.workbenchPanels) {
+    const plugin = pluginById.get(panel.pluginId)
+    if (!plugin || !isPluginSummaryActive(plugin)) continue
+    if (matchesUiScope(conversation, panel.spec.scope) && isWorkbenchPanelVisible(panel, conversationId, live.pluginDocs)) {
+      ids.push(`plugin:${panel.pluginId}/${panel.spec.id}`)
+    }
+  }
+  return ids
+}
 
 function rightStageDirty({ nav, rightTabMeta }: HelmxZustandState): boolean {
   const dirty = getComposerDirtySummary()
@@ -94,10 +110,7 @@ function workbenchSnapshot(store: HelmxExternalStore, { pluginId, tab, conversat
     const { strip } = store.getWorkspaceTabs()
     if (!conversation || isConversationArchived(conversation) || dirty.hasUnscopedDirty || dirty.conversationIds.includes(conversationId)
       || strip.tabs.some(item => item.key === strip.activeKey && item.dirty)) return false
-    if (tab !== WORKBENCH_ARTIFACTS_TAB_ID) {
-      const panel = store.getGroupedUi().workbenchPanels.find(p => `plugin:${p.pluginId}/${p.spec.id}` === tab)
-      if (!panel || !matchesUiScope(conversation, panel.spec.scope) || !isWorkbenchPanelVisible(panel, conversationId, store.getPluginDocsMap())) return false
-    }
+    if (!availableWorkbenchTabIds(store, conversationId).includes(tab)) return false
     store.actions.openRightWorkbench({ tab, conversationId, focus: false })
     return read().active
   }

@@ -21,6 +21,7 @@ import {
   bindRightWorkbenchFrames,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
+  findRightWorkbenchFrame,
   isDuplicateOfPrimaryTarget,
   normalizeRightFrameParams,
   normalizeWorkbenchTab,
@@ -39,6 +40,7 @@ import {
 import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SidebarSpace } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
+import { availableWorkbenchTabIds } from '../workbench-navigation.js'
 import type { NavSlice, StoreUpdater } from './types.js'
 import { rightStageNavPatch, type StoreWorkspaceTabsController } from './workspace-tabs-controller.js'
 import { applyUpdater, ESC_ABORT_NOTICE_ID } from './zustand-state.js'
@@ -244,13 +246,14 @@ export function createStoreNavActions(
       const active = nav.rightOpen ? activeRightStageFrame(nav.rightStage) : undefined
       const conversationId = opts?.conversationId ?? resolveRightWorkbenchConversationId(active, primaryId)
       if (conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return
-      const tab = normalizeWorkbenchTab(opts?.tab ?? activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab)
-      const stage = bindRightWorkbenchFrames(nav.rightStage, primaryId)
-      const baseFrame = { kind: 'workbench', conversationId, tab } as const
-      const existing = stage.tabs.find((frame) => rightStageFrameKey(frame) === rightStageFrameKey(baseFrame))
-      const params = opts?.params !== undefined ? normalizeRightFrameParams(opts.params) : existing?.kind === 'workbench' ? existing.params : undefined
-      const nextFrame = params !== undefined ? { ...baseFrame, params } : baseFrame
-      const nextParams = opts?.params !== undefined && params !== undefined ? { tab, conversationId, params: Object.freeze(params) } : null
+      // Restoring a short link must keep its original key and mounted editor.
+      const stage = opts?.tab === undefined ? nav.rightStage : bindRightWorkbenchFrames(nav.rightStage, primaryId)
+      const tab = normalizeWorkbenchTab(opts?.tab)
+      const candidates = opts?.tab === undefined ? availableWorkbenchTabIds(store, conversationId) : [tab]
+      const frame = findRightWorkbenchFrame(stage, conversationId, primaryId, candidates) ?? { kind: 'workbench', conversationId, tab }
+      const params = normalizeRightFrameParams(opts?.params)
+      const nextFrame = opts?.params === undefined ? frame : { ...frame, params }
+      const nextParams = params ? { tab: frame.tab, conversationId, params: Object.freeze(params) } : null
       const dismissPreview = isDocumentModal(nav.activeModal)
       if (dismissPreview) handOffDocument()
       if (addGroupPane(nextFrame)) {
@@ -261,7 +264,7 @@ export function createStoreNavActions(
         rightStage: tabs.openRightFrame(stage, nextFrame, 'pinned'),
         rightCollapsed: false,
         ...(opts?.focus !== false ? { focusedPanel: 'split' as const } : {}),
-        workbenchTab: tab,
+        workbenchTab: frame.tab,
         workbenchParams: nextParams,
         ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
         ...(dismissPreview ? { activeModal: null } : {}),
