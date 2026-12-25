@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import rawFs from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
+import * as io from '@helmx/env-io';
 import { UpgradeRejectedError } from '@helmx/env-io';
 import {
   checkNodeUpgrade,
@@ -16,24 +16,12 @@ import {
   resolveEffectiveNodeVersion,
   stageReleaseFromNpm,
   writeCurrentRelease,
-  type PreparedNodeReplacement,
-  type StagedNodeRelease,
 } from '../src/daemon/upgrader.js';
 import { detectNodeInstallMode } from '../src/service-entry.js';
 import { resolveDaemonLaunchTarget } from '../src/launcher.js';
 import { seedStagedRelease, withEnv } from './helpers/node-cli-helpers.js';
 
 const NODE_PKG = '@helmx/node';
-
-function makeReplacement(pid: number, opts?: { commitError?: Error; abortError?: Error }) {
-  const calls: string[] = [];
-  const replacement: PreparedNodeReplacement = {
-    pid,
-    async commit() { calls.push(`commit:${pid}`); if (opts?.commitError) throw opts.commitError; },
-    async abort() { calls.push(`abort:${pid}`); if (opts?.abortError) throw opts.abortError; },
-  };
-  return { replacement, calls };
-}
 
 async function fakeExtractor(stagingDir: string, version: string): Promise<Record<string, string>> {
   const rel = path.join('node_modules', ...NODE_PKG.split('/'));
@@ -112,22 +100,10 @@ test('resolveEffectiveNodeVersion and resolveDaemonLaunchTarget: release uses cu
   assert.equal(await resolveEffectiveNodeVersion(dir, 'source'), getNodeVersion());
 });
 
-test('canonical current.json: ENOENT->null, 0600 round-trip, idempotent delete, and strict corruption errors', async (t) => {
-  const dir = useTempDir(t, 'helmx-node-current-');
-  assert.equal(await readCurrentRelease(dir), null);
-  await writeCurrentRelease(dir, { version: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/a/dist/cli.js' } });
-  const cur = await readCurrentRelease(dir);
-  assert.deepEqual([cur?.version, cur?.entries['entryPath']], ['1.0.0', '/a/dist/cli.js']);
-  if (process.platform !== 'win32') assert.equal(rawFs.statSync(path.join(dir, 'current.json')).mode & 0o777, 0o600);
-  await deleteCurrentRelease(dir);
-  assert.equal(await readCurrentRelease(dir), null);
-  await deleteCurrentRelease(dir);
-
-  for (const [content, pat] of [['{ not json', /corrupt/], [JSON.stringify({ version: '1.0.0' }), /updatedAt/]] as const) {
-    await fs.writeFile(path.join(dir, 'current.json'), content, 'utf8');
-    await assert.rejects(() => readCurrentRelease(dir), pat);
-  }
-  await assert.rejects(() => writeCurrentRelease(dir, { version: '', updatedAt: 't', entries: { entryPath: 'x' } }), /version/);
+test('current.json uses the shared release record contract', () => {
+  assert.equal(readCurrentRelease, io.readCurrentRelease);
+  assert.equal(writeCurrentRelease, io.writeCurrentRelease);
+  assert.equal(deleteCurrentRelease, io.deleteCurrentRelease);
 });
 
 test('checkNodeUpgrade and HELMX_NPM_PACKAGE: registry query, mode version resolution, and custom package staging', async (t) => {
@@ -157,48 +133,48 @@ test('checkNodeUpgrade and HELMX_NPM_PACKAGE: registry query, mode version resol
   });
 });
 
-test('performNodeUpgrade: success delegates hooks, commit failure rolls back verbatim, error class identity', async (t) => {
+test.for(['success', 'rollback'])('performNodeUpgrade delegates replacement hooks and release state on %s', async (mode, t) => {
   const dir = useTempDir(t, 'helmx-node-upg-');
-  const draining: boolean[] = [], shutdownPids: number[] = [];
-  const { replacement, calls } = makeReplacement(4242);
-  const contexts: Array<{ attemptId: string; previousVersion: string; targetVersion: string }> = [];
-  const releases: StagedNodeRelease[] = [];
-
-  const result = await performNodeUpgrade(dir, {
-    targetVersion: '1.2.3', currentVersion: '1.0.0', stageExtractor: fakeExtractor,
-    prepareReplacement: async (rel, ctx) => { releases.push(rel); contexts.push(ctx); return replacement; },
-    setDraining: (v) => draining.push(v), getActiveExecCount: () => 0, onScheduleShutdown: (pid) => shutdownPids.push(pid),
-  });
-  assert.deepEqual(result, { ok: true, previousVersion: '1.0.0', targetVersion: '1.2.3', upgraded: true, pid: 4242 });
-  assert.deepEqual(calls, ['commit:4242']);
-  const stagedEntry = releases[0]?.entries['entryPath'];
-  assert.ok(stagedEntry && (await fs.access(stagedEntry).then(() => true, () => false)));
-  assert.ok(contexts[0]?.attemptId && contexts[0].previousVersion === '1.0.0' && contexts[0].targetVersion === '1.2.3');
-  assert.deepEqual([shutdownPids, draining], [[4242], [true]]);
-  const cur = await readCurrentRelease(dir);
-  assert.deepEqual([cur?.version, cur?.entries['entryPath'], await readBlockedRelease(dir)], ['1.2.3', stagedEntry, null]);
-
-  const dirFail = useTempDir(t, 'helmx-node-upg-fail-');
+  const rollback = mode === 'rollback';
+  const pid = rollback ? 321 : 4242;
+  const targetVersion = rollback ? '1.4.0' : '1.2.3';
   const original = { version: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/old/dist/cli.js' } };
-  await writeCurrentRelease(dirFail, original);
-  const failDrain: boolean[] = [];
-  const failRep = makeReplacement(321, { commitError: new Error('activate handshake timeout') });
-  await assert.rejects(
-    () => performNodeUpgrade(dirFail, {
-      targetVersion: '1.4.0', currentVersion: '1.0.0', stageExtractor: fakeExtractor,
-      prepareReplacement: async () => failRep.replacement,
-      setDraining: (v) => failDrain.push(v), getActiveExecCount: () => 0, onScheduleShutdown: () => {},
-    }),
-    /rolled back[\s\S]*activate handshake timeout/,
-  );
-  assert.deepEqual(failRep.calls, ['commit:321', 'abort:321']);
-  assert.deepEqual(await readCurrentRelease(dirFail), original);
-  assert.equal((await readBlockedRelease(dirFail))?.version, '1.4.0');
-  assert.deepEqual(failDrain, [true, false]);
-
-  await assert.rejects(
-    () => performNodeUpgrade(dirFail, { targetVersion: '0.9.0', currentVersion: '1.0.0', stageExtractor: fakeExtractor, prepareReplacement: async () => makeReplacement(1).replacement }),
-    UpgradeRejectedError,
-  );
-  await assert.rejects(() => stageReleaseFromNpm(dirFail, 'not-semver', { stageExtractor: fakeExtractor }), UpgradeRejectedError);
+  if (rollback) await writeCurrentRelease(dir, original);
+  const draining: boolean[] = [], shutdownPids: number[] = [], calls: string[] = [];
+  let entry: string | undefined;
+  const upgrade = performNodeUpgrade(dir, {
+    targetVersion, currentVersion: '1.0.0', stageExtractor: fakeExtractor,
+    prepareReplacement: async (release, context) => {
+      entry = release.entries['entryPath'];
+      assert.ok(context.attemptId);
+      assert.deepEqual([context.previousVersion, context.targetVersion], ['1.0.0', targetVersion]);
+      return {
+        pid,
+        async commit() {
+          calls.push('commit');
+          if (rollback) throw new Error('activate handshake timeout');
+        },
+        async abort() { calls.push('abort'); },
+      };
+    },
+    setDraining: (v) => draining.push(v), getActiveExecCount: () => 0, onScheduleShutdown: (p) => shutdownPids.push(p),
+  });
+  if (rollback) {
+    await assert.rejects(upgrade, /rolled back[\s\S]*activate handshake timeout/);
+    assert.deepEqual([calls, shutdownPids, draining], [['commit', 'abort'], [], [true, false]]);
+    assert.deepEqual(await readCurrentRelease(dir), original);
+    assert.equal((await readBlockedRelease(dir))?.version, targetVersion);
+    await assert.rejects(performNodeUpgrade(dir, {
+      targetVersion: '0.9.0', currentVersion: '1.0.0', stageExtractor: fakeExtractor,
+      prepareReplacement: async () => assert.fail('downgrade must reject before replacement'),
+    }), UpgradeRejectedError);
+    await assert.rejects(stageReleaseFromNpm(dir, 'not-semver', { stageExtractor: fakeExtractor }), UpgradeRejectedError);
+  } else {
+    assert.deepEqual(await upgrade, { ok: true, previousVersion: '1.0.0', targetVersion, upgraded: true, pid });
+    assert.deepEqual([calls, shutdownPids, draining], [['commit'], [pid], [true]]);
+    assert.ok(entry);
+    await fs.access(entry);
+    const cur = await readCurrentRelease(dir);
+    assert.deepEqual([cur?.version, cur?.entries['entryPath'], await readBlockedRelease(dir)], [targetVersion, entry, null]);
+  }
 });

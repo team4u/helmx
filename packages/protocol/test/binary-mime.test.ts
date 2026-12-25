@@ -21,7 +21,12 @@ test('sniffBinaryMime: magic-byte detection across images, RIFF, PDF, ISOBMFF, E
   const ebml = (tail: Uint8Array | string) => new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...(typeof tail === 'string' ? enc(tail) : tail)])
   const cases: ReadonlyArray<readonly [Uint8Array, string | undefined, string, boolean]> = [
     [u8(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00), 'bin', 'image/png', true],
+    [u8(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00), 'pic.bin', 'image/png', true],
     [u8(0xff, 0xd8, 0xff, 0xe0), undefined, 'image/jpeg', true],
+    [u8(0xff, 0xd8, 0xff, 0xe0), 'photo.jpg', 'image/jpeg', true],
+    [enc('GIF89a...'), 'anim.gif', 'image/gif', true],
+    [enc('RIFF1234WEBP....'), 'img.webp', 'image/webp', true],
+    [enc('%PDF-1.7\n'), 'doc.pdf', 'application/pdf', true],
     [enc('GIF87a\x01\x00'), 'anim.bin', 'image/gif', true],
     [enc('GIF89a\x01\x00'), 'anim.bin', 'image/gif', true],
     [enc('%PDF-1.7\n'), 'doc.bin', 'application/pdf', true],
@@ -67,6 +72,9 @@ test('sniffBinaryMime: active markup XSS defense, empty/unknown payloads, and ex
     [bom('  \n\t<SVG viewBox="0 0 1 1"/>'), 'spoof.jpg', 'image/svg+xml'],
     [enc('<?xml version="1.0"?><svg></svg>'), 'xml-svg.png', 'image/svg+xml'],
     [enc('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"><svg/>'), 'doctype-svg.png', 'image/svg+xml'],
+    [bom('<!DOCTYPE html><script>alert(1)</script>'), 'disguised.jpg', 'text/html'],
+    [enc('not-a-png'), 'fake.png', 'application/octet-stream'],
+    [enc('a,b\n1,2'), 'table.csv', 'text/csv'],
     [bom('<!DOCTYPE html><html></html>'), 'spoof.webp', 'text/html'],
     [enc('  <HTML><body>hi</body></html>'), 'spoof.gif', 'text/html'],
     [enc('<script>alert(1)</script>'), 'spoof.pdf', 'text/html'],
@@ -93,6 +101,10 @@ test('isInlineSafeMime & buildSafeContentDisposition: allowlist, escaping, fallb
   for (const mime of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'application/pdf', 'application/pdf; charset=binary', 'audio/mpeg', 'video/mp4']) assert.equal(isInlineSafeMime(mime), true, mime)
   for (const mime of ['image/svg+xml', 'image/heic', 'text/html', 'text/plain', 'application/xml', 'application/octet-stream', '']) assert.equal(isInlineSafeMime(mime), false, mime)
 
+  const header = buildSafeContentDisposition('报告 "final";\n.png', true)
+  assert.ok(header.startsWith('inline; filename=') && header.includes("filename*=UTF-8''"))
+  assert.equal(new Headers({ 'content-disposition': header }).get('content-disposition'), header)
+  assert.ok(buildSafeContentDisposition('evil.svg', false).startsWith('attachment; filename="evil.svg"'))
   const tricky = buildSafeContentDisposition('报告 "a\\b"; (v1)!*\'\r\n\x00\x7f.png', true)
   assert.equal(tricky, 'inline; filename="__ _a_b__ (v1)!*\'.png"; filename*=UTF-8\'\'%E6%8A%A5%E5%91%8A%20%22a%5Cb%22%3B%20%28v1%29%21%2A%27.png')
   assert.equal(new Headers({ 'content-disposition': tricky }).get('content-disposition'), tricky)

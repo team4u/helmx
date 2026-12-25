@@ -7,7 +7,6 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { HelmxError } from '@helmx/protocol'
 import { getJsonConfigGeneration, JsonConfigFile } from '@helmx/env-io'
 import { snapshotFiles, useTempDir } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
@@ -165,43 +164,30 @@ test('persist-before-commit, serialization, multi-instance in-lock merge, and mi
   assert.equal(a.tokens.digestOf('a-node'), sha256(rotA.token))
 })
 
-test('rename & retry windows: host close at temp close or EPERM backoff vetoes commit with zero disk/generation/memory change', async (t) => {
-  // 1. Temp-close veto on both issue and remove
-  const d1 = useTempDir(t, 'helmx-nt-rename-')
-  const seeded = await harness(d1).tokens.issueToken('seeded-node', (x) => x)
-  let closed = false
-  const h1 = harness(d1, { assertWritable: () => { if (closed) throw new HelmxError('runtime_closed', 'closing', 503) } })
-  await h1.tokens.load()
-  const canon1 = (await h1.config.getCanonicalPath()) ?? ''
-  const gen1 = getJsonConfigGeneration(canon1)
-  const openSpy = spyTempClose(() => { closed = true }, isAtomicWriteTemp)
-  const ren1 = spyConfigRename(join(d1, 'config.json'))
+test.for(['temp close', 'EPERM backoff'])('host close during %s vetoes token commit without disk/generation/memory changes', async (window, t) => {
+  const retry = window === 'EPERM backoff'
+  const dir = useTempDir(t, 'helmx-nt-rename-')
+  const seeded = await harness(dir).tokens.issueToken('seeded-node', (x) => x)
+  const guard = guardUntilHostCloses()
+  const { tokens, live, config } = harness(dir, guard.options)
+  await tokens.load()
+  const canonical = (await config.getCanonicalPath()) ?? ''
+  const generation = getJsonConfigGeneration(canonical)
+  const open = retry ? undefined : spyTempClose(guard.close, isAtomicWriteTemp)
+  const rename = spyConfigRename(join(dir, 'config.json'), retry ? () => { guard.close(); throw errnoError('EPERM') } : undefined)
   try {
-    const before = await snapshotFiles(d1)
-    await assert.rejects(() => h1.tokens.issueToken('late-node', () => new Error('no')), isHelmx('runtime_closed', 503))
-    assert.deepEqual([closed, ren1.attempts(), getJsonConfigGeneration(canon1), h1.tokens.has('late-node'), h1.live.size], [true, 0, gen1, false, 0])
-    assert.deepEqual(await snapshotFiles(d1), before)
+    const before = await snapshotFiles(dir)
+    const id = retry ? 'retry-node' : 'late-node'
+    await assert.rejects(() => tokens.issueToken(id, () => new Error('no')), isHelmx('runtime_closed', 503))
+    assert.equal(guard.closed(), true)
+    assert.deepEqual([rename.attempts(), getJsonConfigGeneration(canonical), tokens.has(id), live.size], [retry ? 1 : 0, generation, false, 0])
+    assert.deepEqual(await snapshotFiles(dir), before)
+    assert.deepEqual(await nodesOf(dir), { 'seeded-node': sha256(seeded.token) })
+    if (retry) return
 
-    closed = false
-    await assert.rejects(() => h1.tokens.removeToken('seeded-node', { beforeRelease: () => new Error('no'), afterRelease: () => new Error('no') }), isHelmx('runtime_closed', 503))
-    assert.deepEqual([ren1.attempts(), getJsonConfigGeneration(canon1), h1.tokens.digestOf('seeded-node')], [0, gen1, sha256(seeded.token)])
-    assert.deepEqual(await snapshotFiles(d1), before)
-  } finally { ren1.restore(); openSpy.mockRestore() }
-
-  // 2. EPERM backoff veto
-  const d2 = useTempDir(t, 'helmx-nt-retry-')
-  const seeded2 = await harness(d2).tokens.issueToken('seeded-node', (x) => x)
-  const g2 = guardUntilHostCloses()
-  const h2 = harness(d2, g2.options)
-  await h2.tokens.load()
-  const canon2 = (await h2.config.getCanonicalPath()) ?? ''
-  const gen2 = getJsonConfigGeneration(canon2)
-  const ren2 = spyConfigRename(join(d2, 'config.json'), () => { g2.close(); throw errnoError('EPERM') })
-  try {
-    const before2 = await snapshotFiles(d2)
-    await assert.rejects(() => h2.tokens.issueToken('retry-node', () => new Error('no')), isHelmx('runtime_closed', 503))
-    assert.deepEqual([ren2.attempts(), getJsonConfigGeneration(canon2), h2.tokens.has('retry-node'), h2.live.size], [1, gen2, false, 0])
-    assert.deepEqual(await snapshotFiles(d2), before2)
-    assert.deepEqual(await nodesOf(d2), { 'seeded-node': sha256(seeded2.token) })
-  } finally { ren2.restore() }
+    guard.reopen()
+    await assert.rejects(() => tokens.removeToken('seeded-node', NOOP_HOOKS), isHelmx('runtime_closed', 503))
+    assert.deepEqual([rename.attempts(), getJsonConfigGeneration(canonical), tokens.digestOf('seeded-node')], [0, generation, sha256(seeded.token)])
+    assert.deepEqual(await snapshotFiles(dir), before)
+  } finally { rename.restore(); open?.mockRestore() }
 })

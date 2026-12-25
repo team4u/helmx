@@ -13,13 +13,11 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, test, vi } from 'vitest'
 import { JsonConfigFile, readJsonFileOptional } from '@helmx/env-io'
-import { HelmxError } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
 import { sanitizedHostEnv, snapshotFiles, useTempDir } from '@helmx/test-kit/node'
-import { AccountService, type PlatformWriteOptions } from '../src/index.js'
+import { AccountService } from '../src/index.js'
 import {
   errnoError,
-  guardRejectingOnCall,
   guardUntilHostCloses,
   holdFileLocks,
   isHelmx,
@@ -260,30 +258,19 @@ test('conflict, corrupt lock, snapshot cache/invalidation, ABA guard, and missin
   assert.equal(await a5.verifyToken(tk5), true)
 })
 
-test('final-write guard windows: beforeRename, temp-close, lock-wait, and EPERM rename retry', async (t) => {
-  // 1. beforeRename guard (#2) + temp-close veto
+// The setup/login guard call counts are covered by the platform-wide final-write matrix.
+test('final-write guard windows: temp-close, lock-wait, and EPERM rename retry', async (t) => {
   const root = useTempDir(t, 'helmx-account-final-guard-')
   const dataDir = join(root, 'data')
   await fsp.mkdir(dataDir, { recursive: true })
-  const before = await snapshotFiles(root)
-  const g1 = guardRejectingOnCall(2)
-  await assert.rejects(() => new AccountService(dataDir, g1.options).setup('final-guard-pw-123'), isHelmx('runtime_closed', 503))
-  assert.equal(g1.calls(), 2)
-  assert.deepEqual(await snapshotFiles(root), before)
-
   await new AccountService(dataDir).setup('final-guard-pw-123')
   const seeded = await snapshotFiles(root)
-  const g2 = guardRejectingOnCall(2)
-  await assert.rejects(() => new AccountService(dataDir, g2.options).login('final-guard-pw-123'), isHelmx('runtime_closed', 503))
-  assert.deepEqual(await snapshotFiles(root), seeded)
-
-  let closed = false
-  const openSpy = spyTempClose(() => { closed = true })
+  const guard = guardUntilHostCloses()
+  const openSpy = spyTempClose(guard.close)
   try {
-    const late: PlatformWriteOptions = { assertWritable: () => { if (closed) throw new HelmxError('runtime_closed', 'closing', 503) } }
-    await assert.rejects(() => new AccountService(dataDir, late).login('final-guard-pw-123'), isHelmx('runtime_closed', 503))
+    await assert.rejects(() => new AccountService(dataDir, guard.options).login('final-guard-pw-123'), isHelmx('runtime_closed', 503))
   } finally { openSpy.mockRestore() }
-  assert.equal(closed, true)
+  assert.equal(guard.closed(), true)
   assert.deepEqual(await snapshotFiles(root), seeded)
 
   // 2. Lock-wait veto (0 rename attempts)

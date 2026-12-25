@@ -17,7 +17,7 @@ import { ndjsonStreamResponse } from '../src/ndjson-stream.js'
 import { createStreamAdmission } from '../src/sse.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { hostBackendStub, MemoryDocStore } from '@helmx/kernel/testing'
-import { deferred, sleep as delay } from '@helmx/test-kit'
+import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import { createMockRoutesKernel, isHelmxErr, makeSummary as summaryOf } from './helpers/mock-kernel.js'
 
@@ -38,15 +38,16 @@ afterAll(async () => {
 })
 
 test('plugin route dispatch guard: liveTasks blocks disable 409, stale summary rejects 409, and begin/endTask balance on success & error', async () => {
+  const entered = deferred()
   const gate = deferred<Response>()
   await host.register({
     id: 'builtin:probe-route', name: 'probe-route',
-    definePlugin(ctx) { ctx.route({ method: 'GET', path: '/slow', handler: () => gate.promise }) },
+    definePlugin(ctx) { ctx.route({ method: 'GET', path: '/slow', handler: () => { entered.resolve(); return gate.promise } }) },
   }, { enabled: true })
 
   const kernel = { plugins: host } as unknown as CoreRoutesTarget
   const pending = handleApi(new Request('http://hub/api/plugins/builtin:probe-route/routes/slow'), kernel)
-  await delay(30)
+  await entered.promise
   assert.equal(host.activeTaskCount('builtin:probe-route'), 1)
   await assert.rejects(host.disable('builtin:probe-route'), isHelmxErr('plugin_has_live_tasks', 409))
   gate.resolve(Response.json({ ok: true }))
@@ -92,54 +93,40 @@ test('plugin route dispatch guard: liveTasks blocks disable 409, stale summary r
   ])
 })
 
-function makeForwardFixture() {
+test.for(['pre-abort', 'abort', 'cancel'])('NDJSON forwarding monitor lease lifecycle on %s', async (mode) => {
   const session: NodeForwardSession = { forwardId: FORWARD_ID, nodeId: 'node-a', listenHost: '127.0.0.1', listenPort: 18080, targetHost: '127.0.0.1', targetPort: 8080, activeConnections: 0, totalConnections: 0 }
-  const sessions = new Map([[session.forwardId, session]])
   const events: ((e: NodeForwardEvent) => void)[] = []
   const lease = { acquisitions: 0, releases: 0 }
   const kernel = createMockRoutesKernel(undefined, {
     nodeForward: {
-      start: async () => { throw new Error('unused') }, stop: async () => {},
-      get: (id: string) => sessions.get(id), list: () => [...sessions.values()],
+      get: (id: string) => id === session.forwardId ? session : undefined,
       onEvent: (_id: string, fn: (e: NodeForwardEvent) => void) => { events.push(fn); return () => undefined },
       onStopped: () => () => undefined,
       acquireLease: () => { lease.acquisitions++; return () => { lease.releases++ } },
     },
   } as unknown as Partial<CoreRoutesTarget>)
-  return { kernel, events, lease }
-}
+  const controller = new AbortController()
+  if (mode === 'pre-abort') controller.abort()
+  const response = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: controller.signal }), kernel)
+  if (mode === 'pre-abort') {
+    assert.equal(response.status, 409)
+    assert.equal(((await response.json()) as any).error?.code, 'client_disconnected')
+    assert.deepEqual(lease, { acquisitions: 0, releases: 0 })
+    return
+  }
 
-test('NDJSON forwarding monitor stream: pre-aborted preflight 409, idempotent lease release on abort & cancel', async () => {
-  // Pre-aborted preflight never acquires lease
-  const f1 = makeForwardFixture()
-  const preRes = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: AbortSignal.abort() }), f1.kernel)
-  assert.equal(preRes.status, 409)
-  assert.equal(((await preRes.json()) as any).error?.code, 'client_disconnected')
-  assert.deepEqual(f1.lease, { acquisitions: 0, releases: 0 })
-
-  // Abort releases lease once; late callback is idempotent
-  const f2 = makeForwardFixture()
-  const ctrl2 = new AbortController()
-  const r2 = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: ctrl2.signal }), f2.kernel)
-  assert.equal(r2.status, 200)
-  const first = await r2.body!.getReader().read()
-  assert.equal(JSON.parse(new TextDecoder().decode(first.value!).trim()).type, 'started')
-  await delay(20)
-  assert.deepEqual(f2.lease, { acquisitions: 1, releases: 0 })
-  ctrl2.abort()
-  await delay(20)
-  f2.events[0]!({ type: 'stopped' })
-  await delay(20)
-  assert.deepEqual(f2.lease, { acquisitions: 1, releases: 1 })
-
-  // Reader cancel releases lease identically
-  const f3 = makeForwardFixture()
-  const r3 = await handleApi(new Request(`http://hub${FORWARD_EVENTS_PATH}`, { signal: new AbortController().signal }), f3.kernel)
-  const reader3 = r3.body!.getReader()
-  await reader3.read()
-  await reader3.cancel()
-  await delay(20)
-  assert.deepEqual(f3.lease, { acquisitions: 1, releases: 1 })
+  assert.equal(response.status, 200)
+  const reader = response.body!.getReader()
+  const first = await reader.read()
+  assert.equal(JSON.parse(new TextDecoder().decode(first.value)).type, 'started')
+  assert.deepEqual(lease, { acquisitions: 1, releases: 0 })
+  if (mode === 'abort') controller.abort()
+  else await reader.cancel()
+  assert.deepEqual(lease, { acquisitions: 1, releases: 1 })
+  // A stopped event already in flight must not release the lease a second time.
+  events[0]!({ type: 'stopped' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(lease, { acquisitions: 1, releases: 1 })
 })
 
 test('completed NDJSON retains admission until its unread output drains or times out', async () => {

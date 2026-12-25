@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { PassThrough, type Duplex } from 'node:stream';
 import { test } from 'vitest';
-import { deferred, sleep as delay } from '@helmx/test-kit';
+import { deferred, sleep as delay, withTimeout } from '@helmx/test-kit';
 import type { CleanupRegistrar } from '@helmx/test-kit/node';
 import { decodeWsRawData } from '../src/daemon/env-rpc-shared.js';
 import { openNodeTunnelStream } from '../src/daemon/tunnel-client.js';
@@ -13,29 +13,34 @@ import {
   startWsServer,
 } from './helpers/node-cli-helpers.js';
 
-function readUntil(stream: Duplex, needle: string, timeoutMs = 5_000): Promise<string> {
-  return new Promise<string>((resolve) => {
-    let buf = '';
-    const timer = setTimeout(() => resolve(buf), timeoutMs);
-    const onData = (chunk: Buffer) => {
-      buf += chunk.toString();
-      if (buf.includes(needle)) { clearTimeout(timer); stream.off('data', onData); resolve(buf); }
-    };
-    stream.on('data', onData);
+function readUntil(stream: Duplex, expected?: string | number) {
+  const result = deferred<string>();
+  let buf = '';
+  const onData = (chunk: Buffer) => {
+    buf += chunk.toString();
+    if (typeof expected === 'string' ? buf.includes(expected) : expected !== undefined && buf.length >= expected) result.resolve(buf);
+  };
+  const onEnd = () => result.resolve(buf);
+  stream.on('data', onData);
+  stream.once('end', onEnd).once('close', onEnd);
+  return withTimeout(result.promise, typeof expected === 'string' ? 5_000 : 10_000, 'tunnel read timed out').finally(() => {
+    stream.off('data', onData).off('end', onEnd).off('close', onEnd);
   });
 }
 
-function makePeerOpener(delayMs = 0) {
-  const peers: Duplex[] = [];
-  return {
-    peers,
+function tunnelClient(t: CleanupRegistrar, port: number, delayMs = 0) {
+  let peer: Duplex;
+  const { server } = openEnvRpcServer(t, {
     openTunnelStream: async () => {
       if (delayMs > 0) await delay(delayMs);
       const [nodeSide, peerSide] = duplexPair();
-      peerSide.on('error', () => undefined);
-      peers.push(peerSide);
+      peer = peerSide.on('error', () => undefined);
       return nodeSide;
     },
+  });
+  return async (tunnelId: string, host?: string) => {
+    assert.equal((await server.nodeTunnelOpen({ tunnelId, port, ...(host ? { host } : {}) })).ok, true);
+    return peer;
   };
 }
 
@@ -76,10 +81,7 @@ test('nodeTunnelOpen validates parameters strictly and normalizes port/host refu
 test('nodeTunnelOpen preserves initial banner, supports explicit host, transfers 4MiB, and flushes 2MiB on end', async (t) => {
   const banner = 'HELLO-BANNER\r\n';
   const srv = await startBannerEchoServer(t, banner);
-  const opener1 = makePeerOpener(150);
-  const { server } = openEnvRpcServer(t, { openTunnelStream: opener1.openTunnelStream });
-  assert.equal((await server.nodeTunnelOpen({ tunnelId: 't-banner', port: srv.port })).ok, true);
-  const peer = opener1.peers[0]!;
+  const peer = await tunnelClient(t, srv.port, 150)('t-banner');
   assert.ok((await readUntil(peer, banner)).includes(banner));
   peer.write('ping-through-tunnel');
   assert.ok((await readUntil(peer, 'ping-through-tunnel')).includes('ping-through-tunnel'));
@@ -87,30 +89,16 @@ test('nodeTunnelOpen preserves initial banner, supports explicit host, transfers
   peer.destroy();
 
   const srvHost = await startBannerEchoServer(t, 'HOST-BANNER\r\n');
-  const opener2 = makePeerOpener();
-  const { server: sHost } = openEnvRpcServer(t, { openTunnelStream: opener2.openTunnelStream });
-  assert.equal((await sHost.nodeTunnelOpen({ tunnelId: 't-host', host: 'localhost', port: srvHost.port })).ok, true);
-  assert.ok((await readUntil(opener2.peers[0]!, 'HOST-BANNER')).includes('HOST-BANNER'));
-  opener2.peers[0]!.destroy();
-  assert.equal((await sHost.nodeTunnelOpen({ tunnelId: 't-default', port: srvHost.port })).ok, true);
-  opener2.peers[1]!.destroy();
+  const open = tunnelClient(t, srvHost.port);
+  const explicit = await open('t-host', 'localhost');
+  assert.ok((await readUntil(explicit, 'HOST-BANNER')).includes('HOST-BANNER'));
+  explicit.destroy();
+  (await open('t-default')).destroy();
 
   const srvBig = await startBannerEchoServer(t, '');
-  const opener3 = makePeerOpener();
-  const { server: sBig } = openEnvRpcServer(t, { openTunnelStream: opener3.openTunnelStream });
-  assert.equal((await sBig.nodeTunnelOpen({ tunnelId: 't-big', port: srvBig.port })).ok, true);
-  const bigPeer = opener3.peers[0]!;
+  const bigPeer = await tunnelClient(t, srvBig.port)('t-big');
   const payload = 'A'.repeat(4 * 1024 * 1024);
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const echoedBig = new Promise<string>((resolve) => {
-    const timer = setTimeout(() => resolve('TIMEOUT'), 10_000);
-    bigPeer.on('data', (c: Buffer) => {
-      chunks.push(c);
-      total += c.length;
-      if (total >= payload.length) { clearTimeout(timer); resolve(Buffer.concat(chunks).toString()); }
-    });
-  });
+  const echoedBig = readUntil(bigPeer, payload.length);
   bigPeer.write(payload);
   assert.equal(await echoedBig, payload);
   bigPeer.destroy();
@@ -119,71 +107,51 @@ test('nodeTunnelOpen preserves initial banner, supports explicit host, transfers
   const endSrv = await startTcpServer(t, (socket) => {
     socket.on('data', (c) => { if (c.toString().includes('req')) socket.end(response); });
   });
-  const opener4 = makePeerOpener();
-  const { server: sEnd } = openEnvRpcServer(t, { openTunnelStream: opener4.openTunnelStream });
-  assert.equal((await sEnd.nodeTunnelOpen({ tunnelId: 't-flush', port: endSrv.port })).ok, true);
-  const endPeer = opener4.peers[0]!;
-  const endChunks: Buffer[] = [];
-  const got = new Promise<string>((resolve) => {
-    const timer = setTimeout(() => resolve('TIMEOUT'), 10_000);
-    const done = () => { clearTimeout(timer); resolve(Buffer.concat(endChunks).toString()); };
-    endPeer.on('data', (c: Buffer) => endChunks.push(c));
-    endPeer.once('end', done);
-    endPeer.once('close', done);
-  });
+  const endPeer = await tunnelClient(t, endSrv.port)('t-flush');
+  const got = readUntil(endPeer);
   endPeer.end('req');
   assert.equal(await got, response);
 });
 
 test('nodeTunnelOpen handshake interruption: dispose, abort, and peer disconnect settle immediately without leaks', async (t) => {
-  const conn1 = deferred<void>();
-  const srv1 = await startTcpServer(t, () => conn1.resolve());
-  let resolveStream: ((s: Duplex) => void) | undefined;
-  const { server: s1 } = openEnvRpcServer(t, {
-    openTunnelStream: (_id, signal) => new Promise<Duplex>((res, rej) => {
-      resolveStream = res;
-      signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { code: 'aborted' })), { once: true });
-    }),
-  });
-  const open1 = s1.nodeTunnelOpen({ tunnelId: 't-dispose', port: srv1.port, timeoutMs: 15_000 });
-  await conn1.promise;
-  assert.equal(s1.getActiveTunnelCount(), 1);
-  const t0 = Date.now();
-  await s1.dispose();
-  assert.ok(Date.now() - t0 < 5_000);
-  assertRpcErr(await open1, 'aborted');
-  assert.equal(s1.getActiveTunnelCount(), 0);
-  resolveStream?.(new PassThrough());
-  await delay(50);
-  assert.equal(s1.getActiveTunnelCount(), 0);
-
-  const streamOpened = deferred<void>();
-  const srv2 = await startTcpServer(t, () => undefined);
-  const signals: AbortSignal[] = [];
-  const { server: s2 } = openEnvRpcServer(t, {
-    openTunnelStream: (_id, signal) => new Promise<Duplex>(() => { signals.push(signal!); streamOpened.resolve(); }),
-  });
-  const open2 = s2.nodeTunnelOpen({ tunnelId: 't-abort', port: srv2.port, timeoutMs: 15_000 });
-  await streamOpened.promise;
-  assert.equal(s2.getActiveTunnelCount(), 1);
-  const t1 = Date.now();
-  await s2.nodeTunnelAbort('t-abort');
-  assertRpcErr(await open2, 'aborted');
-  assert.ok(Date.now() - t1 < 5_000);
-  assert.deepEqual([s2.getActiveTunnelCount(), signals[0]?.aborted], [0, true]);
-  await s2.nodeTunnelAbort('no-such');
-
-  const srv3 = await startBannerEchoServer(t, '');
-  const { server: s3 } = openEnvRpcServer(t, { openTunnelStream: () => new Promise<Duplex>(() => undefined) });
-  const open3 = s3.nodeTunnelOpen({ tunnelId: 't-early', port: srv3.port, timeoutMs: 15_000 });
-  await delay(100);
-  const t2 = Date.now();
-  for (const sock of srv3.sockets) sock.destroy();
-  const r3 = await open3;
-  assert.ok(Date.now() - t2 < 2_000);
-  assert.equal(r3.ok, false);
-  if (!r3.ok) assert.ok(['connect_failed', 'aborted'].includes(r3.error.code));
-  assert.equal(s3.getActiveTunnelCount(), 0);
+  for (const mode of ['dispose', 'abort', 'early'] as const) {
+    const connected = deferred();
+    const streamOpened = deferred<AbortSignal>();
+    const stream = deferred<Duplex>();
+    const srv = await startTcpServer(t, () => connected.resolve());
+    const { server } = openEnvRpcServer(t, {
+      openTunnelStream: (_id, signal) => {
+        streamOpened.resolve(signal!);
+        if (mode === 'dispose') {
+          signal?.addEventListener('abort', () => stream.reject(Object.assign(new Error('aborted'), { code: 'aborted' })), { once: true });
+        }
+        return stream.promise;
+      },
+    });
+    const tunnelId = `t-${mode}`;
+    const opening = server.nodeTunnelOpen({ tunnelId, port: srv.port, timeoutMs: 15_000 });
+    await connected.promise;
+    if (mode !== 'dispose') await streamOpened.promise;
+    assert.equal(server.getActiveTunnelCount(), 1);
+    const started = Date.now();
+    if (mode === 'dispose') await server.dispose();
+    else if (mode === 'abort') await server.nodeTunnelAbort(tunnelId);
+    else for (const socket of srv.sockets) socket.destroy();
+    const result = await opening;
+    assert.ok(Date.now() - started < (mode === 'early' ? 2_000 : 5_000), mode);
+    assert.equal(result.ok, false);
+    if (mode === 'early') assert.ok(['connect_failed', 'aborted'].includes(result.error.code));
+    else assertRpcErr(result, 'aborted');
+    assert.equal(server.getActiveTunnelCount(), 0);
+    if (mode === 'dispose') {
+      stream.resolve(new PassThrough());
+      await delay(50);
+      assert.equal(server.getActiveTunnelCount(), 0);
+    } else if (mode === 'abort') {
+      assert.equal((await streamOpened.promise).aborted, true);
+      await server.nodeTunnelAbort('no-such');
+    }
+  }
 });
 
 test('nodeTunnelOpen draining rejects/resumes admission and dispose destroys all active streams', async (t) => {
@@ -227,21 +195,15 @@ test('openNodeTunnelStream: decodeWsRawData, pre-aborted signal, retired generat
     });
   });
 
-  const preAborted = new AbortController();
-  preAborted.abort();
-  await assert.rejects(
-    openNodeTunnelStream({ tunnelWsUrl: wsUrl, nodeId: 'n1', token: 'n1:sec', tunnelId: 't-preabort', isGenerationActive: () => true, signal: preAborted.signal }),
-    (e: unknown) => (e as { code?: string }).code === 'aborted',
-  );
+  const open = (tunnelId: string, signal?: AbortSignal) =>
+    openNodeTunnelStream({ tunnelWsUrl: wsUrl, nodeId: 'n1', token: 'n1:sec', tunnelId, signal, isGenerationActive: () => active });
+  await assert.rejects(open('t-preabort', AbortSignal.abort()), { code: 'aborted' });
   assert.equal(wsConnections, 0);
+  await assert.rejects(open('t-retired'), { code: 'aborted' });
 
-  await assert.rejects(
-    openNodeTunnelStream({ tunnelWsUrl: wsUrl, nodeId: 'n1', token: 'n1:sec', tunnelId: 't-retired', isGenerationActive: () => active }),
-    (e: unknown) => (e as { code?: string }).code === 'aborted',
-  );
-
+  active = true;
   retireOnOk = false;
-  const duplex = await openNodeTunnelStream({ tunnelWsUrl: wsUrl, nodeId: 'n1', token: 'n1:sec', tunnelId: 't-ok', isGenerationActive: () => true });
+  const duplex = await open('t-ok');
   duplex.on('error', () => undefined);
   duplex.destroy();
 });

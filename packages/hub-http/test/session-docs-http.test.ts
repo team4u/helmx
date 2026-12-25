@@ -17,9 +17,9 @@ import { PluginHost, SessionDocEventHub, ProcessTokenAuthority, type PluginHostB
 import { AccountService } from '@helmx/platform'
 import { startHub, createHubHandler, DEFAULT_MAX_PENDING_BYTES, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { createPluginHostBackendFixture, MemoryDocStore, MemorySessionDocStore } from '@helmx/kernel/testing'
 import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
-import { createHttpTestKernel, makeSummary, parseSseBlocks, readSseBlock } from './helpers/mock-kernel.js'
+import { collectSse, createHttpTestKernel, makeSummary, parseSseBlocks, readSseBlock } from './helpers/mock-kernel.js'
 
 const makeConversation = (id: number) => makeSummary(id, `conversation ${id}`, { profileId: 'default' })
 const parseDataBlocks = (text: string) => parseSseBlocks(text).filter((f) => f.data !== null)
@@ -34,7 +34,6 @@ let token: string
 const existing = new Set<number>([1, 2])
 let metricsHandle: PluginSessionDocHandle<{ n: number }> | undefined
 let globalFrames: HelmxEventFrame[] = []
-const memorySessionStore = new Map<string, string>()
 
 const authHeaders = (extra: Record<string, string> = {}) => ({ headers: { authorization: `Bearer ${token}`, ...extra } })
 const sseInit = (signal?: AbortSignal): RequestInit => ({ ...authHeaders({ accept: 'text/event-stream' }), ...(signal ? { signal } : {}) })
@@ -56,19 +55,11 @@ beforeEach(async () => {
   sessionDocHub = new SessionDocEventHub()
   globalFrames = []
   metricsHandle = undefined
-  memorySessionStore.clear()
   const auth = new AccountService(dataDir)
   token = (await auth.setup('test-password-123')).token
   pluginHost = new PluginHost({
     buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs: new MemoryDocStore(),
-    sessionDocs: {
-      get: (p, n, c) => memorySessionStore.get(`${p}\0${n}\0${c}`),
-      put: (p, n, c, v) => memorySessionStore.set(`${p}\0${n}\0${c}`, v),
-      delete: (p, n, c) => memorySessionStore.delete(`${p}\0${n}\0${c}`),
-      deletePlugin: (p) => { for (const k of [...memorySessionStore.keys()]) if (k.startsWith(`${p}\0`)) memorySessionStore.delete(k) },
-      listConversationIds: (p, n) => [...memorySessionStore.keys()].filter((k) => k.startsWith(`${p}\0${n}\0`)).map((k) => Number(k.split('\0')[2])),
-      flush: async () => {},
-    },
+    sessionDocs: new MemorySessionDocStore(),
   })
   await pluginHost.register({
     id: 'p:sd',
@@ -183,39 +174,30 @@ test('GET /api/session-docs/events multiplexes snapshots, incremental updates/de
   assert.equal(sessionDocHub.subscriberCount, 2)
 
   const reader = res.body!.getReader()
-  const decoder = new TextDecoder()
-  let buf = ''
-  const frames: SessionDocMultiplexFrame[] = []
-  const reading = (async () => {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      frames.splice(0, frames.length, ...parseDataBlocks(buf).filter((f) => f.event === 'session_doc').map((f) => f.data as SessionDocMultiplexFrame))
-    }
-  })()
+  const { frames, readLoop } = collectSse(reader)
+  const docs = () => frames().filter((f) => f.event === 'session_doc').map((f) => f.data as SessionDocMultiplexFrame)
 
   try {
-    await waitFor(() => frames.length >= 2)
-    assert.deepEqual(frames.slice(0, 2).map((f) => [f.action, f.pluginId, f.name, f.doc.value]), [
+    await waitFor(() => docs().length >= 2)
+    assert.deepEqual(docs().slice(0, 2).map((f) => [f.action, f.pluginId, f.name, f.doc.value]), [
       ['snapshot', 'p:sd', 'metrics', { n: 10 }],
       ['snapshot', 'p:wf', 'runs', { status: 'running' }],
     ])
     metricsHandle!.set(2, { n: 999 }) // unsubscribed conv 2 isolated
     metricsHandle!.set(1, { n: 11 })
     runsHandle!.delete(1)
-    await waitFor(() => frames.length >= 4)
-    assert.equal(frames.length, 4)
-    assert.deepEqual(frames.slice(2).map((f) => [f.action, f.pluginId, f.doc.value, f.doc.deleted]), [
+    await waitFor(() => docs().length >= 4)
+    assert.equal(docs().length, 4)
+    assert.deepEqual(docs().slice(2).map((f) => [f.action, f.pluginId, f.doc.value, f.doc.deleted]), [
       ['updated', 'p:sd', { n: 11 }, undefined],
       ['deleted', 'p:wf', { status: 'idle' }, true],
     ])
     assert.equal(globalFrames.filter((f) => (f.event as { type: string }).type === 'plugin.session_doc.updated').length, 0)
     sessionDocHub.closeForPlugin('p:wf')
-    await reading
+    await readLoop
     assert.equal(sessionDocHub.subscriberCount, 0)
   } finally {
-    ctrl.abort(); await reader.cancel().catch(() => {}); await reading.catch(() => {})
+    ctrl.abort(); await reader.cancel().catch(() => {}); await readLoop.catch(() => {})
   }
 })
 

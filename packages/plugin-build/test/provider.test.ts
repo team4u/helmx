@@ -59,25 +59,24 @@ test('concurrent compilePluginClientModule safely shares cache directory without
   const sharedCacheDir = join(workDir, 'shared-cache')
   writeFiles(clientRoot, { 'dep.ts': 'export const label = "concurrent-ok";\n', 'index.tsx': 'import { label } from "./dep.js";\nexport const value = label;\n' })
 
-  const firstWave = await Promise.all([
-    compilePluginClientModule('test:concurrent-a', clientRoot, 'index.tsx', sharedCacheDir),
-    compilePluginClientModule('test:concurrent-a', clientRoot, 'index.tsx', sharedCacheDir),
-    compilePluginClientModule('test:concurrent-a', clientRoot, 'index.tsx', sharedCacheDir),
-    compilePluginClientModule('test:concurrent-b', clientRoot, 'index.tsx', sharedCacheDir),
-  ])
+  // Cold: three concurrent requests for A plus one for B. Warm disk: two for A plus one for B.
+  const compileWave = (ids: string[]) => Promise.all(ids.map((id) =>
+    compilePluginClientModule(`test:concurrent-${id}`, clientRoot, 'index.tsx', sharedCacheDir),
+  ))
+  const firstWave = await compileWave(['a', 'a', 'a', 'b'])
+  const first = firstWave[0]!
   for (const res of firstWave) {
     assert.ok(res.code.includes('concurrent-ok') && res.exports.includes('value'))
-    assert.equal(res.contentHash, firstWave[0]!.contentHash)
+    assert.equal(res.contentHash, first.contentHash)
+    assert.equal(res.code, first.code)
   }
-  assert.equal(firstWave[1]!.code, firstWave[0]!.code)
-  assert.equal(firstWave[2]!.code, firstWave[0]!.code)
 
   const baseName = safeFileName('index.tsx')
   for (const pluginId of ['test:concurrent-a', 'test:concurrent-b']) {
     const stagingDir = join(sharedCacheDir, 'plugin-staging', safeDirName(pluginId))
     assert.equal(readdirSync(stagingDir).some((f) => f.includes('.tmp-')), false)
     const list = readJson<{ contentHash: string }>(join(stagingDir, `${baseName}.deps.json`))
-    assert.equal(list.contentHash, firstWave[0]!.contentHash)
+    assert.equal(list.contentHash, first.contentHash)
     const artifactDir = join(stagingDir, baseName)
     const manifest = readJson<{ modules: Record<string, { contentHash: string }> }>(join(artifactDir, 'manifest.json'))
     assert.equal(manifest.modules['index.tsx']!.contentHash, list.contentHash)
@@ -85,14 +84,9 @@ test('concurrent compilePluginClientModule safely shares cache directory without
   }
 
   clearClientCompilerMemoryCache()
-  const secondWave = await Promise.all([
-    compilePluginClientModule('test:concurrent-a', clientRoot, 'index.tsx', sharedCacheDir),
-    compilePluginClientModule('test:concurrent-a', clientRoot, 'index.tsx', sharedCacheDir),
-    compilePluginClientModule('test:concurrent-b', clientRoot, 'index.tsx', sharedCacheDir),
-  ])
-  for (const res of secondWave) {
-    assert.equal(res.contentHash, firstWave[0]!.contentHash)
-    assert.equal(res.code, firstWave[0]!.code)
+  for (const res of await compileWave(['a', 'a', 'b'])) {
+    assert.equal(res.contentHash, first.contentHash)
+    assert.equal(res.code, first.code)
   }
   clearClientCompilerMemoryCache()
 })
@@ -107,7 +101,8 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
   // The deps list records the compiler's real clientRoot (`realpathSync.native`); on Windows that expands `os.tmpdir()`'s 8.3 short name.
   const clientRootReal = realpathSync.native(clientRoot)
 
-  const first = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
+  const compile = () => compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
+  const first = await compile()
   recordMemoryCache('missing-mem-key', clientRoot, { version: DEPS_LIST_VERSION, module: 'index.tsx', root: clientRoot, contentHash: first.contentHash, dependencies: [{ path: 'missing-dep.ts', sha256: 'abc' }] }, first)
   assert.equal(lookupMemoryCache('missing-mem-key'), undefined)
 
@@ -119,33 +114,34 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
   const artifactManifestPath = join(artifactDir, 'manifest.json')
   const validArtifactManifest = readFileSync(artifactManifestPath, 'utf8')
 
-  writeJson(depsPath, { ...validDeps, contentHash: '../evil' })
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
-  writeJson(depsPath, { ...validDeps, dependencies: [{ path: '../outside.ts', sha256: '00' }] })
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
+  const readCache = () => readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', [])
+  for (const patch of [{ contentHash: '../evil' }, { dependencies: [{ path: '../outside.ts', sha256: '00' }] }]) {
+    writeJson(depsPath, { ...validDeps, ...patch })
+    assert.equal(readCache(), undefined)
+  }
   writeJson(depsPath, validDeps)
   const parsedManifest = JSON.parse(validArtifactManifest) as { modules: Record<string, Record<string, unknown>> }
   writeJson(artifactManifestPath, { ...parsedManifest, modules: { 'index.tsx': { ...parsedManifest.modules['index.tsx'], chunks: ['../evil.js'] } } })
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
+  assert.equal(readCache(), undefined)
 
   writeFileSync(artifactManifestPath, validArtifactManifest)
   clearClientCompilerMemoryCache()
-  const hit = readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', [])!
+  const hit = readCache()!
   const chunkName = Object.keys(hit.result.chunks ?? {})[0]!
   const chunkPath = join(artifactDir, `${baseName}.${first.contentHash}.chunk.${chunkName}`)
   rmSync(chunkPath)
   assertThrowsHelmx(() => hit.result.chunks![chunkName], 'client_chunk_not_found')
   clearClientCompilerMemoryCache()
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', []), undefined)
+  assert.equal(readCache(), undefined)
 
   const entryPath = join(artifactDir, `${baseName}.${first.contentHash}.mjs`)
   const inodeBefore = statSync(entryPath).ino
-  const rebuilt = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
+  const rebuilt = await compile()
   assert.equal(rebuilt.contentHash, first.contentHash)
   assert.equal(rebuilt.code, first.code)
   if (process.platform !== 'win32') assert.notEqual(statSync(entryPath).ino, inodeBefore)
   clearClientCompilerMemoryCache()
-  assert.equal(readCachedResult(stagingDir, depsPath, clientRootReal, 'index.tsx', [])?.result.chunks![chunkName]!.code, first.chunks![chunkName]!.code)
+  assert.equal(readCache()?.result.chunks![chunkName]!.code, first.chunks![chunkName]!.code)
 
   // Concurrent lock-free observer during 5 republications
   const expected = new Map(readdirSync(artifactDir).filter((n) => n !== 'manifest.json').map((n) => [n, readFileSync(join(artifactDir, n))] as const))
@@ -169,7 +165,7 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
     for (let round = 0; round < 5; round += 1) {
       rmSync(chunkPath)
       clearClientCompilerMemoryCache()
-      assert.equal((await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)).contentHash, first.contentHash)
+      assert.equal((await compile()).contentHash, first.contentHash)
     }
   } finally {
     observing = false
@@ -179,7 +175,7 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
 
   // Source change prunes superseded artifacts
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const load = async () => (await import("./lazy.js")).ans + 1;\n')
-  const second = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
+  const second = await compile()
   assert.notEqual(second.contentHash, first.contentHash)
   assert.deepEqual(readdirSync(artifactDir).filter((f) => f.endsWith('.mjs')), [`${baseName}.${second.contentHash}.mjs`])
   assert.deepEqual(readdirSync(stagingDir).filter((f) => f !== `${baseName}.deps.json` && !f.endsWith('.compile.lock')).sort(), [baseName])

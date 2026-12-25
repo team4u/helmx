@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
+import * as protocol from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
@@ -83,30 +84,8 @@ test('KeyedAsyncMutex: FIFO per-key serialization, cross-key parallelism, queued
   assert.equal(mutex.size, 0)
 })
 
-test('sniffBinaryMime, isInlineSafeMime, and buildSafeContentDisposition: magic-byte allowlist, XSS blocking, and RFC 5987', () => {
-  const enc = new TextEncoder()
-  const cases: Array<[Uint8Array, string, { mime: string; inlineSafe: boolean }]> = [
-    [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]), 'pic.bin', { mime: 'image/png', inlineSafe: true }],
-    [new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'photo.jpg', { mime: 'image/jpeg', inlineSafe: true }],
-    [enc.encode('GIF89a...'), 'anim.gif', { mime: 'image/gif', inlineSafe: true }],
-    [enc.encode('RIFF1234WEBP....'), 'img.webp', { mime: 'image/webp', inlineSafe: true }],
-    [enc.encode('%PDF-1.7\n'), 'doc.pdf', { mime: 'application/pdf', inlineSafe: true }],
-    [enc.encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'disguised.png', { mime: 'image/svg+xml', inlineSafe: false }],
-    [new Uint8Array([0xef, 0xbb, 0xbf, ...enc.encode('<!DOCTYPE html><script>alert(1)</script>')]), 'disguised.jpg', { mime: 'text/html', inlineSafe: false }],
-    [enc.encode('not-a-png'), 'fake.png', { mime: 'application/octet-stream', inlineSafe: false }],
-    [enc.encode('a,b\n1,2'), 'table.csv', { mime: 'text/csv', inlineSafe: false }],
-  ]
-  for (const [bytes, name, expected] of cases) assert.deepEqual(sniffBinaryMime(bytes, name), expected)
-
-  for (const [mime, safe] of [
-    ['image/png', true], ['application/pdf; charset=binary', true], ['audio/mpeg', true],
-    ['image/svg+xml', false], ['text/html', false],
-  ] as const) {
-    assert.equal(isInlineSafeMime(mime), safe)
-  }
-
-  const header = buildSafeContentDisposition('报告 "final";\n.png', true)
-  assert.ok(header.startsWith('inline; filename=') && header.includes("filename*=UTF-8''"))
-  assert.doesNotThrow(() => new Headers({ 'content-disposition': header }))
-  assert.ok(buildSafeContentDisposition('evil.svg', false).startsWith('attachment; filename="evil.svg"'))
+test('binary MIME and content disposition exports share the protocol implementation', () => {
+  assert.equal(sniffBinaryMime, protocol.sniffBinaryMime)
+  assert.equal(isInlineSafeMime, protocol.isInlineSafeMime)
+  assert.equal(buildSafeContentDisposition, protocol.buildSafeContentDisposition)
 })
