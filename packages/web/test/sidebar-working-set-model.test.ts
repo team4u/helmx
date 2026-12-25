@@ -40,6 +40,40 @@ test('isConversationPinnable, isConversationRenamable, and persistent pinning ac
   assert.equal(coderGroup.cards.length, SIDEBAR_PER_GROUP_QUIET_LIMIT + 2)
 })
 
+test('sidebar promotes main, pinned and active trees before splitting quiet roots by follow-up', () => {
+  const tracking = new Map<number, 'open' | 'resolved'>([
+    [1, 'resolved'], [2, 'open'], [3, 'resolved'], [4, 'open'], [5, 'resolved'], [6, 'open'], [7, 'resolved'], [8, 'open'],
+  ])
+  const cards = buildOverviewCards({
+    conversations: [
+      conv({ id: 1, pinned: true }), conv({ id: 2, pinned: true, status: 'working' }),
+      conv({ id: 3, status: 'blocked' }), conv({ id: 4, status: 'done', unread: true }),
+      conv({ id: 5 }), conv({ id: 50, parentConversationId: 5, status: 'working' }),
+      conv({ id: 6, updatedAt: 50_000 }), conv({ id: 7 }), conv({ id: 8 }),
+      conv({ id: 9 }), conv({ id: 10 }), conv({ id: 11 }), conv({ id: 90, parentConversationId: 9 }),
+    ],
+    background: new Map(), profiles: PROFILES, plugins: [], t: enT,
+  })
+  const input = { groupBy: 'status' as const, cards, mainConversationId: 1, tracking, recentLimit: 1, activeConversationIds: new Set([90]), t: (key: string) => key }
+  const ws = buildSidebarGroupedWorkingSet(input)
+  assert.deepEqual(ws.groups.map(g => [g.key, g.cards.map(c => c.root.id)]), [
+    ['main', [1]], ['pinned', [2]], ['bucket:needs_attention', [3]], ['bucket:unread_done', [4]],
+    ['bucket:running', [5]], ['bucket:following', [6, 8]], ['bucket:quiet', [11, 9]], ['bucket:resolved', [7]],
+  ])
+  assert.deepEqual(ws.groups.slice(-3).map(g => g.label), ['shell.sidebar.following', 'shell.sidebar.recent', 'shell.sidebar.resolved'])
+  assert.deepEqual([ws.totalRootCount, ws.omittedQuietCount, ws.groups.at(-2)?.totalGroupCount], [11, 1, 3])
+  assert.deepEqual(ws.groups.slice(0, 5).map(g => tracking.get(g.cards[0]!.root.id)), ['resolved', 'open', 'resolved', 'open', 'resolved'])
+  const noRecent = buildSidebarGroupedWorkingSet({ ...input, recentLimit: 0, activeConversationIds: new Set() })
+  assert.deepEqual(noRecent.groups.slice(-2).map(g => g.key), ['bucket:following', 'bucket:resolved'])
+  assert.equal(noRecent.omittedQuietCount, 3)
+  const search = buildSidebarGroupedWorkingSet({ ...input, query: '会话' })
+  assert.deepEqual(search.groups.at(-2)?.cards.map(c => c.root.id), [11, 10, 9])
+  assert.equal(search.omittedQuietCount, 0)
+  for (const groupBy of ['profile', 'node', 'project', 'date'] as const) {
+    assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, groupBy }), buildSidebarGroupedWorkingSet({ ...input, groupBy, tracking: undefined }))
+  }
+})
+
 test('project and date grouping: storage, path normalization, basename disambiguation, and date buckets', () => {
   const mem = new Map<string, string>()
   const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v) } }

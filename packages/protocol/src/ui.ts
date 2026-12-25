@@ -294,8 +294,15 @@ export interface SettingsPanelSpec extends UiSpecBase {
   keywords?: string[]
 }
 
+export type ConversationTracking = 'open' | 'resolved'
+export interface ConversationTrackingDoc {
+  byConversation: Record<number, ConversationTracking>
+}
+
 export interface PluginSlotContributionSpec extends UiSpecBase {
   target: string
+  /** OVERVIEW_CARD_META_SLOT only. Names a public ConversationTrackingDoc for sidebar grouping. */
+  trackingDoc?: string
   client: ClientComponentRef
   order?: number
   priority?: number

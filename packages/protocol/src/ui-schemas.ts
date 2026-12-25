@@ -175,7 +175,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     requiresClient: TB.opt(Type.Literal(true)),
   }),
   'settings.panel': TB.obj({ keywords: TB.opt(Keywords) }),
-  'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }) }),
+  'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }), trackingDoc: TB.opt(CompleterDocName) }),
 } as const satisfies { readonly [S in UiSurfaceName]: TObject })
 
 type _UiLocks = [
@@ -186,7 +186,7 @@ type _UiLocks = [
   AssertExact<Static<typeof ActivitySchema>, ScreenActivitySpec>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS.screen>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity' | 'activityPreview'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['settings.panel']>, Pick<SettingsPanelSpec, 'keywords'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target' | 'trackingDoc'>>,
   AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['timeline.renderer']>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
