@@ -20,6 +20,16 @@ reset = Button("全部日期", @Reset($day))
 detail = Table(rows, [{key:"day",label:"日期"},{key:"seconds",label:"耗时",format:"integer"}], {rowKey:"day",filter:{field:"day", value:$day,allValue:"all"},sortable:true,searchable:true,exportable:true})
 ```
 
+## Derive a label and its bar from one sample
+
+```ui
+root = Card([readout, progress], "存储用量 · 示例数据")
+used = 68.1
+total = 100
+readout = Metric("占用率", used / total, {format:"percent",decimals:1})
+progress = Progress(used, total, {label:"已用空间（GiB）"})
+```
+
 ## Reopen a snapshot, then refresh explicitly
 
 ```ui

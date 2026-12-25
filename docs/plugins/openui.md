@@ -2,6 +2,10 @@
 
 需要选择、计算、筛选或提交时，可以让助手“用交互卡片展示”。助手使用受管技能 `generative-ui`，在 `ui` 围栏内写 OpenUI Lang。卡片使用 Helmx 的主题、原生控件、表格和图表。只想看一张示意图时，可以让助手画[视觉卡片](visual.md)。
 
+在 Web 对话中，助手可以调用 `present_ui`，把 `language` 设为 `ui`，用 `code` 提交一次完整程序。校验通过后，回答区使用工具记录中的同一份源码，无需再输出一遍。失败的尝试留在过程区，助手根据诊断修正。也可继续用围栏把卡片插在段落之间。
+
+卡片内的更多菜单可打开“检查布局”，切换 280 和 900 像素宽的只读实例。预览使用初始输入，保留原卡的编辑状态，不派发业务动作。失败时默认收起源码，可复制诊断或主动请求助手在当前会话重新生成。界面不会自动发送错误或重放失败动作。
+
 ## 改变参数，立即看到结果
 
 把下面的程序放进 `ui` 围栏。修改预算时，金额和进度条会一起变化。重置只改变这张卡片中的值。
@@ -35,6 +39,8 @@ table = Table($nodes, [{key:"id",label:"节点"},{key:"online",label:"在线"}],
 | 输入与选择 | `ChoiceGroup`、`TextInput`、`Switch`、`CheckboxGroup`、`Select`、`Button`、`SchemaForm` |
 | 比较与联动 | `Table`、`Metric`、`BarList`、`BarChart`、`LineChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend` |
 
+`Progress` 的分段必须非负且合计等于 `value`。如果合计超出 `max`，色块与无障碍表格均按实际合计归一化，进度提示标明已限制在上限。
+
 表格支持搜索、三态排序、列筛选、跨页选择、分页、行展开、汇总、行操作、批量操作和导出。窄栏会把表头控件换行排列。点击图表中的数据点可以用 `@Set` 把分类写入筛选变量。完整的[联动、选择和表单示例](../../packages/plugins/src/openui/skill/references/examples.md)可直接复制。
 
 ## 生成与校验
@@ -47,7 +53,7 @@ table = Table($nodes, [{key:"id",label:"节点"},{key:"online",label:"在线"}],
 helmx openui validate 'root = Card([Text("Hello")])' --json
 ```
 
-校验器返回 `ok`、`issues`、`stats`、`limits`、`components` 和 `actionTypes`。`checkActions` 默认为真，核对当前动作目录、可见性和刷新权限。传 `false` 可跳过普通动作的目录核对。机密接收字段始终要通过校验。校验不执行任何业务动作。技能参考文件 `components.md` 由组件注册表生成。
+校验器返回 `ok`、`issues`、`stats`、`limits`、`components` 和 `actionTypes`。`checkActions` 默认为真，核对当前动作目录、可见性和刷新权限。传 `false` 可跳过普通动作的目录核对。机密接收字段始终要通过校验。助手直接提交 `present` 时始终核对目录。卡片在浏览器内重新检查，派发前再次核对动作。校验不执行任何业务动作。技能参考文件 `components.md` 由组件注册表生成。
 
 ## 动作与数据边界
 

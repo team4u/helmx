@@ -69,8 +69,8 @@ Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:visual` | [视觉卡片](plugins/visual.md) | 隔离展示 HTML、CSS 和 SVG，放大、导出或固定 |
-| `builtin:openui` | [交互卡片](plugins/openui.md) | 在回复中筛选数据、提交表单、调用动作，在工作台重开并调整输入参数 |
+| `builtin:visual` | [视觉卡片](plugins/visual.md) | 校验并隔离展示 HTML、CSS 和 SVG，检查布局、导出或固定 |
+| `builtin:openui` | [交互卡片](plugins/openui.md) | 预检后展示可交互的表格、图表和表单，在工作台重开并调整参数 |
 | `builtin:mermaid` | [Mermaid 图表](plugins/mermaid.md) | 对话内流程图、时序图等矢量渲染与全屏缩放灯箱预览 |
 | `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持隔离与专属会话 |
 | `builtin:port-forward` | [端口映射](plugins/port-forward.md) | Hub 到计算节点的持久化 TCP 端口转发规则与 `port-forward` 受管技能 |
