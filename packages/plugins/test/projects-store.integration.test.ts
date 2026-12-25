@@ -186,7 +186,7 @@ test('结算完成前不能移动归属，停用 Projects 时独立会话仍能�
   await plugins.disable(pluginId)
   const update = (conversationId: number) => plugins.executeTool('update_memory', { mode: 'replace', text: 'Scoped' }, { conversationId })
   await assertRejectsCode(() => update(id), 'project_context_unavailable')
-  assert.ok((await update(other) as { profileId: string }).profileId === 'assistant')
+  assert.ok((await update(other) as { presentationMeta: { profileId: string } }).presentationMeta.profileId === 'assistant')
   await conversations.submitInput(id, '这条项目经验不能进入角色记忆。')
   await conversations.waitForIdle(id)
   await conversations.submitInput(other, '请长期记住我喜欢简洁的中文回复。')

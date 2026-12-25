@@ -1139,7 +1139,9 @@ test('项目 Memory 共用 CRUD、配额和工具，原生与 ACP 顶层按来�
   h.backend.conversations.set(2, makeConversationSummary({ id: 2, profileId: 'coder' }))
   const tool = (input: Record<string, unknown>, conversationId = 1) => h.host.executeTool('update_memory', { mode: 'replace', ...input }, { conversationId })
   const get = (input: Record<string, unknown>) => h.host.invokeAction('builtin:memory', 'get', input, { conversationId: 1 }) as Promise<{ profileId?: string; projectId?: string; content: string }>
-  assert.deepEqual(await tool({ text: '项目约定' }), { projectId, target: 'MEMORY.md', updated: true, length: 4 })
+  const saved = await tool({ text: '项目约定' }) as { output: string; presentationMeta: unknown }
+  assert.deepEqual(JSON.parse(saved.output), { projectId, target: 'MEMORY.md', updated: true, length: 4 })
+  assert.deepEqual(saved.presentationMeta, { projectId, target: 'MEMORY.md', changed: true })
   await tool({ scope: 'profile', text: '通用偏好' })
   await tool({ target: 'release', description: '发布约定', text: '仅按需加载正文' }, 2)
   assert.equal((await get({})).content, '通用偏好')

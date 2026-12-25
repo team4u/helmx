@@ -164,7 +164,7 @@ describe('memory 插件行为', () => {
       assert.deepEqual([isProfileMemoryEnabled(doc, 'coder'), isProfileMemoryEnabled(doc, 'assistant'), isProfileMemoryEnabled(undefined, 'assistant')], [false, true, true])
       await invokeMem(host, 'configure', { profileId: 'coder', enabled: true, text: '# 重启后的记忆' })
       assert.equal(await store.getMemory('coder'), '# 重启后的记忆')
-      assert.equal(((await host.executeTool('update_memory', { text: '偏好深色主题', mode: 'append' }, { conversationId: 1 })) as { updated: boolean }).updated, true)
+      assert.equal(((await host.executeTool('update_memory', { text: '偏好深色主题', mode: 'append' }, { conversationId: 1 })) as { presentationMeta: { changed: boolean } }).presentationMeta.changed, true)
       assert.ok((await store.getMemory('assistant')).includes('偏好深色主题'))
     } finally {
       await host.dispose()
@@ -397,8 +397,8 @@ test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / �
   }
 
   assert.deepEqual(host.list().find((p) => p.id === MEMORY_PLUGIN_ID)?.tools, ['update_memory'])
-  const ciRes = (await host.executeTool('update_memory', { target: 'ci-notes', description: 'CI conventions', text: '- Run pnpm verify', mode: 'replace' }, { conversationId: 1 })) as { updated: boolean; target: string }
-  assert.deepEqual({ updated: ciRes.updated, target: ciRes.target }, { updated: true, target: 'ci-notes' })
+  const ciRes = (await host.executeTool('update_memory', { target: 'ci-notes', description: 'CI conventions', text: '- Run pnpm verify', mode: 'replace' }, { conversationId: 1 })) as { presentationMeta: unknown }
+  assert.deepEqual(ciRes.presentationMeta, { changed: true, target: 'ci-notes', profileId: 'assistant' })
   await host.executeTool('update_memory', { target: 'ci-notes', text: '- Windows needs CRLF clean', mode: 'append' }, { conversationId: 1 })
   const ciTopic = await invokeMem<{ content: string; description: string }>(host, 'get', { profileId: 'assistant', topic: 'ci-notes' })
   assert.ok(ciTopic.description === 'CI conventions' && ciTopic.content.includes('- Run pnpm verify\n- Windows needs CRLF clean'))

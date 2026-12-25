@@ -448,6 +448,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         name: 'update_memory',
         description: `Update top-level memory (project by default in project conversations, scope=profile for explicit general preferences). Write L0 MEMORY.md (cap ${MAX_MEMORY_CHARS} chars) or an L1 topic memory file (target="<kebab-slug>", cap ${MAX_TOPIC_CHARS} chars; mode="append"|"replace"|"delete"). Store only durable cross-session preferences, corrections, or non-derivable pitfalls; never store task progress/completion status, workspace code/docs facts, live-queryable state, one-off task topics, or meta-rules about maintaining memory. Prefer mode="replace" to update/correct existing rules; read an existing L1 topic via builtin:memory.get before replacing it.`,
         inputSchema: UPDATE_MEMORY_INPUT_SCHEMA,
+        presentationMetaSchema: s.object({ ...TARGET_OUTPUT, target: s.string(), changed: s.boolean() }),
         async execute(input, context) {
           const conv = ctx.host.getConversation(context.conversationId)
           if (!isMemorySessionEligible(conv)) {
@@ -457,13 +458,17 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           const key = id !== undefined || input.scope === 'project' ? projects.require(id) : conv.profileId
           if (!isEnabled(key)) throw disabledError(key, 'calling update_memory')
 
+          const result = (target: string, fields: { updated: true; length: number; description?: string } | { deleted: boolean }) => {
+            const location = { ...memoryTarget(key), target }
+            return { output: JSON.stringify({ ...fields, ...location }), presentationMeta: { ...location, changed: 'updated' in fields || fields.deleted } }
+          }
           if (input.target === undefined || input.target === 'MEMORY.md') {
             if (input.mode === 'delete') throw new HelmxError('validation_error', 'cannot delete core MEMORY.md; pass a topic slug as target to delete a topic', 400, {})
             if (input.description !== undefined) throw new HelmxError('validation_error', 'description is only valid when updating a topic target', 400, {})
             if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when updating MEMORY.md', 400, {})
             const content = await store.updateMemory(key, input.text, input.mode)
             markInitialized(key)
-            return { updated: true, ...memoryTarget(key), target: 'MEMORY.md', length: content.length }
+            return result('MEMORY.md', { updated: true, length: content.length })
           }
 
           const slug = assertTopicId(input.target)
@@ -472,11 +477,11 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
               throw new HelmxError('validation_error', 'text and description must be omitted when mode is delete', 400, { target: slug })
             }
             const deleted = await store.deleteTopic(key, slug)
-            return { deleted: deleted.deleted, ...memoryTarget(key), target: deleted.topic }
+            return result(deleted.topic, { deleted: deleted.deleted })
           }
           if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when mode is append or replace', 400, { target: slug })
           const saved = await store.updateTopic(key, slug, { text: input.text, mode: input.mode, description: input.description })
-          return { updated: true, ...memoryTarget(key), target: saved.topic, description: saved.description, length: saved.chars }
+          return result(saved.topic, { updated: true, description: saved.description, length: saved.chars })
         },
       })
 
@@ -567,6 +572,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
+      ctx.ui.toolView({ id: 'memory-update', toolNames: ['update_memory'], replaceRow: true, foldable: true, client: { module: 'MemoryUpdateRow.tsx', export: 'MemoryUpdateRow' } })
       ctx.ui.slot({ id: 'project-memory-section', target: PROJECT_MEMORY_SLOT, client: { module: 'index.tsx', export: 'ProjectMemorySection' } })
       ctx.ui.slot({ id: 'profile-memory-section', target: PROFILE_DETAIL_SECTION_SLOT, order: 10, client: { module: 'index.tsx', export: 'ProfileMemorySection' } })
     },
