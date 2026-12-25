@@ -33,7 +33,7 @@ interface Management {
   remove(projectId: string): Promise<void>
   join(projectId: string, conversationId: number, fromProjectId?: string): Promise<ProjectMembership>
   detach(projectId: string, conversationId: number): Promise<void>
-  setMain(projectId: string, conversationId: number | null): Promise<Project>
+  setMain(projectId: string, conversationId: number | null, expectedMainConversationId?: number | null): Promise<Project>
 }
 
 export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectStore, manage: Management): void {
@@ -78,7 +78,7 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
     await manage.detach(input.projectId, input.conversationId)
     return { detached: true }
   })
-  write('set_main', 'Choose a member as the main conversation, or pass null to clear it.',
-    s.object({ ...project, conversationId: s.nullable(projectConversationIdSchema) }), projectSchema,
-    input => manage.setMain(input.projectId, input.conversationId))
+  write('set_main', 'Choose a member as the main conversation, or pass null to clear it. Supply expectedMainConversationId to guard against changes (null requires an unset main).',
+    s.object({ ...project, conversationId: s.nullable(projectConversationIdSchema), expectedMainConversationId: s.optional(s.nullable(projectConversationIdSchema)) }), projectSchema,
+    input => manage.setMain(input.projectId, input.conversationId, input.expectedMainConversationId))
 }

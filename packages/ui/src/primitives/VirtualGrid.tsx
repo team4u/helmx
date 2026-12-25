@@ -1,0 +1,185 @@
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
+import { scrollListItemIntoView, useArrowItemNavigation } from './roving-nav.js'
+import { VirtualRows, type VirtualRowsHandle } from './VirtualRows.js'
+
+type Key = string | number
+
+export interface VirtualGridSection<T> {
+  key: string
+  items: readonly T[]
+  /** A collapsed or empty section still gets one row for its heading. */
+  collapsed?: boolean
+}
+
+export interface VirtualGridRow<T, S extends VirtualGridSection<T> = VirtualGridSection<T>> {
+  section: S
+  first: boolean
+  items: readonly T[]
+}
+
+export interface VirtualGridProps<T, S extends VirtualGridSection<T> = VirtualGridSection<T>> {
+  sections: readonly S[]
+  getItemKey: (item: T) => Key
+  isDisabled?: (item: T) => boolean
+  minColumnWidth: number
+  columnGap: number
+  className?: string
+  anchorKey?: string
+  cardSelector: string
+  triggerSelector: string
+  actionSelector?: string
+  pinnedKeys?: readonly Key[]
+  estimateSize: (row: VirtualGridRow<T, S>) => number
+  /** Render a single CSS grid row, including its heading on the first row of a section. */
+  renderRow: (row: VirtualGridRow<T, S>, tabStop: T | undefined, index: number) => ReactNode
+}
+
+interface Cell { row: number; column: number }
+
+/** One measured list for the entire grid, including short and collapsed sections. */
+export function VirtualGrid<T, S extends VirtualGridSection<T> = VirtualGridSection<T>>({
+  sections, getItemKey, isDisabled, minColumnWidth, columnGap, className, anchorKey, cardSelector, triggerSelector,
+  actionSelector, pinnedKeys, estimateSize, renderRow,
+}: VirtualGridProps<T, S>): ReactNode {
+  const stage = useRef<HTMLDivElement>(null)
+  const api = useRef<VirtualRowsHandle>(null)
+  const [columns, setColumns] = useState(1)
+  useIsomorphicLayoutEffect(() => {
+    const node = stage.current!
+    const resize = (width: number) => {
+      if (width > 0) setColumns(Math.max(1, Math.floor((width + columnGap) / (minColumnWidth + columnGap))))
+    }
+    resize(node.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(entries => { for (const entry of entries) resize(entry.contentRect.width) })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [minColumnWidth, columnGap])
+
+  const { rows, cells, itemCount } = useMemo(() => {
+    const rows: VirtualGridRow<T, S>[] = []
+    const cells = new Map<Key, Cell>()
+    let itemCount = 0
+    for (const section of sections) {
+      itemCount += Math.max(1, section.items.length)
+      const visible = section.collapsed ? [] : section.items
+      for (let offset = 0; offset < Math.max(1, visible.length); offset += columns) {
+        const items = visible.slice(offset, offset + columns)
+        items.forEach((item, column) => cells.set(getItemKey(item), { row: rows.length, column }))
+        rows.push({ section, first: offset === 0, items })
+      }
+    }
+    return { rows, cells, itemCount }
+  }, [sections, columns, getItemKey])
+
+  const getRowKey = useCallback((index: number) => {
+    const row = rows[index]!
+    return row.first ? `section:${row.section.key}` : `row:${getItemKey(row.items[0]!)}`
+  }, [rows, getItemKey])
+  const [activeKey, setActiveKey] = useState<Key>()
+  const pendingFocus = useRef<Key | undefined>(undefined)
+  const focusedTrigger = useRef<Element | null>(null)
+  const tabStop = useMemo(() => {
+    const active = activeKey === undefined ? undefined : cells.get(activeKey)
+    const item = active && rows[active.row]!.items[active.column]
+    if (item !== undefined && !isDisabled?.(item)) return item
+    for (const row of rows) {
+      const first = row.items.find(candidate => !isDisabled?.(candidate))
+      if (first !== undefined) return first
+    }
+  }, [cells, rows, activeKey, isDisabled])
+  const pinnedIndices = useMemo(() => {
+    const pins = new Set<number>()
+    if (tabStop !== undefined) pins.add(cells.get(getItemKey(tabStop))!.row)
+    for (const key of pinnedKeys ?? []) {
+      const cell = cells.get(key)
+      if (cell) pins.add(cell.row)
+    }
+    return [...pins]
+  }, [cells, tabStop, pinnedKeys, getItemKey])
+
+  useIsomorphicLayoutEffect(() => {
+    // Changing the column count may move the focused card into a different React parent.
+    const previous = focusedTrigger.current
+    const doc = stage.current!.ownerDocument
+    const restore = previous && !previous.isConnected && doc.activeElement === doc.body
+    const key = pendingFocus.current ?? (restore ? activeKey : undefined)
+    if (key === undefined) return
+    pendingFocus.current = undefined
+    const cell = cells.get(key)
+    if (!cell) return
+    const row = stage.current?.querySelector(`[data-grid-row="${cell.row}"]`)
+    const trigger = row?.querySelectorAll<HTMLElement>(triggerSelector)[cell.column]
+    trigger?.focus({ preventScroll: true })
+    scrollListItemIntoView(trigger)
+  })
+
+  // Horizontal movement through a card's own controls uses the same rules as ordinary lists.
+  const actions = useArrowItemNavigation({ orientation: 'vertical', itemSelector: triggerSelector, rowSelector: cardSelector, rowActionSelector: actionSelector })
+  const itemAt = (row: number, node: HTMLElement, target: EventTarget | null) => {
+    const card = target instanceof Element && node.contains(target) ? target.closest(cardSelector) : null
+    const column = card ? Array.from(node.querySelectorAll(cardSelector)).indexOf(card) : -1
+    return rows[row]!.items[column]
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, row: number) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isImeComposingEvent(event)) return
+    const { key, target, currentTarget } = event
+    if (!(target instanceof Element) || !currentTarget.contains(target) || !(target.closest(triggerSelector) || (actionSelector && target.closest(actionSelector)))) return
+    const item = itemAt(row, currentTarget, target)
+    if (item === undefined) return
+    const { column } = cells.get(getItemKey(item))!
+    const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
+    if (horizontal) {
+      actions.onKeyDown(event)
+      if (event.defaultPrevented) return
+    } else if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) return
+    const step = key === 'ArrowUp' || key === 'ArrowLeft' || key === 'End' ? -1 : 1
+    const start = key === 'Home' ? 0 : key === 'End' ? rows.length - 1 : horizontal ? row : row + step
+    const preferred = key === 'Home' ? 0 : key === 'End' ? columns - 1 : column
+    for (let index = start; index >= 0 && index < rows.length; index += step) {
+      const items = rows[index]!.items
+      let nearest = -1
+      for (let i = 0; i < items.length; i++) {
+        if ((horizontal && (i - column) * step <= 0) || isDisabled?.(items[i]!)) continue
+        if (nearest < 0 || Math.abs(i - preferred) < Math.abs(nearest - preferred)) nearest = i
+      }
+      if (nearest >= 0) {
+        event.preventDefault()
+        const next = getItemKey(items[nearest]!)
+        api.current?.scrollToIndex(index)
+        if (next === activeKey) currentTarget.querySelectorAll<HTMLElement>(triggerSelector)[nearest]?.focus()
+        else {
+          pendingFocus.current = next
+          setActiveKey(next)
+        }
+        return
+      }
+      if (horizontal) return
+    }
+  }
+
+  return (
+    <div ref={stage} className={className} onBlurCapture={() => { focusedTrigger.current = null }}>
+      <VirtualRows
+        apiRef={api}
+        count={rows.length}
+        threshold={itemCount > 60 ? 0 : undefined}
+        anchorKey={anchorKey}
+        getKey={getRowKey}
+        pinnedIndices={pinnedIndices}
+        estimateSize={index => estimateSize(rows[index]!)}
+        renderRow={index => (
+          <div data-grid-row={index} onKeyDown={event => onKeyDown(event, index)} onFocusCapture={event => {
+            const item = itemAt(index, event.currentTarget, event.target)
+            focusedTrigger.current = event.target.closest(triggerSelector)
+            if (item !== undefined) setActiveKey(getItemKey(item))
+          }}>
+            {renderRow(rows[index]!, tabStop, index)}
+          </div>
+        )}
+      />
+    </div>
+  )
+}

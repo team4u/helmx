@@ -37,6 +37,7 @@ export interface OmniboxRowProps {
   isSelected: boolean
   isRenaming?: boolean
   optionId: string
+  optionCount?: number
   searchText: string
   navRowTitle: string
   background: ConversationBackgroundIndex
@@ -56,7 +57,7 @@ export interface OmniboxRowProps {
 }
 
 export function OmniboxRow({
-  item, idx, isSelected, isRenaming = false, optionId, searchText, navRowTitle, background, t,
+  item, idx, isSelected, isRenaming = false, optionId, optionCount, searchText, navRowTitle, background, t,
   onExecute, onCloseTab, onPreviewItem, onStartRename, onCommitRename, onCancelRename,
   onToggleArchive, onCopyText, onDismissIndicator, onHover, onPaneAction, allowSplit = true,
 }: OmniboxRowProps) {
@@ -128,6 +129,7 @@ export function OmniboxRow({
   return (
     <div
       id={optionId} role="option" tabIndex={-1} aria-selected={isSelected}
+      aria-setsize={optionCount} aria-posinset={optionCount === undefined ? undefined : idx + 1}
       data-idx={idx} data-omnibox-id={item.id} data-omnibox-kind={item.kind} data-workspace-tab-key={item.workspaceTabKey}
       title={isRenaming ? undefined : rowTitle}
       className={`nav-item omnibox-row${hasSubtitle ? ' palette-hit-row omnibox-row-multiline' : ''}${isSelected ? ' nav-item-active' : ''}${isRenaming ? ' is-renaming' : ''}`}

@@ -1,7 +1,7 @@
 import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
-  HelmxIcon, IconButton, ModalDialog, SearchBox, SegmentedControl, StatusLight, resolveLocalizedText, useModalWindowRegistry, useNavigationDismiss, usePersistedState, TabSwitcherDialog, type TabSwitcherGroup, type TabStripItem,
+  HelmxIcon, IconButton, ModalDialog, SearchBox, SegmentedControl, StatusLight, resolveLocalizedText, useModalWindowRegistry, useNavigationDismiss, usePersistedState, TabSwitcherDialog, VirtualRows, type TabSwitcherGroup, type TabStripItem,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, useHelmxExternalStore, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
@@ -205,7 +205,7 @@ function MobileTaskSwitcher({ model, setScope, onClose, inline, portalContainer 
   const subtitle = (item: TabStripItem, grouped: boolean) =>
     open && tabsByKey.has(item.key) ? controls.subtitle(item, grouped) : item.subtitle
   return <TabSwitcherDialog open inline={inline} portalContainer={portalContainer} className="mobile-workspace-tab-switcher task-view"
-    title={t('shell.tasks.title')} hideTitle activeMode={scope}
+    title={t('shell.tasks.title')} hideTitle activeMode={scope} virtualize={!open}
     modes={scopes.map((id) => ({
       id, label: <span data-task-scope={id}>{t(id === 'activity' ? 'shell.tasks.activity' : 'shell.tasks.open')}</span>,
       ...(id === 'activity' && activity.highestTone ? { statusTone: activity.highestTone, statusLabel: activity.summaryText } : {}),
@@ -257,20 +257,40 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
     else if (selection) setSelection(null)
     else onClose()
   })
-  const itemsRef = useRef<HTMLDivElement>(null)
+  const [itemsEl, setItemsEl] = useState<HTMLDivElement | null>(null)
   const positions = useRef({ activity: 0, open: 0 })
   useLayoutEffect(() => {
-    if (itemsRef.current) itemsRef.current.scrollTop = positions.current[scope]
-  }, [scope])
+    if (itemsEl) itemsEl.scrollTop = positions.current[scope]
+  }, [scope, itemsEl])
   const switchScope = (next: Scope) => {
     if (next === scope || selection || picker) return
-    positions.current[scope] = itemsRef.current?.scrollTop ?? 0
+    positions.current[scope] = itemsEl?.scrollTop ?? 0
     setScope(next)
   }
   const visible = !search ? sections : sections.map((section) => ({
     ...section,
     cards: section.cards.filter((card) => card.search.includes(search)),
   })).filter((section) => section.cards.length > 0)
+  const virtual = scope === 'activity' && visible.reduce((n, section) => n + section.cards.length, 0) > 60
+  const [columns, setColumns] = useState(1)
+  useLayoutEffect(() => {
+    if (!virtual || !itemsEl || layout !== 'grid') return
+    const sync = () => setColumns(Number(getComputedStyle(itemsEl).getPropertyValue('--task-columns')) || 1)
+    sync()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(sync)
+    observer.observe(itemsEl)
+    return () => observer.disconnect()
+  }, [virtual, layout, itemsEl])
+  const stride = layout === 'grid' ? columns : 1
+  // Pin the destination for one commit. VirtualRows retains it once the button receives focus.
+  const [focusKey, setFocusKey] = useState<string>()
+  useLayoutEffect(() => {
+    if (!focusKey || !itemsEl) return
+    const card = [...itemsEl.querySelectorAll<HTMLElement>('[data-task-key]')].find((node) => node.dataset.taskKey === focusKey)
+    card?.querySelector<HTMLButtonElement>('.task-open')?.focus()
+    setFocusKey(undefined)
+  }, [focusKey, itemsEl])
   const targets = new Map<string, RightStageFrame>()
   if (panes) {
     for (const { cards } of sections) for (const { target } of cards) {
@@ -280,6 +300,24 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
   const chosen = selection?.flatMap((key) => targets.get(key) ?? []) ?? []
   const first = chosen[0]
   const toggle = (key: string) => setSelection((old) => old?.includes(key) ? old.filter((k) => k !== key) : [...(old ?? []), key])
+  const renderCard = (card: TaskCardData) => {
+    const item = card.activityItem
+    const tab = card.tabKey && scope === 'open' ? tabsByKey.get(card.tabKey) : undefined
+    const key = card.target && taskObjectKey(card.target, screens)
+    return <TaskCard pick={pick} key={card.key} card={card} active={card.tabKey === activeKey} grid={layout === 'grid'}
+      selecting={selection !== null} selected={!!key && !!selection?.includes(key)} afterClose={afterClose}
+      onSelect={() => { if (key && panes) toggle(key) }} onActivate={() => activate(card)}
+      {...(tab && !tab.fixed ? { close: () => controls.closeTab(tab.key) } : {})}
+      {...(item ? { read: () => void dismissItemIndicatorFromOmnibox(item) } : {})} />
+  }
+  const renderCards = (cards: TaskCardData[]) => {
+    if (!virtual) return <div className="task-grid">{cards.map(renderCard)}</div>
+    const focused = focusKey ? cards.findIndex((card) => card.key === focusKey) : -1
+    return <VirtualRows count={Math.ceil(cards.length / stride)} threshold={0}
+      gap={layout === 'grid' ? 8 : 2} estimateSize={() => layout === 'grid' ? 128 : 52}
+      getKey={(i) => cards[i * stride]!.key} pinnedIndices={focused < 0 ? [] : [Math.floor(focused / stride)]}
+      renderRow={(i) => <div className="task-grid">{cards.slice(i * stride, (i + 1) * stride).map(renderCard)}</div>} />
+  }
   const header = <SegmentedControl<Scope> size="sm" value={scope} onValueChange={switchScope} disabled={!!selection}
     aria-label={t('shell.tasks.title')} items={scopes.map((value) => ({
       value, label: t(value === 'activity' ? 'shell.tasks.activity' : 'shell.tasks.open'),
@@ -319,14 +357,25 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
         }}
         onCloseAutoFocus={(event) => { if (navigating.current) event.preventDefault() }}
         overlayClassName="task-view-backdrop" className="task-view task-view-desktop" bodyClassName="task-view-body" flushBody>
-        <div ref={itemsRef} className="task-view-items" data-layout={layout} data-task-range={scope} onKeyDown={(event) => {
+        <div ref={setItemsEl} className="task-view-items" data-layout={layout} data-task-range={scope} onKeyDown={(event) => {
           if (!event.key.startsWith('Arrow') || !(event.target instanceof HTMLElement) || !event.target.matches('.task-open')) return
-          const cards = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.task-open:enabled')]
-          const current = cards.indexOf(event.target as HTMLButtonElement)
-          const width = cards.findIndex((card) => card.offsetTop !== cards[0]?.offsetTop)
-          const stride = layout === 'grid' && width > 0 ? width : 1
-          const delta = { ArrowUp: -stride, ArrowDown: stride, ArrowRight: 1, ArrowLeft: -1 }[event.key]
-          if (delta) { event.preventDefault(); cards[current + delta]?.focus() }
+          const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.task-open:enabled')]
+          const width = virtual ? stride : buttons.findIndex((button) => button.offsetTop !== buttons[0]?.offsetTop)
+          const step = layout === 'grid' && width > 0 ? width : 1
+          const delta = { ArrowUp: -step, ArrowDown: step, ArrowRight: 1, ArrowLeft: -1 }[event.key]
+          if (!delta) return
+          event.preventDefault()
+          if (!virtual) {
+            buttons[buttons.indexOf(event.target as HTMLButtonElement) + delta]?.focus()
+            return
+          }
+          const key = event.target.closest<HTMLElement>('[data-task-key]')?.dataset.taskKey
+          const cards = visible.flatMap((section) => section.cards).filter(({ target }) => !selection || (target && isPaneTarget(target)))
+          const next = cards[cards.findIndex((card) => card.key === key) + delta]
+          if (!next) return
+          const button = buttons.find((el) => el.closest<HTMLElement>('[data-task-key]')?.dataset.taskKey === next.key)
+          if (button) button.focus()
+          else setFocusKey(next.key)
         }}>
           {visible.length === 0 && <EmptyState compact title={t(query ? 'shell.tasks.noResults' : scope === 'activity' ? 'shell.activity.emptyTitle' : 'shell.tabs.emptyTabs')} />}
           {visible.map(({ key, label, cards, group }) => <section key={key}>
@@ -339,16 +388,7 @@ function DesktopTaskView({ model, setScope, onClose, inline, portalContainer, pi
               {group?.onOpenDirectory && <Button size="sm" variant="ghost" onClick={group.onOpenDirectory}>{group.directoryLabel}</Button>}
               {group?.onCloseGroup && <IconButton icon="x" size="sm" label={`${t('shell.tabs.closeGroup')} ${label}`} onClick={group.onCloseGroup} />}
             </div>}
-            <div className="task-grid">{cards.map((card) => {
-              const item = card.activityItem
-              const tab = card.tabKey && scope === 'open' ? tabsByKey.get(card.tabKey) : undefined
-              const key = card.target && taskObjectKey(card.target, screens)
-              return <TaskCard pick={pick} key={card.key} card={card} active={card.tabKey === activeKey} grid={layout === 'grid'}
-                selecting={selection !== null} selected={!!key && !!selection?.includes(key)} afterClose={afterClose}
-                onSelect={() => { if (key && panes) toggle(key) }} onActivate={() => activate(card)}
-                {...(tab && !tab.fixed ? { close: () => controls.closeTab(tab.key) } : {})}
-                {...(item ? { read: () => void dismissItemIndicatorFromOmnibox(item) } : {})} />
-            })}</div>
+            {renderCards(cards)}
           </section>)}
         </div>
       </ModalDialog>

@@ -62,6 +62,7 @@ import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
   embedded?: boolean
+  purpose?: { key: string; select: (target: AgentTarget) => void; onAccepted: (id: number) => void }
 }
 
 export function AgentStandbyPane(props: AgentStandbyPaneProps) {
@@ -77,7 +78,7 @@ export function AgentStandbyPane(props: AgentStandbyPaneProps) {
   )
 }
 
-function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, embedded = false }: AgentStandbyPaneProps) {
+function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, purpose, embedded = false }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const { active } = useScreenTabHost()
   const displayModel = useModelDisplay()
@@ -97,7 +98,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, embed
   const target = useMemo<AgentTarget>(() => ({
     kind: 'agent', profileId, ...inheritedEnvOf({ nodeId, cwd }), ...(draftScope && { draftScope }),
   }), [profileId, nodeId, cwd, draftScope])
-  const draftKey = standbyDraftKey({ panel, ...target })
+  const draftKey = standbyDraftKey({ panel, ...target, purpose: purpose?.key })
   const draft = resolveStandbyDraft(useStandbyDraft(draftKey), target)
   const projectName = useHelmxSelector(({ live, groupedUi }) => !embedded && draftScope && draftGroup(draftScope, groupedUi.sidebarItems, key => live.pluginDocs[key])?.label)
   const panelOpen = useHelmxSelector(({ nav }) => !isSplit || nav.rightOpen)
@@ -188,14 +189,14 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, embed
   const canAutoSend = useCallback(() => canAutoSendRef.current, [])
 
   const { submitDraft } = useStandbySend({
-    draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef,
+    draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
   const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
     draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend: submitDraft,
   })
-  const { resetEnvToDefault, switchProfile, setDraftScope } = useStandbyProfileNavigation({ draftKey, panel, target, embedded, pushNotice, t })
+  const { resetEnvToDefault, switchProfile, setDraftScope } = useStandbyProfileNavigation({ draftKey, panel, target, embedded, purpose, pushNotice, t })
   const returnFocusToTextarea = useCallback(
     (explicit = false): boolean => {
       if (embedded) return explicit
@@ -315,7 +316,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, embed
           <ComposerCommandContext.Provider value={commands.commandRegistry}>
             <StandbyComposer
               draftScope={draftScope}
-              setDraftScope={setDraftScope}
+              setDraftScope={purpose ? undefined : setDraftScope}
               draftKey={draftKey}
               draft={draft}
               profile={profile}

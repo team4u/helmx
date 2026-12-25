@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
 import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps } from '@helmx/protocol/browser'
+import { PaneShortcutContext } from '@helmx/plugin-client'
 import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
@@ -70,32 +71,71 @@ async function openMenu(root: ParentNode) {
   await waitForCondition(() => !!menuItem('New topic (/new)'))
 }
 
-test('project breadcrumb follows a verified main conversation in its own pane and drops stale or archived targets', async () => {
+test('one project title opens the overview for its own conversation and protects locked and dirty right tabs', async () => {
   const { store, targets } = setup()
+  store.actions.openRightConversation(2)
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
     const main = mustQuery<HTMLButtonElement>(primary!, '.project-title-trigger')
     const review = mustQuery<HTMLButtonElement>(split!, '.project-title-trigger')
-    assert.equal(main.getAttribute('aria-label'), 'Alpha · Main conversation')
-    assert.ok(main.querySelector('svg'))
-    assert.equal(review.getAttribute('aria-label'), 'Alpha')
+    assert.equal(main.getAttribute('aria-label'), 'Alpha · Main conversation · Project overview')
+    assert.ok(main.querySelector('svg.lucide-star') && main.querySelector('svg.lucide-chevron-down'))
+    assert.equal(review.getAttribute('aria-label'), 'Alpha · Project overview')
+    assert.equal(review.title, 'Alpha · Project overview')
+    assert.equal(split!.querySelectorAll('button[aria-label*="Project overview"]').length, 1)
     assert.equal(split!.querySelector('.project-title-prefix')?.textContent, 'Alpha/')
     assert.equal(split!.querySelector('.pane-title-btn')?.textContent, 'Review')
+    await act(async () => store.actions.setRightLocked(true))
     await actClick(review)
+    assert.match(store.getNotices().at(-1)!.title, /Unlock/)
+    assert.equal(store.getRightStage().activeKey, 'c:2')
+    await act(async () => {
+      store.actions.setRightLocked(false)
+      store.setWorkspaceTabDynamicMeta('c:2', { dirty: true }, 'split')
+    })
+    await actClick(review)
+    assert.deepEqual(store.getRightStage().tabs, [
+      { kind: 'conversation', conversationId: 2 },
+      { kind: 'workbench', conversationId: 2, tab: `plugin:${pluginId}/projects` },
+    ])
+    assert.equal(store.getState().rightTabMeta.get('c:2')?.dirty, true)
+    assert.deepEqual(targets, [])
+  })
+})
+
+test('the header menu links only to the verified main conversation in the same pane', async () => {
+  const { store, targets } = setup()
+  await withStoreRoot(store, <ConversationPane conversationId={2} isSplit/>, async ({ host }) => {
+    const split = mustQuery<HTMLElement>(host, '.conversation-topbar')
+    await openMenu(split)
+    await clickMenuItem(menuItem('Open main conversation'), more(split))
     const replace = (group: ProjectDirectory['groups'][number]) => act(async () => store.updateLive(s => ({ ...s,
       pluginDocs: { [`${pluginId}/directory`]: { ...directory, groups: [group] } },
     })))
     await replace({ ...alpha, mainConversationId: 3 })
-    await actClick(review)
+    await openMenu(split)
+    await clickMenuItem(menuItem('Open main conversation'), more(split))
+    assert.deepEqual(targets, ['conversation:1', 'conversation:3'].map(link => [link, { split: true }]))
     await replace({ ...alpha, mainConversationId: 4 })
-    await actClick(review)
+    await openMenu(split)
+    assert.ok(!menuItem('Open main conversation'))
     await replace({ ...alpha, mainConversationId: 3 })
+    assert.ok(menuItem('Open main conversation'))
     await act(async () => store.updateLive(s => ({ ...s, conversations: conversations.filter(c => c.id !== 3) })))
-    await actClick(review)
+    assert.ok(!menuItem('Open main conversation'))
     await replace({ ...alpha, archived: true })
-    await actClick(review)
-    const target = 'screen:builtin:projects/projects?projectId=alpha'
-    assert.deepEqual(targets, ['conversation:1', 'conversation:3', target, target, target].map(link => [link, { split: true }]))
+    assert.ok(!menuItem('Open main conversation'))
+  })
+})
+
+test('a tiled conversation keeps its project navigation outside the global right stage', async () => {
+  const { store, targets } = setup()
+  await withStoreRoot(store, <PaneShortcutContext.Provider value="tile"><ConversationPane conversationId={2}/></PaneShortcutContext.Provider>, async ({ host }) => {
+    const trigger = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+    assert.equal(trigger.title, 'Alpha · Project home')
+    await actClick(trigger)
+    assert.deepEqual(targets, [['screen:builtin:projects/projects?projectId=alpha&tab=home', undefined]])
+    assert.ok(!store.getNavSlice().rightOpen)
   })
 })
 
@@ -104,11 +144,11 @@ test('desktop main opens the workbench only on request and respects a collapsed 
   try {
     const { store } = setup()
     await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host, rerender }) => {
-      const overview = () => mustQuery<HTMLButtonElement>(host, '.project-overview-trigger')
+      const overview = () => mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
       assert.equal(overview().getAttribute('aria-expanded'), 'false')
       assert.equal(store.getNavSlice().rightStage.tabs.length, 0)
       assert.equal(store.getNavSlice().focusedPanel, 'primary')
-      await actClick(mustQuery(host, '.project-title-trigger'))
+      await actClick(overview())
       assert.equal(overview().getAttribute('aria-expanded'), 'true')
       assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
       await actClick(overview())
@@ -141,8 +181,10 @@ test('project header counts waiting trees once and opens a single mobile sheet w
       makeConversation(6, { parentConversationId: 2, status: 'blocked' }), makeConversation(7, { parentConversationId: 4, status: 'error' }),
     ] }))
     await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
-      const overview = mustQuery<HTMLButtonElement>(host, '.project-overview-trigger')
+      const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
       assert.match(overview.getAttribute('aria-label')!, /1 need attention/)
+      assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
+      assert.equal(overview.getAttribute('aria-haspopup'), 'dialog')
       assert.ok(!store.getNavSlice().rightOpen)
       await actClick(overview)
       const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
@@ -152,7 +194,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
       assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
       assert.ok(!store.getNavSlice().rightOpen)
       await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
-      assert.ok(!document.querySelector('.helmx-mobile-sheet') && !host.querySelector('.project-overview-trigger'))
+      assert.ok(!document.querySelector('.helmx-mobile-sheet') && !host.querySelector('.project-title-trigger'))
       assert.deepEqual(targets, [])
     })
   } finally { viewport.restore() }
@@ -245,8 +287,12 @@ test('loading, unassigned and disabled states keep the original title and clean 
       await flushMacrotask(0)
       assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
       await setDirectory({ ...directory, byConversation: { ...directory.byConversation, 4: 'alpha' } })
-      await actClick(prefix())
-      assert.deepEqual(targets, [['conversation:1', undefined]])
+      const trigger = prefix()!
+      trigger.focus()
+      await actClick(trigger)
+      assert.deepEqual(targets, [])
+      await actKey(mustQuery(document.body, '.helmx-mobile-sheet'), 'Escape')
+      await waitForCondition(() => document.activeElement === trigger)
       await openMenu(host)
       await clickMenuItem(menuItem('Move to another project'), more(host))
       assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))

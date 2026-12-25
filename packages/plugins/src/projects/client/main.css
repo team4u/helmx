@@ -1,0 +1,12 @@
+button.project-main-setup {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 6px;
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+.project-main-options { overflow-wrap: anywhere; }
+@media (max-width: 860px) {
+  button.project-main-setup { min-height: var(--control-h-md); }
+}

@@ -9,9 +9,11 @@
 .overview-filter-fields .overview-filter-select { width: 100%; }
 .overview-active-filters { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .overview-filter-chip { max-width: 100%; }
-.overview-sections { flex: 1 0 auto; display: flex; flex-direction: column; gap: 18px; box-sizing: border-box; }
+.overview-sections { flex: 1 0 auto; min-width: 0; }
+/* Keep spacing inside each measured row, including when its predecessor is offscreen. */
+.overview-section-next { padding-top: 18px; }
+.overview-grid-next { padding-top: 12px; }
 .overview-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.overview-section .overview-grid { padding: 0; }
 .overview-section-icon { flex-shrink: 0; color: var(--fg-muted); }
 .overview-section-quiet .screen-section-title-text { color: var(--fg-secondary); }
 .overview-section .screen-section-head .screen-subtitle { order: 2; flex-shrink: 0; }
@@ -63,7 +65,8 @@
   .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
   .overview-toolbar-entries:not([data-search-open='true']) .overview-search-box { display: none; }
   .overview-toolbar-entries:not([data-search-open='true']) .overview-search-toggle { display: inline-flex; }
-  .overview-sections { gap: 14px; }
+  .overview-section-next { padding-top: 14px; }
+  .overview-grid-next { padding-top: 10px; }
 }
 @media (max-width: 680px) {
   .overview-toolbar { gap: 8px; }
@@ -72,5 +75,6 @@
   .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
   .overview-toolbar-entries:not([data-search-open='true']) .overview-search-box { display: none; }
   .overview-toolbar-entries:not([data-search-open='true']) .overview-search-toggle { display: inline-flex; }
-  .overview-sections { gap: 14px; }
+  .overview-section-next { padding-top: 14px; }
+  .overview-grid-next { padding-top: 10px; }
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, s, type ForkInitializerCapability, type HelmxPluginContext } from '@helmx/protocol'
+import { FORK_INITIALIZER_CAPABILITY_ID, HelmxError, checkSchema, isConversationArchived, s, type ForkInitializerCapability, type HelmxPluginContext } from '@helmx/protocol'
 import {
   asDeletedConversationId, createSerialQueue, getConversationOrUndefined, ignoreConversationNotFound, listAllKvEntries,
 } from '../shared-helpers.js'
@@ -132,18 +132,26 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     return conversation
   }
 
-  function requireMember(projectId: string, id: number): ProjectMembership {
-    topLevel(id)
+  function requireMember(projectId: string, id: number) {
+    const conversation = topLevel(id)
     const record = membership(id)
     if (!record || record.projectId !== projectId) {
       throw new HelmxError('project_membership_conflict', `Conversation #${id} is not a member of project '${projectId}'`, 409)
     }
-    return record
+    return conversation
   }
 
-  async function setMain(projectId: string, id: number | null): Promise<Project> {
+  async function setMain(projectId: string, id: number | null, expected?: number | null): Promise<Project> {
     const project = requireProject(projectId)
-    if (id !== null) requireMember(projectId, id)
+    if (expected !== undefined && (project.mainConversationId ?? null) !== expected) {
+      throw new HelmxError('project_conflict', 'The main conversation changed. Review the project before choosing again.', 409)
+    }
+    if (id !== null) {
+      assertJoinable(project)
+      if (isConversationArchived(requireMember(projectId, id))) {
+        throw new HelmxError('conversation_archived', `Restore conversation #${id} before making it the main conversation.`, 409)
+      }
+    }
     if ((project.mainConversationId ?? null) === id) return project
     if (id === null) delete project.mainConversationId
     else project.mainConversationId = id

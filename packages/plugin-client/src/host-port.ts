@@ -145,8 +145,15 @@ export interface ConversationActivityLineProps {
   className?: string
 }
 
+/** A dedicated first-message editor must never inherit an ordinary group draft. */
+export interface GroupComposerPurpose {
+  key: string
+  onAccepted(conversationId: number): void
+  onSendingChange?(sending: boolean): void
+}
+
 export interface PluginClientRenderPort {
-  groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean }>
+  groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean; purpose?: GroupComposerPurpose }>
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>

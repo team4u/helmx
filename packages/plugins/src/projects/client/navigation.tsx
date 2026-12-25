@@ -45,41 +45,37 @@ function AssignmentPicker({ directory, fromProjectId, conversationId, mobile, cr
   </>
 }
 
-function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: {
-  group: Group; directory: ProjectDirectory
+function ProjectNavigation({ group, main, count, conversation, isSplit, mobile }: {
+  group: Group; main: boolean; count: number
 } & Pick<ConversationHeaderSlotProps, 'conversation' | 'isSplit' | 'mobile'>) {
   const t = useText()
   const ctx = usePluginContext()
   const { active, toggle } = useWorkbenchNavigation('projects')
   const pane = useContext(PaneShortcutContext)
   const [sheet, setSheet] = useState(false)
-  const summary = useProjectSummaries(directory).get(group.id)
-  const count = summary?.attention.size ?? 0
-  const mainId = summary?.mainId
-  const main = mainId === conversation.id
   useEffect(() => { if (!mobile) setSheet(false) }, [mobile])
   const title = main ? t(`${group.label} · Main conversation`, `${group.label} · 主会话`) : group.label
-  const label = t('Project overview', '项目总览')
-  const overview = count ? t(`${label} · ${count} need attention`, `${label} · ${count} 项待处理`) : label
+  const navigateHome = !mobile && pane !== undefined
+  const destination = navigateHome ? t('Project home', '项目首页') : t('Project overview', '项目总览')
+  const label = `${title} · ${destination}`
+  const hint = count ? t(`${label} · ${count} need attention`, `${label} · ${count} 项待处理`) : label
   const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const open = () => {
     if (mobile) { setSheet(true); return }
-    if (pane !== undefined) { openScreen(`${projectTarget(group.id)}&tab=home`); return }
+    if (navigateHome) { openScreen(`${projectTarget(group.id)}&tab=home`); return }
     toggle()
   }
   return <>
     <span className="project-title-prefix" data-main={main || undefined}>
-      <Button size="sm" variant="ghost" className="project-title-trigger" title={title} aria-label={title}
-        onClick={main ? open : () => openScreen(mainId ? `conversation:${mainId}` : projectTarget(group.id))}>
-        {main ? <HelmxIcon name="star" size={12} /> : <HelmxIcon className="project-small-icon" name="folder" size={14} />}<span className="truncate">{group.label}</span>
+      <Button size="sm" variant="ghost" className="project-title-trigger" title={hint} aria-label={hint}
+        aria-expanded={navigateHome ? undefined : mobile ? sheet : active} aria-haspopup={mobile ? 'dialog' : undefined} onClick={open}>
+        {main && <HelmxIcon name="star" size={12} />}
+        <span className="truncate">{group.label}</span>
+        {count > 0 && <span className="project-attention-count tabular-nums">{count}</span>}
+        <HelmxIcon name={navigateHome ? 'arrow-up-right' : 'chevron-down'} size={12} />
       </Button>
       <span aria-hidden="true">/</span>
     </span>
-    <Button size="sm" variant="ghost" className="project-overview-trigger" icon={mobile && main ? 'folder' : 'layout-list'} aria-label={overview} title={overview}
-      aria-expanded={mobile ? sheet : active} aria-haspopup={mobile ? 'dialog' : undefined} onClick={open}>
-      <span className="pane-action-label">{t('Overview', '总览')}</span>
-      {count > 0 && <span className="project-attention-count tabular-nums">{count}</span>}
-    </Button>
     {mobile && sheet && <Dialog open onOpenChange={setSheet}>
       <MobileSheet heading={<DialogTitle className="truncate">{group.label}</DialogTitle>}>
         <ProjectOverview conversation={conversation} onNavigate={() => setSheet(false)} />
@@ -95,6 +91,9 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
   const projectId = data?.byConversation[conversationId]
   const group = data?.groups.find(g => g.id === projectId)
   const main = group?.mainConversationId === conversationId
+  const summaries = useProjectSummaries(!menuOnly && group ? data : undefined)
+  const summary = group && summaries.get(group.id)
+  const mainId = summary?.mainId
   const navigate = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const openScreen = useCallback((target: string) => { navigate(target); onNavigate?.() }, [navigate, onNavigate])
   const [picker, setPicker] = useState<{ fromProjectId?: string }>()
@@ -116,6 +115,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
     } else {
       if (group) {
         const target = projectTarget(group.id)
+        if (mainId && mainId !== conversationId) add('open-main', 'star', t('Open main conversation', '打开主会话'), () => openScreen(`conversation:${mainId}`))
         add('home', 'home', t('Project home', '项目首页'), () => openScreen(`${target}&tab=home`))
         add('manage', 'folder', t('Manage project', '管理项目'), () => openScreen(`${target}&tab=overview`))
       }
@@ -127,10 +127,11 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }
     return registerMenuItems(items)
-  }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, data, status, retry, pending, run, openScreen, locale])
+  }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, mainId, data, status, retry, pending, run, openScreen, locale])
 
   return <>
-    {!menuOnly && group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group} directory={data} isSplit={isSplit} mobile={mobile} />}
+    {!menuOnly && group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group}
+      main={mainId === conversationId} count={summary?.attention.size ?? 0} isSplit={isSplit} mobile={mobile} />}
     {data && picker && <AssignmentPicker directory={data} conversationId={conversationId} fromProjectId={picker.fromProjectId}
       mobile={mobile} create={() => openScreen(`${projectsTarget}?dialog=create`)} close={() => setPicker(undefined)} />}
   </>

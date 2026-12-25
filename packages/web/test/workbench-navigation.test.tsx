@@ -35,6 +35,61 @@ function bind(store: ReturnType<typeof makeTestStore>, conversationId = 1, isSpl
   return createPluginClientHostPort(store).workbenchNavigation!({ pluginId, tab, conversationId, isSplit }).getSnapshot
 }
 
+test('未指定面板时只恢复本会话仍可用的最近标签，保留参数，关闭后回到产物', () => {
+  const store = makeTestStore(fixture)
+  const { openRightWorkbench, closeRightTab, collapseRightStage, activateRightTab } = store.actions
+  const artifacts = { ...panel, tab: 'artifacts' }
+  const original = { ...panel, params: { page: 'docs' } }
+  openRightWorkbench(artifacts)
+  openRightWorkbench(original)
+  collapseRightStage()
+  openRightWorkbench()
+  assert.deepEqual(store.getLocationState().rightFrame, original)
+  openRightWorkbench({ ...panel, conversationId: 2, params: { page: 'other' } })
+  openRightWorkbench({ conversationId: 1 })
+  assert.deepEqual(store.getLocationState().rightFrame, original)
+  activateRightTab(`wb:2:${tab}`)
+  closeRightTab('wb:1:artifacts')
+  openRightWorkbench({ conversationId: 1 })
+  assert.deepEqual(store.getLocationState().rightFrame, original)
+  activateRightTab(`wb:2:${tab}`)
+  closeRightTab(`wb:1:${tab}`)
+  openRightWorkbench({ conversationId: 1 })
+  assert.deepEqual(store.getLocationState().rightFrame, artifacts)
+  assert.equal(store.getRightStage().tabs.length, 2)
+  store.actions.closeRightStage()
+  openRightWorkbench(original)
+  store.actions.closeRightStage()
+  store.actions.expandRightStage()
+  assert.deepEqual(store.getRightStage().tabs, [artifacts])
+})
+
+test('收起再打开相对主会话的工作台短链接，编辑器和预览参数保持原样', () => {
+  const frame = { kind: 'workbench' as const, tab, params: { page: 'docs' } }
+  const key = `wb:primary:${tab}`
+  const store = makeTestStore({ ...fixture, rightStage: { tabs: [frame], activeKey: key, mru: [key] } })
+  store.setWorkspaceTabDynamicMeta(key, { dirty: true }, 'split')
+  const before = store.getRightStage()
+  store.actions.collapseRightStage()
+  store.actions.openRightWorkbench({ conversationId: 1 })
+  assert.equal(store.getRightStage(), before)
+  assert.deepEqual(store.getLocationState().rightFrame, frame)
+  assert.equal(store.getState().rightTabMeta.get(key)?.dirty, true)
+})
+
+test.each(['插件停用', '会话移出可见范围'])('工作台不恢复不可用的面板（%s）', reason => {
+  const store = makeTestStore(fixture)
+  store.actions.openRightWorkbench(panel)
+  store.actions.collapseRightStage()
+  const board = fixture.uiContributions[0]!
+  if (reason === '插件停用') store.updateLive(prev => ({ ...prev, plugins: [makePlugin({ id: pluginId, enabled: false })] }))
+  else store.updateLive(prev => ({ ...prev, uiContributions: [{
+    ...board, spec: { ...board.spec, visibleFor: { doc: 'members', byConversationField: 'byId' } },
+  }], pluginDocs: { [`${pluginId}/members`]: { byId: { 2: 'team' } } } }))
+  store.actions.openRightWorkbench({ conversationId: 1 })
+  assert.deepEqual(store.getLocationState().rightFrame, { ...panel, tab: 'artifacts' })
+})
+
 test('首入判断读取实时状态，只有宽屏空白右栏能打开，不抢焦点，不订阅消息流', async t => {
   let wide = false
   const media = mockMatchMedia(query => wide && query.includes('min-width: 1024px'))

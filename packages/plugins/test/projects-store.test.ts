@@ -363,3 +363,28 @@ test('project disappears from all reads while its deletion event is pending', as
   await deletion
   assert.equal(h.store.get(id), undefined)
 })
+
+test('main setup serializes competing choices and rejects stale, archived and moved members', async t => {
+  const h = await setup(t)
+  const { id: projectId } = await h.create('Planning')
+  const set = (conversationId: number | null, expectedMainConversationId: number | null = null) =>
+    h.act('set_main', { projectId, conversationId, expectedMainConversationId })
+  for (const conversationId of [1, 5]) await h.act('attach', { projectId, conversationId })
+  assert.equal(h.store.require(projectId).mainConversationId, undefined)
+  h.conversations.get(5)!.tags = ['helmx:archived']
+  await assertRejectsCode(() => set(5), 'conversation_archived', 409)
+  h.conversations.get(5)!.tags = []
+  const results = await Promise.allSettled([set(1), set(5)])
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(results.find(r => r.status === 'rejected')?.reason.code, 'project_conflict')
+  const chosen = h.store.require(projectId).mainConversationId!
+  const other = chosen === 5 ? 1 : 5
+  await set(other, chosen)
+  await assertRejectsCode(() => set(null, chosen), 'project_conflict', 409)
+  assert.equal(h.directory().groups[0]?.mainConversationId, other)
+  await set(null, other)
+  await h.act('detach', { projectId, conversationId: other })
+  await assertRejectsCode(() => set(other), 'project_membership_conflict', 409)
+  await h.act('archive', { projectId })
+  await assertRejectsCode(() => set(chosen), 'project_archived', 409)
+})

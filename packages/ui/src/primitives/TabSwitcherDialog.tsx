@@ -34,6 +34,7 @@ import {
 import type { TabStripItem } from './tab-strip-model.js'
 import { isImeComposingEvent, type SegmentedControlItem } from './primitive-helpers.js'
 import { useTabSwipe } from './use-horizontal-swipe.js'
+import { VirtualRows } from './VirtualRows.js'
 import { useListKeyboardNav } from './roving-nav.js'
 
 export type TabSwitcherItem = TabStripItem
@@ -111,6 +112,7 @@ export interface TabSwitcherDialogProps {
   extraSections?: ReadonlyArray<TabSwitcherSection>
   getItemSubtitle?: (item: TabStripItem) => ReactNode
   getGroupedItemSubtitle?: (item: TabStripItem) => ReactNode
+  virtualize?: boolean
   searchThreshold?: number
   searchPlaceholder?: string
   emptyText?: string
@@ -152,7 +154,7 @@ function SwitcherRowButton({
 export function TabSwitcherDialog({
   open, onOpenChange, title, modes, activeMode, onModeChange, swipeModes = true, customBody, leadingActions, hideTitle = false, items, renderItemAction, activeKey,
   onActivate, onClose, onPin, headerActions, menuItems, groups, groupThreshold = 4, showSingleGroup = false, extraSections,
-  getItemSubtitle, getGroupedItemSubtitle, searchThreshold = 6, searchPlaceholder, emptyText, labels,
+  getItemSubtitle, getGroupedItemSubtitle, virtualize = false, searchThreshold = 6, searchPlaceholder, emptyText, labels,
   inline, portalContainer, onCloseAutoFocus, className,
 }: TabSwitcherDialogProps): ReactNode {
   const t = useUiTranslator()
@@ -340,7 +342,10 @@ export function TabSwitcherDialog({
 
   const hasAnyClosable = Boolean(onClose && items.some((entry) => !entry.fixed))
 
-  const renderTabRow = (item: TabStripItem, subtitle: ReactNode, index: number): ReactNode => {
+  const virtual = virtualize && entries.length > 60
+  const renderTabRow = (list: typeof entries, start: number, localIndex: number): ReactNode => {
+    const { item, subtitle } = list[localIndex]!
+    const index = start + localIndex
     const isActive = item.key === activeKey
     const isHighlighted = index === listNav.activeIndex
     const isFixed = item.fixed === true
@@ -352,6 +357,7 @@ export function TabSwitcherDialog({
     return (
       <div
         key={item.key} id={getOptionId(index)} role="listitem"
+        aria-posinset={virtual ? localIndex + 1 : undefined} aria-setsize={virtual ? list.length : undefined}
         ref={(node) => {
           listItemRef(node)
           if (isActive) { activeRowRef.current = node; if (node && open && !scrolledOnOpenRef.current) centerActiveRow(node) }
@@ -382,6 +388,14 @@ export function TabSwitcherDialog({
         )}
       </div>
     )
+  }
+
+  const renderEntries = (list: typeof entries, start: number) => {
+    const renderRow = (i: number) => renderTabRow(list, start, i)
+    if (!virtual) return list.map((_, i) => renderRow(i))
+    return <VirtualRows count={list.length} threshold={0} gap={2} getKey={(i) => list[i]!.item.key}
+      estimateSize={() => 45} pinnedIndices={[listNav.activeIndex - start]}
+      renderRow={renderRow} />
   }
 
   return (
@@ -485,7 +499,7 @@ export function TabSwitcherDialog({
                         )}
                       </div>
                       <div role="list" className="helmx-tab-switcher-list">
-                        {section.entries.map(({ item, subtitle }, localIdx) => renderTabRow(item, subtitle, section.startIndex + localIdx))}
+                        {renderEntries(section.entries, section.startIndex)}
                       </div>
                     </div>
                   )
@@ -495,7 +509,7 @@ export function TabSwitcherDialog({
 
             {entries.length > 0 && !isGrouped && (
               <div role="list" className="helmx-tab-switcher-list">
-                {entries.map(({ item, subtitle }, index) => renderTabRow(item, subtitle, index))}
+                {renderEntries(entries, 0)}
               </div>
             )}
 

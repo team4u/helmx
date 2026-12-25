@@ -25,6 +25,7 @@ import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { openNewTopic } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
+import type { AgentStandbyPaneProps } from '../AgentStandbyPane.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication, type TemplateApplyDecision } from '../composer-model.js'
 import {
@@ -329,6 +330,7 @@ export interface StandbySendActions {
 }
 
 export function useStandbySend(input: {
+  purpose?: AgentStandbyPaneProps['purpose']
   draftKey: string
   target: AgentTarget
   modelDefaultEnv?: StandbyModelDefaultEnv
@@ -343,7 +345,7 @@ export function useStandbySend(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbySendActions {
-  const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
+  const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, embedded, paneRef, purpose, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const store = useHelmxExternalStore()
@@ -376,7 +378,7 @@ export function useStandbySend(input: {
       if ((isSplit || target.draftScope) && isSameResolvedTarget(store.getRightTarget(), target)) return 'split'
       return null
     }
-    return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
+    return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target, purpose: purpose?.key }, {
       isProviderActive: id => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
       isScopeAvailable: scope => {
         if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
@@ -387,7 +389,10 @@ export function useStandbySend(input: {
       create: (init) => conversationsApi.create(init),
       patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel: thinkingLevel || null }).then(() => undefined),
       upload: (id, file) => conversationsApi.uploadArtifact(id, file),
-      submit: (id, payload) => conversationsApi.submitInput(id, payload).then(() => undefined),
+      submit: async (id, payload) => {
+        const result = await conversationsApi.submitInput(id, payload)
+        if (purpose && result.status !== 'accepted' && result.status !== 'completed') throw new Error(t('composer.standby.inputHandled'))
+      },
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
       navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, {
@@ -396,12 +401,13 @@ export function useStandbySend(input: {
       }),
       isStillViewing: () => viewingPanel() !== null,
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
-      onSubmitted: ({ text, references }) => {
+      onSubmitted: ({ conversationId, text, references }) => {
         draftPersistence.clearSavedDraft(scopeKey)
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
+        purpose?.onAccepted(conversationId)
       },
     }, t, modelDefaultEnv, modelPreflight, profile)
-  }, [active, embedded, paneId, paneRef, draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
+  }, [active, embedded, paneId, paneRef, purpose, draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)
@@ -433,6 +439,7 @@ export interface StandbyProfileNavigation {
 }
 
 export function useStandbyProfileNavigation(input: {
+  purpose?: AgentStandbyPaneProps['purpose']
   draftKey: string
   panel: 'primary' | 'split'
   target: AgentTarget
@@ -440,7 +447,7 @@ export function useStandbyProfileNavigation(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbyProfileNavigation {
-  const { draftKey, panel, target, embedded, pushNotice, t } = input
+  const { draftKey, panel, target, embedded, purpose, pushNotice, t } = input
   const { profileId, draftScope } = target
   const { openTarget } = useStoreActions()
   const store = useHelmxExternalStore()
@@ -470,11 +477,12 @@ export function useStandbyProfileNavigation(input: {
   const resetEnvToDefault = () => {
     if (locked()) return
     const next: AgentTarget = { kind: 'agent', profileId, ...(draftScope && { draftScope }) }
-    const toKey = standbyDraftKey({ panel: targetPanel(next), ...next })
+    const toKey = standbyDraftKey({ panel: targetPanel(next), ...next, purpose: purpose?.key })
     if (toKey === draftKey) { resetEnvStandbyDraft(draftKey, toKey); return }
     if (persistence.readSavedDraft(standbyDraftScopeKey(toKey)) || !resetEnvStandbyDraft(draftKey, toKey)) {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.defaultEnvHasDraftTitle'), body: t('composer.standby.defaultEnvHasDraftBody') })
     } else persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
+    if (purpose) { purpose.select(next); return }
     if (embedded) openNewTopic({ target: next, panel, openTarget, t, pushNotice, store })
     else openTarget(next, isSplit ? { split: true } : undefined)
   }
@@ -484,12 +492,13 @@ export function useStandbyProfileNavigation(input: {
     if (locked()) return
     const next: AgentTarget = draftScope ? { ...target, profileId: nextProfileId } : { kind: 'agent', profileId: nextProfileId }
     const destination = { panel: targetPanel(next), ...next }
-    const toKey = standbyDraftKey(destination)
+    const toKey = standbyDraftKey({ ...destination, purpose: purpose?.key })
     const result = persistence.readSavedDraft(standbyDraftScopeKey(toKey)) ? 'target-occupied'
       : transferStandbyDraftOnProfileSwitch(draftKey, toKey, !!draftScope)
     if (result === 'target-occupied') {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.switchProfileTargetOccupiedTitle'), body: t('composer.standby.switchProfileTargetOccupiedBody') })
     } else if (result === 'moved') persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
+    if (purpose) { closePicker?.(); purpose.select(next); return }
     openNewTopic({ target: next, panel, openTarget, t, pushNotice, store }, {
       onNavigate: closePicker,
       navigation: embedded ? { history: 'push', tabMode: 'pinned' }

@@ -10,7 +10,7 @@ import {
   useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector, useLoadError,
   useFocusMode, useProfilesSlice, useRightOpen, useRightStage, useStoreActions,
 } from '../lib/store-context.js'
-import { activeRightStageFrame, findRightWorkbenchFrame, findRightWorkbenchReturnKey } from '../lib/right-stage-model.js'
+import { activeRightStageFrame, findRightWorkbenchReturnKey } from '../lib/right-stage-model.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -33,7 +33,6 @@ import { canCollapseForkContext, defaultForkContextCollapsed, partitionForkTimel
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import type { EditRequestTarget } from './timeline-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
-import { resolveActiveWorkbenchTab } from './workbench-model.js'
 
 export interface ConversationPaneProps {
   conversationId: number
@@ -57,7 +56,6 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const focusMode = useFocusMode()
   const { profiles } = useProfilesSlice()
-  const workbenchTab = useHelmxSelector((s) => s.workbench.workbenchTab)
   const { loadConversationDetail, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
@@ -165,9 +163,6 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
 
   const useGlobalWorkbench = onOpenPaneWorkbench === undefined && !isSplit
-  const workbenchFrame = useGlobalWorkbench
-    ? findRightWorkbenchFrame(rightStage, conversationId, primaryConversationId, workbenchTabs.map((tab) => tab.id))
-    : undefined
   const activeFrame = useGlobalWorkbench && rightOpen ? activeRightStageFrame(rightStage) : undefined
   const workbenchActive = activeFrame?.kind === 'workbench' && (activeFrame.conversationId ?? primaryConversationId) === conversationId
   const restoreRightStage = useGlobalWorkbench && (mobile || focusMode) && !rightOpen && rightStage.tabs.length > 0
@@ -178,7 +173,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
       else collapseRightStage()
       return
     }
-    openRightWorkbench({ tab: workbenchFrame?.tab ?? resolveActiveWorkbenchTab(workbenchTab, workbenchTabs), conversationId })
+    openRightWorkbench({ conversationId })
   }
 
   const header = (

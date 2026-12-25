@@ -6,11 +6,11 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeAll, describe, test } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actKey, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -84,6 +84,126 @@ describe('global-activity-ui', () => {
     mmHandle?.restore(); mmHandle = undefined
     document.body.innerHTML = ''
     Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+  })
+
+  describe('long activity lists', () => {
+    beforeEach(() => {
+      // happy-dom has no layout engine. Give the shared virtualizer a short viewport and measurable rows.
+      const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240)
+      const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(46)
+      const style = document.createElement('style')
+      style.textContent = '.task-view-items, .palette-body, .helmx-mobile-sheet-body { overflow-y: auto } .task-view-items { --task-columns: 3 }'
+      document.head.append(style)
+      return () => { style.remove(); rowHeight.mockRestore(); height.mockRestore() }
+    })
+
+    function activityStore() {
+      return makeTestStore({
+        localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, profiles: DEFAULT_PROFILES,
+        conversations: [makeConversation(1), ...Array.from({ length: 130 }, (_, i) => makeConversation(i + 2, {
+          title: `Report ${i + 2}`, updatedAt: 1000 - i,
+          ...(i < 4 ? { status: 'blocked' as const, pendingAskCount: 1 } : { status: 'done' as const, unread: true }),
+        }))],
+      })
+    }
+
+    test('Omnibox preserves the 24/100 limits and pins the active option and rename draft independently', async () => {
+      setViewport(1280)
+      await withFetchStub(async () => jsonOk({ entries: [], items: [], failedPlugins: [] }), async () => {
+        await mountWithStore(activityStore(), <OmniboxModal initialScope="activity" onClose={() => {}} />, true)
+        const input = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
+        assert.equal(document.querySelectorAll('.omnibox-row').length, 24)
+        await actKey(input, 'End')
+        assert.ok(document.getElementById(input.getAttribute('aria-activedescendant')!)?.hasAttribute('data-omnibox-load-more'))
+        await actKey(input, 'Enter')
+        assert.ok(document.querySelectorAll('.omnibox-row').length < 60)
+        assert.ok(!document.querySelector('[data-idx="99"]'))
+        await actKey(input, 'End')
+        const last = mustQuery<HTMLElement>(document, '[data-idx="99"]')
+        assert.equal(last.dataset.omniboxId, 'activity-scope:conv:101')
+        assert.deepEqual([last.getAttribute('aria-posinset'), last.getAttribute('aria-setsize')], ['100', '100'])
+        assert.equal(input.getAttribute('aria-activedescendant'), last.id)
+        await actKey(input, 'ArrowDown')
+        assert.ok(document.querySelector('[data-idx="0"][aria-selected="true"]'))
+        await actKey(input, 'ArrowUp')
+        await actKey(input, 'F2')
+        const editor = mustQuery<HTMLInputElement>(document, '[data-idx="99"] .omnibox-rename-form input')
+        await waitForCondition(() => document.activeElement === editor)
+        await actType(editor, 'Keep this draft')
+        await act(async () => { mustQuery(document, '[data-idx="0"]').dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10 })) })
+        assert.ok(document.querySelector('[data-idx="0"][aria-selected="true"]'))
+        assert.ok(editor.isConnected && document.activeElement === editor && editor.value === 'Keep this draft')
+        await actKey(editor, 'Escape')
+        assert.ok(document.activeElement === input)
+        await actType(input, 'Report 131')
+        assert.ok(document.querySelector('[data-omnibox-id="activity-scope:conv:131"]'))
+      })
+    })
+
+    test('compact switcher navigates across groups and marks the entire unread group through a filter', async () => {
+      setViewport(390)
+      const patches: string[] = []
+      await withFetchStub(async (request, init) => {
+        if (init?.method === 'PATCH') patches.push(urlOf(request))
+        return jsonOk({ ok: true })
+      }, async () => {
+        const host = await mountWithStore(activityStore(), <TaskView inline onClose={() => {}} />, true)
+        const sheet = mustQuery(host, '.helmx-mobile-sheet.helmx-tab-switcher')
+        const input = mustQuery<HTMLInputElement>(sheet, '.helmx-tab-switcher-search input')
+        assert.ok(sheet.querySelectorAll('.helmx-tab-switcher-row').length < 60 && !sheet.querySelector('.task-grid'))
+        assert.equal(mustQuery(sheet, '[data-group-id="unread_done"] .helmx-tab-switcher-group-count').textContent, '126')
+        assert.ok(!sheet.querySelector('[data-tab-key="activity-scope:conv:131"]'))
+        const body = mustQuery<HTMLElement>(sheet, '.helmx-mobile-sheet-body')
+        const scroll = (top: number) => act(async () => {
+          body.scrollTop = top
+          body.dispatchEvent(new Event('scroll'))
+        })
+        const middle = '[data-tab-key="activity-scope:conv:65"]'
+        assert.ok(!sheet.querySelector(middle))
+        await scroll(2800)
+        assert.ok(sheet.querySelector(middle) && !sheet.querySelector('[data-tab-key="activity-scope:conv:6"]'))
+        await scroll(0)
+        assert.ok(!sheet.querySelector(middle))
+        await act(async () => input.focus())
+        await actKey(input, 'ArrowUp')
+        const last = mustQuery(sheet, '[data-tab-key="activity-scope:conv:131"][data-highlighted]')
+        assert.equal(input.getAttribute('aria-activedescendant'), last.id)
+        assert.deepEqual([last.getAttribute('aria-posinset'), last.getAttribute('aria-setsize')], ['126', '126'])
+        assert.ok(document.activeElement === input)
+        await actKey(input, 'ArrowDown')
+        assert.ok(sheet.querySelector('[data-tab-key="activity-scope:conv:2"][data-highlighted]'))
+        await actType(input, 'Report 131')
+        assert.equal(sheet.querySelectorAll('.helmx-tab-switcher-row').length, 1)
+        await actClick(mustQuery(sheet, '[data-task-scope="open"]'))
+        await actClick(mustQuery(sheet, '[data-task-scope="activity"]'))
+        assert.equal(mustQuery<HTMLInputElement>(sheet, '.helmx-tab-switcher-search input').value, 'Report 131')
+        await actClick(mustQuery(sheet, '.task-read-all'))
+        await waitForCondition(() => patches.length === 126)
+        assert.ok(patches.some((url) => url.endsWith('/6')) && patches.some((url) => url.endsWith('/131')))
+      })
+    })
+
+    test('desktop grid and list move focus beyond the mounted cards, and search includes the tail', async () => {
+      setViewport(1280)
+      const host = await mountWithStore(activityStore(), <TaskView inline onClose={() => {}} />, true)
+      const items = mustQuery(host, '.task-view-items')
+      for (const stride of [3, 1]) {
+        if (stride === 1) await actClick(mustQuery(host, 'button[aria-label="List view"]'))
+        const rows = items.querySelectorAll<HTMLElement>('section:last-child [data-virtual-index]')
+        assert.ok(rows.length > 0 && rows.length < 40)
+        assert.equal(rows[0]!.querySelectorAll('.task-open').length, stride)
+        const last = mustQuery<HTMLButtonElement>(rows[rows.length - 1]!, '.task-open')
+        const id = Number(last.closest<HTMLElement>('[data-task-key]')!.dataset.taskKey!.split(':').at(-1))
+        const target = `[data-task-key="activity-scope:conv:${id + stride}"] .task-open`
+        assert.ok(!items.querySelector(target))
+        await act(async () => last.focus())
+        await actKey(last, 'ArrowDown')
+        assert.ok(document.activeElement === mustQuery(items, target))
+      }
+      await actType(mustQuery<HTMLInputElement>(host, '.task-toolbar input'), 'Report 131')
+      assert.ok(items.querySelector('[data-task-key="activity-scope:conv:131"] .task-open'))
+      assert.equal(items.querySelectorAll('.task-open').length, 1)
+    })
   })
 
   test('WorkspaceActivityButton & WorkspaceTabBar icon/dot, Omnibox toggle, and focus mode', async () => {
