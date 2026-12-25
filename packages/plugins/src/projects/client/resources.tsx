@@ -31,6 +31,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const [node, setNode] = useState(item && item.kind !== 'reference' ? item.nodeId : '')
   const [path, setPath] = useState(item?.kind === 'workspace' ? item.cwd : item?.kind === 'file' ? item.path : '')
   const [choices, setChoices] = useState<NoteChoice[]>(item?.kind === 'reference' ? [{ reference: item.reference }] : [])
+  const [selectionValid, setSelectionValid] = useState(false)
   const disabledIds = useMemo(() => base.resources.flatMap(r => r.kind === 'reference' && r.id !== original?.id && r.reference.provider === notesId
     ? [r.reference.id] : []), [base, original])
   const [removing, setRemoving] = useState(false)
@@ -46,11 +47,11 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const suggested = reference && !overLimit ? suggestResourceNames(existing, choices.map(c => c.reference.label)) : []
   const display = name.trim() || (reference ? suggested[0] : path.trim().split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 120))
   const duplicate = display && existing.some(n => nameKey(n) === nameKey(display))
-  const offline = choices.some(c => c.nodeId && nodes?.some(n => n.id === c.nodeId && !n.online))
+  const unchangedReference = original?.kind === 'reference' && note === original.reference
   const changed = !original || display !== original.name || (original.kind === 'reference'
     ? note?.id !== original.reference.id : node !== original.nodeId || path.trim() !== (original.kind === 'workspace' ? original.cwd : original.path))
   const valid = !!display && changed && !overLimit && !duplicate && (reference
-    ? choices.length > 0 && !offline && (notesEnabled || (original?.kind === 'reference' && note === original.reference))
+    ? choices.length > 0 && (notesEnabled ? selectionValid : unchangedReference)
     : !!node && !issue && !!path.trim() && path.trim().length <= 2048)
   const update = (resources: ProjectResource[], clearDefault = false) => void action.run('update', {
     projectId: base.id, expectedUpdatedAt: base.updatedAt, resources, ...(clearDefault ? { defaultWorkspaceId: null } : {}),
@@ -92,6 +93,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
         fallback={<Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>}
         slotProps={{
           multiple: !original, disabledIds, disabledReason: t('Already added', '已添加'), value: choices,
+          onValidityChange: setSelectionValid,
           onChange: next => { setChoices(next); if (!original) setName('') },
         } satisfies NotesPickerProps} />}
       {reference && !original && <div className="flex-row">
@@ -99,7 +101,6 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
         {!!choices.length && <Button size="xs" variant="ghost" onClick={() => { setChoices([]); setName('') }}>{t('Clear selection', '清空选择')}</Button>}
       </div>}
       {overLimit && <Callout tone="warn"><span role="alert">{t(`Limit of 64 resources. You can add ${available} more.`, `项目资料最多 64 项，还可添加 ${available} 项。`)}</span></Callout>}
-      {offline && <Callout tone="warn">{t('A selected vault is offline. Clear or change your selection.', '已选笔记所在的库已离线，请清空或更改选择。')}</Callout>}
       {(!reference || note) && <Field label={t('Display name', '显示名称')} hint={reference ? note?.hint ?? note?.id : undefined}
         error={duplicate ? t('This name is already in use.', '该名称已被使用。') : undefined}>
         <Input value={name} maxLength={120} placeholder={display} onChange={e => setName(e.target.value)} />

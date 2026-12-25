@@ -1,6 +1,26 @@
 import type { TreeSelectNode } from '@helmx/ui'
 import type { NoteChoice, NotesVaultInfo, NoteTreeNode } from '../contracts.js'
-import { buildNoteTarget, formatNoteReferenceId, NOTES_PLUGIN_ID } from '../navigation.js'
+import { buildNoteTarget, formatNoteReferenceId, NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID } from '../navigation.js'
+
+export function choiceVaultId({ reference }: NoteChoice) {
+  const separator = reference.id.indexOf(':')
+  return separator < 0 ? NOTES_DEFAULT_VAULT_ID : reference.id.slice(0, separator)
+}
+
+export function unavailableChoices(value: readonly NoteChoice[], vaults?: NotesVaultInfo[], initial?: NotesVaultInfo[]) {
+  const unavailable = new Set<NoteChoice>()
+  if (!vaults) return unavailable
+  for (const choice of value) {
+    if (choice.reference.provider !== NOTES_PLUGIN_ID) continue
+    const id = choiceVaultId(choice)
+    const vault = vaults.find(v => v.id === id)
+    // A persisted reference has no picker coordinates. Bind it to the first observed source for this edit.
+    const original = initial?.find(v => v.id === id)
+    if (!vault?.online || !vault.exists || vault.nodeId !== (choice.nodeId ?? original?.nodeId)
+      || vault.path !== (choice.vaultPath ?? original?.path)) unavailable.add(choice)
+  }
+  return unavailable
+}
 
 function compact(text: string, limit: number) {
   const line = text.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim()
@@ -31,7 +51,7 @@ export function noteBranches(vault: NotesVaultInfo, nodes: NoteTreeNode[], optio
     const invalidPath = link.length > 512 || /[\x00-\x1f\x7f#]/.test(path) || (vault.isDefault && path.includes(':'))
     const file = path.split('/').at(-1)!
     branches.push({
-      label, title, icon: 'file-text', value: { reference, nodeId: vault.nodeId },
+      label, title, icon: 'file-text', value: { reference, nodeId: vault.nodeId, vaultPath: vault.path },
       detail: label !== file && label !== file.replace(/\.md$/i, '') ? file : undefined,
       disabledReason: disabled.has(id) ? disabledReason : invalidPath ? invalid : undefined,
     })
