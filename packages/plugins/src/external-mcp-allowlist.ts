@@ -67,7 +67,8 @@ export async function synthesizeExternalProfileAllowActions(
   }
 
   let cachedActions: ActionManifest[] | undefined, cachedActivePluginIds: Set<string> | undefined
-  const getAllActions = (): ActionManifest[] => (cachedActions ??= ctx.host.listActions())
+  // Parentage is fixed for the token lifetime. Tags and read-only guards can change during a turn.
+  const getAllActions = (): ActionManifest[] => (cachedActions ??= ctx.host.listActions().filter(a => isTopLevel || !a.scope?.topLevelOnly))
   const getActivePluginIds = (): Set<string> => (cachedActivePluginIds ??= new Set(ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id)))
 
   if (options.conversationId !== undefined && typeof ctx.consume === 'function') {

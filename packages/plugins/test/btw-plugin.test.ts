@@ -224,6 +224,13 @@ describe('BtwRunner lifecycle & guards', () => {
   }
 
   test('project attach failure or concurrent move rolls back /btw without submitting input', async () => {
+    const forked = createRunnerHarness({ project: {
+      resolve: id => ({ id: id === 10 ? 'alpha' : 'beta' }),
+      attach() { assert.fail('Independent forks initialize membership on creation') },
+    } })
+    await assertRejectsCode(() => forked.runner.ask(10, { question: 'Project?', keepOpen: true, wait: false }), 'project_membership_changed', 409)
+    assert.deepEqual([...forked.convs.keys()], [10])
+    assert.deepEqual(forked.submitted, [])
     for (const fail of [true, false]) {
       let parentProject = 'alpha'
       const h = createRunnerHarness({ project: {
@@ -233,7 +240,7 @@ describe('BtwRunner lifecycle & guards', () => {
           parentProject = 'beta'
         },
       } })
-      await assertRejectsCode(() => h.runner.ask(10, { question: 'Project?', keepOpen: true, wait: false }),
+      await assertRejectsCode(() => h.runner.ask(10, { question: 'Project?', profileId: 'reviewer', keepOpen: true, wait: false }),
         fail ? 'project_not_found' : 'project_membership_changed', fail ? 404 : 409)
       assert.deepEqual([...h.convs.keys()], [10])
       assert.deepEqual(h.submitted, [])

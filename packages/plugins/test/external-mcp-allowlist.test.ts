@@ -39,6 +39,7 @@ function createAllowlistTestCtx(opts: { planModeActive?: () => boolean; extraAct
     act('builtin:tiers', 'list', { idempotent: true }), act('builtin:tiers', 'replace', { visibility: 'ui' }),
     act('builtin:acp', 'list', { idempotent: true }),
     act('builtin:notes', 'search', { idempotent: true }), act('builtin:notes', 'save', { idempotent: false }),
+    { ...act('builtin:notes', 'top_only'), scope: { topLevelOnly: true } },
     act('builtin:disabled-plugin', 'ping', { idempotent: true }),
   ]
   const activePlugins = ['builtin:notes', WORKFLOW_PLUGIN_ID, SWARM_PLUGIN_ID, WORKTREE_PLUGIN_ID, 'builtin:plan', 'builtin:steps', 'builtin:tiers', 'builtin:acp']
@@ -89,6 +90,7 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   assert.ok(topEmpty.includes('core:models.list') && !topEmpty.some((a) => a.startsWith('builtin:')))
 
   const childDefault = await synthesizeExternalProfileAllowActions(ctx, { profile: { id: 'assistant', name: 'A' } as Profile, conversationId: 2 })
+  assert.ok(topDefault.includes('builtin:notes.top_only') && !childDefault.includes('builtin:notes.top_only'))
   assert.ok(childDefault.includes('builtin:notes.search') && childDefault.includes('builtin:tiers.list'))
   for (const no of [`${WORKFLOW_PLUGIN_ID}.subagent`, `${WORKFLOW_PLUGIN_ID}.run_graph`, `${SWARM_PLUGIN_ID}.dispatch_worker`, `${WORKTREE_PLUGIN_ID}.cleanup_worktree`, 'builtin:plan.get', 'builtin:acp.list']) assert.equal(childDefault.includes(no), false)
 
@@ -101,7 +103,7 @@ test('T9 external-mcp-allowlist: denylist, top-level vs restricted vs empty vs c
   const boardActs = [`${SWARM_PLUGIN_ID}.board_post`, `${SWARM_PLUGIN_ID}.board_read`, `${SWARM_PLUGIN_ID}.board_status`, `${SWARM_PLUGIN_ID}.inspect_worker`]
   const extraCtx = createAllowlistTestCtx({
     extraActionsByConv: (cid) => cid === 42
-      ? [...boardActs, 'core:asks.answer', 'core:asks.cancel', 'core:credentials.set', 'core:auth.login', 'core:nodes.issue', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:disabled-plugin.ping', 'builtin:unknown.nonexistent', 'malformed-no-dot']
+      ? [...boardActs, 'builtin:notes.top_only', 'core:asks.answer', 'core:asks.cancel', 'core:credentials.set', 'core:auth.login', 'core:nodes.issue', `${SWARM_PLUGIN_ID}.complete_board_members`, `${WORKTREE_PLUGIN_ID}.acquire_worktree`, 'builtin:disabled-plugin.ping', 'builtin:unknown.nonexistent', 'malformed-no-dot']
       : [],
   })
   const childWorker = await synthesizeExternalProfileAllowActions(extraCtx, { profile: { id: 'assistant', name: 'A' } as Profile, conversationId: 42 })
