@@ -1,64 +1,17 @@
-/**
- * Shared happy-dom test harness for @helmx/ui:
- * binds the workspace React runtime into `@helmx/test-kit/dom`'s `createReactDomHarness`.
- */
 import assert from 'node:assert/strict'
 import * as React from 'react'
-import { act } from 'react'
 import type { Root } from 'react-dom/client'
-import {
-  buttonByText,
-  createMemoryStorage,
-  createReactDomHarness,
-  makeRect,
-  mockMatchMedia,
-  mustQuery,
-  queryByText,
-  setNativeControlValue,
-  stubResizeObserver,
-  typeIntoControl,
-  withMockClipboard,
-  type MountDomOptions,
-  type MountedDomRoot as SharedMountedDomRoot,
-} from '@helmx/test-kit/dom'
+import { createReactDomHarness, mockMatchMedia, type MountedDomRoot as SharedMountedDomRoot } from '@helmx/test-kit/dom'
 
-const harness = createReactDomHarness<Root, React.ReactElement>({
-  react: React,
-  act,
-  loadCreateRoot: async () => (await import('react-dom/client')).createRoot,
-})
-
+export * from '@helmx/test-kit/dom'
 export type MountedDomRoot = SharedMountedDomRoot<Root, React.ReactElement>
-export type { MountDomOptions }
-export {
-  buttonByText,
-  createMemoryStorage,
-  makeRect,
-  mockMatchMedia,
-  mustQuery,
-  queryByText,
-  setNativeControlValue,
-  stubResizeObserver,
-  typeIntoControl,
-  withMockClipboard,
-}
 export const {
-  ensureHappyDom,
-  resetHappyDom,
-  mountDomRoot,
-  withMountedRoot,
-  actRender,
-  actClick,
-  actEvent,
-  actKey,
-  actType,
-  actChange,
-  flushAct,
-  flushMicrotasks,
-  flushMacrotask,
-  settle,
-  waitForCondition,
-} = harness
+  ensureHappyDom, resetHappyDom, mountDomRoot, withMountedRoot,
+  actRender, actClick, actEvent, actKey, actType, actChange,
+  flushAct, flushMicrotasks, flushMacrotask, settle, waitForCondition,
+} = createReactDomHarness<Root, React.ReactElement>({
+  react: React, act: React.act, loadCreateRoot: async () => (await import('react-dom/client')).createRoot,
+})
 
 export const assertIncludesAll = (haystack: string, snippets: readonly string[]): void => {
   for (const s of snippets) assert.ok(haystack.includes(s), `missing ${s}`)
