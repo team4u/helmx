@@ -46,6 +46,7 @@ import { conversationsApi } from '../lib/api.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from '../overview/overview-actions-model.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
+import { usePrimaryPaneTarget } from '../lib/command-focus.js'
 import { activeTargetForPanel } from '../lib/panel-focus.js'
 import { useAuthConnection, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -1018,7 +1019,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setPendingLocate(null)
   }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed])
 
-  const primary = navigation.primaryTarget
+  const primary = usePrimaryPaneTarget(store.primaryTarget)
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const topicProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group.id && primary.draftScope?.pluginId === scope?.directory.pluginId
     ? primary.profileId : primaryId && allCards.some(c => c.memberIds.includes(primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined

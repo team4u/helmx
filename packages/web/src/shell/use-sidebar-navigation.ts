@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type RefObject } from 'react'
 import { useIsomorphicLayoutEffect, usePersistedState, useReadingPosition } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { usePrimaryPaneTarget } from '../lib/command-focus.js'
 import { useHelmxSelector } from '../lib/store-context.js'
 import { formatTargetValue } from '../lib/target-path-model.js'
 import type { ResolvedTarget } from '../lib/types.js'
@@ -11,8 +12,7 @@ import { resolveNotificationRootId } from './quiet-notify-model.js'
 export function useSidebarNavigation(primary: ResolvedTarget) {
   const { t } = useWebLocale()
   const { all: directories, directoryIssue } = useConversationGrouping('status')
-  const reading = useHelmxSelector(state => state.readingPaneTarget)
-  const target = primary.kind === 'group' && reading ? reading : primary
+  const target = usePrimaryPaneTarget(primary)
   const rootId = useHelmxSelector(state => target.kind === 'conversation' ? resolveNotificationRootId(state.summaryById, target.conversationId) : undefined)
   const destination = sidebarDestination(directories, target, rootId)
   const [lastGroup, setLastGroup] = usePersistedState('sidebar-last-group', 'catalog', { tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
