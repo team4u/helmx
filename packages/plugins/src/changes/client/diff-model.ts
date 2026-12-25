@@ -7,12 +7,12 @@ import {
   GIT_DIFF_FILE_KINDS, GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, GIT_DIFF_ROW_KINDS, GIT_DIFF_SUMMARY_COUNTS,
   NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES,
 } from '../git-diff-values.js'
+import type { ManagedWorktreeRecord, WorktreeInspectResult } from '../../contracts.js'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffFileResult,
   GitDiffHunk,
-  GitDiffHunkRow,
   GitDiffSummary,
   WorkspaceDiffScope,
   WorkspaceInspectResult,
@@ -22,21 +22,12 @@ import type {
 const CHANGES_PLUGIN_ID = 'builtin:changes' as const
 const CHANGES_SCREEN_ID = 'inspector' as const
 
-export interface ManagedWorktreeSummaryView {
-  id: string; nodeId: string; repoRoot: string; path: string; branch: string; baseCommit: string
-  baseBranch?: string; parentConversationId: number; conversationId?: number
-  status: 'active' | 'removed'; createdAt: number
-  hold?: { pluginId: string; holdId: string; label: string; acquiredAt: number }
-}
+export interface ManagedWorktreeSummaryView extends Pick<ManagedWorktreeRecord,
+  'id' | 'nodeId' | 'repoRoot' | 'path' | 'branch' | 'baseCommit' | 'baseBranch' | 'parentConversationId' |
+  'conversationId' | 'status' | 'createdAt' | 'hold'> {}
 
-export interface WorktreeInspectView {
-  record: ManagedWorktreeSummaryView; exists: boolean
-  unavailableReason?: 'removed' | 'directory_missing'
-  currentBranch?: string; currentHead?: string; branchChanged?: boolean
-  commitsAhead?: number; unmergedCommits?: number
-  diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'; scope: WorktreeDiffScope
-  selectedCommit?: string; commits: GitDiffCommitEntry[]; commitsTruncated: boolean
-  summary: GitDiffSummary; files: GitDiffFileEntry[]; filesTruncated: boolean
+export interface WorktreeInspectView extends Omit<WorktreeInspectResult, 'record'> {
+  record: ManagedWorktreeSummaryView
 }
 
 export type ChangesFileResult = GitDiffFileResult & { truncated?: true }
@@ -72,12 +63,12 @@ function parseStrictArray<T>(raw: unknown, parse: Decoder<T>): T[] | undefined {
   return items
 }
 
-function decodeRecord<T>(
-  raw: unknown,
-  req: Record<string, Decoder<unknown>>,
-  opt?: Record<string, Decoder<unknown>>,
-  strictOpt?: ReadonlySet<string>,
-): T | undefined {
+type Fields = Record<string, Decoder<unknown>>
+type Decoded<F extends Fields> = { [K in keyof F]: Exclude<ReturnType<F[K]>, undefined> }
+
+function decodeRecord<R extends Fields, O extends Fields = {}>(
+  raw: unknown, req: R, opt?: O, strictOpt?: ReadonlySet<keyof O>,
+): (Decoded<R> & Partial<Decoded<O>>) | undefined {
   const o = asObj(raw)
   if (!o) return undefined
   const out: Record<string, unknown> = {}
@@ -86,15 +77,13 @@ function decodeRecord<T>(
     if (v === undefined) return undefined
     out[k] = v
   }
-  if (opt) {
-    for (const [k, dec] of Object.entries(opt)) {
-      if (o[k] === undefined) continue
-      const v = dec(o[k])
-      if (v === undefined) { if (strictOpt?.has(k)) return undefined; continue }
-      out[k] = v
-    }
+  for (const [k, dec] of Object.entries(opt ?? {})) {
+    if (o[k] === undefined) continue
+    const v = dec(o[k])
+    if (v !== undefined) out[k] = v
+    else if (strictOpt?.has(k)) return undefined
   }
-  return out as T
+  return out as Decoded<R> & Partial<Decoded<O>>
 }
 
 const asFileKind = oneOf(...GIT_DIFF_FILE_KINDS)
@@ -106,7 +95,7 @@ const asNonGitReason = oneOf(...NON_GIT_REASONS)
 const asDiffBase = oneOf(...WORKSPACE_DIFF_BASES)
 const asRowKind = oneOf(...GIT_DIFF_ROW_KINDS)
 
-const SUMMARY_COUNT_DECODERS = Object.fromEntries(GIT_DIFF_SUMMARY_COUNTS.map((key) => [key, asInt]))
+const SUMMARY_COUNT_DECODERS = Object.fromEntries(GIT_DIFF_SUMMARY_COUNTS.map((key) => [key, asInt])) as Record<keyof GitDiffSummary, typeof asInt>
 const parseSummary: Decoder<GitDiffSummary> = (raw) => decodeRecord(raw, SUMMARY_COUNT_DECODERS)
 const parseFileEntries: Decoder<GitDiffFileEntry[]> = (raw) => parseStrictArray(raw, (item) =>
   decodeRecord(item, { path: asNonEmptyRaw, status: asFileStatus, additions: asInt, deletions: asInt, binary: asBool, untracked: asBool }, { oldPath: asNonEmptyRaw }),
@@ -129,7 +118,7 @@ const COMMON_INSPECT_REQ = {
 export function parseWorktreeRecord(raw: unknown): ManagedWorktreeSummaryView | undefined {
   const o = asObj(raw)
   if (!o) return undefined
-  return decodeRecord<ManagedWorktreeSummaryView>(
+  return decodeRecord(
     {
       ...o,
       status: o['status'] ?? 'active',
@@ -148,14 +137,14 @@ export function parseWorktreeListResult(raw: unknown): ManagedWorktreeSummaryVie
   return Array.isArray(list) ? list.map(parseWorktreeRecord).filter((item): item is ManagedWorktreeSummaryView => item !== undefined) : []
 }
 
-const WT_STRICT_OPT = new Set(['commitsAhead', 'unmergedCommits'])
+const WT_STRICT_OPT = new Set(['commitsAhead', 'unmergedCommits'] as const)
 
 export function parseWorktreeInspectResult(raw: unknown): WorktreeInspectView | undefined {
   const o = asObj(raw)
   if (!o) return undefined
   const rawUnavailable = asNonEmpty(o['unavailableReason'])
   if (rawUnavailable !== undefined && rawUnavailable !== 'removed' && rawUnavailable !== 'directory_missing') return undefined
-  return decodeRecord<WorktreeInspectView>(
+  return decodeRecord(
     o,
     { record: parseWorktreeRecord, exists: asBool, scope: parseWorktreeDiffScope, ...COMMON_INSPECT_REQ },
     { unavailableReason: oneOf('removed', 'directory_missing'), currentBranch: asNonEmpty, currentHead: asNonEmpty, branchChanged: asTrue, commitsAhead: asInt, unmergedCommits: asInt, selectedCommit: asNonEmpty },
@@ -173,8 +162,7 @@ export function parseWorkspaceInspectResult(raw: unknown): WorkspaceInspectResul
     const nonGitReason = asNonGitReason(obj['nonGitReason'])
     return nonGitReason ? { isGitRepo, nodeId, cwd, nonGitReason } : undefined
   }
-  type RepoFields = Omit<Extract<WorkspaceInspectResult, { isGitRepo: true }>, 'isGitRepo' | 'nodeId' | 'cwd'>
-  const repo = decodeRecord<RepoFields>(
+  const repo = decodeRecord(
     raw,
     { repoRoot: asNonEmpty, currentBranch: asNonEmpty, scope: parseWorkspaceDiffScope, ...COMMON_INSPECT_REQ },
     { currentHead: asNonEmpty, upstream: asNonEmpty, commitsAheadOfUpstream: asInt, commitsBehindUpstream: asInt, selectedCommit: asNonEmpty, baseCommit: asNonEmpty },
@@ -182,7 +170,7 @@ export function parseWorkspaceInspectResult(raw: unknown): WorkspaceInspectResul
   return repo && { isGitRepo, nodeId, cwd, ...repo }
 }
 
-const parseHunkRow = (raw: unknown) => decodeRecord<GitDiffHunkRow>(raw, { kind: asRowKind, text: asStr }, { oldLine: asInt, newLine: asInt })
+const parseHunkRow = (raw: unknown) => decodeRecord(raw, { kind: asRowKind, text: asStr }, { oldLine: asInt, newLine: asInt })
 const parseHunks: Decoder<GitDiffHunk[]> = (raw) => parseStrictArray(raw, (item) =>
   decodeRecord(item, { oldStart: asInt, oldLines: asInt, newStart: asInt, newLines: asInt, header: asStr, rows: (rows) => parseStrictArray(rows, parseHunkRow) }),
 )
@@ -190,30 +178,30 @@ const parseHunks: Decoder<GitDiffHunk[]> = (raw) => parseStrictArray(raw, (item)
 export function parseGitDiffFileResult(raw: unknown): GitDiffFileResult | undefined {
   const obj = asObj(raw)
   if (!obj) return undefined
-  const filePath = asNonEmptyRaw(obj['filePath']), kind = asFileKind(obj['kind'])
-  if (filePath === undefined || kind === undefined) return undefined
+  const kind = asFileKind(obj.kind)
+  if (!kind) return undefined
+  const filePath = asNonEmptyRaw(obj.filePath)
+  if (filePath === undefined) return undefined
   if (kind === 'unchanged' || kind === 'absent') return { kind, filePath }
   if (kind === 'special_file') {
-    const fileKind = asNonEmpty(obj['fileKind'])
+    const fileKind = asNonEmpty(obj.fileKind)
     return fileKind === undefined ? undefined : { kind, filePath, fileKind }
   }
-
-  const status = asFileStatus(obj['status'])
+  const status = asFileStatus(obj.status)
   if (status === undefined) return undefined
-  const oldPath = asNonEmptyRaw(obj['oldPath'])
-  const size = asInt(obj['size'])
-  const pathFields = oldPath === undefined ? {} : { oldPath }
-  const sizeFields = size === undefined ? {} : { size }
-  if (kind === 'binary') return { kind, filePath, status, ...pathFields, ...sizeFields }
-
-  const additions = asInt(obj['additions']), deletions = asInt(obj['deletions'])
-  if (additions === undefined || deletions === undefined) return undefined
-  if (kind === 'too_large') {
-    const reason = asLimitReason(obj['reason'])
-    return reason === undefined ? undefined : { kind, filePath, status, reason, additions, deletions, ...pathFields, ...sizeFields }
+  const oldPath = asNonEmptyRaw(obj.oldPath)
+  const common = { filePath, status, ...(oldPath !== undefined ? { oldPath } : {}) }
+  if (kind === 'binary') {
+    const size = asInt(obj.size)
+    return { kind, ...common, ...(size !== undefined ? { size } : {}) }
   }
-  const hunks = parseHunks(obj['hunks'])
-  return hunks === undefined ? undefined : { kind, filePath, status, additions, deletions, hunks, ...pathFields }
+  const counts = { additions: asInt, deletions: asInt }
+  if (kind === 'too_large') {
+    const fields = decodeRecord(obj, { reason: asLimitReason, ...counts }, { size: asInt })
+    return fields && { kind, ...common, ...fields }
+  }
+  const fields = decodeRecord(obj, { ...counts, hunks: parseHunks })
+  return fields && { kind, ...common, ...fields }
 }
 
 export function buildChangesScreenTarget(params: { wt?: string; conv?: number; term?: string; scope?: string; commit?: string; base?: string; file?: string }): string {

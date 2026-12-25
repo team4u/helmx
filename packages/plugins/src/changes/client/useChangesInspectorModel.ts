@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatCompactTimestamp, resolveLocalizedText, type LocalizedText, type SelectOption } from '@helmx/ui'
 import { useConversation, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
-import type { GitDiffCommitEntry, GitDiffFileEntry, GitDiffFileResult, WorkspaceInspectResult, WorktreeDiffScope } from '../../contracts-types.js'
+import type { GitDiffFileResult, WorkspaceInspectResult, WorktreeDiffScope } from '../../contracts-types.js'
 import { CHG_COPY, chgTurnOptionLabel } from './copy.ts'
 import {
   buildFileCacheKey, filterFiles, parseGitDiffFileResult, parseWorkspaceInspectResult,
@@ -16,9 +16,9 @@ import {
   buildInspectFileRequest, buildInspectSummaryRequest, buildSummaryScopeKey, filterActiveWorktreesForConversation,
   formatChangesActionError, formatTargetKey, getBoundedCacheEntry, hasConversationSettled,
   putBoundedCacheEntry, resolveEffectiveChangesScope, toGitWorkspaceScope,
-  type ChangesWorkbenchScope, type WatchedConversationSnapshot,
+  type ChangesActionRequest, type ChangesWorkbenchScope, type WatchedConversationSnapshot,
 } from './inspector-helpers.ts'
-import { extractConversationTurnChanges, findTurnChangeGroup, normalizeTurnFilePath, type ConversationTurnChangeGroup } from './turn-changes-model.ts'
+import { extractConversationTurnChanges, findTurnChangeGroup, normalizeTurnFilePath } from './turn-changes-model.ts'
 
 export interface UseChangesInspectorModelOptions {
   selection: ChangesTargetSelection | undefined
@@ -31,31 +31,66 @@ export interface UseChangesInspectorModelOptions {
   resetKey?: string | number
 }
 
-export interface ChangesInspectorModel {
-  worktreeEnabled: boolean; worktrees: ManagedWorktreeSummaryView[]; scopedWorktrees: ManagedWorktreeSummaryView[]
-  scopedConversationId: number | undefined; fileOpenConversationId: number | undefined; fileOpenRootPath: string | undefined
-  targetKey: string; activeScope: WorktreeDiffScope | ChangesWorkbenchScope; effectiveWorkspaceScope: ChangesWorkbenchScope
-  effectiveCommit: string | undefined; effectiveBase: string | undefined
-  isTurnScope: boolean; turnChanges: ConversationTurnChangeGroup[]; selectedTurnGroup: ConversationTurnChangeGroup | undefined
-  turnOptions: SelectOption<string>[]; turnSelectValue: string; isTurnLoading: boolean; isTurnEmpty: boolean; selectedFileOutsideCwd: boolean
-  summaryScopeKey: string; summaryLoading: boolean; isSummaryInitialLoading: boolean; summaryError: string | undefined
-  currentWorktree: WorktreeInspectView | undefined; currentWorkspace: WorkspaceInspectResult | undefined
-  isUnavailableWorktree: boolean; isNonGitWorkspace: boolean; hasReadySummary: boolean; isFilesTruncated: boolean
-  activeFiles: GitDiffFileEntry[]; filteredFiles: GitDiffFileEntry[]; activeCommits: GitDiffCommitEntry[]; showSearch: boolean
-  explicitFile: GitDiffFileEntry | undefined; requestedFilePath: string | undefined; isExplicitFileMissing: boolean
-  selectedFileEntry: GitDiffFileEntry | undefined; activeFileCacheKey: string
-  fileLoading: boolean; fileError: string | undefined; activeFileResult: ChangesFileResult | undefined
-  activeDiffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'; activeBaseCommit: string | undefined; activeSelectedCommit: string | undefined
-  scopeSegmentItems: Array<{ value: string; label: string }>; showCommitSelector: boolean
-  commitOptions: SelectOption<string>[]; commitSelectValue: string
-  refresh: () => void; reloadSelectedFile: (bypassCache?: boolean) => Promise<void>
+export interface ChangesInspectorModel extends ReturnType<typeof useChangesInspectorModel> {}
+
+interface Inspection<T> {
+  request: ChangesActionRequest
+  parse: (raw: unknown) => T | undefined
+  invalid: LocalizedText
 }
 
-type ChangesErrorValue = string | LocalizedText
-const resolveScopedError = (state: { key: string; error: ChangesErrorValue } | undefined, key: string, locale: 'en' | 'zh-CN'): string | undefined =>
-  state?.key !== key ? undefined : typeof state.error === 'string' ? state.error : resolveLocalizedText(state.error, locale)
+// Retain the last success across refreshes. A disabled turn scope can reuse the working summary.
+function useInspection<T>(key: string, query: Inspection<T> | undefined, resetKey: string | number | undefined,
+  options: { revision?: number; cache?: Map<string, T>; clear?: boolean }) {
+  const { revision, cache, clear } = options
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const ctxRef = useRef(ctx)
+  ctxRef.current = ctx
+  const gen = useRef(0)
+  const [loading, setLoading] = useState(false)
+  const [result, setResult] = useState<{ key: string; data: T }>()
+  const [failure, setFailure] = useState<{ key: string; error: LocalizedText }>()
+  useEffect(() => {
+    setResult(undefined)
+    setFailure(undefined)
+  }, [resetKey])
+  const reload = useCallback(async (bypassCache = false) => {
+    const current = ++gen.current
+    setFailure(undefined)
+    const cached = query && cache && !bypassCache ? getBoundedCacheEntry(cache, key) : undefined
+    if (!query || cached !== undefined) {
+      if (clear) setResult(undefined)
+      else if (cached !== undefined) setResult({ key, data: cached })
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    try {
+      const { actionId, input, pluginId } = query.request
+      const raw = await ctxRef.current.callAction(actionId, input, pluginId ? { pluginId } : undefined)
+      if (current !== gen.current) return
+      const data = query.parse(raw)
+      if (data === undefined) setFailure({ key, error: query.invalid })
+      else {
+        if (cache) putBoundedCacheEntry(cache, key, data, MAX_FILE_CACHE_ENTRIES)
+        setResult({ key, data })
+      }
+    } catch (err) {
+      if (current === gen.current) setFailure({ key, error: formatChangesActionError(err) })
+    } finally {
+      if (current === gen.current) setLoading(false)
+    }
+  }, [key, query, cache, clear])
+  useEffect(() => {
+    void reload()
+    return () => { gen.current += 1 }
+  }, [reload, revision])
+  const error = failure?.key === key ? resolveLocalizedText(failure.error, locale) : undefined
+  return { loading, error, reload, data: result?.key === key ? result.data : undefined }
+}
 
-export function useChangesInspectorModel(options: UseChangesInspectorModelOptions): ChangesInspectorModel {
+export function useChangesInspectorModel(options: UseChangesInspectorModelOptions) {
   const { selection, worktreeScope, workspaceScope, commit, base, turnEntryId, filePath, autoSelectFirstFile, searchQuery, fallbackConversationId, resetKey } = options
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -89,73 +124,44 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [worktrees, setWorktrees] = useState<ManagedWorktreeSummaryView[]>([])
-  const [summaryLoading, setSummaryLoading] = useState(false)
-  const [summaryErrorState, setSummaryErrorState] = useState<{ key: string; error: ChangesErrorValue } | undefined>(undefined)
-  const [worktreeData, setWorktreeData] = useState<{ key: string; data: WorktreeInspectView } | undefined>(undefined)
-  const [workspaceData, setWorkspaceData] = useState<{ key: string; data: WorkspaceInspectResult } | undefined>(undefined)
-  const [fileLoading, setFileLoading] = useState(false)
-  const [fileErrorState, setFileErrorState] = useState<{ key: string; error: ChangesErrorValue } | undefined>(undefined)
-  const [fileState, setFileState] = useState<{ cacheKey: string; result: GitDiffFileResult } | undefined>(undefined)
-
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
   const fileCacheRef = useRef<Map<string, GitDiffFileResult>>(new Map())
-  const listGen = useRef(0), summaryGen = useRef(0), fileGen = useRef(0)
-  const prevResetKeyRef = useRef<string | number | undefined>(resetKey)
   const prevWatchedRef = useRef<WatchedConversationSnapshot>({})
+  const prevResetKey = useRef(resetKey)
 
   useEffect(() => {
-    if (Object.is(prevResetKeyRef.current, resetKey)) return
-    prevResetKeyRef.current = resetKey
+    if (Object.is(prevResetKey.current, resetKey)) return
+    prevResetKey.current = resetKey
     fileCacheRef.current.clear()
     prevWatchedRef.current = {}
-    setWorktrees([]); setWorktreeData(undefined); setWorkspaceData(undefined)
-    setSummaryErrorState(undefined); setFileState(undefined); setFileErrorState(undefined)
+    setWorktrees([])
   }, [resetKey])
 
   const hasSelection = stableSelection !== undefined
   useEffect(() => {
-    if (!worktreeEnabled || !hasSelection) { listGen.current += 1; setWorktrees([]); return }
-    const gen = ++listGen.current
-    void ctxRef.current
-      .callAction('list_worktrees', {}, { pluginId: WORKTREE_PLUGIN_ID })
-      .then((raw) => { if (listGen.current === gen) setWorktrees(parseWorktreeListResult(raw)) })
-      .catch(() => { if (listGen.current === gen) setWorktrees([]) })
-    return () => { listGen.current += 1 }
+    if (!worktreeEnabled || !hasSelection) { setWorktrees([]); return }
+    let active = true
+    void ctxRef.current.callAction('list_worktrees', {}, { pluginId: WORKTREE_PLUGIN_ID })
+      .then(raw => { if (active) setWorktrees(parseWorktreeListResult(raw)) })
+      .catch(() => { if (active) setWorktrees([]) })
+    return () => { active = false }
   }, [worktreeEnabled, hasSelection, refreshSeq, resetKey])
 
-  const loadSummary = useCallback(async (): Promise<void> => {
-    if (!stableSelection || isTurnScope) {
-      summaryGen.current += 1; setSummaryLoading(false); setSummaryErrorState(undefined)
-      if (!stableSelection) { setWorktreeData(undefined); setWorkspaceData(undefined) }
-      return
-    }
-    const gen = ++summaryGen.current
-    setSummaryLoading(true); setSummaryErrorState(undefined)
-    try {
-      const req = buildInspectSummaryRequest({ selection: stableSelection, worktreeScope, workspaceScope: gitWorkspaceScope, commit: effectiveCommit, base: effectiveBase })
-      const raw = await ctxRef.current.callAction(req.actionId, req.input, req.pluginId ? { pluginId: req.pluginId } : undefined)
-      if (summaryGen.current !== gen) return
-      if (stableSelection.kind === 'worktree') {
-        const parsed = parseWorktreeInspectResult(raw)
-        if (!parsed) setSummaryErrorState({ key: summaryScopeKey, error: CHG_COPY.invalidWorktreeResponse })
-        else { setWorktreeData({ key: summaryScopeKey, data: parsed }); setWorkspaceData(undefined) }
-      } else {
-        const parsed = parseWorkspaceInspectResult(raw)
-        if (!parsed) setSummaryErrorState({ key: summaryScopeKey, error: CHG_COPY.invalidWorkspaceResponse })
-        else { setWorkspaceData({ key: summaryScopeKey, data: parsed }); setWorktreeData(undefined) }
-      }
-    } catch (err) {
-      if (summaryGen.current === gen) setSummaryErrorState({ key: summaryScopeKey, error: formatChangesActionError(err) })
-    } finally {
-      if (summaryGen.current === gen) setSummaryLoading(false)
-    }
-  }, [stableSelection, isTurnScope, worktreeScope, gitWorkspaceScope, effectiveCommit, effectiveBase, summaryScopeKey])
-
-  useEffect(() => { void loadSummary(); return () => { summaryGen.current += 1 } }, [loadSummary, refreshSeq, resetKey])
-
-  const currentWorktree = worktreeData?.key === summaryScopeKey ? worktreeData.data : undefined
-  const currentWorkspace = workspaceData?.key === summaryScopeKey ? workspaceData.data : undefined
+  const target = useMemo(() => stableSelection && !isTurnScope ? {
+    selection: stableSelection, worktreeScope, workspaceScope: gitWorkspaceScope, commit: effectiveCommit, base: effectiveBase,
+  } : undefined, [stableSelection, isTurnScope, worktreeScope, gitWorkspaceScope, effectiveCommit, effectiveBase])
+  const summaryQuery = useMemo(() => {
+    if (!target) return undefined
+    const request = buildInspectSummaryRequest(target)
+    return target.selection.kind === 'worktree'
+      ? { request, parse: parseWorktreeInspectResult, invalid: CHG_COPY.invalidWorktreeResponse }
+      : { request, parse: parseWorkspaceInspectResult, invalid: CHG_COPY.invalidWorkspaceResponse }
+  }, [target, resetKey])
+  const summary = useInspection<WorktreeInspectView | WorkspaceInspectResult>(summaryScopeKey, summaryQuery, resetKey, { revision: refreshSeq, clear: !hasSelection })
+  const { loading: summaryLoading, data } = summary
+  const currentWorktree = data && 'record' in data ? data : undefined
+  const currentWorkspace = data && 'isGitRepo' in data ? data : undefined
   const readyWorktree = currentWorktree?.exists ? currentWorktree : undefined
   const readyWorkspace = currentWorkspace?.isGitRepo ? currentWorkspace : undefined
   const readySummary = readyWorktree ?? readyWorkspace
@@ -258,43 +264,20 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const selectedFilePath = selectedFileEntry?.path
   const selectedFileOldPath = selectedFileEntry?.oldPath
 
-  const reloadSelectedFile = useCallback(async (bypassCache = false): Promise<void> => {
-    if (isTurnScope || !stableSelection || !selectedFilePath || !activeFileCacheKey || !hasReadySummary) {
-      fileGen.current += 1; setFileLoading(false); setFileErrorState(undefined); return
-    }
-    if (!bypassCache) {
-      const cached = getBoundedCacheEntry(fileCacheRef.current, activeFileCacheKey)
-      if (cached) { fileGen.current += 1; setFileState({ cacheKey: activeFileCacheKey, result: cached }); setFileErrorState(undefined); setFileLoading(false); return }
-    }
-    const gen = ++fileGen.current
-    setFileLoading(true); setFileErrorState(undefined)
-    try {
-      const req = buildInspectFileRequest({
-        selection: stableSelection, filePath: selectedFilePath, oldPath: selectedFileOldPath,
-        worktreeScope, workspaceScope: gitWorkspaceScope, commit: effectiveCommit, base: effectiveBase,
-      })
-      const raw = await ctxRef.current.callAction(req.actionId, req.input, req.pluginId ? { pluginId: req.pluginId } : undefined)
-      if (fileGen.current !== gen) return
-      const parsed = parseGitDiffFileResult(raw)
-      if (!parsed) setFileErrorState({ key: activeFileCacheKey, error: CHG_COPY.invalidFileResponse })
-      else { putBoundedCacheEntry(fileCacheRef.current, activeFileCacheKey, parsed, MAX_FILE_CACHE_ENTRIES); setFileState({ cacheKey: activeFileCacheKey, result: parsed }) }
-    } catch (err) {
-      if (fileGen.current === gen) setFileErrorState({ key: activeFileCacheKey, error: formatChangesActionError(err) })
-    } finally {
-      if (fileGen.current === gen) setFileLoading(false)
-    }
-  }, [isTurnScope, stableSelection, selectedFilePath, selectedFileOldPath, activeFileCacheKey, hasReadySummary, worktreeScope, gitWorkspaceScope, effectiveCommit, effectiveBase])
-
-  useEffect(() => { void reloadSelectedFile(false); return () => { fileGen.current += 1 } }, [reloadSelectedFile])
-
-  const activeFileResult = isTurnScope
+  const fileQuery = useMemo(() => target && selectedFilePath && activeFileCacheKey && hasReadySummary ? {
+    request: buildInspectFileRequest({ ...target, filePath: selectedFilePath, oldPath: selectedFileOldPath }),
+    parse: parseGitDiffFileResult, invalid: CHG_COPY.invalidFileResponse,
+  } : undefined, [target, selectedFilePath, selectedFileOldPath, activeFileCacheKey, hasReadySummary])
+  const file = useInspection(activeFileCacheKey, fileQuery, resetKey, { cache: fileCacheRef.current })
+  const { loading: fileLoading, reload: reloadSelectedFile } = file
+  const activeFileResult: ChangesFileResult | undefined = isTurnScope
     ? (selectedFileEntry !== undefined ? selectedTurnGroup?.fileResults.get(selectedFileEntry.path) : undefined)
-    : (fileState?.cacheKey === activeFileCacheKey ? fileState.result : undefined)
+    : file.data
   const activeDiffBase = currentWorktree?.diffBase ?? readyWorkspace?.diffBase ?? 'HEAD'
   const activeBaseCommit = currentWorktree?.record.baseCommit ?? readyWorkspace?.baseCommit
   const activeSelectedCommit = currentWorktree?.selectedCommit ?? readyWorkspace?.selectedCommit
-  const summaryError = isTurnScope ? watchedConv.loadError : resolveScopedError(summaryErrorState, summaryScopeKey, locale)
-  const fileError = isTurnScope ? undefined : resolveScopedError(fileErrorState, activeFileCacheKey, locale)
+  const summaryError = isTurnScope ? watchedConv.loadError : summary.error
+  const fileError = isTurnScope ? undefined : file.error
   const workspaceHasUnpushed = readyWorkspace?.upstream !== undefined && (readyWorkspace.commitsAheadOfUpstream ?? 0) > 0
 
   // 只收无效筛选：按轮视图仅在会话详情完整（无未加载的更早历史）且确无任何文件改动时才隐藏入口，提交列表为空时隐藏「提交」；当前生效的范围始终保留。

@@ -1,12 +1,8 @@
 /** Pure state parsing, card synthesis, filtering, validation, and starter preset builders for builtin:tiers client. */
 import { isRecord } from '@helmx/plugin-client'
 import type { HelmxLocale, HostModelEntry, ModelDisplayResolver, ModelTierSpec } from '@helmx/protocol/browser'
-import type { TierTemplate } from '../contracts.js'
-
-export const TIERS_PLUGIN_ID = 'builtin:tiers' as const
-export const TIERS_STATE_DOC = 'state' as const
-export const TIERS_SCREEN_ID = 'main' as const
-const SLUG_ID_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/
+import { TIER_TEMPLATE_ID_PATTERN as SLUG_ID_RE, type TierTemplate } from '../contracts.js'
+export { TIERS_PLUGIN_ID, TIERS_STATE_DOC, TIERS_SCREEN_ID } from '../contracts.js'
 
 export type TiersManagerTab = 'tiers' | 'templates'
 export type TierAvailabilityStatus = 'available' | 'disabled' | 'unavailable'

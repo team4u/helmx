@@ -45,9 +45,11 @@ const selectNodeText = async (el: Element) => {
   const sel = document.getSelection()!
   const range = document.createRange()
   range.selectNodeContents(el)
-  sel.removeAllRanges()
-  sel.addRange(range)
-  document.dispatchEvent(new Event('selectionchange'))
+  React.act(() => {
+    sel.removeAllRanges()
+    sel.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
   await flushMacrotask(0)
 }
 

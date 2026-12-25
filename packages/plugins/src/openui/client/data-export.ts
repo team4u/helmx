@@ -57,7 +57,6 @@ export function flattenExportData(data: unknown, columns?: readonly (ExportColum
     const cols = declared ?? (Array.isArray(data['columns']) ? (data['columns'] as unknown[]).map(parseColumn) : undefined)
     return toFlatTable(data['rows'], cols)
   }
-  if (isRecord(data) && Array.isArray(data['columns']) && Array.isArray(data['rows'])) return toFlatTable(data['rows'], (data['columns'] as unknown[]).map(parseColumn))
   return toFlatTable(data, declared)
 }
 
@@ -133,9 +132,9 @@ function toFlatTable(data: unknown, declared?: ReadonlyArray<ExportColumn | null
   if (explicit !== undefined && explicit.length > 0) {
     columns = explicit.map((c) => ({ key: c.key, label: c.label ?? c.key, ...(c.format !== undefined ? { format: c.format } : {}), ...(c.decimals !== undefined ? { decimals: c.decimals } : {}) }))
   } else {
-    const order: string[] = []
-    for (const row of rows) for (const k of Object.keys(row)) if (!order.includes(k)) order.push(k)
-    columns = order.map((k) => ({ key: k, label: k }))
+    const order = new Set<string>()
+    for (const row of rows) for (const key of Object.keys(row)) order.add(key)
+    columns = Array.from(order, key => ({ key, label: key }))
   }
   const cells = columns.length * Math.max(1, rows.length)
   if (cells > MAX_EXPORT_CELLS) throw new ExportError(`export exceeds the cell limit (${MAX_EXPORT_CELLS} cells)`)

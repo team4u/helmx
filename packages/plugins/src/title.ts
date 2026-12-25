@@ -23,23 +23,20 @@ interface AutoWriteGuard {
 }
 interface TrackedTask<T> { controller: AbortController; promise: Promise<T> }
 
-function isAvailableLlmModel(catalog: ModelCatalog, modelRef: string | undefined): string | undefined {
-  const trimmed = modelRef?.trim()
-  if (!trimmed) return undefined
-  const tierId = parseModelTierRef(trimmed)
-  const concreteRef = tierId !== undefined ? catalog.modelTiers?.find((e) => e.id === tierId)?.model : trimmed
-  if (!concreteRef) return undefined
-  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === concreteRef)
-  return entry && entry.available === true && entry.disabled !== true && entry.executionMode !== 'agent_turn'
-    ? `${entry.provider}/${entry.modelId}`
-    : undefined
-}
-
 function findFallbackAvailableLlmModel(catalog: ModelCatalog): string | undefined {
-  const preferred = isAvailableLlmModel(catalog, catalog.defaultCompactionModel) ?? isAvailableLlmModel(catalog, catalog.defaultModel)
-  if (preferred !== undefined) return preferred
-  const first = catalog.models.find((m) => m.available === true && m.disabled !== true && m.executionMode !== 'agent_turn')
-  return first ? `${first.provider}/${first.modelId}` : undefined
+  type Model = ModelCatalog['models'][number]
+  const available = (m: Model) => m.available === true && m.disabled !== true && m.executionMode !== 'agent_turn'
+  const ref = (m: Model) => `${m.provider}/${m.modelId}`
+  for (const candidate of [catalog.defaultCompactionModel, catalog.defaultModel]) {
+    const preferred = candidate?.trim()
+    if (!preferred) continue
+    const tier = parseModelTierRef(preferred)
+    const concrete = tier === undefined ? preferred : catalog.modelTiers?.find(e => e.id === tier)?.model
+    const model = concrete && catalog.models.find(m => ref(m) === concrete)
+    if (model && available(model)) return ref(model)
+  }
+  const first = catalog.models.find(available)
+  return first && ref(first)
 }
 
 const titleAbortedError = (conversationId: number): HelmxError =>
@@ -107,16 +104,13 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
       const cfg = () => ctx.getConfig() as TitlePluginConfig
 
       const resolveCompleteModel = async (
-        conversationId: number, mode: 'auto' | 'manual', controller: AbortController,
+        conversationId: number, automatic: boolean, isStopped: () => boolean,
       ): Promise<{ ok: true; model?: string } | { ok: false }> => {
         const rawModel = cfg().model
         const configuredModel = typeof rawModel === 'string' && rawModel.trim() !== '' ? rawModel.trim() : undefined
         if (typeof ctx.host.listModels !== 'function') return { ok: true, model: configuredModel }
         const catalog = await ignoreUnsupported(() => ctx.host.listModels!())
-        if (stopping || controller.signal.aborted) {
-          if (mode === 'auto') return { ok: false }
-          throw titleAbortedError(conversationId)
-        }
+        if (isStopped()) return { ok: false }
         if (!catalog) return { ok: true, model: configuredModel }
 
         let targetModelRef = configuredModel
@@ -131,7 +125,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         if (!targetModelRef || resolveCatalogExecutionMode(catalog, targetModelRef) !== 'agent_turn') {
           return { ok: true, model: configuredModel }
         }
-        if (mode === 'manual') {
+        if (!automatic) {
           throw new HelmxError(
             'acp_stateless_completion_unsupported',
             `Current conversation model '${targetModelRef}' is an external agent_turn model and cannot perform stateless /title generation; configure a dedicated LLM title model in builtin:title settings`,
@@ -145,11 +139,11 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
       }
 
       const runGenerate = async (
-        conversationId: number, mode: 'auto' | 'manual', controller: AbortController, autoGuard?: AutoWriteGuard,
+        conversationId: number, controller: AbortController, autoGuard?: AutoWriteGuard,
       ): Promise<TitleGenerateResult | undefined> => {
         const isStopped = (): boolean => {
           if (!stopping && !controller.signal.aborted) return false
-          if (mode === 'manual') throw titleAbortedError(conversationId)
+          if (!autoGuard) throw titleAbortedError(conversationId)
           return true
         }
         if (isStopped()) return undefined
@@ -158,12 +152,12 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         if (isStopped()) return undefined
         const transcript = extractTitleTranscript(detail.entries, (text) => ctx.host.redact(text))
         if (transcript.turns.length === 0) {
-          if (mode === 'auto') return undefined
+          if (autoGuard) return undefined
           throw new HelmxError('title_empty_conversation', 'Conversation has no content to summarize into a title yet', 400, { conversationId })
         }
-        if (mode === 'auto' && autoGuard && transcript.humanInputCount > autoGuard.firstTurnHumanCount) return undefined
+        if (autoGuard && transcript.humanInputCount > autoGuard.firstTurnHumanCount) return undefined
 
-        const resolvedModel = await resolveCompleteModel(conversationId, mode, controller)
+        const resolvedModel = await resolveCompleteModel(conversationId, !!autoGuard, isStopped)
         if (!resolvedModel.ok) return undefined
 
         const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
@@ -184,19 +178,19 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         const nextTitle = parseGeneratedTitle(ctx.host.redact(raw))
         if (isStopped()) return undefined
 
-        const latest = mode === 'auto' ? getConversationOrUndefined(ctx.host, conversationId) : ctx.host.getConversation(conversationId)
+        const latest = autoGuard ? getConversationOrUndefined(ctx.host, conversationId) : ctx.host.getConversation(conversationId)
         if (!latest) return undefined
         if (
-          mode === 'auto' && autoGuard &&
+          autoGuard &&
           (latest.title !== autoGuard.expectedTitle || latest.pendingAskCount > 0 ||
             latest.status === 'working' || latest.status === 'blocked' ||
             latest.completionSeq !== autoGuard.settledCompletionSeq || latest.lastEntryId !== autoGuard.settledLastEntryId)
         ) {
           return undefined
         }
-        if (nextTitle === latest.title) return { conversationId, previousTitle: latest.title, title: latest.title, changed: false }
-        await ctx.host.updateConversation(conversationId, { title: nextTitle })
-        return { conversationId, previousTitle: latest.title, title: nextTitle, changed: true }
+        const changed = nextTitle !== latest.title
+        if (changed) await ctx.host.updateConversation(conversationId, { title: nextTitle })
+        return { conversationId, previousTitle: latest.title, title: nextTitle, changed }
       }
 
       ctx.service({
@@ -230,7 +224,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
           settledCompletionSeq: payload.conversation.completionSeq, settledLastEntryId: payload.conversation.lastEntryId,
         }
         let entry!: TrackedTask<void>
-        const promise = runGenerate(conversationId, 'auto', controller, guard)
+        const promise = runGenerate(conversationId, controller, guard)
           .then(() => undefined, () => undefined)
           .finally(() => { if (autoTasks.get(conversationId) === entry) autoTasks.delete(conversationId) })
         entry = { controller, promise }
@@ -263,7 +257,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
           let entry!: TrackedTask<TitleGenerateResult>
           const promise = (async () => {
             try {
-              const result = await runGenerate(targetId, 'manual', controller)
+              const result = await runGenerate(targetId, controller)
               if (!result) throw titleAbortedError(targetId)
               return result
             } catch (err) {

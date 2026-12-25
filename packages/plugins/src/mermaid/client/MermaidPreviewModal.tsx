@@ -1,11 +1,12 @@
 /** Fullscreen zoom/pan Mermaid preview modal. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, CopyButton, IconButton, LoadingState, ModalDialog, PaneToolbar, SegmentedControl, ZoomPanStage,
+  Badge, Button, CopyButton, IconButton, LoadingState, ModalDialog, PaneToolbar, SegmentedControl, ZoomPanStage,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { getCachedMermaidSvg, renderMermaidPreview, retainMermaidFrame } from './mermaid-preview-render.ts'
 import { prepareModalMermaidSvg } from './mermaid-svg.ts'
+import { MermaidFailure } from './MermaidFailure.tsx'
 import { MERMAID_COPY as C, mermaidModalStatus } from './copy.ts'
 
 const MIN_SCALE = 0.25
@@ -25,7 +26,6 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
   const [error, setError] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
-  const seqRef = useRef(0)
   const lastRef = useRef({ theme, code, retryCount })
   const scaleRef = useRef(scale)
   scaleRef.current = scale
@@ -42,7 +42,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
 
   useEffect(retainMermaidFrame, [])
   useEffect(() => {
-    if (svg) { seqRef.current += 1; setRenderedSvg(svg); setError(null) }
+    if (svg) { setRenderedSvg(svg); setError(null) }
   }, [svg])
 
   useEffect(() => {
@@ -54,8 +54,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     if (svg && !changed) return
     if (changed) { setRenderedSvg(null); setError(null) }
     let cancelled = false
-    const seq = ++seqRef.current
-    const stale = (): boolean => cancelled || seqRef.current !== seq
+    const stale = (): boolean => cancelled
     void (async () => {
       try {
         const out = await renderMermaidPreview({ theme, id, code, isStale: stale, isVisible: () => true })
@@ -127,16 +126,7 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
         </div>
       ) : error !== null ? (
         <div className="mermaid-modal-status">
-          <Callout tone="err" title={t(C.renderFailed)}>
-            <div className="mermaid-error-body flex-col gap-2">
-              <span className="selectable">{error}</span>
-              <div className="flex-row-md">
-                <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => { setError(null); setRenderedSvg(null); setRetryCount((n) => n + 1) }}>
-                  {t(C.retry)}
-                </Button>
-              </div>
-            </div>
-          </Callout>
+          <MermaidFailure message={error} retry={() => { setError(null); setRenderedSvg(null); setRetryCount(n => n + 1) }} />
         </div>
       ) : (
         <div className="mermaid-modal-status">

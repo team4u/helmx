@@ -3,7 +3,7 @@ import { asRecord } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/ui'
 import { SPEC_LIMITS } from '../spec-contract.js'
 import { readRowField } from './events.ts'
-import { formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
+import { formatSpecText, str, formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
 import { serializeExport, EXPORT_FORMATS, type ExportFormat } from './data-export.ts'
 
 /** Single formatting enum shared with charts / MetricCard / export / validate_spec (data-contract.ts). */
@@ -48,9 +48,6 @@ export interface TableLimitsNotice { kind: 'rows' | 'columns' | 'rowKey'; messag
 
 export interface PaginationSpec { pageSize: number; pageSizeOptions: number[]; showTotal: boolean }
 export interface ExternalFilter { field: string; value: unknown; allValue: unknown }
-
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
-
 
 export const readRowPath = (row: Record<string, unknown>, path: string): unknown => readRowField(row, path, false)
 
@@ -203,21 +200,8 @@ export function compareCellValues(a: unknown, b: unknown, format: CellFormat, lo
   if (aMissing && bMissing) return 0
   if (aMissing) return 1
   if (bMissing) return -1
-  if (format === 'date') {
-    const ta = toDateMs(a)
-    const tb = toDateMs(b)
-    if (Number.isNaN(ta) || Number.isNaN(tb)) return compareText(formatSpecTextForSort(a), formatSpecTextForSort(b), locale)
-    return ta - tb
-  }
-  if (format !== 'text') {
-    const na = toNumber(a)
-    const nb = toNumber(b)
-    if (Number.isNaN(na) || Number.isNaN(nb)) return compareText(formatSpecTextForSort(a), formatSpecTextForSort(b), locale)
-    return na - nb
-  }
-  const na = toNumber(a)
-  const nb = toNumber(b)
-  if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb
+  const pair = numericPair(a, b, format)
+  if (pair) return pair[0] - pair[1]
   return compareText(formatSpecTextForSort(a), formatSpecTextForSort(b), locale)
 }
 
@@ -251,14 +235,16 @@ export function matchesSearch(row: Record<string, unknown>, query: string, keys:
   return haystack.some((text) => text.includes(q))
 }
 
-export interface FilterState { op: FilterOp; value: unknown }
+export interface FilterState extends ColumnFilter {}
 
 /** Column filter predicate supporting eq/ne/gt/gte/lt/lte/in; numeric and date columns compare by typed value. */
 export function matchesColumnFilter(row: Record<string, unknown>, key: string, format: CellFormat, filter: FilterState): boolean {
   const v = readRowPath(row, key)
   switch (filter.op) {
-    case 'eq': return filter.value instanceof Set ? filter.value.has(cellEnumKey(v)) : cellEquals(v, filter.value, format)
-    case 'ne': return !(filter.value instanceof Set ? filter.value.has(cellEnumKey(v)) : cellEquals(v, filter.value, format))
+    case 'eq': case 'ne': {
+      const matches = filter.value instanceof Set ? filter.value.has(cellEnumKey(v)) : cellEquals(v, filter.value, format)
+      return filter.op === 'eq' ? matches : !matches
+    }
     case 'in': {
       const list = Array.isArray(filter.value) ? filter.value : []
       return list.some((item) => cellEquals(v, item, format))
@@ -276,28 +262,19 @@ export function matchesColumnFilter(row: Record<string, unknown>, key: string, f
 }
 
 const cellEnumKey = (v: unknown): string => (v === undefined || v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+function numericPair(a: unknown, b: unknown, format: CellFormat): [number, number] | null {
+  const parse = format === 'date' ? toDateMs : toNumber
+  const left = parse(a), right = parse(b)
+  return Number.isNaN(left) || Number.isNaN(right) ? null : [left, right]
+}
+
 const cellEquals = (v: unknown, target: unknown, format: CellFormat): boolean => {
-  if (format === 'date') {
-    const tv = toDateMs(v)
-    const tt = toDateMs(target)
-    if (!Number.isNaN(tv) && !Number.isNaN(tt)) return tv === tt
-  }
-  if (format !== 'text' && format !== 'date') {
-    const nv = toNumber(v)
-    const nt = toNumber(target)
-    if (!Number.isNaN(nv) && !Number.isNaN(nt)) return nv === nt
-  }
-  return cellEnumKey(v) === cellEnumKey(target)
+  const pair = format === 'text' ? null : numericPair(v, target, format)
+  return pair ? pair[0] === pair[1] : cellEnumKey(v) === cellEnumKey(target)
 }
 const compareFilterValue = (v: unknown, target: unknown, format: CellFormat): number | null => {
-  if (format === 'date') {
-    const tv = toDateMs(v)
-    const tt = toDateMs(target)
-    if (!Number.isNaN(tv) && !Number.isNaN(tt)) return tv - tt
-  }
-  const nv = toNumber(v)
-  const nt = toNumber(target)
-  if (!Number.isNaN(nv) && !Number.isNaN(nt)) return nv - nt
+  const pair = numericPair(v, target, format) ?? (format === 'date' ? numericPair(v, target, 'number') : null)
+  if (pair) return pair[0] - pair[1]
   if (typeof v === 'string' && typeof target === 'string') return v.localeCompare(target)
   return null
 }
@@ -315,17 +292,17 @@ export function matchesExternalFilter(row: Record<string, unknown>, external: Ex
 /** Enum filter values of a column (unique, capped at MAX_FILTER_ENUM_VALUES; null/undefined are skipped). */
 export function enumValues(rows: Record<string, unknown>[], key: string, format: CellFormat): { values: string[]; truncated: boolean } {
   const seen = new Set<string>()
-  const out: Array<{ raw: string; label: string }> = []
+  const values: string[] = []
   for (const row of rows) {
     const v = readRowPath(row, key)
     if (v === undefined || v === null || v === '') continue
     const raw = cellEnumKey(v)
     if (seen.has(raw)) continue
     seen.add(raw)
-    out.push({ raw, label: enumLabel(v, format) })
-    if (out.length > MAX_FILTER_ENUM_VALUES) return { values: out.slice(0, MAX_FILTER_ENUM_VALUES).map((x) => x.label), truncated: true }
+    if (values.length === MAX_FILTER_ENUM_VALUES) return { values, truncated: true }
+    values.push(enumLabel(v, format))
   }
-  return { values: out.map((x) => x.label), truncated: false }
+  return { values, truncated: false }
 }
 
 /** Enum option labels: numbers/booleans keep their raw text, dates show the date part, the rest uses the formatter. */
@@ -363,9 +340,9 @@ export function computeSummary(rows: Record<string, unknown>[], columns: ColumnS
       else if (agg === 'min') value = Math.min(...nums)
       else value = Math.max(...nums)
     }
-    return { key, agg, label: str(s['label']), value }
+    return { key, label: str(s['label']), value, kind: agg }
   })
-  return { cells: cells.map((c) => ({ key: c.key, label: c.label, value: c.value, kind: c.agg })), notices }
+  return { cells, notices }
 }
 
 /** Parse the `pagination` prop into a normalized spec (clamped to [1, MAX_PAGE_SIZE]). */
@@ -440,11 +417,7 @@ export type FormatCellOptions = { decimals?: number; locale?: HelmxLocale; unit?
 export function formatCellForSearch(value: unknown, format: CellFormat, locale: HelmxLocale = 'en', decimals?: number): string {
   if (format === 'text') {
     // Display semantics for `text` cells: missing -> em dash, null -> literal, scalars as-is, objects JSON-encoded.
-    if (value === undefined) return '—'
-    if (value === null) return 'null'
-    if (typeof value === 'string') return value
-    if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-    try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
+    return formatSpecText(value)
   }
   return formatSpecValue(value, { format, locale, ...(decimals !== undefined ? { decimals } : {}) })
 }

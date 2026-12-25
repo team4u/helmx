@@ -3,6 +3,8 @@ import type { PluginClientActionPort } from '@helmx/plugin-client'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { ElementNode } from '@openuidev/lang-core'
+import { str } from './data-format.ts'
+export { formatSpecText, str } from './data-format.ts'
 export { isSafeStateKey } from '../data-contract.js'
 export type EvalScope = Record<string, unknown>
 export type ControlNode = Pick<ElementNode, 'props'>
@@ -45,7 +47,6 @@ export interface SpecRenderContext {
 }
 
 export const tr = (ctx: SpecRenderContext, text: LocalizedText): string => resolveLocalizedText(text, ctx.locale)
-export const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
 export const bool = (v: unknown): boolean => v === true
 export const ownProp = <T,>(record: Record<string, T>, key: string): T | undefined =>
   Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
@@ -66,12 +67,4 @@ export function useRemoteSyncedState<T>(remote: T, areEqual: (a: T, b: T) => boo
     }
   }, [remote, areEqual])
   return [local, setLocal]
-}
-
-export function formatSpecText(value: unknown): string {
-  if (value === undefined) return '—'
-  if (value === null) return 'null'
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
 }

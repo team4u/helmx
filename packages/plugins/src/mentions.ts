@@ -64,15 +64,14 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
     }
   }
   const collectProvidedDispatchTools = (activePluginIds?: ReadonlySet<string>): string[] => {
-    const seen = new Set<string>()
-    const names: string[] = []
+    const names = new Set<string>()
     for (const entry of ctx.consume<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)) {
       if (activePluginIds && !activePluginIds.has(entry.pluginId)) continue
       for (const name of entry.impl?.toolNames ?? []) {
-        if (typeof name === 'string' && name.length > 0 && !seen.has(name)) { seen.add(name); names.push(name) }
+        if (typeof name === 'string' && name.length > 0) names.add(name)
       }
     }
-    return names
+    return [...names]
   }
   return {
     async computeCatalog(currentProfileId: string): Promise<ProfileCatalogEntry[]> {
@@ -93,7 +92,7 @@ function createMentionsRuntimeHelpers(ctx: HelmxPluginContext) {
 
 const baseItemFields = { id: s.string(), label: s.string(), insertText: s.string(), hint: s.string(), icon: s.string() }
 const plainRefSchema = s.object({ provider: s.string(), id: s.string(), label: s.string(), hint: s.string(), icon: s.string() })
-const targetedRefSchema = s.object({ provider: s.string(), id: s.string(), label: s.string(), hint: s.string(), icon: s.string(), target: s.string() })
+const targetedRefSchema = s.extend(plainRefSchema, { target: s.string() })
 
 const listWorkspaceFilesOutputSchema = s.object({ items: s.array(s.object({ ...baseItemFields, reference: plainRefSchema })) })
 const listTargetedRefOutputSchema = s.object({ items: s.array(s.object({ ...baseItemFields, reference: targetedRefSchema })) })
@@ -118,16 +117,17 @@ export function createMentionsPlugin(): PluginDefinition {
 
       const resolveMentionConvId = (input: { conversationId?: number }, context: { conversationId?: number }) =>
         context.conversationId ?? input.conversationId
-      const requireProfile = (profile: Profile | undefined, profileId: string): Profile => {
+      const requireProfile = async (profileId?: string): Promise<Profile> => {
+        if (profileId === undefined) {
+          throw new HelmxError(
+            'validation_error',
+            'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
+            400,
+          )
+        }
+        const profile = await profiles.get(profileId)
         if (!profile) throw new HelmxError('not_found', `profile does not exist: ${profileId}`, 404, { profileId })
         return profile
-      }
-      const rejectMissingContext = (): never => {
-        throw new HelmxError(
-          'validation_error',
-          'Missing conversation or role context: Web completion carries it automatically; in the CLI, use --current or specify --conversation-id / --profile-id explicitly',
-          400,
-        )
       }
 
       ctx.hook.onBeforeTurn(async (turn) => {
@@ -146,6 +146,7 @@ export function createMentionsPlugin(): PluginDefinition {
         }
       }, { priority: CATALOG_HOOK_PRIORITY })
 
+      const completion = { exposeToPrompt: false, idempotent: true, outputSchema: listTargetedRefOutputSchema }
       const listMentionableInputSchema = s.object({
         query: s.optional(s.string({ description: 'Filter prefix (empty by default)' })),
         conversationId: s.optional(s.number({ description: CONV_ID_DESC })),
@@ -156,16 +157,12 @@ export function createMentionsPlugin(): PluginDefinition {
         id: 'list_mentionable',
         description: 'List Profile candidates that the current conversation or a standby role can @ mention for collaboration as structured context reference items (--current / --conversation-id / --profile-id pick the context)',
         inputSchema: listMentionableInputSchema,
-        outputSchema: listTargetedRefOutputSchema,
-        exposeToPrompt: false,
-        idempotent: true,
+        ...completion,
         async handler(input, context) {
           const convId = resolveMentionConvId(input, context)
           const targetProfileId = convId !== undefined
             ? ctx.host.getConversation(convId).profileId
-            : input.profileId !== undefined
-              ? requireProfile(await profiles.get(input.profileId), input.profileId).id
-              : rejectMissingContext()
+            : (await requireProfile(input.profileId)).id
           const query = (input.query ?? '').trim().replace(/^@+/, '').toLowerCase()
           const entries = await helpers.computeCatalog(targetProfileId)
           return {
@@ -191,23 +188,13 @@ export function createMentionsPlugin(): PluginDefinition {
         visibility: 'public',
         description: 'List workspace files for the current conversation or a standby profile with an explicit cwd as @ context reference completion items (--current / --conversation-id / --profile-id pick the context)',
         inputSchema: listWorkspaceFilesInputSchema,
+        ...completion,
         outputSchema: listWorkspaceFilesOutputSchema,
-        exposeToPrompt: false,
-        idempotent: true,
         async handler(input, context) {
           const convId = resolveMentionConvId(input, context)
-          let targetNodeId: string
-          let targetCwd: string
-          if (convId !== undefined) {
-            const conv = ctx.host.getConversation(convId)
-            targetNodeId = (conv.nodeId ?? '').trim() || 'local'
-            targetCwd = conv.cwd.trim()
-          } else if (input.profileId !== undefined) {
-            const profile = requireProfile(await profiles.get(input.profileId), input.profileId)
-            targetNodeId = (profile.nodeId ?? '').trim() || 'local'
-            targetCwd = (profile.cwd ?? '').trim()
-          } else return rejectMissingContext()
-
+          const target = convId !== undefined ? ctx.host.getConversation(convId) : await requireProfile(input.profileId)
+          const targetNodeId = target.nodeId?.trim() || 'local'
+          const targetCwd = convId !== undefined ? target.cwd!.trim() : (target.cwd ?? '').trim()
           if (targetCwd === '') return { items: [] }
           if (targetNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(targetNodeId)) {
             throw new HelmxError('node_offline', `Target node '${targetNodeId}' is offline; cannot list workspace files`, 409, { nodeId: targetNodeId })
@@ -237,9 +224,7 @@ export function createMentionsPlugin(): PluginDefinition {
         visibility: 'public',
         description: 'List recent conversations as @ context-reference completion items (lightweight pointers resolved via core:conversation without inlining full transcripts)',
         inputSchema: listConversationsInputSchema,
-        outputSchema: listTargetedRefOutputSchema,
-        exposeToPrompt: false,
-        idempotent: true,
+        ...completion,
         handler(input, context) {
           const selfConvId = resolveMentionConvId(input, context)
           const normalizedQuery = (input.query ?? '').trim().toLowerCase().replace(/^[@#]+/, '')
@@ -278,9 +263,7 @@ export function createMentionsPlugin(): PluginDefinition {
         visibility: 'public',
         description: 'List artifacts belonging to the current conversation as @ context-reference completion items (--current / --conversation-id / --profile-id pick the context)',
         inputSchema: listArtifactsInputSchema,
-        outputSchema: listTargetedRefOutputSchema,
-        exposeToPrompt: false,
-        idempotent: true,
+        ...completion,
         async handler(input, context) {
           const convId = resolveMentionConvId(input, context)
           if (convId !== undefined) {
@@ -293,11 +276,8 @@ export function createMentionsPlugin(): PluginDefinition {
             )
             return { items: matched.map((a) => toArtifactCompletionItem(a, MENTIONS_PLUGIN_ID, redact)) }
           }
-          if (input.profileId !== undefined) {
-            requireProfile(await profiles.get(input.profileId), input.profileId)
-            return { items: [] }
-          }
-          return rejectMissingContext()
+          await requireProfile(input.profileId)
+          return { items: [] }
         },
       })
 

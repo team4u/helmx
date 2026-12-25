@@ -4,13 +4,12 @@
  * cross-page selection with batch actions, pagination, summary row, cell formatting/badge/progress,
  * export (copy CSV/JSON/Markdown), row expansion and narrow-screen stacking.
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge, BatchBar, Button, Callout, Checkbox, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard, isImeComposingEvent,
-  type BadgeTone,
 } from '@helmx/ui'
 import type { EvalScope } from './primitive-context.ts'
-import { JR_COPY, jrCopy, jrTr } from './copy.ts'
+import { JR_COPY, jrCopy, jrFormat as fill, jrTr } from './copy.ts'
 import { ActionConfirmation, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import { resolveActionDescriptor } from './prop-resolver.ts'
 import type { ActionPlan } from '@openuidev/lang-core'
@@ -21,7 +20,7 @@ import {
   enumValues, formatCellForSearch, inferBadgeTone, isExportFormat, matchesColumnFilter, matchesExternalFilter, matchesSearch,
   pageSlice, parseColumns, parseFilters, parsePagination, parseRows, pruneSelection, readRowPath, resolveRowKeys, serializeTableRows,
   toggleSelection, toNumber, toDateMs, unkeyedRowIdentities,
-  type CellFormat, type ColumnFilter, type ColumnSpec, type ExportFormat, type SortOrder, type TableLimitsNotice,
+  type ColumnFilter, type ColumnSpec, type ExportFormat, type SortOrder, type TableLimitsNotice,
 } from './table-model.ts'
 import type { SpecImplProps } from './spec-primitives.tsx'
 import './table.css'
@@ -82,11 +81,7 @@ export const TABLE_COPY = {
 
 type TableCopyKey = keyof typeof TABLE_COPY
 const tc = (ctx: SpecRenderContext, key: TableCopyKey): string => tr(ctx, TABLE_COPY[key])
-const fill = (text: string, vars: Record<string, string | number>): string => {
-  let out = text
-  for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, String(v))
-  return out
-}
+const records = (raw: unknown) => Array.isArray(raw) ? raw.map(asPlainObject).filter(item => item !== null) : []
 
 function LimitNotices({ notices }: { notices: TableLimitsNotice[] }): ReactNode {
   if (notices.length === 0) return null
@@ -143,19 +138,18 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
   const date = column.format === 'date'
   const enumInfo = useMemo(() => (!numeric && !date ? enumValues(rows, column.key, column.format) : { values: [], truncated: false }), [rows, column, numeric, date])
   const [checked, setChecked] = useState<Set<string>>(() => new Set(initial?.value instanceof Set ? initial.value : initial?.value !== undefined ? [String(initial.value)] : []))
-  const [minRaw, setMinRaw] = useState(() => (numeric && initial?.value !== undefined && !Array.isArray(initial.value) ? String((initial.value as { min?: unknown })?.min ?? '') : ''))
-  const [maxRaw, setMaxRaw] = useState(() => (numeric && initial?.value !== undefined && !Array.isArray(initial.value) ? String((initial.value as { max?: unknown })?.max ?? '') : ''))
-  const [fromRaw, setFromRaw] = useState(() => (date && initial?.value !== undefined && !Array.isArray(initial.value) ? String((initial.value as { from?: unknown })?.from ?? '') : ''))
-  const [toRaw, setToRaw] = useState(() => (date && initial?.value !== undefined && !Array.isArray(initial.value) ? String((initial.value as { to?: unknown })?.to ?? '') : ''))
-
-  const invalidNumber = numeric && ((minRaw.trim() !== '' && Number.isNaN(toNumber(minRaw))) || (maxRaw.trim() !== '' && Number.isNaN(toNumber(maxRaw))))
-  const invalidDate = date && ((fromRaw.trim() !== '' && Number.isNaN(toDateMs(fromRaw))) || (toRaw.trim() !== '' && Number.isNaN(toDateMs(toRaw))))
-  const empty = checked.size === 0 && minRaw.trim() === '' && maxRaw.trim() === '' && fromRaw.trim() === '' && toRaw.trim() === ''
+  const bound = (key: string) => numeric || date ? String(asPlainObject(initial?.value)?.[key] ?? '') : ''
+  const [lower, setLower] = useState(() => bound(date ? 'from' : 'min'))
+  const [upper, setUpper] = useState(() => bound(date ? 'to' : 'max'))
+  const parse = date ? toDateMs : toNumber
+  const invalid = (numeric || date) && [lower, upper].some(raw => raw.trim() !== '' && Number.isNaN(parse(raw)))
+  const empty = checked.size === 0 && !lower.trim() && !upper.trim()
   const apply = (): void => {
-    if (invalidNumber || invalidDate || empty) return
-    if (!numeric && !date) onApply({ op: 'eq', value: new Set(checked) })
-    else if (numeric) onApply({ op: 'eq', value: { min: minRaw.trim() === '' ? undefined : toNumber(minRaw), max: maxRaw.trim() === '' ? undefined : toNumber(maxRaw) } })
-    else onApply({ op: 'eq', value: { from: fromRaw.trim() === '' ? undefined : fromRaw.trim(), to: toRaw.trim() === '' ? undefined : toRaw.trim() } })
+    if (invalid || empty) return
+    const value = date ? { from: lower.trim() || undefined, to: upper.trim() || undefined }
+      : numeric ? { min: lower.trim() ? toNumber(lower) : undefined, max: upper.trim() ? toNumber(upper) : undefined }
+      : new Set(checked)
+    onApply({ op: 'eq', value })
   }
   return (
     <div ref={panel} tabIndex={-1} className="jr-filter-panel" role="group" aria-label={`${tc(copyCtx, 'filterLabel')} ${column.label}`}>
@@ -174,40 +168,41 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
       )}
       {numeric && (
         <div className="jr-filter-range">
-          <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMin')} placeholder={tc(copyCtx, 'filterMin')} value={minRaw} onChange={(e) => setMinRaw(e.target.value)} />
+          <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMin')} placeholder={tc(copyCtx, 'filterMin')} value={lower} onChange={(e) => setLower(e.target.value)} />
           <span className="jr-muted">–</span>
-          <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMax')} placeholder={tc(copyCtx, 'filterMax')} value={maxRaw} onChange={(e) => setMaxRaw(e.target.value)} />
+          <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMax')} placeholder={tc(copyCtx, 'filterMax')} value={upper} onChange={(e) => setUpper(e.target.value)} />
         </div>
       )}
       {date && (
         <div className="jr-filter-range jr-filter-dates">
-          <label>{tc(copyCtx, 'filterFrom')}<Input size="sm" type="date" value={fromRaw} onChange={(e) => setFromRaw(e.target.value)} /></label>
-          <label>{tc(copyCtx, 'filterTo')}<Input size="sm" type="date" value={toRaw} onChange={(e) => setToRaw(e.target.value)} /></label>
+          <label>{tc(copyCtx, 'filterFrom')}<Input size="sm" type="date" value={lower} onChange={(e) => setLower(e.target.value)} /></label>
+          <label>{tc(copyCtx, 'filterTo')}<Input size="sm" type="date" value={upper} onChange={(e) => setUpper(e.target.value)} /></label>
         </div>
       )}
       {enumInfo.truncated && <div className="jr-muted jr-filter-hint">{tc(copyCtx, 'filterTooMany')}</div>}
-      {invalidNumber && <div className="jr-filter-error" role="alert">{tc(copyCtx, 'filterInvalidNumber')}</div>}
-      {invalidDate && <div className="jr-filter-error" role="alert">{tc(copyCtx, 'filterInvalidDate')}</div>}
+      {invalid && <div className="jr-filter-error" role="alert">{tc(copyCtx, date ? 'filterInvalidDate' : 'filterInvalidNumber')}</div>}
       <div className="jr-filter-actions">
         <Button size="sm" variant="ghost" onClick={() => onApply(null)}>{tc(copyCtx, 'filterClear')}</Button>
-        <Button size="sm" variant="secondary" disabled={invalidNumber || invalidDate || empty} onClick={apply}>{tc(copyCtx, 'filterApply')}</Button>
+        <Button size="sm" variant="secondary" disabled={invalid || empty} onClick={apply}>{tc(copyCtx, 'filterApply')}</Button>
       </div>
     </div>
   )
 }
 
-const matchesRange = (row: Row, column: ColumnSpec, range: { min?: number; max?: number }): boolean => {
-  const v = readRowPath(row, column.key)
-  if (column.format === 'date') {
-    const ms = toDateMs(v)
-    if (Number.isNaN(ms)) return false
-    const from = range.min !== undefined ? range.min : Number.NEGATIVE_INFINITY
-    const to = range.max !== undefined ? range.max : Number.POSITIVE_INFINITY
-    return ms >= from && ms <= to
+function columnPredicate(column: ColumnSpec, filter: ColumnFilter) {
+  const { key, format } = column
+  const range = asPlainObject(filter.value)
+  if (!range || range instanceof Set) return (row: Row) => matchesColumnFilter(row, key, format, filter)
+  const date = format === 'date'
+  const parse = date ? toDateMs : toNumber
+  const lower = range[date ? 'from' : 'min']
+  const upper = range[date ? 'to' : 'max']
+  const min = lower == null || lower === '' ? -Infinity : parse(lower)
+  const max = upper == null || upper === '' ? Infinity : parse(date ? `${String(upper)}T23:59:59` : upper)
+  return (row: Row) => {
+    const value = parse(readRowPath(row, key))
+    return value >= min && value <= max
   }
-  const n = toNumber(v)
-  if (Number.isNaN(n)) return false
-  return (range.min === undefined || n >= range.min) && (range.max === undefined || n <= range.max)
 }
 
 /** Cell renderer: formatted text, mono, badge and inline progress bar. */
@@ -216,7 +211,7 @@ function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; loca
   if (column.badge) {
     const text = value === undefined || value === null ? '—' : formatCellForSearch(value, column.format === 'text' ? 'text' : column.format, locale, column.decimals)
     const tone = column.badge.toneMap.get(String(value)) ?? inferBadgeTone(value)
-    return <Badge tone={tone as BadgeTone}>{text}</Badge>
+    return <Badge tone={tone}>{text}</Badge>
   }
   if (column.progress) {
     const n = toNumber(value)
@@ -268,14 +263,12 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const defaultSortRaw = asPlainObject(resolved['defaultSort'])
   const searchable = bool(resolved['searchable'])
   const searchKeysRaw = resolved['searchKeys']
-  const searchKeys = Array.isArray(searchKeysRaw) ? searchKeysRaw.map((k) => str(k)).filter((k) => k !== '') : []
   const selectable = bool(resolved['selectable'])
   const paginationRaw = resolved['pagination']
   const pagination = useMemo(() => parsePagination(paginationRaw), [paginationRaw])
   const rawSummary = resolved['summary']
   // Row and batch gestures resolve @Event only after the user chooses a target.
-  const rawBatchActions = node.props['batchActions']
-  const batchActions = (Array.isArray(rawBatchActions) ? rawBatchActions.map(asPlainObject).filter((a): a is Record<string, unknown> => a !== null) : []).slice(0, MAX_BATCH_ACTIONS)
+  const batchActions = records(node.props['batchActions']).slice(0, MAX_BATCH_ACTIONS)
   const expandableProp = node.props['expandable']
   const expandable = expandableProp !== undefined && expandableProp !== false && expandableProp !== null
   const exportRaw = resolved['exportable']
@@ -289,8 +282,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     : null
   const onFilterChangeRaw = node.props['onFilterChange']
   const onSelectionChangeRaw = node.props['onSelectionChange']
-  const rawRowActions = node.props['rowActions']
-  const rowActions = Array.isArray(rawRowActions) ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null) : []
+  const rowActions = records(node.props['rowActions'])
   const rowActionsExpanded = bool(resolved['rowActionsExpanded'])
   const selectedBindRaw = resolved['selectedKeys']
   const filtersRaw = resolved['filters']
@@ -300,19 +292,13 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   // (final contract: both forms distinct; `children` is display-only, action props rejected before render;
   // bare `true` shows the row's non-column fields).
   const expandSpec = useMemo(() => {
-    if (!expandable) return { fields: [] as Array<{ key: string; label: string }>, node: null as unknown }
     const expandObj = asPlainObject(expandableProp)
     const fieldsRaw = Array.isArray(expandableProp) ? expandableProp : expandObj?.['fields']
-    if (Array.isArray(fieldsRaw)) {
-      const fields = fieldsRaw.map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
-        .slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
-      return { fields, node: null as unknown }
-    }
-    if (expandObj && Array.isArray(expandObj['children']) && expandObj['children'].length > 0) {
-      return { fields: [] as Array<{ key: string; label: string }>, node: expandObj['children'] }
-    }
-    return { fields: [] as Array<{ key: string; label: string }>, node: null as unknown }
-  }, [expandable, expandableProp, locale])
+    const fields = records(fieldsRaw).filter(f => str(f['key']) !== '').slice(0, MAX_EXPAND_FIELDS)
+      .map(f => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
+    const children = expandObj?.['children']
+    return { fields, node: !Array.isArray(fieldsRaw) && Array.isArray(children) && children.length ? children : null }
+  }, [expandableProp])
 
   // ---- row keys ----
   const { keys, stable: stableKeys, duplicate } = useMemo(() => resolveRowKeys(rows, rowKeyProp), [rows, rowKeyProp])
@@ -362,10 +348,37 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const [confirmState, setConfirmState] = useState<{
     title: string; description?: string; target: string | string[]; run: () => void
   } | null>(null)
-  const gateDanger = (confirm: { title: string; description?: string } | undefined, target: string | string[], run: () => void): void => {
-    if (readOnly) return
-    if (confirm === undefined) { run(); return }
-    setConfirmState({ ...confirm, target, run })
+  function renderActions(actions: Row[], scope: EvalScope, target: string | string[]) {
+    const row = typeof target === 'string'
+    const prefix = row ? target : 'batch'
+    return actions.map((raw, i) => {
+      const pendingKey = `${tableId}-${prefix}-${i}`
+      const desc = resolveActionDescriptor(raw, scope, {
+        fallbackLabel: tr(copyCtx, JR_COPY.actionFallback), confirmFallbackTitle: jrCopy('confirmTitle', locale), allowToneAlias: row,
+      })
+      if (!desc.visible) return null
+      const run = () => row ? ctx.runAction(desc.action, scope, pendingKey, 'inline') : ctx.runAction(desc.action, scope, pendingKey)
+      const request = () => {
+        if (readOnly) return
+        if (desc.confirm) setConfirmState({ ...desc.confirm, target, run })
+        else run()
+      }
+      const pending = ctx.isPending(pendingKey)
+      const button = (
+        <Button key={i} size={row ? 'xs' : 'sm'} disabled={readOnly} pending={pending} variant={desc.variant}
+          icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon} title={row ? desc.label : undefined} onClick={request}>
+          {desc.label}
+        </Button>
+      )
+      if (!row) return button
+      const error = ctx.actionError?.(pendingKey)
+      return (
+        <span key={i} className="jr-row-action">
+          {button}
+          {error !== undefined && <InlineActionError message={error} ctx={copyCtx} pending={pending} onRetry={readOnly || desc.confirm ? undefined : request} />}
+        </span>
+      )
+    })
   }
   const canConfirm = !readOnly && confirmState !== null && (typeof confirmState.target === 'string'
     ? identities.includes(confirmState.target) : sameKeys(confirmState.target, selectedIds))
@@ -375,50 +388,31 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const dispatchLocal = useCallback((rawAction: unknown, extra: Record<string, unknown>, pendingKey: string) => {
     const directive = (rawAction as ActionPlan | null)?.steps?.[0]
     if (!directive || !LOCAL_DIRECTIVE_TYPES.has(str(directive['type']))) {
-      ctx.notify?.(jrTr(locale, 'Table filter/selection callbacks only support local @Set / @Reset directives', '表格筛选/选中回调仅支持本地 @Set / @Reset 指令'), 'warning')
+      ctx.notify?.(tc(copyCtx, 'localOnlyDirective'), 'warning')
       return
     }
     void ctx.runAction(rawAction, { ...ctx.scope, ...extra }, pendingKey)
-  }, [ctx, locale])
+  }, [ctx, copyCtx])
 
   // ---- derived: filter → sort → paginate ----
-  const searchableColumns = useMemo(() => {
-    const all = columns.map((c) => ({ key: c.key, format: c.format }))
-    if (searchKeys.length === 0) return all
-    return searchKeys.map((k) => all.find((c) => c.key === k)).filter((c): c is { key: string; format: CellFormat } => c !== undefined)
-  }, [columns, searchKeys])
-
   const filteredEntries = useMemo(() => {
-    let out = [...rowByKey.values()].filter(({ row }) => matchesExternalFilter(row, externalFilter))
-    if (search.trim() !== '') out = out.filter(({ row }) => matchesSearch(row, search, searchableColumns))
-    if (columnFilters.size > 0) {
-      out = out.filter(({ row }) => {
-        for (const [key, filter] of columnFilters) {
-          const column = columns.find((c) => c.key === key)
-          if (!column) continue
-          const isRange = filter.value !== null && typeof filter.value === 'object' && !Array.isArray(filter.value) && !(filter.value instanceof Set)
-          if (isRange) {
-            const r = filter.value as { min?: unknown; max?: unknown; from?: unknown; to?: unknown }
-            const range = column.format === 'date'
-              ? { min: r.from !== undefined && r.from !== null && r.from !== '' ? toDateMs(r.from) : undefined, max: r.to !== undefined && r.to !== null && r.to !== '' ? toDateMs(`${String(r.to)}T23:59:59`) : undefined }
-              : { min: r.min === undefined || r.min === null || r.min === '' ? undefined : toNumber(r.min), max: r.max === undefined || r.max === null || r.max === '' ? undefined : toNumber(r.max) }
-            if (!matchesRange(row, column, range)) return false
-          } else if (!matchesColumnFilter(row, key, column.format, filter)) {
-            return false
-          }
-        }
-        return true
-      })
-    }
+    const searchKeys = Array.isArray(searchKeysRaw) ? searchKeysRaw.map(k => str(k)).filter(Boolean) : []
+    const searchableColumns = searchKeys.length ? searchKeys.flatMap(key => columns.find(c => c.key === key) ?? []) : columns
+    const predicates = [...columnFilters].flatMap(([key, filter]) => {
+      const column = columns.find(c => c.key === key)
+      return column ? [columnPredicate(column, filter)] : []
+    })
+    const out = [...rowByKey.values()].filter(({ row }) => matchesExternalFilter(row, externalFilter)
+      && matchesSearch(row, search, searchableColumns) && predicates.every(matches => matches(row)))
     if (sort) {
       const column = columns.find((c) => c.key === sort.key)
       if (column) {
         const { key, order } = sort
-        out = [...out].sort((a, b) => compareCellValues(readRowPath(a.row, key), readRowPath(b.row, key), column.format, locale) * (order === 'desc' ? -1 : 1))
+        out.sort((a, b) => compareCellValues(readRowPath(a.row, key), readRowPath(b.row, key), column.format, locale) * (order === 'desc' ? -1 : 1))
       }
     }
     return out
-  }, [rowByKey, externalFilter, search, searchableColumns, columnFilters, columns, sort, locale])
+  }, [rowByKey, externalFilter, search, searchKeysRaw, columnFilters, columns, sort, locale])
 
   const filtered = useMemo(() => filteredEntries.map(entry => entry.row), [filteredEntries])
   const paged = pagination ? pageSlice(filteredEntries, page, pageSize) : null
@@ -438,36 +432,24 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     return { $selection: { keys: valid, rows: selectedRows }, $rows: selectedRows }
   }, [rowByKey])
   const batchScope = batchActions.length && selectedCount ? { ...ctx.scope, ...selectionScope(selected) } : ctx.scope
-  const emitSelection = useCallback((next: ReadonlySet<string>) => {
-    if (onSelectionChangeRaw === undefined) return
-    dispatchLocal(onSelectionChangeRaw, selectionScope(next), `${tableId}-selection`)
-  }, [onSelectionChangeRaw, selectionScope, dispatchLocal, tableId])
-  const toggleAllVisible = (): void => {
-    const next = new Set(selected)
-    if (allVisibleSelected) for (const k of visibleKeys) next.delete(k)
-    else for (const k of visibleKeys) next.add(k)
+  function select(next: ReadonlySet<string>) {
     setSelected(next)
-    emitSelection(next)
+    if (onSelectionChangeRaw !== undefined) dispatchLocal(onSelectionChangeRaw, selectionScope(next), `${tableId}-selection`)
   }
-  const invertVisible = (): void => {
+  function selectVisible(invert: boolean) {
     const next = new Set(selected)
-    for (const k of visibleKeys) { if (next.has(k)) next.delete(k); else next.add(k) }
-    setSelected(next)
-    emitSelection(next)
-  }
-  const toggleRow = (key: string): void => {
-    const next = toggleSelection(selected, key)
-    setSelected(next)
-    emitSelection(next)
+    for (const key of visibleKeys) {
+      if (invert ? next.has(key) : allVisibleSelected) next.delete(key)
+      else next.add(key)
+    }
+    select(next)
   }
 
-  const onFilterChangeRef = useRef(onFilterChangeRaw)
-  onFilterChangeRef.current = onFilterChangeRaw
-  const emitFilterChange = useCallback((nextSearch: string, nextFilters: Map<string, ColumnFilter>) => {
-    const raw = onFilterChangeRef.current
-    if (raw === undefined) return
-    dispatchLocal(raw, { $filter: { search: nextSearch, column: Object.fromEntries(nextFilters), external: externalFilter } }, `${tableId}-filter`)
-  }, [dispatchLocal, externalFilter, tableId])
+  function emitFilterChange(nextSearch: string, nextFilters: Map<string, ColumnFilter>) {
+    if (onFilterChangeRaw === undefined) return
+    const $filter = { search: nextSearch, column: Object.fromEntries(nextFilters), external: externalFilter }
+    dispatchLocal(onFilterChangeRaw, { $filter }, `${tableId}-filter`)
+  }
 
   const onSearchChange = (value: string): void => { setSearch(value); setPage(1); emitFilterChange(value, columnFilters) }
   const filterColumn = readOnly ? undefined : columns.find((c) => c.key === filterColumnKey && c.filterable)
@@ -490,8 +472,6 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   }
 
   // ---- export ----
-  const exportColumns = columns.map((c) => ({ key: c.key, label: c.label, format: c.format, decimals: c.decimals }))
-  const filename = str(resolved['exportFilename']) || 'table'
   // Export serialization is deferred to the click (CopyButton options are only labels here): never pre-build
   // large outputs during render. Errors are surfaced inline after the user invokes export.
   const [exportErrorText, setExportErrorText] = useState<string | null>(null)
@@ -501,7 +481,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     if (exportInFlight.current) return
     let text: string
     try {
-      text = serializeTableRows(filtered, exportColumns, format, locale)
+      text = serializeTableRows(filtered, columns, format, locale)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setExportErrorText(`${tc(copyCtx, 'exportTooLarge')}${message}`)
@@ -517,14 +497,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       exportInFlight.current = false
       setExportPending(false)
     }
-  }, [filtered, exportColumns, locale, ctx, copyCtx])
-  const exportOptions = exportFormats.map((format) => ({
-    id: `export-${format}`,
-    format,
-    label: format === 'csv' ? tc(copyCtx, 'exportCsv') : format === 'json' ? tc(copyCtx, 'exportJson') : tc(copyCtx, 'exportMarkdown'),
-    icon: 'download' as const,
-    description: filename,
-  }))
+  }, [filtered, columns, locale, ctx, copyCtx])
+  const exportLabels = { csv: 'exportCsv', json: 'exportJson', markdown: 'exportMarkdown' } as const
 
   // ---- render ----
   const colSpan = Math.max(1, columns.length + (selectable ? 1 : 0) + (expandable ? 1 : 0) + (rowActions.length > 0 ? 1 : 0))
@@ -534,7 +508,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const showToolbar = searchable || (exportFormats.length > 0 && !readOnly)
   const activeFilterCount = columnFilters.size + (externalFilter && externalFilter.value !== externalFilter.allValue && externalFilter.value !== null && externalFilter.value !== undefined && !(typeof externalFilter.value === 'string' && (externalFilter.value === '*' || externalFilter.value.toLowerCase() === 'all')) ? 1 : 0)
   const summaryLabelCell = columns[0]?.key
-  const summaryByColumn = new Map(summary.cells.filter((c) => columns.some((col) => col.key === c.key)).map((c) => [c.key, c]))
+  const summaryByColumn = new Map(summary.cells.map(c => [c.key, c]))
 
   return (
     <div className={dense ? 'jr-table-wrap jr-table-dense' : 'jr-table-wrap'} data-table-id={tableId}>
@@ -558,10 +532,10 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
               <span className="selectable">{exportErrorText}</span>
             </span>
           )}
-          {exportOptions.length > 0 && !readOnly && (
+          {exportFormats.length > 0 && !readOnly && (
             <span className="jr-toolbar-actions">
-              {exportOptions.length === 1 ? (
-                <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending} onClick={() => void copyExport(exportOptions[0]!.format)}>
+              {exportFormats.length === 1 ? (
+                <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending} onClick={() => void copyExport(exportFormats[0]!)}>
                   <span className="pane-action-label">{exportLabel}</span>
                 </Button>
               ) : (
@@ -572,9 +546,9 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" portalled>
-                    {exportOptions.map((o) => (
-                      <DropdownMenuItem key={o.id} icon="download" onSelect={() => void copyExport(o.format)}>
-                        {o.label}
+                    {exportFormats.map((format) => (
+                      <DropdownMenuItem key={format} icon="download" onSelect={() => void copyExport(format)}>
+                        {tc(copyCtx, exportLabels[format])}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuContent>
@@ -593,7 +567,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   <th scope="col" className="jr-table-select-col">
                     <Checkbox
                       checked={allVisibleSelected} indeterminate={!allVisibleSelected && someVisibleSelected} disabled={readOnly || visibleKeys.length === 0}
-                      label={tc(copyCtx, 'selectAll')} onChange={toggleAllVisible}
+                      label={tc(copyCtx, 'selectAll')} onChange={() => selectVisible(false)}
                     />
                   </th>
                 )}
@@ -638,14 +612,12 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                 const detailFields = expandSpec.fields.length > 0
                   ? expandSpec.fields
                   : Object.keys(row).filter((k) => !columns.some((c) => c.key === k)).slice(0, MAX_EXPAND_FIELDS).map((k) => ({ key: k, label: k }))
-                const rowCtx: SpecRenderContext = ctx
-                const expandNodeForRow = expandSpec.node
                 return (
-                  <RowGroup key={key}>
+                  <Fragment key={key}>
                     <tr className={isExpanded ? 'jr-row jr-row-expanded' : selected.has(key) ? 'jr-row jr-row-selected' : 'jr-row'} data-row-key={key}>
                       {selectable && (
                         <td className="jr-table-select-col">
-                          <Checkbox checked={selected.has(key)} disabled={readOnly} aria-label={`${tc(copyCtx, 'selectRow')} ${key}`} onChange={() => toggleRow(key)} />
+                          <Checkbox checked={selected.has(key)} disabled={readOnly} aria-label={`${tc(copyCtx, 'selectRow')} ${key}`} onChange={() => select(toggleSelection(selected, key))} />
                         </td>
                       )}
                       {columns.map((column) => (
@@ -665,32 +637,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                       {rowActions.length > 0 && (
                         <td className="jr-table-actions-cell">
                           <div className="jr-row-actions">
-                            {rowActions.slice(0, rowActionsExpanded ? rowActions.length : 3).map((ra, k) => {
-                              const pendingKey = `${tableId}-${identity}-${k}`
-                              const desc = resolveActionDescriptor(ra, rowScope, {
-                                fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
-                                confirmFallbackTitle: jrCopy('confirmTitle', locale),
-                                allowToneAlias: true,
-                              })
-                              if (!desc.visible) return null
-                              const error = ctx.actionError?.(pendingKey)
-                              const run = () => gateDanger(desc.confirm, identity, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))
-                              return (
-                                <span key={k} className="jr-row-action">
-                                  <Button
-                                    size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
-                                    variant={desc.variant}
-                                    onClick={run}
-                                    title={desc.label}
-                                  >
-                                    {desc.label}
-                                  </Button>
-                                  {error !== undefined && (
-                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || desc.confirm ? undefined : run} />
-                                  )}
-                                </span>
-                              )
-                            })}
+                            {renderActions(rowActionsExpanded ? rowActions : rowActions.slice(0, 3), rowScope, identity)}
                           </div>
                         </td>
                       )}
@@ -698,11 +645,11 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                     {expandable && isExpanded && (
                       <tr className="jr-row-details" data-row-key={`${key}::details`}>
                         <td colSpan={colSpan}>
-                          <RowDetails row={row} expandNode={expandNodeForRow} detailFields={detailFields} ctx={rowCtx} />
+                          <RowDetails row={row} expandNode={expandSpec.node} detailFields={detailFields} ctx={ctx} />
                         </td>
                       </tr>
                     )}
-                  </RowGroup>
+                  </Fragment>
                 )
               })}
             </tbody>
@@ -737,27 +684,11 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
         <BatchBar
           className="jr-table-batch" selectedCount={selectedCount}
           selectedLabel={fill(tc(copyCtx, 'selectedCount'), { count: selectedCount })}
-          exitLabel={tc(copyCtx, 'clearSelection')} exitDisabled={readOnly} onExit={readOnly ? undefined : () => { const next = new Set<string>(); setSelected(next); emitSelection(next) }}
+          exitLabel={tc(copyCtx, 'clearSelection')} exitDisabled={readOnly} onExit={readOnly ? undefined : () => select(new Set())}
           actions={
             <>
-              {batchActions.map((a, i) => {
-                const pendingKey = `${tableId}-batch-${i}`
-                const desc = resolveActionDescriptor(a, batchScope, {
-                  fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
-                  confirmFallbackTitle: jrCopy('confirmTitle', locale),
-                })
-                if (!desc.visible) return null
-                return (
-                  <Button
-                    key={i} size="sm" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
-                    variant={desc.variant}
-                    onClick={() => gateDanger(desc.confirm, selectedIds, () => ctx.runAction(desc.action, batchScope, pendingKey))}
-                  >
-                    {desc.label}
-                  </Button>
-                )
-              })}
-              <Button size="sm" variant="ghost" disabled={readOnly || visibleKeys.length === 0} onClick={invertVisible}>{tc(copyCtx, 'invertSelection')}</Button>
+              {renderActions(batchActions, batchScope, selectedIds)}
+              <Button size="sm" variant="ghost" disabled={readOnly || visibleKeys.length === 0} onClick={() => selectVisible(true)}>{tc(copyCtx, 'invertSelection')}</Button>
             </>
           }
         />
@@ -786,9 +717,4 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       )}
     </div>
   )
-}
-
-/** Fragment alias so React keys stay on a single wrapper for row + details pairs. */
-function RowGroup({ children }: { children: ReactNode }): ReactNode {
-  return <>{children}</>
 }

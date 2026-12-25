@@ -71,20 +71,12 @@ export interface BtwPluginOptions {
   clearScheduledTimer?: (handle: ReturnType<typeof setTimeout>) => void
 }
 
-export interface BtwKvRecord {
+export interface BtwKvRecord extends Omit<BtwSessionState, 'id' | 'baselineEntryId'> {
   runId: string
-  parentConversationId: number
-  btwConversationId: number
-  question: string
-  readOnly: boolean
   keepOpen: boolean
-  startedAt: number
   lastActivityAt: number
   initialTempTitle: string
-  profileId?: string
-  parentProfileId?: string
   initialBaselineEntryId?: number
-  interruption?: BtwSessionState['interruption']
   timeout?: { deadlineAt: number; completionSeq: number }
   orphaned?: boolean
 }

@@ -99,9 +99,9 @@ export function applyExplicitWorkbenchParams(
   options: { resetTarget: boolean },
 ): { selection: PersistedWorkbenchSelection; clearSearch: boolean } {
   const parsed = readWorkbenchChangesParams(params)
-  if (typeof params['wt'] === 'string') return { selection: makeSelection(parsed.worktreeScope, parsed.workspaceScope, parsed), clearSearch: true }
+  if (typeof params['wt'] === 'string') return { selection: parsed, clearSearch: true }
   if (options.resetTarget) {
-    return { selection: makeSelection('all', parsed.workspaceScope, { commit: parsed.commit, base: parsed.base, file: parsed.file, turnEntryId: parsed.turnEntryId }), clearSearch: true }
+    return { selection: { ...parsed, worktreeScope: 'all' }, clearSearch: true }
   }
   const hasScope = typeof params['scope'] === 'string'
   const hasBase = typeof params['base'] === 'string'
@@ -138,21 +138,27 @@ export const formatTargetKey = (selection: ChangesTargetSelection | undefined): 
 export const buildSummaryScopeKey = (p: { targetKey: string; scope: string; commit?: string; base?: string }): string =>
   [p.targetKey, p.scope, p.commit ?? '', p.base ?? ''].join('\u0000')
 
-function buildInspectRequest(
-  p: { selection: ChangesTargetSelection; worktreeScope: WorktreeDiffScope; workspaceScope: WorkspaceDiffScope; commit?: string; base?: string; filePath?: string; oldPath?: string },
-  isFile: boolean,
-): ChangesActionRequest {
-  const fileFields = isFile ? { filePath: p.filePath, ...(p.oldPath !== undefined ? { oldPath: p.oldPath } : {}) } : {}
+interface InspectTarget {
+  selection: ChangesTargetSelection
+  worktreeScope: WorktreeDiffScope
+  workspaceScope: WorkspaceDiffScope
+  commit?: string
+  base?: string
+}
+interface FilePaths { filePath: string; oldPath?: string }
+
+function buildInspectRequest(p: InspectTarget, file?: FilePaths): ChangesActionRequest {
+  const fileFields = file ? { filePath: file.filePath, ...(file.oldPath !== undefined ? { oldPath: file.oldPath } : {}) } : {}
   if (p.selection.kind === 'worktree') {
     return {
-      actionId: isFile ? 'inspect_worktree_file' : 'inspect_worktree',
+      actionId: file ? 'inspect_worktree_file' : 'inspect_worktree',
       pluginId: WORKTREE_PLUGIN_ID,
       input: { worktreeId: p.selection.worktreeId, ...fileFields, scope: p.worktreeScope, ...(p.worktreeScope === 'committed' && p.commit !== undefined ? { commit: p.commit } : {}) },
     }
   }
   const effectiveScope = resolveEffectiveWorkspaceScope(p.workspaceScope, p.base)
   return {
-    actionId: isFile ? 'inspect_workspace_file' : 'inspect_workspace',
+    actionId: file ? 'inspect_workspace_file' : 'inspect_workspace',
     input: {
       ...(p.selection.terminalId !== undefined ? { terminalId: p.selection.terminalId } : { conversationId: p.selection.conversationId }),
       ...fileFields,
@@ -163,11 +169,9 @@ function buildInspectRequest(
   }
 }
 
-export const buildInspectSummaryRequest = (p: { selection: ChangesTargetSelection; worktreeScope: WorktreeDiffScope; workspaceScope: WorkspaceDiffScope; commit?: string; base?: string }): ChangesActionRequest =>
-  buildInspectRequest(p, false)
-
-export const buildInspectFileRequest = (p: { selection: ChangesTargetSelection; filePath: string; oldPath?: string; worktreeScope: WorktreeDiffScope; workspaceScope: WorkspaceDiffScope; commit?: string; base?: string }): ChangesActionRequest =>
-  buildInspectRequest(p, true)
+export const buildInspectSummaryRequest = (p: InspectTarget): ChangesActionRequest => buildInspectRequest(p)
+export const buildInspectFileRequest = ({ filePath, oldPath, ...target }: InspectTarget & FilePaths): ChangesActionRequest =>
+  buildInspectRequest(target, { filePath, oldPath })
 
 export const formatChangesActionError = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 

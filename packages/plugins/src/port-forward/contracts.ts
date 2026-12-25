@@ -4,16 +4,10 @@
  */
 import { s, type Infer, type ScreenActivityItem, type SidebarBadgeTone } from '@helmx/protocol/browser'
 
-export const PORT_FORWARD_PLUGIN_ID = 'builtin:port-forward' as const
-export const PORT_FORWARD_SKILL_ID = 'port-forward' as const
-export const PORT_FORWARD_SCREEN_ID = 'main' as const
-export const PORT_FORWARD_RULES_DOC = 'rules' as const
-export const PORT_FORWARD_RUNTIME_DOC = 'runtime' as const
-export const PORT_FORWARD_ACTIVITY_DOC = 'activity' as const
-export const MAX_PORT_FORWARD_RULES = 200
-
-/** Hub/dev ports reserved by Helmx conventions (`AGENTS.md` §1) that must never be bound as `listenPort`. */
-export const RESERVED_HUB_PORTS: ReadonlySet<number> = new Set([3000, 3001, 3002, 3101, 3102, 3201, 3202])
+export {
+  PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_SKILL_ID, PORT_FORWARD_SCREEN_ID, PORT_FORWARD_RULES_DOC, PORT_FORWARD_RUNTIME_DOC,
+  PORT_FORWARD_ACTIVITY_DOC, MAX_PORT_FORWARD_RULES, RESERVED_HUB_PORTS,
+} from './endpoints.js'
 
 export interface PortForwardPluginConfig { allowPublicBind?: boolean }
 

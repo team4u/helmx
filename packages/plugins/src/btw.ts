@@ -6,7 +6,7 @@
 import {
   s,
   COMPOSER_DOCK_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError,
-  type ConversationActionGuardCapability, type PluginActionContext, type PluginDefinition,
+  type ConversationActionGuardCapability, type PluginActionCliSpec, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
@@ -20,10 +20,7 @@ import {
   BTW_MAX_IDLE_TTL_MS, BTW_MAX_TIMEOUT_MS, BTW_MIN_IDLE_TTL_MS, BTW_MIN_TIMEOUT_MS,
   BTW_PLUGIN_DESCRIPTION, BTW_PLUGIN_ID, BTW_PLUGIN_NAME, BTW_SESSION_DOC, BTW_SLOT_ID,
   BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, BTW_TURNS_INPUT_SCHEMA, BTW_TURNS_OUTPUT_SCHEMA,
-  type BtwAskInput, type BtwAskResult, type BtwDismissInput, type BtwDismissOutput,
-  type BtwJoinInput, type BtwJoinOutput, type BtwKeepInput, type BtwKeepOutput,
   type BtwKvRecord, type BtwPluginConfig, type BtwPluginOptions, type BtwSessionState,
-  type BtwStopInput, type BtwStopOutput, type BtwTurnsInput, type BtwTurnsOutput,
 } from './btw/contracts.js'
 import { BtwRunner } from './btw/runner.js'
 
@@ -140,56 +137,38 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       ctx.host.onEvent('conversation.entry', (p) => runner.handleConversationEntry(p))
       ctx.host.onEvent('conversation.deleted', (p) => runner.handleConversationDeleted(p))
 
-      const withTarget = <I extends { conversationId?: number }, O>(fn: (targetId: number, input: I) => Promise<O>) =>
-        (input: I, context: PluginActionContext): Promise<O> => fn(resolveTargetConversationId(input.conversationId, context), input)
+      function register<I extends { conversationId?: number }, O>(
+        id: string, inputSchema: Schema<I>, outputSchema: Schema<O>, run: (id: number, input: NoInfer<I>) => Promise<NoInfer<O>>,
+        description: string, cliDescription: string, flags: { idempotent: boolean; readOnly?: boolean; cli?: PluginActionCliSpec },
+      ) {
+        const { cli, ...policy } = flags
+        ctx.action<I, O>({
+          id, visibility: 'public', exposeToPrompt: false, ...policy, inputSchema, outputSchema,
+          description,
+          cli: { command: ['btw', id], description: cliDescription, ...cli },
+          handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input),
+        })
+      }
 
-      ctx.action<BtwAskInput, BtwAskResult>({
-        id: BTW_ACTION_ASK, visibility: 'public', exposeToPrompt: false, idempotent: false,
-        description: 'Ask a temporary /btw side question in a same-profile forked or cross-profile (@<profileId> / --profile-id) side conversation without modifying the parent history (--conversation-id or --current; pass --keep-open to keep open)',
-        cli: { command: ['btw', 'ask'], positional: [{ field: 'question', required: true }], timeoutMs: 0, description: 'Ask a temporary /btw side question (supports --profile-id or leading @<profileId>)' },
-        inputSchema: BTW_ASK_INPUT_SCHEMA, outputSchema: BTW_ASK_OUTPUT_SCHEMA,
-        handler: withTarget((targetId, input) => runner.ask(targetId, input)),
-      })
-
-      ctx.action<BtwStopInput, BtwStopOutput>({
-        id: BTW_ACTION_STOP, visibility: 'public', exposeToPrompt: false, idempotent: true,
-        description: 'Abort an in-flight /btw turn for a parent or #btw conversation (--conversation-id or --current)',
-        cli: { command: ['btw', 'stop'], description: 'Abort the currently running /btw turn' },
-        inputSchema: BTW_STOP_INPUT_SCHEMA, outputSchema: BTW_STOP_OUTPUT_SCHEMA,
-        handler: withTarget((targetId) => runner.stop(targetId)),
-      })
-
-      ctx.action<BtwDismissInput, BtwDismissOutput>({
-        id: BTW_ACTION_DISMISS, visibility: 'public', exposeToPrompt: false, idempotent: true,
-        description: 'Abort if running, delete the temporary #btw conversation, and clear its dock pointer (--conversation-id or --current)',
-        cli: { command: ['btw', 'dismiss'], description: 'Destroy and clear the temporary /btw side conversation' },
-        inputSchema: BTW_DISMISS_INPUT_SCHEMA, outputSchema: BTW_DISMISS_OUTPUT_SCHEMA,
-        handler: withTarget((targetId) => runner.dismiss(targetId)),
-      })
-
-      ctx.action<BtwKeepInput, BtwKeepOutput>({
-        id: BTW_ACTION_KEEP, visibility: 'public', exposeToPrompt: false, idempotent: false,
-        description: 'Promote a temporary #btw side thread in-place into a permanent human conversation (--conversation-id or --current)',
-        cli: { command: ['btw', 'keep'], description: 'Promote the temporary /btw side thread into a normal conversation' },
-        inputSchema: BTW_KEEP_INPUT_SCHEMA, outputSchema: BTW_KEEP_OUTPUT_SCHEMA,
-        handler: withTarget((targetId) => runner.keep(targetId)),
-      })
-
-      ctx.action<BtwTurnsInput, BtwTurnsOutput>({
-        id: BTW_ACTION_TURNS, visibility: 'public', exposeToPrompt: false, idempotent: true, readOnly: true,
-        description: 'List completed /btw questions and final answers with their turn IDs (--conversation-id or --current)',
-        cli: { command: ['btw', 'turns'], description: 'List completed side-thread turns for btw join' },
-        inputSchema: BTW_TURNS_INPUT_SCHEMA, outputSchema: BTW_TURNS_OUTPUT_SCHEMA,
-        handler: withTarget((targetId) => runner.turns(targetId)),
-      })
-
-      ctx.action<BtwJoinInput, BtwJoinOutput>({
-        id: BTW_ACTION_JOIN, visibility: 'public', exposeToPrompt: false, idempotent: false,
-        description: 'Deliver selected completed /btw turns (default latest) with an optional note back to the parent conversation as a peer assist report (--conversation-id or --current)',
-        cli: { command: ['btw', 'join'], description: 'Send completed /btw turns to the parent conversation (--turn-ids from btw turns, default latest)' },
-        inputSchema: BTW_JOIN_INPUT_SCHEMA, outputSchema: BTW_JOIN_OUTPUT_SCHEMA,
-        handler: withTarget((targetId, input) => runner.join(targetId, input)),
-      })
+      register(BTW_ACTION_ASK, BTW_ASK_INPUT_SCHEMA, BTW_ASK_OUTPUT_SCHEMA, runner.ask.bind(runner),
+        'Ask a temporary /btw side question in a same-profile forked or cross-profile (@<profileId> / --profile-id) side conversation without modifying the parent history (--conversation-id or --current; pass --keep-open to keep open)',
+        'Ask a temporary /btw side question (supports --profile-id or leading @<profileId>)',
+        { idempotent: false, cli: { positional: [{ field: 'question', required: true }], timeoutMs: 0 } })
+      register(BTW_ACTION_STOP, BTW_STOP_INPUT_SCHEMA, BTW_STOP_OUTPUT_SCHEMA, runner.stop.bind(runner),
+        'Abort an in-flight /btw turn for a parent or #btw conversation (--conversation-id or --current)',
+        'Abort the currently running /btw turn', { idempotent: true })
+      register(BTW_ACTION_DISMISS, BTW_DISMISS_INPUT_SCHEMA, BTW_DISMISS_OUTPUT_SCHEMA, runner.dismiss.bind(runner),
+        'Abort if running, delete the temporary #btw conversation, and clear its dock pointer (--conversation-id or --current)',
+        'Destroy and clear the temporary /btw side conversation', { idempotent: true })
+      register(BTW_ACTION_KEEP, BTW_KEEP_INPUT_SCHEMA, BTW_KEEP_OUTPUT_SCHEMA, runner.keep.bind(runner),
+        'Promote a temporary #btw side thread in-place into a permanent human conversation (--conversation-id or --current)',
+        'Promote the temporary /btw side thread into a normal conversation', { idempotent: false })
+      register(BTW_ACTION_TURNS, BTW_TURNS_INPUT_SCHEMA, BTW_TURNS_OUTPUT_SCHEMA, runner.turns.bind(runner),
+        'List completed /btw questions and final answers with their turn IDs (--conversation-id or --current)',
+        'List completed side-thread turns for btw join', { idempotent: true, readOnly: true })
+      register(BTW_ACTION_JOIN, BTW_JOIN_INPUT_SCHEMA, BTW_JOIN_OUTPUT_SCHEMA, runner.join.bind(runner),
+        'Deliver selected completed /btw turns (default latest) with an optional note back to the parent conversation as a peer assist report (--conversation-id or --current)',
+        'Send completed /btw turns to the parent conversation (--turn-ids from btw turns, default latest)', { idempotent: false })
 
       ctx.ui.command({
         id: BTW_COMMAND_ID, title: BTW_COMMAND_TITLE, description: BTW_COMMAND_DESCRIPTION, icon: 'message-square',

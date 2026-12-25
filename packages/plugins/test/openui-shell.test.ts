@@ -88,6 +88,8 @@ async function mount(t: TestContext, code: string, overrides: Partial<MarkdownCo
 }
 
 async function menu(host: ParentNode) {
+  // Radix returns focus on the next task. Finish closing the previous overlay before opening another.
+  await dom.flushMacrotask()
   const trigger = mustQuery(host, 'button[aria-label="More card actions"]')
   await dom.actEvent(trigger, new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
   return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
@@ -95,7 +97,9 @@ async function menu(host: ParentNode) {
 
 async function choose(host: ParentNode, label: string) {
   const items = await menu(host)
-  await dom.actClick(items.find((el) => el.textContent === label))
+  const item = items.find(el => el.textContent === label)
+  assert.ok(item, `Missing card action ${label}`)
+  await dom.actClick(item)
 }
 
 test('only More is permanent, pin preserves verbatim source and opens the scoped workbench, unpin survives a cold restore', async (t) => {

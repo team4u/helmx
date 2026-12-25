@@ -6,9 +6,14 @@ import type { ModelTierCatalogEntry } from '@helmx/protocol/browser'
 import type { MagpieStatusQuotaView, MagpieStatusView } from './models.ts'
 import { quotaRowRemainingText, quotaRowTone } from './models.ts'
 
-export const DEFAULT_REFRESH_INTERVAL_SEC = 5
-export const MAX_REFRESH_INTERVAL_SEC = 3600
-export const DEFAULT_SHOW_QUOTA_STATUS = true
+import {
+  DEFAULT_MAGPIE_REFRESH_INTERVAL_SEC as DEFAULT_REFRESH_INTERVAL_SEC,
+  MAX_MAGPIE_REFRESH_INTERVAL_SEC as MAX_REFRESH_INTERVAL_SEC,
+  DEFAULT_MAGPIE_SHOW_QUOTA_STATUS as DEFAULT_SHOW_QUOTA_STATUS,
+} from '../contracts.js'
+import { formatReset } from '../quota.js'
+
+export { DEFAULT_REFRESH_INTERVAL_SEC, MAX_REFRESH_INTERVAL_SEC, DEFAULT_SHOW_QUOTA_STATUS }
 
 type QuotaTone = 'ok' | 'warn' | 'err' | 'neutral'
 export interface ResolvedMagpieModel { bareModelId: string; displayModelName: string; isRoutingGroup: boolean }
@@ -135,17 +140,8 @@ function filterAccountRowsForModel(
 
 export function formatDynamicReset(resetsAt: string | undefined, fallbackResetText: string | undefined, nowMs: number | undefined): string | undefined {
   if (resetsAt && nowMs !== undefined && Number.isFinite(nowMs)) {
-    const at = Date.parse(resetsAt)
-    if (Number.isFinite(at)) {
-      const left = at - nowMs
-      if (left <= 60_000) return 'now'
-      const minutes = Math.round(left / 60_000)
-      if (minutes < 60) return `${minutes}m`
-      const hours = Math.round(left / 3_600_000)
-      if (hours < 48) return `${hours}h`
-      const days = Math.round(left / 86_400_000)
-      return days < 7 ? `${days}d` : new Date(at).toISOString().slice(5, 10)
-    }
+    const reset = formatReset(resetsAt, nowMs)
+    if (reset) return reset.length === 10 ? reset.slice(5) : reset
   }
   if (!fallbackResetText) return undefined
   return /^\d{4}-\d{2}-\d{2}$/.test(fallbackResetText) ? fallbackResetText.slice(5) : fallbackResetText

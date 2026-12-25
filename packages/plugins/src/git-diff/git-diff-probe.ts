@@ -18,12 +18,10 @@ import {
   type ParsedPorcelainV2,
 } from './git-diff-parser.js'
 import type {
-  GitDiffCommitEntry,
-  GitDiffFileEntry,
   GitDiffFileResult,
   GitDiffFileStatus,
   GitDiffHunk,
-  GitDiffSummary,
+  WorkspaceInspectResult,
   WorkspaceDiffScope,
   WorktreeDiffScope,
 } from './git-diff-types.js'
@@ -51,21 +49,9 @@ export type ProbeRepoRootResult =
   | { isGitRepo: true; repoRoot: string }
   | { isGitRepo: false; nonGitReason: 'not_a_git_repo' | 'bare_repository' }
 
-export interface ProbeSummaryResult {
-  currentBranch: string
-  currentHead?: string
-  upstream?: string
-  commitsAheadOfUpstream?: number
-  commitsBehindUpstream?: number
+type WorkspaceSummary = Omit<Extract<WorkspaceInspectResult, { isGitRepo: true }>, 'isGitRepo' | 'nodeId' | 'cwd' | 'repoRoot' | 'scope'>
+export interface ProbeSummaryResult extends WorkspaceSummary {
   commitsAhead?: number
-  diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'
-  selectedCommit?: string
-  baseCommit?: string
-  commits: GitDiffCommitEntry[]
-  commitsTruncated: boolean
-  summary: GitDiffSummary
-  files: GitDiffFileEntry[]
-  filesTruncated: boolean
 }
 
 type ProbeScopeTarget =
@@ -78,7 +64,7 @@ export type ProbeFileOptions = ProbeSummaryOptions & { filePath: string; oldPath
 interface ResolvedDiffTarget {
   diffArgs: string[]
   includeUntracked: boolean
-  diffBase: 'baseCommit' | 'HEAD' | 'upstream' | 'commit'
+  diffBase: WorkspaceSummary['diffBase']
   selectedCommit?: string
   baseCommit?: string
   emptyResult: boolean
@@ -180,17 +166,26 @@ function resolveProbeDiffTarget(options: ProbeScopeTarget, status: ParsedPorcela
   return { diffArgs: [...GIT_DIFF_BASE_ARGS, headOid !== '' ? 'HEAD' : EMPTY_TREE_SHA], includeUntracked: true, diffBase: 'HEAD', emptyResult: false }
 }
 
-/** Lightweight structured summary probe (never runs unbounded full `git diff`). */
-export async function probeGitSummary(ports: GitDiffNodePorts, options: ProbeSummaryOptions): Promise<ProbeSummaryResult> {
+async function inspectTarget(ports: GitDiffNodePorts, options: ProbeSummaryOptions, filePath?: string) {
   const { nodeId, repoRoot, signal } = options
-  const status = parsePorcelainV2Z(
-    await runGitOrThrow(ports, nodeId, repoRoot, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'], signal),
-  )
-  if (status.oid !== '' && !/^[0-9a-f]{7,64}$/i.test(status.oid)) {
+  const git = (args: string[]) => runGitOrThrow(ports, nodeId, repoRoot, args, signal)
+  const paths = filePath === undefined ? [] : ['--', filePath]
+  const status = parsePorcelainV2Z(await git(['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z', ...paths]))
+  if (filePath === undefined && status.oid !== '' && !/^[0-9a-f]{7,64}$/i.test(status.oid)) {
     throw probeError(ports, nodeId, repoRoot, 'status', `invalid branch.oid ${status.oid}`)
   }
-
   const target = resolveProbeDiffTarget(options, status)
+  const stats = (paths: string[] = []) => {
+    const read = (flag: string) => target.emptyResult ? '' : git([...target.diffArgs, flag, '-z', ...paths])
+    return Promise.all([read('--numstat'), read('--name-status')])
+  }
+  return { status, target, git, stats }
+}
+
+/** Lightweight structured summary probe (never runs unbounded full `git diff`). */
+export async function probeGitSummary(ports: GitDiffNodePorts, options: ProbeSummaryOptions): Promise<ProbeSummaryResult> {
+  const { nodeId, repoRoot } = options
+  const { status, target, git, stats } = await inspectTarget(ports, options)
   const maxCommits = options.mode === 'worktree' ? MAX_WORKTREE_COMMITS : MAX_WORKSPACE_COMMITS
   const worktreeRange =
     options.mode === 'worktree' && options.baseCommit && status.oid !== ''
@@ -198,16 +193,15 @@ export async function probeGitSummary(ports: GitDiffNodePorts, options: ProbeSum
       : undefined
   const logRange = options.mode === 'worktree' ? worktreeRange : status.oid !== '' ? 'HEAD' : undefined
 
-  const [numstatOut, nameStatusOut, logOut, unpushedOut, aheadOut] = await Promise.all([
-    target.emptyResult ? '' : runGitOrThrow(ports, nodeId, repoRoot, [...target.diffArgs, '--numstat', '-z'], signal),
-    target.emptyResult ? '' : runGitOrThrow(ports, nodeId, repoRoot, [...target.diffArgs, '--name-status', '-z'], signal),
+  const [[numstatOut, nameStatusOut], logOut, unpushedOut, aheadOut] = await Promise.all([
+    stats(),
     logRange
-      ? runGitOrThrow(ports, nodeId, repoRoot, ['log', '--no-show-signature', '-z', `--max-count=${maxCommits + 1}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct', logRange], signal)
+      ? git(['log', '--no-show-signature', '-z', `--max-count=${maxCommits + 1}`, '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct', logRange])
       : '',
     options.mode === 'workspace' && status.upstream && (status.ahead ?? 0) > 0 && status.oid !== ''
-      ? runGitOrThrow(ports, nodeId, repoRoot, ['rev-list', '--max-count=200', '@{upstream}..HEAD'], signal)
+      ? git(['rev-list', '--max-count=200', '@{upstream}..HEAD'])
       : '',
-    worktreeRange ? runGitOrThrow(ports, nodeId, repoRoot, ['rev-list', '--count', worktreeRange], signal) : undefined,
+    worktreeRange ? git(['rev-list', '--count', worktreeRange]) : undefined,
   ])
 
   const unpushedOids = unpushedOut !== '' ? new Set(unpushedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) : undefined
@@ -297,20 +291,14 @@ export async function probeGitFileDiff(ports: GitDiffNodePorts, options: ProbeFi
   const contextLines = normalizeContextLines(options.contextLines)
   const { nodeId, repoRoot, signal } = options
 
-  const status = parsePorcelainV2Z(
-    await runGitOrThrow(ports, nodeId, repoRoot, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z', '--', filePath], signal),
-  )
-  const target = resolveProbeDiffTarget(options, status)
+  const { status, target, stats } = await inspectTarget(ports, options, filePath)
   if (target.includeUntracked && status.untrackedPaths.includes(filePath)) {
     return probeUntrackedFile(ports, nodeId, repoRoot, filePath)
   }
   if (target.emptyResult) return { kind: 'unchanged', filePath: ports.redact(filePath) }
 
   const pathspecs = oldPath !== undefined && oldPath !== filePath ? ['--', oldPath, filePath] : ['--', filePath]
-  const [numstatOut, nameStatusOut] = await Promise.all([
-    runGitOrThrow(ports, nodeId, repoRoot, [...target.diffArgs, '--numstat', '-z', ...pathspecs], signal),
-    runGitOrThrow(ports, nodeId, repoRoot, [...target.diffArgs, '--name-status', '-z', ...pathspecs], signal),
-  ])
+  const [numstatOut, nameStatusOut] = await stats(pathspecs)
   const numstats = parseNumstatZ(numstatOut)
   const nameStatuses = parseNameStatusZ(nameStatusOut)
   const matchedStat = numstats.find((e) => e.path === filePath) ?? numstats[0]

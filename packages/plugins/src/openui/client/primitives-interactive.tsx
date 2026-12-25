@@ -62,6 +62,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
   const inputType = rawInputType === 'number' ? 'number' : rawInputType === '' || rawInputType === 'text' ? 'text' : 'unsupported'
   const unsupportedType = inputType === 'unsupported' ? rawInputType : undefined
   const secret = readBool(p, 'secret')
+  const locked = readBool(p, 'disabled') || readBool(p, 'readOnly')
   const numeric: NumericInputSpec | undefined = inputType === 'number'
     ? {
         min: readNum(p, 'min'), max: readNum(p, 'max'),
@@ -90,7 +91,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
   const messages = NUMBER_MESSAGES(ctx)
 
   const submit = (): void => {
-    if (controller.pending || controller.readOnly || readBool(p,'disabled') || readBool(p,'readOnly')) return
+    if (controller.pending || controller.readOnly || locked) return
     if (secret && !draft) return
     let payload: string | number = draft
     if (numeric !== undefined) {
@@ -124,7 +125,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
         error={invalid ? (
           <InlineActionError
             id={errorId} message={error} ctx={ctx} pending={controller.pending}
-            onRetry={localError === undefined && !controller.readOnly && !readBool(p,'disabled') && !readBool(p,'readOnly') ? submit : undefined}
+            onRetry={localError === undefined && !controller.readOnly && !locked ? submit : undefined}
           />
         ) : undefined}
         hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
@@ -134,7 +135,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
             size="sm" className="flex-1" type={secret ? 'password' : inputType} value={draft}
             min={numeric?.min} max={numeric?.max} step={numeric?.step} inputMode={numeric !== undefined ? (numeric.integer ? 'numeric' : 'decimal') : undefined}
             placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : readStr(p, 'placeholder')}
-            autoComplete="off" spellCheck={false} disabled={controller.readOnly || readBool(p, 'disabled') || readBool(p, 'readOnly')}
+            autoComplete="off" spellCheck={false} disabled={controller.readOnly || locked}
             aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
             onChange={(e) => {
               const next = e.target.value
@@ -157,7 +158,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
             }}
           />
           {action !== undefined && (
-            <Button variant="secondary" size="sm" pending={controller.pending} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
+            <Button variant="secondary" size="sm" pending={controller.pending} disabled={controller.readOnly || controller.pending || locked}
               icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : undefined} onClick={submit}>
               {tr(ctx, controller.pending ? JR_COPY.inputSubmitting : ctx.isSucceeded?.(pendingKey) === true ? JR_COPY.inputSubmitted : JR_COPY.inputSubmit)}
             </Button>
@@ -170,71 +171,72 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
   )
 }
 
-export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = resolved ?? node.props
-  const evaluatedValue = p['value']
+function useChoice<T>(props: PrimitiveProps, value: T, areEqual = (a: T, b: T) => a === b, decodeBoundValue?: (raw: unknown) => T | undefined) {
+  const { node, ctx } = props
+  const p = props.resolved ?? node.props
+  const label = readStr(p, 'label')
   const bind = node.props['bind']
   const id = useId()
-  const pendingKey = ctx.controlId ?? id
-  const controller = useControlController<string>({
-    ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
-    areEqual: (a, b) => a === b, pendingKey,
+  const controller = useControlController({ ctx, bind, value, areEqual, pendingKey: ctx.controlId ?? id, decodeBoundValue })
+  const { action, confirm } = resolveActionDescriptor(node.props, ctx.scope, {
+    fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale),
   })
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
-  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
-  const action = descriptor.action
-  const error = controller.error
+  const { gate, dialog } = useActionConfirm(ctx, confirm)
+  const { shown, pending, readOnly, error, bindError } = controller
+  const locked = readOnly || readBool(p, 'disabled')
+  const onRetry = !action || locked ? undefined : () => gate(() => controller.retry(action))
+  const commit = (next: T) => controller.commit(next, action, v => ({ ...ctx.scope, $value: v }))
+  return {
+    shown, action, label, pending, readOnly, dialog, gate, commit, disabled: locked || pending,
+    hint: readOnly ? readOnlyTitle(ctx) : undefined,
+    error: error !== undefined ? <InlineActionError ctx={ctx} message={error} onRetry={onRetry} pending={pending} /> : undefined,
+    diagnostic: bindError !== undefined && bindDiagnostic(ctx, bindError),
+  }
+}
+
+export function SelectImpl(props: PrimitiveProps): ReactNode {
+  const p = props.resolved ?? props.node.props
+  const choice = useChoice(props, formatSpecText(p['value']))
   return (
     <>
-      <Field label={readStr(p, 'label') || undefined} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
-        error={error !== undefined ? <InlineActionError ctx={ctx} message={error} onRetry={!action || controller.readOnly || readBool(p, 'disabled') ? undefined : () => gate(() => controller.retry(action))} pending={controller.pending} /> : undefined}>
+      <Field label={choice.label || undefined} hint={choice.hint} error={choice.error}>
         <Select
-          size="sm" value={controller.shown} placeholder={readStr(p, 'placeholder') || undefined} options={parseSpecOptions(p['options'])}
-          disabled={controller.readOnly || readBool(p, 'disabled') || controller.pending}
+          size="sm" value={choice.shown} placeholder={readStr(p, 'placeholder') || undefined} options={parseSpecOptions(p['options'])}
+          disabled={choice.disabled}
           onChange={(e) => {
             const next = e.target.value
-            if (action === undefined) { controller.commit(next, undefined, (v) => ({ ...ctx.scope, $value: v })); return }
-            gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: v })))
+            if (choice.action === undefined) choice.commit(next)
+            else choice.gate(() => choice.commit(next))
           }}
         />
-        {controller.bindError !== undefined && bindDiagnostic(ctx, controller.bindError)}
+        {choice.diagnostic}
       </Field>
-      {dialog}
+      {choice.dialog}
     </>
   )
 }
 
-export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = resolved ?? node.props
-  const label = readStr(p, 'label')
-  const evaluated = p['value']
-  const bind = node.props['bind']
-  const id = useId()
-  const pendingKey = ctx.controlId ?? id
-  const controller = useControlController<boolean>({
-    ctx, bind, value: typeof evaluated === 'boolean' ? evaluated : bool(evaluated),
-    areEqual: (a, b) => a === b, pendingKey,
-  })
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
-  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
-  const action = descriptor.action
+export function SwitchImpl(props: PrimitiveProps): ReactNode {
+  const p = props.resolved ?? props.node.props
+  const choice = useChoice(props, bool(p['value']))
+  const { label, pending } = choice
   return (
     <>
       <Switch
-        checked={controller.shown}
-        disabled={controller.readOnly || readBool(p, 'disabled') || controller.pending || (action === undefined && bind === undefined)}
-        invalid={controller.error !== undefined}
-        onChange={() => gate(() => controller.commit(!controller.shown, action, (v) => ({ ...ctx.scope, $value: v })))}
-        label={controller.pending || label ? <Stack direction="horizontal" gap="xs" align="center" inline>
-          {controller.pending && <HelmxIcon name="loader" size={12} className="spin-slow" />}
+        checked={choice.shown}
+        disabled={choice.disabled || (choice.action === undefined && props.node.props['bind'] === undefined)}
+        invalid={choice.error !== undefined}
+        onChange={() => choice.gate(() => choice.commit(!choice.shown))}
+        label={pending || label ? <Stack direction="horizontal" gap="xs" align="center" inline>
+          {pending && <HelmxIcon name="loader" size={12} className="spin-slow" />}
           {label ? <span>{label}</span> : null}
         </Stack> : undefined}
         aria-label={label || 'Toggle'}
-        title={controller.readOnly ? readOnlyTitle(ctx) : undefined}
+        title={choice.hint}
       />
-      {controller.error !== undefined && <InlineActionError ctx={ctx} message={controller.error} onRetry={!action || controller.readOnly || readBool(p, 'disabled') ? undefined : () => gate(() => controller.retry(action))} pending={controller.pending} />}
-      {controller.bindError !== undefined && bindDiagnostic(ctx, controller.bindError)}
-      {dialog}
+      {choice.error}
+      {choice.diagnostic}
+      {choice.dialog}
     </>
   )
 }
@@ -244,23 +246,18 @@ const checkboxValues = (raw: unknown): string[] | undefined =>
 const sameSelection = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((value) => b.includes(value))
 
-export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = resolved ?? node.props
+export function CheckboxGroupImpl(props: PrimitiveProps): ReactNode {
+  const { ctx } = props
+  const p = props.resolved ?? props.node.props
   const options = parseSpecOptions(p['options'])
   const evaluatedValue = p['value']
-  const bind = node.props['bind']
   const submitMode = resolveCheckboxSubmitMode(p['submitOn'])
   const initial = useMemo(() => checkboxValues(evaluatedValue)?.sort() ?? [], [evaluatedValue])
-  const id = useId()
-  const pendingKey = ctx.controlId ?? id
-  const controller = useControlController<string[]>({
-    ctx, bind, value: initial, areEqual: sameSelection, pendingKey, decodeBoundValue: checkboxValues,
-  })
-  const [draft, setDraft] = useRemoteSyncedState(controller.shown, sameSelection)
+  const choice = useChoice(props, initial, sameSelection, checkboxValues)
+  const { gate, action, pending, commit } = choice
+  const disabled = choice.disabled || readBool(p, 'readOnly')
+  const [draft, setDraft] = useRemoteSyncedState(choice.shown, sameSelection)
   const [applied, setApplied] = useState(false)
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
-  const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
-  const action = descriptor.action
 
   useEffect(() => {
     if (!applied) return
@@ -272,41 +269,40 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
     const next = checked ? (draft.includes(value) ? draft : [...draft, value]) : draft.filter((item) => item !== value)
     setDraft(next)
     if (submitMode === 'change' || action === undefined) {
-      gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: v })))
+      gate(() => commit(next))
     }
   }
   const apply = (): void => {
-    if (controller.pending || controller.readOnly || action === undefined) return
+    if (pending || choice.readOnly || action === undefined) return
     gate(() => {
-      controller.commit(draft, action, (v) => ({ ...ctx.scope, $value: v }))
+      commit(draft)
       setApplied(true)
     })
   }
 
   return (
     <>
-      <Field label={readStr(p, 'label') || undefined} htmlFor={false} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
-        error={controller.error !== undefined ? <InlineActionError ctx={ctx} message={controller.error} onRetry={!action || controller.readOnly || readBool(p, 'disabled') ? undefined : () => gate(() => controller.retry(action))} pending={controller.pending} /> : undefined}>
+      <Field label={choice.label || undefined} htmlFor={false} hint={choice.hint} error={choice.error}>
         <Stack gap="xs">
           {options.map((o) => (
             <Checkbox
-              key={o.value} checked={draft.includes(o.value)} label={o.label} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
+              key={o.value} checked={draft.includes(o.value)} label={o.label} disabled={disabled}
               onChange={(checked) => toggle(o.value, checked)}
             />
           ))}
           {submitMode === 'deferred' && action !== undefined && (
             <Stack direction="horizontal" gap="xs" align="center">
-              <Button variant="secondary" size="xs" pending={controller.pending} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
+              <Button variant="secondary" size="xs" pending={pending} disabled={disabled}
                 icon={applied ? 'check' : undefined} onClick={apply}>
                 {applied ? jrCopy('checkboxApplied', ctx.locale) : jrCopy('checkboxApply', ctx.locale)}
               </Button>
-              {controller.pending && <span className="flex-row-sm text-xs text-muted"><HelmxIcon name="loader" size={11} className="spin-slow" />{tr(ctx, JR_COPY.submittingHint)}</span>}
+              {pending && <span className="flex-row-sm text-xs text-muted"><HelmxIcon name="loader" size={11} className="spin-slow" />{tr(ctx, JR_COPY.submittingHint)}</span>}
             </Stack>
           )}
         </Stack>
-        {controller.bindError !== undefined && bindDiagnostic(ctx, controller.bindError)}
+        {choice.diagnostic}
       </Field>
-      {dialog}
+      {choice.dialog}
     </>
   )
 }

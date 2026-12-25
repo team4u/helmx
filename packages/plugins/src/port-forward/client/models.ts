@@ -6,14 +6,11 @@ import { isRecord } from '@helmx/plugin-client'
 import type { NodeInfo } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type SelectOption, type StatusLightTone } from '@helmx/ui'
 import type { PortForwardListenerState, PortForwardRule, PortForwardRuntimeEntry } from '../contracts.js'
+import { formatEndpoint, isPortNum, parseHost, PORT_FORWARD_PLUGIN_ID as PF_PLUGIN_ID, PORT_FORWARD_SCREEN_ID as PF_SCREEN_ID, RESERVED_HUB_PORTS } from '../endpoints.js'
 
 export type { PortForwardListenerState, PortForwardRule, PortForwardRuntimeEntry }
-
-export const PF_PLUGIN_ID = 'builtin:port-forward'
-export const PF_SCREEN_ID = 'main'
-export const PF_RULES_DOC = 'rules'
-export const PF_RUNTIME_DOC = 'runtime'
-const RESERVED_HUB_PORTS = new Set([3000, 3001, 3002, 3101, 3102, 3201, 3202])
+export { formatEndpoint, PF_PLUGIN_ID, PF_SCREEN_ID }
+export { PORT_FORWARD_RULES_DOC as PF_RULES_DOC, PORT_FORWARD_RUNTIME_DOC as PF_RUNTIME_DOC } from '../endpoints.js'
 
 export type PortForwardViewStatusKind = 'active_traffic' | 'listening' | 'waiting_node' | 'error' | 'stopped'
 export type StatusFilter = 'all' | 'active' | 'stopped' | 'error'
@@ -45,9 +42,6 @@ export type ValidatedDraftResult =
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const asNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
 const asFinite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
-
-export const formatEndpoint = (host: string, port: number): string =>
-  host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
 
 export function parseRulesDoc(raw: unknown): PortForwardRule[] {
   if (!isRecord(raw) || !Array.isArray(raw['items'])) return []
@@ -147,38 +141,27 @@ export function isLoopbackHostInput(rawHost: string): boolean {
   return unwrapped === '127.0.0.1' || unwrapped === '::1' || unwrapped === 'localhost'
 }
 
-function normalizeDraftHost(raw: string, fallback: string): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return fallback
-  if (trimmed.length > 255 || /\s|[\u0000-\u001f\u007f]|[/?#@]/.test(trimmed) || trimmed === '*') return null
-  const host = trimmed.startsWith('[') ? (trimmed.endsWith(']') && trimmed.length > 2 ? trimmed.slice(1, -1) : null) : trimmed
-  if (!host || host.includes('[') || host.includes(']')) return null
-  const colons = (host.match(/:/g) ?? []).length
-  if (colons === 1 || (colons >= 2 && !/^[0-9a-fA-F:.%_-]+$/.test(host)) || (colons === 0 && !/^[A-Za-z0-9._-]+$/.test(host))) return null
-  return host
-}
-
 function parseDraftPort(raw: string, checkReserved: boolean): number | null {
   const trimmed = raw.trim()
   if (!/^\d+$/.test(trimmed)) return null
   const num = Number(trimmed)
-  return Number.isSafeInteger(num) && num >= 1 && num <= 65535 && !(checkReserved && RESERVED_HUB_PORTS.has(num)) ? num : null
+  return isPortNum(num) && !(checkReserved && RESERVED_HUB_PORTS.has(num)) ? num : null
 }
 
 export function validateDraftForm(draft: PortForwardDraftForm, allowPublicBind: boolean): ValidatedDraftResult {
   const nodeId = draft.nodeId.trim()
   if (!nodeId || /\s|[\u0000-\u001f\u007f]/.test(nodeId)) return { ok: false, errorCode: 'node_required' }
-  const listenHost = normalizeDraftHost(draft.listenHost, '127.0.0.1')
-  if (listenHost === null) return { ok: false, errorCode: 'listen_host_invalid' }
-  if (!allowPublicBind && !isLoopbackHostInput(listenHost)) return { ok: false, errorCode: 'public_bind_disabled' }
+  const listen = parseHost(draft.listenHost, '127.0.0.1')
+  if ('error' in listen) return { ok: false, errorCode: 'listen_host_invalid' }
+  if (!allowPublicBind && !isLoopbackHostInput(listen.host)) return { ok: false, errorCode: 'public_bind_disabled' }
   const listenPort = parseDraftPort(draft.listenPort, true)
   if (listenPort === null) return { ok: false, errorCode: 'listen_port_invalid' }
-  const targetHost = normalizeDraftHost(draft.targetHost, '127.0.0.1')
-  if (targetHost === null) return { ok: false, errorCode: 'target_host_invalid' }
+  const target = parseHost(draft.targetHost, '127.0.0.1')
+  if ('error' in target) return { ok: false, errorCode: 'target_host_invalid' }
   const targetPort = parseDraftPort(draft.targetPort, false)
   if (targetPort === null) return { ok: false, errorCode: 'target_port_invalid' }
   const name = draft.name.trim()
-  return { ok: true, payload: { ...(name ? { name } : {}), nodeId, listenHost, listenPort, targetHost, targetPort, enabled: draft.enabled } }
+  return { ok: true, payload: { ...(name ? { name } : {}), nodeId, listenHost: listen.host, listenPort, targetHost: target.host, targetPort, enabled: draft.enabled } }
 }
 
 export const createEmptyDraft = (defaultNodeId = 'local'): PortForwardDraftForm => ({

@@ -3,6 +3,8 @@
  * Non-percentage windows keep `remainingPercent: -1` and express real text via `displayText` / `unlimited`.
  */
 
+import type { MagpieStatusQuota } from './contracts.js'
+
 interface QuotaWindow {
   name?: string
   used?: number
@@ -36,21 +38,7 @@ export interface QuotaEntry {
   lastServedAt?: string
 }
 
-export interface QuotaRow {
-  provider: string
-  account?: string
-  remainingPercent: number
-  resetText?: string
-  resetsAt?: string
-  windowLabel?: string
-  displayText?: string
-  unlimited?: boolean
-  pool?: string
-  last?: boolean
-  lastServedAt?: string
-  readAt?: string
-  error?: string
-}
+export interface QuotaRow extends MagpieStatusQuota {}
 
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined)
