@@ -12,7 +12,7 @@ import { clearWindowUiStateStorage } from './helpers/store.js'
 import { actClick, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, getByRole, openMenuAndClick, queryAllByRole, queryByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
-import { setOverviewBatchMode } from './helpers/overview-harness.js'
+import { archiveListFixture, setOverviewBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import type { ResolvedTarget, RightStageState } from '../src/lib/types.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
@@ -47,6 +47,7 @@ function installFetch(): void {
     const url = String(input)
     const method = init?.method ?? 'GET'
     if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+    if (url.startsWith('/api/conversations?') && method === 'GET') return jsonOk(archiveListFixture(conversations, url.slice(url.indexOf('?'))))
     if (url === '/api/events') {
       return new Response(
         hangingEventStream(

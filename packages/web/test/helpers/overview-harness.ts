@@ -3,7 +3,7 @@ import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
-import { stubFetchJson, type RecordedFetchCall } from './fetch-stub.js'
+import { stubFetchJson, withFetchJson, type RecordedFetchCall } from './fetch-stub.js'
 import { makeConversation, makePlugin } from './fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
@@ -81,6 +81,22 @@ export async function mountOverview(store: HelmxExternalStore, isSplit?: boolean
 
 export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<T> | T, isSplit?: boolean): Promise<T> {
   return withMountedRoot(await overviewElement(store, isSplit), fn)
+}
+
+export function archiveListFixture(conversations: readonly ConversationSummary[], search: string) {
+  const params = new URLSearchParams(search)
+  const ids = params.has('conversationIds') ? new Set<number>(JSON.parse(params.get('conversationIds')!)) : undefined
+  const limit = Number(params.get('limit'))
+  const offset = Number(params.get('cursor') ?? 0)
+  const roots = conversations.filter(c => !c.parentConversationId && c.ownedBy !== 'helmx' && c.tags.includes(params.get('tag')!) && (!ids || ids.has(c.id)))
+    .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+  return { conversations: roots.slice(offset, offset + limit), nextCursor: roots.length > offset + limit ? String(offset + limit) : undefined }
+}
+
+export function withArchiveOverview(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<void>) {
+  return withFetchJson({
+    'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
+  }, () => withOverview(store, fn))
 }
 
 export async function openDropdownTrigger(trigger: HTMLElement): Promise<void> {

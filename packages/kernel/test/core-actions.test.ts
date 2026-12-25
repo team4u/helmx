@@ -298,6 +298,23 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.deepEqual(await apiOk(k, 'GET', `/api/conversations?limit=1&cursor=${lp1.nextCursor}`), lp2)
     await postErr(k, 'conversations', 'list', { sort: 'id', cursor: lp1.nextCursor }, 400, 'validation_error')
 
+    const archiveTag = 'helmx:archived'
+    const older = await k.conversations.createConversation({ title: 'Older archive', ownedBy: 'human', tags: [archiveTag] })
+    const newer = await k.conversations.createConversation({ title: 'Newer archive', ownedBy: 'human', tags: [archiveTag] })
+    await k.conversations.updateConversation(older.id, { title: 'Recently renamed archive' })
+    const archived = { tag: archiveTag, level: 'top', ownedBy: 'human', sort: 'createdAt', limit: 1 }
+    const candidates = [older.id, newer.id, older.id, childHelmx.id, convA.id]
+    const firstArchive = await listPage({ ...archived, conversationIds: candidates })
+    assert.deepEqual(firstArchive.conversations.map(c => c.id), [newer.id])
+    assert.ok(firstArchive.nextCursor)
+    const nextArchive = await apiOk(k, 'GET', `/api/conversations?tag=helmx%3Aarchived&level=top&ownedBy=human&sort=createdAt&limit=1&conversationIds=${encodeURIComponent(JSON.stringify(candidates))}&cursor=${firstArchive.nextCursor}`)
+    assert.deepEqual(nextArchive.conversations.map((c: ConversationSummary) => c.id), [older.id])
+    assert.equal(nextArchive.nextCursor, undefined)
+    assert.deepEqual(await listIds({ ...archived, conversationIds: [] }), [])
+    await postErr(k, 'conversations', 'list', { ...archived, cursor: firstArchive.nextCursor }, 400, 'validation_error')
+    await postErr(k, 'conversations', 'list', { conversationIds: [0] }, 400, 'validation_error')
+    await postErr(k, 'conversations', 'list', { conversationIds: Array(501).fill(older.id) }, 400, 'validation_error')
+
     // Fork / reset / abort / compact / withdraw / delete
     const forked = await postOk(k, 'conversations', 'fork', { conversationId: convA.id, title: 'Forked Alpha' })
     assert.equal(forked.title, 'Forked Alpha'); assert.equal(forked.parentConversationId, undefined)

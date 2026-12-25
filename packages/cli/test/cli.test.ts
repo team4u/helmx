@@ -14,6 +14,7 @@ import {
 test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {
   const routes = [
     [['conversations', 'list'], '/api/conversations'],
+    [['conversations', 'list', '--conversation-ids', '[3,2]', '--sort', 'createdAt'], '/api/conversations?conversationIds=%5B3%2C2%5D&sort=createdAt'],
     [['conversations', 'list', '--parent', '3'], '/api/conversations?parentConversationId=3'],
     [['conversations', 'list', '--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parentConversationId=3'],
     [['conversations', 'list', '--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top'],

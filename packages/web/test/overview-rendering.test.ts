@@ -12,7 +12,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_DESCENDANT_LIMIT } from '../src/overview/overview-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -37,7 +37,7 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     ...fixture, primaryTarget: { kind: 'overview' },
     conversations: [conv({ id: 1, status: 'working' }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, tags: [ARCHIVED_TAG] })],
   })
-  await withOverview(store, async ({ container }) => {
+  await withArchiveOverview(store, async ({ container }) => {
     await clickOverviewViewMenuItem(container, '[data-group-by-option="groups:demo:teams/roster"]')
     assert.deepEqual(sectionGroupKeys(container).sort(), ['groups:demo:teams/roster/', 'groups:demo:teams/roster/a', 'groups:demo:teams/roster/b'])
     assert.ok(container.textContent?.includes('Alpha') && container.textContent.includes('Unlinked'))
@@ -73,7 +73,7 @@ test('项目搜索同步运行和归档计数，目录更新及显式范围仍�
     conv({ id: 1, status: 'working' }), conv({ id: 2, title: 'Alpha notes' }), conv({ id: 3 }),
     conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, tags: [ARCHIVED_TAG] }),
   ] })
-  await withOverview(store, async ({ container }) => {
+  await withArchiveOverview(store, async ({ container }) => {
     assert.equal(cardsCount(container), 2)
     assert.ok(segTab(container, 'Running')?.textContent?.includes('1'))
     assert.ok(segTab(container, 'Archived')?.textContent?.includes('1'))
@@ -347,7 +347,7 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
 
 test('ConversationOverview：归档分组无状态灯、数据就绪门控、空态清除、后代展开收起与分屏实例', async () => {
   const archStore = overviewStore({ conversations: [conv({ id: 1, status: 'working', createdAt: 9000 }), conv({ id: 60, tags: [ARCHIVED_TAG], createdAt: 6000 })], primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
-  await withOverview(archStore, async ({ container }) => {
+  await withArchiveOverview(archStore, async ({ container }) => {
     assert.ok(cardsCount(container) === 1 && container.querySelectorAll('.overview-section').length === 0 && container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length === 0)
     await applyHash(archStore, '#/overview?sp.bucket=archived&sp.group=profile')
     assert.ok(sectionGroupKeys(container).every((k) => k?.startsWith('profile:')) && container.querySelectorAll('.overview-sections .screen-section-head .helmx-status-light').length === 0)

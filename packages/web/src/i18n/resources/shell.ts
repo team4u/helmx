@@ -228,6 +228,7 @@ export const shellMessages = defineMessages({
   'shell.overview.statsArchived': ['{count} archived conversations', '{count} 个已归档会话'],
   'shell.overview.statsArchivedFiltered': ['{count} of {total} archived conversations', '{count} / {total} 个已归档会话'],
   'shell.overview.emptySystem': ['No conversations yet. Start one with New topic.', '还没有会话，从「新话题」开始。'],
+  'shell.overview.loadMoreArchived': ['Load more archived conversations ({count}/{total})', '加载更多归档会话（{count}/{total}）'],
   'shell.overview.emptyArchived': ['No archived conversations', '暂无已归档会话'],
   'shell.overview.emptyFiltered': ['No conversations match the current filters', '当前筛选下没有会话'],
   'shell.overview.clearFilters': ['Clear filters', '清除筛选'],
