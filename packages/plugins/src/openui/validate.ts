@@ -1,5 +1,6 @@
 import { compileValidator, parseNavigationTarget, schemaValuePath, type ActionManifest, type ValidationIssue } from '@helmx/protocol'
 import { evaluate, walkAST, type ASTNode, type EvaluationContext } from '@openuidev/lang-core'
+import { actionKey } from './data-contract.js'
 import { Rejection } from './diagnostics.js'
 import { library } from './library.js'
 import { OPENUI_LIMITS } from './preflight.js'
@@ -74,11 +75,11 @@ const checkInput: NonNullable<ActionCatalog['checkInput']> = (manifest, input, d
   const reason = issue.keyword === 'boolean' ? 'field is not allowed' : issue.message ?? 'invalid value'
   throw new Rejection(`${path}/input${location}`, 'invalid_input', `Action input${location} ${reason}`,
     sources.get(location) ?? sources.get(pointer) ?? input ?? call,
-    `Check ${location || 'the input object'} against the input schema of ${manifest.pluginId}:${manifest.id}.`)
+    `Check ${location || 'the input object'} against the input schema of ${actionKey(manifest)}.`)
 }
 
 export function validateOpenUi(code: string, manifests: readonly ActionManifest[], checkActions = true) {
-  const actions = new Map(manifests.map(manifest => [`${manifest.pluginId}:${manifest.id}`, manifest]))
+  const actions = new Map(manifests.map(manifest => [actionKey(manifest), manifest]))
   const { ok, issues, nodes, depth, components } = inspectProgram(code, false, {
     getActionManifest: id => actions.get(id),
     validTarget: target => !!parseNavigationTarget(target),

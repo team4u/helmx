@@ -10,20 +10,21 @@ import {
   type ReactNode,
 } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
-import { Callout, useKeepAliveCleanup } from '@helmx/ui'
+import { Callout, useIsomorphicLayoutEffect, useKeepAliveCleanup } from '@helmx/ui'
 import { CodeBlockView, usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { useCardProgram, type CardProgram } from './use-card-program.ts'
 import { checkTree, type ReadyProgram } from '../program.js'
 import { CardModalFeedbackContext, type EvalScope, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import { SequenceGate, setStatus, type StateMap, type StatusMap } from './card-runtime.ts'
-import { jrCopy, jrTr } from './copy.ts'
+import { cardCopy, cardTr } from './copy.ts'
 import { shellTr } from './shell-copy.ts'
 import { actionDiagnostic, issueSummary, pendingTitle, renderDiagnostic } from './shell-feedback.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
 import { executeAction } from './spec-action.ts'
 import { pickPinnableParams } from './workspace/pinned-model.ts'
 
-export interface CardRefreshState {
+export interface CardViewState {
+  hasTitle: boolean
   available: boolean
   refreshing: boolean
 }
@@ -35,7 +36,8 @@ export interface OpenUiCardViewProps {
   streaming?: boolean
   initialState?: Record<string, unknown>
   onStateChange?: (state: StateMap) => void
-  onRefreshStateChange?: (state: CardRefreshState) => void
+  headerActions?: ReactNode
+  onViewStateChange?: (state: CardViewState) => void
   refreshHandleRef?: MutableRefObject<(() => Promise<boolean>) | null>
 }
 
@@ -47,7 +49,7 @@ export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
 export function PreparedCardView({ result, ...props }: OpenUiCardViewProps & { result: CardProgram }) {
   const { code, conversationId, readOnlyPreview, streaming } = props
   const locale = usePluginLocale()
-  if (result.waiting || (streaming && (!result.ready || result.issues.length)))
+  if (result.waiting || (streaming && !result.ready))
     return <CodeBlockView.Pending label={shellTr(locale, 'pending')} title={pendingTitle(code)} />
   const block = { code, language: 'ui', conversationId, readOnlyPreview }
   if (result.paramError) return <CodeBlockView.Failure {...block} summary={shellTr(locale, 'paramsFailed')}
@@ -70,7 +72,7 @@ function ActiveCard({
   readOnlyPreview,
   chrome,
   onStateChange,
-  onRefreshStateChange,
+  onViewStateChange, headerActions,
   refreshHandleRef,
 }: OpenUiCardViewProps & { program: ReadyProgram; catalog: CardProgram['catalog'] }) {
   const host = usePluginContext()
@@ -154,7 +156,7 @@ function ActiveCard({
   }
   const dispatch = useCallback(
     async (raw: unknown, scope: EvalScope, key: string, feedback = true): Promise<SpecActionOutcome> => {
-      if (blocked.current || !active.current) return { ok: false, error: jrCopy('previewReadonly', locale) }
+      if (blocked.current || !active.current) return { ok: false, error: cardCopy('previewReadonly', locale) }
       if (pending.has(key)) return { ok: false, error: 'inflight' }
       pending.add(key)
       clearTimeout(timers.get(key))
@@ -185,7 +187,7 @@ function ActiveCard({
       } catch (error) {
         const secret = scope['$secret'] === true
         const message = secret
-          ? jrTr(locale, 'Secret submission failed', '机密提交失败')
+          ? cardTr(locale, 'Secret submission failed', '机密提交失败')
           : error instanceof Error
             ? error.message
             : String(error)
@@ -212,9 +214,10 @@ function ActiveCard({
       refreshHandleRef.current = null
     }
   }, [refresh, available, refreshHandleRef, dispatch])
-  useEffect(() => {
-    onRefreshStateChange?.({ available, refreshing })
-  }, [onRefreshStateChange, available, refreshing])
+  const hasTitle = !!frame.root?.props['title']
+  useIsomorphicLayoutEffect(() => {
+    onViewStateChange?.({ hasTitle, available, refreshing })
+  }, [onViewStateChange, hasTitle, available, refreshing])
 
   const ctx: SpecRenderContext = {
     locale,
@@ -244,14 +247,14 @@ function ActiveCard({
   const failed = failure && status[failure.key]?.error !== undefined ? failure : undefined
   return (
     <div
-      className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'}
+      className={chrome === 'embedded' ? 'openui-card-wrap openui-card-wrap--embedded' : 'openui-card-wrap'}
       inert={readOnly || undefined}
-      data-jr-refreshing={refreshing || undefined}
+      data-openui-refreshing={refreshing || undefined}
     >
       {notice && <Callout tone={notice.tone === 'error' ? 'err' : 'info'}>{notice.message}</Callout>}
       {failed && <CodeBlockView.Failure {...block} diagnostic={failed.diagnostic} localDetail={status[failed.key]?.error}
         summary={shellTr(locale, failed.key === 'refresh' ? 'refreshFailed' : failed.key === 'edit' ? 'runtimeFailed' : 'actionFailed')} />}
-      <SpecNodeList nodes={[frame.root]} ctx={ctx} />
+      <SpecNodeList nodes={[frame.root]} ctx={ctx} headerActions={headerActions} />
     </div>
   )
 }

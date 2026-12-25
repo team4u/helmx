@@ -4,7 +4,7 @@
  */
 import { Button, ConfirmDialog, ErrorText, HelmxIcon } from '@helmx/ui'
 import type { SpecRenderContext } from './primitive-context.ts'
-import { jrCopy, jrTr } from './copy.ts'
+import { cardCopy, cardTr } from './copy.ts'
 
 export interface InlineActionErrorProps {
   message: string
@@ -16,12 +16,12 @@ export interface InlineActionErrorProps {
 
 export function InlineActionError({ message, ctx, onRetry, pending = false, id }: InlineActionErrorProps): React.ReactNode {
   return (
-    <div className="jr-inline-error flex-row-xs items-start" id={id}>
-      <HelmxIcon name="alert-triangle" size={12} className="jr-inline-error-icon shrink-0" />
-      <ErrorText live className="flex-1 jr-inline-error-text">{message}</ErrorText>
+    <div className="openui-inline-error flex-row-xs items-start" id={id}>
+      <HelmxIcon name="alert-triangle" size={12} className="openui-inline-error-icon shrink-0" />
+      <ErrorText live className="flex-1 openui-inline-error-text">{message}</ErrorText>
       {onRetry !== undefined && (
         <Button variant="inline" size="xs" icon="refresh-cw" pending={pending} onClick={onRetry}>
-          {jrCopy('actionFailedRetry', ctx.locale)}
+          {cardCopy('actionFailedRetry', ctx.locale)}
         </Button>
       )}
     </div>
@@ -31,7 +31,7 @@ export function InlineActionError({ message, ctx, onRetry, pending = false, id }
 /** Compact local diagnostic for an invalid control declaration (keeps sibling nodes alive). */
 export function ControlDiagnostic({ message, title }: { message: string; title?: string }): React.ReactNode {
   return (
-    <div className="callout callout-warn jr-control-diagnostic" role="status">
+    <div className="callout callout-warn openui-control-diagnostic" role="status">
       <HelmxIcon name="alert-triangle" size={13} />
       <div>
         {title !== undefined && <strong>{title}</strong>}
@@ -42,9 +42,9 @@ export function ControlDiagnostic({ message, title }: { message: string; title?:
 }
 
 export const bindDiagnostic = (ctx: SpecRenderContext, reason: string): React.ReactNode =>
-  <ControlDiagnostic title={jrCopy('bindInvalid', ctx.locale)} message={reason} />
+  <ControlDiagnostic title={cardCopy('bindInvalid', ctx.locale)} message={reason} />
 
-export const readOnlyTitle = (ctx: SpecRenderContext): string => jrTr(ctx.locale, 'Read-only preview: actions are disabled.', '只读预览：已禁用动作提交。')
+export const readOnlyTitle = (ctx: SpecRenderContext): string => cardTr(ctx.locale, 'Read-only preview: actions are disabled.', '只读预览：已禁用动作提交。')
 
 export function ActionConfirmation({ locale, open, confirm, onOpenChange, onConfirm, onCancel }: {
   locale: SpecRenderContext['locale']
@@ -55,8 +55,8 @@ export function ActionConfirmation({ locale, open, confirm, onOpenChange, onConf
   onCancel?: () => void
 }): React.ReactNode {
   return <ConfirmDialog
-    open={open} onOpenChange={onOpenChange} title={confirm?.title ?? jrCopy('confirmTitle', locale)}
-    description={confirm?.description} danger confirmText={jrCopy('confirmOk', locale)}
-    cancelText={jrCopy('confirmCancel', locale)} onConfirm={onConfirm} onCancel={onCancel}
+    open={open} onOpenChange={onOpenChange} title={confirm?.title ?? cardCopy('confirmTitle', locale)}
+    description={confirm?.description} danger confirmText={cardCopy('confirmOk', locale)}
+    cancelText={cardCopy('confirmCancel', locale)} onConfirm={onConfirm} onCancel={onCancel}
   />
 }

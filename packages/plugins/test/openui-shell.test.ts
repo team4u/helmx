@@ -20,7 +20,7 @@ beforeEach(() => resetHappyDom())
 const plain = 'root = Card([Text("Hello")], "Welcome")'
 const editable = `root = Card([TextInput("Region", $region)], "Settings")
 $region = "west"`
-const refreshable = `root = Card([Text($quota)], "Quota", @Refresh("builtin:nodes:quota", {}, "quota"))
+const refreshable = `root = Card([Text($quota)], "Quota", @Refresh("builtin:nodes.quota", {}, "quota"))
 $quota = "Original"`
 
 test('bound scalar parameters only, including on restore from untrusted storage', () => {
@@ -71,7 +71,7 @@ async function mount(t: TestContext, code: string, overrides: Partial<Block> = {
     getTheme: () => 'light', getLocale: () => 'en', subscribePrefs: () => () => {},
     subscribeActionCatalog: () => () => {},
     isActionCatalogReady: () => true,
-    getActionManifest: id => id === 'builtin:nodes:quota' ? { pluginId: 'builtin:nodes', id: 'quota', description: 'Quota', readOnly: true, inputSchema: {}, outputSchema: {} } : undefined,
+    getActionManifest: id => id === 'builtin:nodes.quota' ? { pluginId: 'builtin:nodes', id: 'quota', description: 'Quota', readOnly: true, inputSchema: {}, outputSchema: {} } : undefined,
     invokePluginAction: async (_plugin, id) => { actions.push(id); return 'Updated' },
     submitConversationInput: async () => { actions.push('send') },
     notify: () => {}, openWorkbench: (frame) => { opened.push(frame) },
@@ -104,7 +104,7 @@ async function choose(host: ParentNode, label: string) {
 
 test('only More is permanent, pin preserves verbatim source and opens the scoped workbench, unpin survives a cold restore', async (t) => {
   const first = await mount(t, editable)
-  assert.equal(first.host.querySelectorAll('.helmx-block-bar button').length, 1)
+  assert.equal(first.host.querySelectorAll('.openui-card > .helmx-card-header .openui-more').length, 1)
   assert.ok(first.host.textContent?.includes('Settings'))
   await dom.actType(mustQuery<HTMLInputElement>(first.host, 'input'), 'east')
   await choose(first.host, 'Pin to workbench')
@@ -145,7 +145,7 @@ test('source dialog and clipboard use the original program, fullscreen moves one
 test('streaming and preview are inert, interrupted source stays readable, only fence closure enables actions', async (t) => {
   const { host, actions, update } = await mount(t, plain, { streaming: true })
   assert.ok(host.querySelector('[aria-busy="true"]'))
-  assert.ok(host.querySelector('[inert] .jr-card-wrap'))
+  assert.ok(host.querySelector('[inert] .openui-card-wrap'))
   assert.match(host.textContent!, /Welcome.*Hello/)
   assert.ok(!host.querySelector('button, pre'))
   assert.ok(!host.querySelector('[data-card-id]'))
@@ -169,7 +169,7 @@ test('card Markdown never embeds state in media requests during streaming, previ
 $region = "west"`
   const { host, update, actions } = await mount(t, code, { streaming: true })
   const check = (region: string) => {
-    const markdown = mustQuery(host, '.jr-markdown')
+    const markdown = mustQuery(host, '.openui-markdown')
     assert.ok(!markdown.querySelector('img, picture, audio, video, source, iframe, object, embed, link, [src], [srcset]'))
     assert.equal(markdown.querySelector('strong')?.textContent, 'Region')
     assert.ok(markdown.textContent?.includes(`${region} map`))
@@ -254,7 +254,21 @@ test('a routing or permission change dismisses a pending review and never sends 
   assert.ok(!document.querySelector('[role="dialog"], button'))
   await update({ conversationId: undefined })
   assert.doesNotMatch(host.textContent!, /Request regeneration/)
-  await update({ code: 'root = Card([TextInput("Private", "plain-value", @Call("test:a:save", {data:@Event("value")}), {secret:true})])' })
+  await update({ code: 'root = Card([TextInput("Private", "plain-value", @Call("test:a.save", {data:@Event("value")}), {secret:true})])' })
   assert.doesNotMatch(host.textContent!, /Request regeneration|plain-value/)
   assert.deepEqual(actions, [])
+})
+
+test('only the outer title hosts the menu, and untitled or invalid cards keep it outside the clipped body', async t => {
+  const { host, update } = await mount(t, 'root = Card([Card([Text("Body")], "Nested")], "Outer")')
+  const shell = mustQuery(host, '.openui-shell')
+  assert.equal(shell.querySelectorAll('button.openui-more').length, 1)
+  assert.ok(shell.querySelector('.openui-card-wrap > .openui-card > .helmx-card-header .openui-more'))
+  for (const code of ['root = Card([Card([Text("Body")], "Nested")])', 'root = Bad()']) {
+    await update({ code })
+    assert.ok(host.querySelector('.openui-shell > .helmx-card-surface-actions .openui-more'))
+    assert.ok(!host.querySelector('.openui-body .openui-more'))
+    assert.ok((await menu(host)).some(item => item.textContent === 'View source'))
+    await dom.actKey(document.activeElement, 'Escape')
+  }
 })

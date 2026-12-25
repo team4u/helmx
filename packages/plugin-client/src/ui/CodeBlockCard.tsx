@@ -1,27 +1,12 @@
-import { useId, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { Button, CopyButton, ErrorText, HelmxIcon, LoadingState, ModalDialog, ViewBoundary } from '@helmx/ui'
 import { usePluginContext } from '../plugin-context.js'
 import { usePluginTranslator } from '../i18n.js'
 
-export function CodeBlockSurface({ className, label, actions, children, ...props }: HTMLAttributes<HTMLDivElement> & {
-  label: string
-  actions: ReactNode
-}) {
-  return (
-    <div {...props} className={`helmx-block-card ${className ?? ''}`}>
-      <div className="helmx-block-bar">
-        <span className="truncate">{label}</span>
-        {actions}
-      </div>
-      {children}
-    </div>
-  )
-}
-
 export function CodeBlockPending({ label, title }: { label: string; title?: string }) {
   return (
-    <div className="helmx-block-card helmx-block-pending" aria-busy="true">
+    <div className="helmx-block-pending" aria-busy="true">
       <LoadingState label={label} />
       {title && <span className="truncate">{title}</span>}
     </div>

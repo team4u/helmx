@@ -83,7 +83,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     retrySessionDoc: store.actions.retrySessionDoc,
     subscribeActionCatalog: sub(s => s.catalog, (a, b) => a.actions === b.actions && a.assetsLoaded === b.assetsLoaded),
     isActionCatalogReady: () => store.getCatalogSlice().actions.length > 0 || store.getCatalogSlice().assetsLoaded,
-    getActionManifest: id => store.getCatalogSlice().actions.find(action => `${action.pluginId}:${action.id}` === id),
+    getActionManifest: id => store.getCatalogSlice().actions.find(action => `${action.pluginId}.${action.id}` === id),
     invokePluginAction: store.actions.invokePluginAction,
     fetchPluginRoute: async (pluginId, path, init) => {
       assertValidPluginRoutePath(path)

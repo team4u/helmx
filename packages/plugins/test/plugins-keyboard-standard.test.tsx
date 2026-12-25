@@ -622,31 +622,31 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     mermaidMount.unmount()
 
     // 4. openui TextInputImpl & SchemaFormImpl
-    const jrActions: Array<Record<string, unknown>> = []
-    const jrCtx = { scope: {}, locale: 'en' as const, runAction: (_a: unknown, s: Record<string, unknown>) => jrActions.push(s), isPending: () => false, isSucceeded: () => false, renderChildren: () => null }
-    const jrMount = mountWithHarness(
+    const cardActions: Array<Record<string, unknown>> = []
+    const cardCtx = { scope: {}, locale: 'en' as const, runAction: (_a: unknown, s: Record<string, unknown>) => cardActions.push(s), isPending: () => false, isSucceeded: () => false, renderChildren: () => null }
+    const cardMount = mountWithHarness(
       <>
-        <TextInputImpl node={{ props: { label: 'Prompt', action: 'go' } }} ctx={jrCtx} />
+        <TextInputImpl node={{ props: { label: 'Prompt', action: 'go' } }} ctx={cardCtx} />
         <SchemaFormImpl
           node={{ props: { action: 'submit', schema: { type: 'object', properties: { notes: { type: 'array', items: { type: 'string' }, title: 'Notes' } } } } }}
-          ctx={jrCtx}
+          ctx={cardCtx}
         />
       </>,
       { pluginId: 'builtin:openui' },
     )
-    const txtIn = jrMount.host.querySelector<HTMLInputElement>('input')!
+    const txtIn = cardMount.host.querySelector<HTMLInputElement>('input')!
     setInput(txtIn, 'hello')
     dispatchKey(txtIn, { key: 'Enter', isComposing: true })
-    assert.equal(jrActions.length, 0)
+    assert.equal(cardActions.length, 0)
     dispatchKey(txtIn, { key: 'Enter' })
-    assert.deepEqual({ len: jrActions.length, val: jrActions[0]!['$value'] }, { len: 1, val: 'hello' })
-    const ta = jrMount.host.querySelector<HTMLTextAreaElement>('textarea')!
+    assert.deepEqual({ len: cardActions.length, val: cardActions[0]!['$value'] }, { len: 1, val: 'hello' })
+    const ta = cardMount.host.querySelector<HTMLTextAreaElement>('textarea')!
     setInput(ta, 'line1\nline2')
     dispatchKey(ta, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(jrActions.length, 1)
+    assert.equal(cardActions.length, 1)
     dispatchKey(ta, { key: 'Enter', ctrlKey: true })
-    assert.equal(jrActions.length, 2)
-    jrMount.unmount()
+    assert.equal(cardActions.length, 2)
+    cardMount.unmount()
 
     // 5. Plan menu shortcut & PlanWorkbenchPanel auto-focus + Esc
     const planMenu = mountWithHarness(

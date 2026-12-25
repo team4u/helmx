@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { CodeBlockView, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps, ToolViewProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, ModalDialog, PointDropdownMenu, useContextMenuTrigger,
+  CardSurface, ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, ModalDialog, PointDropdownMenu, useContextMenuTrigger,
   PaneToolbar, Select, ZoomPanStage, copyToClipboard,
 } from '@helmx/ui'
 import { copy as C } from './copy.ts'
@@ -93,7 +93,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
     </DropdownMenu>
   )
   return (
-    <CodeBlockView.Surface className="visual-card" label={language === 'svg' ? 'SVG' : t(C.preview)} actions={menu}
+    <CardSurface className="visual-card" actions={menu}
       data-swipe-ignore="true" {...contextMenu.triggerProps}>
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(C.more)}>{items}</PointDropdownMenu>
       {failed === card ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
@@ -110,7 +110,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
           ) : <Frame card={card} expanded onFailure={onFailure} />}
         </ModalDialog>
       )}
-    </CodeBlockView.Surface>
+    </CardSurface>
   )
 }
 

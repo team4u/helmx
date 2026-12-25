@@ -9,7 +9,7 @@ import {
 } from '@openuidev/lang-core'
 import { z } from 'zod/v4'
 import { contentSchemas } from './content-contract.js'
-import { EVENT, EXPORT_FORMATS, isSafeStateKey, SPEC_VALUE_FORMATS } from './data-contract.js'
+import { ACTION_KEY, ACTION_KEY_HINT, EVENT, EXPORT_FORMATS, isSafeStateKey, SPEC_VALUE_FORMATS } from './data-contract.js'
 import { SPEC_LIMITS as limits } from './spec-contract.js'
 
 const key = z.string().refine(isSafeStateKey, 'Expected a safe top-level state key')
@@ -23,7 +23,7 @@ const format = z.enum(SPEC_VALUE_FORMATS).optional()
 const decimals = z.int().min(0).max(6).optional()
 const field = z.strictObject({ key: label, label: text })
 const exportField = field.extend({ format, decimals })
-const actionId = z.string().regex(/^[\w.-]+:[\w.:-]+$/, 'Expected a qualified pluginId:actionId')
+const actionId = z.string().regex(ACTION_KEY, ACTION_KEY_HINT)
 const eventPath = z.string().regex(/^(?:value|form|row|rows|selection|filter|category|series|item|index)(?:\.[\w-]+)*$/)
 
 const event = defineFunction({
@@ -38,12 +38,12 @@ export const actions = [
   defineAction({
     name: 'Call',
     params: command,
-    description: 'Call a qualified Helmx action on user request. Optional resultKey writes a declared $variable.',
+    description: 'Call a Helmx action by its run_action ID (pluginId.actionId) on user request. Optional resultKey writes a declared $variable.',
   }),
   defineAction({
     name: 'Refresh',
     params: command.extend({ resultKey: key }),
-    description: 'User-requested read-only snapshot update. Use as the last argument of Card.',
+    description: 'User-requested read-only snapshot update by run_action ID (e.g. core:nodes.list). Use as the last argument of Card.',
   }),
   defineAction({
     name: 'Open',

@@ -12,7 +12,7 @@ for (const [pluginId, ids] of Object.entries({
   'test:charts': ['pick'], 'test:deploy': ['check', 'publish'], 'test:settings': ['budget', 'save'],
   'builtin:workflow': ['run'], 'my-plugin': ['run'], 'core:conversations': ['send'],
 })) {
-  for (const id of ids) actions.set(`${pluginId}:${id}`, {
+  for (const id of ids) actions.set(`${pluginId}.${id}`, {
     pluginId, id, description: 'Test action', outputSchema: {}, readOnly: id === 'read' || id === 'list',
     inputSchema: pluginId === 'test:settings' && id === 'save'
       ? { type: 'object', properties: { token: { type: 'string', 'x-helmx': { secret: true } } } }

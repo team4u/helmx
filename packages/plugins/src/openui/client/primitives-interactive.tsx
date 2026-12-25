@@ -6,7 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import {
   Button, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch,
 } from '@helmx/ui'
-import { JR_COPY, jrCopy, jrFormat, jrTr } from './copy.ts'
+import { CARD_COPY, cardCopy, cardFormat, cardTr } from './copy.ts'
 import { formatSpecText, type ControlNode } from './primitive-context.ts'
 import {
   readBool, readNum, readStr, resolveActionDescriptor,
@@ -47,12 +47,12 @@ function useActionConfirm(ctx: SpecRenderContext, confirm: { title: string; desc
 }
 
 const NUMBER_MESSAGES = (ctx: SpecRenderContext) => ({
-  required: jrCopy('numberRequired', ctx.locale),
-  nan: jrCopy('numberNaN', ctx.locale),
-  integer: jrCopy('numberInteger', ctx.locale),
-  min: (min: number, unit: string) => jrFormat(jrCopy('numberMin', ctx.locale), { min, unit }),
-  max: (max: number, unit: string) => jrFormat(jrCopy('numberMax', ctx.locale), { max, unit }),
-  step: (step: number, unit: string) => jrFormat(jrCopy('numberStep', ctx.locale), { step, unit }),
+  required: cardCopy('numberRequired', ctx.locale),
+  nan: cardCopy('numberNaN', ctx.locale),
+  integer: cardCopy('numberInteger', ctx.locale),
+  min: (min: number, unit: string) => cardFormat(cardCopy('numberMin', ctx.locale), { min, unit }),
+  max: (max: number, unit: string) => cardFormat(cardCopy('numberMax', ctx.locale), { max, unit }),
+  step: (step: number, unit: string) => cardFormat(cardCopy('numberStep', ctx.locale), { step, unit }),
 })
 
 export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
@@ -83,7 +83,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
   const [draft, setDraft] = useRemoteSyncedState(String(controller.committed), (a, b) => a === b)
   const [localError, setLocalError] = useState<string | undefined>(undefined)
   const errorId = `${id}-err`
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: cardCopy('confirmTitle', ctx.locale) })
   const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
   const action = descriptor.action
   const unit = numeric?.unit
@@ -110,8 +110,8 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
     return (
       <Field label={label || undefined}>
         <ControlDiagnostic
-          title={jrCopy('unsupportedInputType', ctx.locale)}
-          message={jrTr(ctx.locale, `TextInput inputType "${unsupportedType}" is not supported (expected text | number; declare a password with secret: true)`, `TextInput 的 inputType "${unsupportedType}" 不受支持（应为 text | number；密码请用 secret: true 声明）`)}
+          title={cardCopy('unsupportedInputType', ctx.locale)}
+          message={cardTr(ctx.locale, `TextInput inputType "${unsupportedType}" is not supported (expected text | number; declare a password with secret: true)`, `TextInput 的 inputType "${unsupportedType}" 不受支持（应为 text | number；密码请用 secret: true 声明）`)}
         />
       </Field>
     )
@@ -120,7 +120,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
     <>
       <Field
         // Always label the control when a marker exists, so a masked input is never unexplained.
-        label={label || secret || unit ? <>{label}{secret && <span className="jr-secret-tag">{tr(ctx, JR_COPY.secretTag)}</span>}{unit ? <span className="jr-unit-tag">{unit}</span> : null}</> : undefined}
+        label={label || secret || unit ? <>{label}{secret && <span className="openui-secret-tag">{tr(ctx, CARD_COPY.secretTag)}</span>}{unit ? <span className="openui-unit-tag">{unit}</span> : null}</> : undefined}
         error={invalid ? (
           <InlineActionError
             id={errorId} message={error} ctx={ctx} pending={controller.pending}
@@ -133,7 +133,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
           <Input
             size="sm" className="flex-1" type={secret ? 'password' : inputType} value={draft}
             min={numeric?.min} max={numeric?.max} step={numeric?.step} inputMode={numeric !== undefined ? (numeric.integer ? 'numeric' : 'decimal') : undefined}
-            placeholder={secret && draft !== '' ? jrCopy('secretValuePlaceholder', ctx.locale) : readStr(p, 'placeholder')}
+            placeholder={secret && draft !== '' ? cardCopy('secretValuePlaceholder', ctx.locale) : readStr(p, 'placeholder')}
             autoComplete="off" spellCheck={false} disabled={controller.readOnly || readBool(p, 'disabled') || readBool(p, 'readOnly')}
             aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
             onChange={(e) => {
@@ -159,7 +159,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
           {action !== undefined && (
             <Button variant="secondary" size="sm" pending={controller.pending} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
               icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : undefined} onClick={submit}>
-              {tr(ctx, controller.pending ? JR_COPY.inputSubmitting : ctx.isSucceeded?.(pendingKey) === true ? JR_COPY.inputSubmitted : JR_COPY.inputSubmit)}
+              {tr(ctx, controller.pending ? CARD_COPY.inputSubmitting : ctx.isSucceeded?.(pendingKey) === true ? CARD_COPY.inputSubmitted : CARD_COPY.inputSubmit)}
             </Button>
           )}
         </Stack>
@@ -180,7 +180,7 @@ export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
     areEqual: (a, b) => a === b, pendingKey,
   })
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: cardCopy('confirmTitle', ctx.locale) })
   const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
   const action = descriptor.action
   const error = controller.error
@@ -215,7 +215,7 @@ export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
     ctx, bind, value: typeof evaluated === 'boolean' ? evaluated : bool(evaluated),
     areEqual: (a, b) => a === b, pendingKey,
   })
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: cardCopy('confirmTitle', ctx.locale) })
   const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
   const action = descriptor.action
   return (
@@ -258,7 +258,7 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
   })
   const [draft, setDraft] = useRemoteSyncedState(controller.shown, sameSelection)
   const [applied, setApplied] = useState(false)
-  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
+  const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: cardCopy('confirmTitle', ctx.locale) })
   const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
   const action = descriptor.action
 
@@ -298,9 +298,9 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
             <Stack direction="horizontal" gap="xs" align="center">
               <Button variant="secondary" size="xs" pending={controller.pending} disabled={controller.readOnly || controller.pending || readBool(p, 'disabled') || readBool(p, 'readOnly')}
                 icon={applied ? 'check' : undefined} onClick={apply}>
-                {applied ? jrCopy('checkboxApplied', ctx.locale) : jrCopy('checkboxApply', ctx.locale)}
+                {applied ? cardCopy('checkboxApplied', ctx.locale) : cardCopy('checkboxApply', ctx.locale)}
               </Button>
-              {controller.pending && <span className="flex-row-sm text-xs text-muted"><HelmxIcon name="loader" size={11} className="spin-slow" />{tr(ctx, JR_COPY.submittingHint)}</span>}
+              {controller.pending && <span className="flex-row-sm text-xs text-muted"><HelmxIcon name="loader" size={11} className="spin-slow" />{tr(ctx, CARD_COPY.submittingHint)}</span>}
             </Stack>
           )}
         </Stack>
@@ -318,8 +318,8 @@ export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   const pending = ctx.isPending(pendingKey)
   const readOnly = ctx.readOnly === true
   const desc = resolveActionDescriptor(node.props, ctx.scope, {
-    fallbackLabel: tr(ctx, JR_COPY.buttonFallback),
-    confirmFallbackTitle: readStr(p, 'label') || jrCopy('confirmTitle', ctx.locale),
+    fallbackLabel: tr(ctx, CARD_COPY.buttonFallback),
+    confirmFallbackTitle: readStr(p, 'label') || cardCopy('confirmTitle', ctx.locale),
   })
   const { gate, dialog } = useActionConfirm(ctx, desc.confirm)
   const disabled = desc.action === undefined || readOnly || readBool(p, 'disabled') || pending

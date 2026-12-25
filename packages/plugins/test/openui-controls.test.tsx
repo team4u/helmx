@@ -34,7 +34,7 @@ test('Select 乐观更新、在途禁用、失败回滚，重试派发原选择'
   let attempts = 0
   const h = await mount(t, `root = Card([selector, Text("mode=" + $mode)])
 $mode = "a"
-selector = Select("Mode", [{label:"Alpha",value:"a"},{label:"Beta",value:"b"}], $mode, @Call("test:settings:save",{mode:@Event("value")}))`, {
+selector = Select("Mode", [{label:"Alpha",value:"a"},{label:"Beta",value:"b"}], $mode, @Call("test:settings.save",{mode:@Event("value")}))`, {
     invoke: async () => ++attempts === 1 ? request.promise : { ok: true },
   })
   const trigger = () => mustQuery<HTMLButtonElement>(h.container, 'button.helmx-select-trigger')
@@ -58,7 +58,7 @@ selector = Select("Mode", [{label:"Alpha",value:"a"},{label:"Beta",value:"b"}], 
 test('只读预览禁用 Switch、机密输入和提交按钮', async (t) => {
   const h = await mount(t, `root = Card([Switch("Auto", $auto, @Send("toggle")), token])
 $auto = false
-token = TextInput("Token", null, @Call("test:settings:save",{token:@Event("value")}), {secret:true})`, { readOnlyPreview: true })
+token = TextInput("Token", null, @Call("test:settings.save",{token:@Event("value")}), {secret:true})`, { readOnlyPreview: true })
   const sw = mustQuery<HTMLButtonElement>(h.container, '[role="switch"]')
   const secret = mustQuery<HTMLInputElement>(h.container, 'input[type="password"]')
   const submit = buttonByText(h.container, 'Submit')
@@ -74,7 +74,7 @@ token = TextInput("Token", null, @Call("test:settings:save",{token:@Event("value
 test('CheckboxGroup 默认延后至 Apply，一次提交完整选择', async (t) => {
   const h = await mount(t, `root = Card([tags, Text("saved=" + @Count($tags))])
 $tags = []
-tags = CheckboxGroup("Tags", [{label:"X",value:"x"},{label:"Y",value:"y"}], $tags, @Call("test:settings:save",{tags:@Event("value")}))`)
+tags = CheckboxGroup("Tags", [{label:"X",value:"x"},{label:"Y",value:"y"}], $tags, @Call("test:settings.save",{tags:@Event("value")}))`)
   const boxes = h.container.querySelectorAll('[role="checkbox"]')
   await dom.actClick(boxes[0])
   await dom.actClick(boxes[1])
@@ -88,7 +88,7 @@ tags = CheckboxGroup("Tags", [{label:"X",value:"x"},{label:"Y",value:"y"}], $tag
 test('CheckboxGroup submitOn change 连续勾选与取消都会更新绑定和动作参数', async (t) => {
   const h = await mount(t, `root = Card([tags, Text("saved=" + @Count($tags))])
 $tags = []
-tags = CheckboxGroup("Tags", [{label:"X",value:"x"}], $tags, @Call("test:settings:save",{tags:@Event("value")}), {submitOn:"change"})`)
+tags = CheckboxGroup("Tags", [{label:"X",value:"x"}], $tags, @Call("test:settings.save",{tags:@Event("value")}), {submitOn:"change"})`)
   const checkbox = () => mustQuery(h.container, '[role="checkbox"]')
   await dom.actClick(checkbox())
   assert.equal(checkbox().getAttribute('aria-checked'), 'true')
@@ -101,7 +101,7 @@ tags = CheckboxGroup("Tags", [{label:"X",value:"x"}], $tags, @Call("test:setting
 
 test('Button 声明确认文案或使用 danger 都须确认，取消不派发', async (t) => {
   const h = await mount(t, `root = Card([publish, purge])
-publish = Button("Publish", @Call("test:deploy:publish",{}), {confirm:"Publish to production?"})
+publish = Button("Publish", @Call("test:deploy.publish",{}), {confirm:"Publish to production?"})
 purge = Button("Purge", @Send("purge","conversation:23","reject"), {variant:"danger"})`)
   const publish = buttonByText(h.container, /^Publish$/)
   await dom.actClick(publish)
@@ -121,7 +121,7 @@ purge = Button("Purge", @Send("purge","conversation:23","reject"), {variant:"dan
 test('数字预算输入越界和步进错误原位提示，合法值通过 Enter 以数字提交', async (t) => {
   const code = `root = Card([budget])
 $budget = ""
-budget = TextInput("Budget", $budget, @Call("test:settings:budget",{gb:@Event("value")}), {inputType:"number",min:1,max:10,step:1,unit:"GB"})`
+budget = TextInput("Budget", $budget, @Call("test:settings.budget",{gb:@Event("value")}), {inputType:"number",min:1,max:10,step:1,unit:"GB"})`
   const h = await mount(t, code)
   const input = mustQuery<HTMLInputElement>(h.container, 'input[type="number"]')
   assert.equal(input.min, '1')
@@ -153,7 +153,7 @@ test('机密输入仅向 @Call 提交当前草稿，错误脱敏，编辑后清�
   let attempts = 0
   const h = await mount(t, `root = Card([TextInput("Name", $name), token])
 $name = ""
-token = TextInput("Token", null, @Call("test:settings:save",{token:@Event("value")}), {secret:true})`, {
+token = TextInput("Token", null, @Call("test:settings.save",{token:@Event("value")}), {secret:true})`, {
     onStateChange: state => edits.push(state),
     invoke: async () => {
       if (++attempts < 3) throw new Error('rejected first-value')
@@ -227,10 +227,10 @@ info = TextInput("Read only", "", @Send("info"), {readOnly:true})`)
 
 test('不支持的输入类型和不安全的机密目的地不能生成可操作控件', async (t) => {
   for (const control of [
-    'TextInput("Token", null, @Call("test:settings:save",{}), {inputType:"password"})',
+    'TextInput("Token", null, @Call("test:settings.save",{}), {inputType:"password"})',
     'TextInput("Color", "", @Send("save"), {inputType:"color"})',
     'TextInput("Token", null, @Send(@Event("value")), {secret:true})',
-    'TextInput("Token", $token, @Call("test:settings:save",{}), {secret:true})',
+    'TextInput("Token", $token, @Call("test:settings.save",{}), {secret:true})',
   ]) {
     const h = await mount(t, `root = Card([${control}])${control.includes('$token') ? '\n$token = ""' : ''}`)
     assert.ok(h.container.querySelector('input') === null, control)
@@ -255,7 +255,7 @@ open = Button("Open report", @Open("conversation:27", true), {disabled:!$enabled
   assert.equal(button().disabled, false)
   await dom.actClick(button())
   assert.deepEqual(targets, [{ target: 'conversation:27', options: { split: true } }])
-  await h.render('root = Card([Button("Publish", @Call("test:deploy:publish", {}, "undeclared"))])')
+  await h.render('root = Card([Button("Publish", @Call("test:deploy.publish", {}, "undeclared"))])')
   assert.ok(mustQuery(h.container, '[role="alert"]').textContent.length > 0)
   assert.ok(![...h.container.querySelectorAll('button')].some(el => el.textContent === 'Publish'))
   assert.deepEqual(h.calls, [])
@@ -289,7 +289,7 @@ $other = ""`)
 })
 
 test('retrying a dangerous action requires a fresh confirmation', async t => {
-  const h = await mount(t, 'root = Card([Button("Remove", @Call("test:jobs:remove",{}), {variant:"danger"})])', {
+  const h = await mount(t, 'root = Card([Button("Remove", @Call("test:jobs.remove",{}), {variant:"danger"})])', {
     invoke: async () => { throw new Error('offline') },
   })
   await dom.actClick(buttonByText(h.container, 'Remove'))
@@ -303,7 +303,7 @@ test('numeric submission and pinned input preserve the value type', async t => {
   const states: unknown[] = []
   const h = await mount(t, `root = Card([field, Text("next=" + ($n + 1))])
 $n = 0
-field = TextInput("N",$n,@Call("test:jobs:save",{n:@Event("value")}),{inputType:"number"})`, { onStateChange: s => states.push(s) })
+field = TextInput("N",$n,@Call("test:jobs.save",{n:@Event("value")}),{inputType:"number"})`, { onStateChange: s => states.push(s) })
   await dom.actType(h.container.querySelector('input'), '5')
   await dom.actClick(buttonByText(h.container, 'Submit'))
   assert.match(h.container.textContent, /next=6/)
@@ -312,13 +312,13 @@ field = TextInput("N",$n,@Call("test:jobs:save",{n:@Event("value")}),{inputType:
 
 test('only the receiving schema can authorize a single top-level secret field', async t => {
   const code = (id:string, input:string) => `root = Card([TextInput("Token", null, @Call("${id}",${input}), {secret:true})])`
-  const h = await mount(t, code('core:conversations:send','{text:@Event("value")}'))
+  const h = await mount(t, code('core:conversations.send','{text:@Event("value")}'))
   assert.ok(!h.container.querySelector('input'))
   for (const payload of ['{text:@Event("value")}', '{token:@Event("value"), text:@Event("value")}', '{token:{nested:@Event("value")}}']) {
-    await h.render(code('test:settings:save',payload))
+    await h.render(code('test:settings.save',payload))
     assert.ok(!h.container.querySelector('input'))
   }
-  await h.render(code('test:settings:save','{token:@Event("value")}'))
+  await h.render(code('test:settings.save','{token:@Event("value")}'))
   const field = mustQuery<HTMLInputElement>(h.container, 'input[type="password"]')
   assert.equal(field.value, '')
   await dom.actClick(buttonByText(h.container,'Submit'))
@@ -328,7 +328,7 @@ test('only the receiving schema can authorize a single top-level secret field', 
 
 test('the action schema is checked again immediately before sending a secret', async t => {
   let enabled = true
-  const h = await mount(t, 'root = Card([TextInput("Token", null, @Call("test:settings:save", {token:@Event("value")}), {secret:true})])', {
+  const h = await mount(t, 'root = Card([TextInput("Token", null, @Call("test:settings.save", {token:@Event("value")}), {secret:true})])', {
     host: { getActionManifest: () => enabled ? {
       id: 'save', pluginId: 'test:settings', description: 'Receive a token', outputSchema: {},
       inputSchema: {type:'object',properties:{token:{type:'string','x-helmx':{secret:true}}}},
@@ -343,7 +343,7 @@ test('the action schema is checked again immediately before sending a secret', a
 
 test('a failed secret submission can request a fix without forwarding the draft or remote exception', async t => {
   const code = `root = Card([token])
-token = TextInput("Token", null, @Call("test:settings:save", {token:@Event("value")}), {secret:true})`
+token = TextInput("Token", null, @Call("test:settings.save", {token:@Event("value")}), {secret:true})`
   const h = await mount(t, code, { invoke: async () => { throw new Error('external-error: sensitive-draft') } })
   await dom.actType(h.container.querySelector('input'), 'sensitive-draft')
   await dom.actClick(buttonByText(h.container, 'Submit'))

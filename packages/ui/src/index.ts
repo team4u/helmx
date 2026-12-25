@@ -187,8 +187,8 @@ export {
 export { MarkdownEditorHostProvider, type MarkdownEditorHostProviderProps } from './primitives/MarkdownEditorHostProvider.js'
 export { Field, HelperText, ErrorText, type ErrorTextProps, type FieldLayout, type FieldProps, type HelperTextProps } from './primitives/Field.js'
 export {
-  Card, SelectCard, CardGrid,
-  type CardGridGap, type CardGridMinWidth, type CardGridProps, type CardProps, type CardTone, type CardVariant, type SelectCardProps,
+  Card, CardSurface, SelectCard, CardGrid,
+  type CardGridGap, type CardGridMinWidth, type CardGridProps, type CardProps, type CardSurfaceProps, type CardTone, type CardVariant, type SelectCardProps,
 } from './primitives/Card.js'
 export {
   TriageCard, TriageCardGrid, TriageProjectPill,

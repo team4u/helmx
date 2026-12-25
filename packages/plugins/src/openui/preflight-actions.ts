@@ -1,6 +1,6 @@
 import type { ActionManifest } from '@helmx/protocol/browser'
 import { isReactiveSchema, walkAST, type ASTNode, type Library } from '@openuidev/lang-core'
-import { isSafeStateKey } from './data-contract.js'
+import { ACTION_KEY, ACTION_KEY_HINT, isSafeStateKey } from './data-contract.js'
 import { Rejection } from './diagnostics.js'
 import { secretFields } from './secret.js'
 
@@ -14,6 +14,11 @@ export interface ActionCatalog {
 }
 
 export function checkDestination(name: string, actionId: string, catalog?: ActionCatalog, path = '/', source?: ASTNode) {
+  if (!ACTION_KEY.test(actionId)) {
+    const candidate = actionId.replace(/:([\w-]+)$/, '.$1')
+    const hint = catalog?.getActionManifest(candidate) ? `Use ${candidate} (pluginId.actionId)` : ACTION_KEY_HINT
+    throw new Rejection(path, 'invalid_action', `Invalid action ID ${actionId}. ${hint}`, source, hint)
+  }
   if (!catalog) return
   const manifest = catalog.getActionManifest(actionId)
   if (!manifest && catalog.checkReferences === false) return

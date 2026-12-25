@@ -1,7 +1,7 @@
 /**
  * MarkdownView / CodeBlockView: SDK delegation components for host Markdown capabilities.
  */
-import { CodeBlockBoundary, CodeBlockFailure, CodeBlockPending, CodeBlockSurface } from './ui/CodeBlockCard.js'
+import { CodeBlockBoundary, CodeBlockFailure, CodeBlockPending } from './ui/CodeBlockCard.js'
 import type { ReactNode } from 'react'
 import { usePluginClientHost, type CodeBlockViewProps, type MarkdownViewProps } from './host-port.js'
 
@@ -24,7 +24,6 @@ export function CodeBlockView(props: CodeBlockViewProps): ReactNode {
   return <HostCodeBlock code={props.code} language={props.language} />
 }
 
-CodeBlockView.Surface = CodeBlockSurface
 CodeBlockView.Pending = CodeBlockPending
 CodeBlockView.Failure = CodeBlockFailure
 CodeBlockView.Boundary = CodeBlockBoundary
