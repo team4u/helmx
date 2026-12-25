@@ -4,7 +4,6 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { AskSpec } from '@helmx/protocol'
-import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 import {
   actClick,
@@ -81,6 +80,31 @@ const tabIndexesOf = (els: HTMLButtonElement[]) => els.map((el) => el.tabIndex)
 describe('ask-dock', () => {
   afterEach(() => { mounted?.unmount(); mounted = undefined; fetchStub?.restore(); fetchStub = undefined; document.body.innerHTML = '' })
 
+  test('a request link selects the specified card once, preserving other answers and rejecting stale or misdirected links', async () => {
+    const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+    const store = makeStore({ pendingAsks: [ask('child', 11), ask('parent', 1)] })
+    const host = createPluginClientHostPort(store)
+    await renderAskDock(store, 1)
+    const title = () => activeCard().querySelector('.ask-dock-title')?.textContent
+    assert.equal(title(), '审批 child')
+    await actType(activeCard().querySelector<HTMLInputElement>('input.input'), 'keep this')
+    await act(async () => host.openTarget('conversation:1', { askId: 'parent' }))
+    assert.equal(title(), '审批 parent')
+    assert.ok(!store.getNavSlice().requestedAsk)
+    await actClick(tabs()[0])
+    assert.equal(activeCard().querySelector<HTMLInputElement>('input.input')?.value, 'keep this')
+    await act(async () => host.openTarget('conversation:1', { askId: 'parent' }))
+    assert.equal(title(), '审批 parent')
+    await act(async () => host.openTarget('conversation:11', { askId: 'parent' }))
+    assert.equal(title(), '审批 parent')
+    assert.match(store.getNotices().at(-1)!.title, /no longer pending/)
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [ask('child', 11)] })))
+    await act(async () => host.openTarget('conversation:1', { askId: 'parent' }))
+    assert.ok(!store.getNavSlice().requestedAsk)
+    assert.equal(title(), '审批 child')
+    assert.equal(posts().length, 0)
+  })
+
   test('descendant aggregation, source badges & drawer open, CAS answer/cancel, instance-unique labels, live removal & minimalist header', async () => {
     installFetch()
     const store = makeStore()
@@ -156,7 +180,7 @@ describe('ask-dock', () => {
         act(() => (document.activeElement as HTMLElement).blur())
         await tabKey(document.body, '2')
         assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
-          ['false', 'false'], ['false', 'false'], ['false', 'true'],
+          ['false', 'true'], ['false', 'true'], ['false', 'true'],
         ])
         unbind()
         const unbindNext = bindPaneShortcutScope(store, { id: 'group:ask', target, close: () => {} })
@@ -164,7 +188,7 @@ describe('ask-dock', () => {
           act(() => (document.activeElement as HTMLElement).blur())
           await tabKey(document.body, '1')
           assert.deepEqual(cards().map((form) => checkedOf(radiosIn(form))), [
-            ['false', 'false'], ['true', 'false'], ['false', 'true'],
+            ['true', 'false'], ['true', 'false'], ['true', 'false'],
           ])
         } finally {
           unbindNext()
@@ -191,14 +215,8 @@ describe('ask-dock', () => {
       ],
       createdAt: 300,
     })
-    let committedLocale: HelmxLocale = 'zh-CN'
-    function Harness(): React.JSX.Element {
-      const [locale, setLocale] = React.useState<HelmxLocale>('zh-CN')
-      committedLocale = locale
-      const store = React.useMemo(() => makeStore({ locale, setLocale, pendingAsks: [bilingualAsk, ask('ask-child', 11, 42)] }), [locale])
-      return e(TestStoreProvider, { value: store }, e(AskDock, { conversationId: 1 }), e('button', { type: 'button', onClick: () => setLocale(locale === 'zh-CN' ? 'en' : 'zh-CN') }, 'toggle-locale'))
-    }
-    await withMountedRoot(e(Harness), async ({ host }) => {
+    const localeStore = makeStore({ locale: 'zh-CN', pendingAsks: [bilingualAsk, ask('ask-child', 11, 42)] })
+    await withMountedRoot(e(TestStoreProvider, { value: localeStore }, e(AskDock, { conversationId: 1 })), async ({ host }) => {
       assert.equal(host.querySelector('.ask-dock-title')?.textContent, '计划审批 v1：Refactor Auth')
       assert.equal(host.querySelector('.ask-dock-desc')?.textContent, '中文方案摘要')
       assert.ok(sourceButtons().some((b) => b.textContent === '来自 #11'))
@@ -206,8 +224,8 @@ describe('ask-dock', () => {
       assert.equal(host.querySelector<HTMLInputElement>('input.input')?.placeholder, '补充意见（可选）')
       assert.ok(buttonByText(host, '批准并保留当前上下文'))
       await actType(host.querySelector<HTMLInputElement>('input.input'), 'Keep the metrics')
-      await actClick(buttonByText(host, /^toggle-locale$/))
-      assert.deepEqual([committedLocale, host.querySelector('.ask-dock-title')?.textContent, host.querySelector('.ask-dock-desc')?.textContent, host.querySelector<HTMLInputElement>('input.input')?.placeholder], [
+      await act(async () => localeStore.setLocale('en'))
+      assert.deepEqual([localeStore.getLocale(), host.querySelector('.ask-dock-title')?.textContent, host.querySelector('.ask-dock-desc')?.textContent, host.querySelector<HTMLInputElement>('input.input')?.placeholder], [
         'en', 'Plan Approval v1: Refactor Auth', 'English summary', 'Feedback (optional)',
       ])
       await actClick(buttonByText(host, 'Approve & keep current context'))

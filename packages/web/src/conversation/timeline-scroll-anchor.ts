@@ -15,25 +15,44 @@ function findAnchor(scroller: HTMLElement, selector: string, key: 'entryId' | 't
   return undefined
 }
 
-export function captureTimelineScrollAnchor(scroller: HTMLElement): TimelineScrollAnchor | undefined {
+function visibleEntry(scroller: HTMLElement) {
   const v = scroller.getBoundingClientRect()
   const x = v.left + v.width / 2
   for (const y of [v.top + Math.min(48, v.height / 4), v.top + v.height / 2, v.bottom - Math.min(24, v.height / 8)]) {
     const hit = scroller.ownerDocument.elementFromPoint?.(x, y)
-    const row = hit instanceof HTMLElement ? hit.closest<HTMLElement>('[data-entry-id]') : null
-    if (row !== null && scroller.contains(row)) {
-      const rect = row.getBoundingClientRect()
-      const { entryId, turnTailId } = row.dataset
-      return {
-        element: row,
-        top: rect.top,
-        bottom: rect.bottom,
-        ...(entryId !== undefined ? { entryId } : {}),
-        ...(turnTailId !== undefined ? { turnTailId } : {}),
-      }
-    }
+    if (!(hit instanceof HTMLElement)) continue
+    const row = hit.closest<HTMLElement>('[data-entry-id]')
+    if (row && scroller.contains(row)) return { row, hit, viewportTop: v.top }
   }
-  return undefined
+}
+
+export function captureTimelineScrollAnchor(scroller: HTMLElement): TimelineScrollAnchor | undefined {
+  const entry = visibleEntry(scroller)
+  if (!entry) return
+  const { row } = entry
+  const { top, bottom } = row.getBoundingClientRect()
+  const { entryId, turnTailId } = row.dataset
+  return { element: row, top, bottom, entryId, turnTailId }
+}
+
+export function captureReflowAnchor(scroller: HTMLElement) {
+  const entry = visibleEntry(scroller)
+  if (!entry) return
+  const { row, hit, viewportTop } = entry
+  const block = hit.closest<HTMLElement>('p, li, pre, tr, h1, h2, h3, h4, h5, h6')
+  const element = block && row.contains(block) ? block : row
+  const { height, top } = element.getBoundingClientRect()
+  return { element, offset: top - viewportTop, height }
+}
+
+export function restoreReflowAnchor(scroller: HTMLElement, anchor: ReturnType<typeof captureReflowAnchor>) {
+  if (!anchor || !scroller.contains(anchor.element)) return
+  const rect = anchor.element.getBoundingClientRect()
+  // Preserve a paragraph's top, or relative progress inside a block longer than the viewport.
+  const offset = anchor.height > 0 && (anchor.offset < -scroller.clientHeight / 2 || -anchor.offset >= rect.height)
+    ? anchor.offset * rect.height / anchor.height : anchor.offset
+  const delta = rect.top - scroller.getBoundingClientRect().top - Math.min(scroller.clientHeight - 1, Math.max(1 - rect.height, offset))
+  if (Math.abs(delta) > 1) scroller.scrollTop += delta
 }
 
 export function restoreTimelineScrollAnchor(scroller: HTMLElement, anchor: TimelineScrollAnchor | undefined): void {

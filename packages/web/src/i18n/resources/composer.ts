@@ -274,6 +274,7 @@ export const composerMessages = defineMessages({
   'composer.ask.modelKeepCurrent': ['Keep current model', '沿用当前模型'],
   'composer.ask.modelResetTitle': ['Clear override and keep the conversation model', '清除覆盖并沿用会话当前模型'],
   'composer.ask.conflictLockedHint': ['Prompt state changed or was handled elsewhere; cancel or refresh before retrying.', '审批状态已变更或在别处处理，请取消或刷新后再试。'],
+  'composer.ask.unavailable': ['This request is no longer pending.', '这项请求已不在待处理列表中。'],
   'composer.ask.supersededNotice': ['The request expired before your answer was submitted.', '请求已失效，本次答复未生效。'],
   'composer.ask.tabsLabel': ['Pending requests', '待处理请求'],
   'composer.ask.tabPosition': ['Request {index} of {total}', '请求 {index}/{total}'],

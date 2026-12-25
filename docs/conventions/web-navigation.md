@@ -105,6 +105,8 @@ flowchart LR
 
 ---
 
+插件通过 `openScreen`、`openSplitScreen` 或 `useConversationLink()` 打开请求来源会话时，可以在第二个参数传 `{ askId }`。宿主核对请求仍属于该会话且待处理，选中对应的 AskDock 卡片一次。请求标识只用于这次定位，不进入 Hash 或浏览历史。用户在卡片里选择并提交答复。
+
 ## 4. 历史栈策略（Push vs Replace）与对称返回
 
 | 导航动作 | 历史栈策略 | 设计原因 |

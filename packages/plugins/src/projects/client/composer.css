@@ -4,6 +4,7 @@
 .project-title-trigger svg { color: var(--fg-muted); }
 .project-title-trigger[aria-expanded="true"] { background: var(--bg-muted); }
 .project-title-trigger .project-attention-count { flex-shrink: 0; color: var(--warn); font-size: var(--control-font-xs); }
+.project-attention-reason { white-space: normal; overflow-wrap: anywhere; }
 .project-navigation-list { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 860px) {
   .project-navigation-list .popover-item { min-height: 40px; }

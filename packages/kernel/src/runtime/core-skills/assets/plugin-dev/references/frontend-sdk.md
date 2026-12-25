@@ -173,7 +173,7 @@ Strictly disjoint from `@helmx/ui`; carries plugin runtime hooks, host-port subs
 
 - `TreeSelect` takes `aria-label`, `nodes`, `getId`, `value` and `onChange`. Give branches stable IDs and leaves values. Set `selectionMode="nodes"` and provide branch values to select a branch as one item, including empty branches. Mark nodes `included` when a selected ancestor is outside the rendered tree. With `multiple`, pass a matching subtree and `filterKey` to toggle matches while retaining all selections in `value`.
 - Embed `builtin:notes/picker` with `PluginSlot` in single-slot mode. Pass `value`, `onChange`, `multiple` and `onValidityChange` in `slotProps`. Pass `includeScopes: true` to allow vault and folder selections alongside note references. Check validity before saving.
-- `GroupComposer` shares scoped standby drafts. `GroupActivity` gives overview counts to its children by `directoryDoc` and `groupId`.
+- `GroupComposer` shares scoped standby drafts. `GroupActivity` gives `directoryDoc`/`groupId` counts and `attentionLimit` root/target pairs. Pass `{ askId }` to `openScreen` or `openSplitScreen` to select a pending request in its conversation.
 - `usePluginQuery(actionId, input, { revision, delay, enabled, retainData })` supports repeatable reads. Set `retainData` to keep the same result visible while disabled or on refresh errors. Gate edits on `result.ready`. Pass the result to `<PluginQueryState query={result} />` for loading, errors and retry.
 
 ### Action feedback

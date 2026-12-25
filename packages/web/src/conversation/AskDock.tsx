@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AskSpec } from '@helmx/protocol/browser'
 import { resolveLocalizedText, Stack, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversations, usePendingAsks } from '../lib/store-context.js'
+import { useConversations, useHelmxExternalStore, useHelmxSelector, usePendingAsks } from '../lib/store-context.js'
 import { AskCard } from './ask-dock/AskCard.js'
 import { resolveActiveAskId, selectAskDockPendingAsks } from './ask-dock-model.js'
 
@@ -23,12 +23,24 @@ function AskDockActive({
   const conversations = useConversations()
   const pending = useMemo(() => selectAskDockPendingAsks(pendingAsks, conversations, conversationId), [pendingAsks, conversations, conversationId])
   const pendingKey = useMemo(() => pending.map((a) => a.id).join('\n'), [pending])
-  const [activeId, setActiveId] = useState<string | null>(null)
+  const store = useHelmxExternalStore()
+  const requested = useHelmxSelector(s => shortcutActive && s.nav.requestedAsk?.conversationId === conversationId ? s.nav.requestedAsk : undefined)
+  const [selected, setActiveId] = useState<string | null>(null)
+  const activeId = requested?.id ?? selected
   const activeIdRef = useRef(activeId); activeIdRef.current = activeId
   const pendingRef = useRef(pending); pendingRef.current = pending
   // A changed request set (new arrival, answer or cancel) always re-opens the folded card: fresh input needs attention.
   const [collapsed, setCollapsed] = useState(false)
   useEffect(() => { setCollapsed(false) }, [pendingKey])
+  // A parent also displays descendant requests. An explicit jump must win over the default tab and a previous selection.
+  useLayoutEffect(() => {
+    if (!requested || store?.getNavSlice().requestedAsk !== requested) return
+    if (pending.some(a => a.id === requested.id && a.conversationId === conversationId)) {
+      setActiveId(requested.id)
+      setCollapsed(false)
+    }
+    store.patchNav({ requestedAsk: undefined })
+  }, [requested, store, pending, conversationId])
   // When the last sibling request settles while focus sits on the tab strip, the strip unmounts and the browser drops focus to
   // <body>; hand focus to the remaining card instead (external focus is left alone).
   const stripFocusedRef = useRef(false)

@@ -61,7 +61,7 @@ function fixture(t: TestContext) {
     },
   }
   async function boot(withScope = true) {
-    let revision = 0
+    const revisions: string[] = []
     let coordination!: Coordination
     let ledger!: ReturnType<typeof createLedger>
     const h = await openPluginHostHarness(t, {
@@ -106,7 +106,7 @@ function fixture(t: TestContext) {
           } }, {
             get: id => tracking.get(id), refresh() {},
             async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-          }, ledger, () => { revision++ })
+          }, ledger, ids => { revisions.push(...(Array.isArray(ids) ? ids : [ids])) })
         },
       }],
     })
@@ -115,7 +115,7 @@ function fixture(t: TestContext) {
     await h.host.reconcile()
     const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, action, input, { conversationId })
     return {
-      ...h, coordination, blockedScopes: ledger.blockedScopes, revision: () => revision,
+      ...h, coordination, blockedScopes: ledger.blockedScopes, revision: () => revisions.length, revisions,
       dispatch: (input: object = request, id = 1) => invoke('dispatch', input, id) as Promise<DispatchIdentity>,
       report: (dispatchId: string, summary: string, extra: object = {}, id = 2) => invoke('report', { dispatchId, kind: 'result', summary, ...extra }, id) as Promise<ReportOutput>,
       list: (extra: object = {}) => invoke('dispatches', extra) as Promise<DispatchList>,
@@ -286,6 +286,32 @@ test('a settled turn is not a final result. A main receiving its own explicit re
   assert.equal(task.reports.length, 1)
   assert.equal(task.reports[0]?.delivery, 'stored')
   assert.equal(task.reports[0]?.summary, 'finished')
+})
+
+test('retry after lost admission invalidates the exact dispatch once, and completion remains distinct from a result', async t => {
+  const f = fixture(t), h = await f.boot()
+  f.members.clear()
+  f.options.after = async () => { f.options.failLookup = true; throw new Error('lost response') }
+  await assert.rejects(h.dispatch(), /lookup failed/)
+  f.options.failLookup = false
+  const before = h.revision()
+  const { dispatchId } = await h.dispatch()
+  const [task] = (await h.list({ dispatchId })).dispatches
+  assert.equal(task?.submissionId, 1)
+  assert.equal(task?.independent, true)
+  assert.deepEqual(h.revisions.slice(before), [dispatchId])
+  await h.dispatch()
+  assert.deepEqual(h.revisions.slice(before), [dispatchId])
+  assert.equal(f.sent.length, 1)
+  const { requestId, meta } = f.sent[0]!.opts
+  await h.host.runHook('turn_settled', {
+    conversation: h.conversations.get(2)!, outcome: 'completed', settledAt: 9,
+    inputs: [{ id: requestId, origin: 'agent', text: request.text, meta, createdAt: 1 }],
+  })
+  const completed = (await h.list({ dispatchId })).dispatches[0]!
+  assert.equal(completed.turnEnded, true)
+  assert.equal(completed.status, 'pending')
+  assert.equal(completed.reports.length, 0)
 })
 
 test('ambiguous dispatch and report admissions are reconciled against the original submission, even after the main changes', async t => {
@@ -510,6 +536,7 @@ test('显式跨范围委托仅投递文本和必要身份，回原会话，范�
   assert.equal(h.coordination.latest(5)?.summary, 'ready')
   assert.equal((await h.list({ sourceConversationId: 1 })).total, 2)
   assert.equal((await h.list({ targetConversationId: 5 })).dispatches[0]?.route, 'source')
+  assert.equal((await h.list(direct)).dispatches[0]?.independent, undefined)
   assert.equal((await h.list({ scope })).dispatches[0]?.dispatchId, scoped.dispatchId)
   for (const filter of [{ scope: { ...scope, pluginId: 'other' } }, { scope: { ...scope, id: 'other' } },
     { scope, targetConversationId: 5 }, { scope, dispatchId: direct.dispatchId }, { sourceConversationId: 3 }]) {
@@ -851,4 +878,38 @@ test('pending delivery diagnostics and history removal publish revisions only fo
   await h.deleted(1)
   assert.equal((await h.list()).total, 0)
   assert.equal(h.revision(), delivered + 1)
+})
+
+test('自动提问解除只更新对应委托，重放保留历史，不恢复过期阻塞或覆盖手动阻塞', async t => {
+  const f = fixture(t), h = await f.boot(false)
+  const first = await h.dispatch()
+  const second = await h.dispatch({ ...request, requestId: 'other' })
+  const completedKey = `2/${f.sent[0]!.opts.requestId}`
+  f.submissions.set(completedKey, { ...f.submissions.get(completedKey)!, status: 'done' })
+  await h.report(first.dispatchId, 'Manual blocker', { kind: 'blocked' })
+  await h.upsert(2, { status: 'blocked', pendingAskCount: 1, pendingAskSince: 5 })
+  const blocked = (await h.list(second)).dispatches[0]!
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.independent, undefined)
+  assert.equal(blocked.reports[0]!.automaticAsk, true)
+  assert.ok(!('askKey' in blocked.reports[0]!))
+  assert.equal(f.sent.length, 4)
+  await h.host.dispose()
+  const replay = await f.boot(false)
+  const before = replay.revision()
+  await replay.upsert(2, { status: 'working', pendingAskCount: 0, pendingAskSince: undefined })
+  await replay.upsert(2, { status: 'done' })
+  assert.deepEqual(replay.revisions.slice(before), [second.dispatchId])
+  const released = (await replay.list(second)).dispatches[0]!
+  assert.equal(released.status, 'pending')
+  assert.deepEqual(released.reports, blocked.reports)
+  assert.equal((await replay.list(first)).dispatches[0]!.status, 'blocked')
+  assert.equal(replay.coordination.latest(2)?.summary, 'Manual blocker')
+  assert.ok(replay.coordination.instruction(2)?.includes(`${second.dispatchId} (pending)`))
+  assert.deepEqual(await replay.dispatch({ ...request, requestId: 'other' }), second)
+  assert.equal(f.sent.length, 4)
+  await replay.host.dispose()
+  const restarted = await f.boot(false)
+  assert.deepEqual((await restarted.list(second)).dispatches[0], released)
+  assert.equal(f.sent.length, 4)
 })

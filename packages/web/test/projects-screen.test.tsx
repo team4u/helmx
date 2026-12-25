@@ -13,7 +13,7 @@ import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { makeTestStore } from './helpers/store.js'
-import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
@@ -151,6 +151,9 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         default: throw new Error(`Unexpected action ${action}`)
       }
     } })
+  const approvals = [makeAsk({ conversationId: 9, title: 'Approval required' })]
+  const otherAsks = h.port.getConversationPendingAsks
+  h.port.getConversationPendingAsks = id => id === 9 ? approvals : otherAsks(id)
   h.port.groupComposer = ({ draftScope }) => <div data-group-composer={`${draftScope.pluginId}/${draftScope.id}`} />
   h.ctx.openAgentStandby = (profileId, opts) => standby.push({ profileId, opts })
   h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
@@ -993,6 +996,26 @@ test('workbench shows shared resources and compares anchored history results onl
   })
 })
 
+test('workbench previews the real request, checks comparison availability on click and uses primary navigation when comparison is unavailable', async () => {
+  const h = setup()
+  let canCompare = true
+  h.port.workbenchNavigation = () => ({ getSnapshot: () => ({ active: true, canCompare, toggle() {}, openIfEmpty: () => false }), subscribe: () => () => {} })
+  h.port.groupActivity = ({ children, attentionLimit }) => {
+    assert.equal(attentionLimit, 3)
+    return children({ needsAttention: 1, running: 0, attention: [{ root: review, target: makeConversation(9, { pendingAskCount: 1 }), tracked: false }] })
+  }
+  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+    assert.match(container.textContent!, /Check testsApproval required/)
+    assert.ok(!h.last('activity'))
+    await click('Review approval')
+    assert.deepEqual(h.logs.splitScreens, ['conversation:9'])
+    canCompare = false
+    await click(/Check testsApproval required/)
+    assert.deepEqual(h.logs.screens, ['conversation:9'])
+    assert.deepEqual(h.logs.splitScreens, ['conversation:9'])
+  })
+})
+
 test('workbench links an unassigned conversation and keeps settings, linking and management in the project menu', async () => {
   const h = setup('zh-CN')
   h.state.assigned = false
@@ -1070,7 +1093,6 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
 
 test('pending preview shows the actual question, progress and report of attention items without promoting tool errors', async () => {
   const h = setup()
-  const { makeAsk } = await import('./helpers/fixtures.js')
   const questions = [makeAsk({ conversationId: 9, kind: 'question', title: 'Clarifying Questions',
     inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Which branch should we merge?' } } } })]
   const getAsks = h.port.getConversationPendingAsks

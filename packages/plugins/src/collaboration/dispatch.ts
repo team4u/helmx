@@ -18,7 +18,7 @@ const guidance = 'Report obstacles as blocked and the verified final outcome as 
 const conflict = () => new HelmxError('request_id_conflict', 'That requestId already identifies a different operation', 409)
 const scopeChanged = () => new HelmxError('dispatch_scope_changed', 'Scope changed during dispatch. Review the target and start a new request.', 409)
 
-export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowUps, ledger: ReturnType<typeof createLedger>, changed: () => void): Coordination {
+export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowUps, ledger: ReturnType<typeof createLedger>, changed: (dispatchId: string | string[]) => void): Coordination {
   const { host } = ctx
   const tasks = () => [...ledger.records.values()]
   const outstanding = (id: number) => [...ledger.byTarget.get(id) ?? []].filter(active)
@@ -64,6 +64,16 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   }
 
   const queued = new Set<Dispatch>()
+  const asking = new Set<Dispatch>()
+  function visibleStatus(task: Dispatch) {
+    const last = task.reports.at(-1)
+    return active(task) && last?.askKey && !currentBlocker(task, last) ? 'pending' : status(task)
+  }
+  async function removeIf(predicate: (task: Dispatch) => boolean) {
+    const removed = await ledger.removeIf(predicate)
+    if (removed.length) changed(removed)
+  }
+
   const environment = (c: ConversationSummary) => ({ profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd })
   function verifyEnvironment(task: Dispatch, c: ConversationSummary) {
     const expected = task.environment
@@ -89,12 +99,13 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (sub?.status === 'queued') {
       await host.invokeAction('core:conversations', 'withdraw', { conversationId: task.targetConversationId, submissionId: sub.id })
     }
+    asking.delete(task)
     task.state = 'closed'
     queued.delete(task)
     await ledger.save(task)
     await track(task)
     await drain(task)
-    changed()
+    changed(task.dispatchId)
   }
 
   async function confirm(task: Dispatch) {
@@ -105,8 +116,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const others = outstanding(task.targetConversationId)
     task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
+    task.submissionId = submission.id
+    if (submission.status === 'done') task.turnEnded = true
     delete task.error
     await ledger.save(task)
+    changed(task.dispatchId)
     await track(task, true)
     return true
   }
@@ -138,7 +152,10 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (origin?.archived || targetScope?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
     if (previous?.state === 'preparing' && provider && shared && !targetScope) await provider.impl.attach(shared.id, previous.targetConversationId)
     if (existing && requested === undefined && provider?.impl.resolve(existing.id)?.id !== shared?.id) throw scopeChanged()
+    // A disabled directory may still own both conversations. Only an active provider can rule that out.
+    const independent = !!provider && !origin && !targetScope
     const draft: Draft = {
+      ...(independent && { independent: true }),
       ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId, route: shared?.mainConversationId === source.id ? 'main' : 'source',
       createdAt: Date.now(), text: host.redact(input.text), state: 'preparing',
     }
@@ -146,6 +163,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       ...draft, environment: { profileId: init.profileId!, nodeId: init.nodeId!, cwd: init.cwd! },
     }, init), context.signal)
     const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: environment(peer), reports: [] }
+    if (!independent) delete task.independent
     if (!existing) {
       await ledger.save(task)
       if (provider && shared) await provider.impl.attach(shared.id, peer.id)
@@ -186,7 +204,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         await ledger.save(task)
       }
       throw error
-    } finally { changed() }
+    } finally { if (task.state === 'failed' || task.state === 'sending') changed(task.dispatchId) }
     return identity(task)
   }
 
@@ -236,7 +254,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       delete report.attemptedConversationId
     }
     await ledger.saveReport(task, report)
-    if (report.delivery !== 'pending' || report.error !== previousError) changed()
+    if (report.delivery !== 'pending' || report.error !== previousError) changed(task.dispatchId)
   }
 
   function currentBlocker(task: Dispatch, report: Report) {
@@ -251,7 +269,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       await deliver(task, report)
       if (report.delivery === 'pending') return
     }
-    if (orphaned(task) && await ledger.removeIf(t => t === task)) changed()
+    if (orphaned(task)) await removeIf(t => t === task)
   }
 
   function orphaned(task: Dispatch) {
@@ -277,8 +295,10 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
       }
       await ledger.saveReport(task, report)
+      if (askKey) asking.add(task)
+      else asking.delete(task)
       await track(task)
-      changed()
+      changed(task.dispatchId)
     }
     await drain(task)
     return reportView(report)
@@ -351,15 +371,24 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         : b.createdAt - a.createdAt)
       return { total: matches.length, dispatches: matches.slice(offset, offset + limit).map(task => {
         const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, reports, ...view } = task
-        const history = (results ? reports.slice(-1) : reports).map(reportHistory)
+        const history = (results ? reports.slice(-1) : reports).map(report => ({
+          ...reportHistory(report), ...(report.askKey && { automaticAsk: true as const }),
+        }))
         if (preview) {
           view.text = compactOneLine(view.text, 100) ?? ''
           for (const report of history) report.summary = compactOneLine(report.summary, 180) ?? ''
         }
-        return { ...view, status: status(task), reports: history }
+        return { ...view, status: visibleStatus(task), reports: history }
       }) }
     },
   })
+
+  async function markTurnEnded(task: Dispatch) {
+    if (task.turnEnded) return
+    task.turnEnded = true
+    await ledger.save(task)
+    changed(task.dispatchId)
+  }
 
   // A completed turn can be just a progress update. Only the assignee can declare a result.
   async function settle({ conversation, inputs, outcome }: TurnSettledPayload) {
@@ -367,7 +396,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (input.origin !== 'agent' || input.meta?.['renderer'] !== 'collaboration:dispatch') continue
       const id = input.meta['dispatchId']
       const task = typeof id === 'string' && ledger.records.get(id)
-      if (!task || !active(task) || task.targetConversationId !== conversation.id || task.reports.length || input.id !== submissionKey(task)) continue
+      if (!task || !active(task) || task.targetConversationId !== conversation.id || input.id !== submissionKey(task)) continue
+      if (outcome === 'completed') { await markTurnEnded(task); continue }
+      if (task.reports.length) continue
       // A turn may contain other inputs. Only explicit reports can cite private text and evidence.
       await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: `Turn ${outcome}` }, 'interrupted')
     }
@@ -379,13 +410,17 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (!target) return
     const submission = await host.getConversationSubmission(target.id, submissionKey(task))
     if (submission?.unplaced) { await closeTask(task); return }
+    if (submission?.status === 'done') await markTurnEnded(task)
     if (submission?.status === 'queued') queued.add(task)
     else queued.delete(task)
     const waiting = target.pendingAskCount > 0 && submission?.status === 'placed'
     const failed = (recovering || target.status === 'error') && submission?.status === 'unanswered' && !task.reports.length
     if (!waiting && !failed) return
     const requestId = waiting ? keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq) : 'interrupted'
-    if (task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) return
+    if (task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) {
+      if (waiting && task.reports.at(-1)?.askKey === requestId) asking.add(task)
+      return
+    }
     const summary = waiting ? `Conversation #${target.id} is waiting for an answer.`
       : `Dispatch to #${target.id} was interrupted without an answer.`
     await record(task, {
@@ -424,7 +459,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     })
   }
   ctx.hook.onTurnSettled(payload => {
-    if (payload.outcome !== 'completed' && payload.inputs.some(input => input.meta?.['renderer'] === 'collaboration:dispatch')) return background(() => settle(payload))
+    if (payload.inputs.some(input => input.meta?.['renderer'] === 'collaboration:dispatch')) return background(() => settle(payload))
   })
   const unsub: Array<() => void> = []
   ctx.service({
@@ -433,6 +468,12 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       running = true
       unsub.push(host.onEvent('conversation.upsert', ({ conversation }) => {
         const { id, pendingAskCount, status } = conversation
+        if (asking.size) for (const task of ledger.byTarget.get(id) ?? []) {
+          if (asking.has(task) && visibleStatus(task) !== 'blocked') {
+            asking.delete(task)
+            changed(task.dispatchId)
+          }
+        }
         if ((pendingAskCount || status === 'error' || queued.size) && outstanding(id).length) return background(async () => {
           for (const task of outstanding(id)) await checkBlocker(task)
           if (!pendingAskCount) for (const task of ledger.outbox) if (recipient(task) === id) await drain(task)
@@ -464,6 +505,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       for (const off of unsub.splice(0)) off()
       await Promise.all(live)
       queued.clear()
+      asking.clear()
     },
   })
 
@@ -483,7 +525,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       assertRunning()
       const open = outstanding(id)
       if (!open.length) return undefined
-      return `Pending dispatches: ${open.map(t => `${t.dispatchId} (${status(t)})`).join(', ')}. ${guidance}`
+      return `Pending dispatches: ${open.map(t => `${t.dispatchId} (${visibleStatus(t)})`).join(', ')}. ${guidance}`
     },
     latest(id, scope) {
       assertRunning()
@@ -511,11 +553,12 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     for (const task of tasks()) {
       if (task.targetConversationId === id) {
         queued.delete(task)
+        asking.delete(task)
         if (ledger.outbox.has(task)) await drain(task)
       }
       if (task.route === 'source' && task.sourceConversationId === id) await handleMissingSource(task)
     }
-    if (await ledger.removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))) changed()
+    await removeIf(t => (t.targetConversationId === id || t.sourceConversationId === id) && orphaned(t))
   }
 
   async function reconcile() {
@@ -536,9 +579,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
       if (task.state !== 'pending' && !await confirm(task)) {
         // Missing evidence is not authorization to dispatch again after a restart.
+        const failed = task.state === 'failed' && !!task.error
         task.state = 'failed'
         task.error ??= 'No recorded submission. Retry the original request explicitly.'
         await ledger.save(task)
+        if (!failed) changed(task.dispatchId)
         continue
       }
       if (active(task) && leftScope(task)) {
@@ -549,6 +594,6 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (active(task)) await checkBlocker(task, true)
       if (ledger.outbox.has(task)) await drain(task)
     }
-    if (await ledger.removeIf(orphaned)) changed()
+    await removeIf(orphaned)
   }
 }

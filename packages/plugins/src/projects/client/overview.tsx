@@ -1,14 +1,14 @@
 import { useCallback, useRef, useState } from 'react'
-import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ConversationSummary, OpenScreenOptions, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  GroupActivity, PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
+  PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
-import { ProjectHistory, ProjectResults } from './activity.tsx'
+import { ProjectHistory, ProjectProgress } from './activity.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
@@ -53,7 +53,7 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
   const search = t('Search project history', '搜索项目历史')
   const q = query?.trim()
   const archived = project.archivedAt !== undefined
-  const openConversation = (target: string) => { onNavigate?.(); link(target) }
+  const openConversation = (target: string, options?: OpenScreenOptions) => { onNavigate?.(); link(target, options) }
   const closeSearch = () => { setQuery(undefined); searchButton.current?.focus() }
   return <>
     <PaneToolbar label={t('Project overview', '项目总览')} density="compact"
@@ -88,17 +88,7 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
       }} />}
     {q ? <ProjectHistory key={q} projectId={project.id} q={q} revision={revision} openConversation={openConversation} />
       : <>
-        <Stack direction="horizontal" gap="xs" align="center" wrap>
-          <GroupActivity groupId={project.id} directoryDoc="directory">{counts => counts && <>
-            <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(project.id, 'needs_attention'))}>
-              {t('Needs attention', '需处理')} <span className="tabular-nums">{counts.needsAttention}</span>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(project.id, 'running'))}>
-              {t('Running', '进行中')} <span className="tabular-nums">{counts.running}</span>
-            </Button>
-          </>}</GroupActivity>
-          <ProjectResults projectId={project.id} jump={openConversation} />
-        </Stack>
+        <ProjectProgress project={project} open={open} jump={openConversation} />
         <ProjectQuickResources project={project} onNavigate={onNavigate} />
       </>}
   </>

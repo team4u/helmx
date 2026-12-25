@@ -156,10 +156,19 @@ export interface GroupComposerPurpose {
   onSendingChange?(sending: boolean): void
 }
 
+export interface GroupAttentionItem {
+  root: ConversationSummary
+  target: ConversationSummary
+  /** A tracking provider also reports an unresolved issue for this root in this group. */
+  tracked: boolean
+}
+
 export interface GroupActivityProps {
   groupId: string
   directoryDoc: string
-  children: (counts: { needsAttention: number; running: number } | undefined) => ReactNode
+  /** Omit for counts only. Each root contributes at most one actionable conversation. */
+  attentionLimit?: number
+  children: (counts: { needsAttention: number; running: number; attention: readonly GroupAttentionItem[] } | undefined) => ReactNode
 }
 
 export interface PluginClientRenderPort {

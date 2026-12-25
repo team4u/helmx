@@ -4,8 +4,10 @@
  */
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
+import { useStore } from 'zustand'
 import type { AskAnswers, AskKind, AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import { schemaFormErrorsFrom } from '@helmx/protocol/browser'
+import type { AskDrafts } from './ask-dock/ask-drafts.js'
 import type { AskDisplayField, AskDisplaySpec } from './ask-dock/schema-model.js'
 import { ApiClientError, coreRpc } from '../lib/api.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
@@ -287,57 +289,42 @@ export interface AskCardSubmission {
   error: string | null; fieldErrors: Record<string, string>; submitAnswers: (payload: AskAnswers, decision?: string) => Promise<void>; cancel: () => Promise<void>
 }
 
-export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded }: {
-  ask: AskSpec; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void; onSuperseded?: () => void
+export function useAskCardSubmission({ ask, drafts, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded }: {
+  ask: AskSpec; drafts: AskDrafts; formRef: React.RefObject<HTMLFormElement | null>; hasNextPendingAsk: boolean; onFocusReturn?: () => void; onSuperseded?: () => void
 }): AskCardSubmission {
   const externalStore = useContext(HelmxExternalStoreContext)
   const paneId = useContext(PaneShortcutContext)
-  const mountedRef = useRef(true)
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
-  const [submitting, setSubmitting] = useState<AskSubmitting>(null)
-  const submittingRef = useRef<AskSubmitting>(submitting); submittingRef.current = submitting
-  const [error, setError] = useState<string | null>(null)
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [conflictLock, setConflictLock] = useState<{ askId: string; expectedStateSeq: number | undefined } | null>(null)
-  const askSnapRef = useRef({ askId: ask.id, expectedStateSeq: ask.expectedStateSeq })
-  askSnapRef.current = { askId: ask.id, expectedStateSeq: ask.expectedStateSeq }
-  const submitLocked = conflictLock !== null && conflictLock.askId === ask.id && conflictLock.expectedStateSeq === ask.expectedStateSeq
+  const draft = drafts.get(ask)
+  const { submitting, locked: submitLocked, error, fieldErrors } = useStore(draft)
+  const submittingRef = useRef(submitting); submittingRef.current = submitting
   const submitLockedRef = useRef(submitLocked); submitLockedRef.current = submitLocked
 
-  const runRequest = useCallback(async (kind: Exclude<AskSubmitting, null>, req: () => Promise<unknown>, meta?: { askId: string; expectedStateSeq: number | undefined }): Promise<void> => {
-    if (submittingRef.current !== null) return
+  const runRequest = useCallback(async (kind: Exclude<AskSubmitting, null>, req: () => Promise<unknown>): Promise<void> => {
+    const current = draft.getState()
+    if (!drafts.isCurrent(ask, draft) || current.submitting !== null || (kind === 'answer' && current.locked)) return
     const hadFocus = formRef.current?.contains(document.activeElement) ?? false
-    setSubmitting(kind); submittingRef.current = kind; setError(null); setFieldErrors({})
+    draft.setState({ submitting: kind, error: null, fieldErrors: {} })
+    submittingRef.current = kind
     try {
       await req()
-      if (mountedRef.current && kind === 'answer') setConflictLock(null)
       const scope = externalStore === null ? undefined : focusedPaneShortcutScope(externalStore)
       if (!hasNextPendingAsk && scope?.id === paneId && (hadFocus || document.activeElement === document.body || document.activeElement === null)) onFocusReturn?.()
     } catch (err) {
       const c = err as { status?: unknown; code?: unknown } | null
-      if (kind === 'answer' && meta !== undefined && c?.status === 409 && (c.code === 'ask_state_conflict' || c.code === 'ask_already_settled')) {
-        if (askSnapRef.current.askId === meta.askId && askSnapRef.current.expectedStateSeq === meta.expectedStateSeq) submitLockedRef.current = true
-        if (mountedRef.current) setConflictLock(meta)
-        if (err instanceof ApiClientError && err.code === 'ask_state_conflict' && err.details?.['status'] === 'superseded') {
-          onSuperseded?.()
-        }
-      }
-      if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : String(err))
-        setFieldErrors(schemaFormErrorsFrom(err))
-      }
+      const conflict = kind === 'answer' && c?.status === 409 && (c.code === 'ask_state_conflict' || c.code === 'ask_already_settled')
+      if (conflict && err instanceof ApiClientError && err.code === 'ask_state_conflict' && err.details?.['status'] === 'superseded') onSuperseded?.()
+      draft.setState({ locked: conflict || current.locked, error: err instanceof Error ? err.message : String(err), fieldErrors: schemaFormErrorsFrom(err) })
     } finally {
       submittingRef.current = null
-      if (mountedRef.current) setSubmitting(null)
+      draft.setState({ submitting: null })
     }
-  }, [externalStore, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, paneId])
+  }, [ask, drafts, draft, externalStore, formRef, hasNextPendingAsk, onFocusReturn, onSuperseded, paneId])
 
   const submitAnswers = useCallback((payload: AskAnswers, decision?: string): Promise<void> => {
     if (submitLockedRef.current) return Promise.resolve()
     return runRequest(
       'answer',
       () => coreRpc.call('asks.answer', { id: ask.id, answers: payload, ...(decision !== undefined ? { decision } : {}), ...(ask.expectedStateSeq !== undefined ? { expectedStateSeq: ask.expectedStateSeq } : {}) }),
-      { askId: ask.id, expectedStateSeq: ask.expectedStateSeq },
     )
   }, [ask.id, ask.expectedStateSeq, runRequest])
 
@@ -355,20 +342,23 @@ export interface AskCardAnswers {
 }
 
 export function useAskCardAnswers({
-  ask, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef, submitAnswers, focusStepPrimaryControl, setActiveStep,
+  ask, drafts, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef, submitAnswers, focusStepPrimaryControl, setActiveStep,
 }: {
-  ask: AskDisplaySpec; isStepper: boolean; isSingleConfirm: boolean; isSingleQuickChoice: boolean; lastStepIndex: number
+  ask: AskDisplaySpec; drafts: AskDrafts; isStepper: boolean; isSingleConfirm: boolean; isSingleQuickChoice: boolean; lastStepIndex: number
   submittingRef: React.RefObject<AskSubmitting>; submitLockedRef?: React.RefObject<boolean>
   submitAnswers: (payload: AskAnswers) => Promise<void>; focusStepPrimaryControl: (stepIndex: number) => boolean
   setActiveStep: React.Dispatch<React.SetStateAction<number>>
 }): AskCardAnswers {
-  const [answers, setAnswers] = useState<AskAnswers>(() => ask.initialValues)
+  const draft = drafts.get(ask)
+  const answers = useStore(draft, state => state.answers)
   const answersRef = useRef<AskAnswers>(answers); answersRef.current = answers
 
   const applyFieldPatch = useCallback((fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta): AskAnswers => {
-    const nextAnswers: AskAnswers = { ...answersRef.current, ...patch }
+    const current = draft.getState()
+    if (current.submitting !== null) return current.answers
+    const nextAnswers: AskAnswers = { ...current.answers, ...patch }
     answersRef.current = nextAnswers
-    setAnswers((prev) => ({ ...prev, ...patch }))
+    draft.setState({ answers: nextAnswers })
     if (isSingleConfirm || (isSingleQuickChoice && meta?.fromPresetClick === true)) {
       if (submitLockedRef?.current !== true) void submitAnswers(isSingleConfirm ? patch : nextAnswers)
       return nextAnswers
@@ -379,7 +369,7 @@ export function useAskCardAnswers({
       if (nextIdx !== -1) setActiveStep(nextIdx)
     }
     return nextAnswers
-  }, [ask, isSingleConfirm, isSingleQuickChoice, isStepper, submitAnswers, submitLockedRef, setActiveStep])
+  }, [ask, draft, isSingleConfirm, isSingleQuickChoice, isStepper, submitAnswers, submitLockedRef, setActiveStep])
 
   const advanceOrSubmitFromStep = useCallback((fieldIndex: number, candidateAnswers: AskAnswers): void => {
     if (isSingleConfirm || submittingRef.current !== null) return

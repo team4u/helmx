@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   CONVERSATION_HEADER_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
@@ -13,6 +14,8 @@ import { createLedger } from './collaboration/dispatch-ledger.js'
 import { registerTracking, TRACKING_DOC } from './collaboration/tracking.js'
 
 export { COLLABORATION_PLUGIN_ID }
+
+export type CollaborationRevision = { generation: string; revision: number; recent: string[] }
 
 function registerGuidance(ctx: HelmxPluginContext, work: Coordination) {
   const reportInstruction = (id: number, tool?: string) => {
@@ -67,8 +70,14 @@ export function createCollaborationPlugin(): PluginDefinition {
           }))
         },
       })
-      const revision = ctx.doc('revision', { revision: 0 }, { public: true, durable: false })
-      const changed = () => revision.update(doc => ({ revision: doc.revision + 1 }))
+      // Keep invalidations bounded. A new activation or a gap beyond the window requires revalidation.
+      const revision = ctx.doc<CollaborationRevision>('revision', { generation: randomUUID(), revision: 0, recent: [] }, { public: true, durable: false })
+      const changed = (id: string | string[] = '') => {
+        const ids = Array.isArray(id) ? id : [id]
+        if (ids.length) revision.update(doc => ({
+          generation: doc.generation, revision: doc.revision + ids.length, recent: doc.recent.concat(ids).slice(-64),
+        }))
+      }
       const ledger = createLedger(ctx)
       const followUps = registerTracking(ctx, changed, ledger.blockedScopes)
       const work = registerCoordination(ctx, followUps, ledger, changed)

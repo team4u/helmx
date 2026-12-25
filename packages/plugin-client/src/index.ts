@@ -7,7 +7,7 @@
 // ---- Host port ----
 export { PluginClientHostContext, usePluginClientHost } from './host-port.js'
 export type {
-  GroupActivityProps, GroupComposerPurpose, PluginClientActionPort, PluginClientAuthPort, PluginClientClockPort, PluginClientConversationPort,
+  GroupActivityProps, GroupAttentionItem, GroupComposerPurpose, PluginClientActionPort, PluginClientAuthPort, PluginClientClockPort, PluginClientConversationPort,
   PluginClientDocsPort, PluginClientHostPort, PluginClientLoadErrorPort, PluginClientModelsPort,
   PluginClientNavigationPort, PluginClientNodesPort, PluginClientPluginsPort, PluginClientPrefsPort,
   PluginClientProfilesPort, PluginClientRenderPort, PluginSessionDocKey, PluginSessionDocState, PluginSlotPortItem, WorkbenchNavigation,
