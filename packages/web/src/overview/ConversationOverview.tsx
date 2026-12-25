@@ -346,21 +346,23 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
   const target = isSplit ? rightTarget : primaryTarget
   const params = target?.kind === 'overview' ? target.params : undefined
-  const fixedScope = params?.fixed === '1' ? params.scope || undefined : undefined
+  const fixed = params?.fixed === '1'
+  const fixedScope = fixed ? params.scope : undefined
   const filters = useMemo(() => parseOverviewFilterParams(params), [params])
   const grouping = useConversationGrouping(filters.groupBy, params?.scope)
   const { scope, independent, all } = grouping
   const catalogReady = usePluginCatalogReady()
   // Without a directory the independent filter would silently accept every root.
   let issue: ScopeIssue | undefined = grouping.scopeIssue
+  if (fixed && !fixedScope) issue = { status: 'invalid' }
   if (!issue && fixedScope && independent && !all.length) issue = { status: catalogReady ? 'invalid' : 'loading' }
   const redundantGroup = !!fixedScope && !!grouping.groupingDirectory && (independent || filters.groupBy === scope?.directory.key)
   useEffect(() => {
     const repair = overviewFilterParamsRepair(params)
-    if (!fixedScope && issue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
+    if (!fixed && issue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
     else if (redundantGroup) setScreenParams({ ...repair, group: undefined }, { split: isSplit })
     else if (repair) setScreenParams(repair, { split: isSplit })
-  }, [params, fixedScope, issue?.status, redundantGroup, setScreenParams, isSplit])
+  }, [params, fixed, issue?.status, redundantGroup, setScreenParams, isSplit])
 
   const scopeLabel = independent ? t('shell.overview.independent')
     : scope && `${scope.directory.label} ${scope.group?.label ?? t('shell.scope.unlinked')}`
@@ -370,7 +372,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     <OverviewAskCards pendingAsks={pendingAsks} isSplit={isSplit} onOpenSource={isSplit ? openConversation : openRightConversation}>
       {issue ? (
         <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={title}>
-          <ConversationScopeStatus issue={issue} onClear={() => fixedScope
+          <ConversationScopeStatus issue={issue} onClear={() => fixed
             ? openTarget({ kind: 'overview' }, { split: isSplit })
             : setScreenParams({ scope: undefined }, { split: isSplit })} />
         </Screen>
@@ -562,7 +564,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   const batchRoots = useMemo(() => isArchivedView
     ? sections.flatMap(section => section.collapsed ? [] : section.rows.map(row => row.root))
     : renderedRoots, [isArchivedView, sections, renderedRoots])
-  const batch = useOverviewBatch(batchRoots, isArchivedView)
+  const batch = useOverviewBatch(batchRoots, isArchivedView, overviewParams?.scope)
 
   const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
   const openTargetRequest = useCallback(
@@ -582,10 +584,10 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     if (markingAllRead || unreadVisibleCards.length === 0) return
     setMarkingAllRead(true)
     try {
-      const outcome = await markConversationsRead(unreadVisibleCards.map((c) => c.root))
+      const outcome = await markConversationsRead(unreadVisibleCards.map((c) => c.root), batch.checkScope)
       if (outcome.attempted > 0) pushNotice(markReadBatchNotice(outcome, t))
     } finally { setMarkingAllRead(false) }
-  }, [markingAllRead, unreadVisibleCards, pushNotice, t])
+  }, [markingAllRead, unreadVisibleCards, pushNotice, t, batch.checkScope])
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 

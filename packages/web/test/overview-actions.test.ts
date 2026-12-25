@@ -13,7 +13,7 @@ import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForConditi
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk } from './helpers/fixtures.js'
-import { archiveListFixture, batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { archiveListFixture, batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, groupDirectoryFixture, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -165,6 +165,54 @@ test.each([
     assert.deepEqual(store.getNotices().map(n => [n.level, n.title]), [[level, title]])
     assert.match(store.getNotices()[0]!.body ?? '', /会话已更新/)
     assert.ok(cardById(container, 2)?.classList.contains('is-selected'))
+  }))
+})
+
+test('部分取消置顶失败只保留失败项，重试不会把成功项重新置顶', async () => {
+  const store = overviewStore({ primaryTarget: { kind: 'overview' }, conversations: [1, 2].map(id => conv({ id, pinned: true })) })
+  const requests: number[] = []
+  await withFetchJson([{ match: /^\/api\/conversations\/\d+$/, method: 'PATCH', respond: ({ pathname, json }: RecordedFetchCall) => {
+    const id = Number(pathname.split('/').at(-1))
+    requests.push(id)
+    assert.equal((json as { pinned: boolean }).pinned, false)
+    if (id === 1 && requests.length <= 2) return jsonOk({ error: { code: 'conflict', message: 'Busy' } }, 409)
+    store.updateLive(prev => ({ ...prev, conversations: prev.conversations.map(c => c.id === id ? { ...c, pinned: false } : c) }))
+    return store.getConversationSummary(id)
+  } }], () => withOverview(store, async ({ container }) => {
+    await enterBatchSelectAll(container)
+    await actClick(batchBarBtn(container, 'Unpin (2)'))
+    assert.ok(!cardById(container, 2)?.classList.contains('is-selected'))
+    await actClick(batchBarBtn(container, 'Unpin (1)'))
+    assert.deepEqual(requests, [2, 1, 1])
+  }))
+})
+
+test.each(['groups:demo:teams/roster/a', 'independent'])('批量删除在下一批发出前复核最新目录 %s', async scope => {
+  const fixture = groupDirectoryFixture()
+  const conversations = Array.from({ length: 1001 }, (_, i) => conv({ id: i + 1, tags: [ARCHIVED_TAG] }))
+  const directory = { ...fixture.pluginDocs['demo:teams/roster'],
+    byConversation: scope === 'independent' ? {} : Object.fromEntries(conversations.map(c => [c.id, 'a'])) }
+  const store = overviewStore({ ...fixture, conversations, pluginDocs: { 'demo:teams/roster': directory },
+    primaryTarget: { kind: 'overview', params: { scope, fixed: '1', bucket: 'archived' } } })
+  const sent: number[] = []
+  await withFetchJson({
+    'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
+    'POST /api/conversations/bulk-delete': ({ json }: RecordedFetchCall) => {
+      const { ids } = json as { ids: number[] }
+      sent.push(...ids)
+      store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': {
+        ...directory, revision: directory.revision + 1, byConversation: { ...directory.byConversation, 1: 'b' },
+      } } }))
+      return { deleted: ids, failures: [] }
+    },
+  }, () => withOverview(store, async ({ container }) => {
+    await enterBatchSelectAll(container)
+    await actClick(batchBarBtn(container, /^Delete/))
+    await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation'))
+    await overviewSettle()
+    assert.equal(sent.length, 1000)
+    assert.ok(!sent.includes(1))
+    assert.match(store.getNotices().at(-1)?.body ?? '', /Not sent \(1\).*scope/s)
   }))
 })
 

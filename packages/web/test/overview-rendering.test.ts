@@ -129,7 +129,12 @@ test('同一总览标签切换固定项目、独立与全局时重置选择和�
     assert.ok(!container.querySelector('.overview-filter-trigger, .overview-filter-chip'))
     await setOverviewBatchMode(container, true)
     await actClick(cardById(container, 3))
-    await applyHash(store, '#/overview?sp.fixed=1')
+    for (const suffix of ['', '&sp.scope=a&sp.scope=b']) {
+      await applyHash(store, `#/overview?sp.fixed=1${suffix}`)
+      assert.ok(cardsCount(container) === 0 && !container.querySelector('.overview-view-menu-btn'))
+      assert.match(container.textContent!, /no longer exists/)
+    }
+    await actClick(buttonByText(container, 'All conversations'))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
     assert.ok(cardsCount(container) === 3 && !container.querySelector('.overview-batch-bar'))
     await applyHash(store, '#/overview?sp.scope=independent&sp.fixed=1')

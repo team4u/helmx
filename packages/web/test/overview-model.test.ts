@@ -131,7 +131,7 @@ test('parseOverviewFilterParams / Repair / groupOverviewCards / URL hash 往返'
   ] as const) assert.equal(parseOverviewFilterParams(p)[k], v)
 
   for (const [p, exp] of [
-    [{ fixed: '1', scope: 'independent', group: 'date' }, null], [{ fixed: '1' }, { fixed: undefined }],
+    [{ fixed: '1', scope: 'independent', group: 'date' }, null], [{ fixed: '1' }, null], [{ fixed: 'no' }, { fixed: undefined }],
     [undefined, null], [{ bucket: 'archived' }, null], [{ bucket: 'running', profile: 'coder', project: '/code/helm', source: 'automated', q: 'x', group: 'project' }, null],
     [{ bucket: 'bogus', q: 'x' }, { bucket: undefined }], [{ bucket: 'all', source: 'human', group: 'status' }, { bucket: undefined, source: undefined, group: undefined }],
     [{ source: 'weird' }, { source: undefined }], [{ group: 'invalid' }, { group: undefined }], [{ tab: 'runs' }, { tab: undefined }],

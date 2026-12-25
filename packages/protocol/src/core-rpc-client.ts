@@ -185,13 +185,13 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
 export async function runConversationBulkDelete(
   ids: readonly number[],
   send: (batch: number[]) => Promise<ConversationBulkDeleteResponse>,
-  canSend?: () => boolean,
+  canSend?: (batch: readonly number[]) => boolean,
 ): Promise<ConversationBulkDeleteResponse & { interruption?: { unknownIds: number[]; skippedIds: number[]; cause?: unknown } }> {
   const targets = [...new Set(ids)]
   const result: ConversationBulkDeleteResponse = { deleted: [], failures: [] }
   for (let offset = 0; offset < targets.length; offset += MAX_CONVERSATION_BULK_DELETE_IDS) {
-    if (canSend && !canSend()) return { ...result, interruption: { unknownIds: [], skippedIds: targets.slice(offset) } }
     const batch = targets.slice(offset, offset + MAX_CONVERSATION_BULK_DELETE_IDS)
+    if (canSend && !canSend(batch)) return { ...result, interruption: { unknownIds: [], skippedIds: targets.slice(offset) } }
     try {
       const { deleted, failures } = await send(batch)
       const pending = new Set(batch)

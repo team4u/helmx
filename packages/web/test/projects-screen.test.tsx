@@ -1120,6 +1120,20 @@ test('home limits pending rows and resolves a linked detail outside the preview'
   }, { ...home, dialog: 'conversation-12' })
 })
 
+test('refreshing another member preserves an open confirmation for a detail outside the preview', async () => {
+  const h = setup()
+  h.state.items = initialItems
+  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 5: 'alpha' } })
+  await h.withMount(<Page />, async () => {
+    await click('Remove from project', dialog())
+    const pending = confirm()
+    await h.revise({ byConversation: { 1: 'alpha', 5: 'alpha' } })
+    assert.ok(document.querySelector('[role="alertdialog"]') === pending)
+    await click('Remove', confirm())
+    assert.deepEqual(h.last('detach'), { ...detail, conversationId: 5 })
+  }, { ...home, dialog: 'conversation-5' })
+})
+
 test('a detail link in resources loads only the member and can be dismissed after a transfer', async () => {
   const h = setup()
   await h.withMount(<SplitProjects />, async ({ container }) => {

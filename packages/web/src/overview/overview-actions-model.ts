@@ -72,7 +72,7 @@ type BatchPatchTarget = Pick<ConversationSummary, 'id'> & { stateChangeSeq?: num
 async function runBatchPatch<T extends BatchPatchTarget>(
   targets: ReadonlyArray<T>,
   patch: { unread?: boolean; clearError?: boolean; pinned?: boolean },
-  concurrency = OVERVIEW_BATCH_PATCH_CONCURRENCY,
+  checkScope?: (ids: readonly number[]) => string | undefined,
 ): Promise<BatchMutationOutcome> {
   if (targets.length === 0) return { attempted: 0, fulfilled: 0, rejected: 0, failedIds: [] }
   const settled: Array<PromiseSettledResult<ConversationSummary>> = new Array(targets.length)
@@ -83,11 +83,14 @@ async function runBatchPatch<T extends BatchPatchTarget>(
       if (idx >= targets.length) return
       const conv = targets[idx]!
       const body = typeof conv.stateChangeSeq === 'number' && Number.isSafeInteger(conv.stateChangeSeq) ? { ...patch, expectedStateSeq: conv.stateChangeSeq } : patch
-      try { settled[idx] = { status: 'fulfilled', value: await conversationsApi.patch(conv.id, body) } }
-      catch (reason) { settled[idx] = { status: 'rejected', reason } }
+      try {
+        const error = checkScope?.([conv.id])
+        if (error) throw new Error(error)
+        settled[idx] = { status: 'fulfilled', value: await conversationsApi.patch(conv.id, body) }
+      } catch (reason) { settled[idx] = { status: 'rejected', reason } }
     }
   }
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, targets.length)) }, worker))
+  await Promise.all(Array.from({ length: Math.min(OVERVIEW_BATCH_PATCH_CONCURRENCY, targets.length) }, worker))
 
   let fulfilled = 0
   const failedIds: number[] = []
@@ -104,7 +107,8 @@ async function runBatchPatch<T extends BatchPatchTarget>(
 
 export const markConversationsRead = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'unread'> & { stateChangeSeq?: number }>,
-): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => c.unread), { unread: false })
+  checkScope?: (ids: readonly number[]) => string | undefined,
+): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => c.unread), { unread: false }, checkScope)
 
 export const acknowledgeConversationErrors = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'status'> & { stateChangeSeq?: number }>,
@@ -113,7 +117,8 @@ export const acknowledgeConversationErrors = (
 export const setConversationsPinned = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'pinned' | 'stateChangeSeq'>>,
   pinned: boolean,
-): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => Boolean(c.pinned) !== pinned), { pinned })
+  checkScope?: (ids: readonly number[]) => string | undefined,
+): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => Boolean(c.pinned) !== pinned), { pinned }, checkScope)
 
 export const markReadBatchNotice = (outcome: BatchResultCounts, t: WebMessageTranslator) =>
   batchResultNotice(t, outcome, {

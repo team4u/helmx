@@ -78,10 +78,15 @@ export function computeDeletionImpact(
 }
 
 export async function bulkDeleteConversations(
-  ids: readonly number[], expectedArchived?: boolean, canSend?: () => boolean,
+  ids: readonly number[], expectedArchived?: boolean, canSend?: () => boolean, checkScope?: (ids: readonly number[]) => string | undefined,
 ): Promise<BulkDeleteOutcome> {
+  let scopeError: string | undefined
   const { deleted, failures, interruption } = await runConversationBulkDelete(ids,
-    batch => coreRpc.call('conversations.bulk_delete', { ids: batch, expectedArchived }), canSend)
+    batch => coreRpc.call('conversations.bulk_delete', { ids: batch, expectedArchived }), batch => {
+      if (canSend && !canSend()) return false
+      scopeError = checkScope?.(batch)
+      return !scopeError
+    })
   const first = failures[0]
   const unknown = interruption?.unknownIds.length ?? 0
   return {
@@ -91,7 +96,7 @@ export async function bulkDeleteConversations(
     firstError: first !== undefined ? `${first.code}: ${first.message}` : undefined,
     ...(interruption && { interruption: {
       unknown, skipped: interruption.skippedIds.length,
-      error: unknown ? errorText(interruption.cause) : undefined,
+      error: unknown ? errorText(interruption.cause) : scopeError,
     } }),
   }
 }

@@ -308,6 +308,22 @@ test('切换主标签、平铺窗格与成员归属时跟随首页、待命与�
   }, { tooltip: true })
 })
 
+test('平铺组未进入交互时也保留并定位最近八条之外的活动成员', async () => {
+  const store = makeTestStore({ profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
+    conversations: Array.from({ length: 12 }, (_, index) => conv({ id: index + 1 })),
+  })
+  const container = await renderList(store)
+  await act(async () => store.actions.createSplitGroup([{ kind: 'conversation', conversationId: 1 }, { kind: 'conversation', conversationId: 2 }]))
+  const target = store.getPrimaryTarget()
+  assert.ok(target.kind === 'group')
+  const group = store.getState().splitGroups[target.groupId]!
+  const focused = group.panes.find(p => p.id === group.focusedId)!.target
+  assert.ok(focused.kind === 'conversation')
+  assert.ok(rootIds(container).includes(focused.conversationId))
+  await actClick(container.querySelector('[data-sidebar-action="locate"]'))
+  assert.equal(document.activeElement?.closest('[data-conversation-id]')?.getAttribute('data-conversation-id'), String(focused.conversationId))
+})
+
 test('完整项目目录展示跨范围状态，支持置顶、键盘筛选与右键', async () => {
   const fixture = groupDirectoryFixture()
   const groups = Array.from({ length: 9 }, (_, i) => ({ id: String(i + 1), label: `Team ${i + 1}` }))

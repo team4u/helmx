@@ -759,7 +759,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus() }, [searchOpen])
 
   const reading = useHelmxSelector(state => state.readingPaneTarget)
-  const navigation = reading ? { primaryTarget: reading, rightTarget: null, rightOpen: false, focusedPanel: 'primary' as const } : store
+  const primary = usePrimaryPaneTarget(store.primaryTarget)
+  const navigation = reading ? { primaryTarget: reading, rightTarget: null, rightOpen: false, focusedPanel: 'primary' as const }
+    : { primaryTarget: primary, rightTarget: store.rightTarget, rightOpen: store.rightOpen, focusedPanel: store.focusedPanel }
   const activeConversationIds = useMemo(() => activeConversationIdsOf(navigation), [navigation.primaryTarget, navigation.rightTarget])
   const focusedTarget = activeTargetForPanel(navigation.primaryTarget, navigation.rightTarget, navigation.focusedPanel, navigation.rightOpen)
   const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
@@ -928,7 +930,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setPendingLocate(null)
   }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
-  const primary = usePrimaryPaneTarget(store.primaryTarget)
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
   const topicProfile = primary.kind === 'agent' && primary.draftScope?.id === scope?.group.id && primary.draftScope?.pluginId === scope?.directory.pluginId
     ? primary.profileId : primaryId && allCards.some(c => c.memberIds.includes(primaryId)) ? externalStore?.getConversationSummary(primaryId)?.profileId : undefined

@@ -16,6 +16,7 @@ export interface UseBulkArchiveOptions {
   renderedRoots: ReadonlyArray<ConversationSummary>
   archiveSourceRoots?: ReadonlyArray<ConversationSummary>
   targetArchived: boolean
+  checkScope?: (ids: readonly number[]) => string | undefined
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   t: WebMessageTranslator
 }
@@ -31,6 +32,7 @@ export function useBulkArchive({
   renderedRoots,
   archiveSourceRoots,
   targetArchived,
+  checkScope,
   pushNotice,
   t,
 }: UseBulkArchiveOptions): UseBulkArchiveResult {
@@ -42,11 +44,12 @@ export function useBulkArchive({
     [renderedRoots],
   )
   const archivedView = !targetArchived
-  const deleteDisabled = useHelmxSelector(state => archivedView && !state.auth.sseConnected, () => archivedView)
+  const needsConnection = archivedView || !!checkScope
+  const deleteDisabled = useHelmxSelector(state => needsConnection && !state.auth.sseConnected, () => needsConnection)
   const canSend = useCallback(() => externalStore?.getAuthSlice().sseConnected === true, [externalStore])
   const batch = useBatchConversationDelete({
     selectableIds, pushNotice, t, busy: archiving, expectedArchived: archivedView,
-    deleteDisabled, canSend: archivedView ? canSend : undefined,
+    deleteDisabled, checkScope, canSend: needsConnection ? canSend : undefined,
   })
   const effectiveArchivableSelectedIds = useMemo(
     () => renderedRoots.filter((c) => batch.selectedIds.has(c.id) && isConversationArchivable(c)).map((c) => c.id),
@@ -55,6 +58,8 @@ export function useBulkArchive({
 
   const executeBatchArchive = useCallback(async (): Promise<void> => {
     if (effectiveArchivableSelectedIds.length === 0 || archiving || batch.deleting) return
+    const error = checkScope?.(effectiveArchivableSelectedIds)
+    if (error) { pushNotice({ type: 'notification', level: 'error', title: error }); return }
     setArchiving(true)
     try {
       const idSet = new Set(effectiveArchivableSelectedIds)
@@ -109,7 +114,7 @@ export function useBulkArchive({
     } finally {
       setArchiving(false)
     }
-  }, [effectiveArchivableSelectedIds, archiving, batch, archiveSourceRoots, renderedRoots, targetArchived, externalStore, pushNotice, t])
+  }, [effectiveArchivableSelectedIds, archiving, batch, archiveSourceRoots, renderedRoots, targetArchived, externalStore, pushNotice, t, checkScope])
 
   return { ...batch, selectableIds, archiving, effectiveArchivableSelectedIds, executeBatchArchive }
 }

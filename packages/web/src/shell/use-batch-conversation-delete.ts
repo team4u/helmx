@@ -12,6 +12,7 @@ export interface UseBatchConversationDeleteOptions {
   expectedArchived?: boolean
   deleteDisabled?: boolean
   canSend?: () => boolean
+  checkScope?: (ids: readonly number[]) => string | undefined
 }
 
 export interface UseBatchConversationDeleteResult {
@@ -40,6 +41,7 @@ export function useBatchConversationDelete({
   expectedArchived,
   deleteDisabled = false,
   canSend,
+  checkScope,
 }: UseBatchConversationDeleteOptions): UseBatchConversationDeleteResult {
   const [batchMode, setBatchModeState] = useState(false)
   const [rawSelectedIds, setRawSelectedIds] = useState<Set<number>>(new Set())
@@ -127,14 +129,14 @@ export function useBatchConversationDelete({
     deletingRef.current = true
     setDeleting(true)
     try {
-      const outcome = await bulkDeleteConversations([...confirmation.ids], confirmation.expectedArchived, canSend)
+      const outcome = await bulkDeleteConversations([...confirmation.ids], confirmation.expectedArchived, canSend, checkScope)
       pushNotice(bulkDeleteNotice(outcome, t))
       exitBatchMode()
     } finally {
       deletingRef.current = false
       setDeleting(false)
     }
-  }, [confirmation, canSend, setConfirmOpen, pushNotice, t, exitBatchMode])
+  }, [confirmation, canSend, setConfirmOpen, pushNotice, t, exitBatchMode, checkScope])
 
   return {
     batchMode,

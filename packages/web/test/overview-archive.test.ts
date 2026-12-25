@@ -101,6 +101,12 @@ test('固定范围归档按日期分组，Shift 和整组选择覆盖未加载�
       await actClick(container.querySelector('[data-group-key="date:today"] .overview-card-open'))
       await actClick(container.querySelector('[data-group-key="date:earlier"] .overview-card'), { shiftKey: true })
     }
+    await actClick(container.querySelector('[data-group-key="date:today"] .overview-card-open'))
+    await actClick(buttonByText(container, 'Select all'))
+    await actClick(buttonByText(container, 'Clear'))
+    await actClick(container.querySelector('[data-group-key="date:earlier"] .overview-card'), { shiftKey: true })
+    assert.ok(buttonByText(container, 'Restore (1)'))
+    await actClick(container.querySelector('[data-group-key="date:earlier"] .overview-card'))
     await selectRange()
     assert.ok(buttonByText(container, 'Mark selected read (4)'))
     await actClick(yesterday.querySelector('.screen-section-toggle'))

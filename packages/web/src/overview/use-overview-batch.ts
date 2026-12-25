@@ -6,21 +6,23 @@ import { useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { isConversationPinnable, resolveShiftRangeIds } from '../shell/sidebar-model.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
+import { useConversationScopeCheck } from './use-conversation-grouping.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from './overview-actions-model.js'
 
 type Patch = 'read' | 'pin'
 
-export function useOverviewBatch(roots: readonly ConversationSummary[], archived: boolean) {
+export function useOverviewBatch(roots: readonly ConversationSummary[], archived: boolean, scopeKey?: string) {
   const { t } = useWebLocale()
   const { pushNotice } = useStoreActions()
-  const batch = useBulkArchive({ renderedRoots: roots, targetArchived: !archived, pushNotice, t })
+  const checkScope = useConversationScopeCheck(scopeKey)
+  const batch = useBulkArchive({ renderedRoots: roots, targetArchived: !archived, pushNotice, t, checkScope })
   const [patching, setPatching] = useState<Patch>()
   const busy = !!patching || batch.deleting || batch.archiving
   const selectable = useMemo(() => new Set(batch.selectableIds), [batch.selectableIds])
   const anchor = useRef<number | null>(null)
   useEffect(() => {
-    if (!batch.batchMode || (anchor.current !== null && !selectable.has(anchor.current))) anchor.current = null
-  }, [batch.batchMode, selectable])
+    if (!batch.selectedIds.size || (anchor.current !== null && !selectable.has(anchor.current))) anchor.current = null
+  }, [batch.selectedIds, selectable])
 
   const toggleSelect = useStableCallback((id: number, shiftKey = false) => {
     if (busy || !selectable.has(id)) return
@@ -41,7 +43,7 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
     if (busy) return
     setPatching(action)
     try {
-      const result = await (action === 'read' ? markConversationsRead(unread) : setConversationsPinned(pinTargets, pin))
+      const result = await (action === 'read' ? markConversationsRead(unread, checkScope) : setConversationsPinned(pinTargets, pin, checkScope))
       if (!result.attempted) return
       pushNotice(action === 'read' ? markReadBatchNotice(result, t) : batchResultNotice(t, result, {
         success: t(pin ? 'shell.overview.batchPinCompleted' : 'shell.overview.batchUnpinCompleted', { count: result.fulfilled }),
@@ -49,8 +51,13 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
         failure: t('shell.overview.batchPinFailed'),
       }))
       if (!result.rejected) batch.exitBatchMode()
+      else {
+        anchor.current = null
+        const failed = new Set(result.failedIds)
+        batch.setRangeSelected([...batch.selectedIds].filter(id => !failed.has(id)), false)
+      }
     } finally { setPatching(undefined) }
   }
 
-  return { ...batch, busy, selectable, toggleSelect, patching, patch, unread, pin, pinTargets }
+  return { ...batch, busy, selectable, toggleSelect, patching, patch, unread, pin, pinTargets, checkScope }
 }

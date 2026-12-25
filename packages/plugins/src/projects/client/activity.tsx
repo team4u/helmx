@@ -235,7 +235,8 @@ function Activity({ project, directory, refresh, revision, selectedId, select, p
     .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id).slice(0, previewLimit)
   const multipleProfiles = rows.some(i => i.conversation.profileId !== rows[0]?.conversation.profileId)
   const attention = bucketLabels(t).attention
-  const selected = visible ?? (detail.ready ? detail.data?.items.find(i => i.conversation.id === selectedId) : undefined)
+  // The query retains data only for the same project and root during a refresh.
+  const selected = visible ?? detail.data?.items.find(i => i.conversation.id === selectedId)
   return <>
     {preview && <PluginQueryState query={activity} />}
     {!!data?.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}

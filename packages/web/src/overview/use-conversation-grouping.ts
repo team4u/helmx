@@ -1,10 +1,43 @@
 import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useAuthenticated, useGroupedUi, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
+import { useAuthenticated, useGroupedUi, useHelmxExternalStore, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { conversationRootFilter, isConversationGroupKey, readConversationDirectory, resolveConversationScope } from './conversation-groups.js'
 
 export type ScopeIssue = { status: 'loading' | 'invalid' } | { status: 'error'; retry: () => void }
+
+function directorySources(sidebarItems: ReturnType<typeof useGroupedUi>['sidebarItems'], plugins: ReturnType<typeof usePlugins>) {
+  const active = collectEnabledPluginIds(plugins)
+  const seen = new Set<string>()
+  return sidebarItems.flatMap((item) => {
+    const doc = item.spec.conversationGroups?.doc
+    if (!doc || !active.has(item.pluginId)) return []
+    const key = `${item.pluginId}/${doc}`
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [{ item, doc, key }]
+  })
+}
+
+// Each outgoing batch is checked against the latest store snapshot, even before React commits a directory update.
+export function useConversationScopeCheck(scopeKey?: string) {
+  const store = useHelmxExternalStore()
+  const { t } = useWebLocale()
+  return useMemo(() => {
+    if (!scopeKey) return
+    const error = t('shell.overview.scopeChanged')
+    return (ids: readonly number[]) => {
+      if (!store || !store.getAuthSlice().sseConnected) return t('shell.connection.cannotConnect')
+      const sources = directorySources(store.getGroupedUi().sidebarItems, store.getPlugins())
+      const independent = scopeKey === 'independent'
+      const directories = sources.flatMap(({ item, key }) => readConversationDirectory(item, store.getPluginDoc(key), store.getLocale()) ?? [])
+      const scope = resolveConversationScope(directories, scopeKey)
+      if (independent ? !sources.length || directories.length !== sources.length : !scope) return error
+      const matches = conversationRootFilter(scope, directories)
+      if (!matches || ids.some(id => !matches({ id }))) return error
+    }
+  }, [store, scopeKey, t])
+}
 
 export function useConversationGrouping<T extends string>(requested: T, scopeKey?: string) {
   const { sidebarItems } = useGroupedUi()
@@ -13,18 +46,7 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   const authenticated = useAuthenticated()
   const catalogReady = usePluginCatalogReady()
   const { ensurePluginDoc, retryPluginDoc } = useStoreActions()
-  const sources = useMemo(() => {
-    const active = collectEnabledPluginIds(plugins)
-    const seen = new Set<string>()
-    return sidebarItems.flatMap((item) => {
-      const doc = item.spec.conversationGroups?.doc
-      if (!doc || !active.has(item.pluginId)) return []
-      const key = `${item.pluginId}/${doc}`
-      if (seen.has(key)) return []
-      seen.add(key)
-      return [{ item, doc, key }]
-    })
-  }, [sidebarItems, plugins])
+  const sources = useMemo(() => directorySources(sidebarItems, plugins), [sidebarItems, plugins])
   const docs = usePluginDocsSubset(sources.map(({ key }) => key))
   useEffect(() => {
     if (!authenticated) return

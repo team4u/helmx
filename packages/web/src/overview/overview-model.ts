@@ -586,7 +586,7 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   for (const key of Object.keys(params)) {
     const known = (OVERVIEW_FILTER_PARAM_KEYS as readonly string[]).includes(key)
     const value = params[key] ?? ''
-    const invalid = key === 'fixed' ? value !== '1' || !params.scope
+    const invalid = key === 'fixed' ? value !== '1'
       : key === 'group' ? !isOverviewGrouping(value)
       : (key === 'bucket' || key === 'source') && !VALID_PARAM_SETS[key].has(value)
     if (!known || invalid) {
