@@ -579,9 +579,11 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   ctx.assertWritable()
   ctx.assertOpen()
   let expectedSeq = opts?.expectedStateSeq
+  let assertInputScopes: (() => void) | undefined
   const assertBeforeCommit = (): void => {
     assertConversationExpectedStateSeq((cid) => ctx.summaryWithOwnership(cid), id, expectedSeq)
     opts?.assertBeforeCommit?.()
+    assertInputScopes?.()
   }
   if (opts?.requestId === undefined) assertBeforeCommit()
   const { trimmedOneTurnModel, normalizedOneTurnThinking, hasModelOverride, effectiveModelScope } = normalizeSubmitOverrides(opts)
@@ -641,6 +643,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   if (opts?.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts?.replaceFromEntryId)
   const initialAttachments = opts?.attachments?.length ? await resolveAuthorizedAttachments(ctx, id, opts.attachments) : undefined
+  if (opts?.meta) assertInputScopes = ctx.o.guardInputScopes(id, opts.meta)
   const prepared = await prepareInput({
     stash: ctx.stash,
     runInputHook: ctx.o.runInputHook,

@@ -376,6 +376,43 @@ describe('real PluginHost integration', () => {
     assert.equal(r4.last, 'plugin trailing note')
   })
 
+  it('requires an active group provider before hooks and checks the original scope against its public directory before admission', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-scope-' })
+    const pluginId = 'test:teams'
+    const send = (scopeId: unknown, owner = pluginId) => kernel.conversations.submitInput(1, 'scoped', { meta: { [owner]: { scopeId } } })
+    let hooks = 0
+    await kernel.plugins.register({ id: 'test:transform', definePlugin(ctx) {
+      ctx.hook.onInput(payload => {
+        hooks++
+        return { action: 'transform', value: { ...payload, input: { ...payload.input, meta: { normalized: true } } } }
+      })
+    } })
+    await assertRejectsCode(() => send('a'), 'input_blocked', 409)
+    await assertRejectsCode(() => send('a', 'test:transform'), 'input_blocked', 409)
+    assert.equal(hooks, 0)
+
+    await kernel.plugins.register({ id: pluginId, definePlugin(ctx) {
+      ctx.ui.sidebarItem({
+        id: 'teams', label: 'Teams', target: `screen:${pluginId}/teams`,
+        conversationGroups: { doc: 'directory', label: 'Team', groupParam: 'team' },
+      })
+      ctx.doc('directory', { byConversation: { 1: 'b' } }, { public: true })
+    } })
+    await assertRejectsCode(() => send(123), 'input_blocked', 400)
+    await assertRejectsCode(() => send('a'), 'input_blocked', 409)
+    assert.equal(hooks, 1)
+    assert.ok(!(await kernel.conversations.getConversationDetail(1)).entries.some(entry => entry.kind === 'helmx.input'))
+    kernel.__faux.setResponses([fauxAssistantMessage('accepted'), fauxAssistantMessage('ordinary')])
+    await send('b')
+    await kernel.conversations.waitForIdle(1)
+    await kernel.plugins.disable(pluginId)
+    for (const scope of ['b', null]) await assertRejectsCode(() => send(scope), 'input_blocked', 409)
+    await kernel.conversations.submitInput(1, 'ordinary', { meta: { [pluginId]: { trace: 'ok' } } })
+    await kernel.conversations.waitForIdle(1)
+    assert.equal(hooks, 3)
+    assert.equal(await kernel.conversations.getLastAssistantText(1), 'ordinary')
+  })
+
   it('input hook transforms text/meta while locking host origin/id and rejecting malformed attachments', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-input-' })
     let mode: 'valid' | 'mutate-origin' | 'mutate-id' | 'bad-att' = 'mutate-origin'
