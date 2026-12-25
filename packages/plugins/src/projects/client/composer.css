@@ -1,5 +1,4 @@
-.project-composer-trigger { max-width: min(12em, 22vw); min-width: 0; }
-.project-composer-picker { width: min(280px, 90vw); max-height: min(460px, var(--radix-popover-content-available-height)); overflow-y: auto; }
+.project-composer-trigger { max-width: min(12em, 36vw); min-width: 0; }
 .project-title-prefix { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; min-width: 0; max-width: min(40%, 16em); color: var(--fg-muted); }
 .project-title-prefix .project-title-trigger { min-width: 0; padding-inline: 4px; gap: 4px; color: var(--fg-secondary); }
 .project-title-trigger svg { flex-shrink: 0; color: var(--fg-muted); }
