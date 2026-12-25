@@ -1,11 +1,4 @@
-import type { ReadyProgram } from '../program.js'
-
 export type StateMap = Readonly<Record<string, unknown>>
-export { checkValue } from '../state-data.js'
-
-export function write(program: ReadyProgram, key: unknown, value: unknown) {
-  program.write(key, value)
-}
 
 export class SequenceGate {
   private next = 1
@@ -21,10 +14,6 @@ export class SequenceGate {
     if (current !== undefined && seq < current) return false
     this.latest.set(slot, seq)
     return true
-  }
-
-  release(slot: string): void {
-    this.latest.delete(slot)
   }
 }
 
@@ -45,4 +34,3 @@ export const setStatus = (prev: StatusMap, key: string, patch: Partial<ControlSt
   }
   return { ...prev, [key]: { pending: false, succeeded: false, ...(prev[key] ?? {}), ...patch } }
 }
-

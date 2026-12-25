@@ -4,11 +4,11 @@ import { parseNavigationTarget, type PluginClientActionPort, type usePluginConte
 import type { EvalScope, SpecRenderContext } from './primitive-context.ts'
 import { downloadExport, serializeExport } from './data-export.ts'
 import { eventValues } from './events.ts'
-import { checkValue, write, type SequenceGate } from './card-runtime.ts'
+import { measureData } from '../state-data.js'
+import type { SequenceGate } from './card-runtime.ts'
 import { checkAction, singleStep, type ReadyProgram } from '../program.js'
 
-const safeConversationId = (v: unknown): number | null =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null
+const safeConversationId = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null)
 
 /** Resolve `@Send` target (omitted / explicit `'current'` -> defaultConversationId; invalid -> null). */
 export function parseSendTarget(target: unknown, defaultConversationId?: number): number | null {
@@ -26,8 +26,15 @@ export function parseSendTarget(target: unknown, defaultConversationId?: number)
 }
 
 export async function executeAction(
-  raw: unknown, scope: EvalScope, program: ReadyProgram, host: ReturnType<typeof usePluginContext>,
-  getAction: PluginClientActionPort['getActionManifest'], conversationId: number | undefined, locale: SpecRenderContext['locale'], gate: SequenceGate, active: () => boolean,
+  raw: unknown,
+  scope: EvalScope,
+  program: ReadyProgram,
+  host: ReturnType<typeof usePluginContext>,
+  getAction: PluginClientActionPort['getActionManifest'],
+  conversationId: number | undefined,
+  locale: SpecRenderContext['locale'],
+  gate: SequenceGate,
+  active: () => boolean,
 ): Promise<void> {
   const step = singleStep(raw)
   checkAction(step, program.defaults)
@@ -36,13 +43,13 @@ export async function executeAction(
   const seq = gate.issue()
   if (step.type === 'set') {
     const value = evaluate(step.valueAST, program.view.evaluationContext)
-    write(program, step.target.slice(1), eventValues(value, scope))
+    program.write(step.target.slice(1), eventValues(value, scope))
     gate.claim(step.target, seq)
     return
   }
   if (step.type === 'reset') {
     for (const name of step.targets) {
-      write(program, name.slice(1), program.defaults[name])
+      program.write(name.slice(1), program.defaults[name])
       gate.claim(name, seq)
     }
     return
@@ -56,17 +63,19 @@ export async function executeAction(
       const split = id.lastIndexOf(':')
       const input = p['input'] === undefined ? {} : p['input']
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Action input must be an object')
-      checkValue(input)
+      measureData(input)
       const key = p['resultKey']
       if (key !== undefined) gate.claim(`$${key}`, seq)
       const output = await host.callAction(id.slice(split + 1), input as Record<string, unknown>, {
-        pluginId: id.slice(0,split), conversationId, ...(step.name === 'Refresh' ? {intent:'query' as const} : {}),
+        pluginId: id.slice(0, split),
+        conversationId,
+        ...(step.name === 'Refresh' ? { intent: 'query' as const } : {}),
       })
-      if (active() && key !== undefined && gate.claim(`$${key}`,seq)) write(program, key, output ?? null)
+      if (active() && key !== undefined && gate.claim(`$${key}`, seq)) program.write(key, output ?? null)
       return
     }
     case 'Send': {
-      const target = parseSendTarget(p['target'],conversationId)
+      const target = parseSendTarget(p['target'], conversationId)
       if (target === null || typeof p['text'] !== 'string' || !p['text'].trim()) throw new Error('Invalid message or conversation target')
       await host.submitInput(p['text'], { conversationId: target, whenBusy: p['whenBusy'] as 'steer' | 'followUp' | 'reject' | undefined })
       return
@@ -85,6 +94,7 @@ export async function executeAction(
       downloadExport(output)
       return
     }
-    default: throw new Error('Unsupported card action')
+    default:
+      throw new Error('Unsupported card action')
   }
 }

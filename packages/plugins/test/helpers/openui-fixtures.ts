@@ -21,28 +21,48 @@ export async function setupOpenUiFixtures() {
     OpenUiCodeBlock: React.ComponentType<MarkdownCodeBlockProps>
   }>('index.tsx')
   const dom = createReactDomHarness({
-    react: React, act: async (fn) => { await React.act(fn) }, loadCreateRoot: async () => ReactDOMClient.createRoot,
+    react: React,
+    act: async fn => {
+      await React.act(fn)
+    },
+    loadCreateRoot: async () => ReactDOMClient.createRoot,
   })
 
   async function mount(t: TestContext, code: string, options: MountOptions = {}) {
     const calls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number; intent?: 'query' }> = []
     const sends: Array<{ conversationId: number; text: string; whenBusy?: string }> = []
     const notices: Array<{ message: string; tone: string }> = []
-    const port = createProxyMock<PluginClientHostPort>({
-      getAuthenticated: () => true, subscribeAuthenticated: () => () => {},
-      getTheme: () => 'light', getLocale: () => options.locale ?? 'en', subscribePrefs: () => () => {},
-      getActionManifest: id => id === 'test:settings:save' ? {
-        pluginId: 'test:settings', id: 'save', description: 'Test action', outputSchema: {},
-        inputSchema: { type:'object', properties:{token:{type:'string','x-helmx':{secret:true}}} },
-      } : undefined,
-      ...options.host,
-      invokePluginAction: async (pluginId, actionId, input, conversationId, opts) => {
-        calls.push({ pluginId, actionId, input, conversationId, ...opts })
-        return options.invoke ? options.invoke(pluginId, actionId, input, conversationId, opts) : { ok: true }
-      },
-      submitConversationInput: async (conversationId, input) => { sends.push({ conversationId, ...input }) },
-      notify: (message, tone) => { notices.push({ message, tone }) },
-    } satisfies Partial<PluginClientHostPort>, () => undefined)
+    const port = createProxyMock<PluginClientHostPort>(
+      {
+        getAuthenticated: () => true,
+        subscribeAuthenticated: () => () => {},
+        getTheme: () => 'light',
+        getLocale: () => options.locale ?? 'en',
+        subscribePrefs: () => () => {},
+        getActionManifest: id =>
+          id === 'test:settings:save'
+            ? {
+                pluginId: 'test:settings',
+                id: 'save',
+                description: 'Test action',
+                outputSchema: {},
+                inputSchema: { type: 'object', properties: { token: { type: 'string', 'x-helmx': { secret: true } } } },
+              }
+            : undefined,
+        ...options.host,
+        invokePluginAction: async (pluginId, actionId, input, conversationId, opts) => {
+          calls.push({ pluginId, actionId, input, conversationId, ...opts })
+          return options.invoke ? options.invoke(pluginId, actionId, input, conversationId, opts) : { ok: true }
+        },
+        submitConversationInput: async (conversationId, input) => {
+          sends.push({ conversationId, ...input })
+        },
+        notify: (message, tone) => {
+          notices.push({ message, tone })
+        },
+      } satisfies Partial<PluginClientHostPort>,
+      () => undefined,
+    )
     const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:openui', 19)
     const view = options.onStateChange
       ? await loadBundle<typeof import('../../src/openui/client/card-view.js')>('card-view.tsx')
@@ -52,8 +72,15 @@ export async function setupOpenUiFixtures() {
       const card = view
         ? React.createElement(view.OpenUiCardView, { ...props, onStateChange: options.onStateChange })
         : React.createElement(OpenUiCodeBlock, { ...props, language: 'ui' })
-      return React.createElement(HelmxPluginClient.PluginClientHostContext.Provider, { value: port },
-        React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: pluginCtx }, React.createElement(HelmxUi.KeepAliveBoundary, {active} as import("@helmx/ui").KeepAliveBoundaryProps, card)))
+      return React.createElement(
+        HelmxPluginClient.PluginClientHostContext.Provider,
+        { value: port },
+        React.createElement(
+          HelmxPluginClient.PluginClientContext.Provider,
+          { value: pluginCtx },
+          React.createElement(HelmxUi.KeepAliveBoundary, { active } as import('@helmx/ui').KeepAliveBoundaryProps, card),
+        ),
+      )
     }
     const { container, rerender, unmount } = await dom.mountDomRoot(entry(code))
     t.onTestFinished(unmount)

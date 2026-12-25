@@ -1,4 +1,13 @@
-import { evaluate, isElementNode, isReactiveAssign, type ActionPlan, type ActionStep, type ElementNode, type EvaluationContext, type Store } from '@openuidev/lang-core'
+import {
+  evaluate,
+  isElementNode,
+  isReactiveAssign,
+  type ActionPlan,
+  type ActionStep,
+  type ElementNode,
+  type EvaluationContext,
+  type Store,
+} from '@openuidev/lang-core'
 import { createRendererRuntime } from '@openuidev/lang-core/runtime'
 import { isSafeStateKey } from './data-contract.js'
 import { bindings, componentSchemas, library, type ComponentName } from './library.js'
@@ -21,7 +30,7 @@ export function singleStep(plan: unknown): ActionStep {
   return step
 }
 
-export function controlProps(node: ElementNode, get: (key:string) => unknown) {
+export function controlProps(node: ElementNode, get: (key: string) => unknown) {
   let props = node.props
   const schema = componentSchemas[node.typeName as ComponentName]
   // Positional null skips an optional slot (e.g. a local number input without an action).
@@ -40,18 +49,23 @@ export function controlProps(node: ElementNode, get: (key:string) => unknown) {
 
 export function checkAction(step: ActionStep, declarations: Record<string, unknown>, catalog?: ActionCatalog) {
   function declared(name: string) {
-    if (!name.startsWith('$') || !isSafeStateKey(name.slice(1)) || !Object.hasOwn(declarations, name)) throw new Error(`Undeclared binding ${name}`)
+    if (!name.startsWith('$') || !isSafeStateKey(name.slice(1)) || !Object.hasOwn(declarations, name))
+      throw new Error(`Undeclared binding ${name}`)
   }
   if (step.type === 'set') return declared(step.target)
-  if (step.type === 'reset') { step.targets.forEach(declared); return }
+  if (step.type === 'reset') {
+    step.targets.forEach(declared)
+    return
+  }
   if (step.type !== 'custom_action') throw new Error('Unsupported action')
   const { actionId, resultKey, target } = step.params
   if (resultKey !== undefined) declared(`$${resultKey}`)
-  if (step.name === 'Open' && typeof target === 'string' && !isNavigationTarget(target)) throw new Error('Invalid Helmx target')
+  if (step.name === 'Open' && typeof target === 'string' && !(catalog?.validTarget ?? isNavigationTarget)(target))
+    throw new Error('Invalid Helmx target')
   if (typeof actionId === 'string') checkDestination(step.name, actionId, catalog)
 }
 
-export const isNavigationTarget = (target: string) => /^(?:conversation|artifact|screen|workbench|settings|agent|group|plugin):[^\s]+$/.test(target) || target === 'overview'
+const isNavigationTarget = (target: string) => /^(?:conversation|artifact|screen|agent):[^\s]+$/.test(target)
 
 /** Validate evaluated values too. Parser recovery or a bad dynamic value must never arm a malformed control. */
 export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarations: Record<string, unknown>, catalog?: ActionCatalog) {
@@ -61,11 +75,15 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
   let count = 0
   function visit(candidate: unknown, displayOnly = false): void {
     if (candidate == null) return
-    if (Array.isArray(candidate)) { candidate.forEach(item => visit(item, displayOnly)); return }
+    if (Array.isArray(candidate)) {
+      candidate.forEach(item => visit(item, displayOnly))
+      return
+    }
     if (!isElementNode(candidate)) throw new Error('Expected a component in a child slot')
     const name = candidate.typeName
     if (++count > 1000 || !Object.hasOwn(componentSchemas, name)) throw new Error(`Invalid component or node limit exceeded (${name})`)
-    if (displayOnly && (bindings.has(name) || ['Table','SchemaForm','Tabs','Accordion','Button'].includes(name))) throw new Error('Table details are display-only')
+    if (displayOnly && (bindings.has(name) || ['Table', 'SchemaForm', 'Tabs', 'Accordion', 'Button'].includes(name)))
+      throw new Error('Table details are display-only')
     const { props, bind } = controlProps(candidate, key => store.get(`$${key}`))
     const config = (props['config'] ?? {}) as Record<string, unknown>
     const secret = name === 'TextInput' && config['secret'] === true
@@ -74,10 +92,12 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
       bound.add(bind)
     }
     if (bindings.has(name) && !bind && !props['action']) throw new Error(`${name} needs a $variable or an action`)
-    if (secret && (props['value'] != null || bind || config['inputType'] === 'number')) throw new Error('Secret input cannot have a default or binding')
+    if (secret && (props['value'] != null || bind || config['inputType'] === 'number'))
+      throw new Error('Secret input cannot have a default or binding')
     if (name === 'SchemaForm') {
-      if (typeof config['bind'] === 'string' && !Object.hasOwn(declarations, `$${config['bind']}`)) throw new Error(`Undeclared binding $${config['bind']}`)
-      const problem = inspectSchemaFieldTree(props['schema'] as Record<string,unknown>)
+      if (typeof config['bind'] === 'string' && !Object.hasOwn(declarations, `$${config['bind']}`))
+        throw new Error(`Undeclared binding $${config['bind']}`)
+      const problem = inspectSchemaFieldTree(props['schema'] as Record<string, unknown>)
       if (problem) throw new Error(problem.message)
     }
     if (!displayOnly) {
@@ -88,7 +108,7 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
       }
     }
     if (!title) {
-      const heading = props['title'] ?? (name === 'Text' ? props['text'] ?? props['value'] : undefined)
+      const heading = props['title'] ?? (name === 'Text' ? (props['text'] ?? props['value']) : undefined)
       if (typeof heading === 'string') title = heading.slice(0, 80)
     }
     function check(plan: unknown, slot: string) {
@@ -96,7 +116,8 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
       if (displayOnly) throw new Error('Table details cannot dispatch actions')
       const step = singleStep(plan)
       checkAction(step, declarations, catalog)
-      if (['onSelectionChange','onFilterChange'].includes(slot) && step.type !== 'set' && step.type !== 'reset') throw new Error(`${slot} only accepts @Set or @Reset`)
+      if (['onSelectionChange', 'onFilterChange'].includes(slot) && step.type !== 'set' && step.type !== 'reset')
+        throw new Error(`${slot} only accepts @Set or @Reset`)
       if (secret) checkSecretAction(step, catalog)
       const refresh = step.type === 'custom_action' && step.name === 'Refresh'
       if ((slot === 'refresh') !== refresh || (refresh && candidate !== root)) throw new Error('Use @Refresh only on the root Card')
@@ -104,11 +125,12 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
     }
     check(props['action'], 'action')
     check(props['refresh'], 'refresh')
-    for (const key of ['onSelect','onSelectionChange','onFilterChange']) check(config[key], key)
-    for (const key of ['rowActions','batchActions']) for (const item of (config[key] ?? []) as {action:unknown}[]) check(item.action, key)
+    for (const key of ['onSelect', 'onSelectionChange', 'onFilterChange']) check(config[key], key)
+    for (const key of ['rowActions', 'batchActions'])
+      for (const item of (config[key] ?? []) as { action: unknown }[]) check(item.action, key)
     visit(props['children'], displayOnly)
-    for (const tab of (props['tabs'] ?? []) as {children:unknown}[]) visit(tab.children, displayOnly)
-    visit((config['expandable'] as {children?:unknown})?.children, true)
+    for (const tab of (props['tabs'] ?? []) as { children: unknown }[]) visit(tab.children, displayOnly)
+    visit((config['expandable'] as { children?: unknown })?.children, true)
   }
   visit(root)
   for (const key of results) if (bound.has(key)) throw new Error(`Action result $${key} cannot be a saved input`)
@@ -118,13 +140,18 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
 export function prepareProgram(code: string, streaming = false, catalog?: ActionCatalog) {
   const { analysis, ...checked } = preflight(code, library, streaming, catalog)
   const { issues, program } = checked
-  const report = (message:string) => issues.push({ code: 'invalid_program', path: 'root', message, severity: 'error' })
+  const report = (message: string) => issues.push({ code: 'invalid_program', path: 'root', message, severity: 'error' })
   if (!analysis || issues.some(issue => issue.severity === 'error') || !program) return { ...checked, ready: null }
   try {
     let diagnostics: string[] = []
-    const runtime = createRendererRuntime({ library, callbacks: () => ({ onError(errors) {
-      diagnostics = errors.filter(error => error.severity !== 'warning').map(error => error.message)
-    } }) })
+    const runtime = createRendererRuntime({
+      library,
+      callbacks: () => ({
+        onError(errors) {
+          diagnostics = errors.filter(error => error.severity !== 'warning').map(error => error.message)
+        },
+      }),
+    })
     const { view: renderer } = runtime.render(program, streaming)
     const parsed = runtime.getParseResult()
     if (!parsed || parsed.queryStatements.length || parsed.mutationStatements.length) throw new Error('Expected a local OpenUI program')
@@ -147,18 +174,25 @@ export function prepareProgram(code: string, streaming = false, catalog?: Action
     }
     // Expose subscriptions and evaluation, keeping all writes behind checkState.
     const { subscribe, getSnapshot } = renderer.store
-    const view = { store: { subscribe, getSnapshot, get: read }, isStreaming: renderer.isStreaming, evaluationContext: renderer.evaluationContext }
+    const view = {
+      store: { subscribe, getSnapshot, get: read },
+      isStreaming: renderer.isStreaming,
+      evaluationContext: renderer.evaluationContext,
+    }
     if (!streaming && analysis.secrets.size) {
       // Inactive branches have no rendered action plan. Let lang-core evaluate
       // just the checked calls with their immutable statement references.
-      const context: EvaluationContext = { ...view.evaluationContext, resolveRef(name) {
-        const expr = analysis.definitions.get(name)
-        return expr ? evaluate(expr, context) : undefined
-      } }
+      const context: EvaluationContext = {
+        ...view.evaluationContext,
+        resolveRef(name) {
+          const expr = analysis.definitions.get(name)
+          return expr ? evaluate(expr, context) : undefined
+        },
+      }
       for (const action of analysis.secrets) checkSecretAction(singleStep(evaluate(action, context)), catalog)
     }
     const render = () => {
-      const {tree} = runtime.render(program, streaming)
+      const { tree } = runtime.render(program, streaming)
       runtime.reportOnServer()
       if (!streaming && diagnostics.length) throw new Error(diagnostics.join('\n').slice(0, 800))
       if (!tree.root || tree.root.typeName !== 'Card') throw new Error('Start with root = Card([...])')
@@ -174,7 +208,7 @@ export function prepareProgram(code: string, streaming = false, catalog?: Action
 }
 
 export function inspectProgram(code: string, streaming = false, catalog?: ActionCatalog) {
-  const {ready, ...checked} = prepareProgram(code, streaming, catalog)
+  const { ready, ...checked } = prepareProgram(code, streaming, catalog)
   return { ...checked, ok: !!ready, title: ready?.title ?? '', bindKeys: ready?.bindKeys ?? new Set<string>() }
 }
 export type ReadyProgram = NonNullable<ReturnType<typeof prepareProgram>['ready']>

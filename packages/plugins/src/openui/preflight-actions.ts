@@ -8,18 +8,26 @@ export interface ActionCatalog {
   knownActions: ReadonlySet<string>
   forbiddenActions: ReadonlySet<string>
   actionReadOnly: ReadonlyMap<string, boolean>
+  checkReferences?: boolean
+  validTarget?: (target: string) => boolean
   secretFields?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 export function checkDestination(name: string, actionId: string, catalog?: ActionCatalog) {
-  if (!catalog) return
+  if (!catalog || catalog.checkReferences === false) return
   if (catalog.forbiddenActions.has(actionId)) throw new Error(`Internal action ${actionId}`)
   if (!catalog.knownActions.has(actionId)) throw new Error(`Unknown action ${actionId}`)
   if (name === 'Refresh' && !catalog.actionReadOnly.get(actionId)) throw new Error(`Refresh requires a read-only action (${actionId})`)
 }
 
 // Run only after the reference graph is known to be acyclic and bounded.
-export function checkDeclarations(definitions: Map<string, ASTNode>, calls: Map<Call, string>, library: Library, streaming: boolean, catalog?: ActionCatalog) {
+export function checkDeclarations(
+  definitions: Map<string, ASTNode>,
+  calls: Map<Call, string>,
+  library: Library,
+  streaming: boolean,
+  catalog?: ActionCatalog,
+) {
   const bindKeys = new Set<string>()
   const forms = new Set<string>()
   const results = new Set<string>()
@@ -48,11 +56,15 @@ export function checkDeclarations(definitions: Map<string, ASTNode>, calls: Map<
   const assignments = new Set<ASTNode>()
   for (const [id, expr] of definitions) {
     const path = `/${id}`
-    if (id.startsWith('$')) { declared(path, id); states.add(id) }
+    if (id.startsWith('$')) {
+      declared(path, id)
+      states.add(id)
+    }
     walkAST(expr, node => {
       if (node.k === 'Assign') {
         declared(path, node.target)
-        if (node.value.k !== 'StateRef' || node.value.n !== '$value') throw new Rejection(path, 'invalid_binding', 'Bind controls directly to a declared $variable')
+        if (node.value.k !== 'StateRef' || node.value.n !== '$value')
+          throw new Rejection(path, 'invalid_binding', 'Bind controls directly to a declared $variable')
         assignments.add(node)
         placeholders.add(node.value)
       }
@@ -63,13 +75,16 @@ export function checkDeclarations(definitions: Map<string, ASTNode>, calls: Map<
     const { name, args } = call
     if (name === 'Call' || name === 'Refresh') {
       const [id, input, result] = args
-      if (id?.k !== 'Str' || (result && result.k !== 'Str')) throw new Rejection(path, 'invalid_action', 'Expected a literal action ID and result key')
+      if (id?.k !== 'Str' || (result && result.k !== 'Str'))
+        throw new Rejection(path, 'invalid_action', 'Expected a literal action ID and result key')
       const payload = resolve(input)
       if (payload && payload.k !== 'Obj' && !(payload.k === 'Comp' && payload.name === 'Event') && !(streaming && payload.k === 'Ref')) {
         throw new Rejection(path, 'invalid_input', 'Use an input object or @Event')
       }
       if (result) results.add(declared(path, `$${result.v}`))
-      try { checkDestination(name, id.v, catalog) } catch (error) {
+      try {
+        checkDestination(name, id.v, catalog)
+      } catch (error) {
         throw new Rejection(path, 'invalid_action', (error as Error).message)
       }
     }
@@ -80,7 +95,8 @@ export function checkDeclarations(definitions: Map<string, ASTNode>, calls: Map<
     if (name === 'Card') {
       for (const plan of branches(prop('refresh'))) {
         if (plan.k === 'Null' || (streaming && plan.k === 'Ref')) continue
-        if (!roots.has(call) || plan.k !== 'Comp' || plan.name !== 'Refresh') throw new Rejection(path, 'invalid_refresh', 'Use @Refresh only on the root Card')
+        if (!roots.has(call) || plan.k !== 'Comp' || plan.name !== 'Refresh')
+          throw new Rejection(path, 'invalid_refresh', 'Use @Refresh only on the root Card')
       }
     }
     const value = prop('value')
@@ -127,8 +143,9 @@ export function checkDeclarations(definitions: Map<string, ASTNode>, calls: Map<
     secrets.add(action)
   }
   if (assignments.size && !streaming) throw new Rejection('/', 'invalid_binding', 'Use assignments only as direct control bindings')
-  for (const key of results) if (bindKeys.has(key) || forms.has(key)) {
-    throw new Rejection(`/$${key}`, 'binding_conflict', `Action result $${key} cannot be an input`)
-  }
+  for (const key of results)
+    if (bindKeys.has(key) || forms.has(key)) {
+      throw new Rejection(`/$${key}`, 'binding_conflict', `Action result $${key} cannot be an input`)
+    }
   return { bindKeys, states, secrets, definitions }
 }

@@ -234,7 +234,7 @@ export function toJson(table: FlatTable, options: { title?: string; pretty?: boo
 }
 
 function assertExportSize(text: string): void {
-  if (text.length > MAX_EXPORT_BYTES) throw new ExportError(`export exceeds the size limit (${MAX_EXPORT_BYTES} bytes)`)
+  if (text.length > MAX_EXPORT_BYTES || new TextEncoder().encode(text).length > MAX_EXPORT_BYTES) throw new ExportError(`export exceeds the size limit (${MAX_EXPORT_BYTES} bytes)`)
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +278,7 @@ export function safeExportFilename(raw: unknown, fallback = 'export'): string {
   return stem
 }
 
-/** Blob-free download helper (DOM only); kept separate so pure serialization stays testable in Node. */
+/** Blob download helper (DOM only); kept separate so pure serialization stays testable in Node. */
 export function downloadExport(result: ExportResult, doc: Pick<Document, 'createElement' | 'body'> = document): void {
   const blob = new Blob([result.text], { type: result.mimeType })
   const url = URL.createObjectURL(blob)

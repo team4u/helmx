@@ -12,13 +12,32 @@ const forbidden = new Set(['Query', 'Mutation', 'Run', 'OpenUrl', 'ToAssistant',
 const unary = new Set(['Count', 'First', 'Last', 'Sum', 'Avg', 'Min', 'Max', 'Abs', 'Floor', 'Ceil'])
 const operators = new Set(['==', '!=', '<', '>', '<=', '>=', 'contains'])
 const metadata = new Set(['__reactive', 'steps', 'valueAST', 'typeName', 'hasDynamicProps', 'mappedProps'])
-const astKinds = new Set(['Comp', 'Ref', 'StateRef', 'RuntimeRef', 'BinOp', 'UnaryOp', 'Ternary', 'Member', 'Index', 'Assign', 'Str', 'Num', 'Bool', 'Null', 'Arr', 'Obj', 'Ph'])
+const astKinds = new Set([
+  'Comp',
+  'Ref',
+  'StateRef',
+  'RuntimeRef',
+  'BinOp',
+  'UnaryOp',
+  'Ternary',
+  'Member',
+  'Index',
+  'Assign',
+  'Str',
+  'Num',
+  'Bool',
+  'Null',
+  'Arr',
+  'Obj',
+  'Ph',
+])
 const reservedTypes = new Set(['element', 'open_url', 'continue_conversation', 'custom_action', 'run', 'set', 'reset'])
 
 function checkKey(path: string, name: string, property = true) {
   for (const part of name.split('.')) {
     const key = part.replace(/^\$/, '')
-    if (key === 'prototype' || key in Object.prototype || (property && metadata.has(key))) throw new Rejection(path, 'unsafe_key', `Forbidden key ${key}`)
+    if (key === 'prototype' || key in Object.prototype || (property && metadata.has(key)))
+      throw new Rejection(path, 'unsafe_key', `Forbidden key ${key}`)
   }
 }
 
@@ -27,8 +46,10 @@ function checkObject(path: string, entries: [string, ASTNode][]) {
   for (const [key, value] of entries) {
     checkKey(path, key)
     // The evaluator recognizes AST, binding, element and plan objects by shape.
-    if ((key === 'k' && value.k !== 'Num' && (value.k !== 'Str' || astKinds.has(value.v))) ||
-      (key === 'type' && (value.k !== 'Str' || reservedTypes.has(value.v)))) {
+    if (
+      (key === 'k' && value.k !== 'Num' && (value.k !== 'Str' || astKinds.has(value.v))) ||
+      (key === 'type' && (value.k !== 'Str' || reservedTypes.has(value.v)))
+    ) {
       throw new Rejection(path, 'unsafe_key', `Reserved runtime field ${key}`)
     }
     if (keys.has(key)) throw new Rejection(path, 'duplicate_key', `Duplicate key ${key}`)
@@ -56,12 +77,17 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
       arity(4)
       const op = args[2]
       if (op?.k !== 'Str' || !operators.has(op.v)) {
-        throw new Rejection(path, 'filter_operator', `Invalid @Filter operator ${op?.k === 'Str' ? op.v : ''}. Use ${[...operators].join(', ')}`)
+        throw new Rejection(
+          path,
+          'filter_operator',
+          `Invalid @Filter operator ${op?.k === 'Str' ? op.v : ''}. Use ${[...operators].join(', ')}`,
+        )
       }
     } else {
       arity(2, 3)
       const order = args[2]
-      if (order && !(order.k === 'Str' && ['asc', 'desc'].includes(order.v))) throw new Rejection(path, 'invalid_arguments', '@Sort expects asc or desc')
+      if (order && !(order.k === 'Str' && ['asc', 'desc'].includes(order.v)))
+        throw new Rejection(path, 'invalid_arguments', '@Sort expects asc or desc')
     }
     if (args[1]?.k !== 'Str') throw new Rejection(path, 'unsafe_key', `@${name} requires a literal field path`)
     checkKey(path, args[1].v)
@@ -77,7 +103,7 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
       const target = args[1]!
       const literal = target.k === 'Str' ? target.v.trim() : target.k === 'Num' ? String(target.v) : ''
       if (!/^(?:conversation:)?(?:current|[1-9]\d*)$/.test(literal) && !(target.k === 'Comp' && target.name === 'Event')) {
-        throw new Rejection(path,'invalid_target','Use an explicit conversation ID, current or @Event')
+        throw new Rejection(path, 'invalid_target', 'Use an explicit conversation ID, current or @Event')
       }
     }
     return 'registered'
@@ -117,8 +143,10 @@ function add(total: Bound, part: Bound, times = 1) {
 
 function enforce(path: string, size: Bound) {
   if (size.depth > OPENUI_LIMITS.maxDepth) throw new Rejection(path, 'depth_exceeded', `Maximum depth is ${OPENUI_LIMITS.maxDepth}`)
-  if (size.nodes > OPENUI_LIMITS.maxNodes) throw new Rejection(path, 'node_limit_exceeded', `Maximum component count is ${OPENUI_LIMITS.maxNodes}`)
-  if (size.work + size.items > OPENUI_LIMITS.maxWork) throw new Rejection(path, 'work_limit', 'Expression expansion exceeds the work budget')
+  if (size.nodes > OPENUI_LIMITS.maxNodes)
+    throw new Rejection(path, 'node_limit_exceeded', `Maximum component count is ${OPENUI_LIMITS.maxNodes}`)
+  if (size.work + size.items > OPENUI_LIMITS.maxWork)
+    throw new Rejection(path, 'work_limit', 'Expression expansion exceeds the work budget')
   if (size.chars > OPENUI_LIMITS.maxExpandedChars) throw new Rejection(path, 'string_limit', 'Expanded text exceeds the character budget')
 }
 
@@ -158,7 +186,8 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
       return part
     }
     switch (node.k) {
-      case 'Ref': case 'StateRef': {
+      case 'Ref':
+      case 'StateRef': {
         checkKey(path, node.n, false)
         const local = scope.get(node.n)
         if (local) return local
@@ -178,7 +207,10 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
       }
       case 'Obj':
         checkObject(path, node.entries)
-        for (const [key, value] of node.entries) { size.chars += key.length; child(value) }
+        for (const [key, value] of node.entries) {
+          size.chars += key.length
+          child(value)
+        }
         size.chars = Math.max(size.chars, '[object Object]'.length)
         break
       case 'Arr':
@@ -190,11 +222,18 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         if (node.v.length > OPENUI_LIMITS.maxStringChars) throw new Rejection(path, 'string_limit', 'String literal is too long')
         size.chars = node.v.length
         break
-      case 'Bool': case 'Null': case 'Num': size.chars = 24; break
+      case 'Bool':
+      case 'Null':
+      case 'Num':
+        size.chars = 24
+        break
       case 'Comp': {
         const kind = checkCall(path, node, library)
         if (kind !== 'builtin') calls.set(node, path)
-        if (kind === 'component') { components.add(node.name); size.nodes++ }
+        if (kind === 'component') {
+          components.add(node.name)
+          size.nodes++
+        }
         size.literal = false
         if (node.name !== 'Each') {
           const [first, field, third, value] = node.args.map(child)
@@ -209,7 +248,7 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
             // A mutable array has a known cost in this frame, but cannot
             // certify the static bound required by @Each.
             size.arrayLength = first!.arrayLength
-            const comparisons = size.rows ?? size.arrayLength ?? (first!.work + first!.items)
+            const comparisons = size.rows ?? size.arrayLength ?? first!.work + first!.items
             size.chars += comparisons * (field!.chars + (value?.chars ?? 0))
           }
           // walkAST and @Each substitution traverse both args and mappedProps.
@@ -217,7 +256,8 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
           break
         }
         const source = child(node.args[0]!)
-        if (source.rows === undefined) throw new Rejection(path, 'unbounded_each', '@Each requires a static array or a bounded selection from static arrays')
+        if (source.rows === undefined)
+          throw new Rejection(path, 'unbounded_each', '@Each requires a static array or a bounded selection from static arrays')
         const iterator = node.args[1]!
         const name = iterator.k === 'Ref' ? iterator.n : iterator.k === 'Str' ? iterator.v : ''
         checkKey(path, name, false)
@@ -229,15 +269,20 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         const times = Math.max(1, source.rows)
         const inner = new Map(scope)
         inner.set(name, {
-          ...source, rows: undefined, arrayLength: undefined,
-          work: Math.ceil(source.work / times), items: Math.ceil(source.items / times), chars: Math.ceil(source.chars / times),
+          ...source,
+          rows: undefined,
+          arrayLength: undefined,
+          work: Math.ceil(source.work / times),
+          items: Math.ceil(source.items / times),
+          chars: Math.ceil(source.chars / times),
         })
         add(size, visit(node.args[2]!, path, level + 1, inner), times)
         break
       }
       case 'Ternary': {
         child(node.cond)
-        const a = child(node.then), b = child(node.else)
+        const a = child(node.then),
+          b = child(node.else)
         if (a.rows !== undefined && b.rows !== undefined) size.rows = Math.max(a.rows, b.rows)
         size.literal = false
         break
@@ -245,22 +290,32 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
       case 'Index':
         if (node.index.k !== 'Str' && node.index.k !== 'Num') throw new Rejection(path, 'unsafe_key', 'Index must be a literal')
         checkKey(path, String(node.index.v))
-        child(node.obj); child(node.index); size.literal = false
+        child(node.obj)
+        child(node.index)
+        size.literal = false
         break
-      case 'Member': checkKey(path, node.field); child(node.obj); size.literal = false; break
+      case 'Member':
+        checkKey(path, node.field)
+        child(node.obj)
+        size.literal = false
+        break
       case 'BinOp':
         child(node.left)
         child(node.right)
         size.literal = false
         break
-      case 'UnaryOp': child(node.operand); size.literal = false; break
+      case 'UnaryOp':
+        child(node.operand)
+        size.literal = false
+        break
       case 'Assign':
         checkKey(path, node.target)
         child(node.value)
         size.literal = false
         size.deferred = true
         break
-      default: throw new Rejection(path, 'syntax', 'Unexpected runtime reference')
+      default:
+        throw new Rejection(path, 'syntax', 'Unexpected runtime reference')
     }
     if (size.event && !(node.k === 'Obj' || node.k === 'Arr' || node.k === 'Ref' || (node.k === 'Comp' && node.name === 'Event'))) {
       throw new Rejection(path, 'invalid_event', 'Use @Event directly inside an action')
@@ -299,7 +354,9 @@ export function preflight(code: string, library: Library, streaming = false, cat
     Object.assign(result, { nodes, depth, components })
     result.analysis = {
       ...checkDeclarations(definitions, calls, library, streaming, catalog),
-      checkState: state => { inspect(definitions, library, streaming, state) },
+      checkState: state => {
+        inspect(definitions, library, streaming, state)
+      },
     }
     // createParser can evaluate state defaults. Only call it after checking the
     // entire graph, including unreachable statements and both ternary branches.
@@ -326,13 +383,15 @@ export function preflight(code: string, library: Library, streaming = false, cat
     for (const { code, message, path, statementId, severity } of meta.errors) {
       issues.push({ path: `/${statementId ?? 'root'}${path}`, code, message, severity: severity ?? 'error' })
     }
-    if (meta.incomplete || (!streaming && meta.unresolved.length)) throw new Rejection('/', 'unresolved', 'Incomplete or unresolved program')
+    if (meta.incomplete || (!streaming && meta.unresolved.length))
+      throw new Rejection('/', 'unresolved', 'Incomplete or unresolved program')
     if (!issues.some(i => i.severity === 'error') && (!streaming || definitions.has('root'))) result.program = program
     else if (streaming && !definitions.has('root')) {
       for (const issue of issues) if (issue.code === 'no-root') issue.severity = 'warning'
     }
   } catch (error) {
-    const { path, code, message } = error instanceof Rejection ? error : new Rejection('/', 'parse-failed', 'Cannot validate the OpenUI program')
+    const { path, code, message } =
+      error instanceof Rejection ? error : new Rejection('/', 'parse-failed', 'Cannot validate the OpenUI program')
     issues.push({ path, code, message, severity: streaming && code === 'unresolved' ? 'warning' : 'error' })
   }
   return result

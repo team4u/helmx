@@ -100,13 +100,13 @@ test('CodeBlockRenderer：加载失败显式诊断、clientHashes O(1) 缓存命
   // 1. 404 加载失败显式诊断 + 保留源码
   resetPluginClientCache()
   const errStore = makeTestStore({ uiContributions: openUiContribs })
-  const code = '{"component": "Text", "text": "x"}'
+  const code = 'root = Card([Text("x")])'
   await withFetchStub(async () => new Response('{"error":{"message":"not found"}}', { status: 404 }), async () => {
     await withStoreRoot(errStore, e(CodeBlockRenderer, { language: 'ui', code }), async ({ host, rerender }) => {
       await waitForCondition(() => /render failed|Failed to load/.test(host.textContent ?? ''))
       await rerender(e(CodeBlockRenderer, { language: 'ui', code }))
       const t = host.textContent ?? ''
-      assert.ok(/render failed|Failed to load/.test(t) && /not found|404/.test(t) && t.includes('"component"'))
+      assert.ok(/render failed|Failed to load/.test(t) && /not found|404/.test(t) && t.includes(code))
     })
   })
 
@@ -122,7 +122,7 @@ test('CodeBlockRenderer：加载失败显式诊断、clientHashes O(1) 缓存命
       })
       await withStoreRoot(storeHit, e(CodeBlockRenderer, { language: 'customlang', code: 'ok' }), async ({ host, rerender }) => {
         assert.ok(host.querySelector('.custom-hash-cb')?.textContent === 'ok' && requestedUrls.length === 0)
-        storeHit.updateLive((prev) => ({ ...prev, plugins: prev.plugins.map((p) => (p.id === 'cb-hash-plugin' ? { ...p, clientHashes: { 'index.tsx': 'cb-hash-2' } } : p)) }))
+        await act(async () => storeHit.updateLive((prev) => ({ ...prev, plugins: prev.plugins.map((p) => (p.id === 'cb-hash-plugin' ? { ...p, clientHashes: { 'index.tsx': 'cb-hash-2' } } : p)) })))
         await rerender(e(CodeBlockRenderer, { language: 'customlang', code: 'ok' }))
         await waitForCondition(() => requestedUrls.some((u) => u.includes('module=index.tsx&hash=cb-hash-2')))
       })

@@ -47,7 +47,7 @@ table = Table($nodes, [{key:"id",label:"节点"},{key:"online",label:"在线"}],
 helmx openui validate 'root = Card([Text("Hello")])' --json
 ```
 
-校验器返回 `ok`、`issues`、`stats`、`limits`、`components` 和 `actionTypes`。`checkActions` 默认为真，核对当前动作目录、可见性和刷新权限。传 `false` 只跳过目录检查。校验不执行任何业务动作。技能参考文件 `components.md` 由组件注册表生成。
+校验器返回 `ok`、`issues`、`stats`、`limits`、`components` 和 `actionTypes`。`checkActions` 默认为真，核对当前动作目录、可见性和刷新权限。传 `false` 可跳过普通动作的目录核对。机密接收字段始终要通过校验。校验不执行任何业务动作。技能参考文件 `components.md` 由组件注册表生成。
 
 ## 动作与数据边界
 
