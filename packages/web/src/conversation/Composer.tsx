@@ -10,7 +10,7 @@ import {
   type ConversationSummary,
   type WhenBusy,
 } from '@helmx/protocol/browser'
-import { Badge, Button, ConfirmDialog, HelmxIcon, Kbd } from '@helmx/ui'
+import { Badge, Button, ConfirmDialog, HelmxIcon, Kbd, useModelDisplay } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -106,6 +106,7 @@ export const Composer = memo(function Composer({
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const { t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -429,7 +430,7 @@ export const Composer = memo(function Composer({
                   <ComposerRecoveryBanner
                     icon="history"
                     className="composer-session-draft-banner"
-                    text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || sendState.savedSessionDraft.modelOverride?.model || sendState.savedSessionDraft.modelOverride?.thinkingLevel || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
+                    text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || displayModel(sendState.savedSessionDraft.modelOverride?.model).title || sendState.savedSessionDraft.modelOverride?.thinkingLevel || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
                   >
                     <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
                     <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>

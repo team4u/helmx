@@ -3,7 +3,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useState, type ReactNode } from 'react'
-import { Badge, Button, Callout, ConfirmDialog, ModelBadge, StatusLight } from '@helmx/ui'
+import { Badge, Button, Callout, ConfirmDialog, ModelBadge, StatusLight, useModelDisplay } from '@helmx/ui'
 import { MarkdownView, PluginSlot } from '@helmx/plugin-client'
 import type { WorktreeExecutionDescriptor } from '../../contracts-types.js'
 import { COPY, abortRunConfirmDesc, statusLabel } from './copy.js'
@@ -25,6 +25,7 @@ export function ProgressBadge({ done, total, mono, className }: { done: number; 
 }
 
 export function RunModelBadges({ specs, max }: { specs: ReadonlyArray<ExecutionModelSpec>; max?: number }): ReactNode {
+  const displayModel = useModelDisplay()
   if (specs.length === 0) return null
   const visible = max !== undefined ? specs.slice(0, max) : specs
   const hidden = max !== undefined ? specs.slice(max) : []
@@ -32,7 +33,7 @@ export function RunModelBadges({ specs, max }: { specs: ReadonlyArray<ExecutionM
     <>
       {visible.map((s) => <ModelBadge key={`${s.model}\0${s.thinkingLevel ?? ''}`} model={s.model} thinkingLevel={s.thinkingLevel} />)}
       {hidden.length > 0 ? (
-        <Badge tone="neutral" className="tabular-nums" title={hidden.map((s) => (s.thinkingLevel ? `${s.model} · ${s.thinkingLevel}` : s.model)).join('\n')}>
+        <Badge tone="neutral" className="tabular-nums" title={hidden.map((s) => [displayModel(s.model).title, s.thinkingLevel].filter(Boolean).join(' · ')).join('\n')}>
           {`+${hidden.length}`}
         </Badge>
       ) : null}

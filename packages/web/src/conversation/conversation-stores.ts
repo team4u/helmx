@@ -9,7 +9,7 @@ import {
   MODEL_THINKING_LEVELS,
   MODEL_REF_PATTERN,
   type ModelThinkingLevel,
-  formatModelShortName,
+  formatModelDisplay, type ModelDisplayResolver,
   parseModelTierRef,
   type PublicArtifactMetadata,
   type ComposerController,
@@ -1005,18 +1005,18 @@ export interface StandbyProfileOption {
   boundModelShort?: string
   tags: ReadonlyArray<string>
 }
-export const formatStandbyBoundModelShort = (model: string | undefined): string | undefined => formatModelShortName(model) || undefined
 
 export function buildStandbyProfileOptions(
   candidates: ReadonlyArray<{ profileId: string; label: string }>,
   profiles: ReadonlyArray<Profile>,
+  displayModel: ModelDisplayResolver = formatModelDisplay,
 ): StandbyProfileOption[] {
   const byId = new Map(profiles.map((p) => [p.id, p] as const))
   return candidates.map((c) => {
     const p = byId.get(c.profileId)
     const cwd = p?.cwd?.trim() || undefined
     const boundModel = p?.model?.trim() || undefined
-    const boundModelShort = formatStandbyBoundModelShort(boundModel)
+    const boundModelShort = displayModel(boundModel).name
     return {
       profileId: c.profileId,
       label: c.label,

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { describe, test, type TestContext } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { CopyButton, SearchBox, Select } from '@helmx/ui'
+import { CopyButton, ModelBadge, SearchBox, Select, useModelDisplay } from '@helmx/ui'
 import {
   PluginClientContext, PluginClientHostContext, PluginSlot, createPluginClientContext,
   useConversation, useConversations, useHostModels, useHostNodes, useHostProfiles,
@@ -94,6 +94,35 @@ describe('plugin-host-bridge', () => {
 
     act(() => store.setLocale('zh-CN'))
     assert.deepEqual([lastLocale, counts.locale, host.querySelector('button')?.getAttribute('title'), counts.controls, counts.docP1, counts.nodes, counts.profiles], ['zh-CN', base.locale + 1, '复制', base.controls, base.docP1, base.nodes, base.profiles])
+  })
+
+  test('model badges and plugin text share live names without re-rendering for availability changes', async (t) => {
+    const ref = 'magpie/m/auto/gpt-6.2-sol'
+    const store = makeTestStore({ models: [] })
+    let renders = 0
+    function Probe() {
+      const display = useModelDisplay()
+      renders++
+      return <><ModelBadge model={ref} thinkingLevel="high" /><span>{display('tier/scout').name}</span></>
+    }
+    const host = await mountProbe(t, store, <Probe />)
+    const name = () => host.querySelector('.helmx-model-badge-name')?.textContent
+    assert.equal(name(), 'gpt-6.2-sol')
+    const patch = (label: string, available: boolean) => act(() => {
+      const model = { id: ref, provider: 'magpie', modelId: 'm/auto/gpt-6.2-sol', label, available, thinkingLevels: ['high'] }
+      ;(store as unknown as { patchCatalog: (p: { models: typeof model[] }) => void }).patchCatalog({ models: [model] })
+    })
+    patch('GPT-6.2 Sol', true)
+    assert.equal(name(), 'GPT-6.2 Sol')
+    assert.equal(host.querySelector('.helmx-model-badge')?.getAttribute('title'), `GPT-6.2 Sol (${ref}) · thinking: high`)
+    const before = renders
+    patch('GPT-6.2 Sol', false)
+    assert.equal(renders, before)
+    patch('GPT / Sol', false)
+    assert.equal(name(), 'GPT / Sol')
+    assert.ok(host.textContent?.includes('tier/scout'))
+    act(() => store.finishLogoutStateReset())
+    assert.equal(name(), 'gpt-6.2-sol')
   })
 
   test('three-state loaded/auth/error honesty & domain isolation across real bridge (nodes/profiles/models/doc/conversation)', async (t) => {

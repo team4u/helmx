@@ -1,6 +1,6 @@
 /** Pure state parsing, card synthesis, filtering, validation, and starter preset builders for builtin:tiers client. */
 import { isRecord } from '@helmx/plugin-client'
-import type { HelmxLocale, HostModelEntry, ModelTierSpec } from '@helmx/protocol/browser'
+import type { HelmxLocale, HostModelEntry, ModelDisplayResolver, ModelTierSpec } from '@helmx/protocol/browser'
 import type { TierTemplate } from '../contracts.js'
 
 export const TIERS_PLUGIN_ID = 'builtin:tiers' as const
@@ -110,8 +110,10 @@ export const synthesizeTierItems = (tiers: Readonly<Record<string, ModelTierSpec
     return { id, spec, status: status === 'draft' ? 'unavailable' : status }
   })
 
-export function filterTierItems(items: ReadonlyArray<TierItemView>, opts: { query: string }): TierItemView[] {
+export function filterTierItems(items: ReadonlyArray<TierItemView>, opts: { query: string; displayModel?: ModelDisplayResolver }): TierItemView[] {
   const q = opts.query.trim().toLowerCase()
   if (!q) return [...items]
-  return items.filter((item) => `tier/${item.id}`.toLowerCase().includes(q) || item.spec.model.toLowerCase().includes(q) || (item.spec.description?.toLowerCase().includes(q) ?? false))
+  return items.filter(({ id, spec }) =>
+    [`tier/${id}`, spec.model, opts.displayModel?.(spec.model).label, spec.description].some((value) => value?.toLowerCase().includes(q)),
+  )
 }

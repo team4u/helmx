@@ -7,7 +7,7 @@ import { CONTEXT_RECEIPT_DOC } from '../receipt-values.js'
 import type { ComposerStatusSlotProps, LocalizedText } from '@helmx/protocol/browser'
 import {
   Badge, Button, EmptyState, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent,
-  PopoverHeader, PopoverTrigger, StatusLight, ToggleChip,
+  PopoverHeader, PopoverTrigger, StatusLight, ToggleChip, useModelDisplay,
 } from '@helmx/ui'
 import { useHostModels, usePluginContext, usePluginSessionDoc, usePluginTranslator } from '@helmx/plugin-client'
 import type { ContextReceiptRecord, ContextReceiptSection, ContextReceiptSessionDoc } from '../contracts.js'
@@ -37,6 +37,7 @@ const SectionRow = ({ section, t }: { section: ContextReceiptSection; t: (x: Loc
 export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const conversation = props.conversation
   const conversationId = conversation?.id
@@ -151,6 +152,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
     ? ([[C.removedSectionsLabel, active.removedSectionIds], [C.addedToolsLabel, active.addedToolNames], [C.removedToolsLabel, active.removedToolNames]] as const).filter(([, items]) => items.length > 0)
     : []
 
+  const model = displayModel(active?.model ?? conversation?.model)
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -175,11 +177,11 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           title={<span className="context-receipt-popover-title">{t(C.popoverTitle)}</span>}
           subtitle={
             active ? (
-              <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={active.model}>
-                {contextReceiptSubtitle(active.model, active.seq, active.attempt, active.durationMs)}
+              <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={model.title}>
+                {contextReceiptSubtitle(model.label ?? active.model, active.seq, active.attempt, active.durationMs)}
               </span>
             ) : conversation?.model ? (
-              <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={conversation.model}>{conversation.model}</span>
+              <span className="context-receipt-popover-subtitle truncate text-xs mono tabular-nums" title={model.title}>{model.label ?? conversation.model}</span>
             ) : undefined
           }
           trailing={<PopoverClose asChild><IconButton variant="ghost" size="xs" icon="x" label={t(C.close)} /></PopoverClose>}

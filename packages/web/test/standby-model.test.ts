@@ -12,7 +12,6 @@ import {
   detachAnchoredStandbyDraft,
   executeStandbySend,
   filterStandbyProfileOptions,
-  formatStandbyBoundModelShort,
   formatStandbyProfileMeta,
   getStandbyDraft,
   getStandbyFocusRequest,
@@ -492,7 +491,7 @@ describe('standby-model', () => {
 
   test('profile picker, focus tickets, model default env/readiness, and anchor lifecycle', () => {
     for (const [raw, short] of [[undefined, undefined], ['   ', undefined], ['tier/fast', 'tier/fast'], ['openai/gpt-5', 'gpt-5'], ['magpie/auto/deepseek', 'deepseek'], ['bare-model', 'bare-model']] as const) {
-      assert.equal(formatStandbyBoundModelShort(raw), short)
+      assert.equal(buildStandbyProfileOptions([{ profileId: 'p', label: 'P' }], [{ id: 'p', model: raw }])[0]?.boundModelShort, short)
     }
 
     const profiles: Profile[] = [

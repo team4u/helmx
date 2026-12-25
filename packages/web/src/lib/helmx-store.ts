@@ -29,7 +29,7 @@ import { resetStandbyDrafts } from '../conversation/conversation-stores.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
-import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
+import { targetToWorkspaceTabKey, type WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import { authApi, coreRpc, setStoredToken } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { errorText } from './error-text.js'
@@ -166,6 +166,10 @@ export class HelmxExternalStore {
     this.briefNoticeDurationMs = options?.infoNoticeDurationMs ?? BRIEF_NOTICE_DURATION_MS
 
     const bootScene = loadWorkspaceScene(this.uiState)
+    // A reload still owns its empty right stage when browser storage is unavailable.
+    const navigation = globalThis.performance?.getEntriesByType?.('navigation')[0]
+    const restored = navigation && 'type' in navigation && (navigation.type === 'reload' || navigation.type === 'back_forward')
+    const bootKey = targetToWorkspaceTabKey(bootLocation.primaryTarget)
     const initialUiPreferences = loadCachedUiPreferences(this.uiState)
     this.serverUiPreferences = cloneUiPreferences(initialUiPreferences)
     const bootResolution = this.bootNeedsHomeLanding ? undefined : resolveBootSceneFromUrl(bootLocation, bootScene, { inlineDesktop: isInlineRightStageViewport() })
@@ -173,6 +177,7 @@ export class HelmxExternalStore {
     this.zustand = createHelmxZustandStore({
       bootLocation,
       needsHomeLanding: this.bootNeedsHomeLanding,
+      restoredRightStage: restored || bootScene?.tabs.some(tab => tab.key === bootKey),
       initialUiPreferences,
       initialSplitGroups: hydrateSplitGroupsFromScene(bootScene),
       ...(bootResolution ? { initialRightStage: bootResolution.rightStage, initialRightCollapsed: bootResolution.rightCollapsed, initialRightMaximized: bootResolution.rightMaximized, initialRightLocked: bootResolution.rightLocked } : {}),

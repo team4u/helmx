@@ -86,7 +86,7 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
   const deleteConfirm = pendingDeleteTier !== null
     ? {
         title: t(C.tierDeleteConfirmTitle),
-        description: tiersTierDeleteConfirmBody(pendingDeleteTier.id, pendingDeleteTier.spec.model, locale),
+        description: tiersTierDeleteConfirmBody(pendingDeleteTier.id, model.displayModel(pendingDeleteTier.spec.model).title, locale),
         confirmText: t(C.deleteTier),
         onConfirm: model.confirmDeleteTier,
         onCancel: () => model.requestDeleteTier(null),

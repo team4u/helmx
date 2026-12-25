@@ -1,5 +1,5 @@
 import type {
-  ActionManifest, ConversationSummary, CredentialSummary, HelmxLocale, NodeInfo,
+  ActionManifest, ConversationSummary, CredentialSummary, HelmxLocale, ModelDisplayResolver, NodeInfo,
   OmniboxSurfaceContext, PluginConfigCatalogEntry, PluginSummary, Profile,
   PromptTemplate, ProviderConfig, SkillSummary,
 } from '@helmx/protocol/browser'
@@ -48,6 +48,7 @@ export interface OmniboxDomainBuildContext {
   providers: ReadonlyArray<ProviderConfig>
   credentials: ReadonlyArray<CredentialSummary>
   models: ReadonlyArray<ModelDescriptor>
+  displayModel?: ModelDisplayResolver
   skills: ReadonlyArray<SkillSummary>
   nodes: ReadonlyArray<NodeInfo>
   plugins: ReadonlyArray<PluginSummary>

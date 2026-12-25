@@ -202,7 +202,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const lastPrefillRef = useRef<ComposerPrefill | null>(null)
   const lastPrefillTickRef = useRef<number | null>(null)
   const prevConvIdRef = useRef(conversationId)
-  const restoredOnMountRef = useRef<string | null>(null)
+  const persistedDraftRef = useRef<ComposerDraft>(EMPTY_DRAFT)
   const readTemplateSession = useCallback(() => draftRef.current.templateSession, [])
   const handleClearTemplate = useCallback(() => {
     patchDraft({ text: '', templateSession: undefined, ...(draftRef.current.modelOverride?.fromTemplate ? { modelOverride: undefined } : {}) })
@@ -234,7 +234,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const switched = prevConvIdRef.current !== conversationId
     if (switched) {
       prevConvIdRef.current = conversationId
-      restoredOnMountRef.current = null
       lastPrefillRef.current = null
       lastPrefillTickRef.current = null
       scheduleExitFocus(null)
@@ -252,8 +251,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     const live = draftRef.current
     const isClean = (switched || !hasDraft(live))
       && !sendingRef.current && uploadingRef.current === 0 && !commandPendingRef.current
-    if ((switched || isClean) && restoredOnMountRef.current !== sessionScopeKey) {
-      restoredOnMountRef.current = sessionScopeKey
+    if (switched || isClean) {
+      // A kept-alive empty editor can wake after the other pane saved a draft for this conversation.
+      persistedDraftRef.current = draftRef.current
       const saved = draftPersistence.readSavedDraft(sessionScopeKey)
       if (pending?.kind === 'withdrawn' && saved !== null) {
         setSavedSessionDraft(saved)
@@ -270,12 +270,14 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   useEffect(() => {
     if (hydratedScopeKey !== sessionScopeKey || prevConvIdRef.current !== conversationId) return
     if (sending || editingEntryId !== null || templateSession !== undefined) return
+    if (draft !== draftRef.current || draft === persistedDraftRef.current) return
+    persistedDraftRef.current = draft
     if (savedSessionDraft !== null && text === '' && references.length === 0) {
       draftPersistence.writeSavedDraft(sessionScopeKey, { ...savedSessionDraft, modelOverride: modelOverride ?? savedSessionDraft.modelOverride })
       return
     }
     draftPersistence.writeSavedDraft(sessionScopeKey, { text, references, modelOverride, groups: draft.groups })
-  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, text, references, modelOverride, draft.groups, editingEntryId, templateSession, savedSessionDraft, sending])
+  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, draft, text, references, modelOverride, editingEntryId, templateSession, savedSessionDraft, sending])
 
   const warnBlocked = useCallback(
     (key: TemplateApplyReasonKey) => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),

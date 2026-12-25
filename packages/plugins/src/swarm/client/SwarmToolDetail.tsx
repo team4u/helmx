@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { ToolDetailProps } from '@helmx/protocol/browser'
-import { Button, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, resolveLocalizedText } from '@helmx/ui'
+import { Button, EmptyState, KvGrid, Stack, ToolDetailSection, ToolDetailText, resolveLocalizedText, useModelDisplay } from '@helmx/ui'
 import { readEnumValue, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { MEMBER_LIVE_STATES } from '../contracts-types.js'
 import { isNonNegInt, isPlainObject, isPosInt } from './board-model.ts'
@@ -91,6 +91,7 @@ function WorktreeDetails({ worktrees, total, title, t }: { worktrees: unknown; t
 }
 
 export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
+  const displayModel = useModelDisplay()
   const ctx = usePluginContext(), locale = usePluginLocale()
   const t: Translate = (en, zh) => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
   const input = isPlainObject(props.input) ? props.input : {}
@@ -137,7 +138,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
         {renderSection(t('Assignment', '派工'), [
           ...identity,
           { key: t('Profile', '角色配置'), value: code(text(input.profileId)) },
-          { key: t('Requested model', '指定模型'), value: code(facts.model) },
+          { key: t('Requested model', '指定模型'), value: code(displayModel(facts.model).title || undefined) },
           { key: t('Reasoning effort', '思考等级'), value: code(facts.thinkingLevel) },
           { key: t('Access', '访问约定'), value: access },
           { key: t('Isolation', '隔离方式'), value: input.isolation === 'worktree' ? t('Worktree', '工作树') : input.isolation === 'inherit' ? t('Inherited', '继承') : undefined },
@@ -207,7 +208,7 @@ export function SwarmToolDetail(props: ToolDetailProps): ReactNode {
       return <>
         {renderSection(t('Member model', '成员模型'), [
           ...identity,
-          { key: facts.appliedMode ? t('Model', '模型') : t('Requested model', '指定模型'), value: code(facts.model) },
+          { key: facts.appliedMode ? t('Model', '模型') : t('Requested model', '指定模型'), value: code(displayModel(facts.model).title || undefined) },
           { key: t('Reasoning effort', '思考等级'), value: code(facts.thinkingLevel) },
           { key: t('Switch mode', '切换方式'), value: facts.appliedMode && modes[facts.appliedMode] },
           messageField,

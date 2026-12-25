@@ -2002,7 +2002,9 @@
       "inputFields": [
         "limit",
         "offset",
-        "projectId"
+        "previewLimit",
+        "projectId",
+        "rootId"
       ]
     },
     {
@@ -2010,6 +2012,16 @@
       "visibility": "public",
       "inputFields": [
         "projectId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:projects:artifacts",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "offset",
+        "projectId",
+        "q"
       ]
     },
     {
@@ -2035,7 +2047,9 @@
       "inputFields": [
         "limit",
         "offset",
-        "projectId"
+        "previewLimit",
+        "projectId",
+        "rootId"
       ]
     },
     {
@@ -2169,10 +2183,8 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
-        "draft",
         "projectId",
-        "targetConversationId",
-        "title"
+        "suggestions"
       ]
     },
     {
@@ -3789,7 +3801,8 @@
     "builtin:projects:sidebar.item:projects",
     "builtin:projects:timeline.renderer:project-dispatch",
     "builtin:projects:timeline.renderer:project-report",
-    "builtin:projects:tool.view:project-coordination",
+    "builtin:projects:tool.view:project-coordination-dispatch",
+    "builtin:projects:tool.view:project-coordination-report",
     "builtin:projects:tool.view:project-discussion",
     "builtin:projects:workbench.panel:projects",
     "builtin:steps:plugin.slot:steps-active-tray",

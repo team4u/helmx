@@ -1,11 +1,11 @@
 import React from 'react'
-import { Badge, Button, HelmxIcon, SelectCard, Stack } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, SelectCard, Stack, useModelDisplay } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import {
-  formatProfileLocation, formatShortModelName, isProfileManagingPluginDisabled, isSystemProfile,
+  formatProfileLocation, isProfileManagingPluginDisabled, isSystemProfile,
   resolveEffectiveProfileModel, type Profile,
 } from './profile-center-model.js'
 
@@ -24,10 +24,11 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
   const chatDisabled = isProfileManagingPluginDisabled(profile, storePlugins ?? [])
   const displayName = profile.name || profile.id
   const skillsLabel = profile.skills === undefined ? t('profiles.card.allSkills') : t('profiles.card.skillsCount', { count: profile.skills.length })
-  const shortModelName = formatShortModelName(effectiveModel.model)
+  const displayModel = useModelDisplay()
+  const { name: shortModelName, title: modelRefTitle } = displayModel(effectiveModel.model)
   const thinkingSuffix = effectiveModel.thinkingLevel ? t('profiles.card.thinkingSuffix', { level: effectiveModel.thinkingLevel }) : ''
   const modelTitle = effectiveModel.model
-    ? t(effectiveModel.source === 'bound' ? 'profiles.card.boundModel' : 'profiles.card.inheritModel', { model: effectiveModel.model }) + thinkingSuffix
+    ? t(effectiveModel.source === 'bound' ? 'profiles.card.boundModel' : 'profiles.card.inheritModel', { model: modelRefTitle }) + thinkingSuffix
     : t('profiles.card.followGlobalTitle')
   const locationText = location.isPinnedNode
     ? (location.cwd ? `${location.nodeId} · ${location.cwd}` : t('profiles.card.defaultCwd', { nodeId: location.nodeId }))
@@ -74,7 +75,7 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
             <Badge tone="neutral" icon="cpu" title={modelTitle}><span className="profile-card-pill-label">{t('profiles.card.followGlobalDefault')}</span></Badge>
           )}
           {effectiveModel.source === 'global' && (
-            <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: effectiveModel.model ?? '' })}>{t('profiles.card.globalDefault')}</Badge>
+            <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: modelRefTitle })}>{t('profiles.card.globalDefault')}</Badge>
           )}
           <Badge tone="neutral" icon="wrench" title={t('profiles.card.skillsTitle', { label: skillsLabel })}>{skillsLabel}</Badge>
         </Stack>

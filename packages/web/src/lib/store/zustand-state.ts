@@ -144,6 +144,7 @@ export type HelmxZustandStore = StoreApi<HelmxZustandState> & {
 export function createHelmxZustandStore(options: {
   readonly bootLocation: WorkspaceLocationState
   readonly needsHomeLanding: boolean
+  readonly restoredRightStage?: boolean
   readonly initialRightStage?: RightStageState
   readonly initialRightCollapsed?: boolean
   readonly initialRightMaximized?: boolean
@@ -167,6 +168,7 @@ export function createHelmxZustandStore(options: {
   const nav: NavSlice = {
     primaryTarget: options.bootLocation.primaryTarget,
     rightStage: initialRightStage,
+    restoredRightStage: options.restoredRightStage === true,
     rightTarget: initialRightOpen ? rightStageActiveAsResolvedTarget(initialRightStage) : null,
     rightOpen: initialRightOpen,
     rightCollapsed: initialRightCollapsed,

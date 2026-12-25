@@ -1,12 +1,13 @@
-import { useLayoutEffect, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
+import { PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
 import {
   Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet, ModalDialog,
-  PopoverItem, SearchBox, Stack, useArrowItemNavigation,
+  PopoverItem, SearchBox, Stack, useArrowItemNavigation, usePersistedState,
 } from '@helmx/ui'
 import type { ProjectDirectory, ProjectMembership } from '../contracts.js'
-import { projectsTarget, projectTarget, useText } from './project-model.ts'
+import { ProjectOverview } from './overview.tsx'
+import { projectsTarget, projectTarget, useProjectSummaries, useText } from './project-model.ts'
 
 type Group = ProjectDirectory['groups'][number]
 
@@ -44,6 +45,55 @@ function AssignmentPicker({ directory, fromProjectId, conversationId, mobile, cr
   </>
 }
 
+function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: {
+  group: Group; directory: ProjectDirectory
+} & Pick<ConversationHeaderSlotProps, 'conversation' | 'isSplit' | 'mobile'>) {
+  const t = useText()
+  const ctx = usePluginContext()
+  const { active, toggle, openIfEmpty } = useWorkbenchNavigation('projects')
+  const pane = useContext(PaneShortcutContext)
+  const [sheet, setSheet] = useState(false)
+  const summary = useProjectSummaries(directory).get(group.id)
+  const count = summary?.attention.size ?? 0
+  const mainId = summary?.mainId
+  const main = mainId === conversation.id
+  const [seen, setSeen] = usePersistedState<boolean>('overview-seen', false, {
+    scopeKey: `project:${group.id}`, tier: 'local', parse: raw => typeof raw === 'boolean' ? raw : undefined,
+  })
+  useEffect(() => {
+    if (!mobile && !isSplit && !seen && (active || (main && openIfEmpty()))) setSeen(true)
+  }, [main, mobile, isSplit, seen, active, openIfEmpty, setSeen])
+  useEffect(() => { if (!mobile) setSheet(false) }, [mobile])
+  const title = main ? t(`${group.label} · Main conversation`, `${group.label} · 主会话`) : group.label
+  const label = t('Project overview', '项目总览')
+  const overview = count ? t(`${label} · ${count} need attention`, `${label} · ${count} 项待处理`) : label
+  const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
+  const open = () => {
+    if (mobile) { setSheet(true); return }
+    if (pane !== undefined) { openScreen(`${projectTarget(group.id)}&tab=overview`); return }
+    toggle()
+  }
+  return <>
+    <span className="project-title-prefix" data-main={main || undefined}>
+      <Button size="sm" variant="ghost" className="project-title-trigger" title={title} aria-label={title}
+        onClick={main ? open : () => openScreen(mainId ? `conversation:${mainId}` : projectTarget(group.id))}>
+        {main ? <HelmxIcon name="star" size={12} /> : <HelmxIcon className="project-small-icon" name="folder" size={14} />}<span className="truncate">{group.label}</span>
+      </Button>
+      <span aria-hidden="true">/</span>
+    </span>
+    <Button size="sm" variant="ghost" className="project-overview-trigger" icon={mobile && main ? 'folder' : 'layout-list'} aria-label={overview} title={overview}
+      aria-expanded={mobile ? sheet : active} aria-haspopup={mobile ? 'dialog' : undefined} onClick={open}>
+      <span className="pane-action-label">{t('Overview', '总览')}</span>
+      {count > 0 && <span className="project-attention-count tabular-nums">{count}</span>}
+    </Button>
+    {mobile && sheet && <Dialog open onOpenChange={setSheet}>
+      <MobileSheet heading={<DialogTitle className="truncate">{group.label}</DialogTitle>}>
+        <ProjectOverview conversation={conversation} mobile onNavigate={() => setSheet(false)} />
+      </MobileSheet>
+    </Dialog>}
+  </>
+}
+
 export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registerMenuItems }: ConversationHeaderSlotProps) {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const { data, status, retry } = usePluginDocState<ProjectDirectory>('directory')
@@ -51,7 +101,6 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registe
   const projectId = data?.byConversation[conversationId]
   const group = data?.groups.find(g => g.id === projectId)
   const main = group?.mainConversationId === conversationId
-  const title = main ? `${group.label} · ${locale === 'zh-CN' ? '主会话' : 'Main conversation'}` : group?.label
   const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const [picker, setPicker] = useState<{ fromProjectId?: string }>()
   const { run, pending } = usePluginAction({ notifyError: true })
@@ -69,6 +118,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registe
     else if (!group && !data.groups.some(g => !g.archived)) {
       add('create', 'plus', t('New project', '新建项目'), () => openScreen(`${projectsTarget}?dialog=create`))
     } else {
+      if (group) add('manage', 'folder', t('Manage project', '管理项目'), () => openScreen(`${projectTarget(group.id)}&tab=overview`))
       add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker({ fromProjectId: projectId }))
       if (group && !group.archived) {
         add('main', 'star', main ? t('Unset main conversation', '取消主会话') : t('Set as main conversation', '设为主会话'),
@@ -86,13 +136,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registe
   }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, data, status, retry, membership, pending, run, openScreen, locale])
 
   return <>
-    {group && <span className="project-title-prefix">
-      <Button size="sm" variant="ghost" className="project-title-trigger" title={title} aria-label={title}
-        onClick={() => openScreen(projectTarget(group.id))}>
-        {main && <HelmxIcon name="star" size={12} />}<span className="truncate">{group.label}</span>
-      </Button>
-      <span aria-hidden="true">/</span>
-    </span>}
+    {group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group} directory={data} isSplit={isSplit} mobile={mobile} />}
     {data && picker && <AssignmentPicker directory={data} conversationId={conversationId} fromProjectId={picker.fromProjectId}
       mobile={mobile} create={() => openScreen(`${projectsTarget}?dialog=create`)} close={() => setPicker(undefined)} />}
   </>

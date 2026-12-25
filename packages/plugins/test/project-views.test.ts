@@ -78,6 +78,23 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   assert.equal(busy(2), false)
 })
 
+test('项目首页在状态分页前分别选择最新待处理和最近话题，详情可定位到后续页', async t => {
+  const f = await fixture(t)
+  for (let id = 10; id < 120; id++) {
+    f.memberIds.push(id)
+    f.conversations.set(id, makeConversationSummary({ id, updatedAt: 1000 + id, pendingAskCount: 1 }))
+  }
+  f.conversations.get(3)!.updatedAt = 5000
+  const first = await f.invoke('activity') as ProjectActivity
+  assert.equal(first.items.length, 100)
+  assert.ok(!first.items.some(i => i.conversation.id === 3))
+  const preview = await f.invoke('activity', { previewLimit: 3 }) as ProjectActivity
+  assert.deepEqual(preview.items.map(i => i.conversation.id), [119, 118, 117, 3, 2])
+  const selected = await f.invoke('activity', { rootId: 3 }) as ProjectActivity
+  assert.deepEqual(selected.items.map(i => i.conversation.id), [3])
+  assert.deepEqual((await f.invoke('activity', { rootId: 6 }) as ProjectActivity).items, [])
+})
+
 test('搜索限定成员和实际后代，空项目不执行全局查询，命令面板可直达项目', async (t) => {
   const f = await fixture(t)
   await f.invoke('search', { q: 'original', limit: 4 })

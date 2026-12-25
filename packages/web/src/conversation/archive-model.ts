@@ -1,13 +1,6 @@
 /** Web 宿主会话归档标记与纯 tags 变换。 */
-import type { ConversationSummary } from '@helmx/protocol/browser'
-
-/** 人工归档 tag（Web 宿主命名空间标记，不参与插件 sidebar.section 规则）。 */
-export const ARCHIVED_TAG = 'helmx:archived'
-
-/** 会话是否已人工归档。 */
-export function isConversationArchived(conv: Pick<ConversationSummary, 'tags'>): boolean {
-  return conv.tags.includes(ARCHIVED_TAG)
-}
+import { ARCHIVED_TAG, isConversationArchived, type ConversationSummary } from '@helmx/protocol/browser'
+export { ARCHIVED_TAG, isConversationArchived }
 
 /** 归档 tags：幂等追加宿主标记，保留其余 tags 及其顺序。 */
 export function archiveConversationTags(tags: readonly string[]): string[] {

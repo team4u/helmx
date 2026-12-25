@@ -41,8 +41,11 @@ export function formatModelShortName(modelRef: string | undefined): string {
   return trimmed
 }
 
-export function formatModelDisplay(ref: string | undefined, label?: string): { name: string; title: string } {
+export type ModelDisplayResolver = (ref: string | undefined) => ReturnType<typeof formatModelDisplay>
+
+export function formatModelDisplay(ref: string | undefined, label?: string) {
   return {
+    label,
     name: label || formatModelShortName(ref),
     title: label && ref ? `${label} (${ref})` : ref ?? '',
   }

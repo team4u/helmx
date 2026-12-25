@@ -13,6 +13,7 @@
 .sidebar-directory-heading { display: flex; align-items: center; min-width: 0; padding-left: 8px; font-size: 12px; font-weight: 600; }
 .sidebar-directory-row { display: flex; align-items: center; min-height: 32px; border-radius: var(--radius-sm); color: var(--fg-secondary); }
 .sidebar-directory-name { min-width: 0; flex: 1; display: flex; gap: 6px; align-items: center; align-self: stretch; padding: 0 4px 0 0; background: transparent; border: none; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; color: inherit; cursor: pointer; }
+.sidebar-directory-pending { margin-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .sidebar-directory-name > svg { flex-shrink: 0; }
 .sidebar-directory-row:has(.sidebar-directory-name:focus-visible), .sidebar-directory-row[data-context-menu-open="true"] { box-shadow: inset 0 0 0 1px var(--border-focus); }
 .sidebar-directory-name:focus-visible { outline: none; box-shadow: none; }

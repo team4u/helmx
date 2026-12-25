@@ -6,3 +6,19 @@
 @media (max-width: 860px) {
   .project-navigation-list .popover-item { min-height: 40px; }
 }
+
+.project-overview-trigger { order: 1; margin-inline-start: auto; flex-shrink: 0; gap: 4px; }
+.project-overview-trigger[aria-expanded="true"] { background: var(--bg-muted); }
+.project-overview-trigger .project-attention-count { color: var(--warn); font-size: var(--control-font-xs); }
+@container (max-width: 680px) {
+  .project-overview-trigger { padding-inline: 5px; min-width: var(--control-h-sm); width: auto; }
+  .project-title-prefix { max-width: 34%; }
+}
+
+.project-title-trigger .project-small-icon { display: none; }
+@container (max-width: 420px) {
+  .project-title-prefix[data-main], .project-title-prefix > span, .project-title-trigger .truncate { display: none; }
+  .project-title-trigger .project-small-icon { display: block; }
+  .project-title-prefix .project-title-trigger { padding-inline: 3px; }
+  .project-overview-trigger { padding-inline: 3px; }
+}

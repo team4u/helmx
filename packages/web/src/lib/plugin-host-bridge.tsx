@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
-import { MarkdownEditorHostProvider, UiLocaleProvider, type MarkdownEditorCodeBlockPreviewProps } from '@helmx/ui'
+import { formatModelDisplay, type HostModelEntry } from '@helmx/protocol/browser'
+import { useStore } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
+import { MarkdownEditorHostProvider, ModelDisplayContext, UiLocaleProvider, type MarkdownEditorCodeBlockPreviewProps } from '@helmx/ui'
 import { CodeBlockRenderer } from '../conversation/CodeBlockRenderer.js'
 import { matchMarkdownCodeBlock } from '../conversation/codeblock-registry-model.js'
 import { LazyMount } from '../ui/LazyMount.js'
@@ -30,14 +33,26 @@ function MarkdownEditorHostBridge({ store, children }: { store: HelmxExternalSto
   )
 }
 
+function modelLabels(models: readonly HostModelEntry[] | undefined) {
+  const labels = new Map<string, string>()
+  for (const model of models ?? []) if (model.label) labels.set(model.id, model.label)
+  return labels
+}
+
 export function PluginClientHostBridge({ store, children }: { store: HelmxExternalStore; children: React.ReactNode }) {
+  const models = useStore(store.zustand, (s) => s.hostModelsSlice?.models)
+  // A refresh that only changes availability or levels should not invalidate every timeline row.
+  const labels = useShallow(modelLabels)(models)
+  const displayModel = useCallback((ref: string | undefined) => formatModelDisplay(ref, ref ? labels.get(ref) : undefined), [labels])
   const port = useMemo<PluginClientHostPort>(() => createPluginClientHostPort(store), [store])
   const subscribeLocale = useCallback((fn: () => void) => store.zustand.subscribe((s) => s.prefs.locale, () => fn()), [store])
   const getLocale = useCallback(() => store.getLocale(), [store])
   return (
     <UiLocaleProvider subscribe={subscribeLocale} getLocale={getLocale}>
       <PluginClientHostContext.Provider value={port}>
-        <MarkdownEditorHostBridge store={store}>{children}</MarkdownEditorHostBridge>
+        <ModelDisplayContext.Provider value={displayModel}>
+          <MarkdownEditorHostBridge store={store}>{children}</MarkdownEditorHostBridge>
+        </ModelDisplayContext.Provider>
       </PluginClientHostContext.Provider>
     </UiLocaleProvider>
   )

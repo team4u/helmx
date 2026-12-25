@@ -16,7 +16,10 @@ const page = {
   projectId: projectIdSchema, offset: s.optional(s.integer({ minimum: 0, maximum: 10000 })),
   limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
 }
-const activityInput = s.object(page)
+const activityInput = s.object({
+  ...page, rootId: s.optional(projectConversationIdSchema),
+  previewLimit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Select this many newest attention and other unresolved conversations each, before pagination.' })),
+})
 const searchInput = s.object({ ...page, q: s.string({ pattern: /\S/, maxLength: 1000 }), limit: s.optional(s.integer({ minimum: 1, maximum: 100 })) })
 const activityOutput = s.object({
   total: s.integer(), unavailable: s.array(s.string()), items: s.array(s.object({
@@ -86,7 +89,8 @@ const rank = { attention: 0, running: 1, tracking: 2, recent: 3, resolved: 4 }
 export function readProjectActivity(ctx: HelmxPluginContext, store: ActivityStore, coordination: Pick<ProjectCoordination, 'latest'>, input: Infer<typeof activityInput>): ProjectActivity {
   const { projectId, offset = 0, limit = 100 } = input
   store.require(projectId)
-  const { ids, trees } = collectTrees(ctx, store.members(projectId))
+  const roots = store.members(projectId)
+  const { ids, trees } = collectTrees(ctx, input.rootId === undefined ? roots : roots.filter(id => id === input.rootId))
   const { byConversation, unavailable } = executionsFor(ctx, ids)
   const items: ProjectActivityItem[] = []
   for (const { root, members } of trees) {
@@ -101,10 +105,14 @@ export function readProjectActivity(ctx: HelmxPluginContext, store: ActivityStor
     const targetConversationId = !tree.hasWaiting && tree.hasError ? members.find((c) => c.status === 'error')!.id : tree.targetConversationId
     items.push({ conversation: root, membership, bucket, targetConversationId, executions, ...(report && { report }) })
   }
-  items.sort((a, b) => rank[a.bucket] - rank[b.bucket] || b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id)
+  const latest = (a: ProjectActivityItem, b: ProjectActivityItem) => b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id
+  // Priority paging can otherwise bury the newest conversation under a full page of approvals.
+  const rows = input.previewLimit === undefined ? items.sort((a, b) => rank[a.bucket] - rank[b.bucket] || latest(a, b))
+    : items.filter(i => i.bucket === 'attention').sort(latest).slice(0, input.previewLimit)
+      .concat(items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').sort(latest).slice(0, input.previewLimit))
   // In-memory summaries contain unset optional fields. The action boundary requires JSON DTOs.
-  const page = redactJsonValue(items.slice(offset, offset + limit), text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ProjectActivityItem[]
-  return { items: page, unavailable, total: items.length }
+  const page = redactJsonValue(rows.slice(offset, offset + limit), text => ctx.host.redact(text), { stripUndefined: 'plain' }) as ProjectActivityItem[]
+  return { items: page, unavailable, total: rows.length }
 }
 
 export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityStore, coordination: Pick<ProjectCoordination, 'latest'>): void {

@@ -1,5 +1,5 @@
 /** Pure prompt-template composition and filtering helpers. */
-import { PROFILE_STARTERS_EMPTY_PIN_LIMIT, formatModelShortName, type ProfileStarterPrompt, type PromptModelScope, type PromptTemplate } from '@helmx/protocol/browser'
+import { PROFILE_STARTERS_EMPTY_PIN_LIMIT, formatModelDisplay, type ModelDisplayResolver, type ProfileStarterPrompt, type PromptModelScope, type PromptTemplate } from '@helmx/protocol/browser'
 
 export interface PromptTemplateModelPreset { model?: string; thinkingLevel?: string; modelScope?: PromptModelScope }
 export interface ApplyStarterOptions { readonly onlyIfEmpty?: boolean; readonly autoSend?: boolean }
@@ -42,8 +42,9 @@ export function mergePromptTemplates(
 export function formatTemplateModelBadge(
   item: Pick<ProfileStarterPrompt, 'model' | 'thinkingLevel' | 'modelScope'>,
   scopeLabels?: { session: string; nextTurn: string },
+  displayModel: ModelDisplayResolver = formatModelDisplay,
 ): string | undefined {
-  const shortModel = item.model?.trim() ? formatModelShortName(item.model.trim()) : ''
+  const shortModel = displayModel(item.model?.trim()).name
   const thinking = item.thinkingLevel?.trim() ?? ''
   const base = shortModel && thinking ? `${shortModel} · ${thinking}` : shortModel || thinking || undefined
   if (base === undefined || scopeLabels === undefined) return base
