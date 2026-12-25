@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { HelmxError, type ArtifactMetadata, type ConversationEntry } from '@helmx/protocol'
+import { registerConversationQueries } from '../src/collaboration/activity.js'
+import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
+import { COLLABORATION_PLUGIN_ID } from '../src/collaboration/contracts.js'
 import { registerProjectArtifacts, type ProjectArtifactPage } from '../src/projects/artifacts.js'
 import { PROJECTS_PLUGIN_ID as pluginId } from '../src/projects/contracts.js'
 import { assertRejectsCode, makeConversationSummary, openPluginHostHarness } from './helpers/plugin-test-env.js'
@@ -50,20 +53,24 @@ async function fixture(t: TestContext) {
         ], hasMore: true }
       },
     },
-    plugins: [{ id: pluginId, definePlugin(ctx) {
-      registerProjectArtifacts(ctx, { members: () => members, require(id) {
-        if (id !== project.id) throw new HelmxError('project_not_found', 'not found', 404)
-        return project
-      } })
-    } }],
+    plugins: [
+      { id: COLLABORATION_PLUGIN_ID, definePlugin: registerConversationQueries },
+      { id: pluginId, definePlugin(ctx) {
+        registerProjectArtifacts(ctx, { members: () => members, require(id) {
+          if (id !== project.id) throw new HelmxError('project_not_found', 'not found', 404)
+          return project
+        } })
+      } },
+    ],
   })
   const query = (input = {}) => h.host.invokeAction(pluginId, 'artifacts', { projectId: project.id, ...input }) as Promise<ProjectArtifactPage>
-  return { ...h, query, state, files, entries, listCalls, detailCalls, members }
+  const explicit = (conversationIds: number[], input = {}) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'artifacts', { conversationIds, ...input }) as Promise<ConversationArtifactPage>
+  return { ...h, query, explicit, state, files, entries, listCalls, detailCalls, members }
 }
 
 test('project artifacts scope, redact and page metadata before locating real entries', async t => {
   const f = await fixture(t)
-  const action = f.host.listActions().find(a => a.id === 'artifacts')!
+  const action = f.host.listActions().find(a => a.pluginId === pluginId && a.id === 'artifacts')!
   assert.equal(action.visibility, 'public')
   assert.ok(action.readOnly && action.idempotent && action.exposeToPrompt === false)
   const first = await f.query({ limit: 2 })
@@ -129,4 +136,29 @@ test('membership changes invalidate even off-page counts, deletion and disable l
   assert.deepEqual(f.listCalls, [])
   await f.host.disable(pluginId)
   assert.ok(!f.host.listActions().some(a => a.pluginId === pluginId))
+})
+
+test('explicit roots and projects share filtered pages and verified sources, independent of either plugin being disabled', async t => {
+  const f = await fixture(t)
+  const page = await f.explicit([1, 1, 2])
+  assert.deepEqual(f.listCalls.sort(), [1, 2, 3, 4])
+  assert.deepEqual(page, await f.query())
+  const options = { q: '  SESSION 4 ', offset: 1, limit: 1 }
+  const filtered = await f.query(options)
+  await f.host.disable(pluginId)
+  assert.deepEqual(await f.explicit([1], options), filtered)
+  assert.deepEqual(filtered.items.map(i => [i.source, i.entryId]), [['generated', 40]])
+  assert.deepEqual((await f.explicit([5])).items.map(i => i.artifact.id), ['fork'])
+  assert.equal((await f.explicit([1], { q: 'fork' })).total, 0)
+  await f.host.enable(pluginId)
+  await f.host.disable(COLLABORATION_PLUGIN_ID)
+  assert.deepEqual(await f.query(), page)
+})
+
+test('explicit artifacts reject a changed execution tree even if only an off-page source moved', async t => {
+  const f = await fixture(t)
+  f.state.onRead = () => { f.conversations.get(3)!.parentConversationId = 5 }
+  await assertRejectsCode(() => f.explicit([1], { offset: 2 }), 'conversation_scope_changed', 409)
+  assert.deepEqual(f.detailCalls, [1])
+  assert.deepEqual((await f.explicit([1])).items.map(i => i.artifact.id), ['input'])
 })
