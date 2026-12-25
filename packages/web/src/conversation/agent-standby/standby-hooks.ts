@@ -114,7 +114,8 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
   const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
   const isMobile = useIsMobileViewport()
 
-  useFocusComposerShortcut({ textareaRef, templateComposerRef, panel, staged: !embedded })
+  const { active } = useScreenTabHost()
+  useFocusComposerShortcut({ textareaRef, templateComposerRef, panel, staged: !embedded || (active && standbyReady && !sending) })
 
   const autoFocusedKeyRef = useRef<string | null>(null)
   const focusRequest = useStandbyFocusRequest()

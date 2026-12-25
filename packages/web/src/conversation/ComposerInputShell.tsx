@@ -22,6 +22,7 @@ import {
   Tooltip,
   formatShortcutDisplay,
   resolveLocalizedText,
+  useScreenTabHost,
   type BadgeTone,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -141,7 +142,7 @@ export interface ComposerSlotsProps {
 export interface ComposerShortcutScopeProps {
   panel?: 'primary' | 'split'
   active?: boolean
-  onRunShortcutCommand?: (pluginId: string, commandId: string, source?: 'shortcut' | 'palette') => void
+  onRunShortcutCommand?: (pluginId: string, commandId: string, source?: 'shortcut' | 'palette') => boolean
 }
 export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
@@ -301,7 +302,7 @@ export function ComposerInputShell({
 
   const paneId = useContext(PaneShortcutContext)
   const shortcutPanel = shortcuts?.panel ?? 'primary'
-  const shortcutActive = shortcuts?.active ?? true
+  const shortcutActive = useScreenTabHost().active && shortcuts?.active !== false
   const onRunShortcutCommandRef = useRef(shortcuts?.onRunShortcutCommand)
   onRunShortcutCommandRef.current = shortcuts?.onRunShortcutCommand
   const plusMenuDisabled = plusMenu.disabled ?? false
@@ -312,16 +313,17 @@ export function ComposerInputShell({
     if (!shortcutActive || typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
-      if (!detail) return
+      if (!detail || event.defaultPrevented) return
       if (detail.action === 'run-plugin-command') {
         if (typeof detail.pluginId === 'string' && typeof detail.commandId === 'string' && matchesVisiblePaneShortcut(composerBoxRef.current, detail, shortcutPanel, paneId)) {
-          onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId, detail.source)
+          if (onRunShortcutCommandRef.current?.(detail.pluginId, detail.commandId, detail.source)) event.preventDefault()
         }
         return
       }
       if (detail.action !== 'toggle-plus-menu') return
       const triggerEl = plusTriggerRef.current
       if (plusMenuDisabled || !triggerEl || triggerEl.disabled || !matchesVisiblePaneShortcut(triggerEl, detail, shortcutPanel, paneId)) return
+      event.preventDefault()
       if (plusMenuOpenRef.current) {
         menuFlagsRef.current = { closedByAction: true, openedByKeyboard: false, focusAfterClose: 'end' }
         setPlusMenuOpen(false)

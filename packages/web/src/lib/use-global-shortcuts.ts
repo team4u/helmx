@@ -21,7 +21,7 @@ import {
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
 import { commandActionPluginId } from './commands-model.js'
-import { isElementVisibleInDocument } from './dom-visibility.js'
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
 import { focusedPaneShortcutScope, type PaneShortcutScope } from './pane-shortcuts.js'
@@ -114,6 +114,12 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const overlayRightOpen = !scope && rightOpen && !isInlineRightStageViewport()
       const activeRight = rightOpen ? activeRightStageFrame(rightStage) : undefined
       const focusInput = { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight, scopedTarget: scope?.target }
+      const claimScreenShortcut = (action: 'toggle-plus-menu' | 'toggle-profile-picker'): boolean => {
+        const { claimablePanel } = resolveFocusInputShortcutPlan(focusInput)
+        if (!claimablePanel) return false
+        const frame = claimablePanel === 'split' ? activeRight : scope?.target ?? primaryTarget
+        return frame?.kind === 'screen' && dispatch({ action, panel: claimablePanel }, true).defaultPrevented
+      }
       const consume = (): void => { event.preventDefault(); store.navActions.clearEscAbortPrompt() }
 
       if (isMod && (keyLower === 'k' || isSlashShortcutKey(event))) {
@@ -228,8 +234,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (isCtrlOnly && isSemicolonShortcutKey(event)) {
         if (activeModal !== null || hasNonPlusMenuOverlayOpen() || hasNonWorkbenchDialogOpen()) return
         const targetPanel = resolveComposerShortcutPanel(focusInput)
-        if (!targetPanel) return
-        consume(); dispatch({ action: 'toggle-plus-menu', panel: targetPanel }); return
+        if (targetPanel) { consume(); dispatch({ action: 'toggle-plus-menu', panel: targetPanel }) }
+        else if (claimScreenShortcut('toggle-plus-menu')) consume()
+        return
       }
 
       if (keyLower === 'l' && event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
@@ -239,15 +246,14 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         return
       }
 
-      if (activeModal !== null || overlayRightOpen) return
-
-      if (isCtrlOnly && keyLower === 'l') {
-        if (hasNonModelPickerDialogOpen()) return
-        event.preventDefault(); dispatch({ action: 'toggle-model-picker' }); return
-      }
-
+      if (activeModal !== null) return
       if (isModShift && keyLower === 'o') {
-        if (activeTarget.kind === 'agent' ? hasNonProfilePickerDialogOpen() : hasDialogOpen()) return
+        const blocked = overlayRightOpen
+          ? hasVisibleOverlayElement(document, '[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog):not(.agent-standby-profile-popover)')
+          : hasNonProfilePickerDialogOpen()
+        if (blocked) return
+        if (claimScreenShortcut('toggle-profile-picker')) { consume(); return }
+        if (overlayRightOpen || (activeTarget.kind !== 'agent' && hasDialogOpen())) return
         consume()
         const profiles = store.getProfilesSlice().profiles
         const plugins = store.getPlugins()
@@ -258,6 +264,13 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         }
         void startNewTopic(store, { panel })
         return
+      }
+
+      if (overlayRightOpen) return
+
+      if (isCtrlOnly && keyLower === 'l') {
+        if (hasNonModelPickerDialogOpen()) return
+        event.preventDefault(); dispatch({ action: 'toggle-model-picker' }); return
       }
 
       if (hasDialogOpen()) return
@@ -334,7 +347,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         const parsed = parsePluginCommandShortcut(raw, { allowBareKey: hasScreenScope })
         if (!parsed || (parsed.bare && (inEditable || hasAnyOpenOverlay(activeModal, overlayRightOpen))) || !matchesPluginCommandShortcut(event, parsed, { allowBareKey: hasScreenScope })) continue
         consume()
-        dispatch({ action: 'run-plugin-command', pluginId: cmd.pluginId, commandId: cmd.spec.id })
+        if (dispatch({ action: 'run-plugin-command', pluginId: cmd.pluginId, commandId: cmd.spec.id }, true).defaultPrevented) return
         const activeConv = activeTarget.kind === 'conversation'
           ? (store.getConversationSummary(activeTarget.conversationId) ?? store.getConversationDetail(activeTarget.conversationId))
           : undefined

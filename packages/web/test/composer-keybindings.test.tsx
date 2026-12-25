@@ -311,7 +311,10 @@ describe('composer-keybindings', () => {
       const zhHost = await mountTree(e(HostStoreProviders, { value: makeTestStore({ locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], models: [GLM53], modelDefaults: GLM53_DEFAULTS }) }, e(AgentStandbyPane, { profileId: 'assistant' })))
       await waitForCondition(() => q('button.composer-model-button', zhHost)?.getAttribute('title')?.includes('magpie/auto/glm-5.3') === true)
       const zhTa = findVisibleComposerEditor(zhHost)!
-      assert.ok(zhHost.textContent?.includes('发送首条消息后创建会话') && zhHost.textContent?.includes('默认环境') && zhHost.textContent?.includes('自定义'))
+      assert.equal(q('.pane-cwd-subtitle', zhHost)?.textContent, '发送首条消息后创建会话')
+      const env = q('button.agent-standby-env-bar', zhHost)!
+      assert.equal(env.getAttribute('aria-label'), '起始环境 · 本机 · 默认目录')
+      assert.equal(env.title, '本机 · 默认目录')
       assert.deepEqual([zhTa.getAttribute('aria-label'), zhTa.placeholder, q('button.composer-model-button', zhHost)!.getAttribute('title'), q('button.btn-send', zhHost)!.getAttribute('aria-label'), q('button.btn-send', zhHost)!.getAttribute('title')], [
         '向 个人助理 输入首条消息', '描述任务，或用 Ctrl+V 粘贴附件', '当前模型：magpie/auto/glm-5.3 · 思考 max (Ctrl+L)\n右键临时切换（Ctrl+Shift+L）', '发送', '发送 (Enter)；会话将在首次发送时创建',
       ])

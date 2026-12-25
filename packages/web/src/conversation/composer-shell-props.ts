@@ -406,7 +406,9 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
             ...(input.scopeTarget !== undefined ? { standbyTarget: input.scopeTarget } : {}),
             hasLocalHandler: (p, id) => input.commandRegistry?.has(p, id) ?? false,
           })
-          if (cmd !== undefined) input.onRunPluginCommandDirect(cmd, { source: source ?? 'shortcut' })
+          if (cmd === undefined) return false
+          input.onRunPluginCommandDirect(cmd, { source: source ?? 'shortcut' })
+          return true
         },
       },
       draft: buildComposerDraftGroup({
