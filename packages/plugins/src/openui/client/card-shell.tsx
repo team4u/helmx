@@ -4,7 +4,8 @@ import {
   Button, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, HelmxIcon, IconButton,
   ModalDialog, PaneToolbar, PointDropdownMenu, copyToClipboard, useContextMenuTrigger, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import type { ToolViewProps } from '@helmx/protocol/browser'
+import { CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { OpenUiCardView, type CardRefreshState } from './card-view.tsx'
 import { CardModalFeedbackContext } from './primitive-context.ts'
 import { shellTr } from './shell-copy.ts'
@@ -16,6 +17,7 @@ interface CardShellProps {
   code: string
   title: string
   conversationId?: number
+  detail?: ToolViewProps['detail']
   embedded?: boolean
   valid: boolean
   bindKeys: ReadonlySet<string>
@@ -35,7 +37,7 @@ const subscribe = () => () => {}
 const clientSnapshot = () => true
 const serverSnapshot = () => false
 
-export function CardShell({ cardId, code, title, conversationId, embedded, valid, bindKeys, pinned, onTogglePin, workbench }: CardShellProps): ReactNode {
+export function CardShell({ cardId, code, title, conversationId, detail, embedded, valid, bindKeys, pinned, onTogglePin, workbench }: CardShellProps): ReactNode {
   const locale = usePluginLocale()
   const ctx = usePluginContext()
   const bodyId = useId()
@@ -61,6 +63,7 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
   const host = isClient ? target : null
   const inline = useRef<HTMLDivElement | null>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
+  const fullTrigger = useRef<HTMLButtonElement | null>(null)
   useIsomorphicLayoutEffect(() => {
     if (!fullscreen && host) inline.current?.appendChild(host)
   }, [host, fullscreen])
@@ -89,7 +92,7 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
   const items = (
     <>
       {valid && refresh?.available && (
-        <DropdownMenuItem icon="refresh-cw" disabled={refresh.refreshing} description={refresh.error}
+        <DropdownMenuItem icon="refresh-cw" disabled={refresh.refreshing}
           onSelect={() => { void refreshHandle.current?.() }}>
           {shellTr(locale, refresh.refreshing ? 'refreshing' : 'refresh')}
         </DropdownMenuItem>
@@ -103,6 +106,10 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
       {!fullscreen && <DropdownMenuItem icon="maximize" onSelect={() => setFullscreen(true)}>{shellTr(locale, 'fullscreen')}</DropdownMenuItem>}
       {overflowing && !fullscreen && <DropdownMenuItem icon={folded ? 'chevron-down' : 'chevron-up'} aria-controls={bodyId}
         aria-expanded={!folded} onSelect={toggleFold}>{shellTr(locale, folded ? 'expandCard' : 'collapseCard')}</DropdownMenuItem>}
+      {detail && <DropdownMenuItem icon="info" onSelect={() => {
+        const button = fullscreen ? fullTrigger.current : trigger.current
+        if (button) detail.onOpen(button)
+      }}>{detail.label}</DropdownMenuItem>}
       <DropdownMenuItem icon="code" onSelect={() => setSourceOpen(true)}>{shellTr(locale, 'viewSource')}</DropdownMenuItem>
       <DropdownMenuItem icon="copy" onSelect={() => { void copy() }}>{shellTr(locale, 'copySource')}</DropdownMenuItem>
     </>
@@ -110,31 +117,20 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton ref={fullscreen ? undefined : trigger} className="openui-more" size={workbench || fullscreen ? 'sm' : 'xs'} icon="more" label={label} />
+        <IconButton ref={fullscreen ? fullTrigger : trigger} className="openui-more" size="sm" icon="more" label={label} />
       </DropdownMenuTrigger>
       <DropdownMenuContent portalled aria-label={label}>{items}</DropdownMenuContent>
     </DropdownMenu>
   )
   const view = (
     <CardModalFeedbackContext.Provider value={fullscreen}>
-      <OpenUiCardView key={workbench?.revision} code={code} conversationId={conversationId} chrome="embedded" readOnlyPreview={!valid}
+      <OpenUiCardView key={workbench?.revision} code={code} conversationId={conversationId} chrome="embedded"
         initialState={workbench?.initialState} onStateChange={onStateChange}
         onRefreshStateChange={setRefresh} refreshHandleRef={refreshHandle} />
     </CardModalFeedbackContext.Provider>
   )
-  return (
-    <div className="openui-shell" data-embedded={embedded || undefined} data-card-id={cardId} aria-label={title} role="group" {...contextMenu.triggerProps}>
-      {workbench ? (
-        <PaneToolbar density="compact" surface="transparent" border="none" label={title}
-          start={<IconButton size="sm" icon="arrow-left" label={shellTr(locale, 'pinnedClose')} onClick={workbench.onBack} />}
-          meta={workbench.customTitle && <span className="helmx-pane-toolbar-title">{workbench.customTitle}</span>} actions={!fullscreen && menu} />
-      ) : (
-        <div className="openui-aside">
-          {!fullscreen && menu}
-          {pinned && <span role="img" aria-label={shellTr(locale, 'pinnedBadge')}><HelmxIcon name="pin" size={12} /></span>}
-          {refresh?.refreshing && <span role="status" aria-label={shellTr(locale, 'refreshing')}><HelmxIcon name="loader" size={12} className="spin-slow" /></span>}
-        </div>
-      )}
+  const content = (
+    <>
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={label}>{items}</PointDropdownMenu>
       <div ref={inline} id={bodyId} className="openui-body" data-folded={folded || undefined}
         style={folded ? { maxHeight: FOLD_HEIGHT } : undefined} onFocusCapture={folded ? (event) => {
@@ -151,10 +147,31 @@ export function CardShell({ cardId, code, title, conversationId, embedded, valid
         }}>
         <div ref={attachDialog} className="openui-body" />
       </ModalDialog>}
-      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
+      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable fullscreenOnMobile
         headerActions={<CopyButton text={code} ariaLabel={shellTr(locale, 'copySource')} />}>
         <pre className="openui-source selectable" tabIndex={0}><code>{code}</code></pre>
       </ModalDialog>}
+    </>
+  )
+  const shell = {
+    className: 'openui-shell', 'data-embedded': embedded || undefined, 'data-card-id': cardId,
+    'aria-label': title, role: 'group', ...contextMenu.triggerProps,
+  }
+  if (workbench) return (
+    <div {...shell}>
+      <PaneToolbar density="compact" surface="transparent" border="none" label={title}
+        start={<IconButton size="sm" icon="arrow-left" label={shellTr(locale, 'pinnedClose')} onClick={workbench.onBack} />}
+        meta={workbench.customTitle && <span className="helmx-pane-toolbar-title">{workbench.customTitle}</span>} actions={!fullscreen && menu} />
+      {content}
     </div>
+  )
+  return (
+    <CodeBlockView.Surface {...shell} label={shellTr(locale, 'viewLabel')} actions={<>
+      {pinned && <span role="img" aria-label={shellTr(locale, 'pinnedBadge')}><HelmxIcon name="pin" size={12} /></span>}
+      {refresh?.refreshing && <span role="status" aria-label={shellTr(locale, 'refreshing')}><HelmxIcon name="loader" size={12} className="spin-slow" /></span>}
+      {!fullscreen && menu}
+    </>}>
+      {content}
+    </CodeBlockView.Surface>
   )
 }

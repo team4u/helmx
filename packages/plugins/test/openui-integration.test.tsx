@@ -153,6 +153,7 @@ ${rows}`
   await dom.actClick(tableOf(h.container).querySelector('[aria-expanded]'))
   assert.match(h.container.textContent, /expanded detail/)
   await h.render(code('{children:[Button("Expand Action", @Send("from-expanded"))]}'))
+  await dom.actClick(buttonByText(h.container, 'Technical details'))
   assert.match(h.container.textContent, /display.only|dispatch actions/i)
   assert.ok(h.container.querySelector('table') === null)
   assert.deepEqual(h.sends, [])

@@ -1,4 +1,4 @@
-import { Component, type CSSProperties, type ReactNode } from 'react'
+import { Component, createContext, useContext, type CSSProperties, type ReactNode } from 'react'
 import type { LocaleTranslator } from '@helmx/protocol/browser'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
@@ -52,7 +52,12 @@ export function LoadingState({ label, iconSize = 12, className, style }: Loading
   )
 }
 
+type RenderError = (error: { label?: string; message: string; retry: () => void }) => ReactNode
+const RenderErrorContext = createContext<RenderError | undefined>(undefined)
+
 export interface ViewBoundaryProps {
+  /** Descendant boundaries inherit the same presentation while retaining local retries. */
+  renderError?: RenderError
   children: ReactNode
   label?: string
   errorContent?: ReactNode
@@ -65,6 +70,9 @@ class RenderBoundary extends Component<ViewBoundaryProps & { translate: LocaleTr
   }
   render() {
     if (!this.state.hasError) return this.props.children
+    if (this.props.renderError) return this.props.renderError({
+      label: this.props.label, message: this.state.message, retry: () => this.setState({ hasError: false, message: '' }),
+    })
     const t = this.props.translate
     const label = this.props.label ?? t(uiCopy.view)
     return (
@@ -84,5 +92,7 @@ class RenderBoundary extends Component<ViewBoundaryProps & { translate: LocaleTr
 }
 
 export function ViewBoundary(props: ViewBoundaryProps): ReactNode {
-  return <RenderBoundary {...props} translate={useUiTranslator()} />
+  const inherited = useContext(RenderErrorContext)
+  const boundary = <RenderBoundary {...props} renderError={props.renderError ?? inherited} translate={useUiTranslator()} />
+  return props.renderError ? <RenderErrorContext.Provider value={props.renderError}>{boundary}</RenderErrorContext.Provider> : boundary
 }

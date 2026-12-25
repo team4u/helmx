@@ -10,12 +10,14 @@ import {
   type ReactNode,
 } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
-import { Callout, LoadingState, useKeepAliveCleanup } from '@helmx/ui'
-import { usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { Callout, useKeepAliveCleanup } from '@helmx/ui'
+import { CodeBlockView, usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { checkTree, prepareProgram, type ReadyProgram } from '../program.js'
 import { CardModalFeedbackContext, type EvalScope, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import { SequenceGate, setStatus, type StateMap, type StatusMap } from './card-runtime.ts'
 import { jrCopy, jrTr } from './copy.ts'
+import { shellTr } from './shell-copy.ts'
+import { actionDiagnostic, issueSummary, pendingTitle, renderDiagnostic } from './shell-feedback.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
 import { executeAction } from './spec-action.ts'
 import { pickPinnableParams } from './workspace/pinned-model.ts'
@@ -23,7 +25,6 @@ import { pickPinnableParams } from './workspace/pinned-model.ts'
 export interface CardRefreshState {
   available: boolean
   refreshing: boolean
-  error?: string
 }
 export interface OpenUiCardViewProps {
   code: string
@@ -38,34 +39,38 @@ export interface OpenUiCardViewProps {
 }
 
 export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
-  const { code, streaming = false, initialState } = props
+  const { code, initialState, conversationId, readOnlyPreview } = props
   const locale = usePluginLocale()
-  const { ready, issues } = useMemo(() => {
-    const parsed = prepareProgram(code, streaming)
-    if (parsed.ready && initialState && !streaming) {
+  const result = useMemo(() => {
+    if (props.streaming) return null
+    const parsed = prepareProgram(code)
+    if (parsed.ready && initialState) {
       try {
         for (const [key, value] of Object.entries(pickPinnableParams(initialState, parsed.ready.bindKeys))) parsed.ready.write(key, value)
       } catch (error) {
-        return { ready: null, issues: [{ message: String(error) }] }
+        return { paramError: String(error) }
       }
     }
     return parsed
-  }, [code, streaming, initialState, props.conversationId])
+  }, [code, props.streaming, initialState, conversationId])
+  if (!result) return <CodeBlockView.Pending label={shellTr(locale, 'pending')} title={pendingTitle(code)} />
+  const block = { code, language: 'ui', conversationId, readOnlyPreview }
+  if ('paramError' in result) return <CodeBlockView.Failure {...block} summary={shellTr(locale, 'paramsFailed')}
+    diagnostic="invalid_saved_parameters" localDetail={result.paramError} />
+  const { ready, issues } = result
   if (!ready) {
-    if (streaming) return <LoadingState label={jrTr(locale, 'Generating card…', '正在生成卡片…')} />
-    return (
-      <Callout tone="err" title={jrTr(locale, 'Invalid OpenUI program', '交互卡片校验失败')}>
-        <span role="alert">{issues[0]?.message ?? jrTr(locale, 'Missing root', '缺少根组件')}</span>
-      </Callout>
-    )
+    const errors = issues.filter(issue => issue.severity === 'error')
+    const diagnostic = errors.map(issue => `${issue.code} · ${issue.path} · ${issue.message}`).join('\n') || 'Missing root'
+    return <CodeBlockView.Failure {...block} summary={shellTr(locale, issueSummary(errors[0]?.code))} diagnostic={diagnostic}
+      sensitiveSource={errors.some(issue => issue.code === 'invalid_secret')} />
   }
   return <ActiveCard key={`${props.conversationId}:${code}`} {...props} program={ready} />
 }
 
 function ActiveCard({
   program,
+  code,
   conversationId,
-  streaming,
   readOnlyPreview,
   chrome,
   onStateChange,
@@ -77,7 +82,8 @@ function ActiveCard({
   const locale = usePluginLocale()
   const { store } = program.view
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  const readOnly = streaming === true || readOnlyPreview === true
+  const readOnly = readOnlyPreview === true
+  const block = { code, language: 'ui', conversationId, readOnlyPreview }
   const inline = useContext(CardModalFeedbackContext)
   const [notice, setNotice] = useState<{ message: string; tone: UiNoticeLevel }>()
   const notify = useCallback(
@@ -88,6 +94,7 @@ function ActiveCard({
     [host, inline],
   )
   const [status, update] = useState<StatusMap>({})
+  const [failure, setFailure] = useState<{ key: string; diagnostic: string }>()
   const gate = useRef(new SequenceGate()).current
   const pending = useRef(new Set<string>()).current
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>()).current
@@ -106,15 +113,19 @@ function ActiveCard({
   const frame = useMemo(() => {
     try {
       const root = program.render()
-      if (!streaming) checkTree(root, store, program.defaults)
+      checkTree(root, store, program.defaults)
       return { root }
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }
     }
-  }, [program, store, snapshot, streaming])
+  }, [program, store, snapshot])
   blocked.current = readOnly || !frame.root
   // Only deliberate control edits may become pinned parameters. Result slots, @Set, forms and secrets never report state.
   const edits = useRef<StateMap>(Object.fromEntries([...program.bindKeys].map(key => [key, program.get(key)])))
+  const editFailure = (error: unknown) => {
+    update(prev => setStatus(prev, 'edit', { error: String(error) }))
+    setFailure({ key: 'edit', diagnostic: 'state_write_failed' })
+  }
   const beginEdit = (key: string, value: unknown) => {
     if (blocked.current || !active.current) return false
     try {
@@ -123,6 +134,7 @@ function ActiveCard({
       const version = gate.issue()
       program.write(key, value)
       gate.claim(`$${key}`, version)
+      if (status['edit']) update(prev => setStatus(prev, 'edit', null))
       if (program.bindKeys.has(key)) {
         edits.current = { ...edits.current, [key]: value }
         onStateChange?.(pickPinnableParams(edits.current, program.bindKeys))
@@ -132,7 +144,7 @@ function ActiveCard({
         try {
           program.write(key, previous)
         } catch (error) {
-          notify(String(error), 'error')
+          editFailure(error)
         }
         if (program.bindKeys.has(key)) {
           edits.current = { ...edits.current, [key]: saved }
@@ -140,7 +152,7 @@ function ActiveCard({
         }
       }
     } catch (error) {
-      notify(String(error), 'error')
+      editFailure(error)
       return false
     }
   }
@@ -183,6 +195,7 @@ function ActiveCard({
             : String(error)
         if (active.current) {
           update(prev => setStatus(prev, key, { pending: false, error: message }))
+          setFailure({ key, diagnostic: actionDiagnostic(raw, error) })
           if (!feedback) notify(message, 'error')
         }
         return { ok: false, error: message }
@@ -195,7 +208,6 @@ function ActiveCard({
 
   const refresh = frame.root?.props['refresh']
   const refreshing = !!status['refresh']?.pending
-  const refreshError = status['refresh']?.error
   const available = !!refresh && !readOnly
   useEffect(() => {
     if (!refreshHandleRef) return
@@ -205,8 +217,8 @@ function ActiveCard({
     }
   }, [refresh, available, refreshHandleRef, dispatch])
   useEffect(() => {
-    onRefreshStateChange?.({ available, refreshing, error: refreshError })
-  }, [onRefreshStateChange, available, refreshing, refreshError])
+    onRefreshStateChange?.({ available, refreshing })
+  }, [onRefreshStateChange, available, refreshing])
 
   const ctx: SpecRenderContext = {
     locale,
@@ -231,20 +243,18 @@ function ActiveCard({
       update(prev => setStatus(prev, key, null))
     },
   }
-  if (!frame.root)
-    return (
-      <Callout tone="err">
-        <span role="alert">{frame.error}</span>
-      </Callout>
-    )
+  if (!frame.root) return <CodeBlockView.Failure {...block} summary={shellTr(locale, 'runtimeFailed')}
+    diagnostic={renderDiagnostic(frame.error)} localDetail={frame.error} />
+  const failed = failure && status[failure.key]?.error !== undefined ? failure : undefined
   return (
     <div
       className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'}
-      inert={streaming || undefined}
+      inert={readOnly || undefined}
       data-jr-refreshing={refreshing || undefined}
     >
       {notice && <Callout tone={notice.tone === 'error' ? 'err' : 'info'}>{notice.message}</Callout>}
-      {refreshError && <Callout tone="err">{refreshError}</Callout>}
+      {failed && <CodeBlockView.Failure {...block} diagnostic={failed.diagnostic} localDetail={status[failed.key]?.error}
+        summary={shellTr(locale, failed.key === 'refresh' ? 'refreshFailed' : failed.key === 'edit' ? 'runtimeFailed' : 'actionFailed')} />}
       <SpecNodeList nodes={[frame.root]} ctx={ctx} />
     </div>
   )

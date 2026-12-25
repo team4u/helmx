@@ -1,13 +1,8 @@
 .openui-shell { display: flex; flex-direction: column; min-width: 0; margin-block: 8px; gap: 4px; }
 .openui-shell[data-embedded] { margin: 0; }
-.openui-shell:has(> .openui-aside) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-.openui-aside { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--fg-muted); }
-.openui-aside > span { display: inline-flex; }
-.openui-aside ~ .openui-body { grid-column: 1; grid-row: 1; }
+/* The chat surface owns the border. Nested cards and fullscreen keep their own. */
+.openui-shell.helmx-block-card .jr-card-wrap > .oui-card { border: none; padding-top: var(--space-1); }
 .openui-body { min-width: 0; }
 .openui-body[data-folded] { overflow: clip; mask-image: linear-gradient(to bottom, currentColor calc(100% - 40px), transparent); }
-.openui-source { margin: 0; padding: 12px; max-height: 70dvh; overflow: auto; font: 12px/1.5 var(--font-mono); white-space: pre; color: var(--fg); background: var(--bg-subtle); border-radius: var(--radius-sm); }
+.openui-source { margin: 0; padding: 12px; max-height: 70dvh; overflow: auto; font: var(--reading-code-font-size)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--bg-subtle); border-radius: var(--radius-sm); }
 .openui-source:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
-@media (pointer: coarse) {
-  .openui-aside .openui-more { width: var(--control-h-md); height: var(--control-h-md); }
-}
