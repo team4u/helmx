@@ -6,7 +6,10 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { HelmxError, assertDirectoryOnEnv, cwdNotFoundError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import type { GitDiffFileResult } from '../contracts.js'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
-import { COMMIT_HEX_RE, dirExistsOnNode, gitExec, matchWorktreeEntry, normalizePathValue, parseStatusPorcelainV2, resolveRepoAuthority } from './worktree-git.js'
+import {
+  COMMIT_HEX_RE, dirExistsOnNode, gitExec, normalizePathValue, parseStatusPorcelainV2,
+  probeWorktreeSource, resolveRepoAuthority, verifyRegisteredWorktree,
+} from './worktree-git.js'
 import { WorktreeStore, type ManagedWorktreeRecord, type WorktreeRecordSelector } from './worktree-store.js'
 import { inspectWorktree, inspectWorktreeFile, verifyWorktreeForResume, type WorktreeInspectFileInput, type WorktreeInspectInput, type WorktreeInspectResult } from './worktree-inspect.js'
 import { cleanupWorktree } from './worktree-cleanup.js'
@@ -35,15 +38,14 @@ export class WorktreeAllocator {
   private async readSource(nodeId: string, sourceCwd: string, signal?: AbortSignal) {
     const redactOpt = this.deps.redact !== undefined ? { redact: this.deps.redact } : {}
 
-    const rev = await gitExec(this.deps, nodeId, sourceCwd, ['rev-parse', '--path-format=absolute', '--is-bare-repository', '--git-common-dir', '--show-toplevel'], signal)
+    const { rev, bareFlag, commonDir, sourceToplevel } = await probeWorktreeSource(this.deps, nodeId, sourceCwd, signal)
     if (!rev.ok) {
       if (!(await dirExistsOnNode(this.deps, nodeId, sourceCwd))) throw cwdNotFoundError(nodeId, sourceCwd, { detailField: 'sourceCwd', ...redactOpt })
       if (this.deps.executionEnv !== undefined) {
         const probeCtx = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT)
         await assertDirectoryOnEnv(this.deps.executionEnv(nodeId, sourceCwd), nodeId, sourceCwd, probeCtx, { detailField: 'sourceCwd', ...redactOpt })
       }
-      const firstLine = rev.output.replace(/\r\n/g, '\n').split('\n')[0]?.trim()
-      let isBare = firstLine === 'true'
+      let isBare = bareFlag === 'true'
       if (!isBare && !rev.output.toLowerCase().includes('not a git repository')) {
         const bare = await gitExec(this.deps, nodeId, sourceCwd, ['rev-parse', '--is-bare-repository'], signal)
         isBare = bare.ok && bare.output.trim() === 'true'
@@ -56,12 +58,10 @@ export class WorktreeAllocator {
       })
     }
 
-    const revLines = rev.output.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
-    const [bareFlag = '', commonDir = '', sourceToplevel = ''] = revLines
-    if (bareFlag.trim() === 'true') {
+    if (bareFlag === 'true') {
       throw new HelmxError('worktree_unsupported_layout', `目录 ${sourceCwd}（节点 ${nodeId}）位于裸仓库（bare）：没有可检出的工作树，不支持派生隔离 worktree`, 400, { nodeId, sourceCwd })
     }
-    if (revLines.length < 3 || !commonDir || !sourceToplevel) {
+    if (!commonDir || !sourceToplevel) {
       throw new HelmxError('not_a_git_repo', `目录 ${sourceCwd}（节点 ${nodeId}）不是有效 Git 工作树：\n${rev.output.trim()}`, 400, {
         nodeId, sourceCwd, output: rev.output.slice(0, 2000),
       })
@@ -87,16 +87,8 @@ export class WorktreeAllocator {
     }
     const current = await this.readSource(nodeId, cwd, signal)
     const authority = await resolveRepoAuthority(this.deps, nodeId, current.sourceToplevel, signal, current.commonDir)
-    if (normalizePathValue(authority.mainPath) !== normalizePathValue(record.repoRoot)) throw mismatch('源仓库已变更')
-    const entry = matchWorktreeEntry(authority.entries, record.path)
-    if (!entry || entry.prunable || entry === authority.entries[0]) throw mismatch('原仓库中没有对应的有效工作树登记')
-
-    // 目录被另一个仓库替换后，原仓库仍可能保留旧路径登记。
-    const tree = cwd === record.path ? current : await this.readSource(nodeId, record.path, signal)
-    if (normalizePathValue(tree.commonDir) !== normalizePathValue(current.commonDir)
-      || normalizePathValue(tree.sourceToplevel) !== normalizePathValue(record.path)) {
-      throw mismatch('登记目录已被替换')
-    }
+    await verifyRegisteredWorktree(record, authority, mismatch, async () =>
+      cwd === record.path ? current : this.readSource(nodeId, record.path, signal))
     const onWorktree = this.store.containsPath(record.path, cwd) && normalizePathValue(current.sourceToplevel) === normalizePathValue(record.path)
     return { onWorktree }
   }

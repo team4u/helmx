@@ -9,8 +9,10 @@ import {
   countUnmergedCommits,
   dirExistsOnNode,
   gitExec,
+  probeWorktreeSource,
   resolveMergeReferenceHead,
   resolveRepoAuthority,
+  verifyRegisteredWorktree,
   type WorktreeNodePorts,
 } from './worktree-git.js'
 import type { ManagedWorktreeRecord, WorktreeStore } from './worktree-store.js'
@@ -66,6 +68,27 @@ function rethrowAsWorktreeCheckError(record: ManagedWorktreeRecord, err: unknown
   throw err
 }
 
+async function verifyInspectTarget(ports: WorktreeNodePorts, record: ManagedWorktreeRecord, signal?: AbortSignal) {
+  const { id: worktreeId, nodeId, path, repoRoot } = record
+  const mismatch = (reason: string) => new HelmxError(
+    'worktree_mismatch', `无法检视受管工作树 '${path}'（节点 ${nodeId}，主仓 ${repoRoot}）：${reason}`,
+    409, { worktreeId, nodeId, path, repoRoot },
+  )
+  if (!repoRoot?.trim()) throw mismatch('缺少主仓登记')
+  const authority = await resolveRepoAuthority(ports, nodeId, repoRoot, signal)
+  await verifyRegisteredWorktree(record, authority, mismatch, async () => {
+    const tree = await probeWorktreeSource(ports, nodeId, path, signal)
+    if (!tree.rev.ok || tree.bareFlag !== 'false' || !tree.commonDir || !tree.sourceToplevel) {
+      const output = (ports.redact?.(tree.rev.output) ?? tree.rev.output).slice(0, 2000)
+      throw new HelmxError('worktree_check_failed', `无法确认工作树 '${path}'（节点 ${nodeId}）的树根和 git common-dir：${output.trim()}`, 502, {
+        worktreeId, nodeId, path, output,
+      })
+    }
+    return tree
+  })
+  return authority
+}
+
 export async function inspectWorktree(
   ports: WorktreeNodePorts,
   store: WorktreeStore,
@@ -87,24 +110,21 @@ export async function inspectWorktree(
   if (record.status === 'removed') return unavailable('removed')
   if (!(await dirExistsOnNode(ports, record.nodeId, record.path))) return unavailable('directory_missing')
 
-  const [summaryRes, repoRef] = await Promise.all([
+  const authority = await verifyInspectTarget(ports, record, signal)
+  const [summaryRes, referenceHead] = await Promise.all([
     probeGitSummary(toGitDiffPorts(ports, redact), {
       mode: 'worktree', nodeId: record.nodeId, repoRoot: record.path, scope, baseCommit: record.baseCommit,
       ...(commit !== undefined ? { commit } : {}), signal,
     }).catch((err) => rethrowAsWorktreeCheckError(record, err)),
-    (async () => {
-      const authority = await resolveRepoAuthority(ports, record.nodeId, record.repoRoot || record.path, signal)
-      const referenceHead = await resolveMergeReferenceHead(ports, {
-        nodeId: record.nodeId, repoRoot: authority.mainPath, mainHead: authority.entries[0]!.head,
-        mergedInto: undefined, baseBranch: record.baseBranch, signal,
-      })
-      return { authority, referenceHead }
-    })(),
+    resolveMergeReferenceHead(ports, {
+      nodeId: record.nodeId, repoRoot: authority.mainPath, mainHead: authority.entries[0]!.head,
+      mergedInto: undefined, baseBranch: record.baseBranch, signal,
+    }),
   ])
 
   const targetRef = summaryRes.currentBranch && summaryRes.currentBranch !== 'HEAD' ? summaryRes.currentBranch : summaryRes.currentHead
   const unmergedCommits = targetRef
-    ? await countUnmergedCommits(ports, record.nodeId, repoRef.authority.mainPath, repoRef.referenceHead, targetRef, signal)
+    ? await countUnmergedCommits(ports, record.nodeId, authority.mainPath, referenceHead, targetRef, signal)
     : undefined
 
   return {
@@ -134,6 +154,7 @@ export async function inspectWorktreeFile(
       worktreeId: record.id, path: record.path, nodeId: record.nodeId,
     })
   }
+  await verifyInspectTarget(ports, record, signal)
   return probeGitFileDiff(toGitDiffPorts(ports, redact), {
     mode: 'worktree', nodeId: record.nodeId, repoRoot: record.path, filePath: input.filePath,
     ...(input.oldPath !== undefined ? { oldPath: input.oldPath } : {}),
