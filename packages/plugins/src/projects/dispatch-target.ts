@@ -1,5 +1,8 @@
 import { posix, win32 } from 'node:path'
-import { HelmxError, assertProfileId, deriveConversationTitle, type ConversationInit, type ConversationSummary, type HelmxPluginContext } from '@helmx/protocol'
+import {
+  FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, deriveConversationTitle,
+  type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxPluginContext, type Profile,
+} from '@helmx/protocol'
 import {
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
@@ -7,6 +10,7 @@ import {
 import type { Project } from './contracts.js'
 import type { DispatchInput } from './dispatch-actions.js'
 import type { ProjectStore } from './ports.js'
+import { assertProjectProfileActive } from './store-fields.js'
 
 export function member(ctx: HelmxPluginContext, store: ProjectStore, projectId: string, conversationId: number) {
   const conversation = ctx.host.getConversation(conversationId)
@@ -37,6 +41,16 @@ function contains(root: string, cwd: string) {
   return !paths.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${paths.sep}`)
 }
 
+// When a same-node Profile has no cwd, the host would inherit even a temporary worktree.
+function inheritedLocation(ctx: HelmxPluginContext, source: ConversationSummary, profile: Profile) {
+  const nodeId = source.nodeId ?? 'local'
+  if (profile.id !== source.profileId || profile.cwd !== undefined || (profile.nodeId ?? nodeId) !== nodeId) return
+  for (const { impl } of ctx.consume<ForkCwdResolverCapability>(FORK_CWD_RESOLVER_CAPABILITY_ID)) {
+    const cwd = impl.resolveForkCwd({ sourceConversationId: source.id, nodeId, cwd: source.cwd })
+    if (cwd !== undefined) return { nodeId, cwd }
+  }
+}
+
 export async function resolvePeer(
   ctx: HelmxPluginContext, project: Project, source: ConversationSummary, input: DispatchInput,
   existing: ConversationSummary | undefined, create: (init: ConversationInit) => Promise<ConversationSummary>, signal?: AbortSignal,
@@ -52,13 +66,14 @@ export async function resolvePeer(
   const { host } = ctx
   const profile = await host.profiles.get(profileId)
   if (!profile) throw new HelmxError('not_found', `Profile ${profileId} not found`, 404)
+  assertProjectProfileActive(host, profile)
   const parent = profileId === source.profileId ? profile : await host.profiles.get(source.profileId)
   if (!parent) throw new HelmxError('not_found', `Profile ${source.profileId} not found`, 404)
   if (input.isolation === 'worktree') {
     if (parent.restrictToCwd || profile.restrictToCwd) throw new HelmxError('path_outside_workspace', 'restrictToCwd prohibits a separate worktree', 403)
     host.prepareAction(WORKTREE_PLUGIN_ID, 'worktree_attach_current', {})
   }
-  const location = existing ?? (workspace?.kind === 'workspace' ? workspace : profileId === source.profileId ? source : undefined)
+  const location = existing ?? (workspace?.kind === 'workspace' ? workspace : inheritedLocation(ctx, source, profile))
   const { nodeId, sourceCwd: cwd } = await host.resolveSpawnTarget({
     parentConversationId: source.id, profileId,
     ...(location ? { requestNodeId: location.nodeId ?? 'local', requestCwd: location.cwd } : {}),

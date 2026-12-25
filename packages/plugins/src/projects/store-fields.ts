@@ -1,4 +1,7 @@
-import { HelmxError, assertProfileId, isAbsoluteTargetPath, isValidNodeId, type HelmxHostApi } from '@helmx/protocol'
+import {
+  HelmxError, assertProfileId, isAbsoluteTargetPath, isPluginSummaryActive, isProfileOwnerActive, isValidNodeId,
+  type HelmxHostApi, type Profile,
+} from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
 import type { Project, ProjectResource } from './contracts.js'
 
@@ -35,6 +38,16 @@ function validateResources(resources: ProjectResource[]): void {
   }
 }
 
+export function assertProjectProfileActive(host: HelmxHostApi, { id, managedByPlugin }: Profile): void {
+  if (managedByPlugin === undefined) return
+  const active = new Set(host.listPlugins().filter(isPluginSummaryActive).map(plugin => plugin.id))
+  if (!isProfileOwnerActive(managedByPlugin, active)) {
+    throw new HelmxError('profile_inactive', `Profile '${id}' is unavailable because plugin '${managedByPlugin}' is inactive`, 400, {
+      profileId: id, managedByPlugin,
+    })
+  }
+}
+
 export async function validateProject(host: HelmxHostApi, project: Project, projects: Project[], previous?: Project): Promise<void> {
   project.name = project.name.trim()
   if (!project.name) invalid('Project name cannot be blank')
@@ -48,8 +61,10 @@ export async function validateProject(host: HelmxHostApi, project: Project, proj
   }
   if (project.defaultProfileId !== undefined && project.defaultProfileId !== previous?.defaultProfileId) {
     assertProfileId(project.defaultProfileId)
-    if (!await host.profiles.get(project.defaultProfileId)) {
+    const profile = await host.profiles.get(project.defaultProfileId)
+    if (!profile) {
       throw new HelmxError('profile_not_found', `Profile '${project.defaultProfileId}' does not exist`, 404)
     }
+    assertProjectProfileActive(host, profile)
   }
 }

@@ -236,18 +236,11 @@ export class WorktreeIsolation {
 
       const existing = this.allocator.findAttachable(conversationId)
       if (existing !== undefined) {
-        await this.allocator.verifyForResume(existing, undefined, signal).catch((error: unknown) => {
-          if (error instanceof HelmxError && error.code === 'worktree_missing') {
-            throw new HelmxError(
-              'worktree_missing',
-              `会话 ${conversationId} 保留的受管工作树 '${existing.path}'（节点 ${existing.nodeId}）已被清理或目录缺失，无法复用也不会重复分配；请先 cleanup_worktree（worktreeId: ${existing.id}，目录缺失时传 force: true）清掉陈旧登记后重试`,
-              409,
-              { worktreeId: existing.id, path: existing.path, nodeId: existing.nodeId, branch: existing.branch },
-            )
-          }
-          throw error
-        })
-        const onWorktree = previous.nodeId === existing.nodeId && this.store.containsPath(existing.path, conv.cwd)
+        const { onWorktree } = await this.allocator.verifyForAttach(existing, previous, signal)
+        const current = this.deps.host.getConversation(conversationId)
+        if ((current.nodeId ?? 'local') !== previous.nodeId || current.cwd !== previous.cwd || current.profileId !== conv.profileId) {
+          throw new HelmxError('conversation_state_conflict', `会话 ${conversationId} 的执行环境在工作树校验期间已变更，请重试`, 409)
+        }
         if (!onWorktree) await this.deps.host.updateConversation(conversationId, { nodeId: existing.nodeId, cwd: existing.path })
         this.allocator.bindConversation(existing.path, existing.nodeId, conversationId)
         await this.store.flush()
