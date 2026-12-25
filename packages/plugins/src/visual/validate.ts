@@ -43,8 +43,8 @@ export function visualReference() {
 
 /** Share the rendering decision without returning executable markup or echoing the source. */
 export function validateVisual(source: CardSource) {
-  const { card, stats } = inspectCard(source)
-  const issues: VisualIssue[] = []
+  const { card, stats, layout } = inspectCard(source)
+  const issues: VisualIssue[] = layout.warnings
   if (card instanceof VisualError) {
     const { code, message, line, column, hint } = card
     issues.push({ code, message, severity: 'error', line, column, hint })

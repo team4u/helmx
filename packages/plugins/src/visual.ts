@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { s, type Infer, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { registerCardPresentation } from './card-presentation.js'
 import { validateVisual, visualReference } from './visual/validate.js'
 
 const id = 'builtin:visual'
@@ -42,6 +43,10 @@ export function createVisualPlugin(): PluginDefinition {
     ...assets,
     ...(assets.prebuiltClientDir ? {} : { npmDependencies: { parse5: pkg, 'css-tree': pkg } }),
     definePlugin(ctx) {
+      registerCardPresentation(ctx, {
+        languages, tool: 'present_visual', validate: validateVisual,
+        description: 'Check and present a static HTML fragment (visual) or standalone SVG illustration (svg). Load visual-cards first.',
+      })
       ctx.ui.markdownCodeBlock({ id: 'visual', languages: [...languages], client: { module: 'index.tsx', export: 'VisualCodeBlock' } })
       ctx.ui.workbenchPanel({
         id: 'visual-cards', icon: 'layout-grid', label: { en: 'Visual Cards', 'zh-CN': '视觉卡片' }, order: 19,

@@ -1,6 +1,7 @@
 import { parseFragment, type DefaultTreeAdapterTypes as Tree } from 'parse5'
 import { presentation, safeCss } from './css.js'
 import { check, limits, VisualError, words } from './policy.js'
+import { inspectDrawing, type DrawingLayout } from './layout.js'
 import { SvgReferences, svgTags } from './references.js'
 
 export type Format = 'visual' | 'svg'
@@ -85,7 +86,7 @@ function cardStats() {
 }
 
 /** No browser parser ever sees the source. Emit only literal allowlisted names, quoted attributes and escaped text. */
-function sanitize({ language, code }: CardSource, stats: ReturnType<typeof cardStats>, position: { offset: number }): CleanCard {
+function sanitize({ language, code }: CardSource, stats: ReturnType<typeof cardStats>, position: { offset: number }): { card: CleanCard; layout: DrawingLayout } {
   stats.bytes = new TextEncoder().encode(code).length
   if (stats.bytes > MAX_SOURCE) {
     position.offset = new TextEncoder().encodeInto(code, new Uint8Array(MAX_SOURCE)).read
@@ -215,17 +216,18 @@ function sanitize({ language, code }: CardSource, stats: ReturnType<typeof cardS
   }
   const markup = (language === 'svg' ? roots : fragment.childNodes).map((node) => render(node, 1, false)).join('')
   refs.verify(position, stats)
-  return { language, markup, size, title: title.replace(/\s+/g, ' ').slice(0, 64) }
+  const card = { language, markup, size, title: title.replace(/\s+/g, ' ').slice(0, 64) }
+  return { card, layout: inspectDrawing(fragment, language) }
 }
 
 export function inspectCard(source: CardSource) {
   const stats = cardStats()
   const position = { offset: 0 }
   try {
-    return { card: sanitize(source, stats, position), stats }
+    return { ...sanitize(source, stats, position), stats }
   } catch (error) {
     const issue = error instanceof VisualError ? error : new VisualError('syntax')
-    return { card: issue.locate(source.code, position.offset), stats }
+    return { card: issue.locate(source.code, position.offset), stats, layout: { warnings: [] } as DrawingLayout }
   }
 }
 
