@@ -41,9 +41,7 @@ export class StoreCacheRetentionController {
 
   dispose(): void {
     this.windowStages.clear()
-    this.pendingIdlePruneIds.clear()
-    this.detailAccessOrder.clear()
-    this.overflowRetryAt.clear()
+    this.clearWindowTracking()
   }
 
   attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void {

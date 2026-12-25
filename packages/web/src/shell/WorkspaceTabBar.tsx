@@ -33,7 +33,7 @@ import { collectEnabledPluginIds, isHumanSelectableProfile } from './conversatio
 import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, isModModifier } from './shortcuts-model.js'
 import { GroupMenuItems, PaneTargetMenuItems } from './PanePicker.js'
 import { type GroupMode, isPaneGroupTab, paneLabel, PaneActionsContext, workspacePaneTarget } from './pane-actions.js'
-import { useGroupTabItems } from './use-group-tab-items.js'
+import { useGroupTabItems, useWorkspaceTabHistory } from './use-group-tab-items.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
@@ -136,11 +136,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     [handleNewTopic, hasNewTopic, t],
   )
 
-  const canReopenClosed = useMemo(() => {
-    if (workspaceTabs.recentlyClosed.length === 0) return false
-    const openKeys = new Set(tabs.map((tab) => tab.key))
-    return workspaceTabs.recentlyClosed.some((e) => !openKeys.has(e.key))
-  }, [workspaceTabs.recentlyClosed, tabs])
+  const canReopenClosed = useWorkspaceTabHistory(workspaceTabs).reopenableWorkspaceTab !== null
 
   const overflowGroups = useMemo<TabStripOverflowGroup[]>(
     () => buildWorkspaceTabGroups(tabs, { groupedUi, locale, t }).map(({ id, label, itemKeys }) => ({ id, label, itemKeys })),

@@ -10,7 +10,7 @@ import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest, type PreviewOpenIntent } from '../preview-model.js'
+import { isDocumentModal, previewKey, type DocumentModal, type PreviewOpenIntent } from '../preview-model.js'
 import { focusedPaneShortcutScope } from '../pane-shortcuts.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
@@ -38,7 +38,7 @@ import {
   type RightStageState,
 } from '../right-stage-model.js'
 import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
-import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SidebarSpace } from '../types.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type HelmxStoreValue, type ResolvedTarget } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import { availableWorkbenchTabIds } from '../workbench-navigation.js'
 import type { NavSlice, StoreUpdater } from './types.js'
@@ -48,42 +48,17 @@ import { applyUpdater, ESC_ABORT_NOTICE_ID } from './zustand-state.js'
 /** `force` skips `Screen.onBeforeTabClose` guards (used after the user confirmed discarding a draft). */
 export interface RightStageCloseOptions { force?: boolean }
 
-export interface PublicStoreNavActions {
-  setFocusedPanel: (panel: FocusedPanel) => void
-  setSidebarCollapsed: (collapsed: boolean) => void
-  toggleSidebarCollapsed: () => void
-  setFocusMode: (enabled: boolean) => void
-  toggleFocusMode: () => void
-  openRightConversation: (conversationId: number) => void
-  openRightWorkbench: (options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }) => void
-  collapseRightStage: () => void
-  expandRightStage: () => void
-  activateRightTab: (key: string) => void
-  pinRightTab: (key: string) => void
-  reorderRightTab: (fromKey: string, toIndex: number) => void
-  closeRightTab: (key: string, opts?: RightStageCloseOptions) => void
-  closeOtherRightTabs: (keepKey: string, opts?: RightStageCloseOptions) => void
-  closeRightTabsToRight: (pivotKey: string, opts?: RightStageCloseOptions) => void
-  promoteRightTargetToPrimary: (key?: string) => void
-  openFilePreview: (options: FilePreviewRequest) => void
-  openArtifactPreview: (options: ArtifactPreviewRequest) => void
-  closeRightStage: (opts?: RightStageCloseOptions) => void
-  setRightMaximized: (maximized: boolean) => void
-  toggleRightMaximized: () => void
-  setRightLocked: (locked: boolean) => void
-  toggleRightLocked: () => void
+export interface PublicStoreNavActions extends Pick<HelmxStoreValue,
+  | 'setFocusedPanel' | 'setSidebarCollapsed' | 'toggleSidebarCollapsed' | 'setFocusMode' | 'toggleFocusMode'
+  | 'openRightConversation' | 'openRightWorkbench' | 'collapseRightStage' | 'expandRightStage'
+  | 'activateRightTab' | 'pinRightTab' | 'reorderRightTab' | 'closeRightTab' | 'closeOtherRightTabs'
+  | 'closeRightTabsToRight' | 'promoteRightTargetToPrimary' | 'openFilePreview' | 'openArtifactPreview'
+  | 'closeRightStage' | 'setRightMaximized' | 'toggleRightMaximized' | 'setRightLocked' | 'toggleRightLocked'
+  | 'focusSearchAnchor' | 'clearSearchFocusAnchor' | 'openTarget' | 'openSpace' | 'setScreenParams'
+> {
   setWorkbenchOpen: (update: StoreUpdater<boolean>) => void
   setWorkbenchTab: (update: StoreUpdater<string>) => void
   setActiveModal: (update: StoreUpdater<ActiveModal>) => void
-  focusSearchAnchor: (anchorId: string) => void
-  clearSearchFocusAnchor: () => void
-  /** `highlightEntryId` is sugar for a conversation `entryId` anchor: the highlight jump also lands in the shareable `?entry=` hash. */
-  openTarget: (
-    target: string | ResolvedTarget,
-    opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget },
-  ) => void
-  openSpace: (space: SidebarSpace) => void
-  setScreenParams: (patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }) => void
 }
 
 export interface StoreNavActions extends PublicStoreNavActions {
@@ -152,6 +127,15 @@ export function createStoreNavActions(
     return true
   }
 
+  const showRightStage = (nav: NavSlice, rightStage: RightStageState, focus = true, patch?: Partial<NavSlice>) => {
+    patchNav({
+      rightStage, rightCollapsed: false,
+      ...(focus !== false ? { focusedPanel: 'split' } : {}),
+      ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
+      ...patch,
+    })
+  }
+
   const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source, onPromote }: PreviewOpenIntent): void => {
     const nav = store.getNavSlice()
     if (mode === undefined) {
@@ -171,13 +155,8 @@ export function createStoreNavActions(
       if (isDocumentModal(nav.activeModal)) patchNav({ activeModal: null })
       return
     }
-    patchNav({
-      rightStage: tabs.openRightFrame(nav.rightStage, frame, mode),
-      ...(isDocumentModal(nav.activeModal) ? { activeModal: null } : {}),
-      focusedPanel: 'split',
-      rightCollapsed: false,
-      ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
-    })
+    showRightStage(nav, tabs.openRightFrame(nav.rightStage, frame, mode), true,
+      isDocumentModal(nav.activeModal) ? { activeModal: null } : undefined)
   }
 
   const buildSpaceTargetInput = (): SpaceTargetInput => {
@@ -232,12 +211,7 @@ export function createStoreNavActions(
         return
       }
       const frame: RightStageFrame = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === `c:${conversationId}`) ?? { kind: 'conversation', conversationId }
-      patchNav({
-        rightStage: tabs.openRightFrame(nav.rightStage, frame, 'pinned'),
-        rightCollapsed: false,
-        focusedPanel: 'split',
-        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
-      })
+      showRightStage(nav, tabs.openRightFrame(nav.rightStage, frame, 'pinned'))
     },
 
     openRightWorkbench: (opts) => {
@@ -260,13 +234,9 @@ export function createStoreNavActions(
         if (dismissPreview) patchNav({ activeModal: null })
         return
       }
-      patchNav({
-        rightStage: tabs.openRightFrame(stage, nextFrame, 'pinned'),
-        rightCollapsed: false,
-        ...(opts?.focus !== false ? { focusedPanel: 'split' as const } : {}),
+      showRightStage(nav, tabs.openRightFrame(stage, nextFrame, 'pinned'), opts?.focus, {
         workbenchTab: frame.tab,
         workbenchParams: nextParams,
-        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
         ...(dismissPreview ? { activeModal: null } : {}),
       })
     },
@@ -310,7 +280,7 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       if (nav.rightStage.tabs.length === 0) { publicNavActions.openRightWorkbench(); return }
       if (nav.rightCollapsed || nav.focusMode) {
-        patchNav({ rightCollapsed: false, focusedPanel: 'split', ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}) })
+        showRightStage(nav, nav.rightStage)
       }
     },
 
@@ -460,13 +430,7 @@ export function createStoreNavActions(
       const nextStage = replaceKey !== undefined
         ? replaceRightStageTab(nav.rightStage, replaceKey, frame, opts.tabMode ? { mode: opts.tabMode } : undefined)
         : tabs.openRightFrame(nav.rightStage, frame, opts.tabMode ?? 'pinned')
-      patchNav({
-        rightStage: nextStage,
-        rightCollapsed: false,
-        ...(opts.focus !== false ? { focusedPanel: 'split' as const } : {}),
-        ...(highlightedEntry ? { highlightedEntry } : {}),
-        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
-      })
+      showRightStage(nav, nextStage, opts.focus, highlightedEntry ? { highlightedEntry } : undefined)
     },
 
     openSpace: (space) => {

@@ -1,4 +1,4 @@
-import { HelmxIcon, IconButton, StatusLight, Tooltip } from '@helmx/ui'
+import { StatusLight } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { sidebarPaneTagLabel, type SidebarTargetPresence } from './sidebar-model.js'
 
@@ -15,34 +15,6 @@ export function StatusDot({ connected }: { connected: boolean }) {
     <span className="activity-rail-status-light" title={label}>
       <StatusLight tone={connected ? 'done' : 'idle'} size="sm" label={label} />
     </span>
-  )
-}
-
-export function HoverIconButton({
-  title,
-  icon,
-  onClick,
-  className,
-  tabIndex,
-}: {
-  title: string
-  icon: string
-  onClick: (e: React.MouseEvent) => void
-  className?: string
-  tabIndex?: number
-}) {
-  return (
-    <Tooltip content={title} side="top">
-      <IconButton
-        variant="ghost"
-        size="xs"
-        className={className}
-        tabIndex={tabIndex}
-        icon={<HelmxIcon name={icon} size={13} />}
-        aria-label={title}
-        onClick={onClick}
-      />
-    </Tooltip>
   )
 }
 

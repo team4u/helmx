@@ -29,15 +29,14 @@ import { affectedConversations, conversationIndex, summaryChange, type SummaryCh
 import { emptyLiveState, type LiveState } from '../live-state.js'
 import {
   activeRightStageFrame,
-  activeRightWorkbenchTab,
   collectRightStageConversationIds,
   DEFAULT_WORKBENCH_TAB,
   EMPTY_RIGHT_STAGE,
-  isActiveRightWorkbench,
+  normalizeWorkbenchTab,
   isSameRightStageFrame,
   isSameRightStageState,
   openRightStageTab,
-  rightStageActiveAsResolvedTarget,
+  rightStageFrameAsResolvedTarget,
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
 import type { WorkspaceGroups, FloatingPage } from '../split-group-model.js'
@@ -141,6 +140,40 @@ export type HelmxZustandStore = StoreApi<HelmxZustandState> & {
   }
 }
 
+// Boot and incremental navigation resolve the same active frame and panel constraints.
+function resolveNavigation(input: Omit<NavSlice, 'rightOpen' | 'rightTarget' | 'workbenchOpen'>, prev?: NavSlice): NavSlice {
+  const stage = input.primaryTarget.kind === 'group' ? EMPTY_RIGHT_STAGE : input.rightStage
+  const rightStage = prev && isSameRightStageState(prev.rightStage, stage) ? prev.rightStage : stage
+  const hasTabs = rightStage.tabs.length > 0
+  const rightOpen = hasTabs && !input.rightCollapsed
+  const rightMaximized = rightOpen && input.rightMaximized
+  const frame = rightOpen ? activeRightStageFrame(rightStage) : undefined
+  const target = frame ? rightStageFrameAsResolvedTarget(frame) : null
+  const workbenchOpen = frame?.kind === 'workbench'
+  const workbenchTab = workbenchOpen ? normalizeWorkbenchTab(frame.tab) : input.workbenchTab
+  return {
+    ...input, rightStage, rightOpen, rightMaximized,
+    rightTarget: prev && isSameResolvedTarget(prev.rightTarget, target) ? prev.rightTarget : target,
+    rightCollapsed: hasTabs && input.rightCollapsed,
+    rightLocked: hasTabs && input.rightLocked,
+    focusedPanel: !rightOpen ? 'primary' : rightMaximized ? 'split' : input.focusedPanel,
+    workbenchOpen, workbenchTab,
+    workbenchParams: workbenchOpen && input.workbenchParams?.tab === workbenchTab ? input.workbenchParams : null,
+  }
+}
+
+function locationTargets({ primaryTarget, rightTarget, rightOpen, rightCollapsed, rightMaximized, rightLocked, focusedPanel }: NavSlice): LocationTargetsSlice {
+  return { primaryTarget, rightTarget, rightOpen, rightCollapsed, rightMaximized, rightLocked, focusedPanel }
+}
+
+function workbench({ workbenchOpen, workbenchTab, workbenchParams }: NavSlice): WorkbenchSlice {
+  return { workbenchOpen, workbenchTab, workbenchParams }
+}
+
+function locationState({ primaryTarget, rightStage, rightOpen, activeModal }: NavSlice): WorkspaceLocationState {
+  return { primaryTarget, rightFrame: rightOpen ? activeRightStageFrame(rightStage) ?? null : null, activeModal }
+}
+
 export function createHelmxZustandStore(options: {
   readonly bootLocation: WorkspaceLocationState
   readonly needsHomeLanding: boolean
@@ -154,39 +187,29 @@ export function createHelmxZustandStore(options: {
 }): HelmxZustandStore {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
-  const initialRightStage = options.bootLocation.primaryTarget.kind === 'group' ? EMPTY_RIGHT_STAGE :
-    options.initialRightStage ??
-    (options.bootLocation.rightFrame !== null
-      ? openRightStageTab(EMPTY_RIGHT_STAGE, options.bootLocation.rightFrame, { mode: 'pinned' })
-      : EMPTY_RIGHT_STAGE)
-  const initialRightCollapsed = initialRightStage.tabs.length > 0 && options.initialRightCollapsed === true
-  const initialRightOpen = initialRightStage.tabs.length > 0 && !initialRightCollapsed
-  const initialRightMaximized = initialRightOpen && options.initialRightMaximized === true
-  const initialRightLocked = initialRightStage.tabs.length > 0 && options.initialRightLocked === true
   const live = emptyLiveState()
   const groupedUi = groupUiContributions([])
-  const nav: NavSlice = {
-    primaryTarget: options.bootLocation.primaryTarget,
-    rightStage: initialRightStage,
+  const { primaryTarget, rightFrame, activeModal } = options.bootLocation
+  const nav = resolveNavigation({
+    primaryTarget, activeModal,
+    rightStage: options.initialRightStage ?? (rightFrame ? openRightStageTab(EMPTY_RIGHT_STAGE, rightFrame) : EMPTY_RIGHT_STAGE),
     restoredRightStage: options.restoredRightStage === true,
-    rightTarget: initialRightOpen ? rightStageActiveAsResolvedTarget(initialRightStage) : null,
-    rightOpen: initialRightOpen,
-    rightCollapsed: initialRightCollapsed,
-    rightMaximized: initialRightMaximized,
-    rightLocked: initialRightLocked,
-    focusedPanel: initialRightMaximized ? 'split' : 'primary',
+    rightCollapsed: options.initialRightCollapsed === true,
+    rightMaximized: options.initialRightMaximized === true,
+    rightLocked: options.initialRightLocked === true,
+    focusedPanel: 'primary',
     sidebarCollapsed: getStoredSidebarCollapsed(),
     focusMode: false,
     focusModeSnapshot: null,
     pendingEscAbortConversationId: null,
-    workbenchOpen: initialRightOpen && isActiveRightWorkbench(initialRightStage),
-    workbenchTab: (initialRightOpen ? activeRightWorkbenchTab(initialRightStage) : undefined) ?? DEFAULT_WORKBENCH_TAB,
+    workbenchTab: DEFAULT_WORKBENCH_TAB,
     workbenchParams: null,
-    activeModal: options.bootLocation.activeModal,
-    // Boot (refresh / new tab) applies the entry anchors of the booted location: primary `?entry=` first, else the active right conversation frame.
-    highlightedEntry: conversationEntryHighlight(options.bootLocation.primaryTarget) ?? conversationEntryHighlight(initialRightOpen ? activeRightStageFrame(initialRightStage) : null) ?? null,
+    highlightedEntry: null,
     searchFocusAnchor: null,
-  }
+  })
+  const location = locationState(nav)
+  // Boot applies the primary entry anchor first, then the visible right conversation's anchor.
+  nav.highlightedEntry = conversationEntryHighlight(primaryTarget) ?? conversationEntryHighlight(location.rightFrame) ?? null
   const initialState: HelmxZustandState = {
     auth: {
       authReady: false, authConfigured: false, authenticated: false, authError: null,
@@ -234,16 +257,9 @@ export function createHelmxZustandStore(options: {
       pendingBadgeDocs: EMPTY_PENDING_BADGE_DOCS,
       snapshot: { unknown: false, byConversation: EMPTY_BACKGROUND_INDEX },
     },
-    locationTargets: {
-      primaryTarget: nav.primaryTarget, rightTarget: nav.rightTarget, rightOpen: nav.rightOpen,
-      rightCollapsed: nav.rightCollapsed, rightMaximized: nav.rightMaximized, rightLocked: nav.rightLocked, focusedPanel: nav.focusedPanel,
-    },
-    workbench: { workbenchOpen: nav.workbenchOpen, workbenchTab: nav.workbenchTab, workbenchParams: null },
-    locationState: {
-      primaryTarget: nav.primaryTarget,
-      rightFrame: initialRightOpen ? (activeRightStageFrame(nav.rightStage) ?? null) : null,
-      activeModal: nav.activeModal,
-    },
+    locationTargets: locationTargets(nav),
+    workbench: workbench(nav),
+    locationState: location,
     homeLandingPending: options.needsHomeLanding,
   }
   const store = createStore<HelmxZustandState>()(subscribeWithSelector(() => initialState)) as HelmxZustandStore
@@ -342,28 +358,23 @@ export function deriveNextPrefsPatch(prev: HelmxZustandState, patch: Partial<Pre
 }
 
 export function deriveNextCatalogPatch(prev: HelmxZustandState, patch: Partial<CatalogSlice>): Partial<HelmxZustandState> | null {
-  const prevCat = prev.catalog
-  const next: CatalogSlice = { ...prevCat, ...patch }
-  const out: Partial<HelmxZustandState> = {}
-  let changed = !shallowEqualObj(prevCat, next)
-  if (next.profiles !== prevCat.profiles || next.profilesLoaded !== prevCat.profilesLoaded || next.assetsLoaded !== prevCat.assetsLoaded) {
-    out.profilesSlice = { profiles: next.profiles, profilesLoaded: next.profilesLoaded, assetsLoaded: next.assetsLoaded }
-    changed = true
+  const { catalog } = prev
+  const next = { ...catalog, ...patch }
+  const modelsLoaded = patch.assetsLoaded === false ? false : patch.models !== undefined || prev.modelsLoaded
+  if (modelsLoaded === prev.modelsLoaded && shallowEqualObj(catalog, next)) return null
+  const out: Partial<HelmxZustandState> = { catalog: next }
+  const { profiles, profilesLoaded, assetsLoaded } = next
+  if (profiles !== catalog.profiles || profilesLoaded !== catalog.profilesLoaded || assetsLoaded !== catalog.assetsLoaded) {
+    out.profilesSlice = { profiles, profilesLoaded, assetsLoaded }
   }
-  if (next.profilesLoaded !== prevCat.profilesLoaded || (next.profilesLoaded && next.profiles !== prevCat.profiles)) {
-    out.hostProfilesSlice = next.profilesLoaded ? next.profiles : undefined
-    changed = true
+  if (profilesLoaded !== catalog.profilesLoaded || (profilesLoaded && profiles !== catalog.profiles)) {
+    out.hostProfilesSlice = profilesLoaded ? profiles : undefined
   }
-  const nextModelsLoaded = patch.assetsLoaded === false ? false : patch.models !== undefined ? true : prev.modelsLoaded
-  if (nextModelsLoaded !== prev.modelsLoaded) { out.modelsLoaded = nextModelsLoaded; changed = true }
-  const prevReady = prevCat.assetsLoaded && prev.modelsLoaded
-  const nextReady = next.assetsLoaded && nextModelsLoaded
-  if (nextReady !== prevReady || (nextReady && (next.models !== prevCat.models || next.modelDefaults !== prevCat.modelDefaults))) {
-    out.hostModelsSlice = nextReady ? { models: next.models, ...next.modelDefaults } : undefined
-    changed = true
+  if (modelsLoaded !== prev.modelsLoaded) out.modelsLoaded = modelsLoaded
+  const ready = assetsLoaded && modelsLoaded
+  if (ready !== (catalog.assetsLoaded && prev.modelsLoaded) || (ready && (next.models !== catalog.models || next.modelDefaults !== catalog.modelDefaults))) {
+    out.hostModelsSlice = ready ? { models: next.models, ...next.modelDefaults } : undefined
   }
-  if (!changed) return null
-  out.catalog = next
   return out
 }
 
@@ -381,51 +392,20 @@ export function deriveNextNavPatch(
   bootLocation: WorkspaceLocationState,
   bootNeedsHomeLanding: boolean,
 ): Partial<HelmxZustandState> | null {
-  const prevNav = prev.nav
-  const next: NavSlice = { ...prevNav, ...patch }
-  if (next.primaryTarget.kind === 'group') next.rightStage = EMPTY_RIGHT_STAGE
-  const rightStageChanged = !isSameRightStageState(prevNav.rightStage, next.rightStage)
-  if (!rightStageChanged) next.rightStage = prevNav.rightStage
-  if (next.rightStage.tabs.length === 0) { next.rightCollapsed = false; next.rightLocked = false }
-  next.rightOpen = next.rightStage.tabs.length > 0 && !next.rightCollapsed
-  if (!next.rightOpen) {
-    if (next.focusedPanel !== 'primary') next.focusedPanel = 'primary'
-    if (next.rightMaximized) next.rightMaximized = false
-  } else if (next.rightMaximized && next.focusedPanel !== 'split') {
-    next.focusedPanel = 'split'
-  }
-  const derivedRightTarget = next.rightOpen ? rightStageActiveAsResolvedTarget(next.rightStage) : null
-  const rightTargetChanged = !isSameResolvedTarget(prevNav.rightTarget, derivedRightTarget)
-  next.rightTarget = rightTargetChanged ? derivedRightTarget : prevNav.rightTarget
-  const activeWbTab = next.rightOpen ? activeRightWorkbenchTab(next.rightStage) : undefined
-  next.workbenchOpen = activeWbTab !== undefined
-  if (activeWbTab !== undefined) next.workbenchTab = activeWbTab
-  if (!next.workbenchOpen || (next.workbenchParams !== null && next.workbenchParams.tab !== next.workbenchTab)) {
-    next.workbenchParams = null
-  }
-  if (!rightStageChanged && !rightTargetChanged && shallowEqualObj(prevNav, next)) return null
-
-  const out: Partial<HelmxZustandState> = { nav: next }
-  if (
-    next.primaryTarget !== prevNav.primaryTarget || rightTargetChanged || next.rightOpen !== prevNav.rightOpen ||
-    next.rightCollapsed !== prevNav.rightCollapsed || next.rightMaximized !== prevNav.rightMaximized ||
-    next.rightLocked !== prevNav.rightLocked || next.focusedPanel !== prevNav.focusedPanel
-  ) {
-    out.locationTargets = {
-      primaryTarget: next.primaryTarget, rightTarget: next.rightTarget, rightOpen: next.rightOpen,
-      rightCollapsed: next.rightCollapsed, rightMaximized: next.rightMaximized, rightLocked: next.rightLocked, focusedPanel: next.focusedPanel,
-    }
-  }
-  if (next.workbenchOpen !== prevNav.workbenchOpen || next.workbenchTab !== prevNav.workbenchTab || next.workbenchParams !== prevNav.workbenchParams) {
-    out.workbench = { workbenchOpen: next.workbenchOpen, workbenchTab: next.workbenchTab, workbenchParams: next.workbenchParams }
-  }
-  const prevRf = prev.locationState.rightFrame
-  const nextRf = next.rightOpen ? (activeRightStageFrame(next.rightStage) ?? null) : null
-  const rfChanged = (prevRf === null) !== (nextRf === null) || (prevRf !== null && nextRf !== null && !isSameRightStageFrame(prevRf, nextRf))
-  if (next.primaryTarget !== prevNav.primaryTarget || rfChanged || next.activeModal !== prevNav.activeModal) {
-    const locationState: WorkspaceLocationState = { primaryTarget: next.primaryTarget, rightFrame: nextRf, activeModal: next.activeModal }
-    out.locationState = locationState
-    out.homeLandingPending = !prev.homeLandingSettled && bootNeedsHomeLanding && isSameLocationState(locationState, bootLocation)
+  const nav = resolveNavigation({ ...prev.nav, ...patch }, prev.nav)
+  if (shallowEqualObj(prev.nav, nav)) return null
+  const out: Partial<HelmxZustandState> = { nav }
+  const targets = locationTargets(nav)
+  const bench = workbench(nav)
+  if (!shallowEqualObj(prev.locationTargets, targets)) out.locationTargets = targets
+  if (!shallowEqualObj(prev.workbench, bench)) out.workbench = bench
+  const location = locationState(nav)
+  const before = prev.locationState.rightFrame
+  const after = location.rightFrame
+  const sameFrame = before === after || (before && after && isSameRightStageFrame(before, after))
+  if (!sameFrame || nav.primaryTarget !== prev.nav.primaryTarget || nav.activeModal !== prev.nav.activeModal) {
+    out.locationState = location
+    out.homeLandingPending = !prev.homeLandingSettled && bootNeedsHomeLanding && isSameLocationState(location, bootLocation)
   }
   return out
 }
