@@ -110,6 +110,7 @@ export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice {
   activeModal: ActiveModal
   highlightedEntry: { conversationId: number; entryId: number } | null
   searchFocusAnchor: SearchFocusAnchor | null
+  requestedAsk?: { conversationId: number; id: string }
 }
 
 export interface ConversationBackgroundSlice {

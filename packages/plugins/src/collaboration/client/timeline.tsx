@@ -166,7 +166,7 @@ function useProgress(task: Task, enabled: boolean) {
     const text = ask && truncateText(questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale), 100)
     const label = !ask ? t('Waiting for input', '等待答复')
       : ask.kind === 'approval' ? t('Review approval', '前往审批') : t('Answer', '前往回答')
-    return { label, text, light: 'blocked' }
+    return { label, text, light: 'blocked', askId: ask?.id }
   }
   if (worker.status === 'working') {
     const doing = worker.doing?.trim()
@@ -228,9 +228,9 @@ function VerifiedCard(row: VerifiedProps & { members?: Record<string, string> })
   const entry = separate ? undefined : receipt?.entryId
   const route = report ? `#${target}${recipient ? ` → #${recipient}` : ''}` : `#${source} → #${target}`
   const navigation = destination !== undefined && peer ? {
-    label: t(`Open conversation #${peer}`, `打开会话 #${peer}`), onClick: () => jump(`conversation:${peer}`),
+    label: t(`Open conversation #${peer}`, `打开会话 #${peer}`), onClick: () => jump(`conversation:${peer}`, progress?.askId ? { askId: progress.askId } : undefined),
   } : undefined
-  return <TimelineRow title={truncateText(name, 18)} icon={report ? 'message-square' : 'arrow-right'} stacked
+  return <TimelineRow key={progress?.askId} title={truncateText(name, 18)} icon={report ? 'message-square' : 'arrow-right'} stacked
     secondary={label} summary={truncateText(text.replace(/\s+/g, ' ').trim(), 240)} status={status}
     tooltip={`${name} · ${route}\n${truncateText(report ? text : task.text, 500)}`}
     statusLight={progress?.light && <StatusLight status={progress.light} label={progress.label} />}

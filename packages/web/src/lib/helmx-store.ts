@@ -636,7 +636,7 @@ export class HelmxExternalStore {
       this.patchNav({
         activeModal: null, rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false,
         focusedPanel: 'primary', focusMode: false, focusModeSnapshot: null, primaryTarget: { kind: 'profiles' },
-        workbenchTab: DEFAULT_WORKBENCH_TAB, workbenchParams: null, pendingEscAbortConversationId: null, highlightedEntry: null, searchFocusAnchor: null,
+        workbenchTab: DEFAULT_WORKBENCH_TAB, workbenchParams: null, pendingEscAbortConversationId: null, highlightedEntry: null, searchFocusAnchor: null, requestedAsk: undefined,
       })
       this.updateLive(emptyLiveState)
       this.cache.clearWindowTracking()

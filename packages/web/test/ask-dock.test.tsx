@@ -81,6 +81,31 @@ const tabIndexesOf = (els: HTMLButtonElement[]) => els.map((el) => el.tabIndex)
 describe('ask-dock', () => {
   afterEach(() => { mounted?.unmount(); mounted = undefined; fetchStub?.restore(); fetchStub = undefined; document.body.innerHTML = '' })
 
+  test('a request link selects the specified card once, preserving other answers and rejecting stale or misdirected links', async () => {
+    const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
+    const store = makeStore({ pendingAsks: [ask('child', 11), ask('parent', 1)] })
+    const host = createPluginClientHostPort(store)
+    await renderAskDock(store, 1)
+    const title = () => activeCard().querySelector('.ask-dock-title')?.textContent
+    assert.equal(title(), '审批 child')
+    await actType(activeCard().querySelector<HTMLInputElement>('input.input'), 'keep this')
+    await act(async () => host.openTarget('conversation:1', { askId: 'parent' }))
+    assert.equal(title(), '审批 parent')
+    assert.ok(!store.getNavSlice().requestedAsk)
+    await actClick(tabs()[0])
+    assert.equal(activeCard().querySelector<HTMLInputElement>('input.input')?.value, 'keep this')
+    await act(async () => host.openTarget('conversation:1', { askId: 'parent' }))
+    assert.equal(title(), '审批 parent')
+    await act(async () => host.openTarget('conversation:11', { askId: 'parent' }))
+    assert.equal(title(), '审批 parent')
+    assert.match(store.getNotices().at(-1)!.title, /no longer pending/)
+    await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [ask('child', 11)] })))
+    await act(async () => host.openTarget('conversation:1', { askId: 'parent' }))
+    assert.ok(!store.getNavSlice().requestedAsk)
+    assert.equal(title(), '审批 child')
+    assert.equal(posts().length, 0)
+  })
+
   test('descendant aggregation, source badges & drawer open, CAS answer/cancel, instance-unique labels, live removal & minimalist header', async () => {
     installFetch()
     const store = makeStore()

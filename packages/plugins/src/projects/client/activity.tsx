@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   GroupActivity, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversations, usePluginAction,
   usePluginDoc, usePluginDocState, usePluginLocale, usePluginQuery, usePlugins, usePluginTranslator,
-  type GroupAttentionItem, type UseScreenDialogResult,
+  type UseScreenDialogResult,
 } from '@helmx/plugin-client'
-import type { ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationSearchResponse, ConversationSummary, OpenScreenOptions } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
@@ -189,7 +189,7 @@ function useActivitySummaries(projectId: string, directory: ProjectDirectory | u
 
 function AttentionRow({ root, targetId, main, multipleProfiles, report, execution, jump, select }: {
   root: ConversationSummary; targetId: number; main: boolean; multipleProfiles?: boolean
-  report?: ProjectActivityItem['report']; execution?: string; jump: (address: string) => void; select?: () => void
+  report?: ProjectActivityItem['report']; execution?: string; jump: (address: string, options?: OpenScreenOptions) => void; select?: () => void
 }) {
   const t = useText()
   const translate = usePluginTranslator()
@@ -204,8 +204,8 @@ function AttentionRow({ root, targetId, main, multipleProfiles, report, executio
     || (report?.kind === 'blocked' && report.summary) || subject?.doing || execution || report?.summary
   const info = [reason, (multipleProfiles || subject?.profileId !== root.profileId) && subject?.profileId,
     subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId].filter(Boolean).join(' · ')
-  const reviewTarget = () => jump(target(targetId))
-  return <ListRow data-conversation-id={root.id} leading={main && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
+  const reviewTarget = () => jump(target(targetId), ask && { askId: ask.id })
+  return <ListRow key={`${targetId}/${ask?.id ?? ''}`} data-conversation-id={root.id} leading={main && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
     title={root.title || `#${root.id}`} description={select ? info || undefined : info && <span className="project-attention-reason line-clamp-2" title={info}>{info}</span>}
     onSelect={select ? () => jump(target(root.id)) : reviewTarget}
     trailing={<Button size="xs" variant="inline" onClick={reviewTarget}>{review}</Button>}
@@ -213,30 +213,21 @@ function AttentionRow({ root, targetId, main, multipleProfiles, report, executio
     status={<StatusLight status={!ask && !pending && subject?.status === 'error' ? 'error' : 'blocked'} label={bucketLabels(t).attention} />} />
 }
 
-type ProgressProps = { project: Project; jump: (address: string) => void }
+type ProgressProps = { project: Project; jump: (address: string, options?: OpenScreenOptions) => void }
 
-function AttentionPreview({ project, jump, rows, items }: ProgressProps & {
-  rows: readonly GroupAttentionItem[]; items?: ProjectActivityItem[]
-}) {
-  const t = useText()
-  return <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target }) => {
-    const item = items?.find(i => i.conversation.id === root.id && i.bucket === 'attention' && i.targetConversationId === target.id)
-    return <AttentionRow key={root.id} root={root} targetId={target.id} main={project.mainConversationId === root.id}
-      report={item?.report?.kind === 'blocked' ? item.report : undefined} jump={jump} />
-  })}</List>
-}
-
-// Questions and errors are already in the host snapshot. Only explicit blockers need a scoped report lookup.
-function WithBlockers(props: ProgressProps & { rows: readonly GroupAttentionItem[] }) {
+// Only explicit blockers need a scoped lookup. The host already selected the visible roots.
+function BlockerRow({ projectId, ...row }: { projectId: string; root: ConversationSummary; main: boolean; jump: ProgressProps['jump'] }) {
   const changes = usePluginDocState<{ revision: number }>('revision', 'builtin:collaboration')
-  const revision = `${changes.data?.revision}/${props.rows.map(row => row.root.id).join(',')}`
-  const query = usePluginQuery<ProjectActivity>('activity', { projectId: props.project.id, previewLimit, limit: previewLimit }, {
-    revision, enabled: changes.status === 'ready',
+  const rootId = row.root.id
+  const query = usePluginQuery<ProjectActivity>('activity', { projectId, rootId }, {
+    revision: changes.data?.revision, enabled: changes.status === 'ready',
   })
+  const item = query.ready && query.data?.items.find(i => i.conversation.id === rootId && i.bucket === 'attention')
+  const report = item && item.report?.kind === 'blocked' ? item.report : undefined
   return <>
     {changes.error && <PluginQueryState query={changes} />}
     {query.error && <PluginQueryState query={query} />}
-    <AttentionPreview {...props} items={query.data?.items} />
+    <AttentionRow {...row} targetId={rootId} report={report} />
   </>
 }
 
@@ -246,8 +237,6 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & { open:
   const collaboration = plugins.some(p => p.id === 'builtin:collaboration' && p.enabled)
   return <GroupActivity groupId={project.id} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
     const rows = counts?.attention ?? []
-    const Preview = collaboration && rows.some(({ tracked, target }) => tracked && !target.pendingAskCount && target.status !== 'error')
-      ? WithBlockers : AttentionPreview
     return <>
       <Stack direction="horizontal" gap="xs" align="center" wrap>
         {counts && <>
@@ -260,7 +249,12 @@ export function ProjectProgress({ project, jump, open }: ProgressProps & { open:
         </>}
         <ProjectResults projectId={project.id} jump={jump} />
       </Stack>
-      {!!rows.length && <Preview project={project} rows={rows} jump={jump} />}
+      {!!rows.length && <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target, tracked }) => {
+        const props = { root, main: project.mainConversationId === root.id, jump }
+        return collaboration && tracked && target.id === root.id && !target.pendingAskCount && target.status !== 'error'
+          ? <BlockerRow key={root.id} {...props} projectId={project.id} />
+          : <AttentionRow key={root.id} {...props} targetId={target.id} />
+      })}</List>}
     </>
   }}</GroupActivity>
 }

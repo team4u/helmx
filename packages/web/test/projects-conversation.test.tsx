@@ -241,6 +241,9 @@ test('the project sheet shows three live issues and routes to the requesting des
       assert.deepEqual(rows(), ['2', '3', '7'])
       assert.match(list().textContent!, /Include private notes\?.*Answer.*Allow database changes\?.*Review approval.*Device unavailable/)
       assert.deepEqual(reads.sort(), ['artifacts', 'current'])
+      const old = buttonByText(list(), 'Answer')
+      await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [{ ...question, id: 'replacement' }, approval] })))
+      assert.ok(!old.isConnected)
       await actClick(buttonByText(list(), 'Answer'))
       assert.ok(!document.querySelector('.helmx-mobile-sheet'))
       assert.deepEqual(targets.at(-1), ['conversation:5', undefined])
@@ -543,10 +546,13 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
   try {
     const { store, targets } = setup(false, true)
     const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
-    stubStoreActions(store, { invokePluginAction: async (_, id) => {
+    stubStoreActions(store, { invokePluginAction: async (_, id, input) => {
       if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
-      if (id === 'activity') return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
-        report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
+      if (id === 'activity') {
+        assert.deepEqual(input, { projectId: 'alpha', rootId: 3 })
+        return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
+          report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
+      }
       if (id === 'artifacts') return { total: 0, items: [] }
       throw new Error(`Unexpected action ${id}`)
     } })
@@ -569,6 +575,15 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
       await actClick(overview)
       assert.match(sheet().textContent!, /The invoice rules need clarification/)
       assert.doesNotMatch(sheet().textContent!, /Answer|Review approval/)
+      const oldReview = buttonByText(sheet(), 'Review')
+      await act(async () => store.updateLive(s => ({ ...s,
+        conversations: [...s.conversations, makeConversation(13, { parentConversationId: 3, pendingAskCount: 1 })],
+        pendingAsks: [makeAsk({ conversationId: 13, kind: 'approval', title: 'Confirm invoice' })],
+      })))
+      assert.ok(!oldReview.isConnected && buttonByText(sheet(), 'Review approval'))
+      assert.doesNotMatch(sheet().textContent!, /The invoice rules/)
+      await act(async () => store.updateLive(s => ({ ...s, conversations: s.conversations.filter(c => c.id !== 13), pendingAsks: [] })))
+      assert.match(sheet().textContent!, /The invoice rules need clarification/)
       await actClick(buttonByText(sheet(), 'Review'))
       assert.deepEqual(targets.pop(), ['conversation:3', undefined])
       await actClick(overview)

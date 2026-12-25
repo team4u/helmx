@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { ConversationSummary, OpenScreenOptions, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
 } from '@helmx/plugin-client'
@@ -53,7 +53,7 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
   const search = t('Search project history', '搜索项目历史')
   const q = query?.trim()
   const archived = project.archivedAt !== undefined
-  const openConversation = (target: string) => { onNavigate?.(); link(target) }
+  const openConversation = (target: string, options?: OpenScreenOptions) => { onNavigate?.(); link(target, options) }
   const closeSearch = () => { setQuery(undefined); searchButton.current?.focus() }
   return <>
     <PaneToolbar label={t('Project overview', '项目总览')} density="compact"

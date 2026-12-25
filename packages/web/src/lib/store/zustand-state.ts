@@ -397,6 +397,8 @@ export function deriveNextNavPatch(
   const derivedRightTarget = next.rightOpen ? rightStageActiveAsResolvedTarget(next.rightStage) : null
   const rightTargetChanged = !isSameResolvedTarget(prevNav.rightTarget, derivedRightTarget)
   next.rightTarget = rightTargetChanged ? derivedRightTarget : prevNav.rightTarget
+  if (next.requestedAsk && ![next.primaryTarget, next.rightTarget].some(t =>
+    t?.kind === 'conversation' && t.conversationId === next.requestedAsk?.conversationId)) next.requestedAsk = undefined
   const activeWbTab = next.rightOpen ? activeRightWorkbenchTab(next.rightStage) : undefined
   next.workbenchOpen = activeWbTab !== undefined
   if (activeWbTab !== undefined) next.workbenchTab = activeWbTab
