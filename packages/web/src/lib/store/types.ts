@@ -42,6 +42,7 @@ export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice, Pick<Hel
   /** A restored layout owns the right stage even when the URL omits right=. */
   restoredRightStage: boolean
   focusModeSnapshot: FocusModeLayoutSnapshot | null
+  requestedAsk?: { conversationId: number; id: string }
 }
 
 export interface ConversationBackgroundSlice {

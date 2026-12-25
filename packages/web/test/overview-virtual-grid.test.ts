@@ -179,7 +179,7 @@ test('总览切换范围重置选择，但回到同一审批保留未提交的�
   assert.equal(getComposerDirtySummary().anyDirty, false)
 })
 
-test('总览审批跨行和排序保留分步答案、未完成的 JSON 和 SchemaForm，结算和关闭释放草稿', async () => {
+test('总览审批跨行和排序保留分步答案、未完成的 JSON 和 SchemaForm，关闭后重开恢复待处理草稿，结算释放草稿', async () => {
   const json = makeAsk({ id: 'json', conversationId: 3, inputSchema: { type: 'object' } })
   const schema = makeAsk({ id: 'schema', conversationId: 1, inputSchema: {
     type: 'object', additionalProperties: false, properties: { count: { type: 'integer', title: 'Count' } },
@@ -230,7 +230,8 @@ test('总览审批跨行和排序保留分步答案、未完成的 JSON 和 Sche
   assert.equal(getComposerDirtySummary().anyDirty, false)
   await withOverview(store, ({ container }) => {
     assert.equal(container.querySelector('.ask-dock-step-counter')!.textContent, '1 / 2')
-    assert.equal(container.querySelector<HTMLInputElement>('.ask-dock input[aria-label="Count"]')!.value, '')
+    assert.equal(container.querySelector<HTMLInputElement>('.ask-dock input[aria-label="Count"]')!.value, '42')
+    assert.equal(container.querySelector<HTMLInputElement>('.ask-dock--question .ask-dock-step-panel:not([hidden]) input')!.value, 'alpha')
   })
 })
 

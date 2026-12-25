@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { makeRect } from './helpers/dom-harness.js'
-import { captureTimelineScrollAnchor, restoreTimelineScrollAnchor } from '../src/conversation/timeline-scroll-anchor.js'
+import { captureReflowAnchor, captureTimelineScrollAnchor, restoreReflowAnchor, restoreTimelineScrollAnchor } from '../src/conversation/timeline-scroll-anchor.js'
 
 function spyScrollTop(el: HTMLElement, init = 0): number[] {
   let top = init
@@ -65,4 +65,28 @@ test('captureTimelineScrollAnchor & restoreTimelineScrollAnchor (residual, detac
   rect = makeRect({ top: 150, height: 230 })
   restoreTimelineScrollAnchor(sc3, { element: turn, top: 120, bottom: 260, entryId: '20', turnTailId: '21' })
   assert.deepEqual(w3, [420])
+})
+
+
+test('a width change preserves the visible paragraph or the location within one long block', () => {
+  const scroller = document.createElement('div'), row = document.createElement('div'), paragraph = document.createElement('p')
+  scroller.append(row); row.append(paragraph); row.dataset.entryId = '1'
+  Object.defineProperty(scroller, 'clientHeight', { value: 600 })
+  scroller.getBoundingClientRect = () => makeRect({ top: 50, height: 600, width: 400 })
+  let height = 2000, paragraphTop = 1240
+  row.getBoundingClientRect = () => makeRect({ top: 50 - scroller.scrollTop, height })
+  paragraph.getBoundingClientRect = () => makeRect({ top: 50 + paragraphTop - scroller.scrollTop, height: 90 })
+  const original = document.elementFromPoint
+  try {
+    scroller.scrollTop = 1250
+    document.elementFromPoint = () => paragraph
+    const block = captureReflowAnchor(scroller)
+    document.elementFromPoint = () => row
+    const entry = captureReflowAnchor(scroller)
+    height = 1000; paragraphTop = 560
+    restoreReflowAnchor(scroller, block)
+    assert.equal(scroller.scrollTop, 570)
+    restoreReflowAnchor(scroller, entry)
+    assert.equal(scroller.scrollTop, 625)
+  } finally { document.elementFromPoint = original }
 })

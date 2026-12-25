@@ -663,6 +663,8 @@ export interface CallActionOptions {
 }
 
 export interface OpenScreenOptions {
+  /** Select this pending request in the destination conversation once, without saving it in history. */
+  askId?: string
   tabMode?: 'preview' | 'pinned'
   history?: 'push' | 'replace'
   replaceTarget?: string

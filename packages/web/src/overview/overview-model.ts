@@ -226,7 +226,7 @@ export function projectViewedOverviewCards(cards: OverviewCard[], viewed: Readon
   }).sort(compareOverviewCards)
 }
 
-const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
+export const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
 const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
 
 // The execution tree is shared across scopes. Only an idle tree can be promoted by a scoped blocker.

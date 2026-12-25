@@ -23,6 +23,7 @@ import type {
 } from '@helmx/protocol/browser'
 import { cloneUiPreferences, createDefaultUiPreferences, resolveLocalizedText } from '@helmx/protocol/browser'
 import { ArchiveUndoHistory } from '../conversation/archive-model.js'
+import { AskDrafts } from '../conversation/ask-dock/ask-drafts.js'
 import { clearPendingComposerInserts } from '../conversation/conversation-stores.js'
 import { resetRecoverableDrafts } from '../conversation/conversation-stores.js'
 import { resetStandbyDrafts } from '../conversation/conversation-stores.js'
@@ -119,6 +120,7 @@ interface NoticeTimerEntry {
 export class HelmxExternalStore {
   readonly previews = new PreviewMemory()
   readonly archiveUndoHistory = new ArchiveUndoHistory()
+  readonly askDrafts = new AskDrafts()
   readonly uiState: UiStateStore
   readonly zustand: HelmxZustandStore
   readonly requests = new StoreRequestManager()
@@ -259,6 +261,7 @@ export class HelmxExternalStore {
     if (finalState !== start) {
       // A dormant full-store consumer must not pin an obsolete catalog after logout.
       this.snapshotSourceState = this.snapshotCache = null
+      if (start.live.pendingAsks !== finalState.live.pendingAsks) this.askDrafts.retain(finalState.live.pendingAsks)
       this.zustand.setState(finalState, true)
     }
   }
@@ -274,6 +277,7 @@ export class HelmxExternalStore {
 
   dispose(): void {
     this.disposed = true
+    this.askDrafts.clear()
     this.workspaceTabs.dispose()
     this.cache.dispose()
     this.cancelInFlightAuthCheck()
@@ -605,6 +609,7 @@ export class HelmxExternalStore {
   prepareLogoutHistoryReset(): void {
     this.previews.clear()
     this.archiveUndoHistory.clear()
+    this.askDrafts.clear()
     this.cancelInFlightAuthCheck()
     this.uiPrefsEpoch += 1
     this.uiPrefsInFlight = false
@@ -636,7 +641,7 @@ export class HelmxExternalStore {
       this.patchNav({
         activeModal: null, rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false,
         focusedPanel: 'primary', focusMode: false, focusModeSnapshot: null, primaryTarget: { kind: 'profiles' },
-        workbenchTab: DEFAULT_WORKBENCH_TAB, workbenchParams: null, pendingEscAbortConversationId: null, highlightedEntry: null, searchFocusAnchor: null,
+        workbenchTab: DEFAULT_WORKBENCH_TAB, workbenchParams: null, pendingEscAbortConversationId: null, highlightedEntry: null, searchFocusAnchor: null, requestedAsk: undefined,
       })
       this.updateLive(emptyLiveState)
       this.cache.clearWindowTracking()

@@ -1,9 +1,12 @@
-import { useState } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { DraftScope, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
-import { asRecord, isPosInt as isConversationId, useConversation, usePluginDocState, usePluginLocale, usePluginQuery } from '@helmx/plugin-client'
+import { asRecord, isPosInt as isConversationId, truncateText, useConversation, usePluginClientHost, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, IconButton, resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, ToolDetailText } from '@helmx/ui'
+import type { CollaborationRevision } from '../../collaboration.ts'
+import type { ScopeDirectory } from '../discussion.ts'
 import type { DispatchList } from '../dispatch-actions.ts'
-import { questionLabel, useConversationLink, decodeActionResult, usePeerSummary, useText } from './model.ts'
+import { useDispatchQuery } from './dispatch-query.ts'
+import { decodeActionResult, questionLabel, reportSummary, useConversationLink, useText } from './model.ts'
 
 const record = (value: unknown): Record<string, unknown> => asRecord(value) ?? {}
 
@@ -23,10 +26,11 @@ export function CollaborationMessage({ entry, conversationId }: TimelineRenderer
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
   const report = meta.renderer === 'collaboration:report'
   const requestId = report ? `collaboration:report:${meta.reportId}` : `collaboration:dispatch:${meta.dispatchId}`
+  const valid = entry.kind === 'helmx.input' && data.id === requestId && data.origin === 'agent' && (report || meta.renderer === 'collaboration:dispatch')
   const text = typeof data.text === 'string' ? data.text : ''
   const title = report ? t('Report', '工作回报') : t('Request', '工作委托')
   return <>
-    <WorkCard conversationId={conversationId} meta={data.id === requestId && data.origin === 'agent' ? meta : {}} report={report} incoming title={title}
+    <WorkCard conversationId={conversationId} meta={valid ? meta : {}} report={report} incoming title={title}
       detail={{ label: t('Message details', '消息详情'), onOpen: setTrigger }} />
     {trigger && <TimelineDetail trigger={trigger} title={title} onClose={() => setTrigger(null)}><ToolDetailText text={text} /></TimelineDetail>}
   </>
@@ -46,72 +50,159 @@ export function DispatchRow(props: ToolViewProps) {
     meta={props.presentationMeta ?? record(decodeActionResult(props.result))} />
 }
 
-function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
+type RowProps = {
   conversationId: number; title: string; detail: ToolViewProps['detail']; incoming: boolean; report: boolean; meta: Readonly<Record<string, unknown>>
-}) {
+}
+type Task = DispatchList['dispatches'][number]
+type VerifiedProps = RowProps & { task: Task; receipt?: Task['reports'][number] }
+type Directory = { byConversation: Record<string, string>; groups: { id: string }[] }
+
+function Unavailable({ row, issue }: { row: RowProps; issue?: { error?: string; retry: () => void } }) {
+  const t = useText()
+  return <TimelineRow title={row.title} icon={row.report ? 'message-square' : 'arrow-right'} detail={row.detail}
+    summary={issue ? issue.error || t('Checking request…', '正在核对委托…') : t('Unavailable here', '当前会话不可用')}
+    actions={issue?.error && <TimelineRowAction><Button variant="inline" size="xs" onClick={issue.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
+}
+
+// useConversation also retains detail and pending questions even with includeDetail=false.
+function useRootTitle(id?: number) {
+  const host = usePluginClientHost()
+  const subscribe = useCallback((notify: () => void) => id ? host.subscribeConversationSummary(id, notify) : () => {}, [host, id])
+  const read = () => {
+    const summary = id ? host.getConversationSummary(id) : undefined
+    return summary && summary.id === id && summary.parentConversationId === undefined ? summary.title : undefined
+  }
+  return useSyncExternalStore(subscribe, read, read)
+}
+
+function WorkCard(row: RowProps) {
+  const host = usePluginClientHost()
+  const authenticated = useSyncExternalStore(host.subscribeAuthenticated, host.getAuthenticated, host.getAuthenticated)
+  const changes = usePluginDocState<CollaborationRevision>('revision')
+  const { scope, dispatchId, sourceConversationId: source, targetConversationId: target, reportId } = row.meta
+  const owner = row.incoming ? (row.report ? row.meta.recipientConversationId : target) : (row.report ? target : source)
+  const viewer = useRootTitle(row.conversationId)
+  if (!authenticated || viewer === undefined || !isRecordId(dispatchId) || !isConversationId(source) || !isConversationId(target)
+    || source === target || owner !== row.conversationId || (row.report && !isRecordId(reportId)) || (scope !== undefined && !isScope(scope))) {
+    return <Unavailable row={row} />
+  }
+  if (changes.status !== 'ready' || !changes.data) return <Unavailable row={row} issue={changes} />
+  return <Lookup row={row} id={dispatchId} revision={changes.data} />
+}
+
+function matches(task: Task, meta: Readonly<Record<string, unknown>>) {
+  if (meta.scope !== undefined && !isScope(meta.scope)) return false
+  const scope = meta.scope
+  return task.dispatchId === meta.dispatchId && task.sourceConversationId === meta.sourceConversationId
+    && task.targetConversationId === meta.targetConversationId && task.scope?.pluginId === scope?.pluginId && task.scope?.id === scope?.id
+}
+
+function Lookup({ row, id, revision }: { row: RowProps; id: string; revision: CollaborationRevision }) {
+  const query = useDispatchQuery(id, revision)
+  const binding = usePluginDocState<ScopeDirectory | null>('scope-directory')
+  if (!query.ready) return <Unavailable row={row} issue={query} />
+  const task = query.data?.dispatches.find(d => matches(d, row.meta))
+  if (!task) return <Unavailable row={row} />
+  const receipt = row.report ? task.reports.find(r => r.reportId === row.meta.reportId && matches(task, r)
+    && (!row.incoming || (r.delivery === 'delivered' && r.recipientConversationId === row.conversationId))) : undefined
+  if (row.report && !receipt) return <Unavailable row={row} />
+  if (binding.status !== 'ready') return <Unavailable row={row} issue={binding} />
+  if (task.scope && binding.data?.pluginId !== task.scope.pluginId) return <Unavailable row={row} />
+  const props = { ...row, task, receipt }
+  return binding.data ? <DirectoryCard {...props} binding={binding.data} /> : <VerifiedCard {...props} />
+}
+
+function DirectoryCard({ binding, ...row }: VerifiedProps & { binding: ScopeDirectory }) {
+  const directory = usePluginDocState<Directory>(binding.doc, binding.pluginId)
+  if (directory.status !== 'ready' || !directory.data) return <Unavailable row={row} issue={directory} />
+  const { byConversation, groups } = directory.data
+  const { scope, targetConversationId } = row.task
+  if (scope && (!groups.some(g => g.id === scope.id) || byConversation[targetConversationId] !== scope.id
+    || byConversation[row.conversationId] !== scope.id)) return <Unavailable row={row} />
+  return <VerifiedCard {...row} members={byConversation} />
+}
+
+function useProgress(task: Task, enabled: boolean) {
   const t = useText()
   const locale = usePluginLocale()
-  const jump = useConversationLink()
-  const changes = usePluginDocState<{ revision: number }>('revision')
-  const { scope, dispatchId, sourceConversationId: source, targetConversationId: target, reportId } = meta
-  // The recipient can be a replacement main conversation. A fork must not inherit a live link.
-  const owner = incoming ? (report ? meta.recipientConversationId : target) : (report ? target : source)
-  const allowed = changes.status === 'ready' && isRecordId(dispatchId) && isConversationId(source) && isConversationId(target)
-    && source !== target && owner === conversationId && (!report || isRecordId(reportId)) && (scope === undefined || isScope(scope))
-  const query = usePluginQuery<DispatchList>('dispatches', { dispatchId, limit: 1 }, {
-    enabled: allowed, revision: changes.data?.revision,
+  const { summary: worker, pendingAsks } = useConversation(enabled ? task.targetConversationId : undefined, {
+    includeDetail: false, includeLive: false,
   })
-  const task = allowed && query.ready ? query.data?.dispatches.find(d => d.dispatchId === dispatchId
-    && d.sourceConversationId === source && d.targetConversationId === target
-    && d.scope?.pluginId === scope?.pluginId && d.scope?.id === scope?.id) : undefined
-  const receipt = report ? task?.reports.find(r => r.reportId === reportId
-    && (!incoming || (r.delivery === 'delivered' && r.recipientConversationId === conversationId))) : incoming ? undefined : task?.reports.at(-1)
-  const verified = task && (!report || receipt !== undefined)
+  if (!worker || !task.submissionId || task.submissionId !== worker.runSubmissionId) return
+  if (worker.pendingAskCount) {
+    // Other actions may independently request approval in the same conversation during this run.
+    const ask = pendingAsks.find(a => a.conversationId === worker.id && a.status === 'pending' && a.kind === 'question'
+      && a.ownerPluginId === 'core:ask_user' && worker.runStartedAt !== undefined && a.createdAt >= worker.runStartedAt)
+    if (!ask) return { label: t('Waiting for input', '等待答复'), light: 'blocked' }
+    const text = truncateText(questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale), 100)
+    return { label: t('Answer', '前往回答'), text, light: 'blocked', askId: ask.id }
+  }
+  if (worker.status === 'working') {
+    const doing = worker.doing?.trim()
+    return { label: t('Working', '进行中'), text: doing && doing !== 'thinking...' ? truncateText(doing, 72) : undefined, light: 'working' }
+  }
+}
+
+function rowStatus(row: VerifiedProps, progress: ReturnType<typeof useProgress>, t: ReturnType<typeof useText>) {
+  const { report, incoming, task, receipt } = row
+  if (incoming) {
+    if (!report) return t('Request received', '收到委托')
+    return receipt?.kind === 'blocked' ? t('Blocker reported', '阻塞回报') : t('Report received', '已收到回报')
+  }
+  if (receipt) {
+    const blocked = receipt.kind === 'blocked'
+    const deliveredHere = !report && receipt.recipientConversationId === task.sourceConversationId
+    const delivery = receipt.delivery === 'pending' ? t('Pending delivery', '待投递')
+      : receipt.delivery === 'stored' ? t('Saved', '已保存')
+      : deliveredHere ? (!blocked && t('Report received', '已收到回报'))
+      : t(`Delivered to #${receipt.recipientConversationId}`, `已送达 #${receipt.recipientConversationId}`)
+    const issue = receipt.automaticAsk && progress ? progress.label : blocked && t('Blocked', '遇到阻塞')
+    return [issue, delivery].filter(Boolean).join(' · ')
+  }
+  switch (task.status) {
+    case 'closed': return t('Closed', '已结束')
+    case 'failed': return t('Dispatch failed', '委托失败')
+    case 'preparing': return t('Preparing', '准备中')
+    case 'sending': return t('Sending', '投递中')
+    default: return progress?.label ?? (task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'))
+  }
+}
+
+function VerifiedCard(row: VerifiedProps & { members?: Record<string, string> }) {
+  const { task, incoming, report, members, detail } = row
+  const { sourceConversationId: source, targetConversationId: target } = task
+  const t = useText()
+  const jump = useConversationLink()
+  const worker = useRootTitle(target)
+  const latest = task.status === 'result' || task.status === 'blocked' ? task.reports.at(-1) : undefined
+  // A direct request may cross groups. Only independent peers or verified members share progress.
+  const monitor = !!members && !report && !incoming && !task.turnEnded && (!!task.scope || !!task.independent) && (task.status === 'pending' || latest?.automaticAsk === true)
+    && members[source] === task.scope?.id && members[target] === task.scope?.id
+  const progress = useProgress(task, worker !== undefined && monitor)
+  const inactiveAsk = latest?.automaticAsk && progress?.light !== 'blocked'
+  const receipt = report ? row.receipt : incoming || inactiveAsk ? undefined : latest
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? (incoming ? target : recipient) : (incoming ? source : target)
-  const monitor = !!(verified && task.scope && !incoming && !report && !receipt && task.status === 'pending')
-  const { summary: worker, pendingAsks, live, detail: history } = useConversation(verified ? task.targetConversationId : undefined, { includeDetail: false, includeLive: monitor })
-  const other = usePeerSummary(verified && isConversationId(peer) && peer !== target ? peer : undefined)
-  const icon = report ? 'message-square' : 'arrow-right'
-  if (!verified || !worker || worker.parentConversationId !== undefined) {
-    const error = changes.error || query.error
-    const loading = changes.status === 'loading' || (allowed && !query.ready)
-    return <TimelineRow title={title} icon={icon} detail={detail} summary={error || (loading ? t('Checking request…', '正在核对委托…') : t('Unavailable here', '当前会话不可用'))}
-      actions={error && <TimelineRowAction><Button variant="inline" size="xs" onClick={changes.error ? changes.retry : query.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
-  }
-
-  // Never put a different turn’s live text, question or error into the sender's timeline.
-  const latestInput = monitor && !history?.newerCursor && history?.entries.findLast(e => e.kind === 'helmx.input' || e.kind === 'pi.user')
-  const current = latestInput && record(latestInput.data).id === `collaboration:dispatch:${dispatchId}` && history?.lastEntryId === worker.lastEntryId
-  const ask = current && pendingAsks[0]
-  const state = worker.pendingAskCount || ask ? 'blocked' : worker.status
-  const status = state && ({
-    blocked: t('Waiting for input', '等待答复'), working: t('Working', '进行中'), idle: t('Idle', '空闲'),
-    done: t('Turn ended', '本轮结束'), error: t('Error', '异常'),
-  })[state]
-  const progress = !current ? undefined : ask ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : state === 'error' ? worker.lastError
-    : state === 'working' ? live?.text.trim().slice(-240) || worker.doing : undefined
-  const closed = !report && task.status === 'closed'
-  // A delivered report has its own timeline entry. Keep the original request visible alongside it.
-  const delivered = !report && !closed && receipt?.delivery === 'delivered' && receipt.recipientConversationId === conversationId
-  const label = delivered ? t('Delegated', '已委托') : closed ? t('Request closed', '委托已关闭') : receipt?.kind === 'blocked' ? t('Blocker', '遇到阻塞')
-    : receipt ? t('Result', '工作回报') : incoming ? t('Request', '收到委托') : t('Progress', '工作进展')
-  const route = report && recipient ? `#${target} → #${recipient}` : !report && incoming ? `#${source} → #${target}` : `#${target}`
-  const delivery = receipt && (receipt.delivery === 'pending' ? t('Pending', '待投递')
-    : receipt.delivery === 'stored' ? t('Saved', '已保存') : report ? t('Delivered', '已送达')
-    : recipient && t(`Delivered to #${recipient}`, `已送达 #${recipient}`))
-  const text = (incoming && !report) || delivered ? task.text : receipt?.summary || task.error || (!closed && progress) || task.text
-  const destination = peer === target ? worker : other?.parentConversationId === undefined ? other : undefined
-  const name = destination?.title
-  const entry = delivered ? undefined : receipt?.entryId
-  const navigation = destination ? {
-    label: t(`Open conversation #${destination.id}`, `打开会话 #${destination.id}`), onClick: () => jump(`conversation:${destination.id}`),
+  const other = useRootTitle(peer !== target && peer && (!task.scope || members?.[peer] === task.scope.id) ? peer : undefined)
+  if (worker === undefined) return <Unavailable row={row} />
+  const destination = peer === target ? worker : other
+  const name = destination || (peer ? t(`Conversation #${peer}`, `会话 #${peer}`) : worker) || row.title
+  const status = rowStatus({ ...row, receipt }, progress, t)
+  const delegated = ['pending', 'blocked', 'result', 'closed'].includes(task.status)
+  const label = report ? t('Report', '工作回报') : !incoming && delegated ? t('Delegated', '已委托') : undefined
+  // Delivered results have their own message and source action in this conversation.
+  const separate = !report && receipt?.kind === 'result' && recipient === source
+  const update = progress?.text || (!separate && !receipt?.automaticAsk && receipt?.summary)
+  const text = report && receipt ? reportSummary(receipt, t) : [update && truncateText(update, 120), task.text].filter(Boolean).join(' · ')
+  const entry = separate ? undefined : receipt?.entryId
+  const route = report ? `#${target}${recipient ? ` → #${recipient}` : ''}` : `#${source} → #${target}`
+  const navigation = destination !== undefined && peer ? {
+    label: t(`Open conversation #${peer}`, `打开会话 #${peer}`), onClick: () => jump(`conversation:${peer}`, progress?.askId ? { askId: progress.askId } : undefined),
   } : undefined
-  // Keep the row itself as the conversation link and the host's full detail dialog as a separate action.
-  return <TimelineRow title={`${label} · ${route}`} icon={icon} stacked
-    secondary={name && <span className="truncate">{name}</span>} summary={text.replace(/\s+/g, ' ').trim().slice(0, 240)}
-    status={delivered ? undefined : [delivery, status].filter(Boolean).join(' · ') || undefined}
-    statusLight={state && <StatusLight status={state} label={t(`Conversation #${target} · ${status}`, `会话 #${target} · ${status}`)} />}
+  return <TimelineRow key={progress?.askId} title={truncateText(name, 18)} icon={report ? 'message-square' : 'arrow-right'} stacked
+    secondary={label} summary={truncateText(text.replace(/\s+/g, ' ').trim(), 240)} status={status}
+    tooltip={`${name} · ${route}\n${truncateText(report ? text : task.text, 500)}`}
+    statusLight={progress?.light && <StatusLight status={progress.light} label={progress.label} />}
     navigation={navigation} detail={navigation ? undefined : detail} actions={<>
       {entry !== undefined && <TimelineRowAction><Button size="xs" variant="inline" onClick={() => jump(`conversation:${target}?entry=${entry}`)}>{t('View source', '查看原文')}</Button></TimelineRowAction>}
       {navigation && detail && <TimelineRowAction><IconButton size="xs" icon="info" label={detail.label} aria-haspopup="dialog" onClick={event => detail.onOpen(event.currentTarget)} /></TimelineRowAction>}

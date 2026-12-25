@@ -73,6 +73,30 @@ describe('timeline-scroll', () => {
     store.dispose()
   })
 
+  test('resizing a detached conversation keeps the visible entry at the same viewport offset', async () => {
+    const raf = installManualRaf()
+    const scroller = await renderTimeline(makeConv(10), [hEntry(1, 'question'), aEntry(2, 'answer')])
+    const scroll = setupClampedScroll(scroller, { scrollHeight: 3000, clientHeight: 600, scrollTop: 2400 })
+    let width = 920, previousHeight = 400
+    Object.defineProperty(scroller, 'clientWidth', { get: () => width })
+    scroller.getBoundingClientRect = () => makeRect({ top: 60, height: 600, width })
+    const row = scroller.querySelector<HTMLElement>('[data-entry-id="2"]')!
+    row.getBoundingClientRect = () => makeRect({ top: 60 + previousHeight - scroll.top(), height: 820, width })
+    await withElementFromPoint(row, async () => {
+      await act(() => { exhaustInitial(raf); innerRO().trigger() })
+      // A single scrollbar jump can detach without a wheel or a second scroll event.
+      await act(() => { scroller.scrollTop = 415; raf.flush(2) })
+      await act(() => { width = 530; previousHeight = 540; innerRO().trigger(); raf.flush(2) })
+      assert.equal(scroll.top(), 555)
+      await act(() => { scroller.scrollTop = 645; raf.flush(2) })
+      // Increasing the width also clamps the scroll position before the resize callback.
+      await act(() => { width = 920; previousHeight = 400; scroll.setHeight(1200); raf.flush(1); innerRO().trigger(); raf.flush(2) })
+      assert.equal(scroll.top(), 505)
+      await act(() => { width = 0; previousHeight = 0; innerRO().trigger() })
+      assert.equal(scroll.top(), 505)
+    })
+  })
+
   test('跟底、脱离、收缩 clamp、视口 resize 与回到底部按钮/SWR 静默替换', async () => {
     const raf = installManualRaf(), base = [hEntry(1, '问'), aEntry(2, '答')], workConv = makeConv(10, { status: 'working' })
 

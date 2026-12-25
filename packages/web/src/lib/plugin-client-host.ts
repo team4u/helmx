@@ -133,7 +133,17 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         ...(options?.history !== undefined ? { history: options.history } : {}),
         ...(options?.replaceTarget !== undefined ? { replaceTarget: options.replaceTarget } : {}),
       }
-      return store.actions.openTarget(target, Object.keys(openOpts).length > 0 ? openOpts : undefined)
+      const open = () => store.actions.openTarget(target, Object.keys(openOpts).length > 0 ? openOpts : undefined)
+      const id = options?.askId
+      if (id === undefined) return open()
+      if (link?.kind !== 'conversation' || !store.getConversationPendingAsks(link.conversationId).some(a => a.id === id && a.status === 'pending')) {
+        store.actions.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('composer.ask.unavailable') })
+        return
+      }
+      store.runInBatch(() => {
+        open()
+        store.patchNav({ requestedAsk: { conversationId: link.conversationId, id } })
+      })
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {

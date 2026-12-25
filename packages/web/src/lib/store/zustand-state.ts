@@ -393,6 +393,8 @@ export function deriveNextNavPatch(
   bootNeedsHomeLanding: boolean,
 ): Partial<HelmxZustandState> | null {
   const nav = resolveNavigation({ ...prev.nav, ...patch }, prev.nav)
+  if (nav.requestedAsk && ![nav.primaryTarget, nav.rightTarget].some(t =>
+    t?.kind === 'conversation' && t.conversationId === nav.requestedAsk?.conversationId)) nav.requestedAsk = undefined
   if (shallowEqualObj(prev.nav, nav)) return null
   const out: Partial<HelmxZustandState> = { nav }
   const targets = locationTargets(nav)

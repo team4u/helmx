@@ -7,6 +7,7 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { AskAnswers, AskSpec } from '@helmx/protocol'
+import { AskDrafts } from '../src/conversation/ask-dock/ask-drafts.js'
 import type { AskDisplaySpec, AskDisplayField } from '../src/conversation/ask-dock/schema-model.js'
 import { useAskCardAnswers, useAskCardSubmission, type AskCardAnswers, type AskCardSubmission, type AskSubmitting } from '../src/conversation/ask-dock-model.js'
 import { ensureHappyDom, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
@@ -48,13 +49,14 @@ const askOf = (id: string, fields: AskDisplayField[], expectedStateSeq?: number)
   ({ ...makeAsk({ id, title: id, kind: 'question', createdAt: 0, expectedStateSeq }), fields })
 
 async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; isSingleConfirm?: boolean; isSingleQuickChoice?: boolean; submitting?: AskSubmitting }) {
+  const drafts = new AskDrafts()
   const probe = { api: undefined as unknown as AskCardAnswers & { activeStep: number }, submits: [] as AskAnswers[], focusedSteps: [] as number[] }
   function Harness(): null {
     const [activeStep, setActiveStep] = React.useState(0)
     const submittingRef = React.useRef<AskSubmitting>(opts.submitting ?? null)
     submittingRef.current = opts.submitting ?? null
     const api = useAskCardAnswers({
-      ask: opts.ask, isStepper: opts.isStepper ?? false, isSingleConfirm: opts.isSingleConfirm ?? false,
+      drafts, ask: opts.ask, isStepper: opts.isStepper ?? false, isSingleConfirm: opts.isSingleConfirm ?? false,
       isSingleQuickChoice: opts.isSingleQuickChoice ?? false, lastStepIndex: Math.max(0, opts.ask.fields.length - 1),
       submittingRef, submitAnswers: async (p) => { probe.submits.push(p) },
       focusStepPrimaryControl: (i) => { probe.focusedSteps.push(i); return true }, setActiveStep,
@@ -67,12 +69,13 @@ async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; is
 }
 
 async function mountSubmission(opts: { hasNextPendingAsk?: boolean; ask?: AskSpec } = {}) {
+  const drafts = new AskDrafts()
   const probe = { api: undefined as unknown as AskCardSubmission, formRef: { current: null } as React.RefObject<HTMLFormElement | null>, focusReturns: [] as number[] }
   function Harness() {
     const formRef = React.useRef<HTMLFormElement | null>(null)
     probe.formRef = formRef
     probe.api = useAskCardSubmission({
-      ask: opts.ask ?? askOf('ask-1', [textField('t')], 7),
+      drafts, ask: opts.ask ?? askOf('ask-1', [textField('t')], 7),
       hasNextPendingAsk: opts.hasNextPendingAsk ?? false,
       formRef, onFocusReturn: () => probe.focusReturns.push(1),
     })
