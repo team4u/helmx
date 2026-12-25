@@ -29,14 +29,19 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
   else if (project.defaultWorkspaceId && !workspace) issue = t('Default directory unavailable', '默认工作目录不可用')
   else issue = check(project.defaultProfileId, workspace?.nodeId)
   const open = (cwd?: string) => {
-    if (!project || issue) return
+    if (!project || issue) return false
     const options = {
       ...(split && { split: true }),
       ...(workspace ? { nodeId: workspace.nodeId, cwd: cwd ?? workspace.cwd } : {}),
       draftScope: { pluginId: 'builtin:projects', id: project.id } as const,
     }
-    try { ctx.openAgentStandby(project.defaultProfileId, options) }
-    catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
+    try {
+      ctx.openAgentStandby(project.defaultProfileId, options)
+      return true
+    } catch (error) {
+      ctx.notify(formatErrorMessage(error), 'error')
+      return false
+    }
   }
   return { open, issue }
 }

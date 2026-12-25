@@ -25,10 +25,8 @@ function Pager({ offset, size, more, change }: { offset: number; size: number; m
   </Stack>
 }
 
-type ConversationLink = (target: string) => void
-
 export function ProjectHistory({ projectId, q, revision, openConversation }: {
-  projectId: string; q: string; revision: string; openConversation?: ConversationLink
+  projectId: string; q: string; revision: string; openConversation?: (target: string) => void
 }) {
   const t = useText()
   const openLink = useProjectLink()
@@ -82,8 +80,8 @@ export function AttachConversation({ project, directory, close, saved }: {
   </ModalDialog>
 }
 
-function ConversationDialog({ project, item, compact, close, saved, revision, openConversation }: {
-  project: Project; item: ProjectActivityItem; compact: boolean; openConversation: ConversationLink; revision: string; close: () => void; saved: () => void
+function ConversationDialog({ project, item, close, saved, revision }: {
+  project: Project; item: ProjectActivityItem; revision: string; close: () => void; saved: () => void
 }) {
   const t = useText()
   const openLink = useProjectLink()
@@ -95,13 +93,12 @@ function ConversationDialog({ project, item, compact, close, saved, revision, op
   const ids = { projectId: project.id, conversationId: c.id }
   const jump = (address: string) => {
     close()
-    if (address.startsWith('conversation:')) openConversation(address)
-    else openLink(address)
+    openLink(address)
   }
   const remove = t('Remove from project', '移出项目')
   const setMain = main ? t('Unset main conversation', '取消主会话') : project.mainConversationId
     ? t(`Replace main conversation #${project.mainConversationId}`, `替换主会话 #${project.mainConversationId}`) : t('Set as main conversation', '设为主会话')
-  return <ModalDialog open fullscreenOnMobile closeWatcher={compact} title={c.title || `#${c.id}`} meta={<MonoId value={`#${c.id}`} />}
+  return <ModalDialog open fullscreenOnMobile closeWatcher={false} title={c.title || `#${c.id}`} meta={<MonoId value={`#${c.id}`} />}
     titleExtra={<Badge>{bucketLabels(t)[item.bucket]}</Badge>} onClose={close} closeDisabled={action.pending}
     footer={<>
       {canEdit && <Button variant="danger" size="sm" disabled={action.pending} onClick={() => setDetach(true)}>{remove}</Button>}
@@ -180,7 +177,7 @@ function AttentionRow({ id, render }: { id: number; render: (ask?: AskSpec) => R
 
 interface RosterProps {
   project: Project; directory?: ProjectDirectory; refresh: () => void; revision: string
-  currentId?: number; selectedId?: number; select: (id?: number) => void; home?: boolean; openConversation?: ConversationLink
+  selectedId?: number; select: (id?: number) => void; home: boolean
 }
 
 export function ProjectConversations(props: RosterProps) {
@@ -194,13 +191,11 @@ function CollaborativeRoster(props: RosterProps) {
   return <Roster {...props} revision={`${props.revision}/${changes?.revision}`} />
 }
 
-function Roster({ project, directory, refresh, revision, currentId, selectedId, select, home, openConversation }: RosterProps) {
+function Roster({ project, directory, refresh, revision, selectedId, select, home }: RosterProps) {
   const t = useText()
   const translate = usePluginTranslator()
   const locale = usePluginLocale()
-  const openLink = useProjectLink()
-  const compact = currentId !== undefined
-  const jump = compact && openConversation ? openConversation : openLink
+  const jump = useProjectLink()
   const [pageOffset, setOffset] = useState(0)
   const offset = home ? 0 : pageOffset
   const limit = 100
@@ -230,7 +225,7 @@ function Roster({ project, directory, refresh, revision, currentId, selectedId, 
     const reviewId = item?.bucket === 'attention' ? item.targetConversationId : undefined
     const subject = reviewId && reviewId !== id ? byId.get(reviewId) ?? c : c
     const info = [(multipleProfiles || subject?.profileId !== c?.profileId) && subject?.profileId,
-      subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId, !compact && !home && c && formatTime(c.updatedAt)]
+      subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId, !home && c && formatTime(c.updatedAt)]
     const render = (ask?: AskSpec) => {
       const pending = (subject?.pendingAskCount ?? 0) > 0
       const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask || pending ? t('Review approval', '前往审批') : t('Review', '前往处理')
@@ -238,7 +233,7 @@ function Roster({ project, directory, refresh, revision, currentId, selectedId, 
         || (reviewId && item?.report?.kind === 'blocked' && item.report.summary)
         || (reviewId && pending && t('Awaiting a response', '等待回复'))
         || subject?.doing || item?.executions[0]?.title || item?.report?.summary
-      return <ListRow key={id} data-conversation-id={id} selected={currentId === id}
+      return <ListRow key={id} data-conversation-id={id}
         leading={mainId === id && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
         title={c?.title || `#${id}`} description={[reason, ...info].filter(Boolean).join(' · ') || undefined}
         onSelect={() => jump(target(id))}
@@ -248,14 +243,9 @@ function Roster({ project, directory, refresh, revision, currentId, selectedId, 
     }
     return reviewId ? <AttentionRow key={id} id={reviewId} render={render} /> : render()
   }
-  const groups = home ? ['attention', 'recent'] as const : buckets
-  const groupRows = (bucket: ProjectActivityItem['bucket']) => {
-    if (!home) return items.filter(i => i.conversation.id !== mainId && i.bucket === bucket)
-    // An active or tracked conversation can be recent, but must not repeat an attention row.
-    return items.filter(i => bucket === 'attention' ? i.bucket === 'attention' : i.bucket !== 'attention' && i.bucket !== 'resolved')
-  }
-  if (home && data && !data.unavailable.length && !data.total) return null
-  return <Stack gap={compact || home ? 'sm' : 'md'}>
+  const groups = home ? ['attention'] as const : buckets
+  if (home && data && !data.unavailable.length && !items.some(i => i.bucket === 'attention') && selectedId === undefined) return null
+  return <Stack gap={home ? 'sm' : 'md'}>
     {!data ? <PluginQueryState query={activity} /> : <>
       {!!data.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
       {!home && mainId && <List density="compact" label={t('Main conversation', '主会话')}>
@@ -264,11 +254,10 @@ function Roster({ project, directory, refresh, revision, currentId, selectedId, 
       {!home && !data.total && <EmptyState compact icon="message-square" title={t('No conversations yet', '还没有会话')}
         hint={project.archivedAt === undefined ? t('Start a conversation or link an existing one.', '新建会话或关联已有会话。') : undefined} />}
       {groups.map(bucket => {
-        const rows = groupRows(bucket)
+        const rows = items.filter(i => i.bucket === bucket && (home || i.conversation.id !== mainId))
         if (!rows.length) return null
-        return <ScreenSection key={bucket} collapsible={!home} rule title={labels[bucket]} count={home ? undefined : rows.length}
-          defaultOpen={!compact || bucket !== 'resolved'}>
-          <List density={compact || home ? 'compact' : 'default'} label={labels[bucket]}>{rows.map(i => row(i.conversation.id, i))}</List>
+        return <ScreenSection key={bucket} collapsible={!home} rule title={labels[bucket]} count={home ? undefined : rows.length}>
+          <List density={home ? 'compact' : 'default'} label={labels[bucket]}>{rows.map(i => row(i.conversation.id, i))}</List>
         </ScreenSection>
       })}
       {!home && <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />}
@@ -277,7 +266,7 @@ function Roster({ project, directory, refresh, revision, currentId, selectedId, 
       <PluginQueryState query={detail} />
       {detail.ready && <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={() => select()}>{t('Close', '关闭')}</Button></Callout>}
     </>}
-    {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision} compact={compact}
-      openConversation={jump} close={() => select()} saved={() => { select(); retry(); refresh() }} />}
+    {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision}
+      close={() => select()} saved={() => { select(); retry(); refresh() }} />}
   </Stack>
 }

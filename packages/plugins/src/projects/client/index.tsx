@@ -13,7 +13,7 @@ import { AttachConversation, ProjectConversations, ProjectHistory } from './acti
 import { ProjectArtifacts } from './artifacts.tsx'
 import { ProjectList } from './catalog.tsx'
 import { useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
-import { ProjectResources } from './resources.tsx'
+import { ProjectResourceLinks, ProjectResources } from './resources.tsx'
 import { CreateProject, ProjectSettings } from './settings.tsx'
 
 function PrimaryAction({ label, onClick, disabled, hint }: { label: string; onClick: () => void; disabled?: boolean; hint?: string }) {
@@ -50,13 +50,15 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
     setMemoryDirty(dirty)
   }, [])
   const [discard, setDiscard] = useState<'back' | 'close'>()
-  const resources = params.tab === 'resources'
   const archived = project?.archivedAt !== undefined
   const q = params.q ?? ''
   const main = project && mainTarget(project, summary)
-  const overview = !resources && (params.tab === 'overview' || archived || !!main)
-  const home = !resources && !overview
   const bare = !params.tab && !params.dialog && !q
+  const tab = params.tab === 'home' || params.tab === 'resources' || params.tab === 'overview'
+    ? params.tab : archived || (!bare && main) ? 'overview' : 'home'
+  const resources = tab === 'resources'
+  const overview = tab === 'overview'
+  const home = tab === 'home'
   const [entered, setEntered] = useState(false)
   useEffect(() => {
     // A directory refresh or reactivating a kept-alive tab must not interrupt work in progress.
@@ -70,7 +72,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const requestFocus = useRef(false)
   const search = t('Search project history', '搜索项目历史')
   const showSearch = overview || expanded || !!q
-  const changeQuery = (value: string) => setParams({ q: value || undefined, tab: overview ? 'overview' : params.tab })
+  const changeQuery = (value: string) => setParams({ q: value || undefined, tab })
   const toggleSearch = () => {
     if (q) changeQuery('')
     requestFocus.current = !showSearch
@@ -80,7 +82,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
     if (input && active && requestFocus.current) input.focus()
     requestFocus.current = false
   }, [active])
-  const navigate = (tab?: 'resources' | 'overview') => {
+  const navigate = (tab: 'home' | 'resources' | 'overview') => {
     setExpanded(false)
     setParams({ tab, dialog: undefined, q: undefined }, { push: true })
   }
@@ -89,13 +91,13 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
   const showDirectoryButton = resources && !mergedNavigation
   const leave = () => memoryDirty ? setDiscard('back') : back(true)
   const selectedId = dialog.itemId?.startsWith('conversation-') ? Number(dialog.itemId.slice('conversation-'.length)) : undefined
-  const closeDialog = () => dialog.close(!params.tab && project?.mainConversationId ? { tab: 'overview' } : undefined)
+  const closeDialog = () => dialog.close({ tab })
   const saved = () => { closeDialog(); retry() }
   const revision = `${directory?.revision}/${linked}`
   const full = (project?.resources.length ?? 0) >= 64
   const title = project?.name ?? t('Projects', '项目')
   const files = t('Resources', '资料')
-  const returnLabel = t('Back to project', '返回项目')
+  const returnLabel = t('Project home', '项目首页')
   const allConversations = `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${projectId}`)}`
   const term = q.trim()
   // Don't start an embedded draft editor or fetch activity on the way to the main conversation.
@@ -108,10 +110,9 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
       return false
     } : undefined}
     actions={!project ? <IconButton size="sm" icon={mergedNavigation ? 'layout-grid' : 'arrow-left'} label={all} onClick={leave} /> : <>
-      {resources ? <Button size="sm" variant="ghost" icon={mergedNavigation ? 'message-square' : 'arrow-left'} aria-label={returnLabel} title={returnLabel}
-        onClick={() => navigate(main || archived ? 'overview' : undefined)}>
-        <span className="pane-action-label">{t('Conversations', '会话')}</span>
-      </Button> : <Button size="sm" variant="ghost" icon="folder" aria-label={files} title={files} onClick={() => navigate('resources')}>
+      {resources ? <Button size="sm" variant="ghost" icon="home" aria-label={returnLabel} title={returnLabel} onClick={() => navigate('home')}>
+        <span className="pane-action-label">{returnLabel}</span>
+      </Button> : (overview || term) && <Button size="sm" variant="ghost" icon="folder" aria-label={files} title={files} onClick={() => navigate('resources')}>
         <span className="pane-action-label">{files}</span>
       </Button>}
       {!overview && <IconButton size="sm" icon="search" label={search} aria-expanded={showSearch} onClick={toggleSearch} />}
@@ -120,13 +121,15 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
         <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
         <DropdownMenuContent portalled align="end">
           {main && <DropdownMenuItem icon="star" onSelect={() => openLink(main)}>{t('Open main conversation', '打开主会话')}</DropdownMenuItem>}
-          {home && <DropdownMenuItem icon="list" onSelect={() => navigate('overview')}>{t('Manage conversations', '管理会话')}</DropdownMenuItem>}
-          {overview && !main && !archived && <DropdownMenuItem icon="arrow-left" onSelect={() => navigate()}>{returnLabel}</DropdownMenuItem>}
-          {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('attach')}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
-          <DropdownMenuItem icon="settings" onSelect={() => dialog.openItem('settings')}>{t('Project settings', '项目设置')}</DropdownMenuItem>
+          {!overview && <DropdownMenuItem icon="list" onSelect={() => navigate('overview')}>{t('Manage conversations', '管理会话')}</DropdownMenuItem>}
+          {overview && <DropdownMenuItem icon="home" onSelect={() => navigate('home')}>{returnLabel}</DropdownMenuItem>}
+          {home && <DropdownMenuItem icon="arrow-up-right" onSelect={() => openLink(allConversations)}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>}
+          {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('attach', { tab })}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
+          <DropdownMenuItem icon="settings" onSelect={() => dialog.openItem('settings', { tab })}>{t('Project settings', '项目设置')}</DropdownMenuItem>
           {!showDirectoryButton && <DropdownMenuItem icon="layout-grid" onSelect={leave}>{all}</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
+      {!archived && overview && <PrimaryAction label={t('New topic', '新话题')} disabled={!!standby.issue} hint={standby.issue} onClick={() => standby.open()} />}
       {!archived && resources && <PrimaryAction label={t('Add resource', '添加资料')} disabled={full} hint={full ? t('Limit of 64 resources', '最多添加 64 项资料') : undefined}
         onClick={() => dialog.openItem('add-resource')} />}
     </>}
@@ -135,10 +138,11 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
     <Stack gap="md">
       <PluginQueryState query={result} />
       {archived && <div><Badge>{t('Archived', '已归档')}</Badge></div>}
-      {project && !resources && !term && <>
-        {project.description && <span className="text-muted truncate" title={project.description}>{project.description}</span>}
+      {project && home && !term && <>
+        {project.description && <span className="text-muted line-clamp-2" title={project.description}>{project.description}</span>}
         {!archived && (standby.issue ? <Callout tone="warn">{standby.issue}</Callout>
           : directory && <GroupComposer groupId={project.id} />)}
+        <ProjectResourceLinks home open={() => navigate('resources')} />
       </>}
       {project && term && <ProjectHistory key={term} projectId={projectId} q={term} revision={revision} />}
       {((resources && project) || memoryDirty) && <div hidden={!resources} style={resources ? { display: 'contents' } : undefined}>
@@ -148,15 +152,10 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
         <ProjectResources project={project} directory={directory} dialog={dialog} refresh={retry} />
         <ProjectArtifacts projectId={project.id} compact={false} />
       </>}
-      {project && ((!resources && !term) || selectedId !== undefined) && <>
-        <ProjectConversations home={home} project={project} directory={directory} refresh={retry} revision={revision}
-          selectedId={selectedId} select={id => id ? dialog.openItem(`conversation-${id}`) : closeDialog()} />
-        {home && <Stack direction="horizontal" justify="end">
-          <Button size="sm" variant="ghost" icon="arrow-up-right" onClick={() => openLink(allConversations)}>
-            {t('View all conversations', '查看全部会话')}
-          </Button>
-        </Stack>}
-      </>}
+      {project && ((!resources && !term) || selectedId !== undefined) && <ProjectConversations
+        home={home} project={project} directory={directory} refresh={retry} revision={revision}
+        selectedId={selectedId} select={id => id ? dialog.openItem(`conversation-${id}`, { tab }) : closeDialog()} />}
+      {project && home && !term && <ProjectArtifacts compact projectId={project.id} />}
     </Stack>
     <ConfirmDialog open={!!discard} danger onOpenChange={open => { if (!open) setDiscard(undefined) }}
       title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}

@@ -99,14 +99,17 @@ test('project breadcrumb follows a verified main conversation in its own pane an
   })
 })
 
-test('desktop main opens the project overview once, keeps primary focus and respects a collapsed or closed panel', async () => {
+test('desktop main opens the workbench only on request and respects a collapsed or closed panel', async () => {
   const viewport = mockMatchMedia(q => q.includes('min-width'), { innerWidth: 1320 })
   try {
     const { store } = setup()
     await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host, rerender }) => {
       const overview = () => mustQuery<HTMLButtonElement>(host, '.project-overview-trigger')
-      await waitForCondition(() => overview().getAttribute('aria-expanded') === 'true')
+      assert.equal(overview().getAttribute('aria-expanded'), 'false')
+      assert.equal(store.getNavSlice().rightStage.tabs.length, 0)
       assert.equal(store.getNavSlice().focusedPanel, 'primary')
+      await actClick(mustQuery(host, '.project-title-trigger'))
+      assert.equal(overview().getAttribute('aria-expanded'), 'true')
       assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
       await actClick(overview())
       assert.ok(!store.getNavSlice().rightOpen)
@@ -130,7 +133,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
     const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
     stubStoreActions(store, { invokePluginAction: async (_, id) => {
       if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
-      if (id === 'activity') return { total: 0, items: [], unavailable: [] }
+      if (id === 'artifacts') return { total: 0, items: [] }
       throw new Error(`Unexpected action ${id}`)
     } })
     store.updateLive(s => ({ ...s, conversations: [
@@ -144,6 +147,8 @@ test('project header counts waiting trees once and opens a single mobile sheet w
       await actClick(overview)
       const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
       assert.match(sheet.textContent!, /Alpha/)
+      assert.match(sheet.textContent!, /Recent artifacts/)
+      assert.ok(buttonByText(sheet, 'Project home'))
       assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
       assert.ok(!store.getNavSlice().rightOpen)
       await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
@@ -190,6 +195,19 @@ test('more menu binds tracking and membership changes to its own conversation an
       ['attach', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
       ['detach', { projectId: 'alpha', conversationId: 2 }, 2],
     ])
+  })
+})
+
+test('conversation menus open the explicit project home and management in their own pane', async () => {
+  const { store, targets } = setup()
+  await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
+    const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
+    await openMenu(primary!)
+    await clickMenuItem(menuItem('Project home'), more(primary!))
+    await openMenu(split!)
+    await clickMenuItem(menuItem('Manage project'), more(split!))
+    const target = 'screen:builtin:projects/projects?projectId=alpha'
+    assert.deepEqual(targets, [[`${target}&tab=home`, undefined], [`${target}&tab=overview`, { split: true }]])
   })
 })
 

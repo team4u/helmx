@@ -161,21 +161,11 @@ interface RowOptions { edit?: React.ReactNode; onNavigate?: () => void }
 
 function DirectoryRow({ resource, project, edit, quick, onNavigate }: RowOptions & { resource: Workspace; project: Project; quick: boolean }) {
   const t = useText()
-  const ctx = usePluginContext()
   const standby = useProjectStandby(project, resource)
   const [browsing, setBrowsing] = useState(false)
   const here = t('New conversation here', '在此新建会话')
   const create = t(`New conversation in ${resource.name}`, `在「${resource.name}」新建会话`)
-  const start = () => {
-    if (!onNavigate) return standby.open()
-    // The mobile sheet must stay open if the host rejects the standby target.
-    try {
-      ctx.openAgentStandby(project.defaultProfileId, {
-        nodeId: resource.nodeId, cwd: resource.cwd, draftScope: { pluginId: ctx.pluginId, id: project.id },
-      })
-      onNavigate()
-    } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
-  }
+  const start = () => { if (standby.open()) onNavigate?.() }
   return <>
     <ListRow leading={<HelmxIcon name={quick ? 'plus' : 'folder'} size={15} />}
       title={<>{resource.name} {project.defaultWorkspaceId === resource.id && <Badge tone="accent">{t('Default', '默认')}</Badge>}</>}
@@ -276,25 +266,31 @@ function ResourceRows({ project, directory, plugins, quick = false, preview, edi
   </>
 }
 
-export function ProjectQuickResources({ project, onNavigate }: { project: Project; onNavigate?: () => void }) {
+export function ProjectResourceLinks({ open, home }: { open: () => void; home?: boolean }) {
   const t = useText()
+  const { slots } = usePluginClientHost()
+  // Slot contributions change when a plugin is enabled or disabled.
+  usePlugins()
+  return <Stack direction="horizontal" wrap gap="sm">
+    <Button size="sm" icon="folder" onClick={open}>{home ? t('Shared resources', '共享资料') : t('Manage resources', '管理资料')}</Button>
+    {!!slots.collectItems('builtin:projects/memory', undefined).length &&
+      <Button size="sm" icon="book-open" onClick={open}>{t('Project memory', '项目记忆')}</Button>}
+  </Stack>
+}
+
+export function ProjectQuickResources({ project, onNavigate }: { project: Project; onNavigate?: () => void }) {
   const directory = usePluginDoc<ProjectDirectory>('directory')
   const openLink = useProjectLink()
   const { plugins } = usePlugins()
-  const { slots } = usePluginClientHost()
   const manage = (file?: FileResource) => {
     const target = `${projectTarget(project.id)}&tab=resources`
     openLink(file ? `${target}&dialog=file-${encodeURIComponent(file.id)}` : target)
     onNavigate?.()
   }
   return <Stack gap="sm">
+    <ProjectResourceLinks open={() => manage()} />
     <ResourceRows plugins={plugins} quick project={project} directory={directory} preview={manage} onNavigate={onNavigate} />
-    <ProjectArtifacts compact projectId={project.id} onNavigate={onNavigate} />
-    <Stack direction="horizontal" wrap gap="sm">
-      {!!slots.collectItems('builtin:projects/memory', undefined).length &&
-        <Button size="sm" icon="book-open" onClick={() => manage()}>{t('Project memory', '项目记忆')}</Button>}
-      <Button size="sm" icon="settings" onClick={() => manage()}>{t('Manage resources', '集中管理资料')}</Button>
-    </Stack>
+    <ProjectArtifacts compact mode={onNavigate ? 'modal' : 'preview'} projectId={project.id} onNavigate={onNavigate} />
   </Stack>
 }
 
