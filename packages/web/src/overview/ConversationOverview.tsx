@@ -1,5 +1,5 @@
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
@@ -9,9 +9,10 @@ import {
   SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip, ToggleChip,
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
-  useArrowItemNavigation, useContextMenuTrigger, usePersistedState,
+  VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger, usePersistedState,
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
+import { EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty } from '../conversation/conversation-stores.js'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
@@ -26,7 +27,7 @@ import {
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
 import { ElapsedTimer } from '../shell/ElapsedTimer.js'
 import { NewTopicButton } from '../shell/NewTopicButton.js'
-import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
+import { buildNewTopicCandidates, isConversationBulkSelectable } from '../shell/sidebar-model.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
@@ -42,7 +43,7 @@ import {
   overviewProfileOptions, overviewProjectKey, overviewProjectLabel, overviewProjectOptions,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
-  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket,
+  type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket, type OverviewCardGroup,
   type OverviewFilterParamKey, type OverviewSourceFilter,
 } from './overview-model.js'
 
@@ -53,6 +54,17 @@ const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
   needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
+}
+
+interface OverviewSection extends VirtualGridSection<OverviewCard> {
+  group?: OverviewCardGroup
+}
+
+const cardKey = (card: OverviewCard) => card.root.id
+const batchDisabled = (card: OverviewCard) => !isConversationBulkSelectable(card.root)
+const estimateOverviewRow = ({ first, section, items }: VirtualGridRow<OverviewCard, OverviewSection>) => {
+  const heading = first && section.key !== 'flat' ? 42 : 0
+  return heading + items.reduce((height, card) => Math.max(height, card.bucket === 'needs_attention' ? 170 : card.bucket === 'unread_done' ? 120 : 90), 0)
 }
 
 interface OverviewCardCtx {
@@ -108,9 +120,10 @@ function OverviewLiveDurationReadout({
 }
 
 const OverviewCardView = memo(function OverviewCardView({
-  card, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx,
+  card, tabIndex, cardPendingAsks = EMPTY_PENDING_ASKS, projectLabel, hideProject = false, selected = false, expanded = false, ctx,
 }: {
   card: OverviewCard
+  tabIndex: number
   cardPendingAsks?: ReadonlyArray<AskSpec>
   projectLabel?: string
   hideProject?: boolean
@@ -190,7 +203,7 @@ const OverviewCardView = memo(function OverviewCardView({
       headClassName="overview-card-head"
       batchCheckbox={batchMode ? <ConversationBatchCheckbox className="overview-card-batch-check" conversationId={card.root.id} titleText={titleText} selectable={selectable} selected={selected} onToggleSelect={ctx.onToggleSelect} /> : undefined}
       triggerClassName="overview-card-open"
-      triggerProps={{ title: buttonLabel, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
+      triggerProps={{ tabIndex, title: buttonLabel, 'aria-label': batchMode ? buttonLabel : undefined, 'aria-pressed': batchMode ? selected : undefined, disabled: batchMode && !selectable }}
       leading={<span className="overview-card-id mono tabular-nums">#{card.root.id}</span>}
       title={titleText}
       titleClassName="overview-card-title"
@@ -447,11 +460,19 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const cardGroups = useMemo(() => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory) : []), [showSectionHeaders, humanVisibleCards, groupBy, t, groupingDirectory])
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', tier: 'local' })
 
-  const renderedCards = useMemo(() => {
-    const upper = showSectionHeaders ? cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards)) : humanVisibleCards
-    const auto = partitionAutomatedCards.length > 0 && !activeCollapsedKeys.has('partition:automated') ? partitionAutomatedCards : []
-    return auto.length === 0 ? upper : [...upper, ...auto]
+  // Selection and menus use every expanded card, independently of the mounted window.
+  const sections = useMemo(() => {
+    const list: OverviewSection[] = showSectionHeaders
+      ? cardGroups.map(group => ({ key: group.key, group, items: group.cards, collapsed: activeCollapsedKeys.has(group.key) }))
+      : humanVisibleCards.length > 0 ? [{ key: 'flat', items: humanVisibleCards }] : []
+    if (partitionAutomatedCards.length > 0) {
+      const key = 'partition:automated'
+      list.push({ key, items: partitionAutomatedCards, collapsed: activeCollapsedKeys.has(key) })
+    }
+    return list
   }, [showSectionHeaders, cardGroups, humanVisibleCards, partitionAutomatedCards, activeCollapsedKeys])
+  const renderedCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items), [sections])
+  const dirty = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
 
   const dataReady = conversations.length > 0 || (assetsLoaded && sseConnected)
   const allKnownCards = useMemo(() => [...cards, ...archivedCards], [cards, archivedCards])
@@ -523,9 +544,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     } finally { setMarkingSelectedRead(false) }
   }, [markingSelectedRead, selectedUnreadRoots, pushNotice, t, batch])
 
-  const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } = useArrowItemNavigation({
-    itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR, orientation: 'grid', rowSelector: TRIAGE_CARD_SELECTOR, rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
-  })
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
@@ -540,13 +558,14 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     onToggleSelect: batch.toggleSelect, onToggleExpanded: toggleCardExpanded,
   }), [isSplit, batch.batchMode, batch.toggleSelect, viewedConversationIds, externalStore, openConversation, openTargetRequest, openRightConversation, handleSelectProject, handleClearErrors, handleMarkOneRead, toggleCardExpanded])
 
-  const renderCards = (list: ReadonlyArray<OverviewCard>) => list.map((card) => {
+  const renderCards = (list: ReadonlyArray<OverviewCard>, tabStop?: OverviewCard) => list.map((card) => {
     const pk = overviewProjectKey(card.root)
     const asks = pendingAsksByConv.size === 0 ? EMPTY_PENDING_ASKS : card.memberIds.flatMap((id) => pendingAsksByConv.get(id) ?? []).sort((a, b) => a.createdAt - b.createdAt)
     return (
       <OverviewCardView
         key={card.root.id}
         card={card}
+        tabIndex={card === tabStop ? 0 : -1}
         cardPendingAsks={asks}
         projectLabel={pk ? (projectLabelByKey.get(pk) ?? overviewProjectLabel(pk)) : undefined}
         hideProject={groupBy === 'project' || projectFilter !== ''}
@@ -577,31 +596,56 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     </Button>
   ) : null
 
-  const automationPartitionSection = splitAuto && partitionAutomatedCards.length > 0 ? (
-    <ScreenSection
-      key="partition:automated"
-      className="overview-section overview-automation-partition"
-      data-group-key="partition:automated"
-      headingId={`${sectionIdPrefix}-partition-automated`}
-      collapsible
-      open={!activeCollapsedKeys.has('partition:automated')}
-      onOpenChange={() => toggleGroupCollapsed('partition:automated')}
-      rule
-      leading={<HelmxIcon name="cpu" size={12} className="overview-section-icon" />}
-      title={t('shell.overview.automationPartition')}
-      count={partitionAutomatedCards.length}
-      titleExtra={
-        <>
-          {showSectionHeaders && markAllReadButton && !cardGroups.some((g) => g.bucket === 'unread_done') && markAllReadButton}
-          <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={() => applyFilterParam({ source: 'automated' })}>
-            {t('shell.overview.viewAllAutomated')}
-          </Button>
-        </>
-      }
-    >
-      <TriageCardGrid className="overview-grid" keyboardNav={false}>{renderCards(partitionAutomatedCards)}</TriageCardGrid>
-    </ScreenSection>
-  ) : null
+  const renderRow = ({ section, first, items }: VirtualGridRow<OverviewCard, OverviewSection>, tabStop: OverviewCard | undefined, index: number) => {
+    const { group, key } = section
+    const grid = (
+      <TriageCardGrid
+        className={first ? 'overview-grid' : 'overview-grid overview-grid-next'}
+        keyboardNav={false}
+        role={!first && key !== 'flat' ? 'group' : undefined}
+        aria-label={!first && key !== 'flat' ? group?.label ?? t('shell.overview.automationPartition') : undefined}
+      >
+        {renderCards(items, tabStop)}
+      </TriageCardGrid>
+    )
+    if (!first || key === 'flat') return grid
+    const automation = group === undefined
+    const className = automation ? 'overview-automation-partition' : `overview-section-${group.kind}${group.bucket ? ` overview-section-${group.bucket}` : ''}`
+    return (
+      <ScreenSection
+        className={`overview-section ${className}${index > 0 ? ' overview-section-next' : ''}`}
+        data-group-key={key}
+        headingId={`${sectionIdPrefix}-${key}`}
+        collapsible
+        open={!section.collapsed}
+        onOpenChange={() => toggleGroupCollapsed(key)}
+        rule
+        leading={
+          automation ? <HelmxIcon name="cpu" size={12} className="overview-section-icon" />
+          : group.kind === 'bucket' && group.bucket && group.bucket !== 'archived'
+            ? <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
+          : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
+          : group.kind === 'linked' ? <HelmxIcon name={groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />
+          : group.kind === 'project' ? <HelmxIcon name="folder" size={12} className="overview-section-icon" />
+          : group.kind === 'node' ? <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
+          : undefined
+        }
+        title={group?.label ?? t('shell.overview.automationPartition')}
+        titleClassName={group?.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
+        count={section.items.length}
+        titleExtra={automation ? (
+          <>
+            {showSectionHeaders && markAllReadButton && !cardGroups.some(g => g.bucket === 'unread_done') && markAllReadButton}
+            <Button variant="inline" size="xs" className="overview-automation-view-all" onClick={() => applyFilterParam({ source: 'automated' })}>
+              {t('shell.overview.viewAllAutomated')}
+            </Button>
+          </>
+        ) : group.bucket === 'unread_done' ? markAllReadButton : undefined}
+      >
+        {grid}
+      </ScreenSection>
+    )
+  }
 
   if (scopeIssue) return (
     <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={t('shell.overview.title')}>
@@ -821,48 +865,24 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             </div>
           )}
         </TriageCardGrid>
-      ) : showSectionHeaders ? (
-        <div ref={cardStageRef} className="overview-sections" onKeyDown={onCardArrowKeyDown} onFocusCapture={onCardFocusCapture}>
-          {cardGroups.map((group) => (
-            <ScreenSection
-              key={group.key}
-              className={`overview-section overview-section-${group.kind}${group.bucket ? ` overview-section-${group.bucket}` : ''}`}
-              data-group-key={group.key}
-              headingId={`${sectionIdPrefix}-${group.key}`}
-              collapsible
-              open={!activeCollapsedKeys.has(group.key)}
-              onOpenChange={() => toggleGroupCollapsed(group.key)}
-              rule
-              leading={
-                group.kind === 'bucket' && group.bucket && group.bucket !== 'archived'
-                  ? <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
-                  : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
-                  : group.kind === 'linked' ? <HelmxIcon name={groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />
-                  : group.kind === 'project' ? <HelmxIcon name="folder" size={12} className="overview-section-icon" />
-                  : group.kind === 'node' ? <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
-                  : undefined
-              }
-              title={group.label}
-              titleClassName={group.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-              count={group.cards.length}
-              titleExtra={group.bucket === 'unread_done' ? markAllReadButton : undefined}
-            >
-              <TriageCardGrid className="overview-grid" keyboardNav={false}>{renderCards(group.cards)}</TriageCardGrid>
-            </ScreenSection>
-          ))}
-          {automationPartitionSection}
-        </div>
       ) : (
         <>
-          {bucketFilter === 'unread_done' && markAllReadButton && <div className="overview-unread-bar">{markAllReadButton}</div>}
-          {automationPartitionSection ? (
-            <div ref={cardStageRef} className="overview-sections" onKeyDown={onCardArrowKeyDown} onFocusCapture={onCardFocusCapture}>
-              {humanVisibleCards.length > 0 && <TriageCardGrid className="overview-grid" keyboardNav={false}>{renderCards(humanVisibleCards)}</TriageCardGrid>}
-              {automationPartitionSection}
-            </div>
-          ) : (
-            <TriageCardGrid className="overview-grid" keyboardNav>{renderCards(humanVisibleCards)}</TriageCardGrid>
-          )}
+          {!showSectionHeaders && bucketFilter === 'unread_done' && markAllReadButton && <div className="overview-unread-bar">{markAllReadButton}</div>}
+          <VirtualGrid<OverviewCard, OverviewSection>
+            className="overview-sections"
+            sections={sections}
+            getItemKey={cardKey}
+            isDisabled={batch.batchMode ? batchDisabled : undefined}
+            pinnedKeys={dirty.conversationIds}
+            anchorKey={JSON.stringify([overviewParams, searchDraft])}
+            minColumnWidth={360}
+            columnGap={12}
+            cardSelector={TRIAGE_CARD_SELECTOR}
+            triggerSelector={TRIAGE_CARD_TRIGGER_SELECTOR}
+            actionSelector={TRIAGE_CARD_ACTION_SELECTOR}
+            estimateSize={estimateOverviewRow}
+            renderRow={renderRow}
+          />
         </>
       )}
     </Screen>

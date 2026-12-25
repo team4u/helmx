@@ -457,7 +457,7 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     assert.ok(iMeta.querySelector('.overview-card-status-slot') === null && iMeta.classList.contains('overview-card-head-meta-actions-only'))
 
     assert.equal(open.getAttribute('aria-pressed'), null)
-    open.focus(); assert.ok(document.activeElement === open)
+    await runAct(() => open.focus()); assert.ok(document.activeElement === open)
     await actClick(open)
     assert.deepEqual(scenStore.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 2 })
 
@@ -495,7 +495,7 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     const menuBtns = cards.map((c) => c.querySelector<HTMLButtonElement>('.overview-card-actions button')!)
     openBtns.forEach((btn, idx) => { btn.getBoundingClientRect = () => makeRect({ left: 0, top: idx * 120, width: 300, height: 80 }) })
     for (const m of menuBtns) assert.equal(m.tabIndex, -1)
-    openBtns[0]!.focus()
+    await runAct(() => openBtns[0]!.focus())
     await actKey(openBtns[0]!, 'ArrowDown'); assert.ok(document.activeElement === openBtns[1])
     await actKey(openBtns[1]!, 'End'); assert.ok(document.activeElement === openBtns[2])
     await actKey(openBtns[2]!, 'ArrowRight'); assert.ok(document.activeElement === menuBtns[2])

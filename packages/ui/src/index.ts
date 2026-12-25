@@ -286,3 +286,4 @@ export {
 } from './primitives/markdown-syntax.js'
 
 export { useNavigationDismiss } from './primitives/tab-group-model.js'
+export { VirtualGrid, type VirtualGridProps, type VirtualGridRow, type VirtualGridSection } from './primitives/VirtualGrid.js'
