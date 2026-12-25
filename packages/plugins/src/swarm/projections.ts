@@ -13,7 +13,9 @@ import { synthesizeBoardState } from './board-router.js'
 
 export interface ProjectionPorts {
   readonly getCoordinator: () => SwarmCoordinator; readonly isStopping: () => boolean
-  readonly getAllGroups: () => CollabGroupRecord[]; readonly getPosts: (groupId: string) => readonly BoardPost[] | undefined
+  readonly getActiveGroups: () => Iterable<CollabGroupRecord>
+  readonly getRecentClosedGroups: (limit: number) => CollabGroupRecord[]
+  readonly getPosts: (groupId: string) => readonly BoardPost[] | undefined
   readonly getArchivedMembers?: (group: CollabGroupRecord) => { members: GroupMemberState[]; next?: number }
   readonly resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
 }
@@ -78,9 +80,8 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
     syncIndex() {
       const coord = ports.getCoordinator()
       if (ports.isStopping() || coord.isShutdown()) return
-      const all = ports.getAllGroups()
-      const activeGroups = all.filter((g) => g.status === 'active').sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-      const closedGroups = all.filter((g) => g.status === 'closed').sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id)).slice(0, MAX_INDEX_CLOSED_GROUPS)
+      const activeGroups = [...ports.getActiveGroups()].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+      const closedGroups = ports.getRecentClosedGroups(MAX_INDEX_CLOSED_GROUPS).sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id))
       const workers: SwarmWorkerPointer[] = activeGroups.flatMap((g) =>
         g.members.filter((m) => m.lifecycle === 'active').map((m) => ({
           conversationId: m.conversationId, coordinatorConversationId: g.coordinatorConversationId, profileId: m.profileId,
@@ -96,7 +97,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       const coord = ports.getCoordinator()
       if (ports.isStopping() || coord.isShutdown()) return
       const targetByCoord = new Map<number, CollabGroupRecord>()
-      for (const g of ports.getAllGroups()) targetByCoord.set(g.coordinatorConversationId, pickPreferredGroup(targetByCoord.get(g.coordinatorConversationId), g))
+      for (const g of ports.getActiveGroups()) targetByCoord.set(g.coordinatorConversationId, pickPreferredGroup(targetByCoord.get(g.coordinatorConversationId), g))
       for (const [coordId, group] of targetByCoord) projectSingleCoordinator(coordId, group, coord)
       for (const coordId of new Set([...writtenViewDigests.keys(), ...cachedBadgesByCoord.keys()])) {
         if (!targetByCoord.has(coordId)) projectSingleCoordinator(coordId, undefined, coord)
@@ -108,7 +109,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       const coord = ports.getCoordinator()
       if (ports.isStopping() || coord.isShutdown()) return
       let target: CollabGroupRecord | undefined
-      for (const g of ports.getAllGroups()) if (g.coordinatorConversationId === coordinatorConversationId) target = pickPreferredGroup(target, g)
+      for (const g of ports.getActiveGroups()) if (g.coordinatorConversationId === coordinatorConversationId) target = pickPreferredGroup(target, g)
       projectSingleCoordinator(coordinatorConversationId, target, coord)
       flushBadgesDoc(coord)
     },

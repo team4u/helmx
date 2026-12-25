@@ -13,7 +13,6 @@ import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION } from 
 import { createSwarmPlugin } from '../src/swarm.js'
 import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
-import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { createTempDir, deferred, fauxToolMsg, openMinimalRuntime, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime, toolResultText as msgResultText } from './helpers/workflow-plugin-host-harness.js'
 
@@ -183,7 +182,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
     (kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId }) as Promise<{ run: WorkflowRunSummary }>).then((r) => r.run)
 
   it('args 对象/scriptPath/resumeFromRunId 贯通；非法组合与空白 label 显式失败', async (t) => {
-    const { dataDir: dir, faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-sa-wf1-' })
+    const { dataDir: dir, faux, kernel } = await openWorkflowRuntime({ t, autoStart: true, prefix: 'helmx-sa-wf1-' })
     const doubleScript = 'export const meta = { name: "tool-args-obj", description: "t" }\nreturn args.items.map((x) => x * 2)'
 
     const d1 = await runTurn(kernel, faux, [fauxToolMsg('SubagentWorkflow', { script: doubleScript, label: ' 自定义编排 ', args: { items: [1, 2, 3] }, background: false }), fauxAssistantMessage('编排回合完成')], '跑编排')
@@ -214,7 +213,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
   })
 
   it('JSON 字符串或双重序列化 args 自动规范化并落盘真对象；subagent 失败仍保留 structuredOutput.execution', async (t) => {
-    const { dataDir: dir, faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-sa-wf3-' })
+    const { dataDir: dir, faux, kernel } = await openWorkflowRuntime({ t, autoStart: true, prefix: 'helmx-sa-wf3-' })
     for (const c of [
       { script: 'export const meta = { name: "str-args-probe", description: "p" }\nreturn { type: typeof args, count: args.topics.length, n: args.n, topics: args.topics }', args: '{"topics": ["星辰", "大海"], "n": 42}', expectedResult: { type: 'object', count: 2, n: 42, topics: ['星辰', '大海'] }, expectedPersisted: { topics: ['星辰', '大海'], n: 42 } },
       { script: 'export const meta = { name: "double-str-args", description: "d" }\nreturn args.items.map((x) => x * 2)', args: JSON.stringify('{"items": [10, 20]}'), expectedResult: [20, 40], expectedPersisted: { items: [10, 20] } },
@@ -494,7 +493,7 @@ describe('subagent 并发重复派工护栏', () => {
   })
 
   it('端到端：同一条 assistant 消息并行调用两个完全一致的 subagent 时只派生一个子任务并显式拒绝重复调用', async (t) => {
-    const { faux, kernel } = await openHelmxApp({ t, prefix: 'helmx-sa-parallel-dup-' })
+    const { faux, kernel } = await openWorkflowRuntime({ t, autoStart: true, prefix: 'helmx-sa-parallel-dup-' })
     const detail = await runTurn(kernel, faux, [
       fauxAssistantMessage([fauxToolCall('subagent', { prompt: '并行重复派工任务' }, { id: 'dup-call-1' }), fauxToolCall('subagent', { prompt: '并行重复派工任务' }, { id: 'dup-call-2' })], { stopReason: 'toolUse' }),
       ...Array.from({ length: 6 }, () => fauxAssistantMessage('完成响应')),

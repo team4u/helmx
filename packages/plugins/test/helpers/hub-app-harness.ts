@@ -1,6 +1,8 @@
 /**
  * 集成测试用全量 `createHelmx` 启动辅助（独立于 `plugin-test-env.ts`，避免纯单测加载 `@helmx/hub`）。
  */
+import { createEnvFabric } from '@helmx/envfabric'
+import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../../hub/src/app.js'
@@ -37,6 +39,8 @@ export async function openHelmxApp(options: OpenHelmxAppOptions = {}) {
   const faux = options.faux ?? makeFauxProvider(options.fauxOptions)
   const app = await createHelmx({
     buildProvider: createPluginBuildProvider(),
+    externalSkillRoots: [],
+    execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir),
     dataDir,
     cwd: options.cwd ?? dataDir,
     model: options.model ?? 'faux/faux-1',

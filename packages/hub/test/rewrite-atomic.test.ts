@@ -11,7 +11,7 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { isHelmxErr, messageTextsOf, openHubTestEnv, runTurn, sdkEntrySummaries, type HubTestEnv } from './helpers/hub-test-env.js'
 
 let env: HubTestEnv
-beforeAll(async () => { env = await openHubTestEnv({ prefix: 'helmx-rewind-atomic-', swallowCloseError: true }) })
+beforeAll(async () => { env = await openHubTestEnv({ builtinFactories: [], prefix: 'helmx-rewind-atomic-', swallowCloseError: true }) })
 afterAll(async () => { await env?.close() })
 
 const harnessOf = () => (env.kernel as unknown as { harness: Harness }).harness

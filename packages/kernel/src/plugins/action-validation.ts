@@ -23,7 +23,14 @@ import { assertConversationScope, assertValidId } from './shared.js';
 export const PROVIDER_SAFE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const KERNEL_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>(KERNEL_TOOL_NAMES);
 const CORE_CLI_COMMAND_PATH_SET: ReadonlySet<string> = new Set<string>(CORE_CLI_COMMAND_PATHS);
-export const CORE_CLI_COMMAND_SEGMENT_LIST: ReadonlyArray<readonly string[]> = CORE_CLI_COMMAND_PATHS.map((p) => p.split(' '));
+const corePaths = new Map<string, string[][]>();
+for (const path of CORE_CLI_COMMAND_PATHS) {
+  const segments = path.split(' ');
+  const root = segments[0]!;
+  let paths = corePaths.get(root);
+  if (!paths) corePaths.set(root, (paths = []));
+  paths.push(segments);
+}
 
 const CLI_COMMAND_VALIDATOR = compileValidator<readonly string[]>(ACTION_SPEC_SCHEMAS.cliCommand);
 const EXPOSE_AS_TOOL_VALIDATOR = compileValidator<{ name?: string; description?: string; replay?: 'safe' | 'unsafe'; formatOutput?: unknown }>(ACTION_SPEC_SCHEMAS.exposeAsToolObject);
@@ -238,17 +245,21 @@ export function assertNoIntraPluginActionConflicts(input: IntraPluginActionConfl
     }
   }
   if (!cliCommand) return;
-  for (const corePath of CORE_CLI_COMMAND_SEGMENT_LIST) {
-    if (cliPathsConflict(corePath, cliCommand)) {
-      throw new HelmxError('duplicate_cli_command', `Plugin ${pluginId} action ${actionId} CLI command "helmx ${cliCommand.join(' ')}" conflicts with core CLI command "helmx ${corePath.join(' ')}"`, 409, { pluginId, actionId, command: [...cliCommand], conflictingCommand: [...corePath], owner: 'core' });
-    }
-  }
+  assertNoCoreCliConflict(pluginId, actionId, cliCommand);
   for (const existing of existingActions.values()) {
     const existingCmd = resolveActionCliCommand(pluginId, existing.id, existing.visibility, existing.cli);
     if (existingCmd && cliPathsConflict(existingCmd, cliCommand)) {
       throw new HelmxError('duplicate_cli_command', `Plugin ${pluginId} action ${actionId} CLI command "helmx ${cliCommand.join(' ')}" conflicts with action ${pluginId}.${existing.id} ("helmx ${existingCmd.join(' ')}")`, 409, {
         pluginId, actionId, command: [...cliCommand], conflictingActionId: existing.id, conflictingCommand: [...existingCmd],
       });
+    }
+  }
+}
+
+export function assertNoCoreCliConflict(pluginId: string, actionId: string, cliCommand: readonly string[]): void {
+  for (const corePath of corePaths.get(cliCommand[0]!) ?? []) {
+    if (cliPathsConflict(corePath, cliCommand)) {
+      throw new HelmxError('duplicate_cli_command', `Plugin ${pluginId} action ${actionId} CLI command "helmx ${cliCommand.join(' ')}" conflicts with core CLI command "helmx ${corePath.join(' ')}"`, 409, { pluginId, actionId, command: [...cliCommand], conflictingCommand: [...corePath], owner: 'core' });
     }
   }
 }

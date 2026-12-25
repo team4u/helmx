@@ -1,5 +1,5 @@
 /** `builtin:swarm` 协同黑板纯函数、插件定义、存储提交边界与自愈恢复单测（Unit 档）。 */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
@@ -370,6 +370,28 @@ test('swarm-unit7: streaming WAL recovery trims one tail and rejects committed g
   } finally { storage.close() }
 })
 
+test('board checkpoint survives reopening and the committed WAL rebuilds a lost index', async (t) => {
+  const dir = useTempDir(t, 'helmx-board-index-')
+  const path = join(dir, 'board.jsonl'), index = join(dir, 'index.sqlite')
+  const post = makePost(1, { idempotencyKey: 'first' })
+  writeFileSync(path, `${JSON.stringify(post)}\n`)
+  const original = createBoardStorage(index)
+  try {
+    original.write(post)
+    await original.checkpoint(post.groupId, post.seq, path)
+  } finally { original.close() }
+  for (const discard of [false, true]) {
+    if (discard) unlinkSync(index)
+    const reopened = createBoardStorage(index)
+    try {
+      assert.deepEqual(reopened.findByKey(post.groupId, post.seq, 'first'), discard ? undefined : post)
+      await reopened.recover(post.groupId, post.seq, path, () => {})
+      assert.deepEqual(reopened.findByKey(post.groupId, post.seq, 'first'), post)
+      assert.deepEqual([...reopened.scan(post.groupId, post.seq)], [post])
+    } finally { reopened.close() }
+  }
+})
+
 test('swarm-unit8: recovery metadata validation, authoritative classifyInflightIntent, and classifyMemberDetailOutcome', async () => {
   const validWithInflight = makeGroup({
     headSeq: 1, createKey: '1:call-create-1', lastReportHadActiveWorkers: true,
@@ -647,7 +669,8 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
       readConversationOrUndefined: (id: number) => ({ id }),
       writeIndex: () => {},
     }) as never,
-    isStopping: () => false, getAllGroups: () => [group], getPosts: () => posts, resolveMemberLive,
+    isStopping: () => false, getActiveGroups: () => [group], getPosts: () => posts, resolveMemberLive,
+    getRecentClosedGroups: () => assert.fail('live coordinator updates must not read closed group history'),
   })
   projections.syncCoordinatorProjection(1)
   projections.syncCoordinatorProjection(1)
