@@ -73,7 +73,8 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
   const receipt = report ? task?.reports.find(r => r.reportId === reportId && (!incoming || r.recipientConversationId === conversationId))
     : task?.reports.at(-1)
   const verified = allowed && task && (!report || receipt !== undefined)
-  const peer = report ? (incoming ? target : receipt?.recipientConversationId ?? source) : (incoming ? source : target)
+  const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
+  const peer = report ? (incoming ? target : recipient) : (incoming ? source : target)
   const destination = verified && isConversationId(peer) && members?.[peer] === projectId ? peer : undefined
   const { summary: worker, pendingAsks, live } = useConversation(verified ? task.targetConversationId : undefined, { includeDetail: false })
   const { summary: other } = useConversation(destination === target ? undefined : destination, { includeDetail: false, includeLive: false })

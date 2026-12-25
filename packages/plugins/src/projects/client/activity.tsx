@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { PluginQueryState, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import type { AskSpec, ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
@@ -91,6 +91,7 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved, jum
   const [closing, setClosing] = useState<string>()
   const action = usePluginAction({ onSuccess: saved })
   const limit = 10
+  const directory = usePluginDoc<ProjectDirectory>('directory')
   const history = usePluginQuery<DispatchList>('dispatches', { projectId, targetConversationId, limit, offset }, { revision })
   if (!history.data) return <PluginQueryState query={history} />
   if (!history.data.total) return null
@@ -103,10 +104,13 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved, jum
     {action.error && <Callout tone="err">{action.error}</Callout>}
     <List density="compact" label={t('Requests', '委托记录')}>{history.data.dispatches.map(d => {
       const report = d.reports.at(-1)
+      const source = directory?.byConversation[d.sourceConversationId] === projectId
+      const recipient = report?.delivery === 'delivered' ? report.recipientConversationId : undefined
       const pending = report?.delivery === 'pending'
       const status = pending ? t('Report delivery pending', '回报待投递') : labels[d.status]
-      return <ListRow key={d.dispatchId} title={d.text} meta={status} description={d.error ?? report?.error ?? report?.summary}
-        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={() => jump(target(d.sourceConversationId))}
+      const receiver = recipient ? t(`Delivered to #${recipient}`, `已送达 #${recipient}`) : undefined
+      return <ListRow key={d.dispatchId} title={d.text} meta={[status, receiver].filter(Boolean).join(' · ')} description={d.error ?? report?.error ?? report?.summary}
+        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={source ? () => jump(target(d.sourceConversationId)) : undefined}
         trailing={(d.status === 'pending' || d.status === 'blocked') && <Button size="xs" disabled={action.pending} onClick={() => setClosing(d.dispatchId)}>{close}</Button>} />
     })}</List>
     <Pager offset={offset} size={limit} more={offset + limit < history.data.total} change={setOffset} />

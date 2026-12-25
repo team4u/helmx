@@ -109,6 +109,11 @@ test('creation markers take precedence over subsequent links and reused attachme
   const item = (await f.query({ q: 'unlinked' })).items[0]!
   assert.equal(item.entryId, 17)
   assert.equal(item.source, 'generated')
+  f.state.older = true
+  f.entries.get(2)!.shift()
+  const reused = (await f.query({ q: 'unlinked' })).items[0]!
+  assert.equal(reused.entryId, 18)
+  assert.equal(reused.source, 'upload')
 })
 
 test('membership changes invalidate even off-page counts, deletion and disable leave no cached results', async t => {

@@ -287,6 +287,20 @@ test('native, run_action and ACP reports verify the ledger before linking and ne
   }
 })
 
+test('a pending or stored report does not imply that the original sender received it', async () => {
+  for (const delivery of ['pending', 'stored']) {
+    const h = fixture()
+    const receipt = { ...result, delivery }
+    Reflect.deleteProperty(receipt, 'recipientConversationId')
+    h.state.task = { ...dispatch, status: 'result', reports: [receipt] }
+    await h.withMount(<Work {...props} conversationId={2} toolName="projects_report" presentationMeta={receipt} />, async ({ container }) => {
+      assert.match(container.textContent!, /工作回报.*#2.*Passed on tablet/)
+      assert.doesNotMatch(container.textContent!, /→|Planning/)
+      assert.ok(!container.querySelector('[aria-label="打开会话 #1"]'))
+    })
+  }
+})
+
 test('wrapped dispatch output is a lookup key only and cannot redirect across project conversations', async () => {
   const h = fixture()
   const row = { ...props, toolName: 'run_action', presentationMeta: undefined, input: { actionId: 'builtin:projects.dispatch', input: { projectId: 'alpha' } } }

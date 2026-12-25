@@ -12,7 +12,7 @@ import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { resolveTargetString } from '../src/lib/types.js'
 import { makeTestStore } from './helpers/store.js'
-import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
@@ -928,6 +928,7 @@ test('workbench compares conversations, approval targets and anchored messages w
       subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     }
   }
+  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha' } })
   const current = initialItems[2]!.conversation
   await h.withMount(<Panel conversation={current} />, async ({ container }) => {
     const rows = () => [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId)
@@ -1132,4 +1133,36 @@ test('workbench membership events switch the roster even before a directory upda
     assert.match(container.textContent!, /Link this conversation to a project/)
   })
   assert.equal(listeners.size, 0)
+})
+
+
+test('a pending membership refresh removes stale project commands and a late response cannot reopen them', async () => {
+  const h = setup()
+  const gate = deferred<void>()
+  const invoke = h.port.invokePluginAction
+  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+    assert.ok(labeled('New topic'))
+    h.port.invokePluginAction = async (...args) => {
+      if (args[1] === 'current') await gate.promise
+      return invoke(...args)
+    }
+    await h.revise({ byConversation: { 1: 'other' } })
+    assert.ok(!container.querySelector('[aria-label="New topic"], [data-conversation-id]'))
+    await act(async () => { gate.resolve(); await gate.promise })
+    assert.ok(!container.querySelector('[aria-label="New topic"], [data-conversation-id]'))
+    assert.match(container.textContent!, /Project membership changed/)
+  })
+})
+
+
+test('request history retains a transferred sender number without linking outside the project', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Conversation details #4'))
+    const requests = () => mustQuery<HTMLElement>(dialog(), '[aria-label="Requests"]')
+    assert.ok(requests().querySelector('.helmx-list-row-trigger'))
+    await h.revise({ byConversation: { 1: 'other', 4: 'alpha' } })
+    assert.match(requests().textContent!, /#1/)
+    assert.ok(!requests().querySelector('.helmx-list-row-trigger'))
+  }, overview)
 })

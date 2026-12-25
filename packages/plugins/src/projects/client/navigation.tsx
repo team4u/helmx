@@ -61,7 +61,7 @@ function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: 
     scopeKey: `project:${group.id}`, tier: 'local', parse: raw => typeof raw === 'boolean' ? raw : undefined,
   })
   useEffect(() => {
-    if (!mobile && !isSplit && main && !seen && (active || openIfEmpty())) setSeen(true)
+    if (!mobile && !isSplit && !seen && (active || (main && openIfEmpty()))) setSeen(true)
   }, [main, mobile, isSplit, seen, active, openIfEmpty, setSeen])
   useEffect(() => { if (!mobile) setSheet(false) }, [mobile])
   const title = main ? t(`${group.label} · Main conversation`, `${group.label} · 主会话`) : group.label
@@ -71,7 +71,6 @@ function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: 
   const open = () => {
     if (mobile) { setSheet(true); return }
     if (pane !== undefined) { openScreen(`${projectTarget(group.id)}&tab=overview`); return }
-    if (!seen) setSeen(true)
     toggle()
   }
   return <>

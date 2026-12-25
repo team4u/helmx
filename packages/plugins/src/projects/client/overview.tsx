@@ -108,18 +108,27 @@ function OverviewBody({ conversation, project, directory, revision, refresh, mob
 export function ProjectOverview(props: OverviewProps) {
   const { conversation, onNavigate } = props
   const ctx = usePluginContext()
+  const t = useText()
   const directory = usePluginDocState<ProjectDirectory>('directory')
   const membership = usePluginSessionDocState<ProjectMembership>('membership', conversation.id)
   const revision = `${directory.data?.revision}/${membership.data?.projectId}/${membership.data?.tracking}`
   const current = usePluginQuery<{ project: Project | null; membership: ProjectMembership | null }>('current', { conversationId: conversation.id }, { revision })
-  const project = current.data?.project
+  const candidate = current.data?.project
+  const root = directory.data?.byConversation[conversation.id]
+  // Membership, directory and action responses can arrive in any order during a transfer.
+  const matches = candidate && candidate.id === root && candidate.id === current.data?.membership?.projectId
+    && (!membership.data || candidate.id === membership.data.projectId)
+  const project = matches ? candidate : undefined
   const open = (target: string) => { onNavigate?.(); ctx.openScreen(target) }
   return <Stack gap="sm">
-    {(directory.error || project === null) && <PluginQueryState query={directory} />}
+    {(directory.error || candidate === null) && <PluginQueryState query={directory} />}
     {membership.error && <PluginQueryState query={membership} />}
     <PluginQueryState query={current} />
-    {project === null && <Unassigned conversationId={conversation.id} directory={directory.data} refresh={current.retry} open={open} />}
-    {project && <OverviewBody key={project.id} {...props} project={project} directory={directory.data} refresh={current.retry} revision={revision} open={open} />}
+    {current.ready && candidate && !matches && <Callout tone="warn">{t('Project membership changed', '项目归属已变更')}
+      <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
+    </Callout>}
+    {current.ready && candidate === null && <Unassigned conversationId={conversation.id} directory={directory.data} refresh={current.retry} open={open} />}
+    {project && current.ready && <OverviewBody key={project.id} {...props} project={project} directory={directory.data} refresh={current.retry} revision={revision} open={open} />}
   </Stack>
 }
 

@@ -38,7 +38,7 @@ function links(text: string): string[] {
 
 // Tool-created files and human attachments share the storage kind `upload`. A link alone proves
 // a message refers to the artifact, but says nothing about who produced it.
-function correlate(entries: ConversationEntry[], items: Item[]) {
+function correlate(entries: ConversationEntry[], items: Item[], complete: boolean) {
   const byId = new Map(items.map(item => [item.artifact.id, item]))
   for (const { id, kind, data, model } of entries) {
     if (!Number.isSafeInteger(id) || id <= 0) continue
@@ -51,7 +51,8 @@ function correlate(entries: ConversationEntry[], items: Item[]) {
         if (!isRecord(a) || typeof a.id !== 'string') continue
         const item = byId.get(a.id)
         if (!item) continue
-        if (data.origin === 'human' && item.source === 'upload') {
+        // An attachment may reuse a generated artifact whose creation predates this page.
+        if (complete && data.origin === 'human' && item.source === 'upload') {
           item.source = 'user'
           item.entryId = id
         } else mention(a.id)
@@ -90,7 +91,7 @@ async function locateSources(ctx: HelmxPluginContext, items: Item[]) {
     // One bounded page per source, only for the requested results. Never walk history cursors.
     const detail = await ctx.host.getConversationDetail(conversationId, { limit: 60, view: 'full' })
     if (detail.id !== conversationId) throw new HelmxError('conversation_mismatch', '来源会话不匹配', 409)
-    correlate(detail.entries, group)
+    correlate(detail.entries, group, !detail.nextCursor)
     if (!detail.nextCursor) continue
     for (const item of group) {
       if (item.entryId) continue
