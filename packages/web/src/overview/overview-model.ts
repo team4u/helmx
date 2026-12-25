@@ -1,4 +1,4 @@
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import type { ConversationSummary, ConversationTracking, Profile } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
@@ -560,6 +560,7 @@ const sortSidebarCards = (cards: ReadonlyArray<OverviewCard>): OverviewCard[] =>
 export function buildSidebarGroupedWorkingSet(input: {
   groupBy: SidebarGroupBy
   mainConversationId?: number
+  tracking?: ReadonlyMap<number, ConversationTracking>
   directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
   activeConversationIds: ReadonlySet<number>
@@ -603,13 +604,29 @@ export function buildSidebarGroupedWorkingSet(input: {
       } else {
         const sliced = sliceQuietGroup(raw, activeConversationIds, limit)
         omittedQuietCount += sliced.omittedQuietCount
-        groups.push({ ...meta, cards: sliced.cards, totalGroupCount: raw.length })
+        if (sliced.cards.length) groups.push({ ...meta, cards: sliced.cards, totalGroupCount: raw.length })
       }
     }
 
     if (groupBy === 'status') {
-      const rest = searchActive ? unpinned : (() => { const s = sliceQuietGroup(unpinned, activeConversationIds, recentLimit); omittedQuietCount = s.omittedQuietCount; return s.cards })()
-      for (const g of groupOverviewCards(rest, 'status', t)) groups.push({ ...g, totalGroupCount: g.cards.length })
+      for (const group of groupOverviewCards(unpinned, 'status', t)) {
+        if (group.bucket !== 'quiet') {
+          groups.push({ ...group, totalGroupCount: group.cards.length })
+          continue
+        }
+        const following: OverviewCard[] = []
+        const recent: OverviewCard[] = []
+        const resolved: OverviewCard[] = []
+        for (const card of group.cards) {
+          const state = input.tracking?.get(card.root.id)
+          if (state === 'open') following.push(card)
+          else if (state === 'resolved') resolved.push(card)
+          else recent.push(card)
+        }
+        if (following.length) pushBucket({ key: 'bucket:following', kind: 'bucket', label: t('shell.sidebar.following') }, following, Infinity)
+        if (recent.length) pushBucket({ key: group.key, kind: 'bucket', bucket: 'quiet', label: t('shell.sidebar.recent') }, recent, recentLimit)
+        if (resolved.length) pushBucket({ key: 'bucket:resolved', kind: 'bucket', label: t('shell.sidebar.resolved') }, resolved, Infinity)
+      }
     } else if (groupBy === 'date') {
       const byBucket = new Map<SidebarDateBucket, OverviewCard[]>()
       for (const c of unpinned) {

@@ -6,6 +6,7 @@
 import {
   HelmxError,
   OMNIBOX_SURFACE_KINDS,
+  OVERVIEW_CARD_META_SLOT,
   RESERVED_SLASH_COMMANDS,
   SIDEBAR_ITEM_BADGE_FIELDS,
   UI_SPEC_PATTERNS,
@@ -218,7 +219,13 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
 
 function validateSlotSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
-  validateWithRules('plugin.slot', spec, id, ctx, [], ' target must be non-empty string (<ownerPluginId>/<slotName>)');
+  validateWithRules('plugin.slot', spec, id, ctx, [
+    ['/trackingDoc', 'trackingDoc must be a valid doc name'],
+  ], ' target must be non-empty string (<ownerPluginId>/<slotName>)');
+  if (spec.trackingDoc !== undefined) {
+    assertSafeField(spec.trackingDoc as string, 'trackingDoc', 'doc', id, ctx);
+    if (spec.target !== OVERVIEW_CARD_META_SLOT) failCtx(ctx, `trackingDoc requires target ${OVERVIEW_CARD_META_SLOT}`, { pluginId, id });
+  }
   const target = spec['target'] as string;
   const slash = target.indexOf('/');
   if (slash <= 0 || slash !== target.lastIndexOf('/')) {
