@@ -1,0 +1,33 @@
+---
+name: collaboration
+description: Use for separate discussions, resuming earlier topics, conversation follow-ups, delegating work to independent conversations, reporting results, and reviewing activity or artifacts across conversations.
+managedByPlugin: builtin:collaboration
+---
+
+# Conversation collaboration
+
+These tools work for independent top-level conversations. A project is optional. A shared working directory alone establishes no relationship.
+
+## Suggest a discussion
+
+Keep ordinary follow-ups in the current conversation. When the user wants a separate topic or to resume an earlier one, search for distinctive terms and verify the original conversation. Prefer the current project's search when available. Check subsequent corrections and distinguish tentative proposals from decisions.
+
+Use `collaboration_suggest_discussion` (`builtin:collaboration.suggest_discussion`) with the current `conversationId` and a `suggestions` array of 1–5 topics. Each element needs a `title` (up to 120 characters) and a `draft` (up to 2,000 characters). Include `targetConversationId` only for a verified match. Use one array even for a single topic. Write an editable question or brief in the user's language. Never put a slash command in a draft.
+
+The timeline lets the user choose. Starting a discussion opens an unsent draft with a source reference. Continuing a conversation leaves its input untouched. Do not send messages, delegate, fork history or track work just to propose a discussion.
+
+## Follow up and inspect results
+
+- Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved`, or `null` to stop tracking. Follow-up belongs to the conversation. A finished turn alone says nothing about resolution.
+- Use `builtin:collaboration.activity` with `conversationIds` to review approvals, running executions, follow-ups and reports. Supply 1–500 explicit top-level IDs. Execution descendants are included. Independent forks must be selected separately. `rootId` narrows the selected roots. `previewLimit` caps each of the attention and recent unresolved groups before paging.
+- Use `builtin:collaboration.artifacts` with `conversationIds` to find registered files. Use `q`, `limit` and `offset` to narrow or page results. Follow the source conversation and entry when available. Use `read_artifact` with the artifact ID for text. A later reference alone does not establish authorship.
+
+## Delegate long-lived work
+
+When the user asks you to delegate independent work and receive results, use `collaboration_dispatch` (`builtin:collaboration.dispatch`) with `text` and a stable `requestId`. Specify `targetConversationId` for an existing conversation. Verify its identity first, especially across projects. Send only the work brief and explicitly intended material. The target retains its own environment and instructions.
+
+Omit the target to create a top-level peer. You can specify `title`, `profileId` and a `workspaceId` from the active scope. Use `isolation: "worktree"` for isolated repository edits. Reuse the same arguments and request ID on retry. Admission starts the work. Continue independent work and let reports arrive without polling.
+
+Use `collaboration_report` (`builtin:collaboration.report`) only from the assigned target with `dispatchId`, `summary`, a stable `requestId` and `kind` equal to `blocked` for an obstacle or `result` for confirmed completion. Include `entryId` for the evidence when available. Never treat a report as a new assignment. Never answer a user's approval for them.
+
+Inspect `builtin:collaboration.dispatches` when resuming or diagnosing delivery. For a direct request, reports return to the sender. Requests routed through a group's main conversation follow the current main. Check actual delivery and recipient before claiming success. `builtin:collaboration.close_dispatch` with `dispatchId` stops waiting and withdraws unplaced input. Running work continues.

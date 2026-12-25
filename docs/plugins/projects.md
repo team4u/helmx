@@ -41,7 +41,7 @@
 
 建议本身不跳转、不发送消息，也不加入跟进、创建工作树或要求回报。目标位置已有草稿或手动选择的运行环境时，保留原样并提示未插入内容。未经编辑的建议只保留在当前页面，刷新后可从原会话重新打开。修改正文或引用后按普通草稿保存。会话引用只提供回查入口，需要完整继承原文时可以使用分叉。「继续讨论」会重新核对两边的项目归属。发送新讨论时，服务端也会核对来源引用。若来源会话已移出项目，请移除引用并确认草稿内容后再发送。
 
-原生工具 `projects_suggest_discussion` 对应只读动作 `suggest_discussion`。传入 `projectId`、当前 `conversationId` 和 `suggestions` 数组，单条也用数组。每次可建议 1 至 5 个话题，每项含 `title`（最多 120 字符）、`draft`（最多 2,000 字符）和可选的 `targetConversationId`。点击时只重新核对所选建议。Helmx 时间线也能从 `run_action` 和 ACP 返回的结构化工具调用中展示同样的选择。外部代理需保留工具名和完整入参。只有明确委托助手独立执行并回报工作时才使用 `dispatch`。
+讨论、跟进和委托由[会话协作](collaboration.md)提供。移动或移出项目保留会话自身的跟进状态。项目负责提供新讨论的归属、默认角色和目录。
 
 ## 会话详情与共享资料
 
@@ -72,16 +72,7 @@
 
 在会话详情或顶栏「更多会话操作」中可以指定、更换或取消主会话。主会话和其他项目会话都是独立顶层会话，删除主会话不删除其他成员。换主后可以先查看项目活动、委托记录和历史原文，再决定接手哪些工作。
 
-对于需要长期往返的工作，助手可以向同项目的现有会话补充要求，也可以创建新的顶层会话。一次性的子任务仍可使用 [子代理和工作流](workflow.md)，多人持续协作可以使用 [Swarm](swarm.md)。需要隔离代码时，委托支持 `isolation=worktree`，使用[受管工作树](worktree.md)的分配和清理规则。
-
-| 动作 | 行为 |
-| --- | --- |
-| `dispatch` | `targetConversationId` 指定既有成员。省略时可传 `title`、`profileId`、`workspaceId` 创建新会话。忙时默认 `followUp`，也可选 `steer` 或 `reject`。有待审批请求时拒绝投递。 |
-| `report` | 目标会话用 `dispatchId` 回报阻塞 `blocked` 或最终成果 `result`，可附 `entryId`。普通回合结束不会自动标记解决。 |
-| `dispatches` | 按项目查询委托、实际收件人、送达状态和错误。主会话发出的委托跟随当前主会话，普通委托回到原来源。 |
-| `close_dispatch` | 停止等待某项委托的回报，撤回尚在排队的输入。已经开始的工作继续运行，需要停止时到目标会话操作。 |
-
-时间线中的委托和回报卡片可查看进度、阻塞原因和结果，点会话可回查对话。委托和回报支持 `requestId`。重试应复用原请求标识及参数。未确认接纳的委托保留诊断，重启不会盲目重发。回报先保存，再按当前收件人投递。主会话暂缺、忙碌或等待审批时，项目保留待投递回报，换主或收件人恢复后重试。收件人就是汇报会话自身时只保留记录。系统不会替用户回答审批。
+从主会话向项目内其他成员委托工作时，尚未送达的回报跟随当前主会话。主会话暂缺时先保存，重新指定后再尝试投递。其他成员之间直接委托、跨项目委托都回到原发起会话。指定已有目标时不改变其归属和工作环境。项目总览只聚合本项目范围内的回报。具体操作见[委托和回报](collaboration.md#委托和回报)。
 
 ## 记忆与 Dream
 
@@ -95,7 +86,7 @@ Dream 在每日计划时间或候选积满时自动整理。暂停某个项目�
 
 归档会隐藏项目并阻止加入和新委托。正在执行的工作继续，已有成员和资料保留，可从「已归档」恢复。会话树存在运行、压缩、保留的排队输入、结算、待审批或尚未完成的委托时，先处理相关工作再更改归属。需要换主时可直接指定另一位成员。
 
-删除项目会清理项目设置、归属、委托记录、项目记忆及候选，保留会话历史、外部目录、文件和笔记。Memory 停用期间的删除会在重新启用后对账。停用 Projects 会撤下项目界面、命令、工具和动态指令，持久归属保留。普通独立会话仍能使用角色记忆。无法安全确认归属时暂停默认记忆写入和采集。
+删除项目会清理项目设置、归属、项目记忆及候选，保留会话历史、跟进、外部目录、文件和笔记。Memory 停用期间的删除会在重新启用后对账。停用 Projects 会撤下项目界面、命令、工具和动态指令，持久归属保留。普通独立会话仍能使用角色记忆。无法安全确认归属时暂停默认记忆写入和采集。
 
 ## CLI 示例
 
@@ -111,9 +102,6 @@ helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE
 helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --query '发版' --json
 helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --path 'inbox/发版.md' --json
 helmx projects artifacts --project-id "$PROJECT_ID" --q '设计' --limit 10 --json
-helmx projects suggest_discussion --project-id "$PROJECT_ID" --conversation-id 12 --suggestions '[{"title":"发版流程","draft":"哪些平台需要单独验证？"}]' --json
-helmx projects dispatch --project-id "$PROJECT_ID" --source-conversation-id 12 --title '检查文档' --text '核对文档和实现，并回报差异' --request-id docs-check-1 --json
-helmx projects dispatches --project-id "$PROJECT_ID" --json
 helmx memory get --project-id "$PROJECT_ID" --json
 helmx memory dream_status --project-id "$PROJECT_ID" --json
 ```

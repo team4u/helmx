@@ -35,13 +35,14 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 
 ## 4. 内置插件手册
 
-Helmx 默认启用 23 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
+Helmx 默认启用 24 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
 
 ### 协同与编排（8 个）
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:projects` | [项目](plugins/projects.md) | 项目首页与主会话、总览与分屏对照、讨论建议、资料与成果、共享记忆、委托与回报 |
+| `builtin:collaboration` | [会话协作](plugins/collaboration.md) | 独立讨论与续聊、跟进状态、跨会话委托与回报、按会话查询进展和成果 |
+| `builtin:projects` | [项目](plugins/projects.md) | 项目首页与主会话、总览与分屏对照、资料与成果、共享记忆、主会话回报路由 |
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
 | `builtin:acp` | [外部 ACP 代理](plugins/acp.md) | 显式配置的外部 ACP 编码代理（`agy` / `grok` / `generic`），单轨接入 `subagent` / `SubagentWorkflow` / `worktree` 与 Swarm `/api/mcp` 异构协作 |
@@ -77,7 +78,7 @@ Helmx 默认启用 23 个模块化内置插件，全部支持在「扩展插件�
 
 ### 插件系统与开发指南
 
-- [插件系统总览与契约](plugins/overview.md)：23 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
+- [插件系统总览与契约](plugins/overview.md)：24 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
 - [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
 
 ## 5. 工作流、CLI 与架构开发
