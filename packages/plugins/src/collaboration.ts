@@ -1,6 +1,6 @@
 import {
   CONVERSATION_HEADER_SLOT, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, OVERVIEW_CARD_META_SLOT,
-  type ExternalAgentContextCapability, type HelmxPluginContext, type PluginDefinition,
+  type ExternalAgentContextCapability, type ExternalAgentContextContribution, type HelmxPluginContext, type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { registerConversationQueries } from './collaboration/activity.js'
@@ -14,35 +14,37 @@ import { registerTracking } from './collaboration/tracking.js'
 export { COLLABORATION_PLUGIN_ID }
 
 function registerGuidance(ctx: HelmxPluginContext, work: Coordination) {
-  const instructions = (id: number, tool: (action: string) => string | undefined) => {
-    const suggest = tool('suggest_discussion')
-    const report = tool('report')
-    const pending = report && work.instruction(id)
-    return [
-      suggest && `For a separate topic, offer ${suggest} with conversationId=${id} and a suggestions array. Verify earlier conversations before proposing a continuation. Suggestions never authorize execution.`,
-      pending && `${pending} Use ${report} with dispatchId, kind and summary.`,
-    ].filter(Boolean).join('\n')
+  const reportInstruction = (id: number, tool?: string) => {
+    const pending = tool && work.instruction(id)
+    return pending && `${pending} Use ${tool} with dispatchId, kind and summary.`
   }
   ctx.hook.onBeforeTurn(turn => {
     const { id, parentConversationId } = turn.conversation
     if (parentConversationId !== undefined) return { action: 'continue' }
     const archived = scopeProvider(ctx)?.impl.resolve(id)?.archived
     const tools = archived ? turn.tools.filter(t => t.name !== DISCUSSION_TOOL && t.name !== 'collaboration_dispatch') : turn.tools
-    const text = instructions(id, action => tools.find(t => t.name === `collaboration_${action}`)?.name)
+    const text = reportInstruction(id, tools.find(t => t.name === 'collaboration_report')?.name)
     if (!text && tools === turn.tools) return { action: 'continue' }
     const sections = text ? [...turn.sections, { id: 'collaboration.context', text }] : turn.sections
     return { action: 'transform', value: { ...turn, tools, sections } }
   }, { priority: -59 })
   ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
-    buildContext({ conversation, isTopLevel, mcp }) {
+    buildContext({ conversation, isTopLevel, readOnly, mcp }) {
       if (!isTopLevel || !mcp.connected) return []
       const archived = scopeProvider(ctx)?.impl.resolve(conversation.id)?.archived
-      const text = instructions(conversation.id, action => {
-        if (archived && action === 'suggest_discussion') return
+      const resolve = (action: string) => {
         const tool = mcp.resolveActionTool(`${ctx.pluginId}.${action}`)
         if (tool) return tool.kind === 'direct' ? tool.toolName : `${tool.metaToolName}(${tool.actionId})`
+      }
+      const parts: ExternalAgentContextContribution[] = []
+      const suggest = !archived && resolve(DISCUSSION_ACTION)
+      if (suggest) parts.push({
+        id: 'collaboration.discussion', scope: 'session_open', priority: 59,
+        text: `For a separate topic, offer ${suggest} with conversationId=${conversation.id} and a suggestions array. Verify earlier conversations before proposing a continuation. Suggestions never authorize execution.`,
       })
-      return text ? [{ id: 'collaboration.context', scope: 'turn_constraint', priority: 59, text }] : []
+      const text = !readOnly && reportInstruction(conversation.id, resolve('report'))
+      if (text) parts.push({ id: 'collaboration.report', scope: 'turn_constraint', priority: 59, text })
+      return parts
     },
   })
 }

@@ -174,14 +174,25 @@ test('跟进随会话在项目间移动，停用协作后项目活动、归属�
 })
 
 test('外部代理只收到当前已投影的协作工具指引，不依赖项目上下文', async t => {
-  const { conversations, plugins, source } = await fixture(t)
+  const { conversations, plugins, source, target, dispatch, report } = await fixture(t)
   await plugins.disable(projects)
   const provider = plugins.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID).find(p => p.pluginId === work)!.impl
   const base = { conversation: conversations.getConversation(source), nodeId: 'local', cwd: '/', isTopLevel: true, readOnly: false }
   const mcp = { connected: true, resolveActionTool: (key: string) => key === `${work}.suggest_discussion` ? { kind: 'direct' as const, toolName: 'offer_topic' } : undefined }
   const parts = await provider.buildContext({ ...base, mcp })
+  assert.deepEqual(parts.map(p => p.scope), ['session_open'])
   assert.match(parts[0]!.text, /offer_topic/)
   assert.doesNotMatch(parts[0]!.text, /projects|collaboration_report/)
   assert.deepEqual(await provider.buildContext({ ...base, isTopLevel: false, mcp }), [])
   assert.deepEqual(await provider.buildContext({ ...base, mcp: { ...mcp, connected: false } }), [])
+  const { request } = await dispatch()
+  const assigned = { ...base, conversation: conversations.getConversation(target), mcp: {
+    connected: true, resolveActionTool: (key: string) => key === `${work}.report` ? { kind: 'meta' as const, metaToolName: 'invoke', actionId: key } : undefined,
+  } }
+  const pending = await provider.buildContext(assigned)
+  assert.deepEqual(pending.map(p => p.scope), ['turn_constraint'])
+  assert.ok(pending[0]!.text.includes(request.dispatchId) && pending[0]!.text.includes(`invoke(${work}.report)`))
+  assert.deepEqual(await provider.buildContext({ ...assigned, readOnly: true }), [])
+  await report(request.dispatchId)
+  assert.deepEqual(await provider.buildContext(assigned), [])
 })
