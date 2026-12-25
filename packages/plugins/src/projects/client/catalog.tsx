@@ -72,8 +72,8 @@ function ProjectCard({ project, summary, updated, open }: {
   </SelectCard>
 }
 
-export function ProjectList({ scope, directory, dialog }: {
-  scope: ScreenParamsScope; directory?: ProjectDirectory; dialog: UseScreenDialogResult
+export function ProjectList({ scope, directory, dialog, openProject }: {
+  scope: ScreenParamsScope; directory?: ProjectDirectory; dialog: UseScreenDialogResult; openProject: (project: Project) => void
 }) {
   const t = useText()
   const { params, setParams } = scope
@@ -106,7 +106,7 @@ export function ProjectList({ scope, directory, dialog }: {
     <PluginQueryState query={result} />
     {result.data && (visible.length ? <CardGrid aria-label={label} gap="sm">{visible.map(p => <ProjectCard key={p.id} project={p} updated={updated(p)}
       summary={summaries.get(p.id) ?? (directory ? { count: 0, running: 0 } : undefined)}
-      open={() => setParams({ projectId: p.id, tab: undefined, q: undefined }, { push: true })} />)}</CardGrid>
+      open={() => openProject(p)} />)}</CardGrid>
       : <EmptyState prominent icon={filter ? 'search' : 'folder'} title={filter ? t('No matching projects', '没有匹配的项目')
         : archived ? t('No archived projects', '没有已归档的项目') : t('No projects yet', '还没有项目')}
         hint={!filter && !archived ? t('Create a project to keep related conversations and resources together.', '新建项目，集中管理相关会话和资料。') : undefined} />)}
