@@ -1,7 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
-import { Callout, ViewBoundary } from '@helmx/ui'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
-import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
+import { CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import type { MarkdownCodeBlockProps, ToolViewProps } from '@helmx/protocol/browser'
 import { inspectProgram } from '../program.js'
 import { OpenUiCardView } from './card-view.tsx'
 import { CardShell } from './card-shell.tsx'
@@ -10,27 +9,22 @@ import { PINNED_CARDS_PANEL_ID, PINNED_ENTRY_PARAM, computeCardId, pinnedTitle }
 import { usePinnedCards } from './workspace/use-pinned-cards.ts'
 import './styles.css'
 
-export function OpenUiCodeBlock(props: MarkdownCodeBlockProps): ReactNode {
+type BlockProps = MarkdownCodeBlockProps & Pick<ToolViewProps, 'detail'>
+
+export function OpenUiCodeBlock(props: BlockProps): ReactNode {
   const locale = usePluginLocale()
   const { code, conversationId, chrome, streaming, interrupted, readOnlyPreview } = props
-  const label = shellTr(locale, 'viewLabel')
-  // Only the host knows if the fence closed. Even a syntactically complete partial program is inert.
+  const block = { code, language: 'ui', conversationId, readOnlyPreview }
+  if (streaming) return <OpenUiCardView {...block} streaming />
+  if (interrupted) return <CodeBlockView.Failure {...block} summary={shellTr(locale, 'interrupted')} diagnostic="unclosed_fence" />
   return (
-    <ViewBoundary label={label} key={`${conversationId}:${streaming ? 'stream' : interrupted ? 'interrupted' : code}`}>
-      {interrupted && !streaming ? (
-        <Callout tone="warn" title={shellTr(locale, 'interrupted')}>
-          <pre className="openui-source selectable"><code>{code}</code></pre>
-        </Callout>
-      ) : streaming || readOnlyPreview ? (
-        <div inert aria-busy={streaming}>
-          <OpenUiCardView code={code} conversationId={conversationId} chrome={chrome} streaming={streaming} readOnlyPreview />
-        </div>
-      ) : <ConversationCard {...props} />}
-    </ViewBoundary>
+    <CodeBlockView.Boundary {...block} key={`${conversationId}:${code}`}>
+      {readOnlyPreview ? <OpenUiCardView {...block} chrome={chrome} /> : <ConversationCard {...props} />}
+    </CodeBlockView.Boundary>
   )
 }
 
-function ConversationCard({ code, conversationId, chrome }: MarkdownCodeBlockProps): ReactNode {
+function ConversationCard({ code, conversationId, chrome, detail }: BlockProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const store = usePinnedCards(conversationId)
@@ -41,7 +35,7 @@ function ConversationCard({ code, conversationId, chrome }: MarkdownCodeBlockPro
   return (
     <CardShell
       cardId={id} title={title} code={code} conversationId={conversationId} embedded={chrome === 'embedded'}
-      valid={ok} bindKeys={bindKeys} pinned={pinned}
+      detail={detail} valid={ok} bindKeys={bindKeys} pinned={pinned}
       onTogglePin={ok && conversationId !== undefined ? (params) => {
         if (pinned) { store.unpin(id); return }
         if (store.pin({ code, title, params })) ctx.openWorkbench(PINNED_CARDS_PANEL_ID, { [PINNED_ENTRY_PARAM]: id })

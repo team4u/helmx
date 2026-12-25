@@ -1,8 +1,8 @@
-import { useCallback, useMemo, useState } from 'react'
-import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
-import type { MarkdownCodeBlockProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { CodeBlockView, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import type { MarkdownCodeBlockProps, ToolViewProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  Callout, ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, LoadingState, ModalDialog,
+  ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, ModalDialog, PointDropdownMenu, useContextMenuTrigger,
   PaneToolbar, Select, ZoomPanStage, copyToClipboard,
 } from '@helmx/ui'
 import { copy as C } from './copy.ts'
@@ -13,37 +13,50 @@ import { VisualError } from './policy.ts'
 import { validateCard, type CardSource } from './sanitize.ts'
 import './styles.css'
 
-function Source({ code, issue }: { code: string; issue?: string }) {
-  const t = usePluginTranslator()
-  const source = <pre className="visual-source selectable" tabIndex={0}><code>{code}</code></pre>
-  if (!issue) return source
-  return <Callout tone="warn" title={issue}><CopyButton text={code} label={t(C.copy)} />{source}</Callout>
+type Detail = Pick<ToolViewProps, 'detail'>
+
+function Source({ code }: { code: string }) {
+  return <pre className="visual-source selectable" tabIndex={0}><code>{code}</code></pre>
 }
 
-export function VisualCodeBlock({ language, code, conversationId, streaming, interrupted, readOnlyPreview }: MarkdownCodeBlockProps) {
+// Only use complete, plain-text headings. Never parse streaming markup in a browser document.
+function pendingTitle(code: string) {
+  const prefix = code.slice(0, 8192)
+  const heading = /<(title|h[1-6]|figcaption)\b[^>]*>([^<>]{1,160})<\/\1>/i.exec(prefix)?.[2]
+  const label = /\saria-label\s*=\s*(["'])([^"'<>]{1,160})\1/i.exec(prefix)?.[2]
+  return (heading ?? label)?.trim()
+}
+
+export function VisualCodeBlock({ language, code, conversationId, streaming, interrupted, readOnlyPreview, detail }: MarkdownCodeBlockProps & Detail) {
   const t = usePluginTranslator()
   const format = language.toLowerCase()
   if (format !== 'visual' && format !== 'svg') return <Source code={code} />
-  if (streaming) return <LoadingState label={t(C.generating)} />
-  if (interrupted) return <Source code={code} issue={t(C.interrupted)} />
-  return <Card language={format} code={code} conversationId={conversationId} readOnly={readOnlyPreview} />
+  if (streaming) return <CodeBlockView.Pending label={t(format === 'svg' ? C.generatingSvg : C.generating)} title={pendingTitle(code)} />
+  const block = { language: format, code, conversationId, readOnlyPreview } as const
+  if (interrupted) return <CodeBlockView.Failure {...block} summary={t(C.interrupted)} diagnostic="unclosed_fence" />
+  return <CodeBlockView.Boundary {...block} key={`${conversationId}:${format}:${code}`}>
+    <Card {...block} detail={detail} />
+  </CodeBlockView.Boundary>
 }
 
-function Card({ language, code, conversationId, readOnly, panel }: CardSource & {
-  conversationId?: number; readOnly?: boolean; panel?: boolean
+function Card({ language, code, conversationId, readOnlyPreview, panel, detail }: CardSource & Detail & {
+  conversationId?: number; readOnlyPreview?: boolean; panel?: boolean
 }) {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
-  const canPin = !readOnly && !panel && conversationId !== undefined
+  const canPin = !readOnlyPreview && !panel && conversationId !== undefined
   const [pins, setPins] = usePins(canPin ? conversationId : undefined)
   const card = useMemo(() => validateCard({ language, code }), [language, code])
   const [failed, setFailed] = useState<typeof card>()
-  const onFailure = useCallback(() => setFailed(card), [card])
   const [view, setView] = useState<'source' | 'expanded' | null>(null)
+  const onFailure = useCallback(() => { setFailed(card); setView(null) }, [card])
+  const trigger = useRef<HTMLButtonElement>(null)
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.visual-more', disabled: view !== null })
+  const block = { language, code, conversationId, readOnlyPreview }
   if (card instanceof VisualError) {
-    return <Source code={code} issue={[t(C[card.issue]), card.detail].filter(Boolean).join(' · ')} />
+    return <CodeBlockView.Failure {...block} summary={t(C[card.issue])}
+      diagnostic={[card.issue, t(C[card.issue]), card.detail].filter(Boolean).join(' · ')} />
   }
-  if (failed === card) return <Source code={code} issue={t(C.failed)} />
   const title = card.title || t(C.preview)
   const existing = pins.find((p) => p.language === language && p.code === code)
   function pin() {
@@ -55,25 +68,34 @@ function Card({ language, code, conversationId, readOnly, panel }: CardSource & 
     }
     ctx.openWorkbench('visual-cards', { entryId: entry.id })
   }
+  const items = (
+    <>
+      <DropdownMenu.Item icon="maximize" onSelect={() => setView('expanded')}>{t(C.expand)}</DropdownMenu.Item>
+      {canPin && <DropdownMenu.Item icon="pin" onSelect={pin}>{t(existing ? C.open : C.pin)}</DropdownMenu.Item>}
+      <DropdownMenu.Item icon="code" onSelect={() => setView('source')}>{t(C.source)}</DropdownMenu.Item>
+      <DropdownMenu.Item icon="copy" onSelect={() => {
+        void copyToClipboard(code).then((ok) => ctx.notify(t(ok ? C.copied : C.copyError), ok ? 'success' : 'error'))
+      }}>{t(C.copy)}</DropdownMenu.Item>
+      {!readOnlyPreview && <DropdownMenu.Item icon="download" onSelect={() => {
+        try { downloadCard(card, ctx.theme) } catch { ctx.notify(t(C.downloadError), 'error') }
+      }}>{t(C.download)} {language === 'svg' ? 'SVG' : 'HTML'}</DropdownMenu.Item>}
+      {detail && <DropdownMenu.Item icon="info" onSelect={() => { if (trigger.current) detail.onOpen(trigger.current) }}>{detail.label}</DropdownMenu.Item>}
+    </>
+  )
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenu.Trigger asChild>
+        <IconButton ref={trigger} className="visual-more" size="sm" icon="more-horizontal" label={t(C.more)} />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content portalled aria-label={t(C.more)}>{items}</DropdownMenu.Content>
+    </DropdownMenu>
+  )
   return (
-    <div className="visual-card" data-swipe-ignore="">
-      <Frame card={card} onFailure={onFailure} />
-      <DropdownMenu>
-        <DropdownMenu.Trigger asChild>
-          <IconButton size="xs" icon="more-horizontal" label={t(C.more)} />
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content portalled>
-          <DropdownMenu.Item icon="maximize" onSelect={() => setView('expanded')}>{t(C.expand)}</DropdownMenu.Item>
-          {canPin && <DropdownMenu.Item icon="pin" onSelect={pin}>{t(existing ? C.open : C.pin)}</DropdownMenu.Item>}
-          <DropdownMenu.Item icon="code" onSelect={() => setView('source')}>{t(C.source)}</DropdownMenu.Item>
-          <DropdownMenu.Item icon="copy" onSelect={() => {
-            void copyToClipboard(code).then((ok) => ctx.notify(t(ok ? C.copied : C.copyError), ok ? 'success' : 'error'))
-          }}>{t(C.copy)}</DropdownMenu.Item>
-          {!readOnly && <DropdownMenu.Item icon="download" onSelect={() => {
-            try { downloadCard(card, ctx.theme) } catch { ctx.notify(t(C.downloadError), 'error') }
-          }}>{t(C.download)} {language === 'svg' ? 'SVG' : 'HTML'}</DropdownMenu.Item>}
-        </DropdownMenu.Content>
-      </DropdownMenu>
+    <CodeBlockView.Surface className="visual-card" label={language === 'svg' ? 'SVG' : t(C.preview)} actions={menu}
+      data-swipe-ignore="true" {...contextMenu.triggerProps}>
+      <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(C.more)}>{items}</PointDropdownMenu>
+      {failed === card ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
+        retry={() => setFailed(undefined)} /> : <Frame card={card} onFailure={onFailure} />}
       {view && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
           size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody
@@ -85,7 +107,7 @@ function Card({ language, code, conversationId, readOnly, panel }: CardSource & 
           ) : <Frame card={card} expanded onFailure={onFailure} />}
         </ModalDialog>
       )}
-    </div>
+    </CodeBlockView.Surface>
   )
 }
 
@@ -109,7 +131,9 @@ function Panel({ conversationId, entryId }: { conversationId?: number; entryId: 
         meta={<Select size="sm" aria-label={t(C.preview)} value={active.id} onChange={(event) => ctx.openWorkbench('visual-cards', { entryId: event.target.value })}
           options={pins.map(({ id, title }, i) => ({ value: id, label: `${pins.length - i} · ${title}` }))} />}
         actions={<IconButton size="sm" label={t(C.remove)} icon="trash-2" onClick={() => setPending(active.id)} />} />
-      <Card key={active.id} code={active.code} language={active.language} panel />
+      <CodeBlockView.Boundary key={active.id} code={active.code} language={active.language} conversationId={conversationId}>
+        <Card code={active.code} language={active.language} conversationId={conversationId} panel />
+      </CodeBlockView.Boundary>
       <ConfirmDialog open={pending === active.id} danger onOpenChange={(open) => { if (!open) setPending(undefined) }}
         title={t(C.confirm)} description={t(C.keep)} confirmText={t(C.remove)} onCancel={() => setPending(undefined)}
         onConfirm={() => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, test, type TestContext } from 'vitest'
 import { createProxyMock } from '@helmx/test-kit'
 import { buttonByText, createMemoryStorage, createReactDomHarness, mustQuery, resetHappyDom, stubResizeObserver, withMockClipboard } from '@helmx/test-kit/dom'
-import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
+import type { MarkdownCodeBlockProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import {
   computeCardId, createPinnedCardEntry, parsePersistedPinnedCards, pickPinnableParams, pinnedCardsByteSize, upsertPinnedCard,
@@ -12,7 +12,8 @@ import {
 import { setupOpenUiClient } from './helpers/openui-client.js'
 
 const { React, ReactDOMClient, HelmxUi, HelmxPluginClient, loadBundle } = await setupOpenUiClient()
-const { OpenUiCodeBlock } = await loadBundle<{ OpenUiCodeBlock: React.ComponentType<MarkdownCodeBlockProps> }>('index.tsx')
+type Block = MarkdownCodeBlockProps & Pick<ToolViewProps, 'detail'>
+const { OpenUiCodeBlock } = await loadBundle<{ OpenUiCodeBlock: React.ComponentType<Block> }>('index.tsx')
 const dom = createReactDomHarness({ react: React, act: (fn) => React.act(fn), loadCreateRoot: async () => ReactDOMClient.createRoot })
 beforeEach(() => resetHappyDom())
 
@@ -63,7 +64,7 @@ test('pin identity is scoped and stable, newest first, count and UTF-8 quotas pr
   assert.ok(list.length < 6 && list[0]!.id === 'large5')
 })
 
-async function mount(t: TestContext, code: string, overrides: Partial<MarkdownCodeBlockProps> = {}, local = createMemoryStorage()) {
+async function mount(t: TestContext, code: string, overrides: Partial<Block> = {}, local = createMemoryStorage()) {
   const opened: unknown[] = []
   const actions: string[] = []
   const port = createProxyMock<PluginClientHostPort>({
@@ -73,7 +74,7 @@ async function mount(t: TestContext, code: string, overrides: Partial<MarkdownCo
     notify: () => {}, openWorkbench: (frame) => { opened.push(frame) },
   } satisfies Partial<PluginClientHostPort>, () => undefined)
   const store = new HelmxUi.UiStateStore({ localStorage: local, autoBindUnload: false })
-  const render = (props: Partial<MarkdownCodeBlockProps>) => {
+  const render = (props: Partial<Block>) => {
     const block = { conversationId: 42, language: 'ui', code, ...props }
     const ctx = HelmxPluginClient.createPluginClientContext(port, 'builtin:openui', block.conversationId)
     return React.createElement(HelmxUi.UiLocaleProvider, { locale: 'en' },
@@ -84,7 +85,7 @@ async function mount(t: TestContext, code: string, overrides: Partial<MarkdownCo
   }
   const mounted = await dom.mountDomRoot(render(overrides))
   t.onTestFinished(mounted.unmount)
-  return { ...mounted, opened, actions, local, update: (props: Partial<MarkdownCodeBlockProps>) => mounted.rerender(render(props)) }
+  return { ...mounted, opened, actions, local, update: (props: Partial<Block>) => mounted.rerender(render(props)) }
 }
 
 async function menu(host: ParentNode) {
@@ -100,7 +101,7 @@ async function choose(host: ParentNode, label: string) {
 
 test('only More is permanent, pin preserves verbatim source and opens the scoped workbench, unpin survives a cold restore', async (t) => {
   const first = await mount(t, editable)
-  assert.equal(first.host.querySelectorAll('.openui-aside button').length, 1)
+  assert.equal(first.host.querySelectorAll('.helmx-block-bar button').length, 1)
   assert.ok(first.host.textContent?.includes('Settings'))
   await dom.actType(mustQuery<HTMLInputElement>(first.host, 'input'), 'east')
   await choose(first.host, 'Pin to workbench')
@@ -140,14 +141,16 @@ test('source dialog and clipboard use the original program, fullscreen moves one
 
 test('streaming and preview are inert, interrupted source stays readable, only fence closure enables actions', async (t) => {
   const { host, actions, update } = await mount(t, plain, { streaming: true })
-  assert.ok(host.querySelector('[inert][aria-busy="true"]'))
-  assert.ok(host.textContent?.includes('Hello'))
+  assert.ok(host.querySelector('[aria-busy="true"]'))
+  assert.match(host.textContent!, /Generating interactive card…Welcome/)
+  assert.ok(!host.querySelector('button, pre, .jr-card-wrap'))
   assert.ok(!host.querySelector('[data-card-id]'))
   const partial = 'root = Card([Text("Hello'
   await update({ interrupted: true, code: partial })
   assert.ok(host.textContent?.includes('Generation stopped'))
+  assert.ok(!host.querySelector('pre'))
+  await dom.actClick(buttonByText(host, /^Source$/))
   assert.equal(mustQuery(host, 'pre').textContent, partial)
-  assert.ok(!host.querySelector('button'))
   await update({ readOnlyPreview: true, code: editable })
   assert.ok(mustQuery<HTMLInputElement>(host, 'input').disabled)
   assert.ok(host.querySelector('[inert]'))
@@ -168,7 +171,7 @@ $region = "west"`
     assert.ok(markdown.textContent?.includes(`${region} map`))
     assert.equal(markdown.querySelector('a')?.getAttribute('href'), 'https://example.org/guide')
   }
-  check('west')
+  assert.ok(!host.querySelector('.jr-markdown, img, input, a'))
   await update({ readOnlyPreview: true })
   check('west')
   await update({})
@@ -217,4 +220,36 @@ test('a credential literal cannot persist or navigate to an unsaved entry', asyn
   await choose(host, 'Pin to workbench')
   assert.equal(local.length, 0)
   assert.deepEqual(opened, [])
+})
+
+test('tool details receive the active menu trigger in chat and fullscreen', async t => {
+  let opener: HTMLButtonElement | undefined
+  const { host, actions } = await mount(t, plain, { detail: { label: 'Tool details', onOpen: button => { opener = button } } })
+  const trigger = mustQuery(host, '.openui-more')
+  await choose(host, 'Tool details')
+  assert.ok(opener === trigger)
+  await choose(host, 'Fullscreen')
+  const fullscreen = mustQuery(document, '.helmx-modal-fullscreen')
+  await choose(fullscreen, 'Tool details')
+  assert.ok(opener === fullscreen.querySelector('.openui-more'))
+  assert.deepEqual(actions, [])
+})
+
+test('a routing or permission change dismisses a pending review and never sends the old program', async t => {
+  const code = 'root = Card([Unsupported()])'
+  const { host, actions, update } = await mount(t, code)
+  await dom.actClick(buttonByText(host, 'Request regeneration'))
+  assert.ok(document.querySelector('[role="dialog"]'))
+  await update({ readOnlyPreview: true })
+  assert.ok(!document.querySelector('[role="dialog"]'))
+  assert.doesNotMatch(host.textContent!, /Request regeneration/)
+  await update({ conversationId: 43 })
+  await dom.actClick(buttonByText(host, 'Request regeneration'))
+  await update({ streaming: true })
+  assert.ok(!document.querySelector('[role="dialog"], button'))
+  await update({ conversationId: undefined })
+  assert.doesNotMatch(host.textContent!, /Request regeneration/)
+  await update({ code: 'root = Card([TextInput("Private", "plain-value", @Call("test:a:save", {data:@Event("value")}), {secret:true})])' })
+  assert.doesNotMatch(host.textContent!, /Request regeneration|plain-value/)
+  assert.deepEqual(actions, [])
 })
