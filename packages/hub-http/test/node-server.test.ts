@@ -10,7 +10,7 @@ import type http from 'node:http'
 import type { HubListenInfo } from '@helmx/kernel'
 import { waitFor } from '@helmx/test-kit'
 import { startHub, writeWebResponse, type HttpEventHub, type NodeServerKernelTarget } from '../src/index.js'
-import { TestEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
+import { makeEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
 
 class MockServerRes extends EventEmitter {
   writable = true
@@ -41,7 +41,7 @@ const makeStubKernel = (
 ): NodeServerKernelTarget =>
   createHttpTestKernel({
     auth: { verifyToken: overrides.verifyToken ?? (async () => true) },
-    events: overrides.events ?? new TestEventHub(),
+    events: overrides.events ?? makeEventHub().hub,
     ...overrides,
   }) as unknown as NodeServerKernelTarget
 
@@ -101,22 +101,22 @@ test('startHub(port:0): listen-info hooks, bearer/CORS passthrough, client disco
   } finally { await authHub.close() }
 
   // Client disconnect & hub.close() both release SSE subscriptions promptly
-  const events = new TestEventHub()
+  const events = makeEventHub().hub
   const sseHub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
   try {
     const client = new AbortController()
     const s1 = await fetch(`${sseHub.url}/api/events`, { headers: { authorization: 'Bearer t' }, signal: client.signal })
     assert.ok(new TextDecoder().decode((await s1.body!.getReader().read()).value).includes('snapshot'))
-    assert.equal(events.live, 1)
+    assert.equal(events.subscriberCount, 1)
     client.abort()
-    await waitFor(() => events.live === 0, { timeoutMs: 5_000 })
+    await waitFor(() => events.subscriberCount === 0, { timeoutMs: 5_000 })
 
     const s2 = await fetch(`${sseHub.url}/api/events`, { headers: { authorization: 'Bearer t' } })
     await s2.body!.getReader().read()
-    assert.equal(events.live, 1)
+    assert.equal(events.subscriberCount, 1)
     const t0 = Date.now()
     await sseHub.close()
     assert.ok(Date.now() - t0 < 5_000)
-    await waitFor(() => events.live === 0, { timeoutMs: 5_000 })
+    await waitFor(() => events.subscriberCount === 0, { timeoutMs: 5_000 })
   } finally { await sseHub.close() }
 })

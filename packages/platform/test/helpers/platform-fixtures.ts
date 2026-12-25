@@ -33,29 +33,18 @@ export function makeRedactionTracker(): { live: Set<string>; addRedaction: (secr
   }
 }
 
-export function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions; calls(): number } {
-  let calls = 0
-  return {
-    options: {
-      assertWritable: () => {
-        if (++calls >= rejectAt) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
-    },
-    calls: () => calls,
-  }
-}
-
-export function guardUntilHostCloses(): { options: PlatformWriteOptions; close(): void; closed(): boolean; checks(): number } {
+export function guardUntilHostCloses(rejectAt = Infinity) {
   let closed = false
   let checks = 0
-  return {
-    options: {
-      assertWritable: () => {
-        checks += 1
-        if (closed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
+  const options: PlatformWriteOptions = {
+    assertWritable: () => {
+      if (++checks >= rejectAt || closed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
     },
+  }
+  return {
+    options,
     close: () => { closed = true },
+    reopen: () => { closed = false },
     closed: () => closed,
     checks: () => checks,
   }

@@ -38,9 +38,10 @@ import { createPluginHostBackendFixture, MemoryDocStore, ScopedSkillService } fr
 import { deferred } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import {
-  TestEventHub,
+  makeEventHub,
   callHubHandler,
   createHttpTestKernel,
+  createMockRoutesKernel,
   makeSummary as summary,
   type CallHubOptions,
 } from './helpers/mock-kernel.js'
@@ -59,7 +60,7 @@ let artifacts: ArtifactService
 let stash: SecretStash
 let pluginHost: PluginHost
 let token: string | undefined
-let hub0: TestEventHub
+const { hub: hub0 } = makeEventHub()
 
 const conversations = new Map<number, ConversationSummary>()
 const submitted: Array<{ id: number; text: string; opts?: Record<string, unknown> }> = []
@@ -76,7 +77,6 @@ let detailFixture: ConversationDetail | undefined
 let entryFixture: ConversationEntry | undefined
 let waitForInputResult: ConversationInputResult | undefined
 let waitForInputError: HelmxError | undefined
-let publicHandlerCalls: Request[] = []
 let privateHandlerCalls: Request[] = []
 
 const requireConv = (id: number): ConversationSummary => {
@@ -189,7 +189,6 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
   })
 }
 
-const makeHandlers = (kernel = makeKernel()) => ({ kernel, handler: createHubHandler(kernel) })
 const call = (handler: (req: Request) => Promise<Response>, method: string, path: string, opts?: Omit<CallHubOptions, 'token'>) =>
   callHubHandler(handler, method, path, { ...opts, token })
 
@@ -198,7 +197,6 @@ beforeAll(async () => {
   auth = new AccountService(dataDir)
   processTokens = new ProcessTokenAuthority(dataDir)
   credentials = new CredentialService(dataDir)
-  hub0 = new TestEventHub()
   profiles = new ProfileService(dataDir, { publish: (type, payload) => hub0.publish(type, payload) })
   skills = new SkillService(dataDir)
   providers = new ProviderService(dataDir)
@@ -229,7 +227,7 @@ beforeAll(async () => {
   await pluginHost.register({
     id: 'builtin:triggers', name: 'triggers',
     definePlugin(ctx: HelmxPluginContext) {
-      ctx.route({ method: 'POST', path: '/webhook/:hookId', public: true, handler: (req) => { publicHandlerCalls.push(req); return Response.json({ got: new URL(req.url).pathname }) } })
+      ctx.route({ method: 'POST', path: '/webhook/:hookId', public: true, handler: (req) => Response.json({ got: new URL(req.url).pathname }) })
       ctx.route({
         method: 'GET', path: '/status',
         handler: (req) => {
@@ -263,7 +261,7 @@ beforeAll(async () => {
   conversations.set(4, { ...summary(4, 'fork 4'), parentConversationId: 2 })
 })
 
-afterAll(async () => { await cleanupDir(dataDir) })
+afterAll(async () => { hub0.close(); await cleanupDir(dataDir) })
 
 // ---------------------------------------------------------------------------
 // Auth boundaries & Bearer token classification
@@ -271,7 +269,7 @@ afterAll(async () => { await cleanupDir(dataDir) })
 
 test('auth lifecycle: pre-setup 401/status, setup, login, weak password, repeat setup 409, and token verification', async (t) => {
   token = undefined
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
   const unauth = await call(handler, 'GET', '/api/conversations', { auth: false })
   assert.equal(unauth.status, 401)
   assert.equal(unauth.body.error.code, 'unauthorized')
@@ -337,7 +335,7 @@ test('prevents cross-site pre-setup hijack (403 origin / 415 content-type) and C
   assert.equal((await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: 'legit-password-123' } })).status, 200)
 
   // Bearer API CORS reflects allowed origin without Access-Control-Allow-Credentials
-  const mainHandler = makeHandlers().handler
+  const mainHandler = createHubHandler(makeKernel())
   for (const origin of ['http://localhost:3201', 'http://192.168.31.26:3201']) {
     const r = await call(mainHandler, 'GET', '/api/conversations', { origin })
     assert.equal(r.headers.get('access-control-allow-origin'), origin)
@@ -392,7 +390,7 @@ test('bearer gate: managed process tokens (plain/scoped/tampered/disposed), user
 // ---------------------------------------------------------------------------
 
 test('conversations CRUD, bulk-delete, model validation, list filters (parent/all/ownedBy/topLevelOnly), and detail/entry routes', async () => {
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
 
   // CRUD + model validation
   const created = await call(handler, 'POST', '/api/conversations', { body: { title: 'test conversation', cwd: '/tmp', tags: ['worker'] } })
@@ -492,7 +490,7 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
 
 test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD bypass', async () => {
   detailFixture = detailOf({ entries: [{ id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(8192) }] }] }] })
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
   const authHdr = { authorization: `Bearer ${token}` }
 
   const res = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}?limit=50`, { headers: { ...authHdr, 'accept-encoding': 'gzip, br', origin: 'http://x' } }))
@@ -524,7 +522,7 @@ test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD b
 })
 
 test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search filters, and path decoding', async () => {
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
 
   // Input + meta + replaceFromEntryId + wait=1
   assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: '你好', whenBusy: 'followUp' } })).status, 202)
@@ -610,7 +608,7 @@ test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search f
 // ---------------------------------------------------------------------------
 
 test('SSE snapshot, incremental events, disconnect cleanup, and 401 unauthenticated', async () => {
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
   assert.equal((await handler(new Request('http://127.0.0.1:3202/api/events'))).status, 401)
   const ctrl = new AbortController()
   const res = await handler(new Request('http://127.0.0.1:3202/api/events', { headers: { authorization: `Bearer ${token}` }, signal: ctrl.signal }))
@@ -620,16 +618,16 @@ test('SSE snapshot, incremental events, disconnect cleanup, and 401 unauthentica
   assert.ok(dec.decode((await reader.read()).value).includes('event: snapshot'))
   hub0.publish('conversation.upsert', { type: 'conversation.upsert', conversation: summary(9, 'event conversation') })
   assert.ok(dec.decode((await reader.read()).value).includes('conversation.upsert'))
-  const before = hub0.listenerCount()
+  const before = hub0.subscriberCount
   ctrl.abort()
   await new Promise((r) => setTimeout(r, 50))
-  assert.equal(hub0.listenerCount(), before - 1)
+  assert.equal(hub0.subscriberCount, before - 1)
 })
 
 test('profiles CRUD, events, missing SYSTEM.md, disabled model 409, in-use 409, skills allowlist, and managedByPlugin protection', async () => {
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
   const profileEvents: Array<{ payload: any }> = []
-  const off = hub0.subscribe((e) => { if (e.type === 'profile.changed') profileEvents.push({ payload: e.payload }) })
+  const off = hub0.subscribe(({ event }) => { if (event.type === 'profile.changed') profileEvents.push({ payload: event }) })
   try {
     const created = await call(handler, 'POST', '/api/profiles', { body: { id: 'researcher', name: 'Researcher', system: '# Researcher' } })
     assert.equal(created.status, 201)
@@ -701,7 +699,7 @@ test('profiles CRUD, events, missing SYSTEM.md, disabled model 409, in-use 409, 
 })
 
 test('providers, credentials, skills, and models endpoints (incl. single-pass redaction, default partial update & refresh)', async () => {
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
 
   // Providers
   const arr = [{ id: 'groq', protocol: 'openai', baseUrl: 'https://api.groq.com/v1', models: ['llama-3.3-70b'], enabled: true }]
@@ -740,24 +738,20 @@ test('providers, credentials, skills, and models endpoints (incl. single-pass re
   ;(redKernel.models as { listModelProviders: unknown }).listModelProviders = () => [{ id: 'p', name: 'leadsynthetic-secret', modelCount: 0, authMethods: [] }]
   assert.equal((await call(createHubHandler(redKernel), 'GET', '/api/models/providers')).body[0].name, 'lead[REDACTED]')
 
-  const defCalls: unknown[] = []
-  const refCalls: unknown[] = []
-  const modKernel = makeKernel()
-  ;(modKernel.models as { setDefaultModel: unknown; refreshModels: unknown }).setDefaultModel = async (...args: unknown[]) => { defCalls.push(args.filter((x, i) => x !== undefined || i < 2)) }
-  ;(modKernel.models as { refreshModels: unknown }).refreshModels = async (o?: unknown) => { refCalls.push(o); return { providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] } }
-  const modH = createHubHandler(modKernel)
-  assert.equal((await call(modH, 'PUT', '/api/models/default', { body: { thinkingLevel: 'high' } })).status, 200)
-  assert.equal((await call(modH, 'PUT', '/api/models/default', { body: { model: '' } })).status, 200)
-  assert.equal((await call(modH, 'PUT', '/api/models/default', { body: { compactionModel: 'faux/compact', compactionThinkingLevel: 'low' } })).status, 200)
+  const modelCalls: Record<string, unknown[]> = {}
+  const modH = createHubHandler(makeKernel({ models: createMockRoutesKernel(modelCalls).models }))
+  for (const body of [{ thinkingLevel: 'high' }, { model: '' }, { compactionModel: 'faux/compact', compactionThinkingLevel: 'low' }]) {
+    assert.equal((await call(modH, 'PUT', '/api/models/default', { body })).status, 200)
+  }
   for (const bad of [{}, { model: null }, { compactionModel: 123 }, { compactionThinkingLevel: false }, { thinkingLevel: 3 }, { other: 'high' }]) {
     assert.equal((await call(modH, 'PUT', '/api/models/default', { body: bad })).status, 400)
   }
-  assert.equal(defCalls.length, 3)
+  assert.equal(modelCalls.setDefaultModel!.length, 3)
 
   for (const opts of [{ raw: '' }, { body: {} }, { body: { provider: 'magpie' } }, { body: { providers: ['magpie', 'radius'], force: false } }]) {
     assert.equal((await call(modH, 'POST', '/api/models/refresh', opts)).status, 200)
   }
-  assert.deepEqual(refCalls, [{}, {}, { providers: ['magpie'] }, { providers: ['magpie', 'radius'], force: false }])
+  assert.deepEqual(modelCalls.refreshModels, [{}, {}, { providers: ['magpie'] }, { providers: ['magpie', 'radius'], force: false }])
   for (const opts of [{ body: { provider: 42 } }, { body: { force: 'yes' } }, { body: { unknown: 1 } }, { raw: '{oops' }]) {
     assert.equal((await call(modH, 'POST', '/api/models/refresh', opts)).status, 400)
   }
@@ -768,7 +762,7 @@ test('providers, credentials, skills, and models endpoints (incl. single-pass re
 // ---------------------------------------------------------------------------
 
 test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/symlink/kind/perm guards', async () => {
-  const { handler } = makeHandlers()
+  const handler = createHubHandler(makeKernel())
   const noteSrc = join(dataDir, 'note.md')
   await writeFile(noteSrc, '# artifact\ncontent')
   const meta = await artifacts.register(ROOT_ID, noteSrc, { name: 'note.md' })
@@ -851,8 +845,8 @@ test('artifacts: list/content, UTF-8 disposition, raw binary, forged metadata/sy
 })
 
 test('real PluginHost routes, manifest, docs, actions (null/undefined/visibility), redaction, productRoutes, and bounds', async () => {
-  const { handler } = makeHandlers()
-  publicHandlerCalls = []; privateHandlerCalls = []
+  const handler = createHubHandler(makeKernel())
+  privateHandlerCalls = []
 
   // Public/private/encoded plugin routes + X-Helmx-Plugin-Route 401 header
   const pub = await call(handler, 'POST', '/api/plugins/builtin:triggers/routes/webhook/hook-1', { auth: false, body: {} })
@@ -970,7 +964,7 @@ it.each([
   { label: 'unsupported method', method: 'PUT', path: '/api/conversations', opts: {}, status: 405, code: undefined },
   { label: 'non-/api prefix', method: 'GET', path: '/favicon.ico', opts: {}, status: 404, code: undefined },
 ])('request bounds & routing errors: $label -> $status', async ({ method, path, opts, status, code }) => {
-  const res = await call(makeHandlers().handler, method, path, opts)
+  const res = await call(createHubHandler(makeKernel()), method, path, opts)
   assert.equal(res.status, status)
   if (code !== undefined) assert.equal(res.body.error.code, code)
 })
@@ -1052,12 +1046,12 @@ test('startHub: real HTTP/SSE/action/setHubUrl, error log redaction, and closeIn
     assert.deepEqual(await act.json(), { echoed: 'real-http' })
     const sse = await fetch(`${hub.url}/api/events`, { headers: { authorization: `Bearer ${token}` } })
     assert.ok(new TextDecoder().decode((await sse.body!.getReader().read()).value).includes('snapshot'))
-    const before = hub0.listenerCount()
+    const before = hub0.subscriberCount
     const t0 = Date.now()
     await hub.close()
     assert.ok(Date.now() - t0 < 5_000)
     await new Promise((r) => setTimeout(r, 50))
-    assert.equal(hub0.listenerCount(), before - 1)
+    assert.equal(hub0.subscriberCount, before - 1)
   } finally {
     await hub.close().catch(() => {})
   }

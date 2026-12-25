@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { HelmxError, NODE_PIPE_FRAME } from '@helmx/protocol'
+import { HelmxError, NODE_PIPE_FRAME, NODE_PIPE_FRAME_HEADER_BYTES, NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES as MAX } from '@helmx/protocol'
 import {
   applyUnsetEnv, createKeyedMutex, decodeWsRawData, encodePipeFrame,
   encodePipeFramesChunked, isValidPipeFrameType, normalizePipeProcessInput,
@@ -12,29 +12,46 @@ const isInvalidErr = (err: unknown) => (err as { code?: string })?.code === 'inv
 
 describe('env-io shared pipe framing, WS raw-data decode, and input validators', () => {
   test('encodes and decodes 5-byte pipe frames across arbitrary 1-byte chunk splits', () => {
-    assert.equal(isValidPipeFrameType(NODE_PIPE_FRAME.STDIN), true)
-    assert.equal(isValidPipeFrameType(0x99), false)
-
-    const combined = Buffer.concat([
-      encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.from('hello')),
-      encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF),
-      encodePipeFrame(NODE_PIPE_FRAME.EXIT, Buffer.from('{"exitCode":0,"signal":null}')),
-    ])
-    const decoder = new PipeFrameDecoder()
-    const decoded = []
-    for (let i = 0; i < combined.length; i += 1) decoded.push(...decoder.push(combined.subarray(i, i + 1)))
-
-    assert.equal(decoder.hasIncompleteFrame(), false)
-    assert.deepEqual(decoded.map((f) => [f.type, f.payload.byteLength]), [
-      [NODE_PIPE_FRAME.STDIN, 5], [NODE_PIPE_FRAME.STDIN_EOF, 0], [NODE_PIPE_FRAME.EXIT, 28],
-    ])
-    assert.equal(decoded[0]!.payload.toString('utf8'), 'hello')
+    const eof = { type: NODE_PIPE_FRAME.STDIN_EOF, payload: Buffer.alloc(0) }
+    const exit = { type: NODE_PIPE_FRAME.EXIT, payload: Buffer.from('{"exitCode":0,"signal":null}') }
+    const inputs = [
+      { type: NODE_PIPE_FRAME.STDIN, payload: Buffer.from('hello 中文\x00world') },
+      eof,
+      { type: NODE_PIPE_FRAME.STDOUT, payload: Buffer.from([0, 1, 0xfe, 0xff]) },
+      { type: NODE_PIPE_FRAME.STDERR, payload: Buffer.from('stderr line\n') },
+      { type: NODE_PIPE_FRAME.KILL, payload: Buffer.from('{"signal":"SIGTERM"}') },
+      exit,
+    ]
+    for (const item of inputs) assert.equal(isValidPipeFrameType(item.type), true)
+    for (const type of [0x7f, 0x99]) assert.equal(isValidPipeFrameType(type), false)
+    const basic = [{ type: NODE_PIPE_FRAME.STDIN, payload: Buffer.from('hello') }, eof, exit]
+    for (const [expected, split] of [[basic, true], [inputs, false]] as const) {
+      const combined = Buffer.concat(expected.map(({ type, payload }) => encodePipeFrame(type, payload)))
+      const size = split ? 1 : combined.length
+      const decoder = new PipeFrameDecoder()
+      const decoded = []
+      for (let i = 0; i < combined.length; i += size) decoded.push(...decoder.push(combined.subarray(i, i + size)))
+      assert.equal(decoder.hasIncompleteFrame(), false)
+      assert.deepEqual(decoded, expected)
+    }
+    assert.deepEqual(encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF), encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF, Buffer.alloc(0)))
   })
 
   test('chunks large buffers and rejects protocol violations with HelmxError code node_pipe_protocol_error', () => {
     assert.deepEqual(encodePipeFramesChunked(NODE_PIPE_FRAME.STDOUT, Buffer.alloc(0), 4), [])
     assert.equal(encodePipeFramesChunked(NODE_PIPE_FRAME.STDOUT, Buffer.alloc(10, 0x61), 4).length, 3)
 
+    const data = Buffer.allocUnsafe(MAX * 2 + 123)
+    for (let i = 0; i < data.length; i++) data[i] = i & 0xff
+    const frames = encodePipeFramesChunked(NODE_PIPE_FRAME.STDOUT, data)
+    assert.deepEqual(frames.map((f) => f.length - NODE_PIPE_FRAME_HEADER_BYTES), [MAX, MAX, 123])
+    assert.deepEqual(Buffer.concat(new PipeFrameDecoder().push(Buffer.concat(frames)).map((f) => f.payload)), data)
+
+    const badHeader = Buffer.from([NODE_PIPE_FRAME.STDOUT, 0, 0, 0, 0])
+    badHeader.writeUInt32BE(MAX + 1, 1)
+    assert.throws(() => new PipeFrameDecoder().push(badHeader), isPipeProtoErr)
+    assert.throws(() => encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.alloc(MAX + 1)), isPipeProtoErr)
+    assert.throws(() => encodePipeFrame(0x09 as never, Buffer.alloc(0)), isPipeProtoErr)
     assert.throws(() => encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF, Buffer.from('x')), isPipeProtoErr)
     assert.throws(() => encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.alloc(5), 4), isPipeProtoErr)
 

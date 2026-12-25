@@ -23,11 +23,10 @@ import {
   SkillService,
   SYSTEM_DEFAULT,
   TemplateService,
-  type NodeTokenConfigPort,
   type PlatformWriteOptions,
 } from '../src/index.js'
 import { bootstrapCleanupError } from '../src/profile-service.js'
-import { captureError, guardRejectingOnCall, guardUntilHostCloses, holdFileLocks, isHelmx, makeRedactionTracker } from './helpers/platform-fixtures.js'
+import { captureError, guardUntilHostCloses, holdFileLocks, isHelmx, makeRedactionTracker } from './helpers/platform-fixtures.js'
 
 const isRuntimeClosed = isHelmx('runtime_closed', 503)
 const sha256hex = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex')
@@ -182,12 +181,13 @@ test('queued-write & file-lock races: host closing while queued/waiting vetoes w
   const d2 = useTempDir(t, 'helmx-platform-nt-race-')
   const g2 = guardUntilHostCloses()
   const cfgFile = new JsonConfigFile(join(d2, 'config.json'))
-  const entered = deferred<void>()
-  const cfgPort: NodeTokenConfigPort = { get: () => cfgFile.get(), updateBy: (m, o) => { entered.resolve(); return cfgFile.updateBy(m, o) } }
   const { live, addRedaction } = makeRedactionTracker()
-  const tokens = new NodeTokenService(cfgPort, { addRedaction }, g2.options)
+  const tokens = new NodeTokenService(cfgFile, { addRedaction }, g2.options)
   const seeded = await tokens.issueToken('seeded-node', (x) => x)
   const lock = await holdFileLocks(join(d2, 'config.json'))
+  const entered = deferred()
+  const update = cfgFile.updateBy.bind(cfgFile)
+  cfgFile.updateBy = (...args) => { entered.resolve(); return update(...args) }
   const pLock = captureError(tokens.issueToken('late-node', () => new Error('must not run')))
   await entered.promise
   g2.close()
@@ -213,42 +213,42 @@ test('queued-write & file-lock races: host closing while queued/waiting vetoes w
   for (const o of pQ) assert.ok(isRuntimeClosed(await o))
   assert.deepEqual(await snapshotFiles(d2q), before2q)
 
-  // 3. Credentials / Profile ensureDefault / Profile updateSystem file-lock races
-  const d3 = useTempDir(t, 'helmx-platform-lock-race-')
-  const locks3 = await holdFileLocks(join(d3, 'credentials.json'), join(d3, 'profiles', 'assistant', 'profile.json'))
-  const g3 = guardUntilHostCloses()
-  const creds3 = new CredentialService(d3, g3.options)
-  const profs3 = new ProfileService(d3, undefined, g3.options)
-  const outs3 = [creds3.set('gw', 'sk-gw'), creds3.setPluginSecret('test:plugin', 'k', 'v'), profs3.ensureDefault()].map((p, i) => captureError(p, `w${i}`))
-  g3.close()
-  await locks3.release()
-  for (const o of outs3) assert.ok(isRuntimeClosed(await o))
-  assert.deepEqual(await snapshotFiles(d3), {})
+  // Start all writes under the lock, then close the host before letting them proceed.
+  async function closeWhileLocked(dir: string, paths: string[], start: (options: PlatformWriteOptions) => Promise<unknown>[]) {
+    const before = await snapshotFiles(dir)
+    const locks = await holdFileLocks(...paths.map((path) => join(dir, path)))
+    const guard = guardUntilHostCloses()
+    const writes = start(guard.options).map((p, i) => captureError(p, `w${i}`))
+    guard.close()
+    await locks.release()
+    for (const result of writes) assert.ok(isRuntimeClosed(await result))
+    assert.deepEqual(await snapshotFiles(dir), before)
+    return guard.checks()
+  }
 
-  const d4 = useTempDir(t, 'helmx-platform-sys-race-')
-  await new ProfileService(d4).save({ id: 'writer', name: 'Writer' })
-  const before4 = await snapshotFiles(d4)
-  const lock4 = await holdFileLocks(join(d4, 'profiles', 'writer', 'SYSTEM.md'))
-  const g4 = guardUntilHostCloses()
-  const p4 = captureError(new ProfileService(d4, undefined, g4.options).updateSystem('writer', 'late'))
-  g4.close()
-  await lock4.release()
-  assert.ok(isRuntimeClosed(await p4))
-  assert.deepEqual(await snapshotFiles(d4), before4)
+  const shared = useTempDir(t, 'helmx-platform-lock-race-')
+  await closeWhileLocked(shared, ['credentials.json', 'profiles/assistant/profile.json'], (options) => {
+    const creds = new CredentialService(shared, options)
+    return [creds.set('gw', 'sk-gw'), creds.setPluginSecret('test:plugin', 'k', 'v'), new ProfileService(shared, undefined, options).ensureDefault()]
+  })
+  assert.deepEqual(await snapshotFiles(shared), {})
 
-  // 4. Per-skill file-lock race
-  const d5 = useTempDir(t, 'helmx-platform-skill-race-')
-  await new SkillService(d5).saveCustomSkill('racy', { skillMd: '---\nname: racy\n---\nbefore\n', references: { 'references/keep.md': '# k\n' } })
-  const before5 = await snapshotFiles(d5)
-  const lock5 = await holdFileLocks(join(d5, 'skills', 'racy'))
-  const g5 = guardUntilHostCloses()
-  const s5 = new SkillService(d5, [], g5.options)
-  const outs5 = [captureError(s5.saveCustomSkill('racy', { skillMd: '---\nname: r\n---\nafter\n', references: { 'references/l.md': '# l\n' } })), captureError(s5.deleteCustomSkill('racy'))]
-  g5.close()
-  await lock5.release()
-  for (const o of outs5) assert.ok(isRuntimeClosed(await o))
-  assert.equal(g5.checks(), 5)
-  assert.deepEqual(await snapshotFiles(d5), before5)
+  const profiles = useTempDir(t, 'helmx-platform-sys-race-')
+  await new ProfileService(profiles).save({ id: 'writer', name: 'Writer' })
+  await closeWhileLocked(profiles, ['profiles/writer/SYSTEM.md'], (options) => [
+    new ProfileService(profiles, undefined, options).updateSystem('writer', 'late'),
+  ])
+
+  const skills = useTempDir(t, 'helmx-platform-skill-race-')
+  await new SkillService(skills).saveCustomSkill('racy', { skillMd: '---\nname: racy\n---\nbefore\n', references: { 'references/keep.md': '# k\n' } })
+  const checks = await closeWhileLocked(skills, ['skills/racy'], (options) => {
+    const service = new SkillService(skills, [], options)
+    return [
+      service.saveCustomSkill('racy', { skillMd: '---\nname: r\n---\nafter\n', references: { 'references/l.md': '# l\n' } }),
+      service.deleteCustomSkill('racy'),
+    ]
+  })
+  assert.equal(checks, 5)
 })
 
 test('final-write guard: every persist path re-checks live guard right before atomic write/removal', async (t) => {
@@ -264,11 +264,9 @@ test('final-write guard: every persist path re-checks live guard right before at
 
   const nodeTokens = (o: PlatformWriteOptions) => new NodeTokenService(new JsonConfigFile(join(dataDir, 'config.json')), { addRedaction: () => () => {} }, o)
   const expectFinal = async (label: string, rejectAt: number, op: (o: PlatformWriteOptions) => Promise<unknown>) => {
-    const g = guardRejectingOnCall(rejectAt)
-    const before = await snapshotFiles(dataDir)
-    assert.ok(isRuntimeClosed(await captureError(op(g.options), label)), label)
-    assert.equal(g.calls(), rejectAt, label)
-    assert.deepEqual(await snapshotFiles(dataDir), before, label)
+    const g = guardUntilHostCloses(rejectAt)
+    await assertRejectedWriteLeavesDirUnchanged(dataDir, () => op(g.options), isRuntimeClosed, label)
+    assert.equal(g.checks(), rejectAt, label)
   }
 
   await expectFinal('providers.save', 3, (o) => new ProviderService(dataDir, o).save([{ ...GATEWAY, label: 'late' }]))
@@ -325,7 +323,7 @@ test('ensureDefault: concurrent bootstrap, pre-commit/second-file/fatal/prior-SY
 
   // 3. Second-file window (call #4): 503 rollback, fatal error propagation, and prior SYSTEM.md preservation
   const d3 = useTempDir(t, 'helmx-platform-ed-win-')
-  await assert.rejects(() => new ProfileService(d3, undefined, guardRejectingOnCall(4).options).ensureDefault(), isRuntimeClosed)
+  await assert.rejects(() => new ProfileService(d3, undefined, guardUntilHostCloses(4).options).ensureDefault(), isRuntimeClosed)
   assert.deepEqual(await snapshotFiles(d3), {})
   assert.equal((await new ProfileService(d3).ensureDefault()).id, 'assistant')
 
@@ -341,7 +339,7 @@ test('ensureDefault: concurrent bootstrap, pre-commit/second-file/fatal/prior-SY
   await mkdir(dirname(sys5), { recursive: true })
   await writeFile(sys5, 'prior system\n')
   const before5 = await snapshotFiles(d5)
-  await assert.rejects(() => new ProfileService(d5, undefined, guardRejectingOnCall(4).options).ensureDefault(), isRuntimeClosed)
+  await assert.rejects(() => new ProfileService(d5, undefined, guardUntilHostCloses(4).options).ensureDefault(), isRuntimeClosed)
   assert.deepEqual(await snapshotFiles(d5), before5)
 
   // 4. Stage cleanup failure reported + bootstrapCleanupError formatting + second rename commit failure rollback

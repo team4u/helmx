@@ -6,24 +6,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { brotliCompressSync, deflateSync, gunzipSync, gzipSync } from 'node:zlib'
-import { type PluginDefinition } from '@helmx/protocol'
 import { PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/index.js'
 import { SecretStash } from '@helmx/kernel'
 import { deferred } from '@helmx/test-kit'
 import { createPluginHostHarness, isHelmxErr } from './helpers/mock-kernel.js'
 
 const enc = new TextEncoder()
-const makeRouteHarness = (
-  t: { onTestFinished: (fn: () => void | Promise<void>) => void },
-  plugins: PluginDefinition[],
-  stash: SecretStash | undefined = new SecretStash(),
-) => createPluginHostHarness(t, plugins, { prefix: 'helmx-routes-upgrade-', stash: stash ?? null })
-
 const routePrefix = (id: string) => `/api/plugins/${encodeURIComponent(id)}/routes`
 
 test('HTTP Action handlers receive the user request signal without a conversation envelope', async (t) => {
   const started = deferred<AbortSignal | undefined>()
-  const env = await makeRouteHarness(t, [{
+  const env = await createPluginHostHarness(t, [{
     id: 'ext:abort',
     definePlugin(ctx) {
       ctx.action({
@@ -76,7 +69,7 @@ function hugeJsonStream(secret: string, splitAt: number, fillerChunk: string, co
 }
 
 test('ctx.route: PATCH/HEAD, decoded :param, static-before-param precedence, 1-arg handlers, and collision rejection', async (t) => {
-  const env = await makeRouteHarness(t, [{
+  const env = await createPluginHostHarness(t, [{
     id: 'ext:items',
     definePlugin(ctx) {
       ctx.route({ method: 'GET', path: '/items/:id', handler: (_req, { params }) => Response.json({ kind: 'param', params }) })
@@ -152,7 +145,7 @@ test('ctx.route: redacts text/*, +json, SSE across chunks while passing binary u
   let sseController: ReadableStreamDefaultController<Uint8Array> | undefined
   let sseCancelled = false
 
-  const env = await makeRouteHarness(t, [{
+  const env = await createPluginHostHarness(t, [{
     id: 'ext:redact',
     definePlugin(ctx) {
       ctx.route({ method: 'GET', path: '/text', handler: () => new Response(`plain leak: ${secretA}`, { status: 201, headers: { 'content-type': 'text/plain; charset=utf-8', 'x-custom': 'keep-me', 'content-length': '999' } }) })
@@ -176,7 +169,7 @@ test('ctx.route: redacts text/*, +json, SSE across chunks while passing binary u
         },
       })
     },
-  }], stash)
+  }], { stash })
 
   const prefix = routePrefix('ext:redact')
   // Buffered text/+json/empty release liveTasks immediately & redact properly
@@ -243,15 +236,16 @@ test('ctx.route: streaming text/ndjson and >4 MiB JSON stream without buffering 
   const prefixChunkCount = Math.ceil((PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES + chunkPayloadSize) / chunkPayloadSize)
   const fillerChunk = 'a'.repeat(chunkPayloadSize)
 
-  for (const withStash of [true, false]) {
+  // Exercise configured and empty stashes as well as a host without one.
+  for (const mode of ['configured', 'empty', 'absent']) {
     const secret = 'sk-stream-boundary-secret-0000000000000000000000000000000000999'
-    const stash = withStash ? new SecretStash() : undefined
-    stash?.addRedaction(secret)
+    const stash = mode === 'absent' ? null : new SecretStash()
+    if (mode === 'configured') stash!.addRedaction(secret)
     const textGate = deferred<void>()
     const ndjsonGate = deferred<void>()
     const hugeGate = deferred<void>()
 
-    const env = await makeRouteHarness(t, [{
+    const env = await createPluginHostHarness(t, [{
       id: 'ext:streams',
       definePlugin(ctx) {
         ctx.route({ method: 'GET', path: '/text-stream', handler: () => new Response(gatedStream(`chunk1:${secret.slice(0, 12)}`, `${secret.slice(12)}:chunk2`, textGate.promise), { headers: { 'content-type': 'text/plain; charset=utf-8' } }) })
@@ -260,11 +254,11 @@ test('ctx.route: streaming text/ndjson and >4 MiB JSON stream without buffering 
         ctx.route({ method: 'GET', path: '/medium-json', handler: () => Response.json({ pad: 'm'.repeat(4096), ok: true }) })
         ctx.route({ method: 'GET', path: '/tiny-json', handler: () => Response.json({ ok: true }) })
       },
-    }], stash)
+    }], { stash })
     const prefix = routePrefix('ext:streams')
 
     try {
-      if (withStash) {
+      if (mode === 'configured') {
         const textRes = await env.req(`${prefix}/text-stream`)
         assert.equal(env.host.activeTaskCount('ext:streams'), 1)
         textGate.resolve()
@@ -288,7 +282,7 @@ test('ctx.route: streaming text/ndjson and >4 MiB JSON stream without buffering 
       hugeGate.resolve()
       const parsed = JSON.parse(await hugeRes.text()) as { head: string; pad: string; mid: string; tail: string; end: boolean }
       assert.equal(parsed.pad.length, prefixChunkCount * chunkPayloadSize)
-      const expectSecret = withStash ? '[REDACTED]' : secret
+      const expectSecret = mode === 'configured' ? '[REDACTED]' : secret
       assert.deepEqual([parsed.head, parsed.mid, parsed.tail, parsed.end], [expectSecret, expectSecret, expectSecret, true])
       assert.equal(env.host.activeTaskCount('ext:streams'), 0)
 
@@ -313,7 +307,7 @@ test('A6-HTTP pre-compressed plugin responses: gzip/deflate/br decompress & reda
   const secret = 'sk-PRECOMPRESSED-SECRET-999'
   stash.addRedaction(secret)
 
-  const env = await makeRouteHarness(t, [{
+  const env = await createPluginHostHarness(t, [{
     id: 'ext:precomp',
     definePlugin(ctx) {
       const specs: Array<[string, BodyInit, string, string]> = [
@@ -328,7 +322,7 @@ test('A6-HTTP pre-compressed plugin responses: gzip/deflate/br decompress & reda
         ctx.route({ method: 'GET', path, handler: () => new Response(body, { headers: { 'content-type': ct, 'content-encoding': ce } }) })
       }
     },
-  }], stash)
+  }], { stash })
 
   const prefix = routePrefix('ext:precomp')
   const gz = await env.req(`${prefix}/gzip-json`)

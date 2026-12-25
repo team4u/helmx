@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { test } from 'vitest'
 import {
-  HelmxError, NODE_PIPE_FRAME, NODE_PIPE_FRAME_HEADER_BYTES, NODE_PIPE_HELLO_MAX_BYTES,
-  NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES, type NodePipeOpenInput,
+  HelmxError, NODE_PIPE_HELLO_MAX_BYTES, type NodePipeOpenInput,
 } from '@helmx/protocol'
+import * as io from '@helmx/env-io'
 import { deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
@@ -253,7 +253,7 @@ test('remote @helmx/node end-to-end: stdio, unsetEnv, >1 MiB backpressure, detac
   assert.deepEqual(testRegistryOf(hub.fabric).debugPipeCounts(), { pending: 0, active: 0, blocking: 0 })
 })
 
-test('StreamTable, createRemotePipeHandle listener-detach safety, and pipe framing roundtrip/chunking/rejections', async () => {
+test('StreamTable, createRemotePipeHandle listener-detach safety, and shared pipe framing exports', async () => {
   const { StreamTable } = await import('../src/stream-table.js')
   const table = new StreamTable()
   const [streamA, streamB] = [new PassThrough(), new PassThrough()]
@@ -293,33 +293,9 @@ test('StreamTable, createRemotePipeHandle listener-detach safety, and pipe frami
     assert.equal(sawUncaught, undefined); assert.equal(stdinErrors.length, 1); assert.ok(isHelmx('node_pipe_closed')(stdinErrors[0])); assert.equal(sawCleanEnd, false)
   } finally { process.off('uncaughtException', onUncaught) }
 
-  const inputs = [
-    { type: NODE_PIPE_FRAME.STDIN, payload: Buffer.from('hello 中文\x00world', 'utf8') },
-    { type: NODE_PIPE_FRAME.STDIN_EOF, payload: Buffer.alloc(0) },
-    { type: NODE_PIPE_FRAME.STDOUT, payload: Buffer.from([0x00, 0x01, 0xfe, 0xff]) },
-    { type: NODE_PIPE_FRAME.STDERR, payload: Buffer.from('stderr line\n', 'utf8') },
-    { type: NODE_PIPE_FRAME.KILL, payload: Buffer.from(JSON.stringify({ signal: 'SIGTERM' }), 'utf8') },
-    { type: NODE_PIPE_FRAME.EXIT, payload: Buffer.from(JSON.stringify({ exitCode: 0, signal: null }), 'utf8') },
-  ] as const
-  for (const item of inputs) assert.equal(isValidPipeFrameType(item.type), true)
-  assert.equal(isValidPipeFrameType(0x7f), false)
-  const decoder = new PipeFrameDecoder()
-  const decoded = decoder.push(Buffer.concat(inputs.map((i) => encodePipeFrame(i.type, i.payload))))
-  assert.equal(decoder.hasIncompleteFrame(), false)
-  assert.deepEqual(decoded.map((f) => ({ type: f.type, payload: f.payload })), inputs.map((i) => ({ type: i.type, payload: i.payload })))
-
-  const data = Buffer.allocUnsafe(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES * 2 + 123)
-  for (let i = 0; i < data.length; i++) data[i] = i & 0xff
-  const frames = encodePipeFramesChunked(NODE_PIPE_FRAME.STDOUT, data)
-  assert.equal(frames.length, 3); assert.equal(frames[0]!.length, NODE_PIPE_FRAME_HEADER_BYTES + NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES); assert.equal(frames[2]!.length, NODE_PIPE_FRAME_HEADER_BYTES + 123)
-  assert.deepEqual(Buffer.concat(new PipeFrameDecoder().push(Buffer.concat(frames)).map((f) => f.payload)), data)
-
-  const badHeader = Buffer.from([NODE_PIPE_FRAME.STDOUT, 0, 0, 0, 0])
-  badHeader.writeUInt32BE(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES + 1, 1)
-  for (const fn of [
-    () => encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.alloc(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES + 1)),
-    () => encodePipeFrame(0x09 as never, Buffer.alloc(0)),
-    () => encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF, Buffer.from('x')),
-    () => new PipeFrameDecoder().push(badHeader),
-  ]) assert.throws(fn, isHelmx('node_pipe_protocol_error'))
+  // Framing behavior is tested in env-io. Lock the public exports to those exact implementations.
+  assert.equal(PipeFrameDecoder, io.PipeFrameDecoder)
+  assert.equal(encodePipeFrame, io.encodePipeFrame)
+  assert.equal(encodePipeFramesChunked, io.encodePipeFramesChunked)
+  assert.equal(isValidPipeFrameType, io.isValidPipeFrameType)
 })

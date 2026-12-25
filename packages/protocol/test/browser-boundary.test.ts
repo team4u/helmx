@@ -9,7 +9,7 @@ import * as rootExports from '../src/index.js'
 import {
   KNOWN_PLUGIN_UI_SURFACES, formatShortcutDisplay, isApplePlatform, isReservedPluginCommandShortcut,
   matchesPluginCommandShortcut, parsePluginCommandShortcut, parsePluginUiContribution, pluginShortcutConflictKey,
-  type KnownPluginUiContribution, type PluginUiContribution,
+  type KnownPluginUiContribution,
 } from '../src/browser.js'
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -90,77 +90,53 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
     assert.deepEqual([narrowed.pluginId, narrowed.surface, narrowed.spec.id], ['demo:plugin', surface, `spec-${surface}`])
   }
 
-  const invalidCases: Array<[string, PluginUiContribution]> = [
-    ['unknown surface', { pluginId: 'demo:plugin', surface: 'unknown.surface', spec: { id: 'x' } }],
-    ['empty surface', { pluginId: 'demo:plugin', surface: '', spec: { id: 'x' } }],
-    ['prototype-pollution surface', { pluginId: 'demo:plugin', surface: '__proto__', spec: { id: 'x' } }],
-    ['legacy command surface', { pluginId: 'demo:plugin', surface: 'command', spec: { id: 'legacy', title: 'Toggle' } }],
-    ['null spec', { pluginId: 'demo:plugin', surface: 'screen', spec: null }],
-    ['undefined spec', { pluginId: 'demo:plugin', surface: 'screen', spec: undefined }],
-    ['array spec', { pluginId: 'demo:plugin', surface: 'screen', spec: [] }],
-    ['primitive spec', { pluginId: 'demo:plugin', surface: 'screen', spec: 'bad' }],
-  ]
-  for (const [label, value] of invalidCases) {
-    assert.equal(parsePluginUiContribution(value), undefined, `${label} must return undefined`)
+  for (const surface of ['unknown.surface', '', '__proto__']) {
+    assert.equal(parseUi(surface, { id: 'x' }), undefined, `invalid surface ${surface}`)
   }
+  assert.equal(parseUi('command', { id: 'legacy', title: 'Toggle' }), undefined)
+  for (const spec of [null, undefined, [], 'bad']) assert.equal(parseUi('screen', spec), undefined)
 
+  const command = (spec: unknown) => {
+    const parsed = parseUi('commandPalette', spec)
+    assert.ok(parsed?.surface === 'commandPalette')
+    return parsed.spec
+  }
   for (const [spec, expected] of [
     [{ id: 'c1', title: 'Toggle', shortcut: 'Ctrl+.' }, 'Ctrl+.'],
     [{ id: 'c2', title: 'Toggle', shortcut: '  Ctrl+.  ' }, 'Ctrl+.'],
     [{ id: 'c3', title: 'Toggle', shortcut: 'mod+shift+p' }, 'Mod+Shift+P'],
     [{ id: 'c4-bare', title: 'New Note', shortcut: 'n', screenIds: ['library'] }, 'N'],
   ] as const) {
-    const parsed = parseUi('commandPalette', spec)
-    assert.ok(parsed !== undefined && parsed.surface === 'commandPalette')
-    assert.equal(parsed.spec.shortcut, expected)
+    assert.equal(command(spec).shortcut, expected)
   }
-
-  for (const badShortcut of ['', '   ', 'A'.repeat(32), 'Ctrl+K', 'Mod+K', 'Mod+G', 'Ctrl+G', 'N', 'Shift+A', 'A'.repeat(33), 42, null, undefined]) {
-    const stripped = parseUi('commandPalette', { id: 'c4', title: 'Toggle', shortcut: badShortcut })
-    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
-    assert.equal(stripped.spec.shortcut, undefined)
-    assert.equal(Object.hasOwn(stripped.spec, 'shortcut'), false)
-  }
-  for (const badBare of ['/', 'Escape', 'Enter', 'Space', 'Tab', '0', '.']) {
-    const stripped = parseUi('commandPalette', { id: 'c4-bad-bare', title: 'Bad Bare', shortcut: badBare, screenIds: ['library'] })
-    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
-    assert.equal(Object.hasOwn(stripped.spec, 'shortcut'), false)
-  }
-  const emptyScreens = parseUi('commandPalette', { id: 'c4-empty-screens', title: 'Bad Scope', shortcut: 'N', screenIds: [] })
-  assert.ok(emptyScreens !== undefined && emptyScreens.surface === 'commandPalette')
-  assert.equal(Object.hasOwn(emptyScreens.spec, 'screenIds'), false)
-  assert.equal(Object.hasOwn(emptyScreens.spec, 'shortcut'), false)
-
   for (const [target, expected] of [
     ['  screen:demo:plugin/main?create=1  ', 'screen:demo:plugin/main?create=1'],
     ['a'.repeat(512), 'a'.repeat(512)],
-  ] as const) {
-    const parsed = parseUi('commandPalette', { id: 'c5', title: 'Open', target })
-    assert.ok(parsed !== undefined && parsed.surface === 'commandPalette')
-    assert.equal(parsed.spec.target, expected)
-  }
-  for (const badTarget of ['', '   ', 'a\nb', 'a'.repeat(513), 42, null, undefined]) {
-    const stripped = parseUi('commandPalette', { id: 'c7', title: 'Open', target: badTarget })
-    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
-    assert.equal(stripped.spec.target, undefined)
-    assert.equal(Object.hasOwn(stripped.spec, 'target'), false)
-  }
+  ] as const) assert.equal(command({ id: 'c5', title: 'Open', target }).target, expected)
 
-  const scopedCmd = parseUi('commandPalette', {
+  const scoped = command({
     id: 'c8', title: 'Scoped', target: 'screen:demo:plugin/main',
     surfaces: ['screen', 'conversation'], screenIds: ['main', 'editor'],
   })
-  assert.ok(scopedCmd !== undefined && scopedCmd.surface === 'commandPalette')
-  assert.deepEqual(scopedCmd.spec.surfaces, ['screen', 'conversation'])
-  assert.deepEqual(scopedCmd.spec.screenIds, ['main', 'editor'])
-  for (const badSurfaces of [[], ['unknown'], ['screen', 'screen'], 'screen', [42]]) {
-    const stripped = parseUi('commandPalette', { id: 'c9', title: 'Bad surfaces', surfaces: badSurfaces })
-    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette' && !Object.hasOwn(stripped.spec, 'surfaces'))
+  assert.deepEqual(scoped.surfaces, ['screen', 'conversation'])
+  assert.deepEqual(scoped.screenIds, ['main', 'editor'])
+
+  for (const [field, base, invalid] of [
+    ['shortcut', { id: 'c4', title: 'Toggle' }, ['', '   ', 'A'.repeat(32), 'Ctrl+K', 'Mod+K', 'Mod+G', 'Ctrl+G', 'N', 'Shift+A', 'A'.repeat(33), 42, null, undefined]],
+    ['shortcut', { id: 'c4-bad-bare', title: 'Bad Bare', screenIds: ['library'] }, ['/', 'Escape', 'Enter', 'Space', 'Tab', '0', '.']],
+    ['target', { id: 'c7', title: 'Open' }, ['', '   ', 'a\nb', 'a'.repeat(513), 42, null, undefined]],
+    ['surfaces', { id: 'c9', title: 'Bad surfaces' }, [[], ['unknown'], ['screen', 'screen'], 'screen', [42]]],
+    ['screenIds', { id: 'c10', title: 'Bad screenIds' }, [[], [''], [' padded'], ['main', 'main'], ['a\nb'], 'main']],
+  ] as const) {
+    for (const value of invalid) {
+      const stripped = command({ ...base, [field]: value })
+      assert.equal(stripped[field], undefined, `${field}=${JSON.stringify(value)}`)
+      assert.equal(Object.hasOwn(stripped, field), false, field)
+    }
   }
-  for (const badScreenIds of [[], [''], [' padded'], ['main', 'main'], ['a\nb'], 'main']) {
-    const stripped = parseUi('commandPalette', { id: 'c10', title: 'Bad screenIds', screenIds: badScreenIds })
-    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette' && !Object.hasOwn(stripped.spec, 'screenIds'))
-  }
+  const emptyScreens = command({ id: 'c4-empty-screens', title: 'Bad Scope', shortcut: 'N', screenIds: [] })
+  assert.equal(Object.hasOwn(emptyScreens, 'screenIds'), false)
+  assert.equal(Object.hasOwn(emptyScreens, 'shortcut'), false)
 
   const validPurpose = parseUi('workbench.panel', { id: 'diff-panel', label: 'Diff', purpose: 'workspace-changes' })
   assert.ok(validPurpose !== undefined && validPurpose.surface === 'workbench.panel' && validPurpose.spec.purpose === 'workspace-changes')

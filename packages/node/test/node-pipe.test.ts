@@ -5,7 +5,7 @@ import { PassThrough, type Duplex } from 'node:stream';
 import { test } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { NODE_PIPE_FRAME } from '@helmx/protocol';
-import { waitFor } from '@helmx/test-kit';
+import { deferred, waitFor } from '@helmx/test-kit';
 import { useTempDir } from '@helmx/test-kit/node';
 import { createDaemonConnectionManager, type HubSideFunctions } from '../src/daemon/connection.js';
 import { decodeWsRawData } from '../src/daemon/env-rpc-shared.js';
@@ -20,20 +20,32 @@ import {
   startWsServer,
 } from './helpers/node-cli-helpers.js';
 
+function collectPipe(stream: Duplex) {
+  const decoder = new NodePipeFrameDecoder();
+  const stdout: Buffer[] = [];
+  const exit = deferred<{ exitCode: number | null; signal: string | null }>();
+  stream.on('data', (chunk: Buffer) => {
+    for (const frame of decoder.push(chunk)) {
+      if (frame.type === NODE_PIPE_FRAME.STDOUT) stdout.push(frame.payload);
+      if (frame.type === NODE_PIPE_FRAME.EXIT) exit.resolve(JSON.parse(frame.payload.toString('utf8')));
+    }
+  });
+  return { text: () => Buffer.concat(stdout).toString('utf8'), exit: exit.promise };
+}
+
 test('nodePipeOpen validates parameters strictly and never spawns child on handshake failure', async (t) => {
   const { dir, server } = openEnvRpcServer(t, 'helmx-node-pipe-val-', { openPipeStream: async () => new PassThrough() });
-  for (const bad of [
-    {}, { pipeId: '', command: 'echo', cwd: dir }, { pipeId: 'x'.repeat(129), command: 'echo', cwd: dir },
-    { pipeId: 'p1', command: '', cwd: dir }, { pipeId: 'p1', command: 'echo\u0000bad', cwd: dir },
-    { pipeId: 'p1', command: 'echo', cwd: '' }, { pipeId: 'p1', command: 'echo', cwd: dir, args: ['ok', 42] },
-    { pipeId: 'p1', command: 'echo', cwd: dir, args: ['a\u0000b'] }, { pipeId: 'p1', command: 'echo', cwd: dir, env: { 'A=B': '1' } },
-    { pipeId: 'p1', command: 'echo', cwd: dir, env: { K: 'v\u0000' } }, { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: 'TMUX' },
-    { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: ['TMUX', 'A=B'] }, { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: ['*'] },
-    { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: [42] },
-    { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: Array.from({ length: 65 }, (_, i) => `K${i}`) },
-    { pipeId: 'p1', command: 'echo', cwd: dir, detached: 'yes' }, { pipeId: 'p1', command: 'echo', cwd: dir, detachable: 1 },
-    { pipeId: 'p1', command: 'echo', cwd: dir, timeoutMs: -5 }, { pipeId: 'p1', command: 'echo', cwd: dir, extra: true },
-  ]) assertRpcErr(await server.nodePipeOpen(bad as never), 'invalid', undefined, JSON.stringify(bad));
+  const valid = { pipeId: 'p1', command: 'echo', cwd: dir };
+  const invalid = [
+    { pipeId: '' }, { pipeId: 'x'.repeat(129) }, { command: '' }, { command: 'echo\u0000bad' }, { cwd: '' },
+    { args: ['ok', 42] }, { args: ['a\u0000b'] }, { env: { 'A=B': '1' } }, { env: { K: 'v\u0000' } },
+    { unsetEnv: 'TMUX' }, { unsetEnv: ['TMUX', 'A=B'] }, { unsetEnv: ['*'] }, { unsetEnv: [42] },
+    { unsetEnv: Array.from({ length: 65 }, (_, i) => `K${i}`) },
+    { detached: 'yes' }, { detachable: 1 }, { timeoutMs: -5 }, { extra: true },
+  ];
+  for (const bad of [{}, ...invalid.map((patch) => ({ ...valid, ...patch }))]) {
+    assertRpcErr(await server.nodePipeOpen(bad as never), 'invalid', undefined, JSON.stringify(bad));
+  }
   assert.deepEqual([server.getActivePipeCount(), server.getBlockingPipeCount()], [0, 0]);
 
   const { dir: dir2, server: srv2 } = openEnvRpcServer(t, 'helmx-node-pipe-no-orphan-', {
@@ -69,19 +81,10 @@ test('nodePipeOpen applies unsetEnv to inherited baseline before shellEnv and in
   });
   assert.equal(res.ok, true);
 
-  const decoder = new NodePipeFrameDecoder();
-  const stdout: Buffer[] = [];
-  const exited = new Promise<void>((resolve) => {
-    hubSide.on('data', (chunk: Buffer) => {
-      for (const f of decoder.push(chunk)) {
-        if (f.type === NODE_PIPE_FRAME.STDOUT) stdout.push(f.payload);
-        if (f.type === NODE_PIPE_FRAME.EXIT) resolve();
-      }
-    });
-  });
+  const pipe = collectPipe(hubSide);
   hubSide.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF));
-  await exited;
-  assert.deepEqual(JSON.parse(Buffer.concat(stdout).toString('utf8')), {
+  await pipe.exit;
+  assert.deepEqual(JSON.parse(pipe.text()), {
     host: null, glob: null, overlay: 'explicit-input', shellEnv: 'daemon-shellenv', hub: 'http://hub.test',
   });
 });
@@ -97,20 +100,16 @@ test('openNodePipeStream hello handshake: ok, error frame, and retired generatio
     });
   });
 
-  const stream = await openNodePipeStream({ pipeWsUrl: wsUrl, nodeId: 'n1', token: 'n1:tok', pipeId: 'pipe-1', isGenerationActive: () => true });
+  const open = (pipeId: string, active = true) =>
+    openNodePipeStream({ pipeWsUrl: wsUrl, nodeId: 'n1', token: 'n1:tok', pipeId, isGenerationActive: () => active });
+  const stream = await open('pipe-1');
   assert.deepEqual(seenHello, { pipeId: 'pipe-1', nodeId: 'n1', token: 'n1:tok' });
   stream.destroy();
 
   mode = 'reject';
-  await assert.rejects(
-    openNodePipeStream({ pipeWsUrl: wsUrl, nodeId: 'n1', token: 'n1:tok', pipeId: 'pipe-2', isGenerationActive: () => true }),
-    (e: unknown) => (e as { code?: string })?.code === 'permission_denied',
-  );
+  await assert.rejects(open('pipe-2'), { code: 'permission_denied' });
   mode = 'ok';
-  await assert.rejects(
-    openNodePipeStream({ pipeWsUrl: wsUrl, nodeId: 'n1', token: 'n1:tok', pipeId: 'pipe-3', isGenerationActive: () => false }),
-    (e: unknown) => (e as { code?: string })?.code === 'aborted',
-  );
+  await assert.rejects(open('pipe-3', false), { code: 'aborted' });
 });
 
 test('draining tears down detachable pipes, excludes them from blocking count, keeps blocking pipes alive, and recovers', async (t) => {
@@ -136,21 +135,13 @@ test('draining tears down detachable pipes, excludes them from blocking count, k
   await waitFor(() => server.getActivePipeCount() === 1, { timeoutMs: 5_000 });
   assert.equal(server.getBlockingPipeCount(), 1);
 
-  const blkDecoder = new NodePipeFrameDecoder();
-  const blkStdout: Buffer[] = [];
-  let blkExit: { exitCode: number | null; signal: string | null } | undefined;
   const blkEnded = new Promise<void>((resolve) => blkHub.once('end', resolve));
-  blkHub.on('data', (chunk: Buffer) => {
-    for (const f of blkDecoder.push(chunk)) {
-      if (f.type === NODE_PIPE_FRAME.STDOUT) blkStdout.push(f.payload);
-      if (f.type === NODE_PIPE_FRAME.EXIT) blkExit = JSON.parse(f.payload.toString('utf8')) as { exitCode: number | null; signal: string | null };
-    }
-  });
+  const blocking = collectPipe(blkHub);
   blkHub.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.from('ping-in-drain')));
   blkHub.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF));
   await blkEnded;
-  assert.deepEqual(blkExit, { exitCode: 0, signal: null });
-  assert.ok(Buffer.concat(blkStdout).toString('utf8').includes('ping-in-drain'));
+  assert.deepEqual(await blocking.exit, { exitCode: 0, signal: null });
+  assert.ok(blocking.text().includes('ping-in-drain'));
   await waitFor(() => server.getBlockingPipeCount() === 0 && server.getActivePipeCount() === 0, { timeoutMs: 5_000 });
 
   server.setDraining(false);

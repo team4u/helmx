@@ -2,12 +2,12 @@
  * Hub 集成测试共享环境与 fixture 辅助，复用 `@helmx/test-kit` 原语。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { createModels } from '@earendil-works/pi-ai/models'
-import { fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import type { FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import { makeFauxProvider, type FauxProviderHandle, type RegisterFauxProviderOptions } from '@helmx/kernel/testing'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { Harness } from '@earendil-works/pi-durable'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
+  deferred,
   disableMemoryDreamSchedule,
   makeConversationSummary,
   sleep,
@@ -17,14 +17,8 @@ import { createGitTemplate, type GitTemplate } from '@helmx/test-kit/git'
 import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  type KernelRuntime,
-  type PluginConfigStore,
-  type PluginDocStore,
-} from '@helmx/kernel'
+import type { KernelRuntime } from '@helmx/kernel'
 import { JsonConfigFile } from '@helmx/env-io'
 import { createHubHandler, startHub } from '@helmx/hub-http'
 import { createEnvFabric, sha256hex } from '@helmx/envfabric'
@@ -53,7 +47,8 @@ export {
   useTempDir,
   waitFor,
 }
-export type { GitTemplate }
+export type { GitTemplate, FauxProviderHandle }
+export { makeFauxProvider }
 
 /**
  * `createHelmx` 始终注入外部插件管理端口；返回 `kernel.pluginManagement`（缺失即断言失败，绝不回退到宿主方法）。
@@ -64,82 +59,34 @@ export function managementOf(kernel: Pick<KernelRuntime, 'pluginManagement'>): P
   return management
 }
 
-export type FauxProviderOptions = Parameters<typeof fauxProvider>[0]
-export type FauxProviderHandle = ReturnType<typeof fauxProvider>
-export type ModelsRegistry = ReturnType<typeof createModels>
-
-/** 创建并返回官方 faux provider 句柄（`KernelRuntimeOptions.providers`）。 */
-export function makeFauxProvider(options?: FauxProviderOptions): FauxProviderHandle {
-  return fauxProvider(options)
-}
-
-/** 创建并注册官方 faux provider 的 Models 实例。 */
-export function makeFauxModels(options?: FauxProviderOptions): {
-  models: ModelsRegistry
-  faux: FauxProviderHandle
-} {
-  const faux = fauxProvider(options)
-  const models = createModels()
-  models.setProvider(faux.provider)
-  return { models, faux }
-}
+export { makeFauxModels, MemoryDocStore } from '@helmx/kernel/testing'
 
 export type HubTestApp = Awaited<ReturnType<typeof createHelmx>>
 
 export interface CreateHubTestAppOptions extends HelmxOptions {
   builtinFactories?: Parameters<typeof assembleHub>[1]
-  fauxOptions?: FauxProviderOptions
-  /** 默认关闭后台 `builtin:title` 首轮自动命名，避免抢占共享 `faux` 响应队列；需要测自动命名时传 `true` 或直调 `createHelmx`。 */
-  enableAutoTitle?: boolean
+  fauxOptions?: RegisterFauxProviderOptions
 }
 
-/** 启动挂载 faux provider 的真实 `createHelmx` 实例（默认使用 `providers`，传 `models` 时回退外部 Models 实例）。 */
-export async function createHubTestApp(options: CreateHubTestAppOptions = {}): Promise<{
-  app: HubTestApp
-  kernel: HubTestApp['kernel']
-  faux: FauxProviderHandle
-  models?: ModelsRegistry
-}> {
-  const {
-    builtinFactories,
-    fauxOptions,
-    models: providedModels,
-    providers: providedProviders,
-    buildProvider,
-    model,
-    enableAutoTitle = false,
-    ...rest
-  } = options
+export async function createHubTestApp({ builtinFactories, fauxOptions, ...options }: CreateHubTestAppOptions = {}) {
   const faux = makeFauxProvider(fauxOptions)
-  const hubOptions: HelmxOptions = {
-    buildProvider: buildProvider ?? createPluginBuildProvider(),
-    model: model ?? 'faux/faux-1',
-    ...(providedModels !== undefined
-      ? { models: providedModels }
-      : { providers: providedProviders ?? [faux.provider] }),
-    ...(providedModels !== undefined && providedProviders !== undefined ? { providers: providedProviders } : {}),
-    ...rest,
+  const hubOptions = {
+    ...options,
+    model: options.model ?? 'faux/faux-1',
+    ...(options.models === undefined ? { providers: options.providers ?? [faux.provider] } : {}),
   }
   const app = await (builtinFactories ? assembleHub(hubOptions, builtinFactories) : createHelmx(hubOptions))
-  if (!enableAutoTitle && app.kernel.plugins.get('builtin:title')?.enabled) {
+  // 避免后台自动命名抢占共享 faux 响应队列。
+  if (app.kernel.plugins.get('builtin:title')?.enabled) {
     await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
   }
   await disableMemoryDreamSchedule(app.kernel)
-  return {
-    app,
-    kernel: app.kernel,
-    faux,
-    ...(providedModels !== undefined ? { models: providedModels as ModelsRegistry } : {}),
-  }
+  return { app, kernel: app.kernel, faux }
 }
 
-export interface HubTestEnv {
+export type HubTestEnv = Awaited<ReturnType<typeof createHubTestApp>> & {
   dataDir: string
-  app: HubTestApp
-  kernel: HubTestApp['kernel']
-  faux: FauxProviderHandle
-  models?: ModelsRegistry
-  close: () => Promise<void>
+  close(): Promise<void>
 }
 
 export interface OpenHubTestEnvOptions extends CreateHubTestAppOptions {
@@ -153,44 +100,27 @@ export interface OpenHubTestEnvOptions extends CreateHubTestAppOptions {
  * 创建自带临时 `dataDir`（若未显式提供）的真实 `createHelmx` 环境。
  * 仅当目录由本函数自建时，`close` 才会递归清理该目录。
  */
-export async function openHubTestEnv(options: OpenHubTestEnvOptions = {}): Promise<HubTestEnv> {
-  const {
-    prefix = 'helmx-hub-test-',
-    dataDir: givenDataDir,
-    cwd,
-    swallowCloseError = false,
-    ...appOpts
-  } = options
-  const ownsDir = givenDataDir === undefined
-  const dataDir = givenDataDir ?? mkdtempSync(join(tmpdir(), prefix))
+export async function openHubTestEnv({
+  prefix = 'helmx-hub-test-', dataDir: givenDataDir, cwd, swallowCloseError, ...options
+}: OpenHubTestEnvOptions = {}): Promise<HubTestEnv> {
+  const dataDir = givenDataDir ?? await makeTempDir(prefix)
+  const cleanup = () => givenDataDir === undefined ? cleanupDir(dataDir) : undefined
   try {
-    const { app, kernel, faux, models } = await createHubTestApp({
-      dataDir,
-      cwd: cwd ?? dataDir,
-      externalSkillRoots: [],
+    const env = await createHubTestApp({
+      dataDir, cwd: cwd ?? dataDir, externalSkillRoots: [],
       execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir),
-      ...appOpts,
+      ...options,
     })
     return {
-      dataDir,
-      app,
-      kernel,
-      faux,
-      ...(models !== undefined ? { models } : {}),
+      dataDir, ...env,
       async close() {
-        try {
-          if (swallowCloseError) {
-            await app.close().catch(() => {})
-          } else {
-            await app.close()
-          }
-        } finally {
-          if (ownsDir) rmSync(dataDir, { recursive: true, force: true })
-        }
+        try { await env.app.close() }
+        catch (err) { if (!swallowCloseError) throw err }
+        finally { await cleanup() }
       },
     }
   } catch (error) {
-    if (ownsDir) rmSync(dataDir, { recursive: true, force: true })
+    await cleanup()
     throw error
   }
 }
@@ -248,100 +178,60 @@ async function parseHttpResponse<T = unknown>(response: Response): Promise<HttpC
   return { status: response.status, body: parsed as T, raw, headers: response.headers }
 }
 
-async function hubTestClient(
-  send: (request: Request) => Promise<Response>,
-  baseUrl: string,
-  dataDir: string,
-  password: string | undefined,
-) {
-  const request = (method: string, path: string, body?: unknown, opts?: HttpCallOptions, token?: string) => {
-    const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
-    const useToken = opts?.auth === false ? undefined : (opts?.token ?? token)
-    return new Request(`${baseUrl}${path}`, {
-      method,
-      headers: {
-        ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
-        ...(useToken !== undefined ? { authorization: `Bearer ${useToken}` } : {}),
-        ...(opts?.headers ?? {}),
-      },
-      body: payload,
-      signal: opts?.signal,
-    })
-  }
-  let token: string
-  if (password !== undefined) {
-    const setup = await send(request('POST', '/api/auth/setup', { password }))
-    assert.equal(setup.status, 200, `auth setup failed: ${setup.status}`)
-    token = ((await setup.json()) as { token: string }).token
-  } else {
-    token = await createFastTestUserToken(dataDir)
-  }
+async function hubTestClient(send: (request: Request) => Promise<Response>, baseUrl: string, dataDir: string) {
+  const token = await createFastTestUserToken(dataDir)
   return {
     token,
     async call<T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
-      return parseHttpResponse<T>(await send(request(method, path, body, opts, token)))
+      const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
+      const request = new Request(`${baseUrl}${path}`, {
+        method, body: payload, signal: opts?.signal,
+        headers: {
+          ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...(opts?.auth === false ? {} : { authorization: `Bearer ${opts?.token ?? token}` }),
+          ...opts?.headers,
+        },
+      })
+      return parseHttpResponse<T>(await send(request))
     },
   }
 }
 
-interface HubTestClient {
-  token: string
-  call: <T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
+export type HubHandlerTestEnv = Awaited<ReturnType<typeof openHubHandlerEnv>>
+export type HubHttpTestEnv = HubTestEnv & Awaited<ReturnType<typeof hubTestClient>> & {
+  hub: Awaited<ReturnType<typeof startHub>>
+  hubUrl: string
 }
 
-export interface HubHandlerTestEnv extends HubTestEnv, HubTestClient {
-  handler: (req: Request) => Promise<Response>
-}
-
-/**
- * 内存级 `createHubHandler` 集成环境（免 TCP 监听开销，默认使用免 scrypt 的真实 `'user'` Token）。
- */
-export async function openHubHandlerEnv(
-  options: OpenHubTestEnvOptions & { password?: string } = {},
-): Promise<HubHandlerTestEnv> {
-  const { password, ...baseOpts } = options
-  const env = await openHubTestEnv(baseOpts)
+/** 内存级 `createHubHandler` 集成环境，免 TCP 监听开销。 */
+export async function openHubHandlerEnv(options: OpenHubTestEnvOptions = {}) {
+  const env = await openHubTestEnv(options)
   try {
-    const handler = createHubHandler(env.kernel as never)
-    return { ...env, handler, ...(await hubTestClient(handler, 'http://127.0.0.1:3202', env.dataDir, password)) }
+    const handler = createHubHandler(env.kernel)
+    return { ...env, handler, ...await hubTestClient(handler, 'http://127.0.0.1:3202', env.dataDir) }
   } catch (error) {
     await env.close()
     throw error
   }
 }
 
-export interface HubHttpTestEnv extends HubTestEnv, HubTestClient {
-  hub: Awaited<ReturnType<typeof startHub>>
-  hubUrl: string
-}
-
-/**
- * 真实 `startHub(port: 0)` HTTP/WS 集成环境（默认使用免 scrypt 的真实 `'user'` Token）。
- */
-export async function openHubHttpEnv(
-  options: OpenHubTestEnvOptions & { password?: string } = {},
-): Promise<HubHttpTestEnv> {
-  const { password, ...baseOpts } = options
-  const env = await openHubTestEnv(baseOpts)
-  let hub: Awaited<ReturnType<typeof startHub>> | undefined
+/** 真实 `startHub(port: 0)` HTTP/WS 集成环境。 */
+export async function openHubHttpEnv(options: OpenHubTestEnvOptions = {}): Promise<HubHttpTestEnv> {
+  const env = await openHubTestEnv(options)
   try {
-    hub = await startHub({ kernel: env.kernel as never, port: 0 })
-    const hubInstance = hub
+    const hub = await startHub({ kernel: env.kernel, port: 0 })
+    const client = await hubTestClient(fetch, hub.url, env.dataDir).catch(async (error) => {
+      await hub.close().catch(() => {})
+      throw error
+    })
     return {
-      ...env,
-      hub: hubInstance,
-      hubUrl: hubInstance.url,
-      ...(await hubTestClient(fetch, hubInstance.url, env.dataDir, password)),
+      ...env, ...client, hub, hubUrl: hub.url,
       async close() {
-        try {
-          await hubInstance.close().catch(() => {})
-        } finally {
-          await env.close()
-        }
+        await hub.close().catch(() => {})
+        await env.close()
       },
     }
   } catch (error) {
-    await hub?.close().catch(() => {})
     await env.close()
     throw error
   }
@@ -355,7 +245,7 @@ export interface SdkTurnEntrySummary {
 }
 
 /** 提取模型消息列表中全部文本块（供 context / provider transcript 断言共用）。 */
-export function messageTextsOf(messages: ReadonlyArray<{ role: string; content: unknown }>): string[] {
+export function messageTextsOf(messages: ReadonlyArray<{ content: unknown }>): string[] {
   const out: string[] = []
   for (const m of messages) {
     if (typeof m.content === 'string') {
@@ -383,16 +273,8 @@ export async function sdkEntrySummaries(
   for (;;) {
     const page = await conv.entries({ order: 'ascending' }, 100, cursor as never, BACKGROUND_CONTEXT)
     for (const raw of page.items as never as Array<{ id: number; kind: string; model?: unknown[]; data?: unknown }>) {
-      let text = ''
-      const model = raw.model as Array<{ content?: unknown }> | undefined
-      const content = model?.[0]?.content
-      if (typeof content === 'string') text = content
-      else if (Array.isArray(content)) {
-        text = (content as Array<{ type?: string; text?: string }>)
-          .filter((b) => b?.type === 'text' && typeof b.text === 'string')
-          .map((b) => b.text as string)
-          .join('\n')
-      }
+      const content = (raw.model?.[0] as { content?: unknown } | undefined)?.content
+      let text = messageTextsOf([{ content }]).join('\n')
       if (raw.kind === 'helmx.input') {
         const data = raw.data as { text?: unknown } | undefined
         if (typeof data?.text === 'string') text = data.text
@@ -403,42 +285,6 @@ export async function sdkEntrySummaries(
     cursor = page.next
   }
   return out
-}
-
-/** 内存插件文档存储桩（供无 SQLite 的 PluginHost 治理单测使用）。 */
-export class MemoryDocStore implements PluginDocStore {
-  store = new Map<string, unknown>()
-  get<T>(key: string, initial: T): T {
-    return this.store.has(key) ? (this.store.get(key) as T) : initial
-  }
-  set<T>(key: string, value: T): void {
-    this.store.set(key, structuredClone(value))
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}:`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix) && !key.slice(prefix.length).includes(':')) this.store.delete(key)
-    }
-  }
-  async flush(): Promise<void> {}
-}
-
-/** 内存插件配置存储桩（支持 null 删除语义，与 `HelmxPluginConfigStore` 一致）。 */
-export class MemoryConfigStore implements PluginConfigStore {
-  store = new Map<string, Record<string, unknown>>()
-  get(pluginId: string): Record<string, unknown> {
-    return { ...(this.store.get(pluginId) ?? {}) }
-  }
-  set(pluginId: string, value: Record<string, unknown>): void {
-    const current = this.store.get(pluginId) ?? {}
-    const next = { ...current }
-    for (const [key, v] of Object.entries(value)) {
-      if (v === null) delete next[key]
-      else next[key] = v
-    }
-    if (Object.keys(next).length === 0) this.store.delete(pluginId)
-    else this.store.set(pluginId, next)
-  }
 }
 
 export function isHelmxErr(code?: string, status?: number, message?: RegExp): (err: unknown) => boolean {
@@ -456,12 +302,8 @@ export function isHelmxErr(code?: string, status?: number, message?: RegExp): (e
 export function heldResponse(
   onEnter?: () => void,
 ): { step: () => Promise<AssistantMessage>; release: (message: AssistantMessage) => void } {
-  let release!: (message: AssistantMessage) => void
-  const held = new Promise<AssistantMessage>((resolve) => { release = resolve })
-  return {
-    step: () => { onEnter?.(); return held },
-    release: (message) => release(message),
-  }
+  const held = deferred<AssistantMessage>()
+  return { step: () => { onEnter?.(); return held.promise }, release: held.resolve }
 }
 
 export async function runTurn(

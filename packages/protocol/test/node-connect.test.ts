@@ -3,33 +3,22 @@ import { test } from 'vitest'
 import { buildNodeConnectGuide, formatHubListenSummary, isLoopbackHubUrl, resolveDefaultHubUrl } from '../src/index.js'
 
 test('node-connect: buildNodeConnectGuide formats normal, placeholder, IPv6, and special-char commands', () => {
-  const normal = buildNodeConnectGuide('https://hub.example.com:3202/', { nodeId: 'gpu-1', token: 'gpu-1:sec_abc-123' })
-  assert.deepEqual(normal, {
-    hubUrl: 'https://hub.example.com:3202',
-    loopbackWarning: false,
-    installCommand: 'npm install -g @helmx/node',
-    oneLineCommand: 'helmx-node start -d --hub https://hub.example.com:3202 --token gpu-1:sec_abc-123',
-    connectCommand: 'helmx-node connect https://hub.example.com:3202 --token gpu-1:sec_abc-123',
-    startDaemonCommand: 'helmx-node start -d',
-    serviceInstallCommand: 'helmx-node service install --hub https://hub.example.com:3202 --token gpu-1:sec_abc-123',
-    doctorCommand: 'helmx-node doctor',
-  })
-
-  const placeholder = buildNodeConnectGuide('<HUB_URL>', { nodeId: 'gpu-1', token: '<TOKEN>' })
-  assert.deepEqual(
-    [placeholder.hubUrl, placeholder.loopbackWarning, placeholder.oneLineCommand, placeholder.connectCommand, placeholder.serviceInstallCommand],
-    ['<HUB_URL>', false, 'helmx-node start -d --hub <HUB_URL> --token <TOKEN>', 'helmx-node connect <HUB_URL> --token <TOKEN>', 'helmx-node service install --hub <HUB_URL> --token <TOKEN>'],
-  )
-
-  const ipv6 = buildNodeConnectGuide('http://[::1]:3202/', { nodeId: 'gpu-1', token: 'gpu-1:sec' })
-  assert.deepEqual(
-    [ipv6.hubUrl, ipv6.loopbackWarning, ipv6.oneLineCommand, ipv6.serviceInstallCommand],
-    ['http://[::1]:3202', true, "helmx-node start -d --hub 'http://[::1]:3202' --token gpu-1:sec", "helmx-node service install --hub 'http://[::1]:3202' --token gpu-1:sec"],
-  )
-
-  const special = buildNodeConnectGuide('https://hub.example.com/a?x=1&y=2', { nodeId: 'gpu-1', token: "tok'with space" })
-  assert.equal(special.oneLineCommand, "helmx-node start -d --hub 'https://hub.example.com/a?x=1&y=2' --token 'tok'\\''with space'")
-  assert.equal(special.serviceInstallCommand, "helmx-node service install --hub 'https://hub.example.com/a?x=1&y=2' --token 'tok'\\''with space'")
+  for (const [url, token, hubUrl, loopbackWarning, args] of [
+    ['https://hub.example.com:3202/', 'gpu-1:sec_abc-123', 'https://hub.example.com:3202', false, 'https://hub.example.com:3202 --token gpu-1:sec_abc-123'],
+    ['<HUB_URL>', '<TOKEN>', '<HUB_URL>', false, '<HUB_URL> --token <TOKEN>'],
+    ['http://[::1]:3202/', 'gpu-1:sec', 'http://[::1]:3202', true, "'http://[::1]:3202' --token gpu-1:sec"],
+    ['https://hub.example.com/a?x=1&y=2', "tok'with space", 'https://hub.example.com/a?x=1&y=2', false, "'https://hub.example.com/a?x=1&y=2' --token 'tok'\\''with space'"],
+  ] as const) {
+    assert.deepEqual(buildNodeConnectGuide(url, { nodeId: 'gpu-1', token }), {
+      hubUrl, loopbackWarning,
+      installCommand: 'npm install -g @helmx/node',
+      oneLineCommand: `helmx-node start -d --hub ${args}`,
+      connectCommand: `helmx-node connect ${args}`,
+      startDaemonCommand: 'helmx-node start -d',
+      serviceInstallCommand: `helmx-node service install --hub ${args}`,
+      doctorCommand: 'helmx-node doctor',
+    })
+  }
 })
 
 test('node-connect: loopback detection, listen summary formatting, and default URL selection', () => {

@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { it, test } from 'vitest'
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, REQUEST_SCHEMAS, type CoreOperationSpec } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, REQUEST_SCHEMAS, validateProfileInput, type CoreOperationSpec } from '@helmx/protocol'
 import { createCoreRpcClient } from '@helmx/protocol/browser'
 import { createCoreOperationRouter, handleApi, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES } from '../src/index.js'
 import {
@@ -24,7 +24,6 @@ import {
   createMockRoutesKernel as makeKernel,
   expectAll400,
   expectMock400 as expect400,
-  newMockCallLog as newCallLog,
 } from './helpers/mock-kernel.js'
 
 // ---------------------------------------------------------------------------
@@ -51,7 +50,7 @@ async function checkBodyCases(
 }
 
 test('conversation input/fork/withdraw/promote/reset/asks validation & passthrough', async () => {
-  const calls = newCallLog()
+  const calls: Record<string, unknown[]> = {}
   const kernel = makeKernel(calls)
 
   // POST /api/conversations/1/input
@@ -131,16 +130,8 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
 })
 
 test('models default/filter/refresh/test, providers, credentials, actions, plugins, nodes, env/exec & auth schemas', async () => {
-  const calls = newCallLog()
+  const calls: Record<string, unknown[]> = {}
   const kernel = makeKernel(calls)
-  const refreshCalls: unknown[] = []
-  const testedProviders: string[] = []
-  ;(kernel.models as { refreshModels?: unknown }).refreshModels = async (o?: unknown) => { refreshCalls.push(o); return { refreshed: [] } as never }
-  ;(kernel.models as { testProviderConnection?: unknown }).testProviderConnection = async (provider: string) => {
-    testedProviders.push(provider)
-    return { provider, ok: true, status: 'ok', reachable: true, authenticated: true, modelCount: 2, latencyMs: 5, protocol: 'openai-completions', message: 'ok' }
-  }
-
   // models/default: partial, atomic map, and per-model pair
   await checkBodyCases(kernel, ['PUT', '/api/models/default', 200], [
     { thinkingLevel: 'high' },
@@ -152,7 +143,11 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
     { modelThinking: 1, modelThinkingLevel: 'high' }, { modelThinkingLevels: [] },
     { modelThinkingLevels: { 'faux/faux-1': 1 } }, { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high', modelThinkingLevels: {} },
   ])
-  assert.deepEqual(calls.setDefaultModel, [[undefined, 'high'], ['', undefined], [undefined, undefined, 'faux/faux-2', 'low']])
+  assert.deepEqual(calls.setDefaultModel, [
+    [undefined, 'high', undefined, undefined, undefined, undefined],
+    ['', undefined, undefined, undefined, undefined, undefined],
+    [undefined, undefined, 'faux/faux-2', 'low', undefined, undefined],
+  ])
   const mapRes = await call(kernel, 'PUT', '/api/models/default', {
     model: 'faux/faux-2', thinkingLevel: 'medium',
     modelThinkingLevels: { 'faux/faux-1': 'high', 'openrouter/vendor/nested': 'max' },
@@ -171,14 +166,13 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   // models/filter, refresh, test
   await checkBodyCases(kernel, ['PUT', '/api/models/filter', 200], [{ provider: 'p', disabledModels: ['m1'] }], [{}, undefined, { disabledModels: 'x' }, { disabledModels: [1] }, { provider: 1, disabledModels: [] }, { disabledModels: [], extra: 1 }])
   assert.deepEqual(calls.setDisabledModels, [['p', ['m1']]])
-  for (const body of [undefined, {}, { provider: ' ' }, { provider: 'a', providers: ['b', 'c'], force: true }]) {
-    assert.equal((await call(kernel, 'POST', '/api/models/refresh', body)).status, 200)
-  }
-  assert.deepEqual(refreshCalls, [{}, {}, { providers: [' '] }, { providers: ['a', 'b', 'c'], force: true }])
-  await expectAll400(kernel, 'POST', '/api/models/refresh', [{ provider: '' }, { providers: ['a', ''] }, { providers: 'a' }, { force: 1 }, { force: 'yes' }, { extra: true }])
+  await checkBodyCases(kernel, ['POST', '/api/models/refresh', 200], [
+    undefined, {}, { provider: ' ' }, { provider: 'a', providers: ['b', 'c'], force: true },
+  ], [{ provider: '' }, { providers: ['a', ''] }, { providers: 'a' }, { force: 1 }, { force: 'yes' }, { extra: true }])
+  assert.deepEqual(calls.refreshModels, [{}, {}, { providers: [' '] }, { providers: ['a', 'b', 'c'], force: true }])
 
   await checkBodyCases(kernel, ['POST', '/api/models/test', 200], [{ provider: 'openai' }], [{}, { provider: '' }, { provider: '   ' }, { provider: 123 }, { provider: 'openai', baseUrl: 'https://evil.example.com' }, { provider: 'openai', apiKey: 'sk-arbitrary' }])
-  assert.deepEqual(testedProviders, ['openai'])
+  assert.deepEqual(calls.testProviderConnection, ['openai'])
   // providers & credentials
   assert.equal((await call(kernel, 'PUT', '/api/providers', { providers: [GOOD_PROVIDER] })).status, 200)
   assert.equal(calls.providersSave!.length, 1)
@@ -219,7 +213,7 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
 
   // nodes issue / upgrade / forward / env exec
   await checkBodyCases(kernel, ['POST', '/api/nodes/issue', 201], [{ nodeId: 'node.a-1' }, { nodeId: 'node.a-2', hubUrl: 'https://hub.example.com:3202' }], [{}, { nodeId: '' }, { nodeId: 1 }, { nodeId: 'node.a-1', hubUrl: 'not-a-url' }, { nodeId: 'node.a-1', hubUrl: 'ftp://hub.example.com' }, { nodeId: 'node.a-1', hubUrl: 123 }, { nodeId: 'x', extra: 1 }])
-  assert.deepEqual(calls.issueNodeToken, ['node.a-1', ['node.a-2', { hubUrl: 'https://hub.example.com:3202' }]])
+  assert.deepEqual(calls.issueNodeToken, [['node.a-1', undefined], ['node.a-2', { hubUrl: 'https://hub.example.com:3202' }]])
   assert.equal((await call(kernel, 'POST', '/api/nodes/endpoints')).status, 404)
   assert.equal((await call(kernel, 'DELETE', '/api/nodes/issue')).status, 404)
 
@@ -323,7 +317,7 @@ test('UTF-16 code-unit length caps hold for fork/credential/forward and input/re
 // ---------------------------------------------------------------------------
 
 test('routing parity: Object.prototype guard, 404/405 matrix, empty body handling, and conversation/profile/plugin/skill routers', async (t) => {
-  const calls = newCallLog()
+  const calls: Record<string, unknown[]> = {}
   const kernel = makeKernel(calls)
 
   for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
@@ -420,9 +414,43 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
   ])
 })
 
+const parseInit = (body: unknown) => parseWith(REQUEST_SCHEMAS.conversationInit, normalizeConversationInit, body)
+const parsePatch = (body: unknown) => parseWith(REQUEST_SCHEMAS.conversationPatch, normalizeConversationPatch, body)
+
+// Absolute paths are validated for the target OS, independently of the Hub host.
+for (const [name, parse] of [['init', parseInit], ['patch', parsePatch]] as const) {
+  const valid: Array<[string, string]> = [
+    ['POSIX root', '/'],
+    ['POSIX absolute', '/srv/work/helmx'],
+    ['Windows drive backslash', 'C:\\work\\helmx'],
+    ['Windows drive forward slash', 'D:/repo/project'],
+    ['lowercase drive letter', 'c:\\Users\\dev'],
+    ['UNC path', '\\\\srv\\share\\dir'],
+  ]
+  const invalid: Array<[string, string]> = [
+    ['drive-relative (missing separator)', 'C:relative'],
+    ['bare drive letter', 'C:'],
+    ['pure relative path', 'work/dir'],
+    ['empty string (invalid whenever explicitly provided outside init default)', ''],
+    ['dot-relative', './x'],
+    ['parent-relative', '../x'],
+  ]
+
+  it.each(valid)(`${name} cwd allows %s (%j)`, (_, cwd) => {
+    assert.equal(parse({ cwd }).cwd, cwd)
+  })
+  it.each(invalid)(`${name} cwd rejects %s (%j)`, (_, cwd) => {
+    assert.throws(() => parse({ cwd }), ValidationError)
+  })
+}
+
+test('validateProfileInput and profileCreate schema reject unknown fields like runtime', () => {
+  const body = { id: 'ws-bad', runtime: { kind: 'docker', agent: 'codex' } }
+  assert.throws(() => validateProfileInput(body), /unknown field 'runtime'/i)
+  assert.throws(() => assertBodySchema(REQUEST_SCHEMAS.profileCreate, body, 'profile body'), ValidationError)
+})
+
 it('conversation & Profile parsers: thinkingLevel, slash-nested model IDs, and restrictToCwd', () => {
-  const parseInit = (body: unknown) => parseWith(REQUEST_SCHEMAS.conversationInit, normalizeConversationInit, body)
-  const parsePatch = (body: unknown) => parseWith(REQUEST_SCHEMAS.conversationPatch, normalizeConversationPatch, body)
   const parseProfile = (body: unknown) => parseWith(REQUEST_SCHEMAS.profileCreate, normalizeProfileBody, body)
   for (const thinkingLevel of [null, 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
     assert.deepEqual(parsePatch({ thinkingLevel }), { thinkingLevel })
@@ -515,29 +543,18 @@ test('createCoreRpcClient + createCoreOperationRouter: optional expectedStateSeq
     },
   })
 
-  await rpc.call('conversations.continue', { conversationId: 3, wait: true })
-  await rpc.call('conversations.continue', { conversationId: 3, wait: true, expectedStateSeq: 7 })
-  await rpc.call('conversations.abort', { conversationId: 3 })
-  await rpc.call('conversations.abort', { conversationId: 3, expectedStateSeq: 8 })
-  await rpc.call('conversations.delete', { conversationId: 3 })
-  await rpc.call('conversations.delete', { conversationId: 3, expectedStateSeq: 9 })
-
-  assert.deepEqual(seenBodies, [
-    { method: 'POST', url: '/api/conversations/3/continue?wait=true', body: undefined },
-    { method: 'POST', url: '/api/conversations/3/continue?wait=true', body: JSON.stringify({ expectedStateSeq: 7 }) },
-    { method: 'POST', url: '/api/conversations/3/abort', body: undefined },
-    { method: 'POST', url: '/api/conversations/3/abort', body: JSON.stringify({ expectedStateSeq: 8 }) },
-    { method: 'DELETE', url: '/api/conversations/3', body: undefined },
-    { method: 'DELETE', url: '/api/conversations/3', body: JSON.stringify({ expectedStateSeq: 9 }) },
-  ])
-  assert.deepEqual(received, [
-    { key: 'conversations.continue', input: { conversationId: 3, wait: true }, body: {} },
-    { key: 'conversations.continue', input: { conversationId: 3, wait: true, expectedStateSeq: 7 }, body: { expectedStateSeq: 7 } },
-    { key: 'conversations.abort', input: { conversationId: 3 }, body: {} },
-    { key: 'conversations.abort', input: { conversationId: 3, expectedStateSeq: 8 }, body: { expectedStateSeq: 8 } },
-    { key: 'conversations.delete', input: { conversationId: 3 }, body: {} },
-    { key: 'conversations.delete', input: { conversationId: 3, expectedStateSeq: 9 }, body: { expectedStateSeq: 9 } },
-  ])
+  for (const [key, method, url, seq] of [
+    ['conversations.continue', 'POST', '/api/conversations/3/continue?wait=true', 7],
+    ['conversations.abort', 'POST', '/api/conversations/3/abort', 8],
+    ['conversations.delete', 'DELETE', '/api/conversations/3', 9],
+  ] as const) {
+    for (const body of [{}, { expectedStateSeq: seq }]) {
+      const input = { conversationId: 3, ...(key === 'conversations.continue' ? { wait: true } : {}), ...body }
+      await rpc.call(key, { ...input })
+      assert.deepEqual(seenBodies.splice(0), [{ method, url, body: 'expectedStateSeq' in body ? JSON.stringify(body) : undefined }])
+      assert.deepEqual(received.splice(0), [{ key, input, body }])
+    }
+  }
 
   for (const [method, path, payload] of [
     ['POST', '/api/conversations/3/continue', { expectedStateSeq: 1, extra: true }],

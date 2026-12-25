@@ -57,14 +57,8 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
 
   it('atomicWriteFile retries transient EPERM/EACCES/EBUSY rename locks and commits cleanly', async (t) => {
     const dir = useTempDir(t)
-    const realRename = fsp.rename.bind(fsp)
-    const transient = ['EPERM', 'EACCES', 'EBUSY']
-    let attempts = 0
-    const stub = spyCleanup(t, vi.spyOn(fsp, 'rename').mockImplementation(async (...args) => {
-      const code = transient[attempts++]
-      if (code) throw renameErr(code)
-      return realRename(...args)
-    }))
+    const stub = spyCleanup(t, vi.spyOn(fsp, 'rename'))
+    for (const code of ['EPERM', 'EACCES', 'EBUSY']) stub.mockRejectedValueOnce(renameErr(code))
     const target = join(dir, 'config.json')
     await fsp.writeFile(target, '{"old":true}\n', 'utf8')
     await atomicWriteFile(target, '{"new":true}\n')
@@ -91,14 +85,13 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     assert.deepEqual([events, await fsp.readFile(target, 'utf8')], [['close', 'beforeRename'], '{"old":true}\n'])
     await assertNoTmpLeftovers(dir)
 
-    const realRename = fsp.rename.bind(fsp)
-    let [attempts, checks] = [0, 0]
-    const renameStub = spyCleanup(t, vi.spyOn(fsp, 'rename').mockImplementation(async (...args) => (++attempts === 1 ? Promise.reject(renameErr('EPERM')) : realRename(...args))))
+    let checks = 0
+    const renameStub = spyCleanup(t, vi.spyOn(fsp, 'rename').mockRejectedValueOnce(renameErr('EPERM')))
     await atomicWriteFile(target, '{"new":true}\n', { beforeRename: () => { checks += 1 } })
     assert.deepEqual([checks, await fsp.readFile(target, 'utf8')], [2, '{"new":true}\n'])
 
     await fsp.writeFile(target, '{"first":true}\n', 'utf8')
-    attempts = 0
+    renameStub.mockRejectedValueOnce(renameErr('EPERM'))
     checks = 0
     await assert.rejects(atomicWriteFile(target, '{"second":true}\n', { beforeRename: () => { if (++checks === 2) throw new Error('vetoed on retry') } }), /vetoed on retry/)
     assert.deepEqual([checks, renameStub.mock.calls.length, await fsp.readFile(target, 'utf8')], [2, 3, '{"first":true}\n'])
@@ -139,9 +132,7 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
 
   it('atomicWriteFileSync retries transient EBUSY and fails fast on non-retryable EIO while cleaning temp files', async (t) => {
     const dir = useTempDir(t)
-    const realRenameSync = fs.renameSync.bind(fs)
-    let attempts = 0
-    const retryStub = spyCleanup(t, vi.spyOn(fs, 'renameSync').mockImplementation((...args) => { if (++attempts === 1) throw renameErr('EBUSY'); return realRenameSync(...args) }))
+    const retryStub = spyCleanup(t, vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw renameErr('EBUSY') }))
     const target = join(dir, 'bundle.mjs')
     atomicWriteFileSync(target, 'sync-hot-path')
     assert.deepEqual([await fsp.readFile(target, 'utf8'), retryStub.mock.calls.length], ['sync-hot-path', 2])
@@ -177,21 +168,19 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     const realTarget = join(dir, 'real-target.txt')
     await fsp.writeFile(realTarget, 'before')
     const existingLink = join(dir, 'link-existing.txt')
-    await fsp.symlink(realTarget, existingLink)
-    await atomicWriteFile(existingLink, 'after-async', { mode: 'preserve', followSymlinks: true })
-    assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true)
-    assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-async')
-
     const danglingDest = join(dir, 'nested', 'created-via-dangling.txt')
     const danglingLink = join(dir, 'link-dangling.txt')
+    await fsp.symlink(realTarget, existingLink)
     await fsp.symlink(danglingDest, danglingLink)
-    await atomicWriteFile(danglingLink, 'dangling-content', { mode: 'preserve', followSymlinks: true })
-    assert.equal((await fsp.lstat(danglingLink)).isSymbolicLink(), true)
-    assert.equal(await fsp.readFile(danglingDest, 'utf8'), 'dangling-content')
-
-    atomicWriteFileSync(existingLink, 'after-sync', { mode: 'preserve', followSymlinks: true })
-    assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true)
-    assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-sync')
+    for (const [write, link, target, content] of [
+      [atomicWriteFile, existingLink, realTarget, 'after-async'],
+      [atomicWriteFile, danglingLink, danglingDest, 'dangling-content'],
+      [atomicWriteFileSync, existingLink, realTarget, 'after-sync'],
+    ] as const) {
+      await write(link, content, { mode: 'preserve', followSymlinks: true })
+      assert.equal((await fsp.lstat(link)).isSymbolicLink(), true)
+      assert.equal(await fsp.readFile(target, 'utf8'), content)
+    }
     await assertNoTmpLeftovers(dir)
   })
 

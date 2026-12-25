@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { list as tarList } from 'tar';
-import type { PluginHost, PluginDocStore, PluginHostBackend } from '@helmx/kernel';
+import type { PluginHost, PluginHostBackend } from '@helmx/kernel';
 
 export const payloadPkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const repoRoot = path.resolve(payloadPkgRoot, '../..');
@@ -181,20 +181,13 @@ export function expectedPluginSubdirs(subNames: readonly string[]): string[] {
 
 export async function createInMemoryPluginHost(dataDir: string): Promise<PluginHost> {
   const { PluginHost } = await import('@helmx/kernel');
-  const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing');
-  const docMap = new Map<string, unknown>();
-  const docs: PluginDocStore = {
-    get: <T>(k: string, initial: T): T => (docMap.has(k) ? (docMap.get(k) as T) : initial),
-    set: <T>(k: string, v: T): void => { docMap.set(k, v); },
-    deletePlugin: (p: string): void => { for (const k of [...docMap.keys()]) if (k.startsWith(`${p}:`)) docMap.delete(k); },
-    flush: async (): Promise<void> => {},
-  };
+  const { createPluginHostBackendFixture, MemoryDocStore } = await import('@helmx/kernel/testing');
   const base = createPluginHostBackendFixture();
   const host: PluginHostBackend = {
     ...base, profiles: { ...base.profiles, get: async () => undefined, save: async (p) => p },
     listConversations: () => [], onEvent: () => () => {}, emitEvent: () => {},
   };
-  return new PluginHost({ dataDir, docs, host });
+  return new PluginHost({ dataDir, docs: new MemoryDocStore(), host });
 }
 
 export async function withSpawnedHub(
