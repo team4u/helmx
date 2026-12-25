@@ -13,11 +13,11 @@ import { attachNodeTunnelGateway, attachNodeWsGateway, createEnvFabric, RemoteEx
 import { testRegistryOf, TunnelTable } from '@helmx/envfabric/testing'
 import { createBirpc } from 'birpc'
 import { startHub } from '@helmx/hub-http'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
 import { withTimeout } from '@helmx/test-kit'
-import { deferred, sleep as delay, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, deferred, sleep as delay, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { submitAndWait, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 const bg = BACKGROUND_CONTEXT
 
@@ -347,14 +347,13 @@ describe('node management and env/exec HTTP routes', () => {
 
     // Full live turn running bash/write/edit/read remotely
     app.kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'cat remote-only.txt && echo NODE=$HELMX_NODE_ID && pwd' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('write', { path: 'written.txt', content: 'written-by-write-tool' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('edit', { path: 'written.txt', oldText: 'write-tool', newText: 'edit-tool-ok' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('read', { path: 'written.txt' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'cat remote-only.txt && echo NODE=$HELMX_NODE_ID && pwd' }),
+      fauxToolMsg('write', { path: 'written.txt', content: 'written-by-write-tool' }),
+      fauxToolMsg('edit', { path: 'written.txt', oldText: 'write-tool', newText: 'edit-tool-ok' }),
+      fauxToolMsg('read', { path: 'written.txt' }),
       fauxAssistantMessage('all done'),
     ])
-    await app.kernel.conversations.submitInput(conv.id, 'run remote tools suite')
-    await app.kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(app.kernel.conversations, conv.id, 'run remote tools suite')
     assert.equal(await readFile(join(workDir, 'written.txt'), 'utf8'), 'written-by-edit-tool-ok')
     assert.equal(await app.kernel.conversations.getLastAssistantText(conv.id), 'all done')
   })

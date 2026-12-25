@@ -11,10 +11,10 @@ import {
   pluginConfigProperties,
   type PluginDefinition,
 } from '@helmx/protocol'
-import { PluginHost, validatePluginInput } from '../src/plugins/index.js'
+import { PluginHost, actionToolAlias, validatePluginInput } from '../src/plugins/index.js'
 import { HookPipeline } from '../src/plugins/hooks.js'
 import { prepareInput } from '../src/runtime/conversation-service/input-rewind.js'
-import { makeConversation, makeInput, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, makeConversation, makeInput, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const beforeTurnPayload = (conv = makeConversation(1), inputs: unknown[] = []) => ({
   conversation: conv, inputs: inputs as never[], tools: [], sections: [], messages: [],
@@ -24,26 +24,20 @@ test('HookPipeline: priority/order, transform, handled, block, error isolation, 
   // 1. Priority + registration order, transform propagation, handled short-circuit
   const { host: h1 } = await openTestPluginHost(t)
   const order: string[] = []
-  await h1.register({
-    id: 'p:a',
-    definePlugin: (ctx) => {
-      ctx.hook.onInput(() => { order.push('a-p0'); return { action: 'continue' } })
-      ctx.hook.onInput(() => { order.push('a-p10'); return { action: 'continue' } }, { priority: 10 })
-    },
-  })
+  await h1.register(makeTestPlugin('p:a', (ctx) => {
+    ctx.hook.onInput(() => { order.push('a-p0'); return { action: 'continue' } })
+    ctx.hook.onInput(() => { order.push('a-p10'); return { action: 'continue' } }, { priority: 10 })
+  }))
   await h1.register({ id: 'p:b', definePlugin: (ctx) => { ctx.hook.onInput(() => { order.push('b-p10'); return { action: 'continue' } }, { priority: 10 }) } })
   await h1.runHook('input', makeInput())
   assert.deepEqual(order, ['a-p10', 'b-p10', 'a-p0'])
 
   const { host: h2 } = await openTestPluginHost(t)
   const seen: string[] = []
-  await h2.register({
-    id: 'p:route',
-    definePlugin: (ctx) => {
-      ctx.hook.onInput((p) => ({ action: 'transform', value: { ...p, input: { ...p.input, text: 'rewritten' } } }), { priority: 10 })
-      ctx.hook.onInput((p) => { seen.push(`low:${p.input.text}`); return { action: 'continue' } })
-    },
-  })
+  await h2.register(makeTestPlugin('p:route', (ctx) => {
+    ctx.hook.onInput((p) => ({ action: 'transform', value: { ...p, input: { ...p.input, text: 'rewritten' } } }), { priority: 10 })
+    ctx.hook.onInput((p) => { seen.push(`low:${p.input.text}`); return { action: 'continue' } })
+  }))
   const tx = await h2.runHook('input', makeInput())
   assert.equal(tx.action, 'transform')
   if (tx.action === 'transform') assert.equal(tx.value.input.text, 'rewritten')
@@ -51,24 +45,18 @@ test('HookPipeline: priority/order, transform, handled, block, error isolation, 
 
   const { host: h3 } = await openTestPluginHost(t)
   let downstreamRan = false
-  await h3.register({
-    id: 'p:gate',
-    definePlugin: (ctx) => {
-      ctx.hook.onInput(() => ({ action: 'handled', result: { dropped: true } }), { priority: 10 })
-      ctx.hook.onInput(() => { downstreamRan = true; return { action: 'continue' } })
-    },
-  })
+  await h3.register(makeTestPlugin('p:gate', (ctx) => {
+    ctx.hook.onInput(() => ({ action: 'handled', result: { dropped: true } }), { priority: 10 })
+    ctx.hook.onInput(() => { downstreamRan = true; return { action: 'continue' } })
+  }))
   assert.deepEqual(await h3.runHook('input', makeInput()), { action: 'handled', result: { dropped: true } })
   assert.equal(downstreamRan, false)
 
   // 2. input block, void=continue, invalid results -> invalid_hook_result, throw -> hook_execution_failed
   const { host: hBlock } = await openTestPluginHost(t)
-  await hBlock.register({
-    id: 'p:guard',
-    definePlugin: (ctx) => {
-      ctx.hook.onInput((p) => (p.input.text.startsWith('/swarm') ? { action: 'block', reason: 'ineligible conversation' } : undefined))
-    },
-  })
+  await hBlock.register(makeTestPlugin('p:guard', (ctx) => {
+    ctx.hook.onInput((p) => (p.input.text.startsWith('/swarm') ? { action: 'block', reason: 'ineligible conversation' } : undefined))
+  }))
   assert.deepEqual(await hBlock.runHook('input', makeInput({ input: { id: 'i1', text: '/swarm task', origin: 'human', createdAt: 1 } })), {
     action: 'block', reason: 'ineligible conversation',
   })
@@ -121,24 +109,21 @@ test('action bus: invokeAction schemas, parseQualifiedActionId, listActions/list
   assert.throws(() => PluginHost.parseQualifiedActionId('trailing.'), HelmxError)
 
   const { host } = await openTestPluginHost(t)
-  await host.register({
-    id: 'builtin:demo',
-    definePlugin: (ctx) => {
-      ctx.action({
-        id: 'echo', description: 'echo', exposeAsTool: true,
-        inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
-        outputSchema: { type: 'object', properties: { greeting: { type: 'string' } }, required: ['greeting'] },
-        handler: (input: { name: string }) => ({ greeting: `hello ${input.name}` }),
-      })
-      ctx.action({
-        id: 'bad-output', description: 'bad',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object', properties: { must: { type: 'number' } }, required: ['must'] },
-        handler: () => ({ must: 'not-a-number' }) as never,
-      })
-      ctx.tool({ name: 'dedicated_tool', description: 'tool', inputSchema: { type: 'object', properties: { q: { type: 'string' } } }, execute: () => 'ok' })
-    },
-  })
+  await host.register(makeTestPlugin('builtin:demo', (ctx) => {
+    ctx.action({
+      id: 'echo', description: 'echo', exposeAsTool: true,
+      inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+      outputSchema: { type: 'object', properties: { greeting: { type: 'string' } }, required: ['greeting'] },
+      handler: (input: { name: string }) => ({ greeting: `hello ${input.name}` }),
+    })
+    ctx.action({
+      id: 'bad-output', description: 'bad',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object', properties: { must: { type: 'number' } }, required: ['must'] },
+      handler: () => ({ must: 'not-a-number' }) as never,
+    })
+    ctx.tool({ name: 'dedicated_tool', description: 'tool', inputSchema: { type: 'object', properties: { q: { type: 'string' } } }, execute: () => 'ok' })
+  }))
 
   assert.deepEqual(await host.invokeAction('builtin:demo', 'echo', { name: 'helmx' }), { greeting: 'hello helmx' })
   await rejectsCode(() => host.invokeAction('builtin:demo', 'echo', {}), 'validation_error', 400)
@@ -147,12 +132,15 @@ test('action bus: invokeAction schemas, parseQualifiedActionId, listActions/list
 
   const actions = host.listActions()
   assert.equal(actions.length, 2)
-  assert.equal(actions.find((a) => a.id === 'echo')?.exposeAsTool, true)
+  const echo = actions.find((a) => a.id === 'echo')!
+  assert.equal(echo.exposeAsTool, true)
+  assert.equal(echo.pluginId, 'builtin:demo')
   const tools = host.listTools()
   assert.ok(tools.some((tool) => tool.name === 'dedicated_tool'))
   const derived = tools.find((tool) => tool.sourceKind === 'action')!
   assert.equal(derived.qualifiedId, 'builtin:demo.echo')
-  assert.match(derived.name, /^[A-Za-z0-9_-]{1,64}$/)
+  assert.equal(derived.name, actionToolAlias('builtin:demo', 'echo'))
+  for (const tool of tools) assert.match(tool.name, /^[A-Za-z0-9_-]{1,64}$/)
   assert.ok(!derived.name.includes(':') && !derived.name.includes('.'))
   assert.ok(!tools.some((tool) => tool.name === 'builtin:demo.bad-output'))
   assert.deepEqual(await host.executeTool(derived.name, { name: 'a' }, { conversationId: 1 }), { greeting: 'hello a' })
@@ -195,12 +183,9 @@ test('LocalizedText validation on plugin definitions and ctx.configSchema fields
   for (const copyField of ['title', 'description'] as const) {
     for (const value of badCopy) {
       await rejectsCode(
-        () => host.register({
-          id: `p:cfg-copy-${copyField}`,
-          definePlugin: (ctx) => {
-            ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { [copyField]: value } } } })
-          },
-        }),
+        () => host.register(makeTestPlugin(`p:cfg-copy-${copyField}`, (ctx) => {
+          ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { [copyField]: value } } } })
+        })),
         'invalid_config_schema',
         undefined,
         copyField,
@@ -218,32 +203,26 @@ test('LocalizedText validation on plugin definitions and ctx.configSchema fields
   assert.deepEqual([byId('copy-demo-ext').name, byId('copy-demo-ext').description], ['Plain', { en: 'desc', 'zh-CN': '描述' }])
   assert.deepEqual([byId('copy-demo-min').name, byId('copy-demo-min').description], ['copy-demo-min', undefined])
 
-  await host.register({
-    id: 'p:cfg-copy-ok',
-    definePlugin: (ctx) => {
-      ctx.configSchema(s.object({
-        token: s.optional(s.string({ 'x-helmx': { title: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' } })),
-        model: s.string({ format: 'model', default: '' }),
-        node: s.string({ format: 'node', default: 'local' }),
-        profile: s.string({ format: 'profile', default: '' }),
-      }))
-    },
-  })
+  await host.register(makeTestPlugin('p:cfg-copy-ok', (ctx) => {
+    ctx.configSchema(s.object({
+      token: s.optional(s.string({ 'x-helmx': { title: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' } })),
+      model: s.string({ format: 'model', default: '' }),
+      node: s.string({ format: 'node', default: 'local' }),
+      profile: s.string({ format: 'profile', default: '' }),
+    }))
+  }))
   const fields = pluginConfigProperties(host.getConfigSchema('p:cfg-copy-ok'))!
   assert.deepEqual(fields.token, { type: 'string', 'x-helmx': { title: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' } })
   assert.deepEqual([fields.model?.['format'], fields.node?.['format'], fields.profile?.['format']], ['model', 'node', 'profile'])
 
-  await host.register({
-    id: 'p:cfg-enum-arr',
-    definePlugin: (ctx) => {
-      ctx.configSchema(s.object({
-        mode: s.optional(s.enum(['fast', 'balanced'], { default: 'fast' })),
-        retries: s.optional({ ...s.integer({ minimum: 1, maximum: 4, default: 2 }), enum: [1, 2, 4] }),
-        tags: s.optional(s.array(s.string(), { default: ['alpha'] })),
-        channels: s.optional(s.array(s.enum(['cron', 'webhook', 'manual']), { default: ['cron'] })),
-      }))
-    },
-  })
+  await host.register(makeTestPlugin('p:cfg-enum-arr', (ctx) => {
+    ctx.configSchema(s.object({
+      mode: s.optional(s.enum(['fast', 'balanced'], { default: 'fast' })),
+      retries: s.optional({ ...s.integer({ minimum: 1, maximum: 4, default: 2 }), enum: [1, 2, 4] }),
+      tags: s.optional(s.array(s.string(), { default: ['alpha'] })),
+      channels: s.optional(s.array(s.enum(['cron', 'webhook', 'manual']), { default: ['cron'] })),
+    }))
+  }))
   const cfg = host.getConfig('p:cfg-enum-arr')
   assert.deepEqual(cfg, { mode: 'fast', retries: 2, tags: ['alpha'], channels: ['cron'] })
   ;(cfg['tags'] as string[]).push('mutated')
@@ -260,14 +239,11 @@ test('hook payload boundaries: model empty string, integer/seq bounds, agent_spa
   const { host } = await openTestPluginHost(t)
   let ranBt = false
   let transformedInput: unknown
-  await host.register({
-    id: 'p:boundaries',
-    definePlugin: (ctx) => {
-      ctx.hook.onBeforeTurn(() => { ranBt = true })
-      ctx.hook.onInput((payload) => (transformedInput !== undefined ? { action: 'transform', value: { ...payload, input: transformedInput as never } } : undefined))
-      ctx.hook.onAgentSpawn(async (req, next) => { await next(req) })
-    },
-  })
+  await host.register(makeTestPlugin('p:boundaries', (ctx) => {
+    ctx.hook.onBeforeTurn(() => { ranBt = true })
+    ctx.hook.onInput((payload) => (transformedInput !== undefined ? { action: 'transform', value: { ...payload, input: transformedInput as never } } : undefined))
+    ctx.hook.onAgentSpawn(async (req, next) => { await next(req) })
+  }))
 
   // Empty model & empty text with createdAt=0 allowed
   assert.equal((await host.runHook('before_turn', beforeTurnPayload(makeConversation(1, { model: '' })))).action, 'transform')
@@ -336,16 +312,13 @@ test('builtin runtime enable failure emits plugin.changed; plugin surface enforc
   const guardCalls: Array<Record<string, unknown>> = []
   let callerHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
 
-  await host.register({
-    id: 'builtin:flaky-runtime',
-    definePlugin: (ctx) => {
-      ctx.service({
-        id: 'svc',
-        start() { if (shouldFailStart) throw new HelmxError('service_boot_failed', 'simulated enable failure', 500) },
-        stop() {},
-      })
-    },
-  })
+  await host.register(makeTestPlugin('builtin:flaky-runtime', (ctx) => {
+    ctx.service({
+      id: 'svc',
+      start() { if (shouldFailStart) throw new HelmxError('service_boot_failed', 'simulated enable failure', 500) },
+      stop() {},
+    })
+  }))
   await host.disable('builtin:flaky-runtime')
 
   eventPayloads.length = 0
@@ -372,25 +345,19 @@ test('builtin runtime enable failure emits plugin.changed; plugin surface enforc
   await host.enable('builtin:flaky-runtime')
   assert.equal(host.list().find((p) => p.id === 'builtin:flaky-runtime')?.status, 'active')
 
-  await host.register({
-    id: 'builtin:action-guard',
-    definePlugin: (ctx) => {
-      ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
-        assertActionAllowed(input: Record<string, unknown>) {
-          guardCalls.push(input)
-          if (input['idempotent'] !== true) throw new HelmxError('action_read_only_violation', 'blocked', 403)
-        },
-      })
-    },
-  })
-  await host.register({
-    id: 'builtin:caller-and-target',
-    definePlugin: (ctx) => {
-      callerHost = ctx.host
-      ctx.action({ id: 'mutate', description: 'm', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
-      ctx.action({ id: 'query', description: 'q', idempotent: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
-    },
-  })
+  await host.register(makeTestPlugin('builtin:action-guard', (ctx) => {
+    ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+      assertActionAllowed(input: Record<string, unknown>) {
+        guardCalls.push(input)
+        if (input['idempotent'] !== true) throw new HelmxError('action_read_only_violation', 'blocked', 403)
+      },
+    })
+  }))
+  await host.register(makeTestPlugin('builtin:caller-and-target', (ctx) => {
+    callerHost = ctx.host
+    ctx.action({ id: 'mutate', description: 'm', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
+    ctx.action({ id: 'query', description: 'q', idempotent: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
+  }))
 
   assert.deepEqual(await callerHost.invokeAction('builtin:caller-and-target', 'query', {}, { conversationId: 1 }), { ok: true })
   assert.equal(guardCalls.length, 1)

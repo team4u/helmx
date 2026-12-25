@@ -6,12 +6,9 @@
  * 4. `replay: 'unsafe'` mutating tool (`bash`) never replays after SIGKILL and settles as interrupted.
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -20,35 +17,12 @@ import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { withTimeout } from '@helmx/test-kit'
-import { isForcedKillExit, sanitizedHostEnv } from '@helmx/test-kit/node'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { deferred, makeFauxModels, useTempDir, type CleanupRegistrar } from './helpers.js'
+import { fauxToolMsg, deferred, makeFauxModels, useTempDir, type CleanupRegistrar } from './helpers.js'
 import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { extractContentText } from './helpers/conv-fixture.js'
-
-const require = createRequire(import.meta.url)
-const KERNEL_DIR = fileURLToPath(new URL('../', import.meta.url))
-const REPO_ROOT = join(KERNEL_DIR, '..', '..')
-const SEEDER_USE_DIST =
-  existsSync(join(REPO_ROOT, 'packages/protocol/dist/index.js')) &&
-  existsSync(join(REPO_ROOT, 'packages/env-io/dist/index.js')) &&
-  existsSync(join(KERNEL_DIR, 'dist/index.js'))
-const PI_AI_DIR = join(KERNEL_DIR, 'node_modules/@earendil-works/pi-ai')
-const urlOf = (p: string) => pathToFileURL(p).href
-const seederPreamble = () => `
-import { KernelRuntime } from ${JSON.stringify(urlOf(join(KERNEL_DIR, SEEDER_USE_DIST ? 'dist/index.js' : 'src/runtime/index.ts')))}
-import { createEnvFabric } from ${JSON.stringify(urlOf(join(KERNEL_DIR, '..', 'envfabric', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')))}
-import { createPlatform } from ${JSON.stringify(urlOf(join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')))}
-import { createModels } from ${JSON.stringify(urlOf(join(PI_AI_DIR, 'dist/models.js')))}
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(urlOf(join(PI_AI_DIR, 'dist/providers/faux.js')))}
-const dataDir = process.env.HELMX_DATA_DIR
-const faux = fauxProvider(), models = createModels()
-models.setProvider(faux.provider)
-const openSeeder = () => KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
-`
-
-let cachedTsxArgs: readonly string[] | undefined
-const tsxDirectArgs = () => (cachedTsxArgs ??= ['--require', require.resolve('tsx/preflight'), '--import', urlOf(require.resolve('tsx'))])
+import { runSeederUntilSigkill } from './helpers/crash-seeder.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 async function inspectHarnessTasks(dataDir: string) {
   const db = await openHelmxDatabase(dataDir)
@@ -104,38 +78,6 @@ async function closeWhileGated(rt: TestRuntime, entered: Promise<void>, release:
   await closing
 }
 
-async function runSeederUntilSigkill(seedDir: string, dataDir: string, body: string, readyToken: string): Promise<void> {
-  const seederPath = join(seedDir, SEEDER_USE_DIST ? 'seeder.mjs' : 'seeder.mts')
-  writeFileSync(seederPath, seederPreamble() + body, 'utf8')
-  const child = spawn(process.execPath, SEEDER_USE_DIST ? [seederPath] : [...tsxDirectArgs(), seederPath], {
-    cwd: KERNEL_DIR,
-    env: sanitizedHostEnv({ HOME: seedDir, HELMX_DATA_DIR: dataDir }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  try {
-    let stdout = ''
-    let stderr = ''
-    let killedByParent = false
-    const exited = new Promise<void>((resolve, reject) => {
-      child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString()
-        if (!killedByParent && stdout.includes(readyToken)) { killedByParent = true; child.kill('SIGKILL') }
-      })
-      child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
-      child.on('close', (code, signal) => {
-        if (killedByParent && isForcedKillExit({ code, signal }, { killedByParent: true })) return resolve()
-        reject(new Error(`seeder exited unexpectedly (code=${code}, signal=${signal}): ${stdout}${stderr}`.slice(0, 2000)))
-      })
-      child.on('error', reject)
-    })
-    await withTimeout(exited, 25_000, `seeder did not reach ${readyToken} within 25s: ${stdout}${stderr}`.slice(0, 2000))
-  } finally {
-    if (child.pid !== undefined) { try { child.kill('SIGKILL') } catch { /* exited */ } }
-    child.stdout?.destroy()
-    child.stderr?.destroy()
-  }
-}
-
 test('openHelmxDatabase: storage.close() preserves shared db; init failure closes db in catch', async (t) => {
   const db = await openHelmxDatabase(useTempDir(t, 'helmx-sqlite-proxy-'))
   await db.storage.close(BACKGROUND_CONTEXT)
@@ -156,12 +98,9 @@ test('runtime.close() during streaming preserves continuity and runs prepare/sta
   const dataDir = useTempDir(t, 'helmx-graceful-gen-')
   const r1 = await openTestRuntime(t, { dir: dataDir, fauxOptions: { tokensPerSecond: 20, tokenSize: { min: 1, max: 1 } }, autoResume: false })
   const lifecycle: string[] = []
-  await r1.plugins.register({
-    id: 'test:lifecycle-order',
-    definePlugin(ctx) {
-      ctx.service({ id: 'order-probe', prepare: () => { lifecycle.push('plugin.prepare') }, start: () => { lifecycle.push('plugin.start') }, reconcile: () => { lifecycle.push('plugin.reconcile') }, stop: () => {} })
-    },
-  })
+  await r1.plugins.register(makeTestPlugin('test:lifecycle-order', (ctx) => {
+    ctx.service({ id: 'order-probe', prepare: () => { lifecycle.push('plugin.prepare') }, start: () => { lifecycle.push('plugin.start') }, reconcile: () => { lifecycle.push('plugin.reconcile') }, stop: () => {} })
+  }))
   await r1.start()
   assert.deepEqual(lifecycle, ['plugin.prepare', 'plugin.start', 'plugin.reconcile'])
 
@@ -202,7 +141,7 @@ test('replay: safe read-only tools read and read_artifact replay automatically a
       },
     })
   }) as typeof r1.envFabric.envForTarget
-  r1.__faux.setResponses([fauxAssistantMessage([fauxToolCall('read', { path: 'note.txt' }, { id: 'read-gate-1' })], { stopReason: 'toolUse' })])
+  r1.__faux.setResponses([fauxToolMsg('read', { path: 'note.txt' }, { id: 'read-gate-1' })])
   void r1.conversations.submitInput(1, 'read note.txt').catch(() => {})
   await closeWhileGated(r1, readEntered.promise, () => gateRead.resolve())
 
@@ -213,7 +152,7 @@ test('replay: safe read-only tools read and read_artifact replay automatically a
   const artEntered = deferred<void>()
   const gateSlice = deferred<void>()
   r2.artifacts.readSlice = (async (...args: Parameters<typeof origSlice>) => { artEntered.resolve(); await gateSlice.promise; return origSlice(...args) }) as typeof r2.artifacts.readSlice
-  r2.__faux.setResponses([fauxAssistantMessage([fauxToolCall('read_artifact', { id: art.id })], { stopReason: 'toolUse' })])
+  r2.__faux.setResponses([fauxToolMsg('read_artifact', { id: art.id })])
   void r2.conversations.submitInput(1, 'read artifact').catch(() => {})
   await closeWhileGated(r2, artEntered.promise, () => gateSlice.resolve())
 
@@ -246,7 +185,6 @@ await new Promise(() => {})
 faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'printf x >> run_count.txt; echo BASH_RUNNING; sleep 10' })], { stopReason: 'toolUse' })])
 const runtime = await openSeeder()
 void runtime.conversations.submitInput(1, 'execute external command').catch(() => {})
-const { existsSync } = await import('node:fs'), { join } = await import('node:path')
 for (const end = Date.now() + 15000; !existsSync(join(dataDir, 'run_count.txt')) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 40))
 process.stdout.write('READY_BASH\\n')
 await new Promise(() => {})

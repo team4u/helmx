@@ -19,7 +19,8 @@ import {
 import type { HelmxModelSourceMeta } from '../src/runtime/models.js'
 import { assertRejectsCode, useTempDir } from './helpers.js'
 import { extractContentText, makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const openBare = (t: TestContext, dir?: string) => openTestRuntime(t, { dir, useFaux: false, autoResume: false })
 const makeCustomModel = (providerId: string, modelId: string, extra: Partial<Model<Api>> & HelmxModelSourceMeta = {}): Model<Api> =>
@@ -82,19 +83,13 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
       coding: { model: 'agent-drv/worker/m1', description: 'Stateful agent tier' },
       fast: { model: 'llm-fx/fast', description: 'Stateless LLM tier' },
     }
-    await kernel.plugins.register({
-      id: 'test:agent-provider',
-      definePlugin: (ctx) => {
-        ctx.provider(makeTestProvider('agent-drv', [agentModel]), {
-          executionMode: 'agent_turn', disableAutoCompaction: true,
-          turnTrace: { liveDoc: ' turn-live ', archiveDoc: ' turn-archive ', pluginId: 'evil:spoofed' } as unknown as PluginProviderOptions['turnTrace'],
-        })
-      },
-    })
-    await kernel.plugins.register({
-      id: 'test:tiers',
-      definePlugin: (ctx) => { ctx.provide<ModelTiersCapability>(MODEL_TIERS_CAPABILITY_ID, { getTiers: () => tiersMap }) },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:agent-provider', (ctx) => {
+      ctx.provider(makeTestProvider('agent-drv', [agentModel]), {
+        executionMode: 'agent_turn', disableAutoCompaction: true,
+        turnTrace: { liveDoc: ' turn-live ', archiveDoc: ' turn-archive ', pluginId: 'evil:spoofed' } as unknown as PluginProviderOptions['turnTrace'],
+      })
+    }))
+    await kernel.plugins.register(makeTestPlugin('test:tiers', (ctx) => { ctx.provide<ModelTiersCapability>(MODEL_TIERS_CAPABILITY_ID, { getTiers: () => tiersMap }) }))
     await kernel.start()
 
     const catalog = await kernel.models.listModels()
@@ -185,13 +180,10 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
 
     const noCompact = { compactionCalls: 0, streamCalls: 0 }
     const llm = { compactionCalls: 0, streamCalls: 0 }
-    await kernel.plugins.register({
-      id: 'test:no-compact',
-      definePlugin: (ctx) => {
-        ctx.provider(makeWindowProvider('no-compact', noCompact), { executionMode: 'agent_turn', disableAutoCompaction: true })
-        ctx.provider(makeWindowProvider('normal-llm', llm))
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:no-compact', (ctx) => {
+      ctx.provider(makeWindowProvider('no-compact', noCompact), { executionMode: 'agent_turn', disableAutoCompaction: true })
+      ctx.provider(makeWindowProvider('normal-llm', llm))
+    }))
     await kernel.start()
 
     const payload = 'context payload text '.repeat(5_000)
@@ -224,8 +216,7 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     await kernel.start()
     const conv = await kernel.conversations.createConversation({ model: 'long/chat' })
     for (const input of ['first turn', 'recent text '.repeat(8_000), 'continue']) {
-      await kernel.conversations.submitInput(conv.id, input)
-      await kernel.conversations.waitForIdle(conv.id)
+      await submitAndWait(kernel.conversations, conv.id, input)
     }
     assert.deepEqual(calls, ['reply', 'reply', 'summary', 'reply after summary'])
   })
@@ -239,28 +230,24 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     let capturedResolve!: (signal?: AbortSignal) => TurnRequestContext | undefined
     let capturedCompleteText!: (input: { conversationId?: number; model?: string; systemPrompt: string; text: string }) => Promise<string>
 
-    await kernel.plugins.register({
-      id: 'test:turn-ctx',
-      definePlugin(ctx) {
-        capturedResolve = (s) => ctx.host.resolveTurnRequest(s)
-        capturedCompleteText = (i) => ctx.host.completeText(i)
-        ctx.host.onEvent('conversation.stream', (ev) => { streamEvents.push(ev) })
-        ctx.provider(makeTestProvider('turn-ctx-drv', [makeCustomModel('turn-ctx-drv', 'm1')], (m, _c, o) => {
-          const first = ctx.host.resolveTurnRequest(o?.signal)
-          const second = ctx.host.resolveTurnRequest(o?.signal)
-          if (first !== undefined) observedTurns.push({ first, second, frozen: Object.isFrozen(first) })
-          else statelessResolutions.push(first)
-          return emitReplyStream(m.provider, m.id, 'hello', { withDeltas: true })
-        }), { executionMode: 'agent_turn', disableAutoCompaction: true })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:turn-ctx', (ctx) => {
+      capturedResolve = (s) => ctx.host.resolveTurnRequest(s)
+      capturedCompleteText = (i) => ctx.host.completeText(i)
+      ctx.host.onEvent('conversation.stream', (ev) => { streamEvents.push(ev) })
+      ctx.provider(makeTestProvider('turn-ctx-drv', [makeCustomModel('turn-ctx-drv', 'm1')], (m, _c, o) => {
+        const first = ctx.host.resolveTurnRequest(o?.signal)
+        const second = ctx.host.resolveTurnRequest(o?.signal)
+        if (first !== undefined) observedTurns.push({ first, second, frozen: Object.isFrozen(first) })
+        else statelessResolutions.push(first)
+        return emitReplyStream(m.provider, m.id, 'hello', { withDeltas: true })
+      }), { executionMode: 'agent_turn', disableAutoCompaction: true })
+    }))
     await kernel.start()
 
     assert.deepEqual([capturedResolve(undefined), capturedResolve(new AbortController().signal)], [undefined, undefined])
 
     const rootConv = await kernel.conversations.createConversation({ title: 'root turn ctx', model: 'turn-ctx-drv/m1', cwd: dir })
-    await kernel.conversations.submitInput(rootConv.id, 'hi root')
-    await kernel.conversations.waitForIdle(rootConv.id)
+    await submitAndWait(kernel.conversations, rootConv.id, 'hi root')
     const rootObs = observedTurns[0]!
     assert.ok(observedTurns.length === 1 && rootObs.frozen && rootObs.first === rootObs.second && Number.isSafeInteger(rootObs.first?.taskId) && (rootObs.first?.taskId ?? 0) > 0)
     assert.deepEqual(
@@ -270,8 +257,7 @@ describe('Dynamic Harness settings (disableAutoCompaction) and TurnRequestContex
     assert.ok(streamEvents.some((e) => e.conversationId === rootConv.id && e.kind === 'request_start') && streamEvents.some((e) => e.conversationId === rootConv.id && e.kind === 'response_end'))
 
     const childConv = await kernel.conversations.createConversation({ title: 'child turn ctx', parentConversationId: rootConv.id, ownedBy: 'helmx', model: 'turn-ctx-drv/m1', cwd: dir })
-    await kernel.conversations.submitInput(childConv.id, 'hi child')
-    await kernel.conversations.waitForIdle(childConv.id)
+    await submitAndWait(kernel.conversations, childConv.id, 'hi child')
     assert.deepEqual([observedTurns.length, observedTurns[1]!.first?.conversationId, observedTurns[1]!.first?.parentConversationId, observedTurns[1]!.first?.ownedBy], [2, childConv.id, rootConv.id, 'helmx'])
 
     await assertRejectsCode(() => capturedCompleteText({ conversationId: rootConv.id, systemPrompt: 'sys', text: 'ping' }), 'stateless_completion_unsupported', 409)

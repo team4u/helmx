@@ -1,7 +1,7 @@
 /**
  * Canonical `PluginHost` test fixtures for `packages/kernel/test/plugin*.test.ts`.
  * Consolidates `makeHost` / `makeHostApi` / `MemorySessionDocStore` / auto-cleaned temp PluginHost
- * setup across kernel plugin suites (`plugins-fixture.ts` re-exports from here).
+ * setup across kernel plugin suites.
  */
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
@@ -11,7 +11,6 @@ import {
   HelmxError,
   type ConversationSummary,
   type InputHookPayload,
-  type PluginBuildProvider,
   type PluginDefinition,
 } from '@helmx/protocol'
 import {
@@ -20,7 +19,6 @@ import {
   type PluginHostBackend,
   type PluginHostOptions,
 } from '../../src/plugins/index.js'
-import { MemorySessionDocStore } from '../../src/testing.js'
 export { MemorySessionDocStore } from '../../src/testing.js'
 import {
   MemoryDocStore,
@@ -143,18 +141,6 @@ export async function rejectsCode(
   return caught!
 }
 
-export function createPluginHostFixture(opts: {
-  dataDir: string
-  docs: MemoryDocStore
-  events: string[]
-  eventPayloads: Array<{ type: string; payload: unknown }>
-  config?: PluginConfigStore
-  buildProvider?: PluginBuildProvider
-  deferServices?: boolean
-}): PluginHost {
-  return createTestPluginHost(opts).host
-}
-
 /** Builds a minimal `PluginDefinition` with optional dependencies and custom `definePlugin` body. */
 export function makeTestPlugin(
   id: string,
@@ -162,6 +148,37 @@ export function makeTestPlugin(
   extra: Omit<PluginDefinition, 'id' | 'definePlugin'> = {},
 ): PluginDefinition {
   return { id, ...extra, definePlugin }
+}
+
+export class MemoryToggleStore implements PluginConfigStore {
+  enabled = new Map<string, boolean>()
+  configs = new Map<string, Record<string, unknown>>()
+  onSetEnabled?: (pluginId: string, enabled: boolean) => Promise<void> | void
+  failSetEnabled: Error | undefined
+  get(pluginId: string): Record<string, unknown> { return { ...(this.configs.get(pluginId) ?? {}) } }
+  set(pluginId: string, value: Record<string, unknown>): void { this.configs.set(pluginId, { ...value }) }
+  getEnabled(pluginId: string): boolean | undefined { return this.enabled.get(pluginId) }
+  async setEnabled(pluginId: string, on: boolean): Promise<void> {
+    if (this.failSetEnabled) throw this.failSetEnabled
+    if (this.onSetEnabled) await this.onSetEnabled(pluginId, on)
+    this.enabled.set(pluginId, on)
+  }
+}
+
+export function servicePlugin(id: string, opts: { onInput?: () => void; onStart?: () => void; onStop?: () => void; liveTasks?: () => string[] } = {}): PluginDefinition {
+  return makeTestPlugin(id, (ctx) => {
+    ctx.configSchema({ type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
+    ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
+    ctx.hook.onInput(() => { opts.onInput?.(); return { action: 'continue' } })
+    ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
+    void ctx.host.manageConversation(7)
+    ctx.service({
+      id: 'daemon',
+      start: () => opts.onStart?.(),
+      stop: () => opts.onStop?.(),
+      ...(opts.liveTasks ? { liveTasks: opts.liveTasks } : {}),
+    })
+  })
 }
 
 export interface TestPluginHostOptions

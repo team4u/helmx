@@ -7,9 +7,11 @@ import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
-import { assertRejectsCode, useTempDir, waitFor } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
-import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { spawnChild } from './helpers/spawn-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const META_SCHEMA = {
   type: 'object',
@@ -47,11 +49,10 @@ describe('real PluginHost integration', () => {
     assert.ok(kernel.plugins.listTools().some((tl) => tl.name === 'ping_tool'))
 
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('ping_tool', { text: 'real echo' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('ping_tool', { text: 'real echo' }),
       fauxAssistantMessage('tool done'),
     ])
-    await kernel.conversations.submitInput(1, 'invoke ping tool')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'invoke ping tool')
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'tool done')
 
     // Enable/disable hot-updates active tool set immediately
@@ -73,50 +74,47 @@ describe('real PluginHost integration', () => {
       required: ['output', 'isError'],
     }
 
-    await kernel.plugins.register({
-      id: 'test:tool-contract',
-      definePlugin(ctx) {
-        ctx.tool<{ mode: string }>({
-          name: 'contract_tool', description: 'tool contract check',
-          inputSchema: { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
-          structuredOutputSchema: {
-            type: 'object', properties: { ok: { type: 'boolean' }, fullPayload: { type: 'string' } }, required: ['ok', 'fullPayload'],
-          },
-          presentationMetaSchema: META_SCHEMA,
-          execute(input) {
-            if (input.mode === 'structured_only') {
-              return { output: 'structured only ok', structuredOutput: { ok: true, fullPayload: 'never-persisted-to-details' } }
-            }
-            if (input.mode === 'oversized_meta') {
-              return {
-                output: 'oversized', structuredOutput: { ok: true, fullPayload: 'small' },
-                presentationMeta: { badge: 'x'.repeat(TOOL_PRESENTATION_META_MAX_BYTES) },
-              }
-            }
+    await kernel.plugins.register(makeTestPlugin('test:tool-contract', (ctx) => {
+      ctx.tool<{ mode: string }>({
+        name: 'contract_tool', description: 'tool contract check',
+        inputSchema: { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
+        structuredOutputSchema: {
+          type: 'object', properties: { ok: { type: 'boolean' }, fullPayload: { type: 'string' } }, required: ['ok', 'fullPayload'],
+        },
+        presentationMetaSchema: META_SCHEMA,
+        execute(input) {
+          if (input.mode === 'structured_only') {
+            return { output: 'structured only ok', structuredOutput: { ok: true, fullPayload: 'never-persisted-to-details' } }
+          }
+          if (input.mode === 'oversized_meta') {
             return {
-              output: 'model text TOP_SECRET_META_TOKEN',
-              structuredOutput: { ok: true, fullPayload: 'full-only TOP_SECRET_META_TOKEN' },
-              presentationMeta: { badge: 'ui TOP_SECRET_META_TOKEN', count: 5 },
-            }
-          },
-        })
-        ctx.action<{ label: string }, { output: number; isError: string; structuredOutput: string }>({
-          id: 'biz_echo', description: 'colliding business object',
-          inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
-          outputSchema: actionOutputSchema, exposeAsTool: true, presentationMetaSchema: META_SCHEMA,
-          projectPresentationMeta: (input, out) => ({ badge: `${input.label}:${out.output}:TOP_SECRET_META_TOKEN`, count: out.output }),
-          handler: () => ({ output: 7, isError: 'business-text', structuredOutput: 'not-an-envelope' }),
-        })
-        ctx.hook.onBeforeTurn((payload) => {
-          if (seenBeforeTurnTools.length === 0) {
-            for (const tl of payload.tools) {
-              seenBeforeTurnTools.push({ name: tl.name, structuredOutputSchema: tl.structuredOutputSchema, presentationMetaSchema: tl.presentationMetaSchema })
+              output: 'oversized', structuredOutput: { ok: true, fullPayload: 'small' },
+              presentationMeta: { badge: 'x'.repeat(TOOL_PRESENTATION_META_MAX_BYTES) },
             }
           }
-          return { action: 'continue' }
-        })
-      },
-    })
+          return {
+            output: 'model text TOP_SECRET_META_TOKEN',
+            structuredOutput: { ok: true, fullPayload: 'full-only TOP_SECRET_META_TOKEN' },
+            presentationMeta: { badge: 'ui TOP_SECRET_META_TOKEN', count: 5 },
+          }
+        },
+      })
+      ctx.action<{ label: string }, { output: number; isError: string; structuredOutput: string }>({
+        id: 'biz_echo', description: 'colliding business object',
+        inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
+        outputSchema: actionOutputSchema, exposeAsTool: true, presentationMetaSchema: META_SCHEMA,
+        projectPresentationMeta: (input, out) => ({ badge: `${input.label}:${out.output}:TOP_SECRET_META_TOKEN`, count: out.output }),
+        handler: () => ({ output: 7, isError: 'business-text', structuredOutput: 'not-an-envelope' }),
+      })
+      ctx.hook.onBeforeTurn((payload) => {
+        if (seenBeforeTurnTools.length === 0) {
+          for (const tl of payload.tools) {
+            seenBeforeTurnTools.push({ name: tl.name, structuredOutputSchema: tl.structuredOutputSchema, presentationMetaSchema: tl.presentationMetaSchema })
+          }
+        }
+        return { action: 'continue' }
+      })
+    }))
     kernel.refreshPluginTools()
     const bizAlias = actionToolAlias('test:tool-contract', 'biz_echo')
 
@@ -129,8 +127,7 @@ describe('real PluginHost integration', () => {
       ], { stopReason: 'toolUse' }),
       fauxAssistantMessage('turn 1 complete'),
     ])
-    await kernel.conversations.submitInput(1, 'run phase 1 tool contract checks')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'run phase 1 tool contract checks')
 
     const btContract = seenBeforeTurnTools.find((tl) => tl.name === 'contract_tool')
     assert.ok(btContract?.structuredOutputSchema !== undefined)
@@ -174,30 +171,27 @@ describe('real PluginHost integration', () => {
     t.onTestFinished(kernel.stash.addRedaction('HANDOFF_SECRET_TOKEN'))
     const settled = await collectSettled(kernel, 'test:handoff-settled')
 
-    await kernel.plugins.register({
-      id: 'builtin:handoff',
-      definePlugin(ctx) {
-        ctx.tool<{ targetModel: string; handoff: string; appendSecret?: boolean; terminate?: boolean }>({
-          name: 'switch_and_handoff', description: 'switch conversation model and handoff context',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              targetModel: { type: 'string' }, handoff: { type: 'string' },
-              appendSecret: { type: 'boolean' }, terminate: { type: 'boolean' },
-            },
-            required: ['targetModel', 'handoff'],
+    await kernel.plugins.register(makeTestPlugin('builtin:handoff', (ctx) => {
+      ctx.tool<{ targetModel: string; handoff: string; appendSecret?: boolean; terminate?: boolean }>({
+        name: 'switch_and_handoff', description: 'switch conversation model and handoff context',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            targetModel: { type: 'string' }, handoff: { type: 'string' },
+            appendSecret: { type: 'boolean' }, terminate: { type: 'boolean' },
           },
-          async execute(input, toolCtx) {
-            await ctx.host.updateConversation(toolCtx.conversationId, { model: input.targetModel })
-            const handoff = input.appendSecret ? `${input.handoff} HANDOFF_SECRET_TOKEN` : input.handoff
-            return {
-              output: 'model switched; handing off',
-              control: { handoff, ...(input.terminate !== undefined ? { terminate: input.terminate } : {}) },
-            }
-          },
-        })
-      },
-    })
+          required: ['targetModel', 'handoff'],
+        },
+        async execute(input, toolCtx) {
+          await ctx.host.updateConversation(toolCtx.conversationId, { model: input.targetModel })
+          const handoff = input.appendSecret ? `${input.handoff} HANDOFF_SECRET_TOKEN` : input.handoff
+          return {
+            output: 'model switched; handing off',
+            control: { handoff, ...(input.terminate !== undefined ? { terminate: input.terminate } : {}) },
+          }
+        },
+      })
+    }))
     kernel.refreshPluginTools()
 
     const conv = await kernel.conversations.createConversation({ title: 'handoff e2e', ownedBy: 'helmx' })
@@ -206,8 +200,7 @@ describe('real PluginHost integration', () => {
 
     // Turn 1: build substantial prior history
     kernel.__faux.setResponses([fauxAssistantMessage('prior history acknowledged')])
-    await kernel.conversations.submitInput(cid, 'prior context '.repeat(400))
-    await kernel.conversations.waitForIdle(cid)
+    await submitAndWait(kernel.conversations, cid, 'prior context '.repeat(400))
     await waitFor(() => {
       const u = kernel.conversations.getConversation(cid).contextUsage
       return u?.contextWindow === 100_000 && (u.tokens ?? 0) > 1_000
@@ -221,7 +214,7 @@ describe('real PluginHost integration', () => {
     kernel.__faux.setResponses([
       (_ctx, _opts, _state, model) => {
         requestedModels.push(`${model.provider}/${model.id}`)
-        return fauxAssistantMessage([fauxToolCall('switch_and_handoff', { targetModel: 'faux/faux-2', handoff: 'clean handoff with', appendSecret: true })], { stopReason: 'toolUse' })
+        return fauxToolMsg('switch_and_handoff', { targetModel: 'faux/faux-2', handoff: 'clean handoff with', appendSecret: true })
       },
       (context, _opts, _state, model) => {
         requestedModels.push(`${model.provider}/${model.id}`)
@@ -229,8 +222,7 @@ describe('real PluginHost integration', () => {
         return fauxAssistantMessage('executed on secondModel')
       },
     ])
-    await kernel.conversations.submitInput(cid, 'plan and switch to second model')
-    await kernel.conversations.waitForIdle(cid)
+    await submitAndWait(kernel.conversations, cid, 'plan and switch to second model')
 
     assert.deepEqual(requestedModels, ['faux/faux-1', 'faux/faux-2'])
     assert.equal(settled.length, 2)
@@ -266,11 +258,10 @@ describe('real PluginHost integration', () => {
     // Turn 3: terminate: true appends pi.reset and ends run without extra model call
     const callsBefore = kernel.__faux.state.callCount
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('switch_and_handoff', { targetModel: 'faux/faux-1', handoff: 'terminal handoff note', terminate: true })], { stopReason: 'toolUse' }),
+      fauxToolMsg('switch_and_handoff', { targetModel: 'faux/faux-1', handoff: 'terminal handoff note', terminate: true }),
       fauxAssistantMessage('must never be called'),
     ])
-    await kernel.conversations.submitInput(cid, 'terminate after handoff')
-    await kernel.conversations.waitForIdle(cid)
+    await submitAndWait(kernel.conversations, cid, 'terminate after handoff')
 
     assert.equal(kernel.__faux.state.callCount, callsBefore + 1)
     assert.equal(settled.length, 3)
@@ -291,10 +282,8 @@ describe('real PluginHost integration', () => {
       fauxAssistantMessage('reply 3'),
       fauxAssistantMessage('reply 4'),
     ])
-    await k1.conversations.submitInput(1, 'human sentence one', { origin: 'human' })
-    await k1.conversations.waitForIdle(1)
-    await k1.conversations.submitInput(1, 'agent sentence two', { origin: 'agent' })
-    await k1.conversations.waitForIdle(1)
+    await submitAndWait(k1.conversations, 1, 'human sentence one', { origin: 'human' })
+    await submitAndWait(k1.conversations, 1, 'agent sentence two', { origin: 'agent' })
     assert.equal(settled.length, 2)
     assert.deepEqual([settled[0]!.outcome, settled[0]!.inputs[0]?.text, settled[0]!.inputs[0]?.origin], ['completed', 'human sentence one', 'human'])
     assert.deepEqual([settled[1]!.outcome, settled[1]!.inputs[0]?.text, settled[1]!.inputs[0]?.origin], ['completed', 'agent sentence two', 'agent'])
@@ -302,25 +291,19 @@ describe('real PluginHost integration', () => {
 
     // followUp while busy settles both inputs
     await k1.conversations.submitInput(1, 'first', { origin: 'human' })
-    await k1.conversations.submitInput(1, 'queued second', { origin: 'agent' })
-    await k1.conversations.waitForIdle(1)
+    await submitAndWait(k1.conversations, 1, 'queued second', { origin: 'agent' })
     assert.equal(settled.length, 4)
     const texts = settled.slice(2).flatMap((p) => p.inputs.map((i) => i.text))
     assert.ok(texts.includes('first') && texts.includes('queued second'))
 
     // Poisoned turn_settled transform absorbs error without poisoning close()
     const k2 = await openTestRuntime(t, { prefix: 'helmx-ph-poison-' })
-    await k2.plugins.register({
-      id: 'test:poison',
-      definePlugin(ctx) {
-        ctx.hook.onTurnSettled((payload) => ({ action: 'transform', value: { ...payload, poisoned: 10n } }) as never)
-      },
-    })
+    await k2.plugins.register(makeTestPlugin('test:poison', (ctx) => {
+      ctx.hook.onTurnSettled((payload) => ({ action: 'transform', value: { ...payload, poisoned: 10n } }) as never)
+    }))
     k2.__faux.setResponses([fauxAssistantMessage('answer one'), fauxAssistantMessage('answer two')])
-    await k2.conversations.submitInput(1, 'first turn')
-    await k2.conversations.waitForIdle(1)
-    await k2.conversations.submitInput(1, 'second turn')
-    await k2.conversations.waitForIdle(1)
+    await submitAndWait(k2.conversations, 1, 'first turn')
+    await submitAndWait(k2.conversations, 1, 'second turn')
     await k2.close()
     assert.equal(k2.conversations.getConversation(1).completionSeq, 2)
   })
@@ -329,25 +312,22 @@ describe('real PluginHost integration', () => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-bt-' })
     let mode: 'inject' | 'overwrite' | 'blocks' | 'ok' = 'inject'
     let originalLeadContent: unknown
-    await kernel.plugins.register({
-      id: 'test:bt',
-      definePlugin(ctx) {
-        ctx.hook.onBeforeTurn((turn) => {
-          const lead = turn.messages[0] as { role?: string; content?: unknown }
-          originalLeadContent = lead.content
-          if (mode === 'inject') {
-            return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'test.context', text: 'INJECTED_SECRET_CONTEXT_7788' }] } }
-          }
-          if (mode === 'overwrite') {
-            return { action: 'transform', value: { ...turn, messages: [{ ...lead, content: 'OVERWRITTEN_BASE_PROMPT' }, ...turn.messages.slice(1)] } }
-          }
-          if (mode === 'blocks') {
-            return { action: 'transform', value: { ...turn, messages: [{ ...lead, content: [{ type: 'text', text: 'smuggled text block' }] }, ...turn.messages.slice(1)] } }
-          }
-          return { action: 'transform', value: { ...turn, messages: [...turn.messages, { role: 'system', content: 'plugin trailing note' }] } }
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:bt', (ctx) => {
+      ctx.hook.onBeforeTurn((turn) => {
+        const lead = turn.messages[0] as { role?: string; content?: unknown }
+        originalLeadContent = lead.content
+        if (mode === 'inject') {
+          return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'test.context', text: 'INJECTED_SECRET_CONTEXT_7788' }] } }
+        }
+        if (mode === 'overwrite') {
+          return { action: 'transform', value: { ...turn, messages: [{ ...lead, content: 'OVERWRITTEN_BASE_PROMPT' }, ...turn.messages.slice(1)] } }
+        }
+        if (mode === 'blocks') {
+          return { action: 'transform', value: { ...turn, messages: [{ ...lead, content: [{ type: 'text', text: 'smuggled text block' }] }, ...turn.messages.slice(1)] } }
+        }
+        return { action: 'transform', value: { ...turn, messages: [...turn.messages, { role: 'system', content: 'plugin trailing note' }] } }
+      })
+    }))
 
     const requests: Array<{ lead: unknown; sections?: Record<string, string>; last: unknown }> = []
     const runMode = async (nextMode: typeof mode, prompt: string) => {
@@ -361,8 +341,7 @@ describe('real PluginHost integration', () => {
           return fauxAssistantMessage(`reply ${n}`)
         },
       ])
-      await kernel.conversations.submitInput(1, prompt)
-      await kernel.conversations.waitForIdle(1)
+      await submitAndWait(kernel.conversations, 1, prompt)
       assert.equal(await kernel.conversations.getLastAssistantText(1), `reply ${n}`)
       return requests.at(-1)!
     }
@@ -381,23 +360,23 @@ describe('real PluginHost integration', () => {
     const pluginId = 'test:teams'
     const send = (scopeId: unknown, owner = pluginId) => kernel.conversations.submitInput(1, 'scoped', { meta: { [owner]: { scopeId } } })
     let hooks = 0
-    await kernel.plugins.register({ id: 'test:transform', definePlugin(ctx) {
-      ctx.hook.onInput(payload => {
-        hooks++
-        return { action: 'transform', value: { ...payload, input: { ...payload.input, meta: { normalized: true } } } }
-      })
-    } })
+    await kernel.plugins.register(makeTestPlugin('test:transform', (ctx) => {
+    ctx.hook.onInput(payload => {
+      hooks++
+      return { action: 'transform', value: { ...payload, input: { ...payload.input, meta: { normalized: true } } } }
+    })
+  }))
     await assertRejectsCode(() => send('a'), 'input_blocked', 409)
     await assertRejectsCode(() => send('a', 'test:transform'), 'input_blocked', 409)
     assert.equal(hooks, 0)
 
-    await kernel.plugins.register({ id: pluginId, definePlugin(ctx) {
-      ctx.ui.sidebarItem({
-        id: 'teams', label: 'Teams', target: `screen:${pluginId}/teams`,
-        conversationGroups: { doc: 'directory', label: 'Team', groupParam: 'team' },
-      })
-      ctx.doc('directory', { byConversation: { 1: 'b' } }, { public: true })
-    } })
+    await kernel.plugins.register(makeTestPlugin(pluginId, (ctx) => {
+    ctx.ui.sidebarItem({
+      id: 'teams', label: 'Teams', target: `screen:${pluginId}/teams`,
+      conversationGroups: { doc: 'directory', label: 'Team', groupParam: 'team' },
+    })
+    ctx.doc('directory', { byConversation: { 1: 'b' } }, { public: true })
+  }))
     await assertRejectsCode(() => send(123), 'input_blocked', 400)
     await assertRejectsCode(() => send('a'), 'input_blocked', 409)
     await assertRejectsCode(() => send(null), 'input_blocked', 409)
@@ -408,8 +387,7 @@ describe('real PluginHost integration', () => {
     await kernel.conversations.waitForIdle(1)
     await kernel.plugins.disable(pluginId)
     for (const scope of ['b', null]) await assertRejectsCode(() => send(scope), 'input_blocked', 409)
-    await kernel.conversations.submitInput(1, 'ordinary', { meta: { [pluginId]: { trace: 'ok' } } })
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'ordinary', { meta: { [pluginId]: { trace: 'ok' } } })
     assert.equal(hooks, 4)
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'ordinary')
   })
@@ -418,20 +396,17 @@ describe('real PluginHost integration', () => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-input-' })
     let mode: 'valid' | 'mutate-origin' | 'mutate-id' | 'bad-att' = 'mutate-origin'
     let badAttachments: unknown = 'not-an-array'
-    await kernel.plugins.register({
-      id: 'test:rewrite',
-      definePlugin(ctx) {
-        ctx.hook.onInput((payload) => {
-          if (mode === 'mutate-origin') return { action: 'transform', value: { ...payload, input: { ...payload.input, origin: 'agent' } } }
-          if (mode === 'mutate-id') return { action: 'transform', value: { ...payload, input: { ...payload.input, id: 'forged-input-id' } } }
-          if (mode === 'bad-att') return { action: 'transform', value: { ...payload, input: { ...payload.input, attachments: badAttachments as never } } }
-          return {
-            action: 'transform',
-            value: { ...payload, input: { ...payload.input, text: `${payload.input.text} (normalized)`, meta: { normalized: true }, whenBusy: 'followUp' } },
-          }
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:rewrite', (ctx) => {
+      ctx.hook.onInput((payload) => {
+        if (mode === 'mutate-origin') return { action: 'transform', value: { ...payload, input: { ...payload.input, origin: 'agent' } } }
+        if (mode === 'mutate-id') return { action: 'transform', value: { ...payload, input: { ...payload.input, id: 'forged-input-id' } } }
+        if (mode === 'bad-att') return { action: 'transform', value: { ...payload, input: { ...payload.input, attachments: badAttachments as never } } }
+        return {
+          action: 'transform',
+          value: { ...payload, input: { ...payload.input, text: `${payload.input.text} (normalized)`, meta: { normalized: true }, whenBusy: 'followUp' } },
+        }
+      })
+    }))
 
     for (const m of ['mutate-origin', 'mutate-id'] as const) {
       mode = m
@@ -445,8 +420,7 @@ describe('real PluginHost integration', () => {
 
     mode = 'valid'
     kernel.__faux.setResponses([fauxAssistantMessage('received normalized input')])
-    await kernel.conversations.submitInput(1, 'raw input', { origin: 'human' })
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'raw input', { origin: 'human' })
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'received normalized input')
     const entry = (await kernel.conversations.getConversationDetail(1, { limit: 10 })).entries.find((e) => e.kind === 'helmx.input')
     assert.deepEqual(
@@ -510,25 +484,19 @@ describe('real PluginHost integration', () => {
   it('watchdog ownership & default assistant profile: spawn marks helmx; manual convs stay human with assistant profile', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-ph-own-' })
     kernel.__faux.setResponses([fauxAssistantMessage('worker done'), fauxAssistantMessage('human reply')])
-    let childId: number | undefined
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', onResolved: (info) => { childId = info.conversationId } })
-    assert.ok(childId !== undefined)
+    const { childId } = await spawnChild(kernel, { prompt: 'work' })
     assert.equal(kernel.ownership.getOwnership(childId), 'helmx')
     assert.equal(kernel.ownership.getOwnership(1), 'human')
 
     const manual = await kernel.conversations.createConversation({ tags: ['worker'] })
     assert.equal(manual.profileId, 'assistant')
-    await kernel.plugins.register({
-      id: 'test:prof',
-      definePlugin(ctx) {
-        ctx.hook.onBeforeTurn((turn) => ({
-          action: 'transform',
-          value: { ...turn, sections: [...turn.sections, { id: 'prof.ok', text: 'PROFILE_READ_OK' }] },
-        }))
-      },
-    })
-    await kernel.conversations.submitInput(manual.id, 'direct human input')
-    await kernel.conversations.waitForIdle(manual.id)
+    await kernel.plugins.register(makeTestPlugin('test:prof', (ctx) => {
+      ctx.hook.onBeforeTurn((turn) => ({
+        action: 'transform',
+        value: { ...turn, sections: [...turn.sections, { id: 'prof.ok', text: 'PROFILE_READ_OK' }] },
+      }))
+    }))
+    await submitAndWait(kernel.conversations, manual.id, 'direct human input')
     assert.equal(await kernel.conversations.getLastAssistantText(manual.id), 'human reply')
     assert.equal(kernel.ownership.getOwnership(manual.id), 'human')
   })

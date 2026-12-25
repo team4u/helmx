@@ -5,12 +5,14 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it, vi } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationSummary, type HelmxEventFrame } from '@helmx/protocol'
 import type { ConversationTracker } from '../src/runtime/conversations.js'
-import { assertRejectsCode, deferred, makeFauxModels, sleep, useTempDir } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, sleep, useTempDir } from './helpers.js'
 import { openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { spawnChild } from './helpers/spawn-fixture.js'
 import { recordUpserts, registerHoldTool } from './helpers/conv-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const inputEntriesOf = async (k: TestRuntime, id: number) =>
   (await k.conversations.getConversationDetail(id, { limit: 100 })).entries.filter((e) => e.kind === 'helmx.input')
@@ -90,7 +92,7 @@ describe('triggers and cascading deletion', () => {
     const k = await openTestRuntime(t)
     const hold = await registerHoldTool(k, t, 'test:gate-tool', 'hold_turn', 'released')
     k.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('hold_turn', {})], { stopReason: 'toolUse' }),
+      fauxToolMsg('hold_turn', {}),
       fauxAssistantMessage('first turn finished'),
       fauxAssistantMessage('follow-up trigger handled'),
     ])
@@ -146,12 +148,9 @@ describe('model resolution chain, inheritance & profile boundary', () => {
 
     // 2. Child spawn resolves profile/explicit model + unknown profile field rejects
     k.__faux.setResponses([fauxAssistantMessage('subagent done'), fauxAssistantMessage('explicit model subagent')])
-    let childId: number | undefined
-    assert.equal(
-      await k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', agentType: 'spawnable', onResolved: (i) => { childId = i.conversationId } }),
-      'subagent done',
-    )
-    assert.ok(childId !== undefined && childId > 1)
+    const { childId, result } = await spawnChild(k, { prompt: 'work', agentType: 'spawnable' })
+    assert.equal(result, 'subagent done')
+    assert.ok(childId > 1)
     assert.equal(k.conversations.getConversation(childId).model, 'faux/faux-1')
     assert.equal(await k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'more', agentType: 'spawnable', model: 'faux/faux-1' }), 'explicit model subagent')
     await assert.rejects(() => k.services.profiles.save({ id: 'bad', runtime: { kind: 'docker', agent: 'x' } } as never), /unknown field 'runtime'/i)
@@ -245,9 +244,7 @@ describe('conversation management protection and ownership', () => {
     assert.equal(k.ownership.getOwnership(1), 'human')
 
     k.__faux.setResponses([fauxAssistantMessage('done')])
-    let childId: number | undefined
-    await k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'x', onResolved: (info) => { childId = info.conversationId } })
-    assert.ok(childId !== undefined)
+    const { childId } = await spawnChild(k, { prompt: 'x' })
     assert.equal(k.ownership.getOwnership(childId), 'helmx')
     assert.deepEqual(k.conversations.getConversation(childId).tags, [])
 
@@ -275,26 +272,23 @@ describe('conversation management protection and ownership', () => {
     const gate = deferred<void>()
     const entered = deferred<void>()
     t.onTestFinished(() => gate.resolve())
-    await k.plugins.register({
-      id: 'test:guarded-del-tool',
-      definePlugin(ctx) {
-        ctx.tool({
-          name: 'pause_auto',
-          description: 'pauses automated run',
-          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-          async execute(_input, toolCtx) {
-            entered.resolve()
-            if (!toolCtx.signal?.aborted) {
-              await new Promise<void>((resolve) => {
-                toolCtx.signal?.addEventListener('abort', () => resolve(), { once: true })
-                void gate.promise.then(() => resolve())
-              })
-            }
-            return { content: [{ type: 'text', text: 'done' }] }
-          },
-        })
-      },
-    })
+    await k.plugins.register(makeTestPlugin('test:guarded-del-tool', (ctx) => {
+      ctx.tool({
+        name: 'pause_auto',
+        description: 'pauses automated run',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        async execute(_input, toolCtx) {
+          entered.resolve()
+          if (!toolCtx.signal?.aborted) {
+            await new Promise<void>((resolve) => {
+              toolCtx.signal?.addEventListener('abort', () => resolve(), { once: true })
+              void gate.promise.then(() => resolve())
+            })
+          }
+          return { content: [{ type: 'text', text: 'done' }] }
+        },
+      })
+    }))
 
     // 1. Human-owned & helmx root with human descendant rejected atomically
     await assertRejectsCode(() => convs.deleteConversationGuarded(1), 'ownership_conflict', 409)
@@ -316,7 +310,7 @@ describe('conversation management protection and ownership', () => {
 
     // 3. Active working helmx rejects unless allowActive=true
     const active = await convs.createConversation({ title: 'active-auto', ownedBy: 'helmx' })
-    k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('pause_auto', {})], { stopReason: 'toolUse' }), fauxAssistantMessage('completed')])
+    k.__faux.setResponses([fauxToolMsg('pause_auto', {}), fauxAssistantMessage('completed')])
     const runP = convs.submitInput(active.id, 'start pause', { origin: 'trigger' })
     await entered.promise
     assert.equal(convs.getConversation(active.id).status, 'working')

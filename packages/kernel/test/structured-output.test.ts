@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from './helpers.js'
 import {
   extractAcceptedStructuredOutputFromEntries,
   parseSchemaCandidate,
@@ -77,7 +78,7 @@ describe('concurrent native-spawn structured output', () => {
       if (++arrived === 2) release()
       await bothGenerating
       const tag = JSON.stringify(context.messages).includes('taskAunique') ? 'A' : 'B'
-      return fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { tag } })], { stopReason: 'toolUse' })
+      return fauxToolMsg('register_structured_output', { output: { tag } })
     }
     kernel.__faux.setResponses(Array.from({ length: 8 }, () => response))
     try {

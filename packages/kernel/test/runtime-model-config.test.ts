@@ -7,7 +7,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import { assertRejectsCode, cleanupDir, makeFauxModels, useTempDir } from './helpers.js'
 import { installCleanModelEnv } from './helpers/conv-fixture.js'
-import { openRuntime, openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
 
 installCleanModelEnv()
 
@@ -19,8 +19,7 @@ async function openCfgRuntime(dir: string, opts: { model?: string; ids?: string[
 
 async function sendAndAssertModel(kernel: TestRuntime, convId: number, reply: string, provider: string, modelId: string): Promise<void> {
   kernel.__faux.setResponses([fauxAssistantMessage(reply)])
-  await kernel.conversations.submitInput(convId, 'question')
-  await kernel.conversations.waitForIdle(convId)
+  await submitAndWait(kernel.conversations, convId, 'question')
   const detail = await kernel.conversations.getConversationDetail(convId, { limit: 50 })
   const entry = [...detail.entries].reverse().find((e) => e.kind === 'pi.assistant')
   const message = (entry?.model ?? [])[0] as { provider?: string; model?: string } | undefined

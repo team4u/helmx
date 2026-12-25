@@ -19,23 +19,13 @@ test('resolveSpawnTarget skips readProfile for <namespace>:<kind> external runti
     defaultCwd: '/tmp/helmx-default',
   })
 
-  const cases = [
-    [
-      { parentConversationId: 1, profileId: 'custom:runner' },
-      { nodeId: 'local', sourceCwd: '/workspace/repo', parentCwd: '/workspace/repo' },
-    ],
-    [
-      { parentConversationId: 1, profileId: 'acp:agy', requestNodeId: 'gpu-1', requestCwd: '/srv/project' },
-      { nodeId: 'gpu-1', sourceCwd: '/srv/project', parentCwd: '/workspace/repo' },
-    ],
-    [
-      { parentConversationId: 1, profileId: 'ext:worker', requestNodeId: 'win-build', requestCwd: '/mnt/c/work/app' },
-      { nodeId: 'win-build', sourceCwd: 'C:\\work\\app', parentCwd: '/workspace/repo' },
-    ],
-  ] as const
-
-  for (const [input, expected] of cases) {
-    assert.deepEqual(await resolve(input), expected)
+  for (const [profileId, request, nodeId, sourceCwd] of [
+    ['custom:runner', {}, 'local', '/workspace/repo'],
+    ['acp:agy', { requestNodeId: 'gpu-1', requestCwd: '/srv/project' }, 'gpu-1', '/srv/project'],
+    ['ext:worker', { requestNodeId: 'win-build', requestCwd: '/mnt/c/work/app' }, 'win-build', 'C:\\work\\app'],
+  ] as const) {
+    const target = await resolve({ parentConversationId: 1, profileId, ...request })
+    assert.deepEqual(target, { nodeId, sourceCwd, parentCwd: '/workspace/repo' })
     assert.deepEqual(readProfileCalls, [])
   }
 
@@ -75,18 +65,8 @@ test('resolveSpawnTarget remote missing-cwd error omits Profile.cwd for external
     restricted: false,
   })
 
-  const extErr = await rejectsCode(
-    resolve({ parentConversationId: 1, profileId: 'acp:code2-agy', requestNodeId: 'code2' }),
-    'validation_error',
-    400,
-    'runtime default cwd',
-  )
-  assert.equal(extErr.message.includes('Profile.cwd'), false)
-
-  await rejectsCode(
-    resolve({ parentConversationId: 1, profileId: 'assistant', requestNodeId: 'code2' }),
-    'validation_error',
-    400,
-    'compatible Profile.cwd',
-  )
+  for (const [profileId, hint] of [['acp:code2-agy', 'runtime default cwd'], ['assistant', 'compatible Profile.cwd']] as const) {
+    const err = await rejectsCode(resolve({ parentConversationId: 1, profileId, requestNodeId: 'code2' }), 'validation_error', 400, hint)
+    assert.equal(err.message.includes('Profile.cwd'), profileId === 'assistant')
+  }
 })

@@ -13,7 +13,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { createEnvFabric } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from '@helmx/kernel'
-import { HelmxError, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
 import type { KernelRuntime } from '../../src/runtime/index.js'
 import { RuntimeAgentSpawn } from '../../src/runtime/runtime-agent-spawn.js'
 import { runNativeSpawn, type NativeSpawnDeps } from '../../src/runtime/spawn.js'
@@ -261,6 +261,16 @@ export function createSpawnTargetStub(options: {
     resolve: (input: Parameters<RuntimeAgentSpawn['resolveSpawnTarget']>[0]) => spawn.resolveSpawnTarget(input),
     spawnAgent: (request: Record<string, unknown>) => spawn.spawnAgent(request as never),
   }
+}
+
+/** Capture the ID reported by the native spawn path, including when the result is plain text. */
+export async function spawnChild(kernel: KernelRuntime, request: Omit<AgentSpawnRequest, 'parentConversationId' | 'onResolved'>) {
+  let childId = 0
+  const result = await kernel.agentSpawn.spawnAgent({
+    parentConversationId: 1, ...request, onResolved: (info) => { childId = info.conversationId ?? 0 },
+  })
+  assert.ok(childId > 0)
+  return { childId, result }
 }
 
 /** Tracks newly spawned child conversations under `parentId` and returns each new child one by one. */

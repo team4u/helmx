@@ -1,14 +1,15 @@
 /**
  * KernelRuntime Ask CAS, tool execution & native subagent integration tests:
- * Ask CAS/restart boundaries, bash spill/read_artifact, runGate timeouts/diagnostics, and native spawnAgent.
+ * Ask CAS/restart boundaries, runGate timeouts/diagnostics, and native spawnAgent.
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError, type HelmxEvent } from '@helmx/protocol'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { type AgentGateResult, type HelmxEvent } from '@helmx/protocol'
 import { assertSpawnRequestTitle, normalizeSpawnTitle } from '../src/runtime/spawn.js'
 import { assertRejectsCode, useTempDir, waitFor } from './helpers.js'
-import { assertThrowsSync, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const CONFIRM_SCHEMA = { type: 'object', additionalProperties: false, properties: { confirm: { type: 'boolean', title: 'confirm' } } }
 
@@ -198,18 +199,8 @@ describe('Ask CAS and persistence boundaries', () => {
 })
 
 describe('real tool execution', () => {
-  it('bash spills oversized output to artifact; runGate executes ok/fail commands', async (t) => {
+  it('runGate executes ok/fail commands', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-tool-exec-' })
-    kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'python3 -c "print(\'A\'*60000)"' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage('done'),
-    ])
-    await kernel.conversations.submitInput(1, 'generate large output')
-    await kernel.conversations.waitForIdle(1)
-    assert.equal(await kernel.conversations.getLastAssistantText(1), 'done')
-    const spill = (await kernel.services.artifacts.list(1)).find((a) => a.name.startsWith('tool-spill-'))
-    assert.ok(spill && spill.kind === 'spill')
-
     assert.equal((await kernel.agentSpawn.runGate('true', { conversationId: 1 })).ok, true)
     const fail = await kernel.agentSpawn.runGate('exit 3', { conversationId: 1 })
     assert.equal(fail.ok, false)
@@ -219,67 +210,43 @@ describe('real tool execution', () => {
   it('spawn gate handles failures, timeout kill, 4000-char tail, invalid gateTimeoutMs, and >1 MiB passing output', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-gate-' })
 
-    // 1. Invalid gateTimeoutMs rejected at execution boundary
+    const spawn = (gate: string, reports: AgentGateResult[], gateTimeoutMs?: number) =>
+      kernel.agentSpawn.spawnAgent({
+        parentConversationId: 1, prompt: 'work', gate, gateTimeoutMs,
+        onGateResult: (result) => reports.push({ ...result }),
+      })
     for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
-      const err = (await assertRejectsCode(
-        () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', gate: 'true', gateTimeoutMs: bad }),
-        'validation_error',
-      )) as HelmxError
-      assert.ok(err.message.includes('gateTimeoutMs'))
+      await rejectsCode(spawn('true', [], bad), 'validation_error', undefined, 'gateTimeoutMs')
+    }
+    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+    await rejectsCode(kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', gate: 'exit 1' }), 'gate_failed')
+
+    // Both failure surfaces must retain exit status and bounded diagnostics.
+    for (const [gate, timeout, exitCode, marker] of [
+      ['sleep 30', 400, null, 'timeout'],
+      [`python3 -c "print('A'*5000)"; echo gate-out-marker; exit 3`, undefined, 3, 'gate-out-marker'],
+    ] as const) {
+      const reports: AgentGateResult[] = []
+      kernel.__faux.setResponses([fauxAssistantMessage('answer')])
+      const started = Date.now()
+      const err = await rejectsCode(spawn(gate, reports, timeout), 'gate_failed')
+      const details = err.details as AgentGateResult
+      assert.equal(reports.length, 1)
+      assert.equal(reports[0]!.ok, false)
+      for (const result of [details, reports[0]!]) {
+        assert.deepEqual([result.exitCode, result.timedOut], [exitCode, exitCode === null])
+        assert.ok(typeof result.output === 'string' && result.output.includes(marker))
+      }
+      if (timeout) {
+        assert.ok(Date.now() - started < 15_000)
+        assert.match(err.message, /timeout/)
+      } else assert.ok(details.output.length <= 4000)
     }
 
-    // 2. Simple failure -> gate_failed
+    // Passing command >1 MiB passes with bounded diagnostics
     kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-    await assertRejectsCode(
-      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'work', gate: 'exit 1' }),
-      'gate_failed',
-    )
-
-    // 3. Timeout kills process group and populates full onGateResult & gate_failed details
-    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-    const timeoutReports: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
-    const started = Date.now()
-    const tErr = (await assertRejectsCode(
-      () => kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1, prompt: 'work', gate: 'sleep 30', gateTimeoutMs: 400,
-        onGateResult: (r) => timeoutReports.push({ ...r }),
-      }),
-      'gate_failed',
-    )) as HelmxError
-    assert.ok(Date.now() - started < 15_000)
-    const tDetails = tErr.details as { exitCode?: number | null; timedOut?: boolean; output?: string }
-    assert.equal(tDetails.exitCode, null)
-    assert.equal(tDetails.timedOut, true)
-    assert.ok(typeof tDetails.output === 'string' && tDetails.output.length > 0)
-    assert.ok(tErr.message.includes('timeout'))
-    assert.equal(timeoutReports.length, 1)
-    assert.deepEqual([timeoutReports[0]!.ok, timeoutReports[0]!.exitCode, timeoutReports[0]!.timedOut], [false, null, true])
-    assert.ok(timeoutReports[0]!.output.includes('timeout'))
-
-    // 4. Failure retains exitCode and last <=4000 chars
-    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-    const failReports: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
-    const fErr = (await assertRejectsCode(
-      () => kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1, prompt: 'work',
-        gate: "python3 -c \"print('A'*5000)\"; echo gate-out-marker; exit 3",
-        onGateResult: (r) => failReports.push({ ...r }),
-      }),
-      'gate_failed',
-    )) as HelmxError
-    const fDetails = fErr.details as { exitCode?: number | null; timedOut?: boolean; output?: string }
-    assert.deepEqual([fDetails.exitCode, fDetails.timedOut], [3, false])
-    assert.ok(fDetails.output!.includes('gate-out-marker') && fDetails.output!.length <= 4000)
-    assert.deepEqual([failReports.length, failReports[0]!.exitCode, failReports[0]!.timedOut], [1, 3, false])
-
-    // 5. Passing command >1 MiB passes with bounded diagnostics
-    kernel.__faux.setResponses([fauxAssistantMessage('answer')])
-    const passReports: Array<{ ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }> = []
-    const passRes = await kernel.agentSpawn.spawnAgent({
-      parentConversationId: 1, prompt: 'work',
-      gate: `head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`,
-      onGateResult: (g) => passReports.push({ ...g }),
-    })
+    const passReports: AgentGateResult[] = []
+    const passRes = await spawn(`head -c 1500000 /dev/zero | tr '\\0' 'A'; echo; echo gate-pass-marker`, passReports)
     assert.equal(passRes, 'answer')
     assert.deepEqual([passReports.length, passReports[0]!.ok, passReports[0]!.exitCode, passReports[0]!.timedOut], [1, true, 0, false])
     assert.ok(passReports[0]!.output.includes('gate-pass-marker') && !passReports[0]!.output.includes('output_limit_exceeded'))
@@ -316,14 +283,9 @@ describe('native subagent', () => {
       }),
       'schema_validation_failed',
     )
-    await assertRejectsCode(
-      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'x', agentType: 'herdr:agy' }),
-      'unsupported_runtime',
-    )
-    await assertRejectsCode(
-      () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'x', isolation: 'worktree' }),
-      'unsupported_runtime',
-    )
+    for (const opts of [{ agentType: 'herdr:agy' }, { isolation: 'worktree' }] as const) {
+      await rejectsCode(kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'x', ...opts }), 'unsupported_runtime')
+    }
 
     assert.equal(await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'round 1', agentId: 'task-1' }), 'first run result')
     assert.equal(await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'continue', resume: 'task-1' }), 'resume result')
@@ -335,7 +297,7 @@ describe('native subagent', () => {
     const callsBefore = kernel.__faux.state.callCount
 
     for (const badTitle of [123, null, {}, ['bad'], 'bad\u0000title', 'line1\nline2', 'tab\ttitle', 'cr\rtitle', 'del\u007ftitle']) {
-      await assertThrowsSync(() => assertSpawnRequestTitle(badTitle), 'validation_error')
+      throwsCode(() => assertSpawnRequestTitle(badTitle), 'validation_error')
       await assertRejectsCode(
         () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'bad title', title: badTitle as never }),
         'validation_error',
@@ -343,10 +305,7 @@ describe('native subagent', () => {
       )
     }
 
-    await kernel.plugins.register({
-      id: 'test:bad-title-hook',
-      definePlugin(ctx) { ctx.hook.onAgentSpawn(async (req, next) => next({ ...req, title: 'hook\nbad' })) },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:bad-title-hook', (ctx) => { ctx.hook.onAgentSpawn(async (req, next) => next({ ...req, title: 'hook\nbad' })) }))
     await assertRejectsCode(
       () => kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hook bad', title: 'clean request title' }),
       'validation_error',

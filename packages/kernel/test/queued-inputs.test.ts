@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError, type ConversationLive } from '@helmx/protocol'
@@ -15,9 +15,9 @@ import { MAX_INPUT_BYTES, MAX_INPUT_ENTRY_BYTES, MAX_QUEUED_INPUT_BYTES, MAX_QUE
 import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
-import { findLive, holdNextTurn, makeConvMeta, registerHoldTool, openTrackerHarness } from './helpers/conv-fixture.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
+import { findLive, holdNextTurn, registerHoldTool, openRawTracker } from './helpers/conv-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const mirrorOf = (k: KernelRuntime, cid: number) => {
   const tracker = (k as unknown as { tracker: ConversationTracker }).tracker
@@ -64,22 +64,10 @@ describe('deriveConversationLive queuedInputs', () => {
 describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   it('ConversationTracker emits queued steer/followUp in live (steer first) and clears once consumed', async (t) => {
     const dir = useTempDir(t, 'helmx-queued-')
-    const { database: db, store, harness, faux, makeTracker } = await openTrackerHarness(dir, {
-      settings: { followUpMode: 'all', steeringMode: 'all' },
-    })
     const lives: ConversationLive[] = []
-    const tracker = makeTracker({ onLiveChanged: (live) => { lives.push(live) } })
-    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
-    const id = conv.id as number
-    t.onTestFinished(async () => {
-      tracker.stopObserving(id)
-      await harness.close(BACKGROUND_CONTEXT)
-      const err = await store.close()
-      await db.close()
-      if (err !== undefined) throw new HelmxError('store_flush_failed', String(err), 500)
-    })
-    store.upsertConv(makeConvMeta(id))
-    await tracker.observe(id)
+    const { conv, tracker, faux, conversationId: id } = await openRawTracker(t, dir, {
+      onLiveChanged: (live) => { lives.push(live) },
+    }, { settings: { followUpMode: 'all', steeringMode: 'all' } })
 
     faux.setResponses([fauxAssistantMessage('first turn answer')])
     const send = (reqId: string, text: string, createdAt: number, whenBusy?: 'steer' | 'followUp') =>
@@ -286,8 +274,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await s2
 
     k.__faux.setResponses([fauxAssistantMessage('drained with new submit')])
-    await k.conversations.submitInput(conv.id, 'fresh message after abort')
-    await k.conversations.waitForIdle(conv.id)
+    await submitAndWait(k.conversations, conv.id, 'fresh message after abort')
     await waitQueued(k, conv.id, 0)
     const texts2 = (await k.conversations.getConversationDetail(conv.id, { limit: 50 })).entries.filter((e) => e.kind === 'helmx.input').map((e) => (e.data as { text?: string }).text)
     assert.ok(texts2.includes('kept before new submit') && texts2.includes('fresh message after abort'))
@@ -345,7 +332,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     const k = await openTestRuntime(t, { prefix: 'helmx-queued-promote-' })
     const hold = await registerHoldTool(k, t, 'ext:hold-step', 'hold_step')
     k.__faux.setResponses([
-      () => fauxAssistantMessage([fauxToolCall('hold_step', {})], { stopReason: 'toolUse' }),
+      () => fauxToolMsg('hold_step', {}),
       () => fauxAssistantMessage('after steer postTools boundary'),
     ])
     const conv = await k.conversations.createConversation({ title: 'promote-test' })

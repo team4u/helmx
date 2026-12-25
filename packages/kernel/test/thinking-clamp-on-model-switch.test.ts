@@ -11,6 +11,8 @@ import {
   installCleanModelEnv,
 } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { spawnChild } from './helpers/spawn-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 installCleanModelEnv()
 
@@ -33,48 +35,26 @@ async function openFixture(t: TestContext) {
   return { kernel, models, capA, capB, legacyFaux }
 }
 
-async function spawnForId(
-  kernel: Awaited<ReturnType<typeof openFixture>>['kernel'],
-  req: Omit<Parameters<Awaited<ReturnType<typeof openFixture>>['kernel']['agentSpawn']['spawnAgent']>[0], 'parentConversationId' | 'onResolved'>,
-): Promise<number> {
-  let childId = 0
-  await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, ...req, onResolved: (info) => { childId = info.conversationId ?? 0 } })
-  assert.ok(childId > 0)
-  return childId
+for (const modelDefault of ['', 'minimal']) {
+  it(`model switch clears stale override and applies ${modelDefault || 'empty'} per-model default`, async (t) => {
+    const { kernel } = await openFixture(t)
+    const a = 'faux-cap-a/model-a'
+    const b = 'faux-cap-b/model-b'
+    await kernel.models.setDefaultModel(a)
+    if (modelDefault) await kernel.models.setModelThinkingDefault(b, modelDefault)
+    const { id } = await kernel.conversations.createConversation()
+    for (const [patch, effective, override] of [
+      [{ thinkingLevel: 'max' }, 'max', 'max'],
+      [{ title: 'Updated title' }, 'max', 'max'],
+      [{ model: b }, modelDefault],
+      [{ model: a }, ''],
+      [{ model: b, thinkingLevel: 'max' }, 'high', 'high'],
+    ] as const) {
+      await kernel.conversations.updateConversation(id, patch)
+      await assertThinking(kernel, id, effective, override)
+    }
+  })
 }
-
-it('explicit override clamps while model stays; model switch without thinking change clears stale override', async (t) => {
-  const { kernel } = await openFixture(t)
-  await kernel.models.setDefaultModel('faux-cap-a/model-a')
-  const conv = await kernel.conversations.createConversation()
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'max' })
-  await assertThinking(kernel, conv.id, 'max', 'max')
-
-  await kernel.conversations.updateConversation(conv.id, { title: 'Updated title' })
-  await assertThinking(kernel, conv.id, 'max', 'max')
-
-  await kernel.conversations.updateConversation(conv.id, { model: 'faux-cap-b/model-b' })
-  await assertThinking(kernel, conv.id, '', undefined)
-  await kernel.conversations.updateConversation(conv.id, { model: 'faux-cap-a/model-a' })
-  await assertThinking(kernel, conv.id, '', undefined)
-
-  await kernel.conversations.updateConversation(conv.id, { model: 'faux-cap-b/model-b', thinkingLevel: 'max' })
-  await assertThinking(kernel, conv.id, 'high', 'high')
-})
-
-it('model switch clears old override so new model per-model default takes effect', async (t) => {
-  const { kernel } = await openFixture(t)
-  await kernel.models.setDefaultModel('faux-cap-a/model-a')
-  await kernel.models.setModelThinkingDefault('faux-cap-b/model-b', 'minimal')
-  const conv = await kernel.conversations.createConversation()
-  await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'max' })
-  await assertThinking(kernel, conv.id, 'max', 'max')
-
-  await kernel.conversations.updateConversation(conv.id, { model: 'faux-cap-b/model-b' })
-  await assertThinking(kernel, conv.id, 'minimal', undefined)
-  await kernel.conversations.updateConversation(conv.id, { model: 'faux-cap-a/model-a' })
-  await assertThinking(kernel, conv.id, '', undefined)
-})
 
 it('inheritance chain clamps on B and recovers on A; empty/off/unknown-capability contracts preserved', async (t) => {
   const { kernel } = await openFixture(t)
@@ -138,25 +118,22 @@ it('spawn/resume clamping and tier preset clamping align between ConversationSer
   capA.core.setResponses([fauxAssistantMessage('A done'), fauxAssistantMessage('A resume')])
   capB.core.setResponses([fauxAssistantMessage('B done'), fauxAssistantMessage('tier B done')])
 
-  const childA = await spawnForId(kernel, { prompt: 'task A', model: 'faux-cap-a/model-a', effort: 'max' })
+  const { childId: childA } = await spawnChild(kernel, { prompt: 'task A', model: 'faux-cap-a/model-a', effort: 'max' })
   await assertThinking(kernel, childA, 'max', 'max')
 
-  const childB = await spawnForId(kernel, { prompt: 'task B', model: 'faux-cap-b/model-b', effort: 'max' })
+  const { childId: childB } = await spawnChild(kernel, { prompt: 'task B', model: 'faux-cap-b/model-b', effort: 'max' })
   await assertThinking(kernel, childB, 'high', 'high')
 
   await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'resume A', resume: String(childB), model: 'faux-cap-a/model-a' })
   await assertThinking(kernel, childB, 'low', undefined)
 
   await kernel.models.setDefaultModel('faux-cap-a/model-a', 'medium')
-  await kernel.plugins.register({
-    id: 'test:tiers',
-    definePlugin(ctx) {
-      ctx.provide('helmx.model-tiers', { getTiers: () => ({ heavy: { model: 'faux-cap-b/model-b', thinkingLevel: 'max' } }) })
-    },
-  })
+  await kernel.plugins.register(makeTestPlugin('test:tiers', (ctx) => {
+    ctx.provide('helmx.model-tiers', { getTiers: () => ({ heavy: { model: 'faux-cap-b/model-b', thinkingLevel: 'max' } }) })
+  }))
   const tierConv = await kernel.conversations.createConversation({ model: 'tier/heavy' })
   await assertThinking(kernel, tierConv.id, 'high', 'high')
-  const tierChild = await spawnForId(kernel, { prompt: 'tier spawn', model: 'tier/heavy' })
+  const { childId: tierChild } = await spawnChild(kernel, { prompt: 'tier spawn', model: 'tier/heavy' })
   await assertThinking(kernel, tierChild, 'high', 'high')
 
   const fallback = resolveInheritedModelAndThinking({

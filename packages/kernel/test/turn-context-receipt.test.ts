@@ -10,7 +10,8 @@ import { HelmxError, type ConversationTurnContextEvent, type HelmxEventFrame } f
 import { estimateTokens } from '../src/runtime/context-usage.js'
 import { EventHub } from '../src/runtime/events.js'
 import { buildTurnContextEvent } from '../src/runtime/turn-context-receipt.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const sampleTurnContext = (overrides: Partial<ConversationTurnContextEvent> = {}): ConversationTurnContextEvent => ({
   type: 'conversation.turn_context',
@@ -100,20 +101,16 @@ describe('KernelRuntime real conversation.turn_context integration', () => {
     t.onTestFinished(kernel.events.subscribe((f) => sseFrames.push(f)))
 
     let spoofError: unknown
-    await kernel.plugins.register({
-      id: 'test:turn-context-observer',
-      definePlugin(ctx) {
-        ctx.host.onEvent('conversation.turn_context', (ev) => { received.push(ev) })
-        try { ctx.host.emitEvent('conversation.turn_context', sampleTurnContext({ conversationId: 1, taskId: 1, model: 'fake' }) as never) } catch (err) { spoofError = err }
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:turn-context-observer', (ctx) => {
+      ctx.host.onEvent('conversation.turn_context', (ev) => { received.push(ev) })
+      try { ctx.host.emitEvent('conversation.turn_context', sampleTurnContext({ conversationId: 1, taskId: 1, model: 'fake' }) as never) } catch (err) { spoofError = err }
+    }))
     assert.ok(spoofError instanceof HelmxError && spoofError.code === 'invalid_event')
 
     const conv = await kernel.conversations.createConversation({ title: 'turn context e2e' })
     kernel.__faux.setResponses([fauxAssistantMessage('first answer'), fauxAssistantMessage('second answer')])
     for (const msg of ['turn one', 'turn two']) {
-      await kernel.conversations.submitInput(conv.id, msg)
-      await kernel.conversations.waitForIdle(conv.id)
+      await submitAndWait(kernel.conversations, conv.id, msg)
     }
 
     assert.equal(received.length, 2)
@@ -128,25 +125,21 @@ describe('KernelRuntime real conversation.turn_context integration', () => {
     const eventsByConv = new Map<number, ConversationTurnContextEvent[]>()
     let dynamicCounter = 0
 
-    await kernel.plugins.register({
-      id: 'test:prefix-hooks',
-      definePlugin(ctx) {
-        ctx.hook.onBeforeTurn((turn) => {
-          dynamicCounter += 1
-          return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'test:ephemeral', text: `dynamic-nonce-${dynamicCounter}` }] } }
-        })
-        ctx.host.onEvent('conversation.turn_context', (ev) => {
-          const list = eventsByConv.get(ev.conversationId) ?? []
-          list.push(ev)
-          eventsByConv.set(ev.conversationId, list)
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:prefix-hooks', (ctx) => {
+      ctx.hook.onBeforeTurn((turn) => {
+        dynamicCounter += 1
+        return { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'test:ephemeral', text: `dynamic-nonce-${dynamicCounter}` }] } }
+      })
+      ctx.host.onEvent('conversation.turn_context', (ev) => {
+        const list = eventsByConv.get(ev.conversationId) ?? []
+        list.push(ev)
+        eventsByConv.set(ev.conversationId, list)
+      })
+    }))
     await kernel.plugins.register({ id: 'test:epoch-bumper', definePlugin() {} })
 
     const runTurn = async (id: number, text: string) => {
-      await kernel.conversations.submitInput(id, text)
-      await kernel.conversations.waitForIdle(id)
+      await submitAndWait(kernel.conversations, id, text)
       return eventsByConv.get(id)!.at(-1)!
     }
     const forkInherited = (id: number) => kernel.conversations.forkConversation(id, { ownedBy: 'helmx', inheritPromptPrefix: true })

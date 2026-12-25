@@ -22,18 +22,30 @@ import {
   createAskUserTool,
 } from '../src/runtime/tools.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, deferred, makeConversationSummary, sleep, useTempDir, waitFor } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, deferred, makeConversationSummary, sleep, useTempDir, waitFor } from './helpers.js'
 import { extractContentText, recordUpserts } from './helpers/conv-fixture.js'
-import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 import { guardToolExecutionResult } from '../src/runtime/tools/tool-result-contract.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const askToolMsg = (args: Record<string, unknown>) =>
-  fauxAssistantMessage([fauxToolCall(ASK_USER_TOOL_NAME, args as never)], { stopReason: 'toolUse' })
+  fauxToolMsg(ASK_USER_TOOL_NAME, args)
 const resultText = (res: { output?: unknown }): string => (res.output as Array<{ text: string }> | undefined)?.[0]?.text ?? ''
 const toolResultsOf = (messages: unknown): Array<{ text: string; isError: boolean }> =>
   (Array.isArray(messages) ? messages : [])
     .filter((m): m is { role: string; content: unknown; isError?: boolean } => typeof m === 'object' && m !== null && (m as { role?: string }).role === 'toolResult')
     .map((m) => ({ text: extractContentText(m.content), isError: m.isError === true }))
+
+function makeAskTool(
+  cwd: string,
+  createAsk: NonNullable<Parameters<typeof createAskUserTool>[0]['asks']>['createAsk'],
+  redact: (text: string) => string = (text) => text,
+) {
+  return createAskUserTool({
+    redact, getConversation: (id) => makeConversationSummary({ id, cwd }),
+    asks: { createAsk, cancelAsk: async () => ({} as never) },
+  })
+}
 
 describe('ask_user kernel tool lifecycle and scoping', () => {
   it('supports single_select, multi_select, text, confirm, redaction, presentationMeta, and prompt', async (t) => {
@@ -189,8 +201,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
           return fauxAssistantMessage('done')
         },
       ])
-      await runtime.conversations.submitInput(convId, 'check tools', { origin: 'agent' })
-      await runtime.conversations.waitForIdle(convId)
+      await submitAndWait(runtime.conversations, convId, 'check tools', { origin: 'agent' })
       assert.ok(seenTools.includes('read'))
       assert.equal(seenTools.includes(ASK_USER_TOOL_NAME), false)
       assert.equal(seenSections.some((s) => s.id === 'prompt.tools.ask_user'), false)
@@ -201,8 +212,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       () => askToolMsg({ questions: [{ question: 'Should fail?', type: 'text' }] }),
       (context) => { toolResultStr = JSON.stringify(context.messages); return fauxAssistantMessage('handled rejection') },
     ])
-    await runtime.conversations.submitInput(child.id, 'force call', { origin: 'agent' })
-    await runtime.conversations.waitForIdle(child.id)
+    await submitAndWait(runtime.conversations, child.id, 'force call', { origin: 'agent' })
     assert.match(toolResultStr, /top-level human conversations/i)
     assert.equal(runtime.asks.listAsks('pending').length, 0)
   })
@@ -225,8 +235,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     )
     assert.equal(runtime.asks.listAsks('pending').length, 1)
 
-    await runtime.conversations.submitInput(1, 'Skip the options and use SQLite', { origin: 'human' })
-    await runtime.conversations.waitForIdle(1)
+    await submitAndWait(runtime.conversations, 1, 'Skip the options and use SQLite', { origin: 'human' })
     assert.equal(runtime.asks.getAsk(pendingId)?.status, 'superseded')
     assert.equal(runtime.asks.listAsks('pending').length, 0)
     assert.match(resumedMessages, /superseded/i)
@@ -255,8 +264,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       () => askToolMsg({ questions: [{ question: 'Proceed?', type: 'confirm' }] }),
       () => fauxAssistantMessage('Second turn finished.'),
     ])
-    await runtime.conversations.submitInput(1, 'Initial message', { whenPendingAsk: 'reject' })
-    await runtime.conversations.waitForIdle(1)
+    await submitAndWait(runtime.conversations, 1, 'Initial message', { whenPendingAsk: 'reject' })
 
     await runtime.conversations.submitInput(1, 'Trigger ask')
     await waitFor(() => runtime.asks.listAsks('pending').length === 1)
@@ -289,14 +297,11 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const raceConv = await runtime.conversations.createConversation({ title: '' })
     const hookEntered = deferred<void>()
     const hookGate = deferred<void>()
-    await runtime.plugins.register({
-      id: 'test:ask-pending-race',
-      definePlugin: (ctx) => {
-        ctx.hook.onInput(async (payload) => {
-          if (payload.conversationId === raceConv.id) { hookEntered.resolve(); await hookGate.promise }
-        })
-      },
-    })
+    await runtime.plugins.register(makeTestPlugin('test:ask-pending-race', (ctx) => {
+      ctx.hook.onInput(async (payload) => {
+        if (payload.conversationId === raceConv.id) { hookEntered.resolve(); await hookGate.promise }
+      })
+    }))
 
     const seqBeforeRace = runtime.conversations.getConversation(raceConv.id).stateChangeSeq
     const raceInputP = runtime.conversations.submitInput(raceConv.id, 'Concurrent IM message', {
@@ -333,8 +338,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       ),
       () => fauxAssistantMessage('All good after answer.'),
     ])
-    await runtime.conversations.submitInput(1, 'Warm up')
-    await runtime.conversations.waitForIdle(1)
+    await submitAndWait(runtime.conversations, 1, 'Warm up')
     assert.equal(runtime.conversations.getConversation(1).unread, true)
     const seqDone = runtime.conversations.getConversation(1).stateChangeSeq
     await runtime.conversations.updateConversation(1, { unread: false })
@@ -357,7 +361,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     // Mid-run doing transition while AskDoc pending refreshes doing without advancing stateChangeSeq.
     const secondTurnGate = deferred<void>()
     runtime.__faux.setResponses([
-      () => fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 0.1 && echo ok' })], { stopReason: 'toolUse' }),
+      () => fauxToolMsg('bash', { command: 'sleep 0.1 && echo ok' }),
       async () => { await secondTurnGate.promise; return fauxAssistantMessage('Bash round completed.') },
     ])
     const upserts = recordUpserts(runtime, 1)
@@ -412,11 +416,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
   it('model schema accepts both entry shapes and rejects unsupported question fields', async (t) => {
     const rootDir = useTempDir(t, 'helmx-ask-schema-')
-    const tool = createAskUserTool({
-      redact: (text) => text,
-      getConversation: (id) => makeConversationSummary({ id, cwd: rootDir }),
-      asks: { createAsk: async () => ({ id: 'x', status: 'cancelled', answers: {} }), cancelAsk: async () => ({} as never) },
-    })
+    const tool = makeAskTool(rootDir, async () => ({ id: 'x', status: 'cancelled', answers: {} }))
     const schema = compile(tool.parameters)
     for (const ok of [
       { questions: [{ question: 'Proceed?' }] },
@@ -443,14 +443,10 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const stash = new SecretStash()
     for (const secret of ['sk_opt_a', 'sk_opt_b']) stash.addRedaction(secret)
     let createdSpecs = 0
-    const tool = createAskUserTool({
-      redact: (text) => stash.redact(text),
-      getConversation: (id) => makeConversationSummary({ id, cwd: rootDir }),
-      asks: {
-        createAsk: async () => { createdSpecs += 1; return { id: 'x', status: 'cancelled', answers: {} } },
-        cancelAsk: async () => ({} as never),
-      },
-    })
+    const tool = makeAskTool(rootDir, async () => {
+      createdSpecs += 1
+      return { id: 'x', status: 'cancelled', answers: {} }
+    }, (text) => stash.redact(text))
     const cases: Array<[Record<string, unknown>, RegExp]> = [
       [{ questions: [{ question: 'Proceed?' }], title: 'Settings', inputSchema: { type: 'object' } }, /Use either questions or inputSchema/],
       [{ questions: [{ question: '   ' }] }, /^Question 1 prompt must be 1-300 characters\.$/],
@@ -487,8 +483,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       () => askToolMsg({ questions: [{ question: 'Which?', options: [{ label: 'A', recommended: true }, { label: 'B', recommended: true }] }] }),
       (context) => { toolResults = toolResultsOf(context.messages); return fauxAssistantMessage('Asking again with a single recommendation.') },
     ])
-    await runtime.conversations.submitInput(1, 'Pick an option')
-    await runtime.conversations.waitForIdle(1)
+    await submitAndWait(runtime.conversations, 1, 'Pick an option')
     assert.deepEqual(toolResults.map((r) => [r.isError, r.text]), [[true, 'Question 1 ("Which?") allows at most one recommended option.']])
     assert.equal(runtime.asks.listAsks().length, 0)
   })
@@ -525,17 +520,9 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
   it('reports optional blank answers as skipped and keeps long answers bounded in presentationMeta', async (t) => {
     const rootDir = useTempDir(t, 'helmx-ask-skip-')
     const longText = 'x'.repeat(1500)
-    const tool = createAskUserTool({
-      redact: (text) => text,
-      getConversation: (id) => makeConversationSummary({ id, cwd: rootDir }),
-      asks: {
-        createAsk: async () => ({
-          id: 'ask-skip', status: 'answered',
-          answers: { q1: '', q2: [], q3: ['A', longText], q4: false },
-        }),
-        cancelAsk: async () => ({} as never),
-      },
-    })
+    const tool = makeAskTool(rootDir, async () => ({
+      id: 'ask-skip', status: 'answered', answers: { q1: '', q2: [], q3: ['A', longText], q4: false },
+    }))
     const res = await tool.execute(
       {
         questions: [

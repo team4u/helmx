@@ -6,11 +6,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import type { ContextView } from '@earendil-works/pi-durable'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { AssistantMessage, Message, SystemMessage, Tool, UserMessage } from '@earendil-works/pi-ai'
 import { HelmxError, type HelmxEventFrame, type ProviderConfig } from '@helmx/protocol'
-import { deferred, makeConversationSummary, useTempDir, waitFor as waitForCondition } from './helpers.js'
-import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, deferred, makeConversationSummary, useTempDir, waitFor as waitForCondition } from './helpers.js'
+import { submitAndWait, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { makeAssistantReply, recordUpserts } from './helpers/conv-fixture.js'
 import {
   assembleContextUsage,
@@ -57,8 +57,7 @@ async function seedCompactable(kernel: TestRuntime, prefix: string): Promise<voi
   const big = `${prefix}上下文素材。`.repeat(5_000)
   kernel.__faux.setResponses([fauxAssistantMessage('a1'), fauxAssistantMessage('a2'), fauxAssistantMessage('a3')])
   for (const tag of ['one', 'two', 'three']) {
-    await kernel.conversations.submitInput(1, `${big}${tag}`)
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, `${big}${tag}`)
   }
   await waitFor(() => (usageOf(kernel)?.tokens ?? 0) > 30_000, 20_000)
 }
@@ -174,8 +173,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
     const dir = useTempDir(t, 'helmx-cu-idle-')
     const kernel = await openTestRuntime(t, { dir })
     kernel.__faux.setResponses([fauxAssistantMessage('history answer')])
-    await kernel.conversations.submitInput(1, 'history issue')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'history issue')
     await waitFor(() => (usageOf(kernel)?.tokens ?? 0) > 0)
     await kernel.close()
 
@@ -205,8 +203,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
     kernel.__faux.setResponses([fauxAssistantMessage('answer one')])
     const recorded = recordUpserts(kernel, 1)
     t.onTestFinished(recorded.stop)
-    await kernel.conversations.submitInput(1, 'a question')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'a question')
     await waitFor(() => (usageOf(kernel)?.tokens ?? 0) > 0)
 
     const usage = usageOf(kernel)!
@@ -243,8 +240,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
     assert.ok((await kernel.conversations.getConversationDetail(1, { limit: 50 })).entries.some((e) => e.kind === 'pi.compaction'))
 
     kernel.__faux.setResponses([fauxAssistantMessage('new reply after compaction')])
-    await kernel.conversations.submitInput(1, 'new issue after compaction')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'new issue after compaction')
     await waitFor(() => (usageOf(kernel)?.tokens ?? 0) > 0, 20_000)
     assert.notEqual(usageOf(kernel)!.tokens, null)
   })
@@ -262,8 +258,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
     assert.match(recorded.notices[0]!.body ?? '', /manual/)
 
     kernel.__faux.setResponses([fauxAssistantMessage('normal answer after failure')])
-    await kernel.conversations.submitInput(1, 'follow-up question')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'follow-up question')
     await waitFor(() => (usageOf(kernel)?.tokens ?? 0) > 0, 20_000)
     assert.equal(recorded.notices.length, 1)
   })
@@ -277,7 +272,7 @@ describe('integration: summary carries contextUsage and publishes events', () =>
     const secondGate = deferred<void>()
     t.onTestFinished(() => secondGate.resolve())
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'printf ok' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'printf ok' }),
       async () => { secondStarted.resolve(); await secondGate.promise; return fauxAssistantMessage('final answer after tool call') },
     ])
     const recorded = recordUpserts(kernel, 1)

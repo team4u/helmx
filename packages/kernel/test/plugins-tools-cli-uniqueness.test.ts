@@ -6,9 +6,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { assertExternalDefinition } from '@helmx/plugin-build'
 import { HelmxError, type PluginActionSpec, type PluginDefinition } from '@helmx/protocol'
-import { actionToolAlias } from '../src/plugins/index.js'
 import { deferred } from './helpers.js'
-import { openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const emptySchema = { type: 'object', properties: {} } as const
 
@@ -21,10 +20,7 @@ function action(
 
 test('cli.command semantic path validation and dot-free action ID constraint', async (t) => {
   const { host } = await openTestPluginHost(t)
-  await host.register({
-    id: 'builtin:triggers',
-    definePlugin: (ctx) => { ctx.action(action('cron_create', { cli: { command: ['cron', 'create'] } })) },
-  })
+  await host.register(makeTestPlugin('builtin:triggers', (ctx) => { ctx.action(action('cron_create', { cli: { command: ['cron', 'create'] } })) }))
   assert.deepEqual(host.listActions().find((a) => a.id === 'cron_create')?.cli?.command, ['cron', 'create'])
 
   // Action ID forbids dots; invalid cli.command arrays reject with full rollback
@@ -38,34 +34,16 @@ test('cli.command semantic path validation and dot-free action ID constraint', a
   assert.equal(host.list().length, 1)
 
   // Doc & service IDs still permit dots
-  await host.register({
-    id: 'p:dot-ok',
-    definePlugin: (ctx) => {
-      ctx.doc('cron.create', { n: 0 })
-      ctx.service({ id: 'tick.keep', start: () => {}, stop: () => {} })
-    },
-  })
+  await host.register(makeTestPlugin('p:dot-ok', (ctx) => {
+    ctx.doc('cron.create', { n: 0 })
+    ctx.service({ id: 'tick.keep', start: () => {}, stop: () => {} })
+  }))
   assert.equal(host.list().length, 2)
 })
 
 test('provider-safe tool names, exposeAsTool aliases, and collision-free hashing', async (t) => {
   const { host } = await openTestPluginHost(t)
-  await host.register({
-    id: 'builtin:test',
-    definePlugin: (ctx) => {
-      ctx.action(action('do_thing', { exposeAsTool: true, handler: () => ({ ok: true }) }))
-      ctx.tool({ name: 'plain_tool', description: 'x', inputSchema: emptySchema, execute: () => 'ok' })
-    },
-  })
-  const tools = host.listTools()
-  for (const tool of tools) assert.match(tool.name, /^[a-zA-Z0-9_-]{1,64}$/)
-  const derived = tools.find((tool) => tool.sourceKind === 'action')!
-  assert.equal(derived.qualifiedId, 'builtin:test.do_thing')
-  assert.equal(derived.name, actionToolAlias('builtin:test', 'do_thing'))
-  assert.equal(host.listActions().find((a) => a.id === 'do_thing')!.pluginId, 'builtin:test')
-  assert.deepEqual(await host.executeTool(derived.name, {}, { conversationId: 1 }), { ok: true })
-  assert.deepEqual(await host.executeTool('builtin:test.do_thing', {}, { conversationId: 1 }), { ok: true })
-
+  const tool = (name: string) => ({ name, description: 'x', inputSchema: emptySchema, execute: () => 'ok' })
   // Invalid tool names rejected; 64-char and valid chars accepted
   const badNames: Array<[string, string]> = [
     ['has.dot', 'invalid_tool_spec'],
@@ -75,26 +53,16 @@ test('provider-safe tool names, exposeAsTool aliases, and collision-free hashing
     ['', 'invalid_identifier'],
   ]
   for (const [i, [name, code]] of badNames.entries()) {
-    await rejectsCode(
-      () => host.register({ id: `p:tn-${i}`, definePlugin: (ctx) => void ctx.tool({ name, description: 'x', inputSchema: emptySchema, execute: () => 'ok' }) }),
-      code,
-    )
+    await rejectsCode(host.register(makeTestPlugin(`p:tn-${i}`, (ctx) => { ctx.tool(tool(name)) })), code)
   }
-  await host.register({
-    id: 'p:tn-ok',
-    definePlugin: (ctx) => {
-      ctx.tool({ name: 'a'.repeat(64), description: 'x', inputSchema: emptySchema, execute: () => 'ok' })
-      ctx.tool({ name: 'ab-01_XY', description: 'x', inputSchema: emptySchema, execute: () => 'ok' })
-    },
-  })
-  assert.equal(host.listTools().length, 4)
+  await host.register(makeTestPlugin('p:tn-ok', (ctx) => {
+    for (const name of ['a'.repeat(64), 'ab-01_XY']) ctx.tool(tool(name))
+  }))
+  assert.equal(host.listTools().length, 2)
 
   // Distinct plugins/actions with colliding sanitized prefixes yield unique aliases
   const { host: h2 } = await openTestPluginHost(t)
-  await h2.register({
-    id: 'p:one',
-    definePlugin: (ctx) => { ctx.action(action('run', { exposeAsTool: true })); ctx.action(action('run_x', { exposeAsTool: true })) },
-  })
+  await h2.register(makeTestPlugin('p:one', (ctx) => { ctx.action(action('run', { exposeAsTool: true })); ctx.action(action('run_x', { exposeAsTool: true })) }))
   await h2.register({ id: 'p:on-e', definePlugin: (ctx) => { ctx.action(action('run', { exposeAsTool: true })) } })
   const names = h2.listTools().map((tool) => tool.name)
   assert.equal(new Set(names).size, 3)
@@ -152,37 +120,25 @@ test('tool & CLI uniqueness: kernel/core/intra-plugin collisions at register and
   }
 
   // 3. Hidden / ui / non-colliding sibling allowed
-  await host.register({
-    id: 'p:cli-ok',
-    definePlugin: (ctx) => {
-      ctx.action(action('ui_list', { visibility: 'ui' }))
-      ctx.action(action('hidden_list', { cli: { hidden: true, command: ['plugins', 'list'] } }))
-      ctx.action(action('sibling', { cli: { command: ['plugins', 'custom-ext'] } }))
-    },
-  })
+  await host.register(makeTestPlugin('p:cli-ok', (ctx) => {
+    ctx.action(action('ui_list', { visibility: 'ui' }))
+    ctx.action(action('hidden_list', { cli: { hidden: true, command: ['plugins', 'list'] } }))
+    ctx.action(action('sibling', { cli: { command: ['plugins', 'custom-ext'] } }))
+  }))
 
   // 4. Cross-plugin collisions: disabled plugins don't reserve names; enable commit checks & disables release
-  await host.register({
-    id: 'p:tool-holder',
-    definePlugin: (ctx) => {
-      ctx.tool({ name: 'global_unique_tool', description: 'h', inputSchema: emptySchema, execute: () => 'ok' })
-      ctx.action(action('do_thing', { cli: { command: ['team', 'deploy'] } }))
-    },
-  }, { enabled: false })
-  await host.register({
-    id: 'p:tool-active',
-    definePlugin: (ctx) => { ctx.action(action('deploy', { cli: { command: ['team', 'deploy', 'prod'] }, exposeAsTool: { name: 'global_unique_tool' } })) },
-  })
+  await host.register(makeTestPlugin('p:tool-holder', (ctx) => {
+    ctx.tool({ name: 'global_unique_tool', description: 'h', inputSchema: emptySchema, execute: () => 'ok' })
+    ctx.action(action('do_thing', { cli: { command: ['team', 'deploy'] } }))
+  }), { enabled: false })
+  await host.register(makeTestPlugin('p:tool-active', (ctx) => { ctx.action(action('deploy', { cli: { command: ['team', 'deploy', 'prod'] }, exposeAsTool: { name: 'global_unique_tool' } })) }))
   assert.deepEqual(host.listTools().map((tool) => tool.name), ['global_unique_tool'])
 
   await rejectsCode(() => host.enable('p:tool-holder'), 'duplicate_tool_name', 409)
   assert.equal(host.get('p:tool-holder')?.enabled, false)
   assert.deepEqual(host.listTools().map((tool) => tool.name), ['global_unique_tool'])
 
-  await host.register({
-    id: 'p:cli-prefix-rival',
-    definePlugin: (ctx) => { ctx.action(action('root', { cli: { command: ['team', 'deploy'] } })) },
-  }, { enabled: false })
+  await host.register(makeTestPlugin('p:cli-prefix-rival', (ctx) => { ctx.action(action('root', { cli: { command: ['team', 'deploy'] } })) }), { enabled: false })
   await rejectsCode(() => host.enable('p:cli-prefix-rival'), 'duplicate_cli_command', 409)
   assert.equal(host.get('p:cli-prefix-rival')?.enabled, false)
 

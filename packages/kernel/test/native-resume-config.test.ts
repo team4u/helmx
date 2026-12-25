@@ -4,9 +4,10 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { assertRejectsCode, makeFauxModels, useTempDir } from './helpers.js'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg, assertRejectsCode, useTempDir } from './helpers.js'
 import { openRuntime, writeProfile, type TestRuntime } from './helpers/runtime-fixture.js'
+import { spawnChild } from './helpers/spawn-fixture.js'
 
 interface RequestRecord { modelId: string; reasoning?: string }
 interface ResumeEnv { kernel: TestRuntime; requests: RequestRecord[] }
@@ -14,11 +15,10 @@ interface ResumeEnv { kernel: TestRuntime; requests: RequestRecord[] }
 const shSingleQuote = (v: string) => `'${v.replaceAll("'", `'\\''`)}'`
 // Use Node's `process.cwd()` so Windows MSYS `pwd` mount-view paths match platform-native paths.
 const PWD_VIA_NODE = `${shSingleQuote(process.execPath)} -p "process.cwd()"`
-const pwdToolCall = () => fauxAssistantMessage([fauxToolCall('bash', { command: PWD_VIA_NODE })], { stopReason: 'toolUse' })
+const pwdToolCall = () => fauxToolMsg('bash', { command: PWD_VIA_NODE })
 
 async function openEnv(dir: string): Promise<ResumeEnv> {
-  const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1', name: 'faux-1' }, { id: 'faux-2', name: 'faux-2' }] })
-  const kernel = Object.assign(await openRuntime(dir, { model: 'faux/faux-1', models: models as never }), { __faux: faux })
+  const kernel = await openRuntime(dir, { fauxOptions: { models: [{ id: 'faux-1', name: 'faux-1' }, { id: 'faux-2', name: 'faux-2' }] } })
   return { kernel, requests: [] }
 }
 
@@ -46,13 +46,8 @@ describe('resume config baseline: original conversation cwd and Profile inherita
     t.onTestFinished(() => env.kernel.close())
 
     env.kernel.__faux.setResponses([rec(env, fauxAssistantMessage('phase one complete'))])
-    let childId = 0
-    const first = await env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: 1, prompt: 'phase one', cwd: childDir,
-      onResolved: (info) => { childId = info.conversationId ?? 0 },
-    })
+    const { childId, result: first } = await spawnChild(env.kernel, { prompt: 'phase one', cwd: childDir })
     assert.equal(first, 'phase one complete')
-    assert.ok(childId > 0)
     assert.equal(env.kernel.conversations.getConversation(childId).cwd, childDir)
 
     const resolved: string[] = []
@@ -77,11 +72,7 @@ describe('resume config baseline: original conversation cwd and Profile inherita
     t.onTestFinished(() => env.kernel.close())
 
     env.kernel.__faux.setResponses([rec(env, fauxAssistantMessage('research initial spawn'))])
-    let childId = 0
-    await env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: 1, prompt: 'research initial spawn', agentType: 'research', cwd: researchDir,
-      onResolved: (info) => { childId = info.conversationId ?? 0 },
-    })
+    const { childId } = await spawnChild(env.kernel, { prompt: 'research initial spawn', agentType: 'research', cwd: researchDir })
     const first = env.kernel.conversations.getConversation(childId)
     assert.deepEqual([first.profileId, first.model, env.requests[0]!.modelId], ['research', 'faux/faux-2', 'faux-2'])
 
@@ -109,10 +100,7 @@ describe('resume explicit config changes and cross-parent guard', () => {
     let childId = 0
     try {
       env.kernel.__faux.setResponses([rec(env, fauxAssistantMessage('initial spawn'))])
-      await env.kernel.agentSpawn.spawnAgent({
-        parentConversationId: 1, prompt: 'initial spawn', cwd: firstDir,
-        onResolved: (info) => { childId = info.conversationId ?? 0 },
-      })
+      childId = (await spawnChild(env.kernel, { prompt: 'initial spawn', cwd: firstDir })).childId
       assert.equal(env.requests[0]!.modelId, 'faux-1')
       const before = env.kernel.conversations.getConversation(childId)
 
@@ -154,11 +142,7 @@ describe('resume explicit config changes and cross-parent guard', () => {
     t.onTestFinished(() => env.kernel.close())
 
     env.kernel.__faux.setResponses([fauxAssistantMessage('initial spawn')])
-    let childId = 0
-    await env.kernel.agentSpawn.spawnAgent({
-      parentConversationId: 1, prompt: 'initial spawn', cwd: childDir,
-      onResolved: (info) => { childId = info.conversationId ?? 0 },
-    })
+    const { childId } = await spawnChild(env.kernel, { prompt: 'initial spawn', cwd: childDir })
     const before = env.kernel.conversations.getConversation(childId)
     const callsBefore = env.kernel.__faux.state.callCount
 
