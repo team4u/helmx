@@ -1,5 +1,5 @@
 import React from 'react'
-import { Button, HelmxIcon } from '@helmx/ui'
+import { Button, HelmxIcon, VirtualRows } from '@helmx/ui'
 import type { ResolvedTarget } from '../lib/types.js'
 import { omniboxGroupLabelKey } from './omnibox-labels.js'
 import { OmniboxRow, type OmniboxRowProps } from './OmniboxRow.js'
@@ -32,6 +32,21 @@ export function OmniboxList({
   onHover, onPaneAction, allowSplit, onJumpScope, onEnableContextOnly, showLoadMore = false, onLoadMore,
 }: OmniboxListProps): React.JSX.Element | null {
   if (rows.length === 0 && !showLoadMore) return null
+  const virtual = rows.length > 60 && rows[0]?.scope === 'activity'
+  const renameIdx = renamingItemId ? rowIndexById.get(renamingItemId) ?? -1 : -1
+  const renderItem = (item: OmniboxItem) => {
+    const idx = rowIndexById.get(item.id) ?? -1
+    return (
+      <OmniboxRow
+        key={item.id} item={item} idx={idx} isSelected={idx === selectedIdx} optionCount={virtual ? rows.length : undefined}
+        isRenaming={renamingItemId === item.id} optionId={`${listboxId}-opt-${idx}`}
+        searchText={searchText} navRowTitle={navRowTitle} background={background} t={t}
+        onExecute={onExecute} onCloseTab={onCloseTab} onPreviewItem={onPreviewItem}
+        onStartRename={onStartRename} onCommitRename={onCommitRename} onCancelRename={onCancelRename}
+        onToggleArchive={onToggleArchive} onCopyText={onCopyText} onDismissIndicator={onDismissIndicator} onHover={onHover} onPaneAction={onPaneAction} allowSplit={allowSplit}
+      />
+    )
+  }
   const loadMoreId = 'omnibox:load-more'
   const loadMoreIdx = rowIndexById.get(loadMoreId) ?? -1
   const loadMoreSel = loadMoreIdx >= 0 && loadMoreIdx === selectedIdx
@@ -39,6 +54,7 @@ export function OmniboxList({
   return (
     <div id={listboxId} role="listbox" aria-label={t('modals.palette.resultsAria')} className="palette-listbox">
       {sections.map((section, sectionIdx) => {
+        const start = section.items.length ? rowIndexById.get(section.items[0]!.id) ?? 0 : 0
         const prevZone = sectionIdx > 0 ? sections[sectionIdx - 1]?.zone : undefined
         const showAsyncDivider = section.zone === 'async' && prevZone !== undefined && prevZone !== 'async'
         const sectionReactKey = section.sectionId ?? section.key
@@ -76,19 +92,13 @@ export function OmniboxList({
                 </span>
               )}
             </div>
-            {section.items.map((item) => {
-              const idx = rowIndexById.get(item.id) ?? -1
-              return (
-                <OmniboxRow
-                  key={item.id} item={item} idx={idx} isSelected={idx === selectedIdx}
-                  isRenaming={renamingItemId === item.id} optionId={`${listboxId}-opt-${idx}`}
-                  searchText={searchText} navRowTitle={navRowTitle} background={background} t={t}
-                  onExecute={onExecute} onCloseTab={onCloseTab} onPreviewItem={onPreviewItem}
-                  onStartRename={onStartRename} onCommitRename={onCommitRename} onCancelRename={onCancelRename}
-                  onToggleArchive={onToggleArchive} onCopyText={onCopyText} onDismissIndicator={onDismissIndicator} onHover={onHover} onPaneAction={onPaneAction} allowSplit={allowSplit}
-                />
-              )
-            })}
+            {virtual ? (
+              <VirtualRows className="omnibox-activity-rows" count={section.items.length} threshold={0} gap={2}
+                getKey={(i) => section.items[i]!.id}
+                estimateSize={(i) => section.items[i]!.subtitle ? 46 : 32}
+                pinnedIndices={[selectedIdx - start, renameIdx - start]}
+                renderRow={(i) => renderItem(section.items[i]!)} />
+            ) : section.items.map(renderItem)}
             {section.viewAllScope !== undefined && (
               <div className="omnibox-action-row-wrap">
                 <Button
