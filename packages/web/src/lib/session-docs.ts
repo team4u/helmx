@@ -20,18 +20,12 @@ export interface SessionDocKey {
 type TerminationKind = 'plugin_disabled' | 'conversation_deleted' | 'invalid_key'
 type EntrySnapshot = { value?: unknown; hasValue: boolean; deleted: boolean; error?: string; connected: boolean }
 
-interface EntryState {
+interface EntryState extends EntrySnapshot {
   key: SessionDocKey
-  refs: number
+  listeners: Set<{ listener: () => void }>
   retains: number
   lastActiveSeq: number
-  alive: boolean
-  value?: unknown
-  hasValue: boolean
-  deleted: boolean
   lastSeq: number
-  connected: boolean
-  error?: string
   permanentError?: boolean
   terminated?: { kind: TerminationKind; message: string }
   snapshot?: EntrySnapshot
@@ -44,14 +38,13 @@ interface SubscribedEntryItem {
 }
 
 const entries = new Map<string, EntryState>()
-const listeners = new Set<{ listener: () => void; entry: EntryState }>()
 let generation = 0
 let activeTouchSeq = 0
 
 const keyString = (key: SessionDocKey): string => `${key.pluginId}\u0000${key.docName}\u0000${key.conversationId}`
 const entryLabel = (key: SessionDocKey): string => `${key.pluginId}/${key.docName}#${key.conversationId}`
-const hasHolders = (e: EntryState): boolean => e.refs > 0 || e.retains > 0
-const isLiveHeld = (e: EntryState): boolean => e.alive && hasHolders(e) && e.terminated === undefined
+const hasHolders = (e: EntryState): boolean => e.listeners.size > 0 || e.retains > 0
+const isLiveHeld = (e: EntryState): boolean => hasHolders(e) && e.terminated === undefined
 
 const stream = {
   activeSignature: '',
@@ -78,14 +71,14 @@ export const patchSessionDocTimings = (patch: Partial<typeof sessionDocTimings>)
 export const resetSessionDocTimings = (): void => { Object.assign(sessionDocTimings, DEFAULT_SESSION_DOC_TIMINGS) }
 
 function notify(entry: EntryState): void {
-  for (const item of [...listeners]) if (item.entry === entry) item.listener()
+  for (const item of [...entry.listeners]) item.listener()
 }
 
 function getOrCreateEntry(key: SessionDocKey): { id: string; entry: EntryState } {
   const id = keyString(key)
   let entry = entries.get(id)
   if (!entry) {
-    entry = { key, refs: 0, retains: 0, lastActiveSeq: 0, alive: true, hasValue: false, deleted: false, lastSeq: -1, connected: false }
+    entry = { key, listeners: new Set(), retains: 0, lastActiveSeq: 0, hasValue: false, deleted: false, lastSeq: -1, connected: false }
     entries.set(id, entry)
   }
   return { id, entry }
@@ -140,7 +133,7 @@ function collectActiveSubscriptions(): SubscribedEntryItem[] {
     if (!isLiveHeld(entry) || entry.permanentError === true) continue
     try {
       const param = encodeSessionDocSubParam({ pluginId: entry.key.pluginId, name: entry.key.docName, conversationId: entry.key.conversationId })
-      ;(entry.refs > 0 ? visible : retained).push({ id, entry, param })
+      ;(entry.listeners.size > 0 ? visible : retained).push({ id, entry, param })
     } catch (err) {
       terminateEntry(entry, 'invalid_key', err instanceof Error ? err.message : String(err))
     }
@@ -201,7 +194,7 @@ function syncMultiplexStream(gen: number): void {
   for (const prevId of stream.streamKeys) {
     if (!nextKeys.has(prevId)) {
       const dropped = entries.get(prevId)
-      if (dropped?.alive) { dropped.connected = false; dropped.lastSeq = -1 }
+      if (dropped) { dropped.connected = false; dropped.lastSeq = -1 }
     }
   }
   stream.activeSignature = signature
@@ -435,46 +428,41 @@ function ensureKeySynced(entry: EntryState): void {
   }
 }
 
-export function subscribeSessionDoc(key: SessionDocKey, listener: () => void): () => void {
+function holdSessionDoc(key: SessionDocKey, subscription?: { listener: () => void }): () => void {
   const { id, entry } = getOrCreateEntry(key)
-  const item = { listener, entry }
-  listeners.add(item)
-  const hadHolders = hasHolders(entry)
-  entry.refs++
+  const first = !hasHolders(entry)
+  if (subscription) entry.listeners.add(subscription)
+  else entry.retains++
   entry.lastActiveSeq = ++activeTouchSeq
-  if ((!hadHolders || (entry.refs === 1 && !stream.streamKeys.has(id))) && entry.terminated === undefined) ensureKeySynced(entry)
+  // Becoming visible can promote a retained document past the multiplex limit.
+  const promoted = subscription && entry.listeners.size === 1 && !stream.streamKeys.has(id)
+  if ((first || promoted) && entry.terminated === undefined) ensureKeySynced(entry)
   let done = false
   return () => {
-    if (done) return
+    if (done || entries.get(id) !== entry) return
     done = true
-    listeners.delete(item)
-    if (entries.get(id) !== entry) return
-    entry.refs = Math.max(0, entry.refs - 1)
-    if (!hasHolders(entry)) { teardownEntry(entry); scheduleStreamSync(); return }
-    entry.lastActiveSeq = ++activeTouchSeq
+    if (subscription) entry.listeners.delete(subscription)
+    else entry.retains--
+    if (!hasHolders(entry)) {
+      teardownEntry(entry)
+      scheduleStreamSync()
+    } else if (subscription) entry.lastActiveSeq = ++activeTouchSeq
   }
 }
 
+export function subscribeSessionDoc(key: SessionDocKey, listener: () => void): () => void {
+  return holdSessionDoc(key, { listener })
+}
+
 export function retainSessionDoc(key: SessionDocKey): () => void {
-  const { id, entry } = getOrCreateEntry(key)
-  const hadHolders = hasHolders(entry)
-  entry.retains++
-  entry.lastActiveSeq = ++activeTouchSeq
-  if (!hadHolders && entry.terminated === undefined) ensureKeySynced(entry)
-  let done = false
-  return () => {
-    if (done) return
-    done = true
-    if (entries.get(id) !== entry) return
-    entry.retains = Math.max(0, entry.retains - 1)
-    if (!hasHolders(entry)) { teardownEntry(entry); scheduleStreamSync() }
-  }
+  return holdSessionDoc(key)
 }
 
 function teardownEntry(entry: EntryState): void {
   const id = keyString(entry.key)
+  entry.listeners.clear()
   Object.assign(entry, {
-    alive: false, refs: 0, retains: 0, lastActiveSeq: 0, connected: false,
+    retains: 0, lastActiveSeq: 0, connected: false,
     error: undefined, permanentError: undefined, value: undefined,
     hasValue: false, deleted: false, lastSeq: -1, terminated: undefined, snapshot: undefined,
   })
@@ -535,7 +523,7 @@ export function restoreSessionDocSubscriptions(pluginId: string, opts?: { includ
   const includePermanent = opts?.includePermanentErrors !== false
   let changed = false
   for (const entry of [...entries.values()]) {
-    if (entry.key.pluginId !== pluginId || !entry.alive || !hasHolders(entry)) continue
+    if (entry.key.pluginId !== pluginId || !hasHolders(entry)) continue
     const recoverable = entry.terminated?.kind === 'plugin_disabled' || (includePermanent && entry.terminated === undefined && entry.permanentError === true)
     if (!recoverable) continue
     Object.assign(entry, { terminated: undefined, permanentError: undefined, error: undefined, deleted: false, lastSeq: -1, snapshot: undefined })

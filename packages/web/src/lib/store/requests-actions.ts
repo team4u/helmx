@@ -93,28 +93,18 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
       if (isStale()) return
       store.runInBatch(() => {
         const patch: Partial<CatalogSlice> = {}
-        const loadErrors = store.getLoadErrorsMap()
-        let nextErrors: Record<string, string> | undefined
         results.forEach((result, i) => {
-          const read = CATALOG_READS[i]!
+          const { title, loadErrorKey } = CATALOG_READS[i]!
           if (result.status === 'fulfilled') {
             result.value(patch)
-            if (read.loadErrorKey && Object.hasOwn(loadErrors, read.loadErrorKey)) {
-              nextErrors ??= { ...loadErrors }
-              delete nextErrors[read.loadErrorKey]
-            }
-            return
+            if (loadErrorKey) store.reportLoad(loadErrorKey)
+          } else if (!isAbortError(result.reason)) {
+            const body = errorText(result.reason)
+            if (loadErrorKey) store.reportLoad(loadErrorKey, body)
+            store.pushNotice({ type: 'notification', level: 'error', title: store.ttInternal(title), body })
           }
-          if (isAbortError(result.reason)) return
-          const body = errorText(result.reason)
-          if (read.loadErrorKey && loadErrors[read.loadErrorKey] !== body) {
-            nextErrors ??= { ...loadErrors }
-            nextErrors[read.loadErrorKey] = body
-          }
-          store.pushNotice({ type: 'notification', level: 'error', title: store.ttInternal(read.title), body })
         })
         store.patchCatalog(patch)
-        if (nextErrors) store.setLoadErrors(nextErrors)
       })
     })
 
@@ -329,7 +319,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     const docKey = `${pluginId}/${name}`
     const key = `doc:${docKey}`
     const force = options?.force === true
-    if (!force && Object.hasOwn(store.getLiveState().pluginDocs, docKey)) return store.getLiveState().pluginDocs[docKey]
+    if (!force && store.hasPluginDoc(docKey)) return store.getPluginDoc(docKey)
     if (force) { requests.clearDocFailure(key); store.reportLoad(key) }
     else if (requests.isDocFailureSuppressed(key)) return undefined
     const pluginVersion = requests.pluginEpoch.get(pluginId)
@@ -341,12 +331,8 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
         if (pluginCurrent && store.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
           requests.clearDocFailure(key)
           store.runInBatch(() => {
-            if (force || !Object.hasOwn(store.getLiveState().pluginDocs, docKey)) {
-              store.updateLive((s) =>
-                (!force && Object.hasOwn(s.pluginDocs, docKey)) || !s.plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))
-                  ? s
-                  : { ...s, pluginDocs: { ...s.pluginDocs, [docKey]: doc.value } },
-              )
+            if (force || !store.hasPluginDoc(docKey)) {
+              store.updateLive((s) => ({ ...s, pluginDocs: { ...s.pluginDocs, [docKey]: doc.value } }))
             }
             store.reportLoad(key)
           })

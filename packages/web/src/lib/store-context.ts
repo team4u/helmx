@@ -28,13 +28,22 @@ const EMPTY_ACTIONS_LIST: ActionManifest[] = []
 const EMPTY_PLUGIN_DOCS_SUBSET: Readonly<Record<string, unknown>> = Object.freeze({})
 const EMPTY_LOAD_ERRORS_SUBSET: Readonly<Record<string, string>> = Object.freeze({})
 
-export function useHelmxSelector<T>(selector: (state: HelmxZustandState) => T, fallback?: () => T): T {
+function useStoreSelection<T>(
+  selector: (state: HelmxZustandState, store: HelmxExternalStore) => T,
+  fallback?: () => T,
+  pausedValue?: (store: HelmxExternalStore) => T,
+): T {
   const external = useContext(HelmxExternalStoreContext)
-  const store = (external ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
-  const value = useStore(store, (state) => (state === UNSET ? UNSET : selector(state)))
+  const store = (external && !pausedValue ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
+  const value = useStore(store, (state) => state === UNSET || !external ? UNSET : selector(state, external))
   if (value !== UNSET) return value
-  if (fallback !== undefined) return fallback()
+  if (external && pausedValue) return pausedValue(external)
+  if (fallback) return fallback()
   throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
+}
+
+export function useHelmxSelector<T>(selector: (state: HelmxZustandState) => T, fallback?: () => T): T {
+  return useStoreSelection((state) => selector(state), fallback)
 }
 
 function useSubsetMap<T>(
@@ -42,27 +51,17 @@ function useSubsetMap<T>(
   keys: ReadonlyArray<string>,
   emptyMap: Readonly<Record<string, T>>,
 ): Readonly<Record<string, T>> {
-  const external = useContext(HelmxExternalStoreContext)
-  const store = (external && keys.length > 0 ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
-  const selector = useShallow((state: HelmxZustandState | typeof UNSET): Readonly<Record<string, T>> | typeof UNSET => {
-    if (!external) return UNSET
-    if (keys.length === 0 || state === UNSET) return emptyMap
+  const selector = useShallow((state: HelmxZustandState): Readonly<Record<string, T>> => {
     const src = selectMap(state)
     const next: Record<string, T> = {}
     for (const k of keys) if (Object.hasOwn(src, k) && src[k] !== undefined) next[k] = src[k]!
     return next
   })
-  const value = useStore(store, selector)
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
+  return useStoreSelection(selector, undefined, keys.length ? undefined : () => emptyMap)
 }
 
 export function useHelmxStore(): HelmxStoreValue {
-  const external = useContext(HelmxExternalStoreContext)
-  const store = (external ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
-  const value = useStore(store, (state) => (state === UNSET || !external ? UNSET : external.getSnapshot()))
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
+  return useStoreSelection((_, store) => store.getSnapshot())
 }
 
 export function useStoreActions(): HelmxStoreActions {
@@ -136,34 +135,22 @@ export const useHighlightedEntryForConversation = (id: number | undefined): { co
 export const useLoadError = (key: string | undefined): string | undefined => useHelmxSelector((s) => (key !== undefined ? s.loadErrors[key] : undefined))
 
 export function useCatalogActions(enabled = true): ActionManifest[] {
-  const external = useContext(HelmxExternalStoreContext)
-  const store = (external && enabled ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
-  const value = useStore(store, (state) => {
-    if (!external) return UNSET
-    if (!enabled) return EMPTY_ACTIONS_LIST
-    return state === UNSET ? external.zustand.getState().catalog.actions : state.catalog.actions
-  })
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
+  return useStoreSelection((s) => s.catalog.actions, undefined, enabled ? undefined : () => EMPTY_ACTIONS_LIST)
 }
 
 export function useConversationLive(conversationId: number | undefined, active = true): ConversationLive | undefined {
-  const external = useContext(HelmxExternalStoreContext)
-  const frozenRef = useRef<{ id: number | undefined; live: ConversationLive | undefined }>({
-    id: conversationId,
-    live: external && conversationId !== undefined ? external.getConversationLive(conversationId) : undefined,
-  })
-  const store = (external && active && conversationId !== undefined ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
-  const value = useStore(store, (state) => {
-    if (!external) return UNSET
+  const frozen = useRef<{ id: number; live: ConversationLive | undefined } | null>(null)
+  const pausedValue = (store: HelmxExternalStore) => {
     if (conversationId === undefined) return undefined
-    if (!active && frozenRef.current.id === conversationId) return frozenRef.current.live
-    const cur = state === UNSET ? external.getConversationLive(conversationId) : state.live.conversationLives[conversationId]
-    frozenRef.current = { id: conversationId, live: cur }
-    return cur
-  })
-  if (value !== UNSET) return value
-  throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
+    if (frozen.current?.id !== conversationId) frozen.current = { id: conversationId, live: store.getConversationLive(conversationId) }
+    return frozen.current.live
+  }
+  return useStoreSelection((state) => {
+    if (conversationId === undefined) return undefined
+    const live = state.live.conversationLives[conversationId]
+    frozen.current = { id: conversationId, live }
+    return live
+  }, undefined, active && conversationId !== undefined ? undefined : pausedValue)
 }
 
 export function useConversationDetail(conversationId: number | undefined): ConversationDetail | undefined {

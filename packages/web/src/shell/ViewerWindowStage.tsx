@@ -53,16 +53,11 @@ export function ViewerWindowStage({
   const registry = useModalWindowRegistry()
 
   const [pool, setPool] = useState<ReadonlyArray<ViewerPoolItem>>(() =>
-    isViewerModal(activeModal)
-      ? [{ key: viewerModalKey(activeModal), spec: activeModal, parked: false, suspendedByTransient: false }]
-      : [],
+    reconcileViewerPoolOnActiveModal([], null, activeModal).pool,
   )
   const [prevActiveModal, setPrevActiveModal] = useState(activeModal)
   const transientStageRef = useRef<{ primaryTarget: typeof primaryTarget; rightStage: typeof rightStage } | null>(null)
-  const pendingRef = useRef<{ matchedParkedKey: string | null; restoreSuspendedSpec: ViewerModalSpec | null }>({
-    matchedParkedKey: null,
-    restoreSuspendedSpec: null,
-  })
+  const pendingRef = useRef<ReturnType<typeof reconcileViewerPoolOnActiveModal> | null>(null)
   const catalogLoadedRef = useRef(false)
   const parkedOrigins = useRef(new Map<string, WeakRef<HTMLElement>>())
 
@@ -80,16 +75,13 @@ export function ViewerWindowStage({
     const reconciled = reconcileViewerPoolOnActiveModal(pool, prevActiveModal, activeModal, { navigatedWhileTransient })
     setPrevActiveModal(activeModal)
     setPool(reconciled.pool)
-    pendingRef.current = {
-      matchedParkedKey: reconciled.matchedParkedKey,
-      restoreSuspendedSpec: reconciled.restoreSuspendedSpec,
-    }
+    pendingRef.current = reconciled
   }
 
   useIsomorphicLayoutEffect(() => {
+    if (!pendingRef.current) return
     const { matchedParkedKey, restoreSuspendedSpec } = pendingRef.current
-    if (matchedParkedKey === null && restoreSuspendedSpec === null) return
-    pendingRef.current = { matchedParkedKey: null, restoreSuspendedSpec: null }
+    pendingRef.current = null
     if (matchedParkedKey !== null && registry !== null) {
       const entry = registry.getEntry(matchedParkedKey)
       if (entry?.mode === 'minimized') registry.restore(matchedParkedKey)
@@ -174,8 +166,11 @@ export function ViewerWindowStage({
   return (
     <>
       {pool.map(({ key, spec, parked }) => {
-        const onWindowModeChange = (mode: ModalWindowMode) => handleModeChange(key, spec, mode)
-        const onClose = () => handleClose(key)
+        const windowProps = {
+          windowId: key,
+          onWindowModeChange: (mode: ModalWindowMode) => handleModeChange(key, spec, mode),
+          onClose: () => handleClose(key),
+        }
         const loadingLabel =
           spec.kind === 'hub-changelog'
             ? t('shell.hubChangelog.loading')
@@ -184,35 +179,15 @@ export function ViewerWindowStage({
               : t('common.loadingPreview')
         const content =
           spec.kind === 'hub-changelog' ? (
-            <HubChangelogModal windowId={key} from={spec.from} onWindowModeChange={onWindowModeChange} onClose={onClose} />
+            <HubChangelogModal {...windowProps} from={spec.from} />
           ) : spec.kind === 'artifact-preview' ? (
-            <ArtifactPreviewModal
-              windowId={key}
-              artifactId={spec.artifactId}
-              onCloseAutoFocus={returnFocusFromDocument}
-              conversationId={spec.conversationId}
-              onWindowModeChange={onWindowModeChange}
-              onClose={onClose}
-            />
+            <ArtifactPreviewModal {...windowProps} artifactId={spec.artifactId} conversationId={spec.conversationId}
+              onCloseAutoFocus={returnFocusFromDocument} />
           ) : spec.kind === 'skill-preview' ? (
-            <SkillPreviewModal
-              windowId={key}
-              skillId={spec.skillId}
-              conversationId={spec.conversationId}
-              onWindowModeChange={onWindowModeChange}
-              onClose={onClose}
-            />
+            <SkillPreviewModal {...windowProps} skillId={spec.skillId} conversationId={spec.conversationId} />
           ) : (
-            <WorkspaceFilePreviewModal
-              windowId={key}
-              conversationId={spec.conversationId}
-              path={spec.path}
-              onCloseAutoFocus={returnFocusFromDocument}
-              startLine={spec.startLine}
-              endLine={spec.endLine}
-              onWindowModeChange={onWindowModeChange}
-              onClose={onClose}
-            />
+            <WorkspaceFilePreviewModal {...windowProps} conversationId={spec.conversationId} path={spec.path}
+              startLine={spec.startLine} endLine={spec.endLine} onCloseAutoFocus={returnFocusFromDocument} />
           )
         return (
           <Suspense

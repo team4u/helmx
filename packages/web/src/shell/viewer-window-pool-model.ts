@@ -80,9 +80,8 @@ export function reconcileViewerPoolOnActiveModal(
     }
   }
   if (isTransientOverlayModal(nextModal)) {
-    let changed = false
-    const nextPool = pool.map((i) => (!i.parked && !i.suspendedByTransient ? ((changed = true), { ...i, suspendedByTransient: true }) : i))
-    return { pool: changed ? nextPool : [...pool], matchedParkedKey: null, restoreSuspendedSpec: null }
+    const nextPool = pool.map((item) => item.parked || item.suspendedByTransient ? item : { ...item, suspendedByTransient: true })
+    return { pool: nextPool, matchedParkedKey: null, restoreSuspendedSpec: null }
   }
   if (isTransientOverlayModal(prevModal) && !options?.navigatedWhileTransient) {
     const suspended = [...pool].reverse().find((i) => !i.parked && i.suspendedByTransient)
@@ -102,31 +101,23 @@ export function applyViewerWindowModeChange(
   key: string,
   mode: ModalWindowMode,
 ): ViewerPoolItem[] {
-  const target = pool.find((i) => i.key === key)
+  const target = pool.find((item) => item.key === key)
   if (!target) return [...pool]
-  const nextParked = isParkedViewerMode(mode)
-  if (nextParked) {
-    return target.parked && !target.suspendedByTransient
-      ? [...pool]
-      : pool.map((i) => (i.key === key ? { ...i, parked: true, suspendedByTransient: false } : i))
-  }
+  const parked = isParkedViewerMode(mode)
+  if (parked && target.parked && !target.suspendedByTransient) return [...pool]
   return pool
-    .filter((i) => i.key === key || i.parked)
-    .map((i) => (i.key === key ? { ...i, parked: false, suspendedByTransient: false } : i))
+    .filter((item) => parked || item.key === key || item.parked)
+    .map((item) => item.key === key ? { ...item, parked, suspendedByTransient: false } : item)
 }
 
-export const removeViewerByKey = (pool: ReadonlyArray<ViewerPoolItem>, key: string): ViewerPoolItem[] => {
-  const filtered = pool.filter((i) => i.key !== key)
-  return filtered.length === pool.length ? [...pool] : filtered
-}
+export const removeViewerByKey = (pool: ReadonlyArray<ViewerPoolItem>, key: string): ViewerPoolItem[] =>
+  pool.filter((item) => item.key !== key)
 
 export const pruneDeletedConversationsFromPool = (
   pool: ReadonlyArray<ViewerPoolItem>,
   validConversationIds: ReadonlySet<number>,
-): ViewerPoolItem[] => {
-  const filtered = pool.filter((i) => {
+): ViewerPoolItem[] =>
+  pool.filter((i) => {
     const convId = viewerConversationId(i.spec)
     return convId === undefined || validConversationIds.has(convId)
   })
-  return filtered.length === pool.length ? [...pool] : filtered
-}

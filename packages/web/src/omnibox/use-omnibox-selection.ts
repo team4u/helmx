@@ -40,32 +40,26 @@ export function useOmniboxSelection(
   const searchKey = `${query}\0${scope}\0${contextOnly ? '1' : '0'}`
   const canCaptureAnchor = pinSelection || (query.trim() !== '' && isSearchPending && !contextOnly)
 
-  const [state, setState] = useState<SelectionState>(() => ({
-    key: searchKey,
-    userSelectedId: null,
-    implicitAnchorId: canCaptureAnchor && rows.length > 0 ? rows[0]!.id : null,
-  }))
-
+  const initial = (): SelectionState => ({
+    key: searchKey, userSelectedId: null, implicitAnchorId: canCaptureAnchor ? rows[0]?.id ?? null : null,
+  })
+  const [state, setState] = useState(initial)
+  const rowIndexById = useMemo(() => new Map(rows.map((row, idx) => [row.id, idx] as const)), [rows])
   const lastResolvedIdxRef = useRef(0)
-  let userSelectedId = state.key === searchKey ? state.userSelectedId : null
-  let implicitAnchorId = state.key === searchKey ? state.implicitAnchorId : null
-
+  let next = state
   if (state.key !== searchKey) {
-    const captured = canCaptureAnchor && rows.length > 0 ? rows[0]!.id : null
-    userSelectedId = null
-    implicitAnchorId = captured
     lastResolvedIdxRef.current = 0
-    setState({ key: searchKey, userSelectedId: null, implicitAnchorId: captured })
-  } else if (userSelectedId !== null && rows.length > 0 && !rows.some((r) => r.id === userSelectedId)) {
-    const neighborId = rows[Math.min(Math.max(0, lastResolvedIdxRef.current), rows.length - 1)]!.id
-    userSelectedId = neighborId
-    setState((prev) => ({ key: searchKey, userSelectedId: neighborId, implicitAnchorId: prev.key === searchKey ? prev.implicitAnchorId : null }))
-  } else if (userSelectedId === null && canCaptureAnchor && rows.length > 0 && (implicitAnchorId === null || !rows.some((r) => r.id === implicitAnchorId))) {
-    const captured = rows[0]!.id
-    implicitAnchorId = captured
-    setState({ key: searchKey, userSelectedId: null, implicitAnchorId: captured })
+    next = initial()
+  } else if (state.userSelectedId !== null) {
+    if (rows.length && !rowIndexById.has(state.userSelectedId)) {
+      const neighbor = rows[Math.min(lastResolvedIdxRef.current, rows.length - 1)]!
+      next = { ...state, userSelectedId: neighbor.id }
+    }
+  } else if (canCaptureAnchor && rows.length && (state.implicitAnchorId === null || !rowIndexById.has(state.implicitAnchorId))) {
+    next = initial()
   }
-
+  if (next !== state) setState(next)
+  const { userSelectedId, implicitAnchorId } = next
   const effectiveSelectedId = userSelectedId ?? implicitAnchorId
   const listRef = useRef<HTMLDivElement | null>(null)
   const ignoreHoverRef = useRef(false)
@@ -73,8 +67,6 @@ export function useOmniboxSelection(
 
   const selectedIdx = useMemo(() => resolveSelectedIndex(rows, effectiveSelectedId), [rows, effectiveSelectedId])
   if (selectedIdx >= 0) lastResolvedIdxRef.current = selectedIdx
-
-  const rowIndexById = useMemo(() => new Map(rows.map((row, idx) => [row.id, idx] as const)), [rows])
 
   useEffect(() => { ignoreHoverRef.current = true }, [searchKey])
   useEffect(() => {
@@ -93,26 +85,24 @@ export function useOmniboxSelection(
     ignoreHoverRef.current = true
   }, [searchKey])
 
+  const selectRowId = useCallback((rowId: string) => {
+    ignoreHoverRef.current = true
+    setUserSelection(rowId)
+  }, [setUserSelection])
+
+  const selectIndex = useCallback((index: number) => {
+    if (rows.length) selectRowId(rows[index]!.id)
+    else ignoreHoverRef.current = true
+  }, [rows, selectRowId])
   const moveSelection = useCallback((delta: 1 | -1) => {
-    ignoreHoverRef.current = true
-    if (rows.length === 0) return
-    const nextIdx = delta === 1
-      ? (selectedIdx < 0 ? 0 : (selectedIdx + 1) % rows.length)
-      : (selectedIdx < 0 ? rows.length - 1 : (selectedIdx - 1 + rows.length) % rows.length)
-    setUserSelection(rows[nextIdx]!.id)
-  }, [rows, selectedIdx, setUserSelection])
-
+    selectIndex(rows.length ? (selectedIdx + delta + rows.length) % rows.length : 0)
+  }, [rows.length, selectedIdx, selectIndex])
   const jumpToBoundary = useCallback((edge: 'start' | 'end') => {
-    ignoreHoverRef.current = true
-    if (rows.length > 0) setUserSelection((edge === 'start' ? rows[0] : rows[rows.length - 1])!.id)
-  }, [rows, setUserSelection])
-
+    selectIndex(edge === 'start' ? 0 : rows.length - 1)
+  }, [rows.length, selectIndex])
   const stepSelection = useCallback((delta: number) => {
-    ignoreHoverRef.current = true
-    if (rows.length === 0) return
-    const nextIdx = Math.min(rows.length - 1, Math.max(0, (selectedIdx < 0 ? 0 : selectedIdx) + delta))
-    setUserSelection(rows[nextIdx]!.id)
-  }, [rows, selectedIdx, setUserSelection])
+    selectIndex(Math.min(rows.length - 1, Math.max(0, selectedIdx + delta)))
+  }, [rows.length, selectedIdx, selectIndex])
 
   const handleRowPointerHover = useCallback((rowId: string, clientX: number, clientY: number, isMove: boolean) => {
     if (isMove) {
@@ -125,11 +115,6 @@ export function useOmniboxSelection(
       return
     }
     if (!ignoreHoverRef.current) setUserSelection(rowId)
-  }, [setUserSelection])
-
-  const selectRowId = useCallback((rowId: string) => {
-    ignoreHoverRef.current = true
-    setUserSelection(rowId)
   }, [setUserSelection])
 
   return {

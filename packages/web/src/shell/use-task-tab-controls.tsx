@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { DropdownMenuItem, DropdownMenuSeparator, type TabStripItem, type TabSwitcherGroup } from '@helmx/ui'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
@@ -15,6 +15,7 @@ import {
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget } from '../lib/types.js'
+import { useWorkspaceTabClose, useWorkspaceTabHistory } from './use-group-tab-items.js'
 import { PaneTargetMenuItems } from './PanePicker.js'
 import { type PaneActions, isPaneGroupTab, paneLabel, PaneActionsContext, workspacePaneTarget } from './pane-actions.js'
 import {
@@ -47,40 +48,9 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
   const narrow = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const available = useContext(PaneActionsContext)
   const paneActions = narrow ? null : available
-  const pendingCloseKeysRef = useRef<Set<string> | null>(null)
   const { tabs, activeKey } = workspaceTabs.strip
   const tabCount = tabs.length
-  const prevSnapRef = useRef({ activeKey, count: tabCount })
-
-  // Dismiss switcher unobstructed when a close-guard veto activates a dirty tab.
-  useEffect(() => {
-    const prev = prevSnapRef.current
-    prevSnapRef.current = { activeKey, count: tabCount }
-    if (pendingCloseKeysRef.current?.has(activeKey)) {
-      pendingCloseKeysRef.current = null
-      onClose()
-      return
-    }
-    if (prev.activeKey !== activeKey && prev.count === tabCount && tabs.find((tab) => tab.key === activeKey)?.dirty === true) {
-      pendingCloseKeysRef.current = null
-      onClose()
-    }
-  }, [activeKey, tabs, tabCount, onClose])
-
-  const prepareClose = useCallback((keys: readonly string[]) => {
-    const pending = new Set(keys)
-    if (pending.has(activeKey) && tabs.some((tab) => tab.key === activeKey && tab.dirty)) {
-      pendingCloseKeysRef.current = null
-      onClose()
-      return
-    }
-    pendingCloseKeysRef.current = pending
-  }, [tabs, activeKey, onClose])
-
-  const closeTab = useCallback((key: string) => {
-    prepareClose([key])
-    actions.closeWorkspaceTab(key)
-  }, [prepareClose, actions])
+  const { prepareClose, closeTab } = useWorkspaceTabClose(workspaceTabs.strip, onClose, 'tasks')
 
   const closableKeys = useMemo(() => tabs.filter((tab) => !tab.fixed).map((tab) => tab.key), [tabs])
   const otherKeys = useMemo(() => closableKeys.filter((key) => key !== activeKey), [closableKeys, activeKey])
@@ -89,11 +59,7 @@ export function useTaskTabControls({ onClose, afterClose, onPick }: {
     actions.closeOtherWorkspaceTabs(activeKey)
   }, [prepareClose, otherKeys, activeKey, actions])
 
-  const canReopenClosed = useMemo(() => {
-    if (workspaceTabs.recentlyClosed.length === 0) return false
-    const openKeys = new Set(tabs.map((tab) => tab.key))
-    return workspaceTabs.recentlyClosed.some((e) => !openKeys.has(e.key))
-  }, [workspaceTabs.recentlyClosed, tabs])
+  const canReopenClosed = useWorkspaceTabHistory(workspaceTabs).reopenableWorkspaceTab !== null
 
   const hasClosableOthers = otherKeys.length > 0
   const hasClosableAll = closableKeys.length >= 2

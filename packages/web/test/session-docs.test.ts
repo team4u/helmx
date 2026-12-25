@@ -56,6 +56,26 @@ describe('session-docs', () => {
   afterEach(() => { resetSessionDocSubscriptions() })
   afterAll(() => { resetSessionDocTimings() })
 
+  test('同一监听器的两次订阅独立释放，重置前的释放句柄不影响新订阅', () => {
+    let calls = 0
+    const listener = () => { calls++ }
+    const first = subscribeSessionDoc(key, listener)
+    const second = subscribeSessionDoc(key, listener)
+    evictSessionDocSubscriptions(key.pluginId)
+    assert.equal(calls, 2)
+    first()
+    first()
+    restoreSessionDocSubscriptions(key.pluginId)
+    assert.equal(calls, 3)
+    resetSessionDocSubscriptions()
+    const fresh = subscribeSessionDoc(key, listener)
+    second()
+    evictSessionDocSubscriptions(key.pluginId)
+    assert.equal(calls, 4)
+    fresh()
+    assert.equal(getSessionDocState(key).error, undefined)
+  })
+
   test('ref-count、Bearer、多元组防抖复用、update/delete/单调 seq 与单 tuple 帧错隔离', async () => {
     const reqs: Array<{ path: string; init: RequestInit | undefined }> = []
     const s1 = openStream(snap(key, 1, { runs: [] }))

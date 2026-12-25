@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   KeepAliveBoundary, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
@@ -48,8 +48,8 @@ export function ScreenWindowStage({
     }
     return { dirtyKeys: dirty, busyKeys: busy, openTabKeys: open }
   }, [workspaceTabs.strip.tabs, retained])
-  const busyKeysRef = useRef(busyKeys)
-  busyKeysRef.current = busyKeys
+  const touch = useCallback((current: readonly ScreenWindowEntry[], tabKey: string, target: ScreenResolvedTarget, replaceFromKey?: string) =>
+    touchScreenWindows(current, { tabKey, target, replaceFromKey }, limit, dirtyKeys, busyKeys), [limit, dirtyKeys, busyKeys])
 
   const validScreenCoords = useMemo(
     () => new Set(groupedUi.screens.map((e) => `${e.pluginId}/${e.spec.id}`)),
@@ -71,8 +71,8 @@ export function ScreenWindowStage({
     const target = lastReplacedTab.paneTarget ?? workspaceTabs.targetByKey[toKey]
     if (target?.kind !== 'screen') return
     setWindows((cur) => cur.some((w) => w.tabKey === fromKey)
-      ? touchScreenWindows(cur, { tabKey: toKey, target, replaceFromKey: fromKey }, limit, dirtyKeys, busyKeysRef.current) : cur)
-  }, [authenticated, lastReplacedTab, workspaceTabs.targetByKey, limit, dirtyKeys])
+      ? touch(cur, toKey, target, fromKey) : cur)
+  }, [authenticated, lastReplacedTab, workspaceTabs.targetByKey, touch])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated || !placements.size) return
@@ -80,24 +80,16 @@ export function ScreenWindowStage({
       let next = cur
       for (const [tabKey, { target }] of placements) {
         if (target.kind !== 'screen' || tabKey === activeTabKey || next.some((w) => w.tabKey === tabKey)) continue
-        next = touchScreenWindows(next, { tabKey, target }, limit, dirtyKeys, busyKeysRef.current)
+        next = touch(next, tabKey, target)
       }
       return next
     })
-  }, [authenticated, placements, limit, dirtyKeys, activeTabKey])
+  }, [authenticated, placements, touch, activeTabKey])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated || activeScreenTarget === null || activeTabKey === null) return
-    setWindows((c) =>
-      touchScreenWindows(
-        c,
-        { tabKey: activeTabKey, target: activeScreenTarget },
-        limit,
-        dirtyKeys,
-        busyKeysRef.current,
-      ),
-    )
-  }, [authenticated, activeScreenTarget, activeTabKey, limit, dirtyKeys])
+    setWindows((current) => touch(current, activeTabKey, activeScreenTarget))
+  }, [authenticated, activeScreenTarget, activeTabKey, touch])
 
   useIsomorphicLayoutEffect(() => {
     if (!authenticated) return
@@ -122,56 +114,44 @@ export function ScreenWindowStage({
 function ScreenWindowFrame({ entry, visible, placement }: { entry: ScreenWindowEntry; visible: boolean; placement?: PanePlacement }): ReactNode {
   const externalStore = useHelmxExternalStore()
   const frameRef = useRef<HTMLDivElement | null>(null)
-  const visibleRef = useRef(visible)
-  visibleRef.current = visible
-
-  const scrollPositionsRef = useRef(new Map<HTMLElement, { top: number; left: number }>())
-  const restoringScrollRef = useRef(false)
-  const userScrolledSinceShowRef = useRef(false)
-  const prevVisibleRef = useRef(visible)
-
-  useEffect(() => {
-    const frameEl = frameRef.current
-    if (frameEl === null) return
-    const handleScroll = (event: Event): void => {
-      if (!visibleRef.current || restoringScrollRef.current) return
-      const target = event.target
-      if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement) || !frameEl.contains(target)) return
-      if (target.closest('[data-activity-scroll="manual"]') !== null) return
-      userScrolledSinceShowRef.current = true
-      scrollPositionsRef.current.set(target, { top: target.scrollTop, left: target.scrollLeft })
-    }
-    frameEl.addEventListener('scroll', handleScroll, { capture: true, passive: true })
-    return () => frameEl.removeEventListener('scroll', handleScroll, { capture: true })
-  }, [])
+  const scrollPositions = useRef(new Map<HTMLElement, { top: number; left: number }>())
 
   useIsomorphicLayoutEffect(() => {
-    const wasVisible = prevVisibleRef.current
-    prevVisibleRef.current = visible
-    if (wasVisible || !visible) return
-    userScrolledSinceShowRef.current = false
-    const restoreAll = (): void => {
-      if (scrollPositionsRef.current.size === 0) return
-      restoringScrollRef.current = true
+    const frame = frameRef.current
+    if (!visible || !frame) return
+    const positions = scrollPositions.current
+    const manual = (el: HTMLElement) => el.closest('[data-activity-scroll="manual"]') !== null
+    let restoring = false
+    let scrolled = false
+    const remember = ({ target }: Event) => {
+      if (restoring || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement) || !frame.contains(target) || manual(target)) return
+      scrolled = true
+      positions.set(target, { top: target.scrollTop, left: target.scrollLeft })
+    }
+    const restore = () => {
+      if (scrolled) return
+      restoring = true
       try {
-        for (const [el, pos] of scrollPositionsRef.current.entries()) {
-          if (!el.isConnected || el.closest('[data-activity-scroll="manual"]') !== null) {
-            scrollPositionsRef.current.delete(el)
-            continue
+        for (const [el, pos] of positions) {
+          if (!el.isConnected || manual(el)) positions.delete(el)
+          else {
+            el.scrollTop = pos.top
+            el.scrollLeft = pos.left
           }
-          el.scrollTop = pos.top
-          el.scrollLeft = pos.left
         }
       } finally {
-        restoringScrollRef.current = false
+        restoring = false
       }
     }
-    restoreAll()
-    if (typeof requestAnimationFrame !== 'function') return
-    const rafId = requestAnimationFrame(() => {
-      if (visibleRef.current && !userScrolledSinceShowRef.current) restoreAll()
-    })
-    return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId) }
+    restore()
+    frame.addEventListener('scroll', remember, { capture: true, passive: true })
+    // Layout can grow after Activity resumes. Never override a user scroll in the interim.
+    const raf = positions.size && typeof requestAnimationFrame === 'function' ? requestAnimationFrame(restore) : undefined
+    return () => {
+      scrolled = true
+      if (raf !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+      frame.removeEventListener('scroll', remember, { capture: true })
+    }
   }, [visible])
 
   const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('primary', entry.tabKey)
