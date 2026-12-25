@@ -1,5 +1,5 @@
 /**
- * @json-render display formatting (client-side: shared by Table / MetricCard / KeyValueList / charts / export).
+ * @openui display formatting (client-side: shared by Table / MetricCard / KeyValueList / charts / export).
  * Why: spec authors must never ship JS formatters, so every display format is a closed enum (data-contract.ts)
  * resolved here with one rounding rule per kind, and the same function is reused for CSV export so on-screen
  * numbers and exported numbers can never disagree. Invalid or missing input always yields the placeholder, never NaN.

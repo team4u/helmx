@@ -98,9 +98,14 @@ export type ComponentName = keyof typeof schemas
 export const componentSchemas: Record<ComponentName, z.ZodObject> = schemas
 export const bindings = new Set(['ChoiceGroup','Select','Switch','TextInput','CheckboxGroup'])
 for (const name of bindings) markReactive(componentSchemas[name as ComponentName].shape['value']!)
-export const library = createLibrary({
+const definitions = createLibrary({
   root: 'Card', functions: [event], actions,
   components: Object.entries(componentSchemas).map(([name, props]) => defineComponent({
     name, props, description: props.description ?? name, component: name,
   })),
 })
+
+// This registry never changes after startup. Creating the Zod schema for each streamed token
+// dominates parse time even for a tiny card. The two consumers treat the schema as immutable.
+const jsonSchema = definitions.toJSONSchema()
+export const library = { ...definitions, toJSONSchema: () => jsonSchema }

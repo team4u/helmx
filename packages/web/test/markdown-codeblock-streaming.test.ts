@@ -313,7 +313,7 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
   const tree = (store: ReturnType<typeof makeTestStore>, text: string, streaming?: boolean, interrupted?: boolean) =>
     e(HostStoreProviders, { value: store }, e(MarkdownView, { text, streaming, interrupted }))
   const isRealCard = (host: HTMLElement): boolean =>
-    host.querySelector('.jr-shell[data-card-id] .jr-card-wrap') !== null && host.querySelector('.jr-stream') === null
+    host.querySelector('.openui-shell[data-card-id] .jr-card-wrap') !== null && host.querySelector('.jr-stream') === null
 
   test('未闭合流式帧：渐进只读占位、不挂载真实卡片与工具栏', { timeout: 120_000 }, async () => {
     const store = await seedIndex()
@@ -323,8 +323,8 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
       await waitForCondition(() => m.host.querySelector('.jr-card-wrap[inert]') !== null)
       assert.match(m.host.textContent ?? '', /集成验收/)
       assert.ok(m.host.querySelector('.jr-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
-      assert.ok(!isRealCard(m.host) && m.host.querySelector('.jr-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
-      assert.ok(m.host.querySelector('.jr-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
+      assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
+      assert.ok(m.host.querySelector('.openui-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
     } finally { m.unmount(); resetPluginClientCache() }
   })
 
@@ -334,8 +334,8 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
     const m = await mountDomRoot(tree(store, text, false, true))
     try {
       await waitForCondition(() => m.host.textContent?.includes('metric = Text') === true)
-      assert.match(m.host.textContent ?? '', /输出已中断|Output interrupted/)
-      assert.ok(!isRealCard(m.host) && m.host.querySelector('.jr-shell[data-card-id]') === null, '中断后即使可解析也不挂载真实卡片')
+      assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
+      assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '中断后即使可解析也不挂载真实卡片')
     } finally { m.unmount(); resetPluginClientCache() }
   })
 
@@ -355,7 +355,7 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
   })
 
   test('容器内已闭合围栏（引用块/列表）在流式与中断末段都渲染真实卡片（#96/#107）', { timeout: 120_000 }, async () => {
-    const fenceLines = ['```ui', card, '```']
+    const fenceLines = ['```ui', ...card.split("\n"), '```']
     for (const decorate of [(l: string) => `> ${l}`, (l: string, i: number) => (i === 0 ? `- ${l}` : `  ${l}`)]) {
       const text = `概览：\n\n${fenceLines.map(decorate).join('\n')}`
       for (const [streaming, interrupted] of [[true, undefined], [false, true]] as const) {

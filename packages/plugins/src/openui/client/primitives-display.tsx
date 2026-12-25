@@ -1,4 +1,4 @@
-/** Layout and display primitives (13 components) for builtin:json-render (Fast Refresh compliant). */
+/** Display primitives for builtin:openui (Fast Refresh compliant). */
 import type { ReactNode } from 'react'
 import {
   Badge, Callout, HelmxIcon, KvGrid, List, ListRow, Stack,
@@ -6,7 +6,7 @@ import {
 } from '@helmx/ui'
 import { MarkdownText } from '@helmx/plugin-client'
 import { formatSpecValue, isSpecValueFormat, toFiniteNumber } from './data-format.ts'
-import { jsonRenderStepFallbackTitle } from './copy.ts'
+import { stepFallbackTitle } from './copy.ts'
 import { formatSpecText } from './primitive-context.ts'
 import { readEnum, readStr } from './prop-resolver.ts'
 import { asPlainObject, ownProp, str, type SpecRenderContext } from './primitive-context.ts'
@@ -84,7 +84,7 @@ export function StepsImpl({ ctx, resolved: p }: SpecImplProps) {
         .map(asPlainObject)
         .filter((r): r is Record<string, unknown> => r !== null)
         .map((raw, i) => ({
-          title: str(raw['title'] ?? raw['label'], jsonRenderStepFallbackTitle(i + 1, ctx.locale)),
+          title: str(raw['title'] ?? raw['label'], stepFallbackTitle(i + 1, ctx.locale)),
           detail: str(raw['detail']),
           status: str(raw['status'], 'pending'),
         }))
@@ -107,7 +107,7 @@ export function StepsImpl({ ctx, resolved: p }: SpecImplProps) {
   )
 }
 
-export function BarListImpl({ ctx, resolved: p }: SpecImplProps) {
+export function BarListImpl({ resolved: p }: SpecImplProps) {
   const rawItems = p['items']
   const items = Array.isArray(rawItems)
     ? rawItems

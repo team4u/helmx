@@ -1,5 +1,5 @@
 /**
- * Inline action feedback for builtin:json-render controls: error text with a retry button.
+ * Inline action feedback for builtin:openui controls: error text with a retry button.
  * Fast Refresh compliant (component + typed props only).
  */
 import { Button, ConfirmDialog, ErrorText, HelmxIcon } from '@helmx/ui'

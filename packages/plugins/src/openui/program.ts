@@ -24,7 +24,14 @@ export function singleStep(plan: unknown): ActionStep {
 }
 
 export function controlProps(node: ElementNode, get: (key:string) => unknown) {
-  const props = node.props
+  let props = node.props
+  const schema = componentSchemas[node.typeName as ComponentName]
+  // Positional null skips an optional slot (e.g. a local number input without an action).
+  for (const [name, arg] of Object.entries(props)) {
+    if (arg !== null || !schema?.shape[name]?.safeParse(undefined).success) continue
+    if (props === node.props) props = { ...props }
+    delete props[name]
+  }
   const value = props['value']
   if (!isReactiveAssign(value) || !bindings.has(node.typeName)) return { props, bind: undefined }
   if (value.expr.k !== 'StateRef' || value.expr.n !== '$value') throw new Error('Bind controls directly to a declared $variable')

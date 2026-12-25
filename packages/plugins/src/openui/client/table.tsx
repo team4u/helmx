@@ -1,5 +1,5 @@
 /**
- * builtin:json-render `Table` primitive (Fast Refresh compliant: exports components + types only).
+ * builtin:openui `Table` primitive (Fast Refresh compliant: exports components + types only).
  * Declarative data table: sort, instant search, column filters, external `filter` linkage, stable rowKey,
  * cross-page selection with batch actions, pagination, summary row, cell formatting/badge/progress,
  * export (copy CSV/JSON/Markdown), row expansion and narrow-screen stacking.

@@ -35,7 +35,7 @@ export function createOpenUiPlugin(): PluginDefinition {
       ctx.ui.markdownCodeBlock({ id: 'interactive-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'OpenUiCodeBlock' } })
       ctx.ui.workbenchPanel({
         id:'pinned-cards', label:{ en:'Interactive Cards','zh-CN':'交互卡片' }, icon:'layout', order:18,
-        client:{ module:'workspace/workbench.tsx',export:'OpenUiWorkbenchPanel' },
+        client:{ module:'index.tsx',export:'OpenUiWorkbenchPanel' },
       })
       ctx.service({
         id: 'generative-ui-skill',

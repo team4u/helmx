@@ -1,4 +1,4 @@
-/** Pure Table model for builtin:json-render: limits, column/row normalization, sorting, filtering, paging, summary and export serialization (no React). */
+/** Pure Table model for builtin:openui: limits, column/row normalization, sorting, filtering, paging, summary and export serialization (no React). */
 import { asRecord } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/ui'
 import { SPEC_LIMITS } from '../spec-contract.js'

@@ -49,3 +49,5 @@ function ConversationCard({ code, conversationId, chrome }: MarkdownCodeBlockPro
     />
   )
 }
+
+export { OpenUiWorkbenchPanel } from './workspace/workbench.tsx'

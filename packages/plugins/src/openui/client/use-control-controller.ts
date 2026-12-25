@@ -1,5 +1,5 @@
 /**
- * Shared interaction hooks for builtin:json-render primitives (Fast Refresh compliant: hooks + non-component exports only).
+ * Shared interaction hooks for builtin:openui primitives (Fast Refresh compliant: hooks + non-component exports only).
  * Encapsulates bind read/write, optimistic update with rollback, per-control error/retry, and read-only gating.
  * Consumes the runtime-owned `SpecRenderContext` (#35): `runActionAsync` / `getState` / `setState` / `actionError`.
  */

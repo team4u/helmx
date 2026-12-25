@@ -35,7 +35,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 
 ## 4. 内置插件手册
 
-Helmx 默认启用 24 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
+Helmx 默认启用 25 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
 
 ### 协同与编排（8 个）
 
@@ -69,7 +69,8 @@ Helmx 默认启用 24 个模块化内置插件，全部支持在「扩展插件�
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
-| `builtin:json-render` | [JSON 卡片渲染](plugins/json-render.md) | 对话内 ` ```ui ` 声明式安全交互卡片（29 种原语、状态与显式刷新、`validate_spec` 同源校验）、工作台固定复用与 `generative-ui` 受管技能 |
+| `builtin:visual` | [视觉卡片](plugins/visual.md) | 隔离展示 HTML、CSS 和 SVG，放大、导出或固定 |
+| `builtin:openui` | [交互卡片](plugins/openui.md) | 在回复中筛选数据、提交表单、调用动作，在工作台重开并调整输入参数 |
 | `builtin:mermaid` | [Mermaid 图表](plugins/mermaid.md) | 对话内流程图、时序图等矢量渲染与全屏缩放灯箱预览 |
 | `builtin:triggers` | [Cron 与 Webhook](plugins/triggers.md) | 定时调度与防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`），支持隔离与专属会话 |
 | `builtin:port-forward` | [端口映射](plugins/port-forward.md) | Hub 到计算节点的持久化 TCP 端口转发规则与 `port-forward` 受管技能 |
@@ -78,7 +79,7 @@ Helmx 默认启用 24 个模块化内置插件，全部支持在「扩展插件�
 
 ### 插件系统与开发指南
 
-- [插件系统总览与契约](plugins/overview.md)：24 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
+- [插件系统总览与契约](plugins/overview.md)：25 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
 - [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
 
 ## 5. 工作流、CLI 与架构开发

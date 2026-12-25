@@ -1,4 +1,4 @@
-/** Pure SVG geometry helpers for json-render charts (no React, no DOM): paths, arcs, heatmap color, a11y summaries. */
+/** Pure SVG geometry helpers for openui charts (no React, no DOM): paths, arcs, heatmap color, a11y summaries. */
 import { type ChartLocale, type ChartTone, type ChartFormat } from './chart-model.ts'
 import { formatChartValue, formatSignedDelta } from './data-format.ts'
 

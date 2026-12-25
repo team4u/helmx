@@ -622,9 +622,9 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     const jrCtx = { scope: {}, locale: 'en' as const, runAction: (_a: unknown, s: Record<string, unknown>) => jrActions.push(s), isPending: () => false, isSucceeded: () => false, renderChildren: () => null }
     const jrMount = mountWithHarness(
       <>
-        <TextInputImpl node={{ component: 'TextInput', props: { label: 'Prompt', action: 'go' }, children: [] }} ctx={jrCtx} />
+        <TextInputImpl node={{ props: { label: 'Prompt', action: 'go' } }} ctx={jrCtx} />
         <SchemaFormImpl
-          node={{ component: 'SchemaForm', props: { action: 'submit', schema: { type: 'object', properties: { notes: { type: 'array', items: { type: 'string' }, title: 'Notes' } } } }, children: [] }}
+          node={{ props: { action: 'submit', schema: { type: 'object', properties: { notes: { type: 'array', items: { type: 'string' }, title: 'Notes' } } } } }}
           ctx={jrCtx}
         />
       </>,

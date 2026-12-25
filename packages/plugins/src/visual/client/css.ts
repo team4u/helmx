@@ -6,7 +6,7 @@ export const presentation = words(`fill fill-opacity fill-rule stroke stroke-wid
   text-anchor dominant-baseline alignment-baseline baseline-shift opacity color font-size font-weight font-style
   font-family letter-spacing word-spacing text-decoration text-transform shape-rendering text-rendering`)
 
-const properties = words(`display position inset top bottom left right z-index box-sizing overflow overflow-x overflow-y
+const properties = words(`animation display position inset top bottom left right z-index box-sizing overflow overflow-x overflow-y
   width height min-width max-width min-height max-height aspect-ratio inline-size block-size max-inline-size min-inline-size
   background background-color background-image background-size background-position background-repeat background-clip
   box-shadow text-shadow outline outline-color outline-offset outline-width outline-style border-collapse border-spacing
@@ -75,6 +75,7 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
         check(properties.has(name) || presentation.has(name) || custom.test(name), 'css', name)
         const value = generate(node.value)
         check(value.length <= 768, 'complexity')
+        if (name === 'animation') check(/^(?:fade-in|rise-in) (?:[1-9]\d?|[1-5]\d{2})ms(?: ease-out)?$/.test(value), 'css', name)
         if (name === 'position') check(/^(?:relative|absolute|static)$/.test(value), 'css', name)
         if (name === 'content') check(/^"[^"\\]{0,80}"$/.test(value), 'css', name)
         if (name.endsWith('shadow')) check(value.length <= 120, 'complexity')
@@ -85,7 +86,12 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
       case 'Function': {
         const name = node.name.toLowerCase()
         check(functions.has(name), 'css', name)
-        if (name === 'var') check(!prop.startsWith('--') && node.children.first?.type === 'Identifier' && custom.test(node.children.first.name), 'css', name)
+        if (name === 'var') {
+          const variable = node.children.first
+          check(variable?.type === 'Identifier' && custom.test(variable.name), 'css', name)
+          // A single alias has constant output size. Concatenating aliases can expand exponentially.
+          if (prop.startsWith('--')) check(this.declaration && generate(this.declaration.value) === `var(${variable.name})`, 'css', name)
+        }
         if (name === 'calc') check(!/[*/]/.test(generate(node)), 'complexity')
         if (name === 'repeat') check(prop.startsWith('grid') && boundedRepeat(generate(node)), 'complexity')
         break
@@ -94,7 +100,7 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
         check((prop === 'fill' || prop === 'stroke') && /^#[a-zA-Z_][\w-]{0,63}$/.test(node.value), 'css', 'url')
         break
       case 'Number': case 'Percentage': case 'Dimension': {
-        if (node.type === 'Dimension') check(units.has(node.unit.toLowerCase()), 'css', node.unit)
+        if (node.type === 'Dimension') check(units.has(node.unit.toLowerCase()) || (prop === 'animation' && node.unit === 'ms'), 'css', node.unit)
         const limit = node.type === 'Number' && prop.startsWith('grid') ? 64
           : prop.endsWith('shadow') || (node.type === 'Dimension' && ['em', 'rem', 'vw'].includes(node.unit.toLowerCase())) ? 100 : 4096
         check(Math.abs(Number(node.value)) <= limit, 'complexity')

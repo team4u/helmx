@@ -69,6 +69,19 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
       if (args[0]?.k !== 'Str') throw new Rejection(path, 'unsafe_key', '@Event requires a literal path')
       checkKey(path, args[0].v)
     }
+    // The upstream parser drops null optional parameters. Never let an invalid explicit target
+    // silently become the current conversation, or an invalid payload become an empty object.
+    if (name === 'Send' && args.length > 1) {
+      const target = args[1]!
+      const literal = target.k === 'Str' ? target.v.trim() : target.k === 'Num' ? String(target.v) : ''
+      if (!/^(?:conversation:)?(?:current|[1-9]\d*)$/.test(literal) && !(target.k === 'Comp' && target.name === 'Event')) {
+        throw new Rejection(path,'invalid_target','Use an explicit conversation ID, current or @Event')
+      }
+    }
+    if (name === 'Call' || name === 'Refresh') {
+      if (args[0]?.k !== 'Str' || (args[2] && args[2].k !== 'Str')) throw new Rejection(path,'invalid_action','Expected a literal action ID and result key')
+      if (args[1] && args[1].k !== 'Obj' && args[1].k !== 'Ref' && !(args[1].k === 'Comp' && args[1].name === 'Event')) throw new Rejection(path,'invalid_input','Use an input object or @Event')
+    }
     return 'registered'
   } else if (!fn && Object.hasOwn(library.components, name)) return 'component'
   else throw new Rejection(path, fn ? 'unknown-function' : 'unknown-component', `Unknown call ${fn ? '@' : ''}${name}`)

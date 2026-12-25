@@ -1,4 +1,4 @@
-/* builtin:json-render Table primitive (compiled & scoped under data-plugin-id by the plugin client bundler). */
+/* builtin:openui Table primitive (compiled & scoped under data-plugin-id by the plugin client bundler). */
 .jr-table-wrap { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; container-type: inline-size; }
 .jr-table-hint { font-size: 11px; }
 .jr-table-scroll { max-height: 60vh; overflow: auto; overscroll-behavior: contain; }

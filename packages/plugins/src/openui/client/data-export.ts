@@ -1,5 +1,5 @@
 /**
- * @json-render data export (CSV / Markdown / JSON) + copy serialization.
+ * @openui data export (CSV / Markdown / JSON) + copy serialization.
  * Why: `data:export` must produce files that open safely in spreadsheet apps, so every *string* CSV cell is
  * neutralised against formula injection (`=`, `+`, `-`, `@`, tab/CR leading), filenames are reduced to a portable
  * ASCII stem, and the data is normalised to a flat row/column table once so all three formats share one shape.

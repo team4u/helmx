@@ -1,4 +1,4 @@
-/** Declarative `SchemaForm` primitive for builtin:json-render (Fast Refresh compliant). */
+/** Declarative `SchemaForm` primitive for builtin:openui (Fast Refresh compliant). */
 import { useId, useMemo, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Button, Callout, Card } from '@helmx/ui'
 import {

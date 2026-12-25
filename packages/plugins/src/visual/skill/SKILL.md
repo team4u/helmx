@@ -1,5 +1,6 @@
 ---
 name: visual-cards
+managedByPlugin: builtin:visual
 description: Use for inline visual explanations, responsive comparisons, compact dashboards, infographics and custom vector illustrations in chat. Emit complete static visual or svg Markdown fences.
 ---
 
@@ -12,7 +13,7 @@ description: Use for inline visual explanations, responsive comparisons, compact
 - 先定信息层级，再选颜色。一个主数字或焦点，邻近放单位、时间和基准。分类用文字标注，状态同时给出数值或形状。比例图按真实分母计算，明确数据来源、不确定性与示例数据。不要编造实时数据。
 - 优先使用 `--bg`、`--surface`、`--surface-2`、`--surface-3`、`--text`、`--muted`、`--border`、`--accent`、`--success`、`--warning`、`--danger`、`--font-sans`、`--font-mono`。用 `rem` 和 `currentColor`，数值等宽对齐。留足呼吸空间，减少边框、重阴影和无意义装饰。无 Emoji。
 - 在 280px 和 900px 两种宽度下检查。用 Grid、Flex、`minmax(0,1fr)`、`@media(max-width:420px)`，避免固定页面宽度。单卡尽量控制在 480px 高以内。SVG 文字不会自动换行，预留边距，必要时用 `tspan` 分行，提供 `<title>` 或 `aria-label`。
-- 静态展示。不要做按钮、表单、链接、嵌入网页、图片、网络请求、外部字体、脚本、事件、动画或仿宿主操作。禁止 `@import`、CSS 转义、滤镜、`foreignObject`、`use`、`image` 和外部引用。可用渐变、基本图形、路径和文字。只有 `fill` 和 `stroke` 能用 `url(#id)` 引用本图渐变。CSS 用简单选择器，不嵌套规则，使用宿主提供的变量。显式闭合标签，属性引号成对，`&` 在文本中写作 `&amp;`。每张源码最多 48 KiB，树深最多 24 层。
+- 静态展示。不要做按钮、表单、链接、嵌入网页、图片、网络请求、外部字体、脚本、事件、自定义动画或仿宿主操作。禁止 `@import`、CSS 转义、滤镜、`foreignObject`、`use`、`image` 和外部引用。可用渐变、基本图形、路径和文字。只有 `fill` 和 `stroke` 能用 `url(#id)` 引用本图渐变。CSS 用简单选择器，不嵌套规则，使用宿主提供的变量。显式闭合标签，属性引号成对，`&` 在文本中写作 `&amp;`。每张源码最多 48 KiB，树深最多 24 层。
 
 ## 示例一 · 比较余量
 
@@ -71,3 +72,5 @@ description: Use for inline visual explanations, responsive comparisons, compact
   </g>
 </svg>
 ```
+
+可用原生 `<details><summary>标题</summary>内容</details>` 展开说明。允许单个主题变量别名，如 `--ink:var(--accent)`。如需短暂入场效果，用 `animation:fade-in 200ms` 或 `animation:rise-in 240ms ease-out`，只播放一次，并尊重减少动态效果的系统设置。

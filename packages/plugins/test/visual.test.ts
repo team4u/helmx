@@ -108,3 +108,28 @@ test('sizing rejects non-integers and foreign envelopes and clamps trusted measu
   assert.equal(cardHeight(197), 197)
   assert.equal(cardHeight(5000), 760)
 })
+
+test('disclosures and bounded, optional movement support single-variable aliases without exponential concatenation', () => {
+  const card = clean('<details open><summary style="--ink:var(--accent);color:var(--ink)">Summary</summary><div style="animation:rise-in 230ms ease-out">Detail</div></details>')
+  assert.match(card.markup, /<details open=/)
+  assert.match(cardDocument(card, '', 'inline'), /prefers-reduced-motion/)
+  rejected('<p style="animation:fade-in 500ms infinite">x</p>')
+  rejected('<p style="--x:var(--y) var(--y)">x</p>')
+})
+
+test('preserves meaningful whitespace across both parsing passes and counts style contents', () => {
+  const card = clean('<span>1</span> <span>2</span>&nbsp;<b>3</b><pre>\n\nbody</pre>')
+  assert.equal(card.markup, '<span>1</span> <span>2</span>\u00a0<b>3</b><pre>\n\nbody</pre>')
+  assert.deepEqual(clean(card.markup), card)
+  rejected('<style>p{color:red}</style>' + '<br>'.repeat(1199))
+  rejected('<div>'.repeat(23) + '<style>p{color:red}</style>' + '</div>'.repeat(23))
+})
+
+test('SVG export preserves structural selectors, presentation attributes and reduced motion', () => {
+  const card = clean('<svg viewBox="0 0 12 8" color="red"><rect fill="currentColor"/><style>rect:nth-child(2){fill:blue}</style></svg>', 'svg')
+  const exported = cardDocument(card, '', 'export')
+  assert.equal(exported.split('<style>').length, 2)
+  assert.ok(exported.indexOf('<rect') < exported.indexOf('<style>'))
+  assert.ok(exported.includes(':root:not([color])') && exported.includes('prefers-reduced-motion:no-preference'))
+  assert.ok(exported.includes('@keyframes rise-in'))
+})

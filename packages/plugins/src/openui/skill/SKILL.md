@@ -1,5 +1,6 @@
 ---
 name: generative-ui
+managedByPlugin: builtin:openui
 description: Generate interactive Helmx cards using OpenUI Lang in ui fences for editable choices, calculators, forms, linked charts and tables, or actions the user can trigger. Load before writing a ui block.
 ---
 

@@ -1,10 +1,10 @@
 /**
- * Form, interaction, tabs, and slot primitives for builtin:json-render (Fast Refresh compliant).
+ * Form and interaction primitives for builtin:openui (Fast Refresh compliant).
  * Controls share one controller (bind / optimistic update + rollback / inline error + retry / read-only gating).
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, Callout, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch,
+  Button, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch,
 } from '@helmx/ui'
 import { JR_COPY, jrCopy, jrFormat, jrTr } from './copy.ts'
 import { formatSpecText, type ControlNode } from './primitive-context.ts'

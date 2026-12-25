@@ -41,22 +41,17 @@ Helmx 不只是一个浏览器里的单窗口问答框。你可以把微信、�
 
 ## 二、对话内的即时卡片与图表（L1 形态）
 
-当你只需要在当前对话里更直观地看指标、点按钮、做对比，而不需要单独保存一个长期独立页面时，Helmx 默认内置了两种即时渲染能力（均可在「插件中心」按需停用）：
+对话内有三种内容插件，可在「插件中心」分别停用。
 
-### 1. 交互式 UI 卡片（`builtin:json-render` + ```` ```ui ````）
+### 1. 视觉卡片
 
-直接在对话里让助手「用交互卡片总结结果」或「给我一个带按钮/表单的检查卡」，助手会自动按受管技能 `generative-ui` 输出一段 ` ```ui `（或 ` ```json-render `）JSON 描述，前端即刻渲染成交互组件：
+让助手“画一张手机端的方案对比图”。[视觉卡片](../plugins/visual.md)在 `visual` 围栏中用 HTML 和 CSS 自由排版，在 `svg` 围栏中画矢量图形。代码块闭合后才渲染。普通 `html` 和 `css` 围栏继续显示源码。
 
-- **支持的 29 种原语**：
-  - 展示与布局：`Card`、`Stack`、`Text`、`Badge`、`Markdown`、`MetricGrid`、`MetricCard`、`KeyValueList`、`Callout`、`Steps`、`BarList`、`Table`（排序/即时搜索/列筛选/外部联动/跨页多选/批量动作/分页/汇总行/行展开/导出/行操作）、`Accordion`、`Slot`；
-  - 交互与表单：`TextInput`（支持密文输入与数字预算输入）、`Select`、`Switch`、`CheckboxGroup`、`SchemaForm`、`Button`、`ActionBar`、`Tabs`；
-  - 图表：`LineChart`、`BarChart`、`DonutChart`、`Sparkline`、`Progress`、`Heatmap`、`Trend`，点击数据点可写入卡片状态并与表格筛选联动。
-- **卡片有状态、刷新靠点击**：根 `data` 是不可变快照，根 `state` 配合 `bind` 让筛选/开关/草稿在卡片内闭环；根 `refresh` 声明后工具栏出现刷新按钮，结果原位替换并盖时间戳，历史卡片重开永远是快照、不会自动执行任何动作。卡片可固定到右侧「JSON 卡片」工作台按会话复用。
-- **安全且仅支持受控动作**：卡片内不运行任何任意 JavaScript 或 `eval`，动作只在用户点击/提交后触发——调用插件动作（`helmx:action`，可用 `resultKey` 把结果写回卡片）、跳转视图/会话/预览产物（`helmx:open`，支持在右屏打开）、向当前会话发指令（`helmx:send`），以及卡片内本地处理的 `state:set` / `state:reset` / `data:export`。模型可用 `builtin:json-render.validate_spec` 在回复前用与渲染同一份校验器检查 Spec。
+### 2. 交互卡片
 
-更多原语字段与示例见 [JSON Render 插件](../plugins/json-render.md)。
+让助手“生成一张能勾选任务并统计数量的卡片”。[交互卡片](../plugins/openui.md)在 `ui` 围栏内使用 OpenUI Lang。可以切换选项、联动筛选表格和图表、提交表单或点击刷新数据。只有明确操作才触发动作。固定到工作台后可以在当前会话反复使用。
 
-### 2. Mermaid 矢量图表（`builtin:mermaid` + ```` ```mermaid ````）
+### 3. Mermaid 矢量图表（`builtin:mermaid` + ```` ```mermaid ````）
 
 助手输出的 ` ```mermaid ` 代码块会自动渲染为流程图、时序图、状态图、甘特图等，并自动适配浅色与暗色主题：
 

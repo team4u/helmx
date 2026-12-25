@@ -81,14 +81,15 @@ function ContentTabs({ tabs, render }: Props<'Tabs'> & Pick<ContentProps, 'rende
   const zh = useUiLocale() === 'zh-CN'
   const [selected, setSelected] = useState('0')
   const current = tabs[Number(selected)] ? selected : '0'
+  const [visited, setVisited] = useState(() => new Set(['0']))
   return (
-    <Tabs variant="segmented" size="sm" value={current} onValueChange={setSelected} className="oui-tabs">
+    <Tabs variant="segmented" size="sm" value={current} onValueChange={next => { setVisited(prev => new Set([...prev,next])); setSelected(next) }} className="oui-tabs">
       <TabsList scrollable aria-label={zh ? '内容视图' : 'Content views'}>
         {tabs.map(({ label }, i) => <TabsTrigger key={i} value={String(i)}>{label}</TabsTrigger>)}
       </TabsList>
       {tabs.map(({ children }, i) => (
-        <TabsContent key={i} value={String(i)}>
-          {String(i) === current && <Stack gap="md">{render(children)}</Stack>}
+        <TabsContent key={i} value={String(i)} forceMount hidden={String(i) !== current} inert={String(i) !== current}>
+          {visited.has(String(i)) && <Stack gap="md">{render(children)}</Stack>}
         </TabsContent>
       ))}
     </Tabs>
@@ -118,7 +119,7 @@ export function Content(input: ContentProps): ReactNode {
     case 'Box':
       return <Stack className="oui-box">{render(props.children)}</Stack>
     case 'Text':
-      return <div className="oui-text" data-variant={props.variant ?? 'body'}>{props.text}</div>
+      return <div className="oui-text" data-variant={props.variant ?? 'body'}>{String(props.text)}</div>
     case 'Icon':
       return <ContentIcon {...props} />
     case 'Badge':

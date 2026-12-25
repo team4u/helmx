@@ -1,4 +1,4 @@
-/* builtin:json-render plugin styles (compiled into __helmxClientCss; flat CSS). */
+/* builtin:openui plugin styles (compiled into __helmxClientCss; flat CSS). */
 .jr-markdown { user-select: text; cursor: var(--cursor-text, text); }
 
 .jr-metric-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0; }

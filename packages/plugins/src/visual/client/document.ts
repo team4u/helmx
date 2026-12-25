@@ -5,19 +5,21 @@ const measure = `addEventListener('message', function connect(event) {
   if (event.source !== parent || event.data !== 'measure' || event.ports.length !== 1) return;
   removeEventListener('message', connect);
   const port = event.ports[0];
-  let last = 0, start = 0, count = 0;
-  const observer = new ResizeObserver(() => {
+  let last = 0, timer = 0, due = 0;
+  function send() {
+    timer = 0;
     const height = Math.min(100000, Math.max(1, Math.ceil(document.body.getBoundingClientRect().height), document.body.scrollHeight));
-    if (last === height) return;
-    const now = performance.now();
-    if (now - start > 1000) { start = now; count = 0; }
-    if (++count > 12) { observer.disconnect(); return; }
+    if (height === last) return;
     last = height;
+    due = performance.now() + 84;
     port.postMessage(height);
+  }
+  const observer = new ResizeObserver(() => {
+    if (!timer) timer = setTimeout(send, Math.max(0, due - performance.now()));
   });
   observer.observe(document.body);
 });`
-const digest = 'jMT/8VK05jfONhJ6hb4yBn7jumBohhe/MB/5jrR5MbA='
+const digest = '8CG6pKvPdytKfV9rAomXSusOIHbM26O7h+8jEGFLmj0='
 
 export function cardHeight(data: unknown): number | undefined {
   if (typeof data !== 'number' || !Number.isSafeInteger(data) || data < 1 || data > 100000) return undefined
@@ -43,14 +45,21 @@ export function themeCss(theme: 'light' | 'dark'): string {
   return `:root{color-scheme:${theme};font-size:${/^\d{1,2}(?:\.\d+)?px$/.test(fontSize) ? fontSize : '15px'};${vars.join('')}}`
 }
 
+const motion = `@media(prefers-reduced-motion:no-preference){@keyframes fade-in{from{opacity:0}}@keyframes rise-in{from{opacity:0;transform:translateY(4px)}}}`
+
 /** In expanded previews and downloads there is no need to execute even the sizing script. */
 export function cardDocument(card: CleanCard, theme: string, mode: 'inline' | 'expanded' | 'export'): string {
   const base = `${theme}*{box-sizing:border-box}body{display:flow-root;margin:0;overflow-wrap:anywhere;color:var(--text);font:1rem/1.5 var(--font-sans,system-ui)}
     pre,code,kbd{font-family:var(--font-mono,monospace)}svg{max-width:100%}svg[viewBox]:not([height]){height:auto}
     :where(h1,h2,h3,h4,h5,h6,p,figure,blockquote,dl,dd,pre){margin:0} :where(h1,h2,h3,h4,h5,h6){line-height:1.25}
-    :where(table){border-collapse:collapse;font-variant-numeric:tabular-nums}`
+    :where(table){border-collapse:collapse;font-variant-numeric:tabular-nums}summary{cursor:pointer}
+    ${motion}`
   if (mode === 'export' && card.language === 'svg') {
-    return card.markup.replace('>', `><style>${theme}:root{color:var(--text);font-family:var(--font-sans);background:var(--bg)}</style>`)
+    // An extra element would change structural selectors used to color a series or legend.
+    const defaults = `${theme}${motion}:where(:root){background:var(--bg)}:where(:root:not([color])){color:var(--text)}:where(:root:not([font-family])){font-family:var(--font-sans,system-ui)}`
+    return card.markup.includes('<style')
+      ? card.markup.replace(/<style[^>]*>/, start => start + defaults)
+      : card.markup.replace(/<\/svg>$/, `<style>${defaults}</style></svg>`)
   }
   const inline = mode === 'inline'
   const csp = `default-src 'none'; script-src ${inline ? `'sha256-${digest}'` : "'none'"}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'none'; img-src 'none'; frame-src 'none'; font-src 'none'; worker-src 'none'`

@@ -1,4 +1,4 @@
-/** Pure chart data model for builtin:json-render chart primitives: numeric coercion, limits, scales, formatting (no React). */
+/** Pure chart data model for builtin:openui chart primitives: numeric coercion, limits, scales, formatting (no React). */
 import { SPEC_LIMITS } from '../spec-contract.js'
 
 export const MAX_CHART_POINTS = SPEC_LIMITS.maxChartPoints

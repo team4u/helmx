@@ -1,4 +1,4 @@
-/* builtin:json-render chart primitives (compiled into __helmxClientCss; theme tokens only, no hex/rgb). */
+/* builtin:openui chart primitives (compiled into __helmxClientCss; theme tokens only, no hex/rgb). */
 
 .jr-chart { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 12px; color: var(--fg); }
 .jr-chart-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); line-height: 1.35; }

@@ -68,6 +68,6 @@ Mermaid 库体积较大且仅服务本插件，因此采用**受控 npm 依赖**
 
 ## 相关文档
 
-- [JSON 卡片渲染](json-render.md)：同属 `markdownCodeBlock` 扩展点的交互卡片插件
+- [交互卡片](openui.md)：同属 `markdownCodeBlock` 扩展点的交互卡片插件
 - [日常对话与工作台指南](../guides/daily-conversation.md)：图片与 Mermaid 全屏灯箱预览体验
 - [插件开发实战](plugin-development.md)：外部插件 `clientDependencies` 受控依赖声明

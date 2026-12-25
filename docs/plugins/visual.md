@@ -59,6 +59,8 @@
 
 - 把结论留在正文，图里标出数字、单位和比较基准。使用 Grid、Flex、简单选择器、内联样式或 `<style>`。可用 `@media(max-width:440px)` 按卡片实际宽度重排。使用 `rem` 跟随阅读字号。SVG 设置正尺寸 `viewBox`，保留文本边距并提供可读标签。更多完整示例见 [visual-cards 技能](../../packages/plugins/src/visual/skill/SKILL.md)。
 - 可用变量为 `--bg`、`--surface`、`--surface-2`、`--surface-3`、`--text`、`--muted`、`--border`、`--accent`、`--success`、`--warning`、`--danger`、`--font-sans`、`--font-mono`。例如 `color:var(--text)`。浅色、深色和阅读字号改变时重新应用。
-- 片段必须显式闭合。解析先在纯数据结构中完成，按元素、属性和 CSS 语法树白名单重建。拒绝事件、脚本、表单、链接、图片、嵌入页面、外部引用、CSS 转义、动画、滤镜、SVG `use` 与 `foreignObject` 等。可以用 `fill="url(#wash)"` 指向同图渐变。遇到诊断请简化图形、样式或拆分卡片。
+- 片段必须显式闭合。解析先在纯数据结构中完成，按元素、属性和 CSS 语法树白名单重建。拒绝事件、脚本、表单、链接、图片、嵌入页面、外部引用、CSS 转义、自定义动画、滤镜、SVG `use` 与 `foreignObject` 等。可以用 `fill="url(#wash)"` 指向同图渐变。遇到诊断请简化图形、样式或拆分卡片。
 - 每张最多 48 KiB、1200 个节点、24 层、5000 个几何数值。正文高度限制在 32 至 760 像素，超出时在卡内滚动。靠近视口时才挂载沙箱，远离时释放资源。复杂度限制降低异常输入的开销，无法保证所有浏览器的绘制成本。
 - 独立 `sandbox` iframe 使用不透明来源，CSP 禁止网络、嵌入和表单提交。仅行内预览用脚本哈希放行固定测高逻辑，通过专属 `MessageChannel` 报告整数高度。放大预览不运行脚本。宿主页不解析卡片标记，源码只显示为纯文本。
+
+可用原生 `<details><summary>标题</summary>内容</details>` 展开说明。允许单个主题变量别名，如 `--ink:var(--accent)`。如需短暂入场效果，用 `animation:fade-in 200ms` 或 `animation:rise-in 240ms ease-out`，只播放一次，并尊重减少动态效果的系统设置。

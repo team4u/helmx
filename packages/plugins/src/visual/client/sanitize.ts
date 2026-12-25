@@ -14,7 +14,7 @@ export const MAX_SOURCE = 48 * 1024
 const svgNS = 'http://www.w3.org/2000/svg'
 const htmlTags = words(`div span article section aside header footer main figure figcaption p h1 h2 h3 h4 h5 h6 strong b em
   i small s del ins u sub sup mark code pre kbd samp var blockquote cite q time abbr br hr wbr bdi bdo
-  ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td progress meter style`)
+  details summary ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td progress meter style`)
 const voidTags = words('br hr wbr col')
 const svgTags = words(`svg title desc g defs style path rect circle ellipse line polyline polygon text tspan
   linearGradient radialGradient stop`)
@@ -55,8 +55,11 @@ function sanitize({ language, code }: CardSource): CleanCard {
   let title = ''
   let size: CleanCard['size']
   let nodes = 0, coordinates = 0, styles = 0
-  function render(node: Tree.ChildNode, depth: number, inSvg: boolean): string {
+  function count(depth: number) {
     check(++nodes <= 1200 && depth <= 24, 'complexity')
+  }
+  function render(node: Tree.ChildNode, depth: number, inSvg: boolean): string {
+    count(depth)
     if ('value' in node) {
       title ||= node.value.trim()
       return escape(node.value)
@@ -77,6 +80,8 @@ function sanitize({ language, code }: CardSource): CleanCard {
       let out = value
       if (name === 'style') out = safeCss(value, 'declarationList')
       else if (name === 'id') check(/^[A-Za-z_][\w-]{0,63}$/.test(value), 'attribute', name)
+      else if (tag === 'details' && name === 'open') out = ''
+      else if (tag === 'details' && name === 'name') check(/^[\w-]{1,64}$/.test(value), 'attribute', name)
       else if (common.has(name)) check(value.length <= 512, 'complexity')
       else if (svg && presentation.has(name)) out = safeCss(value, 'value', name)
       else if (svg && name === 'xmlns') check(tag === 'svg' && value === svgNS, 'attribute', name)
@@ -104,12 +109,16 @@ function sanitize({ language, code }: CardSource): CleanCard {
     if (voidTags.has(tag)) return start
     if (tag === 'style') {
       check(++styles <= 8 && node.childNodes.every((c) => 'value' in c), 'css')
+      for (const _child of node.childNodes) count(depth + 1)
       const css = safeCss(node.childNodes.map((c) => 'value' in c ? c.value : '').join(''), 'stylesheet')
       return `${start}${css}</style>`
     }
-    return `${start}${node.childNodes.map((child) => render(child, depth + 1, svg)).join('')}</${tag}>`
+    const content = node.childNodes.map((child) => render(child, depth + 1, svg)).join('')
+    // Both parse5 and the browser consume one newline immediately after <pre>.
+    const pad = tag === 'pre' && content.startsWith('\n') ? '\n' : ''
+    return `${start}${pad}${content}</${tag}>`
   }
-  const markup = roots.map((node) => render(node, 1, false)).join('')
+  const markup = (language === 'svg' ? roots : fragment.childNodes).map((node) => render(node, 1, false)).join('')
   return { language, markup, size, title: title.replace(/\s+/g, ' ').slice(0, 64) }
 }
 

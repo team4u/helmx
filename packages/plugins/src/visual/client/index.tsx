@@ -79,7 +79,7 @@ function Card({ language, code, conversationId, readOnly, panel }: CardSource & 
           size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody
           headerActions={<CopyButton text={code} label={t(C.copy)} responsiveLabel />}>
           {view === 'source' ? <Source code={code} /> : card.size ? (
-            <ZoomPanStage intrinsicSize={card.size} aria-label={title} allowUpscale doubleTapToggleZoom showControls>
+            <ZoomPanStage intrinsicSize={card.size} aria-label={title} allowUpscale maxUpscale={Infinity} doubleTapToggleZoom showControls>
               <Frame card={card} expanded onFailure={onFailure} />
             </ZoomPanStage>
           ) : <Frame card={card} expanded onFailure={onFailure} />}

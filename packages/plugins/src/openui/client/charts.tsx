@@ -1,5 +1,5 @@
 /**
- * json-render chart primitives (LineChart / BarChart / DonutChart / Sparkline / Progress / Heatmap / Trend).
+ * openui chart primitives (LineChart / BarChart / DonutChart / Sparkline / Progress / Heatmap / Trend).
  * Why SVG instead of a chart library: the plugin client bundle is compiled per plugin and must stay small, theme-token
  * driven and happy-dom safe; each chart is a handful of paths, and accessibility (keyboard, SR data table) is first-class.
  */

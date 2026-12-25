@@ -31,7 +31,7 @@ export const contentSchemas = {
   Box: z.strictObject({ children })
     .describe('Group a few elements in a lightly outlined inset panel.'),
   Text: z.strictObject({
-    text: z.string(), variant: z.enum(['title', 'heading', 'body', 'muted', 'display', 'caption', 'mono']).optional(),
+    text: z.union([z.string(), z.number(), z.boolean()]), variant: z.enum(['title', 'heading', 'body', 'muted', 'display', 'caption', 'mono']).optional(),
   }).describe('Show plain text with an optional typographic role.'),
   Icon: z.strictObject({ name: icon, tone })
     .describe('Place a named line icon beside related text or between flow steps.'),

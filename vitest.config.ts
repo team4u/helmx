@@ -26,6 +26,7 @@ const NODE_ONLY_FRONTEND_FILES = [
 ]
 
 const DOM_PLUGINS_TS_FILES = [
+  'packages/plugins/test/openui-card-runtime.test.ts',
   'packages/plugins/test/openui-charts.test.ts',
   'packages/plugins/test/openui-schema-form.test.ts',
   'packages/plugins/test/openui-shell.test.ts',

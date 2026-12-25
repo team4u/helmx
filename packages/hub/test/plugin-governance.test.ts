@@ -1,5 +1,5 @@
 /**
- * 插件治理、故障隔离、配置分层与 24 个内置插件契约投影专项测试。
+ * 插件治理、故障隔离、配置分层与 25 个内置插件契约投影专项测试。
  */
 import { JsonConfigFile } from '@helmx/env-io'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
@@ -307,12 +307,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   for (const bad of [{ token: null }, { nope: 'x' }, { token: 42 }]) await rejectsCode(store.set('ext:req', bad, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 24 个内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
+test('createHelmx 全部 25 个内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const all = kernel.plugins.listManifests()
-    assert.ok(all.length === 24 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
+    assert.ok(all.length === 25 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
     const get = (id: string) => kernel.plugins.getManifest(id)
     const docFlags = (id: string, name: string) => { const d = get(id).docs.find((x) => x.name === name); return d ? [d.durable, d.public] : undefined }
     const act = (id: string, aid: string) => get(id).actions.find((a) => a.id === aid)

@@ -1,5 +1,5 @@
 /**
- * Shared building blocks for json-render chart primitives (Fast Refresh compliant: components + types only).
+ * Shared building blocks for openui chart primitives (Fast Refresh compliant: components + types only).
  * Why: seven chart kinds share one frame (title / legend / empty / truncation / a11y table / tooltip / selection dispatch)
  * so keyboard, i18n, narrow-screen and honest-empty behaviour stay identical across them.
  */
