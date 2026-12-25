@@ -1,19 +1,20 @@
 /** `builtin:swarm` 组合层集成测试共享环境基座。 */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll } from 'vitest'
+import { afterAll, afterEach, beforeAll } from 'vitest'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { actionToolResult } from '@helmx/kernel/testing'
 import { HelmxError } from '@helmx/protocol'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createMentionsPlugin } from '../../src/mentions.js'
-import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc } from '../../src/swarm.js'
+import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc, type CollabGroupRecord } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
 import { cleanupWorktreeLikeUser, fauxToolMsg, makeFauxProvider, openMinimalRuntime, waitFor, type FauxProviderHandle, type GitTemplate } from './plugin-test-env.js'
@@ -122,6 +123,30 @@ export const swarmInvoke = async <T = unknown>(
 export const worktreeInvoke = async <T = unknown>(kernel: Pick<KernelRuntime, 'plugins'>, actionId: string, input: Record<string, unknown> = {}): Promise<T> =>
   (await kernel.plugins.invokeAction(WORKTREE_ID, actionId, input)) as T
 
+export async function execDerivedTool<TOut>(kernel: KernelRuntime, toolName: string, input: Record<string, unknown>, ctx: { conversationId: number; callId?: string }) {
+  const spec = kernel.plugins.listTools().find((t) => t.name === toolName)
+  assert.ok(spec && spec.sourceKind === 'action', `expected derived action tool ${toolName}`)
+  const normalized = actionToolResult(await kernel.plugins.executeTool(toolName, input, ctx), input, (s) => s, {
+    structuredOutputSchema: spec.structuredOutputSchema,
+    presentationMetaSchema: spec.presentationMetaSchema,
+    projectPresentationMeta: spec.projectPresentationMeta,
+    formatOutput: spec.formatOutput,
+    toolName: spec.name,
+  })
+  return { output: normalized.output.map((b) => b.text).join(''), structuredOutput: normalized.structuredOutput as TOut, presentationMeta: normalized.details ?? {} }
+}
+
+export const groupPaths = (dataDir: string, groupId: string) => {
+  const dir = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
+  return { dir, metaPath: join(dir, 'meta.json'), boardPath: join(dir, 'board.jsonl') }
+}
+
+export const readGroupMeta = (dataDir: string, groupId: string) =>
+  JSON.parse(readFileSync(groupPaths(dataDir, groupId).metaPath, 'utf8')) as CollabGroupRecord
+
+export const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
+  (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')
+
 export const readBoardPosts = async (kernel: Pick<KernelRuntime, 'plugins'>, groupId: string, extra: Record<string, unknown> = {}): Promise<BoardPost[]> =>
   (await swarmInvoke<{ posts: BoardPost[] }>(kernel, 'board_read', { groupId, ...extra })).posts
 
@@ -194,6 +219,7 @@ export function useSharedSwarmEnv(gitTemplate: GitTemplate, prefix: string): () 
   let sharedRoot = ''
   let sharedEnv: SwarmTestEnv | undefined
   beforeAll(async () => { sharedRoot = mkdtempSync(join(tmpdir(), prefix)); sharedEnv = await openSwarmEnv(sharedRoot, gitTemplate) })
+  afterEach(() => sharedEnv?.faux.setResponses([]))
   afterAll(async () => { await sharedEnv?.close().catch(() => {}); if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true }) })
   return () => sharedEnv!
 }

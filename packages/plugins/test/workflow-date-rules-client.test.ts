@@ -1,22 +1,21 @@
 /** builtin:workflow 相对日期规则 client 测试（纯模型 + WorkflowLibraryScreen / WorkflowPresetDialog DOM 全链路）。 */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { HelmxError, type ScreenProps } from '@helmx/protocol'
-import type { WorkflowDateRule as DateRule, WorkflowPresetView, WorkflowRunSummary } from '../src/contracts.js'
+import { HelmxError } from '@helmx/protocol'
+import type { WorkflowDateRule as DateRule, WorkflowPresetView } from '../src/contracts.js'
 import {
-  React, act, actClick, actSetValue, createWorkflowHostHarness, findButtonByText as buttonByText,
+  actClick, actSetValue, createWorkflowHostHarness, findButtonByText as buttonByText,
   findExactButton as exactButton, flushAct, importWorkflowArgsFormModel, importWorkflowClientModule,
-  importWorkflowParsers, mountSharedPluginNamespaces,
+  importWorkflowParsers,
 } from './helpers/workflow-client-harness.js'
+import { clickOverflowMenuItem, makeWfPreset, makeWfRun, loadLibrary, submitRunButton } from './helpers/workflow-library-harness.js'
 
-const e = React.createElement
-mountSharedPluginNamespaces({ realHooks: true })
+const { mountLibrary } = await loadLibrary()
 const [p, formModel, dateRules] = await Promise.all([
   importWorkflowParsers(),
   importWorkflowArgsFormModel(),
   importWorkflowClientModule('date-rule-model.ts', undefined, { realHooks: true }) as Promise<typeof import('../src/workflow/client/date-rule-model.js')>,
 ])
-const WorkflowLibraryScreen = (await importWorkflowClientModule('library.tsx', undefined, { realHooks: true }))['WorkflowLibraryScreen'] as (props: ScreenProps & { inlineDialog?: boolean }) => React.ReactElement
 
 type HostHarness = ReturnType<typeof createWorkflowHostHarness>
 const BROWSER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -33,19 +32,6 @@ const COMPARE_SCHEMA = {
   },
 }
 
-const makeWfRun = (id: string, name: string, over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => ({ id, name, status: 'running', createdAt: 1000, updatedAt: 1000, ...over })
-const makeWfPreset = (id: string, name: string, workflowName: string, over: Partial<WorkflowPresetView> = {}): WorkflowPresetView => ({ id, name, workflowName, createdAt: 1000, updatedAt: 2000, health: { status: 'ok' }, ...over })
-
-function makeScreenProps(initial: Record<string, string> = {}) {
-  const params: Record<string, string> = { ...initial }
-  return { pluginId: 'builtin:workflow', screenId: 'library', isSplit: false, get params() { return { ...params } }, setParams: (patch: Record<string, string | undefined>) => { for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete params[k]; else params[k] = v } } }
-}
-
-const submitRunButton = (scope: ParentNode): HTMLButtonElement => {
-  const btn = scope.querySelector<HTMLButtonElement>('.wf-lib-run-actions button[data-action="run"]')
-  assert.ok(btn !== null)
-  return btn
-}
 const rulesEditor = (scope: ParentNode) => scope.querySelector<HTMLElement>('.wf-date-rules')
 const optionTexts = (scope: ParentNode) => [...scope.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => o.textContent?.trim() ?? '')
 /** 按 aria-label 或关联 `<label>` 文本定位 Select 触发器。 */
@@ -95,25 +81,6 @@ function libraryActions(workflows: Array<{ name: string; inputSchema: Record<str
     }
     return undefined
   }
-}
-
-async function mountLibrary(
-  options: Omit<Parameters<typeof createWorkflowHostHarness>[0], 'conversationId'> & { conversationId?: number },
-  params: Record<string, string>,
-  fn: (ctx: { h: HostHarness; props: ReturnType<typeof makeScreenProps>; ui: { container: HTMLElement }; rerender: (nextParams?: Record<string, string>) => Promise<void> }) => Promise<void>,
-): Promise<void> {
-  const { conversationId = 1, ...rest } = options
-  const h = createWorkflowHostHarness({ conversations: [], locale: 'en', ...rest, conversationId })
-  const props = makeScreenProps(params)
-  const renderEl = () => e(WorkflowLibraryScreen, { ...props, inlineDialog: true })
-  await h.withMounted(renderEl(), async (ui) => {
-    await flushAct(2)
-    // 宿主 setParams 在测试里只改参数不触发重渲染：导航后先按当前参数重渲染（让已关闭抽屉卸载），再按新参数渲染。
-    await fn({ h, props, ui, rerender: async (nextParams) => {
-      if (nextParams !== undefined) { await act(async () => { ui.rerender(renderEl()) }); await flushAct() }
-      await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...makeScreenProps(nextParams ?? props.params), inlineDialog: true })) }); await flushAct(2)
-    } })
-  })
 }
 
 test('日期规则纯模型：边界解析、日期字段收集、草稿编译与互斥选项', () => {
@@ -181,7 +148,7 @@ test('日期规则纯模型：边界解析、日期字段收集、草稿编译�
 })
 
 test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由规则接管，运行携带 dateRules；JSON 模式原样透传', async () => {
-  await mountLibrary({ onAction: libraryActions([{ name: 'report', inputSchema: REPORT_SCHEMA }, { name: 'plain', inputSchema: { type: 'object', properties: { only: dateField('Only') } } }]) }, { wf: 'report' }, async ({ h, props, ui, rerender }) => {
+  await mountLibrary({ onAction: libraryActions([{ name: 'report', inputSchema: REPORT_SCHEMA }, { name: 'plain', inputSchema: { type: 'object', properties: { only: dateField('Only') } } }]) }, { wf: 'report' }, async ({ h, props, ui, navigate }) => {
     // 运行成功后抽屉异步关闭（onSuccess 在微任务中推进），等待参数落定再重开。
     const settle = async () => { for (let i = 0; i < 20 && props.params['wf'] !== undefined; i += 1) await flushAct(); await flushAct() }
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
@@ -214,7 +181,7 @@ test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由
 
     // 未加规则的既有行为保持：参数与载荷不变，不出现 dateRules 键。
     await settle()
-    await rerender({ wf: 'report' })
+    await navigate({ wf: 'report' })
     const fresh = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     assert.ok(rulesEditor(fresh)!.dataset['dateRuleCount'] === '0' && fresh.querySelectorAll('.wf-args-form-fields input[type="date"]').length === 2)
     await actSetValue(fresh.querySelector<HTMLInputElement>('input[aria-label="Label"]')!, 'fresh')
@@ -242,7 +209,7 @@ test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由
     })
 
     // 只有一个日期字段时不展示规则编辑器。
-    await rerender({ wf: 'plain' })
+    await navigate({ wf: 'plain' })
     const plainDrawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     assert.ok(rulesEditor(plainDrawer) === null && plainDrawer.querySelector('input[aria-label="Only"][type="date"]') !== null)
   })
@@ -254,7 +221,7 @@ test('嵌套日期字段：起止改选与多规则互斥占用；运行与存�
   const addOptionalGroups = async (drawer: HTMLElement) => {
     for (const btn of [...drawer.querySelectorAll<HTMLButtonElement>('.wf-args-form-fields button')].filter((b) => b.textContent?.trim() === 'Add')) await actClick(btn)
   }
-  await mountLibrary({ onAction: actions }, { wf: 'compare' }, async ({ h, props, ui, rerender }) => {
+  await mountLibrary({ onAction: actions }, { wf: 'compare' }, async ({ h, props, ui, navigate }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     const editor = rulesEditor(drawer)!
     await addOptionalGroups(drawer)
@@ -281,7 +248,7 @@ test('嵌套日期字段：起止改选与多规则互斥占用；运行与存�
     await actClick(buttonByText(drawer, 'Save as preset'))
     await flushAct()
     assert.equal(props.params['preset'], '__new__')
-    await rerender()
+    await navigate()
     const presetDrawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     const presetEditor = rulesEditor(presetDrawer)!
     assert.equal(presetEditor.dataset['dateRuleCount'], '2')
@@ -320,7 +287,7 @@ test('预设抽屉：回填已存规则并原样保存；切换工作流裁剪�
     makeWfPreset('p_monthly', 'Monthly', 'report', { args: { label: 'monthly' }, dateRules: [{ preset: 'thisMonth', timezone: 'Europe/Berlin', start: '/startDate', end: '/endDate' }] }),
     makeWfPreset('p_drift', 'Drifted', 'report', { dateRules: [{ preset: 'today', timezone: 'UTC', start: '/removed', end: '/endDate' }] }),
   ]
-  await mountLibrary({ onAction: libraryActions([{ name: 'report', inputSchema: REPORT_SCHEMA }, { name: 'plain', inputSchema: { type: 'object', properties: { only: dateField('Only') } } }], presets) }, { preset: 'p_monthly' }, async ({ h, ui, rerender }) => {
+  await mountLibrary({ onAction: libraryActions([{ name: 'report', inputSchema: REPORT_SCHEMA }, { name: 'plain', inputSchema: { type: 'object', properties: { only: dateField('Only') } } }], presets) }, { preset: 'p_monthly' }, async ({ h, ui, navigate }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     const editor = rulesEditor(drawer)!
     assert.equal(editor.dataset['dateRuleCount'], '1')
@@ -344,7 +311,7 @@ test('预设抽屉：回填已存规则并原样保存；切换工作流裁剪�
     await flushAct()
     assert.deepEqual(saveInputs(h).at(-1), { id: 'p_monthly', overwrite: true, name: 'Monthly', workflowName: 'report', confirmBeforeRun: false, pinned: false, args: { label: 'manual', startDate: '2026-01-01', endDate: '2026-01-02' } })
 
-    await rerender({ preset: 'p_drift' })
+    await navigate({ preset: 'p_drift' })
     const driftDrawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     assert.equal(combobox(driftDrawer, 'Start date field').textContent, '/removed [missing]')
     await actClick(exactButton(driftDrawer, 'Save'))
@@ -391,13 +358,10 @@ test('启动与预设保存失败时将服务端错误定位到参数字段', as
 test('改参重跑不带入日期规则：物化日期原样回填，原样运行不附加 dateRules；可手动重新选择规则', async () => {
   const seeded = makeWfRun('wf_hist', 'report', { savedName: 'report', status: 'completed', createdAt: 1, updatedAt: 2, args: { label: 'frozen', startDate: '2026-02-01', endDate: '2026-02-07' } })
   const actions = libraryActions([{ name: 'report', inputSchema: REPORT_SCHEMA }])
-  const openEditRerun = async (ui: { container: HTMLElement }, rerender: (nextParams?: Record<string, string>) => Promise<void>) => {
+  const openEditRerun = async (ui: { container: HTMLElement }, navigate: (nextParams?: Record<string, string>) => Promise<void>) => {
     const runDrawer = ui.container.querySelector('.wf-run-dialog')!
-    const moreBtn = runDrawer.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
-    await act(async () => { moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-    await flushAct()
-    await actClick([...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Edit args & rerun'))!)
-    await rerender()
+    await clickOverflowMenuItem(runDrawer, ui.container, 'More actions', 'Edit args & rerun')
+    await navigate()
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-dialog')!
     const editor = rulesEditor(drawer)!
     assert.ok(editor.dataset['dateRuleCount'] === '0' && editor.querySelector('.wf-date-rule') === null)
@@ -409,14 +373,14 @@ test('改参重跑不带入日期规则：物化日期原样回填，原样运�
     onAction: (_p, id, input) => (id === 'inspect' ? { run: seeded } : id === 'runs' ? { runs: [seeded] } : actions(_p, id, input)),
   }, { run: 'wf_hist' }, fn)
 
-  await mountSeeded(async ({ h, ui, rerender }) => {
-    await actClick(submitRunButton(await openEditRerun(ui, rerender)))
+  await mountSeeded(async ({ h, ui, navigate }) => {
+    await actClick(submitRunButton(await openEditRerun(ui, navigate)))
     await flushAct()
     assert.deepEqual(runInputs(h), [{ name: 'report', args: { label: 'frozen', startDate: '2026-02-01', endDate: '2026-02-07' } }])
   })
 
-  await mountSeeded(async ({ h, ui, rerender }) => {
-    const drawer = await openEditRerun(ui, rerender)
+  await mountSeeded(async ({ h, ui, navigate }) => {
+    const drawer = await openEditRerun(ui, navigate)
     await actClick(buttonByText(rulesEditor(drawer)!, 'Add rule'))
     await actClick(submitRunButton(drawer))
     await flushAct()

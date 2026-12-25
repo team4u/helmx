@@ -9,7 +9,7 @@ import { deferred } from '@helmx/test-kit'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
 import { progressOf } from '../src/workflow/runs/run-repository.js'
 import { assertNoUnhandledRejection, assertRejectsCode, createTempDir, makeConversationSummary } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceEnv as makeEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalWriter, agentJournalKey, readJournal, redactJournalEntry, redactPlainValue, type JournalWriteInput,
 } from '../src/workflow/dsl/index.js'
@@ -22,13 +22,6 @@ import { MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES, MAX_JOURNAL_BYTES, MAX_PROCES
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "d" }\n`
 const makeParent = (id: number, cwd: string) => makeConversationSummary({ id, title: '测试父会话', cwd, createdAt: 0, updatedAt: 0 })
-const makeEnv = (
-  t: TestContext,
-  spawnAgent: WorkflowServiceHost['spawnAgent'],
-  hostOverrides?: Partial<WorkflowServiceHost>,
-  kvOverride?: WorkflowKvStore<RunHeader>,
-) => makeWorkflowServiceEnv(t, spawnAgent, hostOverrides, kvOverride, 'helmx-wf-service-core-')
-
 async function snapshotDirAndKv(fromDir: string, toDir: string, fromKv: WorkflowKvStore<RunHeader>) {
   cpSync(fromDir, toDir, { recursive: true })
   const nextKv = createMemoryKvStore<RunHeader>()
@@ -298,10 +291,15 @@ test('检查点以序号定先后，只为同一图和尝试补全详情字段',
   }
 })
 
-test('详情先写的检查点不会覆盖较新的 KV 检查点或持有可变节点引用', async (t) => {
+function checkpointRepo(t: TestContext) {
   const dataDir = createTempDir(t, 'helmx-wf-checkpoint-')
   const kv = createMemoryKvStore<RunHeader>()
-  const repo = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const open = () => new RunRepository({ dataDir, kv, redact: (text) => text })
+  return { repo: open(), open, dataDir, kv }
+}
+
+test('详情先写的检查点不会覆盖较新的 KV 检查点或持有可变节点引用', async (t) => {
+  const { repo, dataDir, kv } = checkpointRepo(t)
   const a: WorkflowNodeState = { id: 'agent-0', kind: 'agent', status: 'running' }
   const header: RunHeader = {
     id: 'wf_checkpoint', kind: 'workflow', name: 'checkpoint', status: 'running', phase: 'running',
@@ -321,9 +319,7 @@ test('详情先写的检查点不会覆盖较新的 KV 检查点或持有可变�
 })
 
 test('检查点与通知确认的两种写入顺序都保留确认和最新节点', async (t) => {
-  const dataDir = createTempDir(t, 'helmx-wf-ack-checkpoint-')
-  const kv = createMemoryKvStore<RunHeader>()
-  const repo = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const { repo, dataDir, kv } = checkpointRepo(t)
   for (const confirmationFirst of [true, false]) {
     const header: RunHeader = {
       id: `wf_ack_${confirmationFirst}`, kind: 'subagent', name: 'ack', conversationId: 1,
@@ -346,9 +342,7 @@ test('检查点与通知确认的两种写入顺序都保留确认和最新节�
 })
 
 test('日志跨 KV 保留窗口仍能合并早期详情，重复检查点保留原始位置', async (t) => {
-  const dataDir = createTempDir(t, 'helmx-wf-progress-gap-')
-  const kv = createMemoryKvStore<RunHeader>()
-  const repo = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const { repo, open } = checkpointRepo(t)
   const header: RunHeader = {
     id: 'wf_progress_gap', kind: 'workflow', name: 'progress', journalPath: 'ledger',
     createdAt: 1, updatedAt: 1, status: 'running', phase: 'running',
@@ -361,7 +355,7 @@ test('日志跨 KV 保留窗口仍能合并早期详情，重复检查点保留�
   assert.deepEqual(merged.progressIndexes?.slice(0, 4), [0, 1, 3, 4])
   await repo.checkpointRun({ ...header, ...merged }, { id: header.id, ...merged })
 
-  const reopened = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const reopened = open()
   const next = reopened.checkpointHeader({ ...reopened.getHeader(header.id), progress: entries.slice(4), progressCount: 68, progressIndexes: undefined })
   assert.deepEqual(reopened.fullSummaryOf(next).progress, [...entries.slice(0, 2), ...entries.slice(3)])
 })
@@ -574,22 +568,15 @@ test('跨重启 resumeRef 直传 conversationId、损坏 KV header 拒绝且不�
   assert.deepEqual([kvBad.get('wf_idxcrash001')!.status, envBad.guardedAborts], ['running', []])
 
   // 3) 并发 resume flush 窗口内 409
-  const baseKv = createMemoryKvStore<RunHeader>()
-  const flushGate = deferred<void>(), flushEntered = deferred<void>()
-  let hold = false
-  const gatedKv: WorkflowKvStore<RunHeader> = {
-    ...baseKv,
-    flush: async () => { if (hold) { hold = false; flushEntered.resolve(); await flushGate.promise } await baseKv.flush() },
-  }
-  const envConc = makeEnv(t, async () => 'conc-resume-result', undefined, gatedKv)
-  seedRun(envConc.dataDir, baseKv, { runId: 'wf_conc0000001', conversationId: 25, status: 'failed', error: '[agent_failed] 失败', script: `${META('conc')}return 7`, journal: [] })
-  hold = true
+  const gate = makeGatedSnapshotKv()
+  const envConc = makeEnv(t, async () => 'conc-resume-result', undefined, gate.kv)
+  seedRun(envConc.dataDir, gate.kv, { runId: 'wf_conc0000001', conversationId: 25, status: 'failed', error: '[agent_failed] 失败', script: `${META('conc')}return 7` })
   const first = envConc.service.run({ resumeFromRunId: 'wf_conc0000001' })
   try {
-    await flushEntered.promise
+    await gate.entered
     await assertRejectsCode(() => envConc.service.run({ resumeFromRunId: 'wf_conc0000001' }), 'conflict')
   } finally {
-    flushGate.resolve()
+    gate.release()
   }
   const concSum = await first
   await envConc.service.wait(concSum.id)
@@ -599,30 +586,22 @@ test('跨重启 resumeRef 直传 conversationId、损坏 KV header 拒绝且不�
 // --- 注册时序 / 停机屏障 / emitEvent 收口 / settledAt / 结算排空 / stderr 脱敏 ---
 
 test('run 注册时序（wait/abort 启动窗口）、停机屏障（service_closed）与 emitEvent 故障收口', async (t) => {
-  const g1 = makeGatedSnapshotKv()
-  const e1 = makeEnv(t, async () => 'ok', undefined, g1.kv)
-  try {
-    const rp = e1.service.run({ conversationId: 1, script: `${META('wait-gate')}return 42` })
-    await g1.entered
-    const id = g1.capturedRunId()
-    const wp = e1.service.wait(id)
-    await assertPending(wp, 80)
-    g1.release()
-    assert.deepEqual([(await rp).status, await wp, e1.service.getRun(id).status], ['running', 42, 'completed'])
-  } finally { g1.release() }
-
-  const g2 = makeGatedSnapshotKv()
-  const e2 = makeEnv(t, async () => 'ok', undefined, g2.kv)
-  try {
-    const rp = e2.service.run({ conversationId: 1, script: `${META('abort-gate')}return 7` })
-    await g2.entered
-    const id = g2.capturedRunId()
-    const ap = e2.service.abort(id)
-    await assertPending(ap, 80)
-    g2.release()
-    await rp; await ap
-    assert.equal(e2.service.getRun(id).status, 'aborted')
-  } finally { g2.release() }
+  for (const operation of ['wait', 'abort'] as const) {
+    const gate = makeGatedSnapshotKv()
+    const { service } = makeEnv(t, async () => 'ok', undefined, gate.kv)
+    try {
+      const run = service.run({ conversationId: 1, script: `${META(`${operation}-gate`)}return ${operation === 'wait' ? 42 : 7}` })
+      await gate.entered
+      const id = gate.capturedRunId()
+      const pending = service[operation](id)
+      await assertPending(pending, 80)
+      gate.release()
+      const started = await run
+      const result = await pending
+      if (operation === 'wait') assert.deepEqual([started.status, result, service.getRun(id).status], ['running', 42, 'completed'])
+      else assert.equal(service.getRun(id).status, 'aborted')
+    } finally { gate.release() }
+  }
 
   const e3 = makeEnv(t, async () => 'ok')
   const rej = assertRejectsCode(() => e3.service.run({ conversationId: 1, script: `${META('closed-race')}return 1` }), 'service_closed')
@@ -1123,9 +1102,7 @@ test('journal 累计预算拒绝追加，之前的完整行仍可重放', async 
 })
 
 test('detail LRU 按字节逐出旧记录，重新读取时完整载荷仍可用', (t) => {
-  const dir = createTempDir(t, 'helmx-workflow-detail-cache-')
-  const kv = createMemoryKvStore<RunHeader>()
-  const repo = new RunRepository({ dataDir: dir, kv, redact: (value) => value })
+  const { repo, dataDir: dir, kv } = checkpointRepo(t)
   const ids = ['wf_large_a', 'wf_large_b', 'wf_large_c']
   const bytes = Math.ceil(MAX_DETAIL_CACHE_BYTES / ids.length) + 1
   const result = 'x'.repeat(bytes)

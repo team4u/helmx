@@ -11,58 +11,39 @@
  */
 import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
 import { createHubHandler } from '@helmx/hub-http'
 import type { KernelRuntime } from '@helmx/kernel'
-import { actionToolResult } from '@helmx/kernel/testing'
-import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
+import { makeMockCollabRuntime, makeMockConvSummary, writeGroupFixture } from './helpers/swarm-unit-harness.js'
 import { PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, type PlanningOrchestrationToolsCapability } from '../src/contracts.js'
 import { assertRejectsCode, cleanupWorktreeLikeUser, createGitTemplate, deferred, makeFauxProvider, useTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
 import {
   WORKFLOW_ID, captureRequestMeta, createSwarmSquad, fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv,
-  openSwarmRuntime, readBoardPosts, setSwarmRoleResponses, swarmInvoke, useSharedSwarmEnv, waitBoardPost, waitSwarmIdle,
+  execDerivedTool, getInputEntries, groupPaths, readGroupMeta, openSwarmRuntime, readBoardPosts, setSwarmRoleResponses, swarmInvoke, useSharedSwarmEnv, waitBoardPost, waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
-import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
-import type { CollabGroupRuntime } from '../src/swarm/contracts.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
-import { SWARM_PLUGIN_ID, SWARM_TOOL_NAMES, WORKER_TAG, resolveSwarmConfig, type BoardPost, type CollabGroupRecord } from '../src/swarm.js'
+import { SWARM_PLUGIN_ID, SWARM_TOOL_NAMES, WORKER_TAG, type BoardPost, type CollabGroupRecord } from '../src/swarm.js'
 
 const CHAIN_WAIT_MS = 20_000
 
-const groupFile = (dataDir: string, groupId: string, name: 'meta.json' | 'board.jsonl') =>
-  join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, name)
-const readGroupMeta = (dataDir: string, groupId: string) =>
-  JSON.parse(readFileSync(groupFile(dataDir, groupId, 'meta.json'), 'utf8')) as CollabGroupRecord
 const mutateGroupMeta = (dataDir: string, groupId: string, mutate: (meta: CollabGroupRecord) => void): CollabGroupRecord => {
   const meta = readGroupMeta(dataDir, groupId); mutate(meta)
-  writeFileSync(groupFile(dataDir, groupId, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+  writeFileSync(groupPaths(dataDir, groupId).metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
   return meta
 }
 const appendDiskPost = (dataDir: string, groupId: string, post: BoardPost) => {
-  const p = groupFile(dataDir, groupId, 'board.jsonl')
+  const p = groupPaths(dataDir, groupId).boardPath
   const posts = readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as BoardPost)
   writeFileSync(p, `${[...posts, post].map((x) => JSON.stringify(x)).join('\n')}\n`, 'utf8')
 }
-const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
-  (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')
 const getBoardReportEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
   (await getInputEntries(kernel, convId, limit)).filter((e) => JSON.stringify(e.data ?? '').includes('swarm_board_report'))
 const findInputData = async (kernel: KernelRuntime, convId: number, pred: (d: { id?: string; meta?: Record<string, unknown> }) => boolean, limit = 30) =>
   (await getInputEntries(kernel, convId, limit)).find((e) => typeof e.data === 'object' && e.data !== null && pred(e.data as { id?: string; meta?: Record<string, unknown> }))?.data as { id?: string; meta: Record<string, unknown> } | undefined
-
-async function execDerivedTool<TOut>(kernel: KernelRuntime, toolName: string, input: Record<string, unknown>, ctx: { conversationId: number; callId?: string }) {
-  const spec = kernel.plugins.listTools().find((t) => t.name === toolName)
-  assert.ok(spec && spec.sourceKind === 'action', `expected derived action tool ${toolName}`)
-  const normalized = actionToolResult(await kernel.plugins.executeTool(toolName, input, ctx), input, (text) => text, {
-    structuredOutputSchema: spec.structuredOutputSchema, presentationMetaSchema: spec.presentationMetaSchema,
-    projectPresentationMeta: spec.projectPresentationMeta, formatOutput: spec.formatOutput, toolName: spec.name,
-  })
-  return { output: normalized.output.map((b) => b.text).join(''), structuredOutput: normalized.structuredOutput as TOut }
-}
 
 const extractUserText = (messages: readonly unknown[]): string =>
   (messages as Array<{ role?: string; content?: unknown }>).filter((m) => m.role === 'user')
@@ -82,81 +63,77 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     test('swarm-int3: forkFrom clean anchor, direct targeting & passive wake=false coalescing, abort_worker brake, switch_worker_model, inspect_worker, and @ completions', async () => {
       const env = getEnv()
       const { kernel } = env.app
-      try {
-        const coord = await env.createCoord('Context Coordinator')
-        env.faux.setResponses([fauxAssistantMessage('Architecture context: token format is v3-hmac.')])
-        await kernel.conversations.submitInput(coord.id, 'Remember architecture token format v3-hmac')
-        await env.waitIdle(coord.id)
-        const { groupId } = await env.createGroup(coord.id, 'Fork & Routing Squad')
+      const coord = await env.createCoord('Context Coordinator')
+      env.faux.setResponses([fauxAssistantMessage('Architecture context: token format is v3-hmac.')])
+      await kernel.conversations.submitInput(coord.id, 'Remember architecture token format v3-hmac')
+      await env.waitIdle(coord.id)
+      const { groupId } = await env.createGroup(coord.id, 'Fork & Routing Squad')
 
-        let forkedSawHistory = false
-        setSwarmRoleResponses(env.faux, {
-          coder: [
-            (ctx) => { forkedSawHistory = JSON.stringify(ctx.messages).includes('v3-hmac'); return fauxBoardPost(['coordinator'], 'comment', 'forked ready') },
-            fauxAssistantMessage('Forked worker parked.'),
-          ],
-          coordinator: [fauxAssistantMessage('Coordinator noted forked worker stall.')],
-        })
-        const coder = await env.dispatchWorker({ prompt: 'Stand by with forked context.', name: 'coder', forkFrom: 'coordinator' }, coord.id)
-        await waitSwarmIdle(kernel, coder.workerConversationId, coord.id)
-        assert.equal(forkedSawHistory, true, 'forkFrom="coordinator" must inherit clean parent conversation history')
-        assert.deepEqual(kernel.conversations.getConversation(coder.workerConversationId).tags, [WORKER_TAG])
+      let forkedSawHistory = false
+      setSwarmRoleResponses(env.faux, {
+        coder: [
+          (ctx) => { forkedSawHistory = JSON.stringify(ctx.messages).includes('v3-hmac'); return fauxBoardPost(['coordinator'], 'comment', 'forked ready') },
+          fauxAssistantMessage('Forked worker parked.'),
+        ],
+        coordinator: [fauxAssistantMessage('Coordinator noted forked worker stall.')],
+      })
+      const coder = await env.dispatchWorker({ prompt: 'Stand by with forked context.', name: 'coder', forkFrom: 'coordinator' }, coord.id)
+      await waitSwarmIdle(kernel, coder.workerConversationId, coord.id)
+      assert.equal(forkedSawHistory, true, 'forkFrom="coordinator" must inherit clean parent conversation history')
+      assert.deepEqual(kernel.conversations.getConversation(coder.workerConversationId).tags, [WORKER_TAG])
 
-        const inspected = await env.invoke<{ conversationId: number; name: string; groupId: string }>('inspect_worker', { groupId, name: 'coder' }, coord.id)
-        assert.deepEqual({ conversationId: inspected.conversationId, name: inspected.name, groupId: inspected.groupId }, { conversationId: coder.workerConversationId, name: 'coder', groupId })
+      const inspected = await env.invoke<{ conversationId: number; name: string; groupId: string }>('inspect_worker', { groupId, name: 'coder' }, coord.id)
+      assert.deepEqual({ conversationId: inspected.conversationId, name: inspected.name, groupId: inspected.groupId }, { conversationId: coder.workerConversationId, name: 'coder', groupId })
 
-        type AtResult = { items: Array<{ id: string; insertText: string; reference: { provider: string; id: string; target: string } }> }
-        for (const c of [
-          { query: 'cod', convId: coord.id, id: 'coder', refId: 'member:coder', target: `conversation:${coder.workerConversationId}`, exactIds: ['coder'] },
-          { query: '', convId: coord.id, id: 'all', refId: 'member:all', target: `plugin:${SWARM_PLUGIN_ID}/groups` },
-          { query: '', convId: coder.workerConversationId, id: 'coordinator', refId: 'member:coordinator', target: `plugin:${SWARM_PLUGIN_ID}/groups` },
-        ]) {
-          const res = await env.invoke<AtResult>('complete_board_members', { query: c.query, conversationId: c.convId }, c.convId)
-          if (c.exactIds) assert.deepEqual(res.items.map((i) => i.id), c.exactIds)
-          const item = res.items.find((i) => i.id === c.id)!
-          assert.deepEqual({ insertText: item.insertText, provider: item.reference.provider, id: item.reference.id, target: item.reference.target },
-            { insertText: '', provider: SWARM_PLUGIN_ID, id: c.refId, target: c.target })
-        }
-
-        // Passive comment (wake: false) must not wake idle coder
-        const beforeSeq = kernel.conversations.getConversation(coder.workerConversationId).completionSeq
-        const coderBefore = (await env.boardStatus(groupId)).members.find((m) => m.name === 'coder')!
-        const commentRes = await env.invoke<{ post: BoardPost }>('board_post', { groupId, to: ['coder'], kind: 'comment', body: 'Passive heads-up note #A' })
-        assert.equal(commentRes.post.wake, false)
-        await Promise.resolve()
-        assert.equal(kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID), 0)
-        const coderAfter = (await env.boardStatus(groupId)).members.find((m) => m.name === 'coder')!
-        assert.deepEqual({ pendingWakeupSeq: coderAfter.pendingWakeupSeq, liveState: coderAfter.liveState }, { pendingWakeupSeq: coderBefore.pendingWakeupSeq, liveState: 'idle' })
-        await env.waitIdle(coder.workerConversationId)
-        assert.equal(kernel.conversations.getConversation(coder.workerConversationId).completionSeq, beforeSeq)
-
-        // Subsequent wake=true handoff sweeps BOTH passive comment AND handoff into one wakeup
-        let sweptPrompt = ''
-        const slowGate = deferred<void>()
-        setSwarmRoleResponses(env.faux, {
-          coder: [async (ctx) => { sweptPrompt = JSON.stringify(ctx.messages.slice(-2)); await slowGate.promise; return fauxAssistantMessage('Should be aborted') }],
-        })
-        await env.invoke('board_post', { groupId, to: ['coder'], kind: 'handoff', body: 'Active QA handoff #B' })
-        await waitFor(() => sweptPrompt !== '', { timeoutMs: CHAIN_WAIT_MS })
-        assertMatches(sweptPrompt, [/Passive heads-up note #A/, /Active QA handoff #B/])
-
-        // Live hot-switch while working -> abort_worker -> idle switch
-        const assertSwitchModel = async (model: string, expectedMode: 'live' | 'idle') => {
-          const res = await env.invoke<{ model: string; appliedMode: string }>('switch_worker_model', { groupId, name: 'coder', model }, coord.id)
-          assert.deepEqual([res.model, res.appliedMode, kernel.conversations.getConversation(coder.workerConversationId).model], [model, expectedMode, model])
-        }
-        await assertSwitchModel('faux/faux-2', 'live')
-        const abortPromise = env.invoke<{ aborted: boolean }>('abort_worker', { groupId, name: 'coder' }, coord.id)
-        slowGate.resolve()
-        assert.equal((await abortPromise).aborted, true)
-        await env.waitIdle(coder.workerConversationId)
-        await assertSwitchModel('faux/faux-1', 'idle')
-
-        await env.waitSwarmSettled()
-        await env.closeGroup({ groupId }, coord.id)
-      } finally {
-        env.faux.setResponses([])
+      type AtResult = { items: Array<{ id: string; insertText: string; reference: { provider: string; id: string; target: string } }> }
+      for (const c of [
+        { query: 'cod', convId: coord.id, id: 'coder', refId: 'member:coder', target: `conversation:${coder.workerConversationId}`, exactIds: ['coder'] },
+        { query: '', convId: coord.id, id: 'all', refId: 'member:all', target: `plugin:${SWARM_PLUGIN_ID}/groups` },
+        { query: '', convId: coder.workerConversationId, id: 'coordinator', refId: 'member:coordinator', target: `plugin:${SWARM_PLUGIN_ID}/groups` },
+      ]) {
+        const res = await env.invoke<AtResult>('complete_board_members', { query: c.query, conversationId: c.convId }, c.convId)
+        if (c.exactIds) assert.deepEqual(res.items.map((i) => i.id), c.exactIds)
+        const item = res.items.find((i) => i.id === c.id)!
+        assert.deepEqual({ insertText: item.insertText, provider: item.reference.provider, id: item.reference.id, target: item.reference.target },
+          { insertText: '', provider: SWARM_PLUGIN_ID, id: c.refId, target: c.target })
       }
+
+      // Passive comment (wake: false) must not wake idle coder
+      const beforeSeq = kernel.conversations.getConversation(coder.workerConversationId).completionSeq
+      const coderBefore = (await env.boardStatus(groupId)).members.find((m) => m.name === 'coder')!
+      const commentRes = await env.invoke<{ post: BoardPost }>('board_post', { groupId, to: ['coder'], kind: 'comment', body: 'Passive heads-up note #A' })
+      assert.equal(commentRes.post.wake, false)
+      await Promise.resolve()
+      assert.equal(kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID), 0)
+      const coderAfter = (await env.boardStatus(groupId)).members.find((m) => m.name === 'coder')!
+      assert.deepEqual({ pendingWakeupSeq: coderAfter.pendingWakeupSeq, liveState: coderAfter.liveState }, { pendingWakeupSeq: coderBefore.pendingWakeupSeq, liveState: 'idle' })
+      await env.waitIdle(coder.workerConversationId)
+      assert.equal(kernel.conversations.getConversation(coder.workerConversationId).completionSeq, beforeSeq)
+
+      // Subsequent wake=true handoff sweeps BOTH passive comment AND handoff into one wakeup
+      let sweptPrompt = ''
+      const slowGate = deferred<void>()
+      setSwarmRoleResponses(env.faux, {
+        coder: [async (ctx) => { sweptPrompt = JSON.stringify(ctx.messages.slice(-2)); await slowGate.promise; return fauxAssistantMessage('Should be aborted') }],
+      })
+      await env.invoke('board_post', { groupId, to: ['coder'], kind: 'handoff', body: 'Active QA handoff #B' })
+      await waitFor(() => sweptPrompt !== '', { timeoutMs: CHAIN_WAIT_MS })
+      assertMatches(sweptPrompt, [/Passive heads-up note #A/, /Active QA handoff #B/])
+
+      // Live hot-switch while working -> abort_worker -> idle switch
+      const assertSwitchModel = async (model: string, expectedMode: 'live' | 'idle') => {
+        const res = await env.invoke<{ model: string; appliedMode: string }>('switch_worker_model', { groupId, name: 'coder', model }, coord.id)
+        assert.deepEqual([res.model, res.appliedMode, kernel.conversations.getConversation(coder.workerConversationId).model], [model, expectedMode, model])
+      }
+      await assertSwitchModel('faux/faux-2', 'live')
+      const abortPromise = env.invoke<{ aborted: boolean }>('abort_worker', { groupId, name: 'coder' }, coord.id)
+      slowGate.resolve()
+      assert.equal((await abortPromise).aborted, true)
+      await env.waitIdle(coder.workerConversationId)
+      await assertSwitchModel('faux/faux-1', 'idle')
+
+      await env.waitSwarmSettled()
+      await env.closeGroup({ groupId }, coord.id)
     })
 
     test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', async () => {
@@ -182,7 +159,6 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         assert.match(JSON.stringify(reportInputs[0]!.data ?? ''), /\[done\] @coder/)
       } finally {
         if (groupId && coordId) await env.closeGroup({ groupId }, coordId).catch(() => {})
-        env.faux.setResponses([])
       }
     })
 
@@ -248,7 +224,6 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         await env.closeGroup({ groupId }, coordId)
       } finally {
         await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 16 }).catch(() => {})
-        env.faux.setResponses([])
       }
     })
 
@@ -335,7 +310,6 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         await env.closeGroup({ groupId }, coord.id)
       } finally {
         await kernel.plugins.setConfig(WORKFLOW_ID, { maxSubagentDepth: 1 }).catch(() => {})
-        env.faux.setResponses([])
       }
     })
 
@@ -446,7 +420,6 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         for (const { groupId, coordId } of cleanupGroups.reverse()) {
           await env.closeGroup({ groupId, abortRunning: true, force: true }, coordId).catch(() => {})
         }
-        env.faux.setResponses([])
       }
     })
 
@@ -461,57 +434,53 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     test('Swarm member ContextReference: resolves live member/@all/@coordinator directives and enforces group scope & broadcast rules', async () => {
       const env = getEnv()
       const { kernel } = env.app
-      try {
-        const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Swarm Ref Coord', 'Ref Group')
-        const outsider = await env.createCoord('Outsider Conv')
-        const [coordCaptured, workerCaptured]: [string[], string[]] = [[], []]
-        setSwarmRoleResponses(env.faux, {
-          coordinator: [
-            fauxAssistantMessage('Coordinator noted initial done'),
-            (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted member ref') },
-            (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted @all ref') },
-          ],
-          coder: [
-            fauxBoardPost(['coordinator'], 'done', 'Initial work done', { groupId }),
-            fauxAssistantMessage('Initial turn complete'),
-            (ctx) => { workerCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Worker noted @coordinator ref') },
-          ],
-        })
+      const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'Swarm Ref Coord', 'Ref Group')
+      const outsider = await env.createCoord('Outsider Conv')
+      const [coordCaptured, workerCaptured]: [string[], string[]] = [[], []]
+      setSwarmRoleResponses(env.faux, {
+        coordinator: [
+          fauxAssistantMessage('Coordinator noted initial done'),
+          (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted member ref') },
+          (ctx) => { coordCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Coordinator noted @all ref') },
+        ],
+        coder: [
+          fauxBoardPost(['coordinator'], 'done', 'Initial work done', { groupId }),
+          fauxAssistantMessage('Initial turn complete'),
+          (ctx) => { workerCaptured.push(JSON.stringify(ctx.messages.slice(-1))); return fauxAssistantMessage('Worker noted @coordinator ref') },
+        ],
+      })
 
-        const coder = await env.dispatchWorker({ groupId, name: 'coder', access: 'readwrite', isolation: 'inherit', prompt: 'Start' }, coordId)
-        await waitSwarmIdle(kernel, coder.workerConversationId, coordId)
-        coordCaptured.length = 0
+      const coder = await env.dispatchWorker({ groupId, name: 'coder', access: 'readwrite', isolation: 'inherit', prompt: 'Start' }, coordId)
+      await waitSwarmIdle(kernel, coder.workerConversationId, coordId)
+      coordCaptured.length = 0
 
-        const submitRef = (convId: number, text: string, id: string, label: string, extra?: { icon: string; target: string }) =>
-          kernel.conversations.submitInput(convId, text, { references: [{ provider: SWARM_PLUGIN_ID, id, label, ...extra }] })
+      const submitRef = (convId: number, text: string, id: string, label: string, extra?: { icon: string; target: string }) =>
+        kernel.conversations.submitInput(convId, text, { references: [{ provider: SWARM_PLUGIN_ID, id, label, ...extra }] })
 
-        await submitRef(coordId, '请复查单元测试覆盖率', 'member:coder', '@coder', { icon: 'bot', target: `conversation:${coder.workerConversationId}` })
-        await env.waitIdle(coordId)
-        assert.equal(coordCaptured.length, 1)
-        assert.ok(coordCaptured[0]!.includes(`provider=\\"${SWARM_PLUGIN_ID}\\" id=\\"member:coder\\"`) && coordCaptured[0]!.includes(`conversation:${coder.workerConversationId}`) && coordCaptured[0]!.includes('swarm_board_post'))
+      await submitRef(coordId, '请复查单元测试覆盖率', 'member:coder', '@coder', { icon: 'bot', target: `conversation:${coder.workerConversationId}` })
+      await env.waitIdle(coordId)
+      assert.equal(coordCaptured.length, 1)
+      assert.ok(coordCaptured[0]!.includes(`provider=\\"${SWARM_PLUGIN_ID}\\" id=\\"member:coder\\"`) && coordCaptured[0]!.includes(`conversation:${coder.workerConversationId}`) && coordCaptured[0]!.includes('swarm_board_post'))
 
-        await submitRef(coordId, '全员暂停提交', 'member:all', '@all', { icon: 'users', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
-        await env.waitIdle(coordId)
-        assert.equal(coordCaptured.length, 2)
-        assert.ok(coordCaptured[1]!.includes('Explicitly Mentioned Swarm Target: @all') && coordCaptured[1]!.includes('@coder'))
+      await submitRef(coordId, '全员暂停提交', 'member:all', '@all', { icon: 'users', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
+      await env.waitIdle(coordId)
+      assert.equal(coordCaptured.length, 2)
+      assert.ok(coordCaptured[1]!.includes('Explicitly Mentioned Swarm Target: @all') && coordCaptured[1]!.includes('@coder'))
 
-        await submitRef(coder.workerConversationId, '汇报最新阻塞点', 'member:coordinator', '@coordinator', { icon: 'shield', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
-        await env.waitIdle(coder.workerConversationId)
-        assert.equal(workerCaptured.length, 1)
-        assert.ok(workerCaptured[0]!.includes('Explicitly Mentioned Swarm Target: @coordinator') && workerCaptured[0]!.includes(`conversation:${coordId}`))
+      await submitRef(coder.workerConversationId, '汇报最新阻塞点', 'member:coordinator', '@coordinator', { icon: 'shield', target: `plugin:${SWARM_PLUGIN_ID}/groups` })
+      await env.waitIdle(coder.workerConversationId)
+      assert.equal(workerCaptured.length, 1)
+      assert.ok(workerCaptured[0]!.includes('Explicitly Mentioned Swarm Target: @coordinator') && workerCaptured[0]!.includes(`conversation:${coordId}`))
 
-        for (const [convId, text, refId, label, code, status] of [
-          [coder.workerConversationId, '越权广播', 'member:all', '@all', 'swarm_broadcast_forbidden', 403],
-          [coordId, '未知成员', 'member:ghost', '@ghost', 'swarm_unknown_target', 404],
-          [outsider.id, '非参与者引用', 'member:coder', '@coder', 'swarm_group_not_found', 404],
-          [coordId, '非法语法', 'member:../bad', '@bad', 'validation_error', 400],
-        ] as const) {
-          await assertRejectsCode(() => submitRef(convId, text, refId, label), code, status)
-        }
-        await env.closeGroup({ groupId }, coordId)
-      } finally {
-        env.faux.setResponses([])
+      for (const [convId, text, refId, label, code, status] of [
+        [coder.workerConversationId, '越权广播', 'member:all', '@all', 'swarm_broadcast_forbidden', 403],
+        [coordId, '未知成员', 'member:ghost', '@ghost', 'swarm_unknown_target', 404],
+        [outsider.id, '非参与者引用', 'member:coder', '@coder', 'swarm_group_not_found', 404],
+        [coordId, '非法语法', 'member:../bad', '@bad', 'validation_error', 400],
+      ] as const) {
+        await assertRejectsCode(() => submitRef(convId, text, refId, label), code, status)
       }
+      await env.closeGroup({ groupId }, coordId)
     })
   })
 
@@ -588,38 +557,32 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
   test('swarm-int21: worker turn settling before the wakeup cursor write still merges the settled wakeup, nudges silent exit once, and lands the fallback [blocker]', async (t) => {
     const dataDir = useTempDir(t, 'helmx-swarm-settle-race-')
     const groupId = 'grp_settle_race', workerConvId = 11, workerKey = `conv:${workerConvId}`
-    const locks = new Map<string, Promise<unknown>>()
     const errors: Array<{ title: string; detail: unknown }> = []
     const submitted: Array<{ conversationId: number; requestId: string; text: string; opts?: Record<string, unknown> }> = []
     const submissions = new Map<string, { status: 'done' }>()
     const convs = new Map<number, { status: 'idle' | 'working' | 'error'; completionSeq: number }>([[10, { status: 'idle', completionSeq: 1 }], [workerConvId, { status: 'idle', completionSeq: 0 }]])
     const settlingWorkers = new Map<string, number>()
     const cursorGate = deferred<void>()
-    let runtime: CollabGroupRuntime | undefined
 
     const fireWorkerTurnSettled = (completionSeq: number, lastReplySummary: string) => {
       settlingWorkers.set(workerKey, (settlingWorkers.get(workerKey) ?? 0) + 1)
-      return runtime!.onMemberTurnSettled({ groupId, memberName: 'mute', memberKey: workerKey, conversationId: workerConvId, completionSeq, outcome: 'completed', lastReplySummary })
+      return runtime.onMemberTurnSettled({ groupId, memberName: 'mute', memberKey: workerKey, conversationId: workerConvId, completionSeq, outcome: 'completed', lastReplySummary })
         .finally(() => { const n = (settlingWorkers.get(workerKey) ?? 1) - 1; if (n === 0) settlingWorkers.delete(workerKey); else settlingWorkers.set(workerKey, n) })
     }
 
-    const sessionState = new Map<number, unknown>()
-    const makeSessionDoc = (fallback: unknown = null) => createProxyMock({
-      get: (cid: number) => sessionState.get(cid) ?? fallback, set: (cid: number, val: unknown) => { sessionState.set(cid, val) },
-      delete: (cid: number) => { sessionState.delete(cid) }, listConversationIds: () => [...sessionState.keys()], flush: async () => {},
+    writeGroupFixture(dataDir, {
+      id: groupId, title: 'Settle Race Squad', coordinatorConversationId: 10, status: 'active',
+      members: [{ name: 'mute', conversationId: workerConvId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit', nodeId: 'local', cwd: dataDir, lifecycle: 'active', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1 }],
+      headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: 1, updatedAt: 1,
     })
-    const docs = { boardBadges: createProxyMock(createMemoryDoc({ byConversation: {} }) as unknown as Record<string, unknown>), boardState: makeSessionDoc(null) }
-    const fakeCtx = createProxyMock({
-      pluginId: SWARM_PLUGIN_ID, dataDir,
-      doc: <T>(_n: string, init: T) => { const m = createMemoryDoc(init); return { ...m, update: (fn: (c: T) => T) => m.set(fn(m.get())) } },
-      sessionDoc: (_n: string, init: unknown) => makeSessionDoc(init),
-      host: createProxyMock({
-        isClosing: false, redact: (s: string) => s, manageConversation: () => () => {}, listConversations: () => [],
-        withFileLock: async <T>(p: string, fn: () => Promise<T>) => {
-          const run = (locks.get(p) ?? Promise.resolve()).then(fn, fn)
-          locks.set(p, run.then(() => undefined, () => undefined)); return run
-        },
-        atomicWriteFile: async (p: string, c: string) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, c, 'utf8') },
+    const { runtime } = makeMockCollabRuntime(dataDir, {
+      settlingWorkers,
+      reportError: (title, detail) => { errors.push({ title, detail }) },
+      readConv: (id) => {
+        const conv = convs.get(id)
+        return conv && makeMockConvSummary(id, dataDir, { ...conv, stateChangeSeq: 1 })
+      },
+      host: {
         deliverAgentReport: async (id: number, text: string, opts?: { requestId?: string }) => { submitted.push({ conversationId: id, requestId: opts?.requestId ?? '', text }) },
         submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string; meta?: Record<string, unknown> }) => {
           const requestId = opts?.requestId ?? ''
@@ -632,27 +595,10 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           }
         },
         getConversationSubmission: async (id: number, reqId: string) => submissions.get(`${id}:${reqId}`),
-        getConversationDetail: async () => ({ entries: [] }),
-      }),
-    }) as never
-    const fakeCoordinator = createProxyMock({
-      isActive: () => true, isShutdown: () => false, getConfig: () => resolveSwarmConfig({}), getDocs: () => docs, settlingWorkers,
-      reportError: (title: string, detail: unknown) => { errors.push({ title, detail }) },
-      enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
-      readConversationOrUndefined: (id: number) => { const e = convs.get(id); return e && { ...makeConversationSummary({ id, cwd: dataDir, model: 'faux/faux-1', status: e.status, completionSeq: e.completionSeq }), nodeId: 'local', thinkingLevel: 'off' as const } },
-      readMemberRuntime: ({ conversationId }: { conversationId: number }) => { const e = convs.get(conversationId); return e && { status: e.status, stateChangeSeq: 1, completionSeq: e.completionSeq, model: 'faux/faux-1' } },
-    }) as never
-
-    mkdirSync(join(dataDir, 'groups', groupId), { recursive: true })
-    writeFileSync(join(dataDir, 'groups', groupId, 'meta.json'), `${JSON.stringify({
-      id: groupId, title: 'Settle Race Squad', coordinatorConversationId: 10, status: 'active',
-      members: [{ name: 'mute', conversationId: workerConvId, profileId: 'assistant', access: 'readwrite', isolation: 'inherit', nodeId: 'local', cwd: dataDir, lifecycle: 'active', readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: 1 }],
-      headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0, createdAt: 1, updatedAt: 1,
-    } satisfies CollabGroupRecord, null, 2)}\n`, 'utf8')
-
-    runtime = createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-    t.onTestFinished(async () => { cursorGate.resolve(); await runtime?.stopAndClear() })
-    const memberNow = () => runtime!.getGroup(groupId)!.members.find((m) => m.name === 'mute')!
+      },
+    })
+    t.onTestFinished(() => { cursorGate.resolve() })
+    const memberNow = () => runtime.getGroup(groupId)!.members.find((m) => m.name === 'mute')!
     const wakeupSubmits = () => submitted.filter((s) => s.requestId.startsWith('swarm-wakeup:'))
 
     await runtime.loadAllFromDisk()
@@ -970,7 +916,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       const to = seq === head ? ['verifier', 'coordinator'] : ['verifier']
       const post: BoardPost = { seq, groupId, from: 'author', to, resolvedTargets: to, refs: [], body, createdAt: Date.now(),
         kind: seq === head ? 'handoff' : 'comment', wake: seq === head }
-      appendFileSync(groupFile(env.dataDir, groupId, 'board.jsonl'), `${JSON.stringify(post)}\n`)
+      appendFileSync(groupPaths(env.dataDir, groupId).boardPath, `${JSON.stringify(post)}\n`)
     }
     mutateGroupMeta(env.dataDir, groupId, (meta) => {
       meta.headSeq = head; meta.coordinatorPendingSeq = head

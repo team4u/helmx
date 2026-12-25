@@ -21,20 +21,12 @@ import { createGitTemplate, deferred, makeFauxProvider, openMinimalRuntime, useT
 import {
   PI_AI_FAUX_URL, WORKFLOW_ID, WORKTREE_ID, buildSwarmSeederOpenSnippet, captureRequestMeta, createSwarmSquad,
   fauxBash, fauxBoardPost, openSwarmEnv, openSwarmRuntime, parseSeedLine, readBoardPosts, setSwarmRoleResponses,
-  spawnSigkillSeeder, swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
+  getInputEntries, groupPaths, readGroupMeta, spawnSigkillSeeder, swarmInvoke, waitConvSettled, waitSwarmIdle, worktreeInvoke,
 } from './helpers/swarm-integration-env.js'
 import {
   ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG, createSwarmPlugin,
   type BoardPost, type BoardViewDoc, type CollabGroupRecord,
 } from '../src/swarm.js'
-
-const groupPaths = (dataDir: string, groupId: string) => {
-  const dir = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
-  return { dir, metaPath: join(dir, 'meta.json'), boardPath: join(dir, 'board.jsonl') }
-}
-
-const readGroupMeta = (dataDir: string, groupId: string) =>
-  JSON.parse(readFileSync(groupPaths(dataDir, groupId).metaPath, 'utf8')) as CollabGroupRecord
 
 const writeGroupDiskState = (dataDir: string, groupId: string, posts: BoardPost[], mutateMeta: (meta: CollabGroupRecord) => void) => {
   const { metaPath, boardPath } = groupPaths(dataDir, groupId)
@@ -73,9 +65,6 @@ const assertOrphanWorktreeReclaimed = async (kernel: KernelRuntime, worktreeId: 
     assert.equal(inspect.record?.hold, undefined, `${ctx}: orphan hold must still be released on fail-closed platforms`)
   }
 }
-
-const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
-  (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')
 
 describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()

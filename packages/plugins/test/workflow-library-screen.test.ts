@@ -3,18 +3,17 @@ import { workflowReference } from '../src/workflow/reference-model.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import type { ScreenProps } from '@helmx/protocol'
 import type { WorkflowPresetView, WorkflowRunSummary } from '../src/contracts.js'
 import {
-  React, act, actClick, actSetValue, actTab, createWorkflowHostHarness, findButtonByText as buttonByText,
-  findExactButton as exactButton, flushAct, importWorkflowArgsFormModel, importWorkflowClientModule,
-  importWorkflowParsers, makeConvSummary, mountSharedPluginNamespaces,
+  React, act, actClick, actSetValue, actTab, findButtonByText as buttonByText,
+  findExactButton as exactButton, flushAct, importWorkflowArgsFormModel,
+  importWorkflowParsers, makeConvSummary,
 } from './helpers/workflow-client-harness.js'
+import { makeScreenProps, clickOverflowMenuItem, makeWfPreset, makeWfRun, loadLibrary, submitRunButton } from './helpers/workflow-library-harness.js'
 
 const e = React.createElement
-mountSharedPluginNamespaces({ realHooks: true })
+const { WorkflowLibraryScreen, mountLibrary } = await loadLibrary()
 const [p, formModel] = await Promise.all([importWorkflowParsers(), importWorkflowArgsFormModel()])
-const WorkflowLibraryScreen = (await importWorkflowClientModule('library.tsx', undefined, { realHooks: true }))['WorkflowLibraryScreen'] as (props: ScreenProps & { inlineDialog?: boolean }) => React.ReactElement
 
 const RELEASE_INPUT_SCHEMA = {
   type: 'object', required: ['env'],
@@ -28,29 +27,6 @@ const LIST_RAW = {
   ],
 }
 const GET_RESULT = { workflow: { name: 'release', description: '发布流程：检查并发布', updatedAt: 1_700_000_123_456, size: 4096, inputSchema: RELEASE_INPUT_SCHEMA, script: 'export const meta = { name: "release", description: "发布" }\nreturn 1' } }
-
-const makeWfRun = (id: string, name: string, over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => ({ id, name, status: 'running', createdAt: 1000, updatedAt: 1000, ...over })
-const makeWfPreset = (id: string, name: string, workflowName: string, over: Partial<WorkflowPresetView> = {}): WorkflowPresetView => ({ id, name, workflowName, createdAt: 1000, updatedAt: 2000, health: { status: 'ok' }, ...over })
-
-function makeScreenProps(initial: Record<string, string> = {}) {
-  const params: Record<string, string> = { ...initial }
-  const setParamsRecords: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
-  return {
-    pluginId: 'builtin:workflow', screenId: 'library', isSplit: false,
-    get params() { return { ...params } },
-    setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
-      setParamsRecords.push({ patch, options })
-      for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete params[k]; else params[k] = v }
-    },
-    setParamsRecords,
-  }
-}
-
-const submitRunButton = (scope: ParentNode): HTMLButtonElement => {
-  const btn = scope.querySelector<HTMLButtonElement>('.wf-lib-run-actions button[data-action="run"]') ?? scope.querySelector<HTMLButtonElement>('.wf-lib-run-actions button')
-  assert.ok(btn !== null)
-  return btn
-}
 
 function singleWorkflowActions(name: string, description: string, inputSchema: Record<string, unknown>, runId: string) {
   const wf = { name, description, updatedAt: 100, size: 512, inputSchema }
@@ -66,29 +42,6 @@ async function selectComboboxOption(scope: ParentNode, trigger: HTMLElement, tex
   const opt = [...scope.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes(text))
   assert.ok(opt !== undefined)
   await actClick(opt)
-}
-
-async function clickOverflowMenuItem(drawer: ParentNode, root: ParentNode, moreLabel: string, itemText: string): Promise<void> {
-  const moreBtn = drawer.querySelector<HTMLButtonElement>(`button[aria-label="${moreLabel}"]`)!
-  await act(async () => { moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await flushAct()
-  await actClick([...root.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(itemText))!)
-}
-
-async function mountLibrary(
-  options: Omit<Parameters<typeof createWorkflowHostHarness>[0], 'conversationId'> & { conversationId?: number },
-  params: Record<string, string> = {},
-  fn: (ctx: { h: ReturnType<typeof createWorkflowHostHarness>; props: ReturnType<typeof makeScreenProps>; ui: { container: HTMLElement; rerender: (node: React.ReactElement) => void }; rerender: (nextParams?: Record<string, string | undefined>, ticks?: number) => Promise<void> }) => Promise<void>,
-  opts: { inlineDialog?: boolean; initialTicks?: number } = {},
-): Promise<void> {
-  const { conversationId = 1, ...rest } = options
-  const h = createWorkflowHostHarness({ conversations: [], locale: 'en', ...rest, conversationId })
-  const props = makeScreenProps(params)
-  const renderEl = (pr = props) => e(WorkflowLibraryScreen, (opts.inlineDialog ?? true) ? { ...pr, inlineDialog: true } : pr)
-  await h.withMounted(renderEl(), async (ui) => {
-    await flushAct(opts.initialTicks ?? 2)
-    await fn({ h, props, ui, rerender: async (nextParams, ticks = 1) => { if (nextParams !== undefined) props.setParams(nextParams); await act(async () => { ui.rerender(renderEl()) }); await flushAct(ticks) } })
-  })
 }
 
 function triggerFileInputChange(input: HTMLInputElement, file: { name: string; size: number; text: () => Promise<string> }): Promise<void> {
@@ -267,60 +220,30 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
   })
 })
 
-test('工作流库列表选择工作流并沿用当前会话环境', async () => {
+test.each([
+  { id: 7, name: 'audit', description: 'Run audit', conversation: { title: '当前会话' }, expected: { profileId: 'coder' }, fromList: true },
+  { id: 12, name: 'runtime-wf', description: 'Runtime', conversation: { model: 'faux/runtime', runtimeModelOverride: true, thinkingLevel: 'high' as const }, expected: { profileId: 'coder' } },
+  { id: 14, name: 'profile-wf', description: 'Profile', conversation: { profileId: '' }, expected: {} },
+])('绑定新会话打开标准草稿并附上工作流引用 ($name)', async ({ id, name, description, conversation, expected, fromList }) => {
+  const workflow = { name, description, updatedAt: 1, size: 100 }
+  const script = fromList ? 'export const meta = { name: "audit" }\nreturn 1' : 'return 1'
+  const params = { conversationId: String(id), ...(fromList ? {} : { wf: name }) }
   await mountLibrary({
-    conversationId: 7, conversations: [makeConvSummary(7, { title: '当前会话' })],
-    onAction: (_pluginId, actionId, input) => {
-      if (actionId === 'list') return { workflows: [{ name: 'audit', description: 'Run audit', updatedAt: 1, size: 100 }] }
-      if (actionId === 'get') return { workflow: { name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, script: 'export const meta = { name: "audit" }\\nreturn 1' } }
-      return undefined
-    },
-  }, { conversationId: '7' }, async ({ h, ui, rerender }) => {
-    const workflowTrigger = [...ui.container.querySelectorAll<HTMLButtonElement>('button.helmx-list-row-trigger')].find((button) => button.closest('[data-workflow-name="audit"]') !== null)
-    assert.ok(workflowTrigger !== undefined)
-    await actClick(workflowTrigger)
-    await rerender()
-    const drawer = ui.container.querySelector('.wf-lib-dialog')!
-    await actClick(submitRunButton(ui.container))
+    conversationId: id, conversations: [makeConvSummary(id, conversation)],
+    onAction: (_p, action) => action === 'list' ? { workflows: [workflow] } : action === 'get' ? { workflow: { ...workflow, script } } : undefined,
+  }, params, async ({ h, ui, rerender }) => {
+    if (fromList) {
+      const trigger = ui.container.querySelector<HTMLButtonElement>(`[data-workflow-name="${name}"] button.helmx-list-row-trigger`)
+      assert.ok(trigger)
+      await actClick(trigger)
+      await rerender()
+    }
+    const bind = ui.container.querySelector<HTMLButtonElement>('.wf-lib-dialog .wf-lib-run-actions button[data-action="bind-new-conversation"]')
+    assert.ok(bind)
+    await actClick(bind)
     await flushAct()
-    assert.deepEqual(h.log.standbyOpens.at(-1), {
-      profileId: 'coder',
-      options: { cwd: '/tmp', references: [workflowReference('audit', 'Run audit')] },
-    })
+    assert.deepEqual(h.log.standbyOpens.at(-1), { ...expected, options: { cwd: '/tmp', references: [workflowReference(name, description)] } })
     assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
-    assert.deepEqual(h.log.screens, [])
-  })
-})
-
-test('绑定新会话打开标准草稿并附上工作流引用', async () => {
-  await mountLibrary({
-    conversationId: 12,
-    conversations: [makeConvSummary(12, { model: 'faux/runtime', runtimeModelOverride: true, thinkingLevel: 'high' })],
-    onAction: (_pluginId, actionId) => actionId === 'list' ? { workflows: [{ name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100 }] } : actionId === 'get' ? { workflow: { name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100, script: 'return 1' } } : undefined,
-  }, { wf: 'runtime-wf', conversationId: '12' }, async ({ h, ui }) => {
-    const drawer = ui.container.querySelector('.wf-lib-dialog')!
-    await actClick(submitRunButton(drawer))
-    await flushAct()
-    assert.deepEqual(h.log.standbyOpens.at(-1), {
-      profileId: 'coder',
-      options: { cwd: '/tmp', references: [workflowReference('runtime-wf', 'Runtime')] },
-    })
-    assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
-  })
-})
-
-test('缺少 Profile 时仍打开标准新建草稿', async () => {
-  await mountLibrary({
-    conversationId: 14,
-    conversations: [makeConvSummary(14, { profileId: '' })],
-    onAction: (_pluginId, actionId) => actionId === 'list' ? { workflows: [{ name: 'profile-wf', description: 'Profile', updatedAt: 1, size: 100 }] } : actionId === 'get' ? { workflow: { name: 'profile-wf', description: 'Profile', updatedAt: 1, size: 100, script: 'return 1' } } : undefined,
-  }, { wf: 'profile-wf', conversationId: '14' }, async ({ h, ui }) => {
-    const drawer = ui.container.querySelector('.wf-lib-dialog')!
-    await actClick(submitRunButton(drawer))
-    await flushAct()
-    assert.deepEqual(h.log.standbyOpens.at(-1), {
-      options: { cwd: '/tmp', references: [workflowReference('profile-wf', 'Profile')] },
-    })
     assert.deepEqual(h.log.screens, [])
     assert.equal(h.log.notices.length, 0)
   })

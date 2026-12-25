@@ -9,11 +9,10 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, afterEach, describe, test } from 'vitest'
+import { afterAll, describe, test } from 'vitest'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { testRegistryOf } from '@helmx/envfabric/testing'
-import { actionToolResult } from '@helmx/kernel/testing'
 import { compilePluginClientModule } from '@helmx/plugin-build'
 import { HelmxError, validateOrThrow } from '@helmx/protocol'
 import { sleep, waitFor } from '@helmx/test-kit'
@@ -23,7 +22,7 @@ import { assertRejectsCode } from './helpers/plugin-test-env.js'
 import {
   WORKFLOW_ID, WORKTREE_ID, captureRequestMeta, closeGroupSettlingWorktrees,
   fauxBash, fauxBoardPost, fauxToolMsg, openSwarmEnv, setSwarmRoleResponses,
-  useSharedSwarmEnv, waitSwarmIdle, type SwarmTestEnv,
+  execDerivedTool, useSharedSwarmEnv, waitSwarmIdle, type SwarmTestEnv,
 } from './helpers/swarm-integration-env.js'
 import {
   BOARD_STATE_DOC_NAME, COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
@@ -66,19 +65,6 @@ async function submitAndCapture(env: SwarmTestEnv, convId: number, input: string
   return { meta: meta!, raw }
 }
 
-async function execSwarmDerived<TOut>(kernel: Kernel, toolName: string, input: Record<string, unknown>, conversationId: number) {
-  const spec = kernel.plugins.listTools().find((t) => t.name === toolName)
-  assert.ok(spec && spec.sourceKind === 'action', `expected derived action tool ${toolName}`)
-  const normalized = actionToolResult(await kernel.plugins.executeTool(toolName, input, { conversationId }), input, (s) => s, {
-    structuredOutputSchema: spec.structuredOutputSchema,
-    presentationMetaSchema: spec.presentationMetaSchema,
-    projectPresentationMeta: spec.projectPresentationMeta,
-    formatOutput: spec.formatOutput,
-    toolName: spec.name,
-  })
-  return { output: normalized.output.map((b) => b.text).join(''), structuredOutput: normalized.structuredOutput as TOut, presentationMeta: normalized.details ?? {} }
-}
-
 async function registerFakeRemoteNode(kernel: Kernel, fabric: Fabric, nodeId: string, dirs: { workDir: string; homeDir: string; tmpDir: string }) {
   let closed = false
   const listeners = new Map<string, Array<(...args: unknown[]) => void>>()
@@ -108,7 +94,6 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
   describe('shared lifecycle runtime', { sequential: true }, () => {
     const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-lifecycle-shared-')
-    afterEach(() => getEnv().faux.setResponses([]))
 
     test('swarm-int10: list_groups manifest (idempotent, hidden from tools/prompt, unscoped) and cross-conversation run_action listing & filtering', async () => {
       const env = getEnv()
@@ -365,7 +350,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         detailClient: { module: 'conversation.tsx', export: 'SwarmToolDetail' },
       })
       const checkTool = async <TOut>(toolName: string, input: Record<string, unknown>, expectedMeta: (out: TOut) => Record<string, unknown>): Promise<TOut> => {
-        const res = await execSwarmDerived<TOut>(kernel, toolName, input, coord.id)
+        const res = await execDerivedTool<TOut>(kernel, toolName, input, { conversationId: coord.id })
         validateOrThrow(swarmToolPresentationMetaSchema, res.presentationMeta, `${toolName} meta`)
         for (const [key, value] of Object.entries(expectedMeta(res.structuredOutput))) {
           assert.deepEqual(res.presentationMeta[key], value, `${toolName}.${key}`)
@@ -393,7 +378,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const longBody = `Detailed handoff payload\n${'界'.repeat(2048)}`
       const posted = await checkTool<{ post: BoardPost }>('swarm_board_post', { groupId, to: ['alpha'], kind: 'handoff', wake: false, body: longBody }, (o) => ({ groupId, postKind: 'handoff', seq: o.post.seq, postFrom: 'coordinator', postAudience: ['alpha'], wake: false }))
       assert.equal(posted.post.body, longBody)
-      const read = await execSwarmDerived<{ posts: BoardPost[]; headSeq: number }>(kernel, 'swarm_board_read', { groupId, limit: 20 }, coord.id)
+      const read = await execDerivedTool<{ posts: BoardPost[]; headSeq: number }>(kernel, 'swarm_board_read', { groupId, limit: 20 }, { conversationId: coord.id })
       validateOrThrow(swarmToolPresentationMetaSchema, read.presentationMeta, 'swarm_board_read meta')
       assert.ok(read.structuredOutput.posts.length >= 2)
       assert.equal(read.presentationMeta.postCount, read.structuredOutput.posts.length)
@@ -403,9 +388,9 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(excerpt.bodyTruncated, true)
       assert.ok(excerpt.body.startsWith('Detailed handoff payload\n界'))
       assert.ok(read.output.includes(longBody), 'model output keeps full body')
-      const empty = await execSwarmDerived(kernel, 'swarm_board_read', { groupId, q: 'no-such-board-message' }, coord.id)
+      const empty = await execDerivedTool(kernel, 'swarm_board_read', { groupId, q: 'no-such-board-message' }, { conversationId: coord.id })
       assert.deepEqual(empty.presentationMeta.boardPosts, [])
-      const chunk = await execSwarmDerived(kernel, 'swarm_board_read', { groupId, seqs: [posted.post.seq], postOffset: 0 }, coord.id)
+      const chunk = await execDerivedTool(kernel, 'swarm_board_read', { groupId, seqs: [posted.post.seq], postOffset: 0 }, { conversationId: coord.id })
       assert.equal(chunk.presentationMeta.chunkSeq, posted.post.seq)
       assert.equal(chunk.presentationMeta.boardPosts, undefined)
       const statusRes = await checkTool<BoardViewDoc>('swarm_board_status', { groupId }, (o) => ({ groupId, groupTitle: 'Presentation Squad v2', seq: o.group.headSeq, postCount: o.posts.length, groupStatus: 'active', headline: o.headline.text }))
@@ -585,7 +570,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await env.waitIdle(beta.workerConversationId)
       assert.equal(kernel.conversations.getConversation(beta.workerConversationId).parentConversationId, coord.id)
 
-      const toolRes = await execSwarmDerived<BoardViewDoc>(kernel, 'swarm_board_status', { groupId }, coord.id)
+      const toolRes = await execDerivedTool<BoardViewDoc>(kernel, 'swarm_board_status', { groupId }, { conversationId: coord.id })
       assert.ok(toolRes.output.includes('Flat Squad'))
       assert.equal(toolRes.structuredOutput.group.id, groupId)
       await env.waitSwarmSettled()

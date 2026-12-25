@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import type { PluginDefinition } from '@helmx/protocol'
+import type { WorkflowRunSummary } from '../../src/contracts.js'
 import type { KernelRuntime } from '@helmx/kernel'
 import type { RunHeader } from '../../src/workflow/runs/index.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
@@ -32,6 +34,26 @@ export function buildWorkflowSeederOpenSnippet(options: { withWorktree?: boolean
   if (options.withWorktree) plugins.push({ entry: 'worktree', factory: 'createWorktreePlugin' })
   return seeder.openSnippet('openWorkflowApp', plugins)
 }
+
+export const makeHoldToolPlugin = (id: string, toolName: string, onEnter?: () => void, replay = `${toolName}-replayed`): PluginDefinition => ({
+  id, name: id,
+  definePlugin(ctx) {
+    ctx.tool({
+      name: toolName, description: '阻塞测试工具', replay: 'safe', inputSchema: { type: 'object', properties: {} },
+      execute: async (_input, toolCtx) => {
+        if (!onEnter) return replay
+        onEnter()
+        return new Promise<never>((_, reject) => {
+          if (toolCtx.signal?.aborted) { reject(new Error('aborted')); return }
+          toolCtx.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      },
+    })
+  },
+})
+
+export const inspectRun = async (kernel: KernelRuntime, runId: string) =>
+  ((await kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId })) as { run: WorkflowRunSummary }).run
 
 export const readPersistedDetail = (dataDir: string, runId: string) =>
   readRunDetail(join(dataDir, 'plugins', 'builtin%3Aworkflow'), runId)
