@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
@@ -47,16 +47,24 @@ function sleepSync(ms: number): void {
  * finishes. Compared to manual try/finally, this avoids leaking temp dirs on error paths.
  */
 export function useTempDir(t: CleanupRegistrar, prefix = 'helmx-test-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
+  // Real-path spelling for the same reason as `makeTempDir` (Windows 8.3 short names vs product-reported paths).
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   t.onTestFinished(() => {
     removeDirSync(dir)
   })
   return dir
 }
 
-/** Create an isolated temp dir asynchronously. */
+/**
+ * Create an isolated temp dir asynchronously, returned in its real-path spelling.
+ *
+ * `os.tmpdir()` can hand out a Windows 8.3 short-name path (`C:\Users\RUNNER~1\...`) while product code
+ * echoes the long name back via `realpath`; a fixture path that keeps the short spelling then fails
+ * path-equality checks. `realpath` also resolves symlinks, so the returned dir always matches what
+ * the product reports.
+ */
 export async function makeTempDir(prefix = 'helmx-test-'): Promise<string> {
-  return mkdtemp(join(tmpdir(), prefix))
+  return realpath(await mkdtemp(join(tmpdir(), prefix)))
 }
 
 /** Remove a directory recursively (ignores missing paths; Windows transient EPERM/EBUSY retry). */

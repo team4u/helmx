@@ -3,7 +3,7 @@
  * Deliberately avoids static imports of `@helmx/plugin-client` / Radix / `react-dom/client`
  * so tests can import it safely before dynamic UI imports.
  */
-import { actClick, actEvent, queryByText, waitForCondition, type TextMatcher } from './dom-harness.js'
+import { actClick, actEvent, flushMacrotask, queryByText, waitForCondition, type TextMatcher } from './dom-harness.js'
 
 export interface ByRoleOptions { name?: TextMatcher; exact?: boolean; selector?: string }
 export interface ByLabelOptions { selector?: string; exact?: boolean }
@@ -136,12 +136,19 @@ export async function actSwipe(target: EventTarget, points: readonly [[number, n
   await actTouch(target, 'touchend', [{ clientX: points[2][0], clientY: points[2][1] }], startTimeMs !== undefined ? startTimeMs + 110 : undefined)
 }
 
+/** Radix 菜单项选中后，焦点归还与关闭收尾都经 `setTimeout(0)` 延后：点击后必须等触发器回到闭合态
+ * 并让出一次宏任务，紧接着的再次打开（含其它菜单的 `pointerdown`）才不会被仍在收尾的关闭流程吞掉，
+ * 否则后续 `findByRole` 会一直等到超时。只认触发器状态而非菜单项卸载——选中导航类菜单项
+ * （如「新建话题」）后菜单内容会按现有行为留在文档里。 */
 export async function openMenuAndClick(trigger: Element | null | undefined, matcher: TextMatcher, options: { scope?: ParentNode; exact?: boolean; clickTrigger?: boolean } = {}): Promise<HTMLElement> {
   if (!trigger) throw new Error('openMenuAndClick: trigger element not found')
   await actPointerDown(trigger)
   if (options.clickTrigger) await actClick(trigger)
   const item = await findByRole(options.scope ?? document.body, 'menuitem', { name: matcher, exact: options.exact })
   await actClick(item)
+  // 触发器被选中项卸载（如「在右侧打开」移走标签、「重命名」让行进入编辑态）时属性不再更新，故闭合或离档都算收尾。
+  await waitForCondition(() => !trigger.isConnected || trigger.getAttribute('aria-expanded') !== 'true')
+  await flushMacrotask(20)
   return item
 }
 
