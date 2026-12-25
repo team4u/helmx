@@ -1513,10 +1513,12 @@
       "qualifiedId": "builtin:collaboration:dispatches",
       "visibility": "public",
       "inputFields": [
+        "afterResult",
         "dispatchId",
         "limit",
         "offset",
         "orderBy",
+        "preview",
         "scope",
         "sourceConversationId",
         "targetConversationId"

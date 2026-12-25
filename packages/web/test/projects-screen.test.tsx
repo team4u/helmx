@@ -131,7 +131,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
         case 'close_dispatch': return { closed: true }
-        case 'dispatches': return args.orderBy === 'resultAt' ? { total: state.results.length, dispatches: state.results }
+        case 'dispatches': return args.orderBy === 'resultAt' ? { total: state.results.length, dispatches: state.results.slice(0, Number(args.limit)) }
           : args.targetConversationId === 4
           ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
           : { total: 0, dispatches: [] }
@@ -963,7 +963,7 @@ test('workbench shows shared resources and compares anchored history results onl
   }
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
-    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 1 })
+    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 0 })
     assert.match(container.textContent!, /Working directories/)
     assert.match(container.textContent!, /Reference materials/)
     assert.match(container.textContent!, /Recent artifacts/)
@@ -1100,7 +1100,7 @@ test('explicit home with a main conversation keeps the scoped composer, pending 
     assert.ok(container.querySelector('[data-group-composer="builtin:projects/alpha"]'))
     assert.match(container.textContent!, /First draft/)
     assert.match(container.textContent!, /Recent artifacts/)
-    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 3 })
+    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', preview: true, limit: 3 })
     assert.deepEqual(h.last('artifacts'), { projectId: 'alpha', offset: 0, limit: 3 })
     assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
     assert.deepEqual([...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId), ['2'])
@@ -1129,7 +1129,7 @@ test('home limits pending rows and resolves a linked detail outside the preview'
     assert.ok(container.querySelector('[data-conversation-id="1"]'))
     await click('View all')
     await projectAction('View all conversations')
-    assert.deepEqual(h.logs.screens, [`${allConversations}&bucket=needs_attention`, allConversations])
+    assert.deepEqual(h.logs.screens, [`${allConversations}&bucket=needs_attention&source=all`, allConversations])
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'activity').map(a => a.input), [
       { ...detail, previewLimit: 3 }, { ...detail, rootId: 12 },
     ])
@@ -1287,4 +1287,30 @@ test('project results follow the home dialog route and leave the topic draft mou
     assert.ok(!document.querySelector('[role="dialog"]'))
     assert.ok(container.querySelector('[data-group-composer]') === editor)
   }, home)
+})
+
+test('an unrelated directory revision keeps the active workbench report mounted until its own member moves', async () => {
+  const h = setup()
+  const assigned = { connected: true, hasValue: true, deleted: false, value: member }
+  h.port.getSessionDocState = () => assigned
+  h.state.results = [{ dispatchId: 'a'.repeat(32), scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
+    reports: [{ kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
+  await h.withMount(<Panel conversation={conversation} />, async () => {
+    await click('Recent results 1')
+    await click(/Tests passed/, dialog())
+    const previous = dialog()
+    const gate = deferred<void>()
+    const invoke = h.port.invokePluginAction
+    h.port.invokePluginAction = async (...args) => {
+      if (args[1] === 'current') await gate.promise
+      return invoke(...args)
+    }
+    await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other', 8: 'other' } })
+    assert.ok(dialog() === previous)
+    await act(async () => gate.resolve())
+    assert.ok(dialog() === previous)
+    assert.match(dialog().textContent!, /Run unit tests/)
+    await h.revise({ byConversation: { 1: 'alpha', 2: 'other' } })
+    assert.ok(!document.querySelector('[role="dialog"]'))
+  })
 })

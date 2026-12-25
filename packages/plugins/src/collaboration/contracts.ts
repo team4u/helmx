@@ -34,6 +34,8 @@ export interface CollaborationScope {
   workspaces: { id: string; nodeId: string; cwd: string }[]
 }
 export interface ScopeProvider {
+  /** Direct membership for an already verified root, without hydrating instructions or workspaces. */
+  rootScopeId(conversationId: number): string | undefined
   resolve(conversationId: number): CollaborationScope | undefined
   get(id: string): CollaborationScope | undefined
   attach(id: string, conversationId: number): Promise<void>

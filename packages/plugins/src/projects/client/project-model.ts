@@ -8,7 +8,7 @@ export const projectTarget = (id: string) => `${projectsTarget}?projectId=${enco
 export const projectHomeTarget = (id: string, dialog?: 'settings' | 'attach' | `conversation-${number}`) =>
   `${projectTarget(id)}&tab=home${dialog ? `&dialog=${dialog}` : ''}`
 export const projectConversationsTarget = (id: string, bucket?: 'needs_attention' | 'running') =>
-  `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1${bucket ? `&bucket=${bucket}` : ''}`
+  `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1${bucket ? `&bucket=${bucket}&source=all` : ''}`
 
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
 export type Text = (en: string, zh: string) => string

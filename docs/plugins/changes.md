@@ -63,6 +63,8 @@ flowchart LR
 - **单文件预算与路径安全**：第二阶段先通过 `--numstat` 检查，超过 `4,000` 行或 `256 KiB` 显式返回 `too_large`（并附可直接复制在节点终端运行的 `git diff` / `git show` 命令），二进制返回 `binary`，已移除或无差异返回 `absent` / `unchanged`，符号链接指向仓库外或非常规文件返回 `special_file`（`symlink_outside_repo`）。前端维护最多 `64` 项 LRU 单文件缓存（`MAX_FILE_CACHE_ENTRIES = 64`）。
 - **权威坐标锁定**：`inspect_workspace` 与 `inspect_workspace_file` 从不接受客户端传入任意系统路径，始终以 `conversationId`（或 `--current`）在后端从 `ctx.host.getConversation` 读取权威 `(nodeId, cwd)`，文件参数严格校检为仓内相对 POSIX 路径。
 
+检视受管工作树的摘要和单文件差异前，服务端核对主仓的工作树登记、目标目录的树根和 Git 公共目录。若原路径已被其他仓库占用，返回 `409 worktree_mismatch`。
+
 ### 4. 跨插件与预览只读插槽（零静态依赖）
 
 本插件注册五个只读 UI 插槽。

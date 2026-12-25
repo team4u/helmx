@@ -42,14 +42,15 @@ function fixture() {
       assert.equal(plugin, pluginId)
       assert.equal(action, 'dispatches')
       assert.equal(input.orderBy, 'resultAt')
+      const cursor = input.afterResult as { createdAt: number } | undefined
       const tasks = Array.from({ length: state.count }, (_, i) => ({
         dispatchId: i.toString(16).padStart(32, '0'), targetConversationId: 2, sourceConversationId: 1, scope,
         status: 'result', text: `任务 ${i}`, worktreeId: i === 1 ? worktreeId : undefined,
-        reports: [{ kind: 'result', summary: `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
+        reports: [{ kind: 'result', dispatchId: i.toString(16).padStart(32, '0'), summary: input.preview ? `结果 ${i}。` : `结果 ${i}。${'细节'.repeat(110)}\n全文结束`, createdAt: 1700000000000 - i,
           delivery: i === 0 ? state.delivery : 'stored', recipientConversationId: state.delivery === 'delivered' && !i ? 3 : undefined,
           error: !i && state.delivery === 'pending' ? 'Recipient busy' : undefined, entryId: !i ? 21 : undefined }],
       })).filter(task => (!input.dispatchId || task.dispatchId === input.dispatchId) && state.directory.byConversation[2] === scope.id
-        && (input.scope as typeof scope).id === scope.id)
+        && (!cursor || task.reports[0]!.createdAt < cursor.createdAt) && (input.scope as typeof scope).id === scope.id)
       const offset = Number(input.offset ?? 0)
       await state.delay
       return { total: tasks.length, dispatches: tasks.slice(offset, offset + Number(input.limit)) }
@@ -75,7 +76,7 @@ function fixture() {
 test('首页最多显示三条，详情读取完整结果并随投递状态刷新，所有定位经由 jump', async () => {
   const h = fixture()
   await h.withMount(<Results {...h.props} />, async ({ container }) => {
-    assert.deepEqual(h.logs.actions.map(a => a.input), [{ scope, orderBy: 'resultAt', limit: 3 }])
+    assert.deepEqual(h.logs.actions.map(a => a.input), [{ scope, orderBy: 'resultAt', preview: true, limit: 3 }])
     assert.equal(container.querySelectorAll('[role="listitem"]').length, 3)
     assert.match(container.textContent!, /最近回报11.*查看全部.*回报待投递.*回报已保存/)
     assert.doesNotMatch(container.textContent!, /全文结束/)
@@ -106,7 +107,7 @@ test('紧凑入口只有计数按钮，列表按页读取，返回保留页码�
     assert.equal(container.querySelectorAll('button').length, 1)
     await actClick(buttonByText(container, '最近回报 11'))
     await actClick(mustQuery(dialog(), '[aria-label="下一页"]'))
-    assert.deepEqual(h.logs.actions.at(-1)?.input, { scope, orderBy: 'resultAt', offset: 10, limit: 10 })
+    assert.deepEqual(h.logs.actions.at(-1)?.input, { scope, orderBy: 'resultAt', afterResult: { createdAt: 1699999999991, dispatchId: '9'.padStart(32, '0') }, preview: true, limit: 10 })
     await actClick(buttonByText(dialog(), /结果 10。/))
     assert.match(dialog().textContent!, /回报已保存.*结果 10。/)
     await actClick(buttonByText(dialog(), '返回回报列表'))
@@ -148,8 +149,11 @@ test('只在有证据的详情检查登记状态，改动入口只打开仍有�
     await actClick(buttonByText(container, /结果 1。/))
     await actClick(buttonByText(dialog(), '查看改动'))
     assert.deepEqual(h.jumps, [`screen:builtin:changes/inspector?${new URLSearchParams({ wt: worktreeId })}`])
-    h.state.active = false
     await actClick(buttonByText(container, /结果 1。/))
+    h.state.active = false
+    await actClick(buttonByText(dialog(), '查看改动'))
+    assert.equal(h.jumps.length, 1)
+    assert.equal(h.logs.notices.at(-1)?.message, '关联工作树已不可用')
     assert.doesNotMatch(dialog().textContent!, /查看改动/)
     await actClick(buttonByText(dialog(), '打开目标会话'))
     h.state.active = true

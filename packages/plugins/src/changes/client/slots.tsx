@@ -3,7 +3,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './styles.css'
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
 import { usePluginAction, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
@@ -64,17 +64,26 @@ export function ReportChangesSlot(props: ReportChangesProps) {
 
 function ReportChanges({ worktreeId, targetConversationId, reportedAt, jump }: ReportChangesProps) {
   const locale = usePluginLocale()
-  const { run } = usePluginAction({ notifyError: true })
+  const { run, pending } = usePluginAction({ notifyError: true })
   const [verified, setVerified] = useState(false)
+  const ctx = usePluginContext()
   // The current conversation directory may have changed since delivery. Only use the recorded registration.
-  useEffect(() => {
+  const check = useCallback((onVerified?: (valid: boolean) => void) => {
     void run('list_worktrees', {}, { pluginId: WORKTREE_PLUGIN_ID, onSuccess: raw => {
-      setVerified(parseWorktreeListResult(raw).some(w => w.id === worktreeId && w.status === 'active'
-        && w.parentConversationId === targetConversationId && w.createdAt > 0 && w.createdAt <= reportedAt))
+      const valid = parseWorktreeListResult(raw).some(w => w.id === worktreeId && w.status === 'active'
+        && w.parentConversationId === targetConversationId && w.createdAt > 0 && w.createdAt <= reportedAt)
+      setVerified(valid)
+      onVerified?.(valid)
     } })
   }, [run, worktreeId, targetConversationId, reportedAt])
-  return verified ? <Button size="sm" title={locale === 'zh-CN' ? '当前改动可能包含回报后的变更' : 'Current changes may include later work'}
-    onClick={() => jump(buildChangesScreenTarget({ wt: worktreeId }))}>{resolveLocalizedText(CHG_COPY.viewChanges, locale)}</Button> : null
+  useEffect(() => { check() }, [check])
+  const open = () => check(valid => {
+    if (valid) jump(buildChangesScreenTarget({ wt: worktreeId }))
+    else ctx.notify(locale === 'zh-CN' ? '关联工作树已不可用' : 'The linked worktree is no longer available', 'warning')
+  })
+  return verified ? <Button size="sm" pending={pending}
+    title={locale === 'zh-CN' ? '当前改动可能包含回报后的变更' : 'Current changes may include later work'}
+    onClick={open}>{resolveLocalizedText(CHG_COPY.viewChanges, locale)}</Button> : null
 }
 
 /** Preview toolbar action (`PREVIEW_TOOLBAR_SLOT`): renders only for uncommitted changed files inside the repo. */

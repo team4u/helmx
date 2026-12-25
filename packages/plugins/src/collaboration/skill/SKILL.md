@@ -24,7 +24,7 @@ The timeline lets the user choose. Starting a discussion opens an unsent draft w
 - Read `builtin:collaboration.tracking` for a conversation or `builtin:collaboration.list_tracking` for all tracked conversations, optionally filtering by `tracking`.
 - Use `builtin:collaboration.activity` with `conversationIds` to review approvals, running executions, follow-ups and reports. Supply 1–500 explicit top-level IDs. Execution descendants are included. Independent forks must be selected separately. `rootId` narrows the selected roots. `previewLimit` caps each of the attention and recent unresolved groups before paging.
 - Use `builtin:collaboration.artifacts` with `conversationIds` to find registered files. Use `q`, `limit` and `offset` to narrow or page results. Follow the source conversation and entry when available. Use `read_artifact` with the artifact ID for text. A later reference alone does not establish authorship.
-- Use `builtin:collaboration.dispatches` with `orderBy: "resultAt"` for explicit results, newest report first. Pass `scope` for the current group. Page using `limit` and `offset`. Check the default request list separately for pending or blocked work. An idle turn or resolved follow-up alone cannot establish that a request succeeded.
+- Use `builtin:collaboration.dispatches` with `orderBy: "resultAt"` for explicit results, newest report first. Pass `scope` for the current group. Use `preview: true` for short summaries and `limit: 0` for counts. For older results, pass the last report’s `createdAt` and `dispatchId` in `afterResult`. Check the default request list separately for pending or blocked work. An idle turn or resolved follow-up alone cannot establish that a request succeeded.
 
 ## Delegate long-lived work
 

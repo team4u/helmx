@@ -13,7 +13,7 @@ export function GroupActivityHost({ pluginId, directoryDoc, groupId, children }:
     if (!scope?.group || !includeRoot) return
     let needsAttention = 0, running = 0
     for (const tree of trees) {
-      if (tree.root.ownedBy === 'helmx' || !includeRoot(tree.root)) continue
+      if (!includeRoot(tree.root)) continue
       const bucket = overviewTreeBucket(tree, attention)
       if (bucket === 'needs_attention') needsAttention++
       if (bucket === 'running') running++

@@ -99,6 +99,10 @@ test('项目首页在状态分页前分别选择最新待处理和最近话题�
   assert.ok(!first.items.some(i => i.conversation.id === 3))
   const preview = await f.invoke('activity', { previewLimit: 3 }) as ProjectActivity
   assert.deepEqual(preview.items.map(i => i.conversation.id), [119, 118, 117, 3, 2])
+  f.conversations.get(119)!.tags = ['helmx:archived']
+  const active = await f.invoke('activity', { previewLimit: 3 }) as ProjectActivity
+  assert.deepEqual(active.items.map(i => i.conversation.id), [118, 117, 116, 3, 2])
+  assert.equal((await f.invoke('activity', { rootId: 119 }) as ProjectActivity).total, 1)
   const selected = await f.invoke('activity', { rootId: 3 }) as ProjectActivity
   assert.deepEqual(selected.items.map(i => i.conversation.id), [3])
   assert.deepEqual((await f.invoke('activity', { rootId: 6 }) as ProjectActivity).items, [])

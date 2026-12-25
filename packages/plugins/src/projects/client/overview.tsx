@@ -116,8 +116,10 @@ export function ProjectOverview(props: OverviewProps) {
   const root = directory.data?.byConversation[conversation.id]
   // Membership, directory and action responses can arrive in any order during a transfer.
   const matches = candidate && candidate.id === root && candidate.id === current.data?.membership?.projectId
-    && (!membership.data || candidate.id === membership.data.projectId)
-  const project = matches ? candidate : undefined
+    && (membership.status === 'loading' || candidate.id === membership.data?.projectId)
+  // A directory refresh for another project must not unmount the report the user is reading.
+  const confirmed = current.ready || (membership.status === 'ready' && membership.data?.projectId === root)
+  const project = matches && confirmed ? candidate : undefined
   const open = (target: string) => { onNavigate?.(); ctx.openScreen(target) }
   return <Stack gap="sm">
     {(directory.error || candidate === null) && <PluginQueryState query={directory} />}
@@ -127,7 +129,7 @@ export function ProjectOverview(props: OverviewProps) {
       <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
     </Callout>}
     {current.ready && candidate === null && <Unassigned conversationId={conversation.id} directory={directory.data} refresh={current.retry} open={open} />}
-    {project && current.ready && <OverviewBody key={project.id} {...props} project={project} revision={revision} open={open} />}
+    {project && <OverviewBody key={project.id} {...props} project={project} revision={revision} open={open} />}
   </Stack>
 }
 

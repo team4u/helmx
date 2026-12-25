@@ -75,21 +75,21 @@ function Requests({ conversationId, scope, members, revision, jump, saved, outgo
       {history.data.dispatches.map(task => <RequestRow key={task.dispatchId} task={task} outgoing={outgoing} jump={jump}
         inScope={!scope || members?.[task.sourceConversationId] === scope.id} pending={action.pending || !history.ready} close={() => setClosing(task.dispatchId)} />)}
     </List>}
-    <DispatchPager offset={offset} limit={limit} more={more} setOffset={setOffset} />
+    <DispatchPager page={offset / limit} more={more} previous={() => setOffset(offset - limit)} next={() => setOffset(offset + limit)} />
     {selected && <ConfirmDialog open danger pending={!history.ready} title={close} confirmText={close} onOpenChange={open => { if (!open) setClosing(undefined) }}
       description={t('Stop waiting for a report and withdraw this request if still queued. Running work will continue.', '停止等待回报，并撤回仍在排队的委托。已经开始的工作会继续。')}
       onConfirm={() => { void action.run('close_dispatch', { dispatchId: selected.dispatchId }); setClosing(undefined) }} />}
   </ScreenSection>
 }
 
-export function DispatchPager({ offset, limit, more, setOffset }: {
-  offset: number; limit: number; more: boolean; setOffset: (offset: number) => void
+export function DispatchPager({ page, more, previous, next }: {
+  page: number; more: boolean; previous: () => void; next: () => void
 }) {
   const t = useText()
-  if (!offset && !more) return null
+  if (!page && !more) return null
   return <Stack direction="horizontal" justify="center" align="center">
-    <IconButton size="sm" label={t('Previous page', '上一页')} icon="chevron-left" disabled={!offset} onClick={() => setOffset(offset - limit)} />
-    <span className="tabular-nums">{offset / limit + 1}</span>
-    <IconButton size="sm" label={t('Next page', '下一页')} icon="chevron-right" disabled={!more} onClick={() => setOffset(offset + limit)} />
+    <IconButton size="sm" label={t('Previous page', '上一页')} icon="chevron-left" disabled={!page} onClick={previous} />
+    <span className="tabular-nums">{page + 1}</span>
+    <IconButton size="sm" label={t('Next page', '下一页')} icon="chevron-right" disabled={!more} onClick={next} />
   </Stack>
 }

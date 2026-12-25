@@ -14,13 +14,14 @@ type Directory = { revision: number; byConversation: Record<string, string> }
 type Request = DispatchList['dispatches'][number]
 type Selection = Pick<Request, 'dispatchId' | 'targetConversationId'>
 type View = Selection | 'all'
+type Cursor = { createdAt: number; dispatchId: string }
+const pageSize = 10
 
 function readView(item?: string): View | undefined {
   if (item === 'all') return item
   const match = item?.match(/^([1-9]\d*)-([a-f0-9]{32})$/)
   if (match && Number.isSafeInteger(Number(match[1]))) return { targetConversationId: Number(match[1]), dispatchId: match[2]! }
 }
-const pageSize = 10
 
 function ResultsError({ query, compact }: { query: { error?: string; retry: () => void }; compact: boolean }) {
   const t = useText()
@@ -50,7 +51,7 @@ function Results({ scope, compact, jump, route, members, revision }: Omit<Props,
     else setLocalView(next)
   }
   const close = route ? route.close : () => setLocalView(undefined)
-  const preview = usePluginQuery<DispatchList>('dispatches', { scope, orderBy: 'resultAt', limit: compact ? 1 : 3 }, { revision })
+  const preview = usePluginQuery<DispatchList>('dispatches', { scope, orderBy: 'resultAt', ...(compact ? { limit: 0 } : { preview: true, limit: 3 }) }, { revision })
   const removed = view && view !== 'all' && members[view.targetConversationId] !== scope.id
   const total = preview.data?.total
   const dismiss = !!view && (removed || total === 0 || !!preview.error)
@@ -83,7 +84,7 @@ function ResultRow({ task, select }: { task: Request; select: (selection: Select
   const { summary } = useConversation(targetConversationId, { includeDetail: false, includeLive: false })
   const report = task.reports.at(-1)!
   return <ListRow title={summary?.title || `#${targetConversationId}`}
-    meta={<span className="truncate">{report.summary.replace(/\s+/g, ' ').slice(0, 180)}</span>}
+    meta={<span className="truncate">{report.summary}</span>}
     description={<span className="tabular-nums">{formatTime(report.createdAt)} · {deliveryLabel(report, t)}</span>}
     onSelect={() => select({ dispatchId, targetConversationId })} />
 }
@@ -93,16 +94,20 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
   setView: (view: View) => void; close: () => void; jump: Props['jump']
 }) {
   const t = useText()
-  const [offset, setOffset] = useState(0)
+  const [pages, setPages] = useState<Cursor[]>([])
   const selected = view === 'all' ? undefined : view
   // Read by ID so a new report cannot replace the result being read on a moving page.
   const query = usePluginQuery<DispatchList>('dispatches', {
-    scope, orderBy: 'resultAt', ...(selected ? { ...selected, limit: 1 } : { offset, limit: pageSize }),
+    scope, orderBy: 'resultAt', ...(selected ? { ...selected, limit: 1 } : { afterResult: pages.at(-1), preview: true, limit: pageSize }),
   }, { revision })
   const { data } = query
   useEffect(() => {
-    if (!selected && offset && data && offset >= data.total) setOffset(0)
-  }, [selected, offset, data])
+    if (!selected && pages.length && data?.total === 0) setPages([])
+  }, [selected, pages, data])
+  const next = () => {
+    const last = data?.dispatches.at(-1)?.reports.at(-1)
+    if (last) setPages([...pages, { createdAt: last.createdAt, dispatchId: last.dispatchId }])
+  }
   const task = selected && data?.dispatches.find(d => d.dispatchId === selected.dispatchId && d.targetConversationId === selected.targetConversationId && visible(d))
   return <ModalDialog open fullscreenOnMobile dockable title={selected ? t('Report', '工作回报') : t('Recent results', '最近回报')}
     onClose={close} meta={task && <MonoId value={`#${task.targetConversationId}`} />}>
@@ -114,7 +119,7 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
       {data && selected && !task && <EmptyState compact title={t('Result unavailable', '回报已不可用')} />}
       {data && !selected && data.dispatches.every(visible) && <>
         <ResultRows data={data} select={setView} />
-        <DispatchPager offset={offset} limit={pageSize} more={offset + pageSize < data.total} setOffset={setOffset} />
+        <DispatchPager page={pages.length} more={pageSize < data.total} previous={() => setPages(pages.slice(0, -1))} next={next} />
       </>}
     </Stack>
   </ModalDialog>

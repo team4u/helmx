@@ -10,7 +10,7 @@ export function GroupComposer({ groupId, purpose }: { groupId: string; purpose?:
   return <Editor purpose={purpose} draftScope={{ pluginId, id: groupId }} isSplit={screen?.isSplit === true} />
 }
 
-/** Counts for the group's default conversation overview, independent of any preview limit. */
+/** Counts for the group's foreground and background conversations, independent of any preview limit. */
 export function GroupActivity(props: GroupActivityProps) {
   const { pluginId } = useRequiredPluginContextBase()
   const Activity = usePluginClientHost().groupActivity
