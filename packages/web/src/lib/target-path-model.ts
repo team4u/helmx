@@ -1,4 +1,4 @@
-import { isPrototypeParamKey } from '@helmx/protocol/browser'
+import { isPlainObject, isPrototypeParamKey, type DraftScope } from '@helmx/protocol/browser'
 import type { ResolvedTarget } from './types.js'
 
 export const encodeSegment = (value: string): string => encodeURIComponent(value).replace(/%3A/gi, ':')
@@ -16,6 +16,45 @@ export const isValidSplitGroupId = (id: string): boolean =>
   id !== '' && id.trim() === id && !isPrototypeParamKey(id) && !/[\u0000-\u001f\u007f/]/.test(id)
 const SETTINGS_CENTERS = new Set(['profiles', 'models', 'skills', 'nodes', 'plugins'])
 
+export type AgentTarget = Extract<ResolvedTarget, { kind: 'agent' }>
+
+export function isDraftScope(value: unknown): value is DraftScope {
+  if (!isPlainObject(value)) return false
+  const { pluginId, id } = value
+  return typeof pluginId === 'string' && /^[A-Za-z0-9:_-]+$/.test(pluginId) && !isPrototypeParamKey(pluginId) &&
+    typeof id === 'string' && id.trim() !== '' && id.trim() === id && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(id)
+}
+
+export function agentStandbyTarget(
+  profileId: string,
+  draftScope?: DraftScope,
+  environment?: { nodeId?: string; cwd?: string },
+): AgentTarget {
+  if (draftScope !== undefined && !isDraftScope(draftScope)) throw new Error('Invalid draftScope')
+  const nodeId = environment?.nodeId?.trim()
+  const cwd = environment?.cwd?.trim()
+  return {
+    kind: 'agent', profileId, ...(nodeId && { nodeId }), ...(cwd && { cwd }),
+    ...(draftScope && { draftScope: { pluginId: draftScope.pluginId, id: draftScope.id } }),
+  }
+}
+
+/** Environment edits reuse the tab. A different scope owns a distinct tab and history entry. */
+export function agentSlot({ profileId, draftScope }: Pick<AgentTarget, 'profileId' | 'draftScope'>): string {
+  const profile = encodeSegment(profileId)
+  return draftScope ? `${profile}/scope/${encodeSegment(draftScope.pluginId)}/${encodeSegment(draftScope.id)}` : profile
+}
+
+export function parseAgentSlot(raw: string): AgentTarget | null {
+  const [profile, marker, plugin, scope, ...rest] = raw.split('/')
+  const profileId = decodeSegment(profile!)
+  if (!profileId) return null
+  if (marker === undefined) return { kind: 'agent', profileId }
+  if (marker !== 'scope' || !plugin || !scope || rest.length > 0) return null
+  const draftScope = { pluginId: decodeSegment(plugin), id: decodeSegment(scope) }
+  return isDraftScope(draftScope) ? { kind: 'agent', profileId, draftScope } : null
+}
+
 export function parseTargetValue(raw: string): ResolvedTarget | null {
   if (raw.startsWith('group/')) {
     const groupId = singleDecoded(raw.slice(6))
@@ -23,7 +62,7 @@ export function parseTargetValue(raw: string): ResolvedTarget | null {
   }
   if (raw === 'overview') return { kind: 'overview' }
   if (raw.startsWith('c/')) { const id = parsePositiveInt(raw.slice(2)); return id !== null ? { kind: 'conversation', conversationId: id } : null }
-  if (raw.startsWith('a/')) { const pid = singleDecoded(raw.slice(2)); return pid ? { kind: 'agent', profileId: pid } : null }
+  if (raw.startsWith('a/')) return parseAgentSlot(raw.slice(2))
   if (raw.startsWith('views/')) {
     const parts = raw.slice(6).split('/')
     if (parts.length !== 2) return null
@@ -76,7 +115,7 @@ export function parseTargetValue(raw: string): ResolvedTarget | null {
 export function formatTargetValue(target: ResolvedTarget): string {
   switch (target.kind) {
     case 'conversation': return `c/${target.conversationId}`
-    case 'agent': return `a/${encodeSegment(target.profileId)}`
+    case 'agent': return `a/${agentSlot(target)}`
     case 'overview': return 'overview'
     case 'group': return `group/${encodeSegment(target.groupId)}`
     case 'screen': return `views/${encodeSegment(target.pluginId)}/${encodeSegment(target.screenId)}`

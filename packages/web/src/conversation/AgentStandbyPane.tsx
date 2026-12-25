@@ -15,6 +15,7 @@ import {
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
+import type { AgentTarget } from '../lib/target-path-model.js'
 import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
@@ -51,14 +52,11 @@ import {
 } from './agent-standby/standby-hooks.js'
 import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 
-export interface AgentStandbyPaneProps {
-  profileId: string
-  nodeId?: string
-  cwd?: string
+export interface AgentStandbyPaneProps extends Omit<AgentTarget, 'kind'> {
   isSplit?: boolean
 }
 
-export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStandbyPaneProps) {
+export function AgentStandbyPane({ profileId, nodeId, cwd, draftScope, isSplit }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const hostModels = useHostModels()
   const hostTopbarTrailing = useScreenTopbarTrailing()
@@ -73,9 +71,10 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const { locale, t } = useWebLocale()
   const isMobile = useIsMobileViewport()
   const panel: 'primary' | 'split' = isSplit ? 'split' : 'primary'
-  const inheritedNodeId = nodeId || undefined
-  const inheritedCwd = cwd || undefined
-  const draftKey = standbyDraftKey({ panel, profileId, nodeId: inheritedNodeId, cwd: inheritedCwd })
+  const target = useMemo<AgentTarget>(() => ({
+    kind: 'agent', profileId, ...inheritedEnvOf({ nodeId, cwd }), ...(draftScope && { draftScope }),
+  }), [profileId, nodeId, cwd, draftScope])
+  const draftKey = standbyDraftKey({ panel, ...target })
   const draft = useStandbyDraft(draftKey)
   const paneRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -95,7 +94,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const label = profile?.name || profileId
 
   useStandbyFocus({
-    panel, profileId, standbyIdentity: `${panel}:${draftKey}`, standbyReady, assetsLoaded, humanSelectable,
+    panel, profileId, draftScope, standbyIdentity: `${panel}:${draftKey}`, standbyReady, assetsLoaded, humanSelectable,
     sending: draft.sending, textareaRef, templateComposerRef: templateHandleRef, paneRef,
   })
 
@@ -120,11 +119,10 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
 
   useEffect(() => {
     if (getStandbyDraft(draftKey).envCustomized) return
-    const env = inheritedEnvOf({ nodeId: inheritedNodeId, cwd: inheritedCwd })
-    if (env.nodeId !== undefined || env.cwd !== undefined) {
-      updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: env.nodeId, envCwd: env.cwd })
+    if (target.nodeId !== undefined || target.cwd !== undefined) {
+      updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: target.nodeId, envCwd: target.cwd })
     }
-  }, [draftKey, inheritedNodeId, inheritedCwd])
+  }, [draftKey, target.nodeId, target.cwd])
 
   const envError = standbyEnvError(draft, t)
   const modelDefaultEnv = useMemo(() => resolveStandbyModelDefaultEnv(draftEffectiveModel, hostModels), [draftEffectiveModel, hostModels])
@@ -162,14 +160,14 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const canAutoSend = useCallback(() => canAutoSendRef.current, [])
 
   const { submitDraft } = useStandbySend({
-    draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, profile, isSplit,
+    draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit,
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
   const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
     draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend: submitDraft,
   })
-  const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({ draftKey, draft, panel, profileId, isSplit, pushNotice, t })
+  const { resetEnvToDefault, switchProfile, setDraftScope } = useStandbyProfileNavigation({ draftKey, panel, target, pushNotice, t })
   const returnFocusToTextarea = useCallback(
     (explicit = false): boolean => (!explicit && (isMobile || isCoarseTouchViewport()) ? false : focusComposerInput(textareaRef)),
     [isMobile],
@@ -269,6 +267,8 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
         {standbyReady && profile !== undefined ? (
           <ComposerCommandContext.Provider value={commands.commandRegistry}>
             <StandbyComposer
+              draftScope={draftScope}
+              setDraftScope={setDraftScope}
               draftKey={draftKey}
               draft={draft}
               profile={profile}

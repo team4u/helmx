@@ -61,6 +61,7 @@ const makeLog = (): DepLog => ({ creates: [], patches: [], uploads: [], submits:
 
 function makeDeps(log: DepLog, nextId = { value: 9 }): StandbySendDeps {
   return {
+    isPluginActive: () => true,
     create: async (init) => {
       log.creates.push(init)
       if (log.failures.create) { const err = log.failures.create; log.failures.create = undefined; throw err }
@@ -86,7 +87,8 @@ function makeDeps(log: DepLog, nextId = { value: 9 }): StandbySendDeps {
   }
 }
 
-const run = (key: string, profileId: string, deps: StandbySendDeps) => executeStandbySend(key, profileId, deps, enT)
+const assistant = { panel: 'primary', profileId: 'assistant' } as const
+const run = (coordinate: Parameters<typeof executeStandbySend>[0], deps: StandbySendDeps) => executeStandbySend(coordinate, deps, enT)
 
 describe('standby-model', () => {
   afterEach(() => resetStandbyDrafts())
@@ -98,8 +100,8 @@ describe('standby-model', () => {
     const deps = makeDeps(log)
     deps.create = async (init) => { log.creates.push(init); await gate.promise; return { id: 9, profileId: 'assistant' } as ConversationSummary }
     updateStandbyDraft(key, { text: 'hello' })
-    const first = run(key, 'assistant', deps)
-    assert.equal(await run(key, 'assistant', deps), 'busy')
+    const first = run(assistant, deps)
+    assert.equal(await run(assistant, deps), 'busy')
     gate.resolve()
     await first
     assert.deepEqual([log.creates.length, log.submits.length], [1, 1])
@@ -108,7 +110,7 @@ describe('standby-model', () => {
     const log2 = makeLog()
     const { draft } = admitStandbyFiles(getStandbyDraft(key), [makeFile('a.txt'), makeFile('b.txt')], enT)
     updateStandbyDraft(key, { ...draft, text: '带附件', thinkingLevel: 'high', model: 'faux/glm-4.6' })
-    assert.equal(await run(key, 'assistant', makeDeps(log2)), 'sent')
+    assert.equal(await run(assistant, makeDeps(log2)), 'sent')
     assert.equal(log2.creates.length, 1)
     assert.deepEqual(log2.patches, [{ id: 9, thinkingLevel: 'high' }])
     assert.deepEqual(log2.uploads.map((u) => u.name), ['a.txt', 'b.txt'])
@@ -123,26 +125,26 @@ describe('standby-model', () => {
     // Defaults (no patch / no env / no attachments) & background vs still-viewing
     const defLog = makeLog()
     updateStandbyDraft(key, { text: '默认配置' })
-    await run(key, 'assistant', makeDeps(defLog))
+    await run(assistant, makeDeps(defLog))
     assert.deepEqual(defLog.creates, [{ profileId: 'assistant', nodeId: 'local' }])
     assert.deepEqual([defLog.patches.length, defLog.submits[0]!.payload.attachments], [0, undefined])
 
     const awayLog = makeLog()
     awayLog.viewing = false
     updateStandbyDraft(key, { text: '后台完成' })
-    await run(key, 'assistant', makeDeps(awayLog))
+    await run(assistant, makeDeps(awayLog))
     assert.deepEqual([awayLog.navigations, awayLog.backgroundNotices], [[], [9]])
 
     const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
     const hereLog = makeLog()
     updateStandbyDraft(splitKey, { text: '仍在查看' })
-    await run(splitKey, 'assistant', makeDeps(hereLog))
+    await run({ ...assistant, panel: 'split' }, makeDeps(hereLog))
     assert.deepEqual([hereLog.navigations, hereLog.backgroundNotices], [[9], []])
 
     // nextTurnModel / nextTurnThinkingLevel forwarded only on submit
     const ovLog = makeLog()
     updateStandbyDraft(key, { text: '单轮覆盖首发', model: 'faux/glm-4.6', thinkingLevel: 'low', nextTurnModel: 'anthropic/claude-opus-4-6', nextTurnThinkingLevel: 'max' })
-    assert.equal(await run(key, 'assistant', makeDeps(ovLog)), 'sent')
+    assert.equal(await run(assistant, makeDeps(ovLog)), 'sent')
     assert.deepEqual(ovLog.creates, [{ profileId: 'assistant', model: 'faux/glm-4.6', nodeId: 'local' }])
     assert.deepEqual(ovLog.patches, [{ id: 9, thinkingLevel: 'low' }])
     assert.deepEqual(ovLog.submits, [{ id: 9, payload: { text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' } as DepLog['submits'][number]['payload'] }])
@@ -155,9 +157,9 @@ describe('standby-model', () => {
     const cLog = makeLog()
     cLog.failures.create = new Error('boom')
     updateStandbyDraft(key, { text: '第一条' })
-    assert.equal(await run(key, 'assistant', makeDeps(cLog)), 'failed')
+    assert.equal(await run(assistant, makeDeps(cLog)), 'failed')
     assert.deepEqual([cLog.errors[0]?.conversationId, getStandbyDraft(key).text, getStandbyDraft(key).conversationId, getStandbyDraft(key).sending], [undefined, '第一条', undefined, false])
-    assert.equal(await run(key, 'assistant', makeDeps(cLog)), 'sent')
+    assert.equal(await run(assistant, makeDeps(cLog)), 'sent')
     assert.equal(cLog.creates.length, 2)
 
     // Submit failure + thinkingLevelSynced: reuses conversation id and skips redundant patch on retry
@@ -166,11 +168,11 @@ describe('standby-model', () => {
     const submitDeps = { ...makeDeps(sLog), onCreated: (profileId: string) => createdProfiles.push(profileId) }
     sLog.failures.submit = new Error('submit boom')
     updateStandbyDraft(key, { text: '带思考档位', model: 'faux/glm-4.6', thinkingLevel: 'high' })
-    assert.equal(await run(key, 'assistant', submitDeps), 'failed')
+    assert.equal(await run(assistant, submitDeps), 'failed')
     assert.deepEqual(createdProfiles, ['assistant'])
     assert.deepEqual([getStandbyDraft(key).conversationId, getStandbyDraft(key).thinkingLevelSynced, sLog.patches.length], [9, true, 1])
     assert.notEqual(getStandbyDraft(key).error, null)
-    assert.equal(await run(key, 'assistant', submitDeps), 'sent')
+    assert.equal(await run(assistant, submitDeps), 'sent')
     assert.deepEqual(createdProfiles, ['assistant'])
     assert.deepEqual([sLog.creates.length, sLog.patches.length, sLog.submits.length], [1, 1, 2])
 
@@ -179,20 +181,20 @@ describe('standby-model', () => {
     uLog.failures.uploadNames = ['b.txt']
     const { draft } = admitStandbyFiles(getStandbyDraft(key), [makeFile('a.txt'), makeFile('b.txt')], enT)
     updateStandbyDraft(key, { ...draft, text: '部分上传失败' })
-    assert.equal(await run(key, 'assistant', makeDeps(uLog)), 'failed')
+    assert.equal(await run(assistant, makeDeps(uLog)), 'failed')
     assert.deepEqual([getStandbyDraft(key).conversationId, getStandbyDraft(key).localFiles.map((f) => f.name), getStandbyDraft(key).uploaded.map((u) => u.name)], [9, ['b.txt'], ['a.txt']])
     uLog.failures.uploadNames = undefined
-    assert.equal(await run(key, 'assistant', makeDeps(uLog)), 'sent')
+    assert.equal(await run(assistant, makeDeps(uLog)), 'sent')
     assert.deepEqual([uLog.uploads.map((u) => u.name), uLog.submits.length, uLog.submits[0]!.payload.attachments], [['a.txt', 'b.txt'], 1, ['art-1', 'art-2']])
 
     // Preflight blocks before create when catalog is known and unconfigured; nextTurnModel satisfies preflight
     const pLog = makeLog()
     updateStandbyDraft(key, { text: '未配默认模型首发' })
-    assert.equal(await executeStandbySend(key, 'assistant', makeDeps(pLog), enT, undefined, { known: true }), 'failed')
+    assert.equal(await executeStandbySend(assistant, makeDeps(pLog), enT, undefined, { known: true }), 'failed')
     assert.deepEqual([pLog.creates.length, getStandbyDraft(key).conversationId, pLog.errors.length], [0, undefined, 1])
     assert.ok(getStandbyDraft(key).error !== null)
     updateStandbyDraft(key, { nextTurnModel: 'faux/glm-4.6' })
-    assert.equal(await executeStandbySend(key, 'assistant', makeDeps(pLog), enT, undefined, { known: true }), 'sent')
+    assert.equal(await executeStandbySend(assistant, makeDeps(pLog), enT, undefined, { known: true }), 'sent')
     assert.deepEqual([pLog.creates.length, pLog.submits.length], [1, 1])
 
     // Epoch voiding during create and during upload
@@ -201,7 +203,7 @@ describe('standby-model', () => {
     const evDeps = { ...makeDeps(evLog), onCreated: () => assert.fail('stale creation must not be recorded') }
     evDeps.create = async (init) => { evLog.creates.push(init); await cGate.promise; return { id: 9, profileId: 'assistant' } as ConversationSummary }
     updateStandbyDraft(key, { text: '会被释放的草稿' })
-    const tCreate = run(key, 'assistant', evDeps)
+    const tCreate = run(assistant, evDeps)
     resetStandbyDrafts()
     cGate.resolve()
     assert.equal(await tCreate, 'stale')
@@ -221,7 +223,7 @@ describe('standby-model', () => {
     }
     const { draft: uDraft } = admitStandbyFiles(getStandbyDraft(key), [makeFile('wait.txt')], enT)
     updateStandbyDraft(key, { ...uDraft, text: '上传中释放' })
-    const tUpload = run(key, 'assistant', uvDeps)
+    const tUpload = run(assistant, uvDeps)
     await uStarted.promise
     resetStandbyDrafts()
     uGate.resolve()
@@ -329,7 +331,7 @@ describe('standby-model', () => {
     updateStandbyDraft(pKey, { text: 'plan first turn' })
     assert.deepEqual(standbyDirtyDraftKeys(), [pKey])
     const mLog = makeLog()
-    assert.equal(await run(pKey, 'assistant', makeDeps(mLog)), 'sent')
+    assert.equal(await run(assistant, makeDeps(mLog)), 'sent')
     assert.deepEqual(mLog.submits[0]?.payload.meta, { 'builtin:plan': { mode: 'planning' } })
     assert.equal(getStandbyDraft(pKey).inputMeta, undefined)
 
@@ -403,12 +405,12 @@ describe('standby-model', () => {
     assert.deepEqual([getStandbyDraft(keyB).references, getStandbyDraft(keyA).references], [[overviewRef], []])
 
     const log1 = makeLog()
-    assert.equal(await run(keyB, 'coder', makeDeps(log1)), 'sent')
+    assert.equal(await run({ panel: 'split', profileId: 'coder' }, makeDeps(log1)), 'sent')
     assert.deepEqual([log1.submits[0]?.payload.text, log1.submits[0]?.payload.references, getStandbyDraft(keyB).references], ['', [overviewRef], []])
 
     updateStandbyDraft(keyA, { text: '/skill:notes-tidy 请汇总重点', references: [overviewRef, linkedRef] })
     const log2 = makeLog()
-    assert.equal(await run(keyA, 'notes', makeDeps(log2)), 'sent')
+    assert.equal(await run({ panel: 'split', profileId: 'notes' }, makeDeps(log2)), 'sent')
     assert.deepEqual([log2.submits[0]?.payload.text, log2.submits[0]?.payload.references], ['/skill:notes-tidy 请汇总重点', [overviewRef, linkedRef]])
   })
 

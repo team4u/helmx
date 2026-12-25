@@ -13,7 +13,7 @@ import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import { createPluginClientContext, PluginClientContext, useConversation, useConversations } from '@helmx/plugin-client'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
-import { getStandbyDraft, getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { COMPOSER_DRAFT_KEY, getStandbyDraft, getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -148,6 +148,32 @@ test('openConversationInSplit 与 openTarget：右舞台标签组联动、宽/�
   })
   assert.deepEqual(mobIdleCalls, [{ target: 'screen:builtin:changes/inspector?conv=1' }])
   assert.deepEqual(mobActiveCalls, [{ target: 'screen:builtin:changes/inspector?conv=2', split: true }])
+})
+
+test('openAgentStandby scopes plugin prefill, resolves duplicate split to primary and honors the narrow-screen panel', () => {
+  const target = { kind: 'agent' as const, profileId: 'coder', cwd: '/base', draftScope: { pluginId: 'team', id: 'a' } }
+  const b = { ...target, draftScope: { pluginId: 'team', id: 'b' } }
+  const store = makeTestStore({ primaryTarget: target, rightTarget: null })
+  const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', undefined)
+  const primaryKey = standbyDraftKey({ panel: 'primary', ...target })
+  const reference = { provider: 'docs', id: 'guide', label: 'Guide' }
+  store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(primaryKey) },
+    { text: 'saved', references: [reference], updatedAt: 1 }, { tier: 'session' })
+  withMatchMedia(false, () => {
+    ctx.openAgentStandby('coder', { ...target, split: true, appendText: 'alpha' })
+    ctx.openAgentStandby('coder', { ...b, split: true, appendText: 'beta' })
+  })
+  assert.deepEqual(store.getRightTarget(), b)
+  assert.equal(getStandbyDraft(primaryKey).text, 'saved\nalpha')
+  assert.deepEqual(getStandbyDraft(primaryKey).references, [reference])
+  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', ...target })).text, '')
+  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'split', ...b })).text, 'beta')
+  const narrow = makeTestStore({ rightTarget: null })
+  withMatchMedia(true, () => createPluginClientHostPort(narrow).openAgentStandby('coder', { ...b, split: true, appendText: 'mobile' }))
+  assert.deepEqual(narrow.getPrimaryTarget(), b)
+  assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...b })).text, 'mobile')
+  assert.deepEqual(getStandbyFocusRequest()?.draftScope, b.draftScope)
+  assert.throws(() => ctx.openAgentStandby('coder', { draftScope: { pluginId: '__proto__', id: 'x' } }), /draftScope/)
 })
 
 test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTarget、在途保护与 nodeId/cwd 环境坐标绑定', () => {

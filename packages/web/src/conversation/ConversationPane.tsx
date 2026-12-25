@@ -13,6 +13,7 @@ import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
+import { conversationDraftProviders, conversationNewTopicTarget } from './agent-standby/conversation-draft-scope.js'
 import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
 import type { ComposerPrefill } from './composer-send.js'
@@ -129,13 +130,32 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
     })
   }, [])
 
-  // `/new` and the top bar menu's "New topic" share the commit of the tab bar `+` / Mod+Shift+O: this
-  // conversation's role on its default environment (its node and cwd stay with it), in the same panel.
-  const startNewThread = useStableCallback((): void => {
-    if (conversation === undefined) return
+  // Prefetch so the menu and /new normally keep the user gesture for mobile focus.
+  const sidebarItems = useHelmxSelector((s) => s.groupedUi.sidebarItems)
+  useEffect(() => {
+    if (!staged || !externalStore) return
+    for (const { pluginId, doc } of conversationDraftProviders(externalStore)) {
+      void externalStore.actions.ensurePluginDoc(pluginId, doc)
+    }
+  }, [externalStore, sidebarItems, staged])
+
+  const startNewThread = useStableCallback(async () => {
+    if (!conversation || !externalStore) return
+    const providers = conversationDraftProviders(externalStore)
+    const missing = providers.filter(({ pluginId, doc }) => !externalStore.hasPluginDoc(`${pluginId}/${doc}`))
+    if (missing.length > 0) {
+      const nav = externalStore.getNavSlice()
+      await Promise.all(missing.map(({ pluginId, doc }) => externalStore.actions.ensurePluginDoc(pluginId, doc)))
+      if (nav !== externalStore.getNavSlice()) return
+      if (missing.some(({ pluginId, doc }) => !externalStore.hasPluginDoc(`${pluginId}/${doc}`))) {
+        pushNotice({ type: 'notification', level: 'error', title: t('shell.assets.pluginStateLoadFailed') })
+        return
+      }
+    }
     openNewTopic({
-      target: { kind: 'agent', profileId: conversation.profileId }, panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
-      getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage(),
+      target: conversationNewTopicTarget(conversation, providers, externalStore.getPluginDoc),
+      panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
+      getWorkspaceTabs: externalStore.getWorkspaceTabs, getRightStage: externalStore.getRightStage,
     })
   })
 

@@ -566,7 +566,15 @@ export interface ComposerStatusSlotProps {
   profileId?: string
 }
 
+/** Identifies a plugin-owned draft independently of its role and execution environment. */
+export interface DraftScope {
+  pluginId: string
+  id: string
+}
+
 export interface ComposerToolbarSlotProps {
+  draftScope?: DraftScope
+  setDraftScope?: (scope: DraftScope | undefined, environment?: { nodeId?: string; cwd?: string }) => void
   conversation?: ConversationSummary
   composer?: ComposerController
   effectiveModel?: string
@@ -630,6 +638,7 @@ export interface PluginNotifyOptions {
 }
 
 export interface OpenAgentStandbyOptions {
+  draftScope?: DraftScope
   split?: boolean
   references?: ReadonlyArray<ContextReference>
   appendText?: string

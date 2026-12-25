@@ -190,7 +190,7 @@ export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: '
     const pane = (t: ResolvedTarget | null, isSplit: boolean) =>
       t?.kind === 'agent'
         ? e('div', { className: isSplit ? 'helmx-right-pane' : undefined, 'data-helmx-panel': isSplit ? 'split' : 'primary' },
-          e(AgentStandbyPane, { key: standbyDraftKey({ panel: isSplit ? 'split' : 'primary', ...t }), profileId: t.profileId, nodeId: t.nodeId, cwd: t.cwd, ...(isSplit ? { isSplit: true } : {}) }))
+          e(AgentStandbyPane, { key: standbyDraftKey({ panel: isSplit ? 'split' : 'primary', ...t }), ...t, ...(isSplit ? { isSplit: true } : {}) }))
         : null
     return e('div', { className: 'helmx-shell' }, pane(primary, false), pane(right, true))
   }

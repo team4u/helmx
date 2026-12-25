@@ -391,7 +391,7 @@ export class StoreWorkspaceTabsController {
 
     let replaceTarget = target.kind === 'group' || intent.replaceTarget?.kind === 'group' ? undefined : intent.replaceTarget
     let mode = target.kind === 'group' ? 'pinned' as const : intent.mode
-    if (!replaceTarget && primaryChanged && prevPrimary.kind === 'agent' && target.kind === 'conversation') {
+    if (!replaceTarget && primaryChanged && prevPrimary.kind === 'agent' && !prevPrimary.draftScope && target.kind === 'conversation') {
       const matched = catalog.conversations.find((c) => c.id === target.conversationId)
       if (!this.knownConvIdsBeforeStandby?.has(target.conversationId) && (!matched || matched.profileId === prevPrimary.profileId)) {
         replaceTarget = prevPrimary
@@ -745,8 +745,8 @@ export class StoreWorkspaceTabsController {
   private collectDirtyStandbyTabKeys(state: WorkspaceTabsControllerState, extraTarget?: ResolvedTarget): ReadonlySet<string> {
     const dirty = new Set<string>()
     const check = (t: ResolvedTarget | null | undefined): void => {
-      if (t?.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ panel: 'primary', profileId: t.profileId, nodeId: t.nodeId, cwd: t.cwd }))) {
-        dirty.add(`agent:${t.profileId}`)
+      if (t?.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ panel: 'primary', ...t }))) {
+        dirty.add(this.tabKeyOf(t))
       }
     }
     for (const tab of state.strip.tabs) if (tab.key.startsWith('agent:')) check(resolveWorkspaceTabTarget(state, tab.key))
