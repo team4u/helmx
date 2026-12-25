@@ -1,4 +1,4 @@
-/** Pure helpers for StandardCodeBlock: two-state fold (preview / expanded), download filename, and diff/touched-file links. */
+/** Helpers for StandardCodeBlock: two-state fold (preview / expanded), download filename, and diff/touched-file links. */
 import { resolveHighlightLanguage } from '@helmx/ui'
 import { isDiffLanguage, splitCodeLines } from './syntax-code-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
@@ -92,4 +92,13 @@ export function resolveCodeBlockChangeLink(code: string, language: string, touch
   if (!candidate || (!candidate.includes('/') && !candidate.includes('.'))) return null
   const matched = touchedFiles.find((f) => pathsMatch(f.path, candidate))
   return matched !== undefined ? { path: matched.path, displayPath: matched.displayPath, touchedFile: matched } : null
+}
+
+export function downloadText(filename: string, text: string, type: 'text/plain' | 'text/csv'): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }))
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename, rel: 'noopener' })
+  a.style.display = 'none'
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

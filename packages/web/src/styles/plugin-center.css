@@ -2,12 +2,11 @@
 @media (hover: hover) { .helmx-select-card.plugin-card.is-disabled:hover { opacity: 0.9; } }
 .plugin-card-version { font-size: 10.5px; font-weight: 400; color: var(--fg-muted); font-family: var(--font-mono, monospace); }
 .plugin-card-actions { margin-left: auto; flex-wrap: nowrap; }
-.plugin-card-open-btn, .plugin-card-split-btn, .plugin-card-update-btn { color: var(--fg-muted); }
+.plugin-card-open-btn, .plugin-card-update-btn { color: var(--fg-muted); }
 .plugin-card-switch-wrap { display: inline-flex; align-items: center; }
 .plugin-card-error-summary { margin-top: 3px; }
 .plugin-dialog-desc { margin-top: 6px; font-size: 12.5px; line-height: 1.55; color: var(--fg-muted); text-align: left; word-break: break-word; }
-.plugin-dialog-failed-note, .plugin-inuse-actions { margin-top: 4px; }
-.plugin-dialog-failed-note .mono { font-size: 11px; color: var(--err); word-break: break-all; }
+.plugin-inuse-actions { margin-top: 4px; }
 .plugin-diagnostic-body, .plugin-inuse-body { gap: 5px; }
 .plugin-diagnostic-title { font-weight: 600; font-size: 12.5px; }
 .plugin-diagnostic-message { line-height: 1.45; }
@@ -18,7 +17,6 @@
 .plugin-dialog-capabilities { gap: 10px; }
 .plugin-capability-group { gap: 6px; }
 .plugin-capability-group-header { gap: 5px; color: var(--fg-muted); }
-@media (max-width: 860px) { .plugin-dialog-split-btn, .plugin-card-split-btn { display: none !important; } }
 .plugin-source-hint { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
 .plugin-source-hint.is-unknown { color: var(--warn); }
 .plugin-install-security { font-size: 12px; line-height: 1.5; }

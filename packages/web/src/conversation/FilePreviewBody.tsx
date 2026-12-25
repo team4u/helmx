@@ -1,10 +1,11 @@
 import { useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
-import { Callout, ZoomPanStage, type ZoomPanStageProps } from '@helmx/ui'
+import { Callout, type ZoomPanStageProps } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
 import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
 import { CodeBlockView, MarkdownView } from './MarkdownView.js'
-import { useImageNaturalSize, type FilePreviewTextState } from './preview-blob-hooks.js'
+import { ImagePreviewStage } from './ImageLightboxModal.js'
+import type { FilePreviewTextState } from './preview-blob-hooks.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 
 type ImageControls = Pick<ZoomPanStageProps, 'scale' | 'offset' | 'onScaleChange' | 'onOffsetChange'>
@@ -24,26 +25,6 @@ export function isCodePreviewActive(opts: {
 }): boolean {
   if (opts.mime.startsWith('image/') || opts.mime.startsWith('audio/') || opts.mime.startsWith('video/') || opts.mime === 'application/pdf') return false
   return opts.isTextLike && opts.textState !== 'binary' && opts.textState !== 'exceeded' && !(opts.markdown && opts.view === 'rich' && opts.text !== null)
-}
-
-function ImagePreviewStage({ blobUrl, name, mime, imageControls }: { imageControls?: ImageControls; blobUrl: string; name: string; mime: string }): ReactNode {
-  const { t } = useWebLocale()
-  const { imgRef, naturalSize, onImageLoad } = useImageNaturalSize(blobUrl)
-  return (
-    <ZoomPanStage
-      className="preview-modal-image-stage"
-      {...imageControls}
-      intrinsicSize={naturalSize}
-      allowUpscale={mime === 'image/svg+xml'}
-      doubleTapToggleZoom
-      showControls
-      enableKeyboardShortcuts
-      resetKey={blobUrl}
-      controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('common.reset') }}
-    >
-      <img ref={imgRef} src={blobUrl} alt={name} className="preview-modal-image" draggable={false} onLoad={onImageLoad} />
-    </ZoomPanStage>
-  )
 }
 
 export function FilePreviewBody({
@@ -68,7 +49,7 @@ export function FilePreviewBody({
     target?.scrollIntoView?.({ block: 'center' })
   }, [textReady, active, showCodeView, highlightLines?.start, highlightLines?.end, view])
 
-  if (isImage) return <ImagePreviewStage imageControls={imageControls} blobUrl={blobUrl} name={name} mime={mime} />
+  if (isImage) return <ImagePreviewStage controls={imageControls} src={blobUrl} alt={name} allowUpscale={mime === 'image/svg+xml'} />
   // eslint-disable-next-line jsx-a11y/media-has-caption
   if (isAudio) return <audio controls src={blobUrl} className="preview-modal-audio" />
   if (isVideo) return <video controls src={blobUrl} className="preview-modal-video" />

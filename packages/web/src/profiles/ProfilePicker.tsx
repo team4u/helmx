@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import {
   Dialog, DialogTitle, DialogTrigger, EmptyState, HelmxIcon, Kbd, MobileSheet, Popover, PopoverContent,
-  PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, scrollListItemIntoView, useListHoverGuard,
+  PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -13,7 +13,6 @@ import {
   formatStandbyProfileMeta,
   initialStandbyProfileActiveIndex,
   isCoarseTouchViewport,
-  stepStandbyProfileIndex,
   type StandbyProfileOption,
 } from '../conversation/conversation-stores.js'
 
@@ -55,34 +54,22 @@ export function ProfilePicker({
 }: ProfilePickerProps & { sheet?: boolean }) {
   const { t } = useWebLocale()
   const [query, setQuery] = useState('')
-  const [activeIndex, setActiveIndex] = useState(-1)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const flagsRef = useRef({ outside: false, picked: false })
 
   const filtered = useMemo(() => (open ? filterStandbyProfileOptions(options, query) : []), [open, options, query])
-  const filteredKeys = useMemo(() => filtered.map((o) => o.profileId).join('\0'), [filtered])
-  const latestFilteredRef = useRef(filtered)
-  latestFilteredRef.current = filtered
-  const skipNextScrollRef = useRef(false)
-  const hoverGuard = useListHoverGuard()
-
+  const nav = useListKeyboardNav({
+    count: filtered.length,
+    enabled: open,
+    initialIndex: initialStandbyProfileActiveIndex(filtered, profileId, query),
+    resetKey: JSON.stringify([open, query, profileId, filtered.map(option => option.profileId)]),
+    scrollContainerRef: listRef,
+  })
   useEffect(() => {
     setQuery('')
-    skipNextScrollRef.current = false
     if (open) flagsRef.current = { outside: false, picked: false }
-    else hoverGuard.unlock()
-  }, [open, hoverGuard])
-  useEffect(() => {
-    skipNextScrollRef.current = false
-    hoverGuard.unlock()
-    setActiveIndex(open ? initialStandbyProfileActiveIndex(latestFilteredRef.current, profileId, query) : -1)
-  }, [open, query, filteredKeys, profileId, hoverGuard])
-  useEffect(() => {
-    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
-    if (open && activeIndex >= 0) scrollListItemIntoView(itemRefs.current[activeIndex], listRef.current)
-  }, [open, activeIndex])
+  }, [open])
 
   const handlePick = (nextId: string): void => {
     flagsRef.current.picked = true
@@ -91,34 +78,15 @@ export function ProfilePicker({
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (isImeComposing(e)) return
-    const lockHoverForKeyboard = (): void => {
-      hoverGuard.lock((target) => {
-        if (!(target instanceof Node)) return
-        const len = latestFilteredRef.current.length
-        for (let i = 0; i < len; i += 1) {
-          const el = itemRefs.current[i]
-          if (el !== null && el !== undefined && el.isConnected && el.contains(target)) {
-            skipNextScrollRef.current = true
-            setActiveIndex(i)
-            return
-          }
-        }
-      })
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
-      skipNextScrollRef.current = false
-      lockHoverForKeyboard()
-      setActiveIndex((p) => stepStandbyProfileIndex(p, filtered.length, e.key === 'ArrowDown' ? 1 : -1))
-    } else if ((e.key === 'Home' || e.key === 'End') && filtered.length > 0 && document.activeElement !== searchInputRef.current) {
-      e.preventDefault()
-      skipNextScrollRef.current = false
-      lockHoverForKeyboard()
-      setActiveIndex(e.key === 'Home' ? 0 : filtered.length - 1)
-    } else if (e.key === 'Enter') {
-      const chosen = filtered[activeIndex] ?? (filtered.length === 1 ? filtered[0] : undefined)
+    if (e.key === 'Enter') {
+      const chosen = filtered[nav.activeIndex] ?? (filtered.length === 1 ? filtered[0] : undefined)
       if (chosen) { e.preventDefault(); e.stopPropagation(); handlePick(chosen.profileId) }
+      return
     }
+    if ((e.key === 'Home' || e.key === 'End') && document.activeElement === searchInputRef.current) return
+    // The picker accepts modified arrows too, even when there are no matches.
+    if (!filtered.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) e.preventDefault()
+    nav.onKeyDown({ key: e.key, preventDefault: () => e.preventDefault() })
   }
 
   const onCloseAutoFocus = (event: Event) => {
@@ -146,21 +114,17 @@ export function ProfilePicker({
             return (
               <PopoverItem
                 key={opt.profileId}
-                ref={(node) => { itemRefs.current[idx] = node }}
+                ref={nav.getItemRef(idx)}
                 role="option"
                 aria-selected={selected}
-                active={idx === activeIndex}
+                active={idx === nav.activeIndex}
                 selected={selected}
                 data-profile-id={opt.profileId}
                 className="agent-standby-profile-item"
                 meta={meta !== '' ? <span title={meta}>{meta}</span> : undefined}
                 trailing={selected ? <HelmxIcon name="check" size={13} className="agent-standby-profile-item-check" /> : undefined}
-                onMouseEnter={(e) => {
-                  if (!hoverGuard.allowHover(e)) return
-                  skipNextScrollRef.current = true
-                  setActiveIndex(idx)
-                }}
-                onFocus={() => setActiveIndex(idx)}
+                onMouseEnter={event => nav.hoverIndex(idx, event)}
+                onFocus={() => nav.setActiveIndex(idx)}
                 onClick={() => handlePick(opt.profileId)}
               >
                 <span className="agent-standby-profile-item-head">

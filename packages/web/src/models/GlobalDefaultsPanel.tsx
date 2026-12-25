@@ -65,9 +65,8 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
     const wasClean = snap(draftRef.current) === syncedSnapRef.current
     syncedSnapRef.current = nextSnap
     if (!wasClean) return
-    const gen = ++syncGenRef.current
+    syncGenRef.current += 1
     setDraft(toDraft(defaultModelInfo))
-    return () => { syncGenRef.current = Math.max(syncGenRef.current, gen) }
   }, [defaultModelInfo])
 
   const patch = (next: Partial<DefaultsDraft>) => setDraft((p) => ({ ...p, ...next }))

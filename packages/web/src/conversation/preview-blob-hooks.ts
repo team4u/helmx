@@ -466,15 +466,26 @@ export const useOpenWorkspaceFile = (): ((req: OpenWorkspaceFileRequest) => Prom
 
 // ── Artifact & Workspace Preview Controllers ──────────────────────────────────
 
+function usePreviewContent(state: FilePreviewLoadState, name: string | undefined, mime: string, resetKey: string, workspace?: { startLine?: number }) {
+  const initialView = workspace?.startLine === undefined ? 'rich' : 'source'
+  const key = workspace ? `${resetKey}:${workspace.startLine ?? ''}` : resetKey
+  const [mode, setMode] = useState<{ key: string; view: 'rich' | 'source' }>({ key, view: initialView })
+  // Workspace line jumps reset the view. Artifacts remember the most recently chosen view by ID.
+  if (workspace && mode.key !== key) setMode({ key, view: initialView })
+  const view = mode.key === key ? mode.view : initialView
+  const setView = useStableCallback((view: 'rich' | 'source') => setMode({ key, view }))
+  const modalBodyRef = useRef<HTMLDivElement | null>(null)
+  const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
+  const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, { name }, mime, workspace ? resetKey : undefined)
+  const { isTextLike, markdown, language } = deriveFilePreviewKind(name, mime)
+  const outline = useMarkdownOutlineSync({ markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey })
+  return { view, setView, text, textState, isTextLike, markdown, language, mime, modalBodyRef, markdownPreviewRef, ...outline }
+}
+
 export function useArtifactPreview({ artifactId, conversationId }: { artifactId: string; conversationId?: number }) {
   const convArtifacts = useConversationArtifacts(conversationId)
   const { loadConversationArtifacts } = useStoreActions()
   const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }))
-  const [viewState, setViewState] = useState<{ id: string; view: 'rich' | 'source' }>({ id: artifactId, view: 'rich' })
-  const view = viewState.id === artifactId ? viewState.view : 'rich'
-  const setView = useStableCallback((view: 'rich' | 'source') => setViewState({ id: artifactId, view }))
-  const modalBodyRef = useRef<HTMLDivElement | null>(null)
-  const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
 
   const loadArtifactsRef = useRef(loadConversationArtifacts); loadArtifactsRef.current = loadConversationArtifacts
@@ -487,20 +498,12 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
     [convArtifacts, conversationId, artifactId],
   )
   const mime = state.phase === 'loaded' ? state.blob.type || meta?.mimeType || '' : (meta?.mimeType ?? '')
-  const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, meta, mime)
+  const content = usePreviewContent(state, meta?.name, mime, artifactId)
   const name = meta?.name ?? artifactId
-  const { isTextLike, markdown, language } = deriveFilePreviewKind(meta?.name, mime)
-  const { markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading } = useMarkdownOutlineSync({
-    markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey: artifactId,
-  })
-
   const download = useCallback(() => artifactsApi.downloadToBrowser(artifactId, name), [artifactId, name])
 
   const retry = useCallback((): void => { void revalidate() }, [revalidate])
-  return {
-    state, refreshing, retry, meta, name, mime, view, setView, text, textState, isTextLike, markdown, language,
-    markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading, modalBodyRef, markdownPreviewRef, download,
-  }
+  return { state, refreshing, retry, meta, name, ...content, download }
 }
 
 export function useWorkspaceFilePreview({
@@ -517,14 +520,6 @@ export function useWorkspaceFilePreview({
     consumeWorkspaceFilePrefetch(openFilePreview, workspaceFileRequestKey({ conversationId, path })) ??
     conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }),
   )
-  const initialView = startLine !== undefined ? 'source' : 'rich'
-  const viewKey = `${resetKey}:${startLine ?? ''}`
-  const [viewState, setViewState] = useState<{ key: string; view: 'rich' | 'source' }>({ key: viewKey, view: initialView })
-  if (viewState.key !== viewKey) setViewState({ key: viewKey, view: initialView })
-  const view = viewState.key === viewKey ? viewState.view : initialView
-  const setView = useStableCallback((next: 'rich' | 'source') => setViewState({ key: viewKey, view: next }))
-  const modalBodyRef = useRef<HTMLDivElement | null>(null)
-  const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const keepAliveBoundary = useKeepAliveBoundary()
   const windowMode = useRef<ModalWindowMode>('modal')
   const previousVisibility = useRef({ active: isActive, key: resetKey })
@@ -601,12 +596,7 @@ export function useWorkspaceFilePreview({
   const sepIdx = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
   const fileName = sepIdx === -1 ? basePath : basePath.slice(sepIdx + 1)
   const workspaceBaseDir = sepIdx > 0 ? basePath.slice(0, sepIdx) : sepIdx === 0 ? basePath[0] : undefined
-  const mime = state.phase === 'loaded' ? state.blob.type : ''
-  const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, { name: fileName }, mime, resetKey)
-  const { isTextLike, markdown, language } = deriveFilePreviewKind(fileName, mime)
-  const { markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading } = useMarkdownOutlineSync({
-    markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey,
-  })
+  const content = usePreviewContent(state, fileName, activeMeta?.blob.type ?? '', resetKey, { startLine })
   const highlightLines = useMemo<CodeLineRange | undefined>(
     () => (startLine !== undefined ? { start: startLine, ...(endLine !== undefined ? { end: endLine } : {}) } : undefined),
     [startLine, endLine],
@@ -615,8 +605,7 @@ export function useWorkspaceFilePreview({
 
   return {
     state, refreshing, watchError, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
-    view, setView, fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, mime, text, textState,
-    isTextLike, markdown, language, markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading,
-    highlightLines, modalBodyRef, markdownPreviewRef, handleWindowModeChange, handleManualRefresh, download,
+    ...content, fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, highlightLines,
+    handleWindowModeChange, handleManualRefresh, download,
   }
 }

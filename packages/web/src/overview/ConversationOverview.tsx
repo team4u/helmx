@@ -46,7 +46,7 @@ import {
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket, type OverviewCardGroup,
-  type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy, type OverviewSourceFilter,
+  type OverviewFilterParamKey, type OverviewFilterState, type OverviewGroupBy,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps { isSplit?: boolean }
@@ -526,7 +526,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     }
     return list
   }, [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, tracking, partitionAutomatedCards, activeCollapsedKeys])
-  const renderedCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items), [sections])
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
@@ -560,7 +559,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
   }, [clearAllFilters])
   const bucketCounts = useMemo(() => ({ ...overviewBucketCounts(cards, filters), archived: archivePage.matching.length }), [cards, filters, archivePage.matching])
   const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
-  const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
+  const renderedRoots = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items.map(card => card.root)), [sections])
   const batchRoots = useMemo(() => isArchivedView
     ? sections.flatMap(section => section.collapsed ? [] : section.rows.map(row => row.root))
     : renderedRoots, [isArchivedView, sections, renderedRoots])
@@ -628,10 +627,20 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 
   // 高级筛选只在能真正改变结果时出现；深链已带入的维度即使当前无效果也保留控件供调整与清除。
   const filterAvailability = useMemo(() => overviewFilterAvailability(allKnownCards, { automatedCount, sourceFilter }), [allKnownCards, automatedCount, sourceFilter])
+  const showSourceFilter = !isArchivedView && filterAvailability.source
+  const selectFilter = (key: 'project' | 'profile' | 'node' | 'source', value: string, options: { value: string; label: string }[]) => (
+    <Select
+      size="sm"
+      className="overview-filter-select"
+      aria-label={t(`shell.overview.${key}FilterLabel`)}
+      value={value}
+      options={options}
+      onChange={event => applyFilterParam({ [key]: event.target.value === (key === 'source' ? 'human' : '') ? undefined : event.target.value })}
+    />
+  )
   const showProjectFilter = filterAvailability.project || projectFilter !== ''
   const showProfileFilter = filterAvailability.profile || profileFilter !== ''
   const showNodeFilter = filterAvailability.node || nodeFilter !== ''
-  const showSourceFilter = !isArchivedView && (filterAvailability.source || sourceFilter !== 'human')
   const showFilterEntry = (!fixedScope && directories.length > 0) || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
@@ -751,43 +760,20 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
                             onChange={(e) => applyFilterParam({ scope: e.target.value || undefined })}
                           />
                         ))}
-                        {showProjectFilter && (
-                          <Select size="sm" className="overview-filter-select" aria-label={t('shell.overview.projectFilterLabel')} value={projectFilter} options={projectSelectOptions} onChange={(e) => applyFilterParam({ project: e.target.value || undefined })} />
-                        )}
-                        {showProfileFilter && (
-                          <Select
-                            size="sm"
-                            className="overview-filter-select"
-                            aria-label={t('shell.overview.profileFilterLabel')}
-                            value={profileFilter}
-                            options={[{ value: '', label: t('shell.overview.profileFilter') }, ...profileOptions.map((o) => ({ value: o.id, label: o.label }))]}
-                            onChange={(e) => applyFilterParam({ profile: e.target.value || undefined })}
-                          />
-                        )}
-                        {showNodeFilter && (
-                          <Select
-                            size="sm"
-                            className="overview-filter-select"
-                            aria-label={t('shell.overview.nodeFilterLabel')}
-                            value={nodeFilter}
-                            options={[{ value: '', label: t('shell.overview.nodeFilter') }, ...nodeOptions.map((id) => ({ value: id, label: id === 'local' ? t('common.localMachine') : id }))]}
-                            onChange={(e) => applyFilterParam({ node: e.target.value || undefined })}
-                          />
-                        )}
-                        {showSourceFilter && (
-                          <Select
-                            size="sm"
-                            className="overview-filter-select"
-                            aria-label={t('shell.overview.sourceFilterLabel')}
-                            value={sourceFilter}
-                            options={[
-                              { value: 'human', label: t('shell.overview.sourceHuman') },
-                              { value: 'automated', label: automatedCount > 0 ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount }) : t('shell.overview.sourceAutomated') },
-                              { value: 'all', label: t('shell.overview.sourceFilter') },
-                            ]}
-                            onChange={(e) => applyFilterParam({ source: e.target.value === 'human' ? undefined : (e.target.value as OverviewSourceFilter) })}
-                          />
-                        )}
+                        {showProjectFilter && selectFilter('project', projectFilter, projectSelectOptions)}
+                        {showProfileFilter && selectFilter('profile', profileFilter, [
+                          { value: '', label: t('shell.overview.profileFilter') },
+                          ...profileOptions.map(({ id, label }) => ({ value: id, label })),
+                        ])}
+                        {showNodeFilter && selectFilter('node', nodeFilter, [
+                          { value: '', label: t('shell.overview.nodeFilter') },
+                          ...nodeOptions.map(id => ({ value: id, label: id === 'local' ? t('common.localMachine') : id })),
+                        ])}
+                        {showSourceFilter && selectFilter('source', sourceFilter, [
+                          { value: 'human', label: t('shell.overview.sourceHuman') },
+                          { value: 'automated', label: automatedCount > 0 ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount }) : t('shell.overview.sourceAutomated') },
+                          { value: 'all', label: t('shell.overview.sourceFilter') },
+                        ])}
                       </div>
                     </PopoverContent>
                   </PopoverPortal>

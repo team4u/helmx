@@ -1,5 +1,6 @@
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { errorText } from '../lib/error-text.js'
 import { conversationsApi } from '../lib/api.js'
 import { batchResultNotice, type BatchResultCounts } from '../lib/batch-result-notice.js'
 
@@ -74,8 +75,9 @@ async function runBatchPatch<T extends BatchPatchTarget>(
   patch: { unread?: boolean; clearError?: boolean; pinned?: boolean },
   checkScope?: (ids: readonly number[]) => string | undefined,
 ): Promise<BatchMutationOutcome> {
-  if (targets.length === 0) return { attempted: 0, fulfilled: 0, rejected: 0, failedIds: [] }
-  const settled: Array<PromiseSettledResult<ConversationSummary>> = new Array(targets.length)
+  if (!targets.length) return { attempted: 0, fulfilled: 0, rejected: 0, failedIds: [] }
+  // Store failures by request index so completion order cannot change the first diagnostic.
+  const failures: Array<{ id: number; reason: unknown }> = []
   let nextIdx = 0
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -86,23 +88,24 @@ async function runBatchPatch<T extends BatchPatchTarget>(
       try {
         const error = checkScope?.([conv.id])
         if (error) throw new Error(error)
-        settled[idx] = { status: 'fulfilled', value: await conversationsApi.patch(conv.id, body) }
-      } catch (reason) { settled[idx] = { status: 'rejected', reason } }
+        await conversationsApi.patch(conv.id, body)
+      } catch (reason) {
+        failures[idx] = { id: conv.id, reason }
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(OVERVIEW_BATCH_PATCH_CONCURRENCY, targets.length) }, worker))
 
-  let fulfilled = 0
-  const failedIds: number[] = []
-  let firstError: string | undefined
-  for (const [index, res] of settled.entries()) {
-    if (res.status === 'fulfilled') fulfilled += 1
-    else {
-      failedIds.push(targets[index]!.id)
-      if (firstError === undefined) firstError = res.reason instanceof Error ? res.reason.message : String(res.reason)
-    }
+  const rejected = failures.filter(Boolean)
+  const failedIds = rejected.map(({ id }) => id)
+  const first = rejected[0]
+  return {
+    attempted: targets.length,
+    fulfilled: targets.length - failedIds.length,
+    rejected: failedIds.length,
+    failedIds,
+    ...(first && { firstError: errorText(first.reason) }),
   }
-  return { attempted: targets.length, fulfilled, rejected: failedIds.length, failedIds, ...(firstError !== undefined ? { firstError } : {}) }
 }
 
 export const markConversationsRead = (

@@ -2,7 +2,7 @@
  * Timeline normalization, helpers, folding, and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
-import { pickDefinedFields, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
+import { pickDefinedFields, isJsonObject, isPlainObject, MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type {
   ContextReference,
   ConversationAttachmentRef,
@@ -201,12 +201,8 @@ const mapToolViewStatus = (s: ToolTrace['status']): 'running' | 'error' | 'done'
 const isFailedMsg = (m: Record<string, unknown>): boolean => typeof m.stopReason === 'string' && FAILED_STOP_REASONS.has(m.stopReason)
 
 export const shouldClampSettledHumanText = (text: string): boolean => text.length > 900 || text.split('\n').length > 14
-export const isStringRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-export function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  if (!isStringRecord(v)) return false
-  const proto = Object.getPrototypeOf(v)
-  return proto === Object.prototype || proto === null
-}
+export const isStringRecord = isJsonObject
+export const isPlainRecord = isPlainObject
 export const isQueuedTimelineItem = (item: TimelineItem): boolean =>
   (item.kind === 'human' || item.kind === 'plugin-card') && item.queuedMode !== undefined
 export const humanItemEntryKind = (item: HumanInputItem): string => (item.fallback ? 'pi.user' : 'helmx.input')
@@ -749,26 +745,33 @@ function supersedeFailed(acc: TurnAcc): void {
   acc.pendingFailedAttempt = undefined
 }
 
-function registerTurnTool(acc: TurnAcc, tool: ToolTrace): void {
-  if (!tool.callId) return
-  const bucket = acc.toolsByCallId.get(tool.callId)
-  if (bucket) bucket.push(tool)
-  else acc.toolsByCallId.set(tool.callId, [tool])
+function appendTurnTool(
+  acc: TurnAcc, key: string, toolName: string, lookupToolView: ToolViewLookup | undefined,
+  opts: Pick<ToolTrace, 'callId' | 'input' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
+): ToolTrace {
+  const { callId, input, startedAt, status = 'unknown', isError = status === 'error' } = opts
+  const tool: ToolTrace = { key, toolName, status, isError }
+  if (callId !== undefined) tool.callId = callId
+  if (input !== undefined) tool.input = input
+  if (startedAt !== undefined) tool.startedAt = startedAt
+  const view = lookupToolView?.(toolName, input)
+  if (view) tool.toolView = view
+  acc.segments.push({ kind: 'tool', key, tool })
+  if (callId) {
+    const bucket = acc.toolsByCallId.get(callId)
+    if (bucket) bucket.push(tool)
+    else acc.toolsByCallId.set(callId, [tool])
+  }
+  return tool
 }
 
-function makeToolTrace(key: string, toolName: string, opts: Partial<Omit<ToolTrace, 'key' | 'toolName' | 'toolView'>> & { lookupToolView?: ToolViewLookup }): ToolTrace {
-  const status: ToolTraceStatus = opts.status ?? 'unknown'
-  const toolView = opts.lookupToolView?.(toolName, opts.input)
-  return {
-    key,
-    toolName,
-    ...(opts.callId !== undefined ? { callId: opts.callId } : {}),
-    ...(opts.input !== undefined ? { input: opts.input } : {}),
-    status,
-    isError: opts.isError ?? status === 'error',
-    ...pickDefinedFields(opts, 'resultText', 'resultTruncation', 'resultEntryId', 'presentationMeta', 'durationMs', 'startedAt', 'endedAt'),
-    ...(toolView !== undefined ? { toolView } : {}),
-  }
+function recordToolDuration(acc: TurnAcc, duration: number | undefined, end?: number, start?: number): void {
+  if (duration === undefined) return
+  acc.toolDurationMs = (acc.toolDurationMs ?? 0) + duration
+  if (duration === 0) return
+  if (end !== undefined) acc.toolIntervals.push([end - duration, end])
+  else if (start !== undefined) acc.toolIntervals.push([start, start + duration])
+  else acc.hasUnanchoredToolDuration = true
 }
 
 function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fallbackPrevKey = 'root'): void {
@@ -861,31 +864,16 @@ function appendExternalToolStep(acc: TurnAcc, step: ExternalTurnToolStep, lookup
   const endedAt = readPositiveTs(step.endedAt)
   const durationMs = readNonNegMs(step.durationMs) ?? (status !== 'running' && startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt ? endedAt - startedAt : undefined)
   const resultText = typeof step.resultText === 'string' && step.resultText !== '' ? step.resultText : undefined
-  const key = `tool:${step.callId}`
-  const tool = makeToolTrace(key, step.toolName, {
-    callId: step.callId,
-    ...(step.input !== undefined ? { input: step.input } : {}),
-    status,
-    isError,
-    ...(resultText !== undefined ? { resultText } : {}),
-    ...(isPlainRecord(step.presentationMeta) ? { presentationMeta: step.presentationMeta } : {}),
-    ...(startedAt !== undefined ? { startedAt } : {}),
-    ...(endedAt !== undefined ? { endedAt } : {}),
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    lookupToolView,
+  const tool = appendTurnTool(acc, `tool:${step.callId}`, step.toolName, lookupToolView, {
+    callId: step.callId, input: step.input, status, isError, startedAt,
   })
-  tool.artifactRef = detectArtifactRef(tool.resultText)
-  acc.segments.push({ kind: 'tool', key, tool })
-  registerTurnTool(acc, tool)
+  if (resultText !== undefined) tool.resultText = resultText
+  if (isPlainRecord(step.presentationMeta)) tool.presentationMeta = step.presentationMeta
+  if (endedAt !== undefined) tool.endedAt = endedAt
+  if (durationMs !== undefined) tool.durationMs = durationMs
+  tool.artifactRef = detectArtifactRef(resultText)
   if (recordTiming) {
-    if (durationMs !== undefined) {
-      acc.toolDurationMs = (acc.toolDurationMs ?? 0) + durationMs
-      if (durationMs > 0) {
-        if (endedAt !== undefined) acc.toolIntervals.push([endedAt - durationMs, endedAt])
-        else if (startedAt !== undefined) acc.toolIntervals.push([startedAt, startedAt + durationMs])
-        else acc.hasUnanchoredToolDuration = true
-      }
-    }
+    recordToolDuration(acc, durationMs, endedAt, startedAt)
     if (endedAt !== undefined) advanceTurnSettledAt(acc, endedAt)
     else if (startedAt !== undefined && durationMs !== undefined) advanceTurnSettledAt(acc, startedAt + durationMs)
   }
@@ -1100,14 +1088,11 @@ function appendAssistantEntry(
         } else if ((b.type === 'toolCall' || b.type === 'tool_use') && !failed) {
           const callId = typeof b.id === 'string' ? b.id : typeof b.callId === 'string' ? b.callId : undefined
           const toolKey = `tool:${callId ?? key}`
-          const tool = makeToolTrace(toolKey, typeof b.name === 'string' ? b.name : '(unknown tool)', {
+          appendTurnTool(acc, toolKey, typeof b.name === 'string' ? b.name : '(unknown tool)', lookupToolView, {
             callId,
             input: 'arguments' in b ? b.arguments : b.input,
             startedAt: ts !== undefined && durationMs !== undefined ? ts + durationMs : entry.createdAt,
-            lookupToolView,
           })
-          acc.segments.push({ kind: 'tool', key: toolKey, tool })
-          registerTurnTool(acc, tool)
         }
       }
     }
@@ -1138,49 +1123,30 @@ function appendToolResultEntry(acc: TurnAcc, entry: ConversationEntry, lookupToo
     const endedAt = readPositiveTs(m.timestamp) ?? readPositiveTs(entry.createdAt)
     const durationMs = readNonNegMs(m.durationMs)
     const truncation = readResultTruncation(m)
-    const presentationMeta = isPlainRecord(m.details) ? m.details : undefined
+    recordToolDuration(acc, durationMs, endedAt)
+    const paired = callId ? acc.toolsByCallId.get(callId)?.findLast(trace =>
+      trace.resultText === undefined && trace.status !== 'running') : undefined
+    const trace = paired ?? appendTurnTool(
+      acc, `tool:${callId ?? `${entry.id}:${mi}`}`, typeof m.toolName === 'string' ? m.toolName : '(unknown tool)',
+      lookupToolView, { callId },
+    )
+    trace.status = isError ? 'error' : 'done'
+    trace.isError = isError
+    if (resultText !== '') trace.resultText = resultText
+    if (isPlainRecord(m.details)) trace.presentationMeta = m.details
+    if (endedAt !== undefined) {
+      trace.endedAt = endedAt
+      advanceTurnSettledAt(acc, endedAt)
+    }
     if (durationMs !== undefined) {
-      acc.toolDurationMs = (acc.toolDurationMs ?? 0) + durationMs
-      if (durationMs > 0) {
-        if (endedAt !== undefined) acc.toolIntervals.push([endedAt - durationMs, endedAt])
-        else acc.hasUnanchoredToolDuration = true
-      }
+      trace.durationMs = durationMs
+      if (trace.startedAt !== undefined) advanceTurnSettledAt(acc, trace.startedAt + durationMs)
     }
-    let paired = false
-    const candidates = callId ? acc.toolsByCallId.get(callId) : undefined
-    if (candidates) {
-      for (let i = candidates.length - 1; i >= 0; i--) {
-        const trace = candidates[i]!
-        if (trace.resultText !== undefined || trace.status === 'running') continue
-        trace.status = isError ? 'error' : 'done'
-        trace.isError = isError
-        if (resultText !== '') trace.resultText = resultText
-        if (presentationMeta) trace.presentationMeta = presentationMeta
-        if (endedAt !== undefined) { trace.endedAt = endedAt; advanceTurnSettledAt(acc, endedAt) }
-        if (durationMs !== undefined) { trace.durationMs = durationMs; if (trace.startedAt !== undefined) advanceTurnSettledAt(acc, trace.startedAt + durationMs) }
-        trace.artifactRef = detectArtifactRef(trace.resultText)
-        if (truncation) { trace.resultTruncation = truncation; trace.resultEntryId = entry.id }
-        paired = true
-        break
-      }
+    trace.artifactRef = detectArtifactRef(trace.resultText)
+    if (truncation) {
+      trace.resultTruncation = truncation
+      trace.resultEntryId = entry.id
     }
-    if (paired) continue
-    if (endedAt !== undefined) advanceTurnSettledAt(acc, endedAt)
-    const key = `tool:${callId ?? `${entry.id}:${mi}`}`
-    const tool = makeToolTrace(key, typeof m.toolName === 'string' ? m.toolName : '(unknown tool)', {
-      callId,
-      status: isError ? 'error' : 'done',
-      isError,
-      ...(resultText ? { resultText } : {}),
-      ...(truncation ? { resultTruncation: truncation, resultEntryId: entry.id } : {}),
-      ...(presentationMeta ? { presentationMeta } : {}),
-      ...(endedAt !== undefined ? { endedAt } : {}),
-      ...(durationMs !== undefined ? { durationMs } : {}),
-      lookupToolView,
-    })
-    tool.artifactRef = detectArtifactRef(tool.resultText)
-    acc.segments.push({ kind: 'tool', key, tool })
-    registerTurnTool(acc, tool)
   }
 }
 
@@ -1252,11 +1218,11 @@ function mergeLiveIntoTurn(
       }
       continue
     }
-    const key = `tool:${lt.callId}`
-    const tool = makeToolTrace(key, lt.toolName, { callId: lt.callId, ...(lt.input !== undefined ? { input: lt.input } : {}), ...(liveResultText ? { resultText: liveResultText } : {}), status: lt.status, lookupToolView })
+    const tool = appendTurnTool(acc, `tool:${lt.callId}`, lt.toolName, lookupToolView, {
+      callId: lt.callId, input: lt.input, status: lt.status,
+    })
+    if (liveResultText) tool.resultText = liveResultText
     tool.artifactRef = detectArtifactRef(tool.resultText)
-    acc.segments.push({ kind: 'tool', key, tool })
-    registerTurnTool(acc, tool)
   }
   if (!sawGenText && typeof live?.text === 'string' && live.text.trim() !== '' && !persistedLastText?.startsWith(live.text)) {
     acc.segments.push({ kind: 'text', key: 'text:live', text: live.text, ...(interim ? { interim: true } : {}) })
@@ -1534,11 +1500,12 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
       const origin = q.origin === 'agent' || q.origin === 'trigger' ? q.origin : 'human'
       const parsedRefs = parseContextReferences(q.references)
       const createdAt = readPositiveTs(q.createdAt)
+      const channel = parseInputChannel(q.channel)
       const shared = {
         ...(isStringRecord(q.meta) ? { meta: q.meta } : {}),
         ...(Array.isArray(q.attachments) && q.attachments.length > 0 ? { attachments: q.attachments } : {}),
         ...(parsedRefs.length > 0 ? { references: parsedRefs } : {}),
-        ...(parseInputChannel(q.channel) ? { channel: parseInputChannel(q.channel)! } : {}),
+        ...(channel ? { channel } : {}),
         ...(createdAt !== undefined ? { createdAt } : {}),
       }
       if (sortedRenderers) {

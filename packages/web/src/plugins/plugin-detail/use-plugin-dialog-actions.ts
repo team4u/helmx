@@ -58,13 +58,30 @@ export interface PluginDialogActionsOptions {
   onPackageChanged?: () => void; onRemoved?: () => void
 }
 
+/** The ref blocks same-tick repeats. The snapshot drives rendering through selection changes. */
+export function usePendingPluginActions<K extends string>(isMounted: () => boolean) {
+  const running = useRef(new Map<string, K>())
+  const [pending, setPending] = useState<ReadonlyMap<string, K>>(() => new Map())
+  const run = async (id: string, action: K, task: () => Promise<unknown>) => {
+    if (running.current.has(id)) return
+    running.current.set(id, action)
+    setPending(new Map(running.current))
+    try {
+      await task()
+    } finally {
+      running.current.delete(id)
+      if (isMounted()) setPending(new Map(running.current))
+    }
+  }
+  return { pending, run, isBusy: () => running.current.size > 0 }
+}
+
 export function usePluginDialogActions({
   open, plugin, toggling, externalUpdating, actions, locale, t, onToggleEnabled, onPackageChanged, onRemoved,
 }: PluginDialogActionsOptions) {
   const [state, setState] = useState<DialogActionsState>(INITIAL_ACTIONS)
   const ops = useAsyncOps<'action'>()
-  const pendingRef = useRef(new Map<string, PluginDialogAction>())
-  const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PluginDialogAction>>(() => new Map())
+  const { pending: pendingActions, run } = usePendingPluginActions<PluginDialogAction>(ops.isMounted)
   const pendingAction = plugin ? pendingActions.get(plugin.id) : undefined
   const actionBusy = pendingAction !== undefined || toggling || externalUpdating
   const patch = (p: Partial<DialogActionsState>) => setState((prev) => ({ ...prev, ...p }))
@@ -85,18 +102,9 @@ export function usePluginDialogActions({
     if (hasMatchingDiagnostic) setState((prev) => prev.actionError === actionError ? { ...prev, actionError: null } : prev)
   }, [actionError, hasMatchingDiagnostic])
 
-  const runAction = async (id: string, action: PluginDialogAction, run: (isCurrent: () => boolean) => Promise<void>) => {
-    if (!open || plugin?.id !== id || toggling || externalUpdating || pendingRef.current.has(id)) return
-    // Keep the request locked until settlement, even if the dialog changes selection in the meantime.
-    pendingRef.current.set(id, action)
-    setPendingActions(new Map(pendingRef.current))
-    const isCurrent = ops.begin('action')
-    try {
-      await run(isCurrent)
-    } finally {
-      pendingRef.current.delete(id)
-      if (ops.isMounted()) setPendingActions(new Map(pendingRef.current))
-    }
+  const runAction = async (id: string, action: PluginDialogAction, task: (isCurrent: () => boolean) => Promise<void>) => {
+    if (!open || plugin?.id !== id || toggling || externalUpdating) return
+    await run(id, action, () => task(ops.begin('action')))
   }
 
   const handleToggle = (target: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => runAction(target.id, 'toggle', async (isCurrent) => {

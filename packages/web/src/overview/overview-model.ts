@@ -253,36 +253,18 @@ export function buildOverviewCards(input: AttentionTreeInput & {
     const cached = cardsByTree.get(agg)
     let card = cached?.card
     if (!card || cached?.t !== input.t || card.profileLabel !== profileLabel) {
-      const descendants = sortOverviewDescendants(agg.members, agg.root.id, input.background)
-      const directDescendants = descendants
-        .filter((d) => d.direct === true)
-        .sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
+      const { members, hasMachineActive: _, ...summary } = agg
+      const tree = overviewMembers(members, agg.root.id, input.background)
+      tree.directDescendants.sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
       card = {
-        root: agg.root,
+        ...summary,
+        ...tree,
         bucket: agg.bucket ?? 'quiet',
-        hasWaiting: agg.hasWaiting,
-        hasError: agg.hasError,
-        representative: agg.representative,
-        backgroundActive: agg.backgroundActive,
-        backgroundSummary: agg.backgroundSummary,
-        activeDescendantCount: agg.activeDescendantCount,
-        targetConversationId: agg.targetConversationId,
         profileLabel,
-        summaryText: composeHonestTreeSummary({
-          representative: agg.representative,
-          root: agg.root,
-          backgroundActive: agg.backgroundActive,
-          backgroundSummary: agg.backgroundSummary,
-          activeDescendantCount: agg.activeDescendantCount,
-          t: input.t,
-        }),
+        summaryText: composeHonestTreeSummary({ ...summary, t: input.t }),
         automated: agg.root.ownedBy === 'helmx',
-        memberIds: agg.members.map((m) => m.id),
-        errorMembers: agg.members.filter((m) => m.status === 'error').sort(byRecency),
-        waitingMembers: agg.members.filter((m) => m.status === 'blocked' || m.pendingAskCount > 0).sort(byRecency),
-        descendants,
-        directDescendants,
-        hiddenDescendantCount: Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT),
+        errorMembers: members.filter((m) => m.status === 'error').sort(byRecency),
+        waitingMembers: members.filter((m) => m.status === 'blocked' || m.pendingAskCount > 0).sort(byRecency),
       }
       cardsByTree.set(agg, { t: input.t, card })
     }
@@ -295,12 +277,21 @@ export function buildOverviewCards(input: AttentionTreeInput & {
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 
+function overviewMembers(members: readonly ConversationSummary[], rootId: number, background: ConversationBackgroundIndex) {
+  const descendants = sortOverviewDescendants(members, rootId, background)
+  return {
+    memberIds: members.map(m => m.id),
+    descendants,
+    directDescendants: descendants.filter(d => d.direct === true),
+    hiddenDescendantCount: Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT),
+  }
+}
+
 export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewCard[] {
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
   const cards: OverviewCard[] = []
   for (const [root, members] of groupVisibleTrees(input, true)) {
     if (!members) continue
-    const descendants = sortOverviewDescendants(members, root.id, input.background)
     cards.push({
       root,
       bucket: 'archived',
@@ -314,12 +305,9 @@ export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewC
       profileLabel: profileNames.get(root.profileId) ?? root.profileId,
       summaryText: '',
       automated: false,
-      memberIds: members.map((m) => m.id),
+      ...overviewMembers(members, root.id, input.background),
       errorMembers: [],
       waitingMembers: [],
-      descendants,
-      directDescendants: descendants.filter((d) => d.direct === true),
-      hiddenDescendantCount: Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT),
     })
   }
   return cards.sort((a, b) => b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
@@ -381,15 +369,9 @@ export function overviewBucketCounts(
 type OverviewOptionCard = Pick<OverviewCard, 'root' | 'profileLabel'>
 
 export function overviewProfileOptions(cards: ReadonlyArray<OverviewOptionCard>): Array<{ id: string; label: string }> {
-  const seen = new Set<string>()
-  const out: Array<{ id: string; label: string }> = []
-  for (const c of cards) {
-    if (!seen.has(c.root.profileId)) {
-      seen.add(c.root.profileId)
-      out.push({ id: c.root.profileId, label: c.profileLabel })
-    }
-  }
-  return out
+  const labels = new Map<string, string>()
+  for (const { root, profileLabel } of cards) if (!labels.has(root.profileId)) labels.set(root.profileId, profileLabel)
+  return Array.from(labels, ([id, label]) => ({ id, label }))
 }
 
 export const overviewNodeOptions = (cards: ReadonlyArray<OverviewOptionCard>): string[] => [...new Set(cards.map((c) => overviewNodeKey(c.root)))]

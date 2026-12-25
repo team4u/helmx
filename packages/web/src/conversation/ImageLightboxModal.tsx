@@ -1,6 +1,6 @@
 /** Local fullscreen image lightbox built on `<ModalDialog>` + `<ZoomPanStage>`. */
 import type { ReactNode } from 'react'
-import { HelmxIcon, ModalDialog, ZoomPanStage } from '@helmx/ui'
+import { HelmxIcon, ModalDialog, ZoomPanStage, type ZoomPanStageProps } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useImageNaturalSize } from './preview-blob-hooks.js'
 
@@ -18,11 +18,36 @@ const isSvgImageSource = (src: string): boolean => {
   return lower.startsWith('data:image/svg+xml') || /\.svg(?:[?#]|$)/.test(lower)
 }
 
+export function ImagePreviewStage({ src, alt, allowUpscale, lightbox, controls }: {
+  src: string
+  alt: string
+  allowUpscale: boolean
+  lightbox?: boolean
+  controls?: Pick<ZoomPanStageProps, 'scale' | 'offset' | 'onScaleChange' | 'onOffsetChange'>
+}) {
+  const { t } = useWebLocale()
+  const { imgRef, naturalSize, onImageLoad } = useImageNaturalSize(src)
+  return (
+    <ZoomPanStage
+      className={lightbox ? 'image-lightbox-stage' : 'preview-modal-image-stage'}
+      {...controls}
+      intrinsicSize={naturalSize}
+      allowUpscale={allowUpscale}
+      doubleTapToggleZoom
+      showControls
+      enableKeyboardShortcuts
+      resetKey={src}
+      controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('common.reset') }}
+    >
+      <img ref={imgRef} src={src} alt={alt} className={lightbox ? 'image-lightbox-img' : 'preview-modal-image'} draggable={false} onLoad={onImageLoad} />
+    </ZoomPanStage>
+  )
+}
+
 export function ImageLightboxModal({ src, alt, openExternalUrl, onClose, inline }: ImageLightboxModalProps): ReactNode {
   const { t } = useWebLocale()
   const externalHref = safeExternalHttpUrl(openExternalUrl)
   const displayTitle = alt.trim() !== '' ? alt : t('conv.workbench.formatImage')
-  const { imgRef, naturalSize, onImageLoad } = useImageNaturalSize(src)
 
   return (
     <ModalDialog
@@ -46,18 +71,7 @@ export function ImageLightboxModal({ src, alt, openExternalUrl, onClose, inline 
         ) : undefined
       }
     >
-      <ZoomPanStage
-        className="image-lightbox-stage"
-        intrinsicSize={naturalSize}
-        allowUpscale={isSvgImageSource(src)}
-        doubleTapToggleZoom
-        showControls
-        enableKeyboardShortcuts
-        resetKey={src}
-        controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('common.reset') }}
-      >
-        <img ref={imgRef} src={src} alt={displayTitle} className="image-lightbox-img" draggable={false} onLoad={onImageLoad} />
-      </ZoomPanStage>
+      <ImagePreviewStage lightbox src={src} alt={displayTitle} allowUpscale={isSvgImageSource(src)} />
     </ModalDialog>
   )
 }
