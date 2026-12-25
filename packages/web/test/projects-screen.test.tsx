@@ -122,7 +122,10 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
           ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', sourceConversationId: 1, reports: [] }] }
           : { total: 0, dispatches: [] }
         case 'artifacts': return { total: 0, items: [] }
-        case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
+        case 'activity': {
+          const items = args.rootId ? state.items.filter(i => i.conversation.id === args.rootId) : state.items
+          return { items, total: items.length, unavailable: state.unavailable }
+        }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
         case 'archive': case 'restore': case 'delete': case 'update': case 'set_main': case 'track': case 'detach': return {}
@@ -1064,9 +1067,11 @@ test('project home shows bounded, distinct attention and recent rows, and leaves
     project: Project; home: boolean; refresh: () => void; revision: string; select: () => void
   }>
   const home = (revision: string) => <Conversations home project={project} refresh={() => {}} revision={revision} select={() => {}} />
-  h.state.items = [...initialItems, ...Array.from({ length: 10 }, (_, i) => item(makeConversation(20 + i), i < 5 ? 'attention' : 'recent'))]
+  h.state.items = [initialItems[1]!, item(makeConversation(20), 'attention'), item(makeConversation(21), 'attention'),
+    initialItems[0]!, initialItems[2]!, initialItems[3]!]
   await h.withMount(home('first'), async ({ container, rerender }) => {
     const ids = [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId)
+    assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
     assert.equal(ids.length, 6)
     assert.equal(new Set(ids).size, 6)
     assert.ok(ids.includes('1') && ids.includes('2') && !ids.includes('5'))

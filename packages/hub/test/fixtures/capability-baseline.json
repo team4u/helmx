@@ -2002,7 +2002,9 @@
       "inputFields": [
         "limit",
         "offset",
-        "projectId"
+        "previewLimit",
+        "projectId",
+        "rootId"
       ]
     },
     {
@@ -2045,7 +2047,9 @@
       "inputFields": [
         "limit",
         "offset",
-        "projectId"
+        "previewLimit",
+        "projectId",
+        "rootId"
       ]
     },
     {

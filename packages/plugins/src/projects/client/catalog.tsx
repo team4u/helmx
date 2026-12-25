@@ -4,7 +4,7 @@ import type { Project, ProjectDirectory } from '../contracts.ts'
 import { useProjectLink, useProjectStandby, useText, type ProjectSummary } from './project-model.ts'
 
 function ProjectCard({ project, summary, updated, open }: {
-  project: Project; summary?: ProjectSummary; updated: number; open: () => void
+  project: Project; summary?: Pick<ProjectSummary, 'count' | 'running' | 'waiting' | 'recent'>; updated: number; open: () => void
 }) {
   const t = useText()
   const openLink = useProjectLink()

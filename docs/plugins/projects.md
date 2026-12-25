@@ -104,7 +104,8 @@ helmx projects create --name Helmx --json
 helmx projects list --json
 helmx projects attach --project-id "$PROJECT_ID" --conversation-id 12
 helmx projects set_main --project-id "$PROJECT_ID" --conversation-id 12
-helmx projects activity --project-id "$PROJECT_ID" --json
+helmx projects activity --project-id "$PROJECT_ID" --preview-limit 3 --json
+helmx projects activity --project-id "$PROJECT_ID" --root-id 12 --json
 helmx projects search --project-id "$PROJECT_ID" --q '上次发版' --json
 helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --json
 helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --query '发版' --json
@@ -116,5 +117,7 @@ helmx projects dispatches --project-id "$PROJECT_ID" --json
 helmx memory get --project-id "$PROJECT_ID" --json
 helmx memory dream_status --project-id "$PROJECT_ID" --json
 ```
+
+`activity` 与 `conversations` 可用 `--root-id` 限定顶层会话，或用 `--preview-limit` 分别取最近的待处理会话和其他未解决会话，每组最多 50 条。筛选先于分页。
 
 在会话环境中，`helmx projects current --current --json` 可查询当前归属。`update` 接受 `expectedUpdatedAt` 防止覆盖其他端的编辑，`resources` 按完整数组替换。需要清除可选字段时可用 `--input` 传 JSON `null`。所有公开操作共用 Action Schema。

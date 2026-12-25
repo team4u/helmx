@@ -226,7 +226,8 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   const [pageOffset, setOffset] = useState(0)
   const offset = home ? 0 : pageOffset
   const limit = 100
-  const activity = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, offset, limit }, { revision })
+  const page = home ? { previewLimit: 3 } : { offset, limit }
+  const activity = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, ...page }, { revision })
   const { data, retry } = activity
   const byId = useActivitySummaries(project.id, directory, data, retry)
   useEffect(() => { if (data && offset > 0 && offset >= data.total) setOffset(0) }, [data, offset])
@@ -239,7 +240,10 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
     }
     return item
   }).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id), [data, byId])
-  const selected = items.find(i => i.conversation.id === selectedId)
+  const visible = items.find(i => i.conversation.id === selectedId)
+  const lookup = !!data && !visible && selectedId !== undefined
+  const detail = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, rootId: selectedId }, { enabled: lookup, revision })
+  const selected = visible ?? (lookup && detail.ready ? detail.data?.items.find(i => i.conversation.id === selectedId) : undefined)
   const mainId = project.mainConversationId
   const multipleProfiles = items.some(i => i.conversation.profileId !== items[0]?.conversation.profileId)
   // The main conversation can be outside this page. Only offer management for real activity items.
@@ -270,7 +274,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   const groupRows = (bucket: ProjectActivityItem['bucket']) => {
     if (!home) return items.filter(i => i.conversation.id !== mainId && i.bucket === bucket)
     // An active or tracked conversation can be recent, but must not repeat an attention row.
-    return items.filter(i => bucket === 'attention' ? i.bucket === 'attention' : i.bucket !== 'attention' && i.bucket !== 'resolved').slice(0, 3)
+    return items.filter(i => bucket === 'attention' ? i.bucket === 'attention' : i.bucket !== 'attention' && i.bucket !== 'resolved')
   }
   if (home && data && !data.unavailable.length && !data.total) return null
   return <Stack gap={compact || home ? 'sm' : 'md'}>
@@ -290,6 +294,10 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
         </ScreenSection>
       })}
       {!home && <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />}
+    </>}
+    {lookup && !selected && <>
+      <PluginQueryState query={detail} />
+      {detail.ready && <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={() => select()}>{t('Close', '关闭')}</Button></Callout>}
     </>}
     {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision} compact={compact}
       openConversation={jump} close={() => select()} saved={() => { select(); retry(); refresh() }} />}
