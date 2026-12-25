@@ -265,10 +265,12 @@ test('node bundle: help, honest error paths, and release delegation run for real
     const help = await runNode('--help');
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /Usage: helmx-node <command>/);
-    const restart = await runNode('restart', '--json');
-    assert.notEqual(restart.status, 0);
-    assert.match(restart.stderr, /"error"/);
-    assert.match(restart.stderr, /missing_identity/);
+    const launcherEnv: NodeJS.ProcessEnv = { ...env };
+    delete launcherEnv['HELMX_NODE_INSTANCE_ID'];
+    delete launcherEnv['HELMX_NODE_CONTROL_ENDPOINT'];
+    const restart = H.spawnNode([nodeEntry, 'restart', '--json'], { cwd: dataDir, env: launcherEnv });
+    assert.equal(restart.status, 1, restart.stderr);
+    assert.equal(JSON.parse(restart.stderr).error.code, 'missing_identity');
     const status = await runNode('status', '--json');
     assert.equal(status.status, 0, status.stderr);
     const statusJson = JSON.parse(status.stdout) as { installMode?: string; version?: string };
@@ -285,9 +287,6 @@ test('node bundle: help, honest error paths, and release delegation run for real
     cpSync(nodeEntry, stagedEntry);
     writeFileSync(path.join(stagedPkgDir, 'package.json'), JSON.stringify({ name: '@helmx/node', version: '0.99.0', type: 'module', bin: { 'helmx-node': './dist/cli.js' } }), 'utf8');
     writeFileSync(path.join(dataDir, 'current.json'), JSON.stringify({ version: '0.99.0', updatedAt: new Date().toISOString(), entries: { entryPath: stagedEntry } }), 'utf8');
-    const launcherEnv: NodeJS.ProcessEnv = { ...env };
-    delete launcherEnv['HELMX_NODE_INSTANCE_ID'];
-    delete launcherEnv['HELMX_NODE_CONTROL_ENDPOINT'];
     const delegated = H.spawnNode([nodeEntry, 'status', '--json'], { cwd: dataDir, env: launcherEnv });
     assert.equal(delegated.status, 0, delegated.stderr);
     const dj = JSON.parse(delegated.stdout) as { version?: string; launcherVersion?: string; launcherWarning?: string };

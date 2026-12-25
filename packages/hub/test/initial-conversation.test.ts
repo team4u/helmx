@@ -15,14 +15,14 @@ const initialConvOf = (app: HubTestApp) => {
 
 test('删除初始人类会话成功且重启不复活，零会话下仍可新建', async (t) => {
   const dir = join(useTempDir(t, 'helmx-initial-del-'), 'restart')
-  const first = await createHubTestApp({ builtinFactories: [], dataDir: dir, cwd: dir })
+  const first = await createHubTestApp({ dataDir: dir, cwd: dir })
   const initial = initialConvOf(first.app)
   try {
     await first.kernel.conversations.deleteConversation(initial.id)
     assert.equal(first.kernel.conversations.listConversations().some((c) => c.id === initial.id), false)
   } finally { await first.app.close() }
 
-  const second = await createHubTestApp({ builtinFactories: [], dataDir: dir, cwd: dir })
+  const second = await createHubTestApp({ dataDir: dir, cwd: dir })
   try {
     assert.deepEqual(second.kernel.conversations.listConversations(), [])
     assert.equal(typeof (await second.kernel.conversations.createConversation({ title: 'new', profileId: 'assistant' })).id, 'number')
