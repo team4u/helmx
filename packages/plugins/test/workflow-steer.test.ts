@@ -328,6 +328,7 @@ it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将�
       },
       fauxAssistantMessage('主会话收到最终结果'),
     ])
+    const parentSeq = app.kernel.conversations.getConversation(1).completionSeq
     const { structuredOutput: { runId, execution: { conversationId: childId } } } = (await app.kernel.plugins.executeTool(
       'subagent', { prompt: '执行原方案' }, { conversationId: 1, callId: 'native-steer' },
     )) as { structuredOutput: { runId: string; execution: { conversationId: number } } }
@@ -335,8 +336,11 @@ it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将�
     await app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'steer', { runId, text: '改用方案B' }, { conversationId: 1 })
     releaseTool()
     await app.kernel.conversations.waitForIdle(childId)
-    await waitFor(async () => ((await app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'inspect', { runId })) as { run: WorkflowRunSummary }).run.status === 'completed')
+    // The live summary can report completion before the result is persisted and delivered.
+    await waitFor(() => app.kernel.conversations.getConversation(1).completionSeq > parentSeq)
+    await app.kernel.conversations.waitForIdle(1)
     const { run } = (await app.kernel.plugins.invokeAction(WORKFLOW_PLUGIN_ID, 'inspect', { runId })) as { run: WorkflowRunSummary }
+    assert.equal(run.status, 'completed')
     assert.equal(sawSteer, true)
     assert.equal(run.result, '已按方案B完成')
     const detail = await app.kernel.conversations.getConversationDetail(childId)

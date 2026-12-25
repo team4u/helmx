@@ -132,7 +132,12 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         case 'artifacts': return { total: 0, items: [] }
         case 'activity': {
           const items = args.rootId ? state.items.filter(i => i.conversation.id === args.rootId) : state.items
-          return { items, total: items.length, unavailable: state.unavailable }
+          const preview = Number(args.previewLimit)
+          const rows = preview ? [
+            ...items.filter(i => i.bucket === 'attention').slice(0, preview),
+            ...items.filter(i => i.bucket !== 'attention' && i.bucket !== 'resolved').slice(0, preview),
+          ] : items
+          return { items: rows, total: rows.length, unavailable: state.unavailable }
         }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
@@ -197,24 +202,25 @@ async function projectAction(label: string, menu = 'Project actions') {
 const detail = { projectId: 'alpha' }
 const resources = { ...detail, tab: 'resources' }
 const overview = { ...detail, tab: 'overview' }
+const home = { ...detail, tab: 'home' }
 
 function SplitProjects() {
   const scope = useScreenParams()!
   return <ScreenParamsContext.Provider value={{ ...scope, isSplit: true }}><Page /></ScreenParamsContext.Provider>
 }
 
-test('new conversations and recent links stay in the project screen’s split panel', async () => {
+test('new conversations and pending links stay in the project screen’s split panel', async () => {
   const h = setup('en', noMain)
   await h.withMount(<SplitProjects />, async () => {
     await actClick(labeled('Review Check tests'))
     assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
     await actClick(labeled('New conversation in Alpha'))
     await click(/Alpha/)
-    await click(/Design/)
-    assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:1'])
-    await click('View all conversations')
+    await click('Review approval')
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:9'])
+    await projectAction('View all conversations')
     assert.deepEqual(resolveTargetString(h.logs.splitScreens.at(-1)!, []), { kind: 'overview', params: { scope: 'groups:builtin:projects/directory/alpha' } })
-    await click('Resources')
+    await click('Shared resources')
     await actClick(labeled('New conversation in Documents'))
     const draftScope = { pluginId, id: 'alpha' }
     assert.deepEqual(h.standby, [
@@ -282,6 +288,7 @@ test('directory changes do not navigate away from an open project or a split sea
     h.state.project = project
     await h.revise({ groups: [{ id: project.id, label: project.name, mainConversationId: 1 }] })
     assert.deepEqual(h.logs.splitScreens, [])
+    await actClick(labeled('Search project history'))
     await typePluginSearch(mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]'), 'match')
     assert.ok(container.textContent?.includes('matching words'))
     await click(/Indexed result/)
@@ -344,11 +351,11 @@ test('home embeds the scoped editor, expands history on demand and keeps resourc
     await typePluginSearch(field(), 'words')
     assert.ok(container.textContent?.includes('matching words'))
     await actClick(labeled(history))
-    await click('Resources')
+    await click('Shared resources')
     await actClick(labeled(history))
     await typePluginSearch(field(), 'more')
     assert.equal(h.last('search')?.q, 'more')
-    await actClick(labeled('Back to project'))
+    await actClick(labeled('Project home'))
     assert.ok(container.querySelector('[data-group-composer]'))
     await projectAction('Manage conversations')
     assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'overview')
@@ -363,8 +370,10 @@ test('desktop project list, filters, push navigation, standby scope and director
     assert.deepEqual(h.last('list'), { includeArchived: true })
     assert.doesNotMatch(container.textContent!, /Old project/)
     await click(/Archived/)
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.archived, '1')
     assert.match(container.textContent!, /Old project/)
     await click(/Active/)
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.archived, undefined)
     const input = mustQuery<HTMLInputElement>(container, 'input')
     await actType(input, 'no match')
     assert.match(container.textContent!, /No matching projects/)
@@ -401,7 +410,7 @@ test('mobile deep link opens a name-only create dialog and replaces its hash wit
       assert.deepEqual(h.last('create'), { name: '新项目' })
       assert.ok(h.logs.paramUpdates.at(-1)?.patch.projectId === 'alpha' && !h.logs.paramUpdates.at(-1)?.push)
       assert.ok(!document.querySelector('[role="dialog"]') && container.textContent?.includes('待处理'))
-      await click('资料')
+      await click('共享资料')
       assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'resources')
       assert.ok(labeled('添加资料') && container.textContent?.includes('节点离线'))
       await projectAction('项目设置', '项目操作')
@@ -578,9 +587,9 @@ test('project resources keep the Memory draft through collapse, view changes and
     assert.ok(dirty)
     await toggle()
     assert.match(container.textContent!, /Unsaved changes/)
-    await click('Conversations')
+    await click('Project home')
     assert.ok(container.querySelector('[data-conversation-id]'))
-    await click('Resources')
+    await click('Shared resources')
     h.state.failure = 'get'
     await h.revise()
     assert.match(container.textContent!, /project_conflict/)
@@ -932,62 +941,43 @@ const projectManagement = 'screen:builtin:projects/projects?projectId=alpha&tab=
 const projectClient = (module: string) => importCompiledPluginClient(pluginId,
   fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url)), module)
 
-test('workbench compares conversations, approval targets and anchored messages when the host permits it', async () => {
+test('workbench shows shared resources and compares anchored history results only when permitted', async () => {
   const h = setup()
   h.state.items = initialItems
   let nav = { active: true, canCompare: true, toggle() {}, openIfEmpty: () => false }
-  const listeners = new Set<() => void>()
   h.port.workbenchNavigation = source => {
     assert.equal(source.tab, undefined)
-    return {
-      getSnapshot: () => nav,
-      subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
-    }
+    return { getSnapshot: () => nav, subscribe: () => () => {} }
   }
-  await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha' } })
-  const current = initialItems[2]!.conversation
-  await h.withMount(<Panel conversation={current} />, async ({ container }) => {
-    const rows = () => [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId)
-    assert.deepEqual(rows(), ['1', '2', '3', '4', '6'])
-    assert.doesNotMatch(container.textContent!, /Alpha/)
-    assert.deepEqual([...container.querySelectorAll('[role="tab"]')].map(el => el.textContent), ['Conversations', 'Resources'])
+  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+    assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
+    assert.match(container.textContent!, /Working directories/)
+    assert.match(container.textContent!, /Reference materials/)
+    assert.match(container.textContent!, /Recent artifacts/)
+    assert.doesNotMatch(container.textContent!, /Memory for alpha/)
     assert.ok(!container.querySelector('input'))
-    await click(/Design/)
-    await click('Review approval')
-    await actClick(labeled('Conversation details #2'))
-    await click('View source', dialog())
-    await actClick(labeled('Conversation details #2'))
-    await click('Build details', dialog())
-    assert.deepEqual(h.logs.screens, ['screen:builtin:workflow/library?run=job'])
-    await click(/Resolved/)
-    assert.ok(rows().includes('5'))
+    await click('Project home')
+    await click('Project memory')
+    await click('Manage resources')
+    const target = 'screen:builtin:projects/projects?projectId=alpha'
+    assert.deepEqual(h.logs.screens, [`${target}&tab=home`, `${target}&tab=resources`, `${target}&tab=resources`])
     await actClick(labeled('Search project history'))
     const input = mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]')
     assert.ok(document.activeElement === input)
     await typePluginSearch(input, 'words')
     assert.ok(container.textContent?.includes('matching words'))
     await click(/Indexed result/)
-    assert.deepEqual(h.logs.splitScreens, ['conversation:1', 'conversation:9', 'conversation:2?entry=25', 'conversation:2?entry=33'])
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=33'])
+    nav = { ...nav, canCompare: false }
+    await click(/Indexed result/)
+    assert.equal(h.logs.screens.at(-1), 'conversation:2?entry=33')
     await actKey(input, 'Escape')
     assert.equal(input.value, '')
     await actKey(input, 'Escape')
     assert.ok(document.activeElement === labeled('Search project history'))
-    await act(async () => {
-      nav = { ...nav, canCompare: false }
-      for (const notify of listeners) notify()
-    })
-    h.state.items = initialItems.slice(1)
-    await h.revise()
-    assert.equal(rows()[0], '1')
-    await click(/Design/)
-    assert.equal(h.logs.screens.at(-1), 'conversation:1')
-    h.state.project = { ...project, mainConversationId: 2 }
-    await h.revise()
-    assert.deepEqual(rows(), ['2', '3', '4', '6'])
-    await click('Review approval')
-    assert.equal(h.logs.screens.at(-1), 'conversation:9')
+    assert.match(container.textContent!, /Recent artifacts/)
+    assert.ok(!h.last('activity'))
   })
-  assert.equal(listeners.size, 0)
 })
 
 test('workbench links an unassigned conversation and keeps settings, linking and management in the project menu', async () => {
@@ -998,18 +988,15 @@ test('workbench links an unassigned conversation and keeps settings, linking and
     await actClick(labeled('新建项目'))
     await click(/Alpha/)
     assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
-    assert.ok(container.querySelector('.helmx-list-compact [data-conversation-id="1"] button[aria-pressed="true"]'))
+    assert.match(container.textContent!, /最近成果/)
     const { flushMacrotask } = await import('./helpers/dom-harness.js')
-    for (const label of ['项目设置', '关联已有会话', '管理会话', '管理资料']) {
+    for (const label of ['项目设置', '关联已有会话', '管理会话', '会话详情']) {
       await projectAction(label, '项目操作')
       await waitForCondition(() => !dropdownMenuItems().length && labeled('项目操作').getAttribute('aria-expanded') === 'false')
       await flushMacrotask()
     }
     assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create', `${projectManagement}&dialog=settings`,
-      `${projectManagement}&dialog=attach`, projectManagement, 'screen:builtin:projects/projects?projectId=alpha&tab=resources'])
-    await actClick(labeled('会话详情 #4'))
-    await click('取消跟进', dialog())
-    assert.deepEqual(h.last('track'), { conversationId: 4, tracking: null })
+      `${projectManagement}&dialog=attach`, projectManagement, `${projectManagement}&dialog=conversation-1`])
     assert.equal(h.logs.paramUpdates.length, 0)
     h.state.project = { ...project, defaultWorkspaceId: 'src', resources: [{ kind: 'workspace', id: 'src', name: 'Blocked', nodeId: 'away', cwd: '/work' }] }
     await h.revise()
@@ -1028,12 +1015,12 @@ test('workbench links an unassigned conversation and keeps settings, linking and
 test('mobile overview dismisses its sheet on navigation and hands details off to the project screen', async () => {
   const { Dialog, DialogTitle, MobileSheet } = await import('@helmx/ui')
   const { useState } = await import('react')
-  const Overview = (await projectClient('overview.tsx')).ProjectOverview as ComponentType<WorkbenchPanelProps & { mobile: boolean; onNavigate: () => void }>
+  const Overview = (await projectClient('overview.tsx')).ProjectOverview as ComponentType<WorkbenchPanelProps & { onNavigate: () => void }>
   function Sheet() {
     const [open, setOpen] = useState(true)
     return <Dialog open={open} onOpenChange={setOpen}>
       <MobileSheet heading={<DialogTitle>Alpha</DialogTitle>}>
-        <Overview conversation={conversation} mobile onNavigate={() => setOpen(false)} />
+        <Overview conversation={conversation} onNavigate={() => setOpen(false)} />
       </MobileSheet>
     </Dialog>
   }
@@ -1042,20 +1029,25 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
   try {
     await h.withMount(<Sheet />, async ({ rerender }) => {
       const closed = () => assert.ok(!document.querySelector('[role="dialog"]'))
-      await click('Review approval', dialog())
+      await click('Project memory', dialog())
       closed()
       await rerender(<Sheet key="details" />)
-      await actClick(labeled('Conversation details #4'))
+      await projectAction('Conversation details')
       closed()
-      assert.deepEqual(h.logs.screens, ['conversation:9', `${projectManagement}&dialog=conversation-4`])
+      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=alpha&tab=resources', `${projectManagement}&dialog=conversation-1`])
       assert.deepEqual(h.logs.splitScreens, [])
       await rerender(<Sheet key="resources" />)
-      await click('Resources', dialog())
       assert.ok(!dialog().querySelector('[data-conversation-id]'))
       await click(/Guide/, dialog())
       closed()
       assert.equal(h.logs.screens.at(-1), 'screen:builtin:projects/projects?projectId=alpha&tab=resources&dialog=file-guide')
       await rerender(<Sheet key="standby" />)
+      const open = h.ctx.openAgentStandby
+      h.ctx.openAgentStandby = () => { throw new Error('No selectable profile') }
+      await actClick(labeled('New topic'))
+      assert.equal(h.logs.notices.at(-1)?.message, 'No selectable profile')
+      assert.ok(dialog().querySelector('[aria-label="New topic"]'))
+      h.ctx.openAgentStandby = open
       await actClick(labeled('New topic'))
       closed()
       assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
@@ -1073,7 +1065,7 @@ test('project activity shows the actual question, live progress and report witho
   h.port.loadConversationDetail = async () => { assert.fail('The roster must not fetch conversation details') }
   h.state.items = [initialItems[1]!, item(makeConversation(3, { title: 'Build', profileId: 'editor', status: 'working', doing: 'Checking types', lastError: 'Tool failed' }), 'running'),
     { ...initialItems[3]!, report: { kind: 'result', summary: 'Shipped the fix', createdAt: 9 } }]
-  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+  await h.withMount(<Page />, async ({ container }) => {
     assert.match(container.textContent!, /Which branch should we merge\?/)
     assert.match(container.textContent!, /Checking types · editor/)
     assert.match(container.textContent!, /Shipped the fix/)
@@ -1086,29 +1078,50 @@ test('project activity shows the actual question, live progress and report witho
     await h.updateConversation(makeConversation(11, { parentConversationId: 3, status: 'blocked', pendingAskCount: 1 }))
     await waitForCondition(() => activityCount() > 1)
     assert.equal(activityCount(), 2)
-  })
+  }, overview)
 })
 
-test('project home shows bounded, distinct attention and recent rows, and leaves the empty state to the home page', async () => {
+test('explicit home with a main conversation keeps the scoped composer, pending work and recent artifacts', async () => {
   const h = setup()
-  const Conversations = (await projectClient('activity.tsx')).ProjectConversations as ComponentType<{
-    project: Project; home: boolean; refresh: () => void; revision: string; select: () => void
-  }>
-  const home = (revision: string) => <Conversations home project={project} refresh={() => {}} revision={revision} select={() => {}} />
-  h.state.items = [initialItems[1]!, item(makeConversation(20), 'attention'), item(makeConversation(21), 'attention'),
-    initialItems[0]!, initialItems[2]!, initialItems[3]!]
-  await h.withMount(home('first'), async ({ container, rerender }) => {
-    const ids = [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId)
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.ok(container.querySelector('[data-group-composer="builtin:projects/alpha"]'))
+    assert.match(container.textContent!, /First draft/)
+    assert.match(container.textContent!, /Recent artifacts/)
+    assert.deepEqual(h.last('artifacts'), { projectId: 'alpha', offset: 0, limit: 3 })
     assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
-    assert.equal(ids.length, 6)
-    assert.equal(new Set(ids).size, 6)
-    assert.ok(ids.includes('1') && ids.includes('2') && !ids.includes('5'))
-    await click(/Design/)
-    assert.deepEqual(h.logs.screens, ['conversation:1'])
-    h.state.items = []
-    await rerender(home('empty'))
-    assert.equal(container.textContent, '')
-  })
+    assert.deepEqual([...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId), ['2'])
+    await actClick(labeled('Conversation details #2'))
+    await click('View source', dialog())
+    assert.deepEqual(h.logs.screens, ['conversation:2?entry=25'])
+    await click('Project memory')
+    assert.match(container.textContent!, /Memory for alpha/)
+    await click('Project home')
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
+    assert.ok(container.querySelector('[data-group-composer]'))
+    await projectAction('Open main conversation')
+    assert.deepEqual(h.logs.screens, ['conversation:2?entry=25', 'conversation:1'])
+  }, home)
+})
+
+test('home limits pending rows and resolves a linked detail outside the preview without expanding the roster', async () => {
+  const h = setup()
+  h.state.items = [conversation, review, makeConversation(11), makeConversation(12)].map(c => item(c, 'attention'))
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.deepEqual(h.last('activity'), { projectId: 'alpha', rootId: 12 })
+    assert.ok(buttonByText(dialog(), 'Open conversation'))
+    await actKey(dialog(), 'Escape')
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
+    assert.equal(container.querySelectorAll('[data-conversation-id]').length, 3)
+    assert.ok(container.querySelector('[data-conversation-id="1"]'))
+    await projectAction('Manage conversations')
+    assert.ok(labeled('Conversation details #12'))
+    await actClick(labeled('New topic'))
+    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+    await projectAction('Project home')
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
+    assert.ok(container.querySelector('[data-group-composer]'))
+    assert.deepEqual(h.logs.screens, [])
+  }, { ...home, dialog: 'conversation-12' })
 })
 
 test('empty project uses host defaults without creating a conversation, and failed reads can be retried', async () => {
@@ -1126,11 +1139,14 @@ test('empty project uses host defaults without creating a conversation, and fail
     await projectAction('Link conversation')
     h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'recent')]
     await click(/Unassigned/, dialog())
+    assert.deepEqual(h.last('attach'), { projectId: 'alpha', conversationId: 8 })
+    assert.doesNotMatch(container.textContent!, /Linked just now/)
+    await projectAction('Manage conversations')
     assert.match(container.textContent!, /Linked just now/)
   }, detail)
 })
 
-test('workbench membership events switch the roster even before a directory update', async () => {
+test('workbench membership events hide project resources even before a directory update', async () => {
   const h = setup()
   const listeners = new Set<() => void>()
   h.port.subscribeSessionDoc = (key, listener) => {
@@ -1142,10 +1158,10 @@ test('workbench membership events switch the roster even before a directory upda
   const removed = { connected: true, hasValue: false, deleted: true }
   h.port.getSessionDocState = () => h.state.assigned ? assigned : removed
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
-    assert.ok(container.querySelector('[data-conversation-id]'))
+    assert.match(container.textContent!, /Recent artifacts/)
     h.state.assigned = false
     await act(async () => { for (const listener of listeners) listener() })
-    assert.ok(!container.querySelector('[data-conversation-id]'))
+    assert.doesNotMatch(container.textContent!, /Recent artifacts/)
     assert.match(container.textContent!, /Link this conversation to a project/)
   })
   assert.equal(listeners.size, 0)

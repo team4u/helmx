@@ -61,7 +61,14 @@ export interface SidebarItemSpec extends UiSpecBase {
   order?: number
   badge?: SidebarItemBadgeSpec
   /** Public grouping directory. groupParam selects the group on the sidebar item's screen. */
-  conversationGroups?: { doc: string; label: LocalizedText; groupParam: string }
+  conversationGroups?: {
+    doc: string
+    label: LocalizedText
+    groupParam: string
+    /** Explicit homepage and management destinations on the same screen. */
+    homeParams?: Record<string, string>
+    links?: Array<{ label: LocalizedText; icon: string; params: Record<string, string> }>
+  }
   quickEntry?: boolean
 }
 
@@ -287,8 +294,15 @@ export interface SettingsPanelSpec extends UiSpecBase {
   keywords?: string[]
 }
 
+export type ConversationTracking = 'open' | 'resolved'
+export interface ConversationTrackingDoc {
+  byConversation: Record<number, ConversationTracking>
+}
+
 export interface PluginSlotContributionSpec extends UiSpecBase {
   target: string
+  /** OVERVIEW_CARD_META_SLOT only. Names a public ConversationTrackingDoc for sidebar grouping. */
+  trackingDoc?: string
   client: ClientComponentRef
   order?: number
   priority?: number
@@ -377,7 +391,13 @@ export interface ConversationHeaderSlotProps {
   isSplit: boolean
   mobile: boolean
   menuOpen: boolean
-  /** Register from an effect and return its disposer. Dialogs stay mounted in the header after menu dismissal. */
+  /** Only components declaring `supportsMenuOnly = true` receive this mode. Omit title UI and its effects. */
+  menuOnly?: boolean
+  /** Keep a row contribution mounted while its menu, dialog or request is active. Return the disposer from a layout effect. */
+  retainMenu?: () => () => void
+  /** Dismiss the containing sidebar after navigating from a menu or picker. */
+  onNavigate?: () => void
+  /** Register from an effect and return its disposer. */
   registerMenuItems: (items: readonly ConversationMenuItem[]) => () => void
 }
 

@@ -31,6 +31,7 @@ import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewActionsMenu } from '../ui/ConversationItemPrimitives.js'
+import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
@@ -346,7 +347,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const routeTarget = isSplit ? rightTarget : primaryTarget
   const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy: requestedGroupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
-  const { directories, groupingDirectory, groupBy, scope, scopeIssue, filterCards } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
+  const { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, filterCards } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
@@ -462,8 +463,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
   const sourcePoolTotal = isArchivedView ? archivedCards.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
   const activeFilters = useMemo(
-    () => buildOverviewActiveFilters({ scope, project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
-    [scope, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
+    () => buildOverviewActiveFilters({ scope, independent, project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
+    [scope, independent, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
   )
   const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
@@ -609,6 +610,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
 
   return (
+    <ConversationRowMenuHost roots={renderedRoots} isSplit={isSplit}>
     <Screen
       topbar
       layout="contained"
@@ -617,7 +619,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
+      actions={!scope?.group?.archived && <NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"
@@ -650,7 +652,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                             options={[
                               { value: '', label: `${directory.label} · ${t('shell.scope.all')}` },
                               { value: conversationScopeKey(directory), label: t('shell.scope.unlinked') },
-                              ...Array.from(directory.groups.values()).filter((g) => !g.archived).map((g) => ({ value: conversationScopeKey(directory, g.id), label: g.label })),
+                              ...Array.from(directory.groups.values()).filter((g) => !g.archived || g === scope?.group).map((g) => ({ value: conversationScopeKey(directory, g.id), label: g.label })),
                             ]}
                             onChange={(e) => applyFilterParam({ scope: e.target.value || undefined })}
                           />
@@ -864,5 +866,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         </>
       )}
     </Screen>
+    </ConversationRowMenuHost>
   )
 }

@@ -9,7 +9,7 @@ import {
 } from './collaboration/contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './collaboration/discussion.js'
 import { registerCoordination } from './collaboration/dispatch.js'
-import { registerTracking } from './collaboration/tracking.js'
+import { registerTracking, TRACKING_DOC } from './collaboration/tracking.js'
 
 export { COLLABORATION_PLUGIN_ID }
 
@@ -76,7 +76,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       registerGuidance(ctx, work)
 
       ctx.ui.slot({ id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 20, client: { module: 'tracking.tsx', export: 'TrackingHeader' } })
-      ctx.ui.slot({ id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingBadge' } })
+      ctx.ui.slot({ id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: TRACKING_DOC, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingBadge' } })
       ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })
       ctx.ui.slot({ id: 'requests', target: `${ctx.pluginId}/requests`, client: { module: 'history.tsx', export: 'DispatchHistory' } })
       ctx.ui.toolView({

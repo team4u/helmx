@@ -73,6 +73,8 @@ test('sidebar.item conversationGroups validates the directory, display label and
   assert.deepEqual(ui.listUi()[0]!.spec, { ...spec, conversationGroups: groups })
   for (const conversationGroups of [
     null, [], {}, { ...groups, extra: true }, { ...groups, doc: 'bad/name' }, { ...groups, doc: 'constructor' },
+    { ...groups, homeParams: { teamId: 'other' } }, { ...groups, homeParams: { constructor: 'bad' } },
+    { ...groups, links: [{ label: 'Edit', icon: 'edit', params: { teamId: 'other' } }] }, { ...groups, links: [{ params: {} }] },
     { ...groups, groupParam: '__proto__' }, { ...groups, groupParam: 'id&x' }, { ...groups, label: ' ' },
     { ...groups, label: {} }, { ...groups, label: { en: 'Team', 'zh-CN': '' } }, { ...groups, label: { fr: 'équipe' } },
   ]) throwsCode(() => ui.registerUi('p1', 'sidebar.item', { ...spec, id: 'bad', conversationGroups }), 'invalid_ui_spec')

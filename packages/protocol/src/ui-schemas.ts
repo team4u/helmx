@@ -76,17 +76,15 @@ const WorkspaceTabsSchema = TB.strictObj({
   itemStatus: TB.opt(TabItemStatusSchema),
 })
 
+const ScreenParamsSchema = Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
+  minProperties: 1, maxProperties: 16, additionalProperties: false,
+})
+
 const ActivitySchema = TB.strictObj({
   doc: CompleterDocName,
   itemsField: TB.opt(CompleterItemsField),
   itemParam: TB.opt(ScreenParamKey),
-  defaultParams: TB.opt(
-    Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
-      minProperties: 1,
-      maxProperties: 16,
-      additionalProperties: false,
-    }),
-  ),
+  defaultParams: TB.opt(ScreenParamsSchema),
   quietNotify: TB.optBool,
   markRead: TB.opt(MarkReadSchema),
 })
@@ -122,10 +120,11 @@ const WorkbenchBadgeSchema = TB.strictObj({
   byConversationField: TB.optNonEmpty,
 })
 
+const GroupLabel = TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })])
 const ConversationGroupsSchema = TB.strictObj({
-  doc: CompleterDocName,
-  label: TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })]),
-  groupParam: ScreenParamKey,
+  doc: CompleterDocName, label: GroupLabel, groupParam: ScreenParamKey,
+  homeParams: TB.opt(ScreenParamsSchema),
+  links: TB.opt(TB.arr(TB.strictObj({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
 })
 
 const SidebarBadgeSchema = TB.strictObj({
@@ -176,7 +175,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     requiresClient: TB.opt(Type.Literal(true)),
   }),
   'settings.panel': TB.obj({ keywords: TB.opt(Keywords) }),
-  'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }) }),
+  'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }), trackingDoc: TB.opt(CompleterDocName) }),
 } as const satisfies { readonly [S in UiSurfaceName]: TObject })
 
 type _UiLocks = [
@@ -187,7 +186,7 @@ type _UiLocks = [
   AssertExact<Static<typeof ActivitySchema>, ScreenActivitySpec>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS.screen>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity' | 'activityPreview'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['settings.panel']>, Pick<SettingsPanelSpec, 'keywords'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['plugin.slot']>, Pick<PluginSlotContributionSpec, 'target' | 'trackingDoc'>>,
   AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['timeline.renderer']>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,

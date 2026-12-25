@@ -1,8 +1,7 @@
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import type { ConversationSummary, ConversationTracking, Profile } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
-import { readStorageItem, writeStorageItem, type StorageReader, type StorageWriter } from '../lib/storage.js'
 import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket } from '../shell/attention-model.js'
 import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
@@ -102,13 +101,11 @@ export interface SidebarWorkingSetGroup extends Omit<OverviewCardGroup, 'kind'> 
   profileId?: string
   canCreateConversation?: boolean
   dateBucket?: SidebarDateBucket
-  totalGroupCount: number
 }
 
 export interface SidebarGroupedWorkingSet {
   groups: SidebarWorkingSetGroup[]
   totalRootCount: number
-  omittedQuietCount: number
   searchActive: boolean
 }
 
@@ -120,9 +117,6 @@ export interface SidebarOverviewDescendantsSlice {
 
 export const OVERVIEW_DESCENDANT_LIMIT = 5
 export const SIDEBAR_DESCENDANT_AUTO_LIMIT = 3
-export const SIDEBAR_RECENT_QUIET_LIMIT = 8
-export const SIDEBAR_PER_GROUP_QUIET_LIMIT = 5
-export const SIDEBAR_GROUP_BY_STORAGE_KEY = 'helmx:sidebar-group-by'
 export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope'] as const
 export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
@@ -430,6 +424,7 @@ export function buildOverviewActiveFilters(input: {
   source: OverviewSourceFilter
   archivedView: boolean
   scope?: ConversationScope
+  independent?: boolean
   profileOptions: ReadonlyArray<{ id: string; label: string }>
   t: WebMessageTranslator
 }): OverviewActiveFilter[] {
@@ -440,7 +435,10 @@ export function buildOverviewActiveFilters(input: {
     const name = t(meta.nameKey)
     out.push({ kind, param: meta.param, icon: meta.icon, label: `${name} ${valueLabel}`, clearLabel: t('shell.overview.clearFilterChip', { name, value: valueLabel }) })
   }
-  if (input.scope) {
+  if (input.independent) {
+    const value = t('shell.scope.unlinked')
+    out.push({ kind: 'scope', param: 'scope', icon: 'layers', label: value, clearLabel: t('shell.overview.clearFilterChip', { name: t('shell.sidebar.conversations'), value }) })
+  } else if (input.scope) {
     const name = input.scope.directory.label
     const value = input.scope.group?.label ?? t('shell.scope.unlinked')
     out.push({ kind: 'scope', param: 'scope', icon: 'layers', label: `${name} ${value}`, clearLabel: t('shell.overview.clearFilterChip', { name, value }) })
@@ -527,53 +525,22 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   return needed ? deletions : null
 }
 
-export function loadSidebarGroupBy(storage?: StorageReader | null): SidebarGroupBy {
-  const raw = readStorageItem(SIDEBAR_GROUP_BY_STORAGE_KEY, storage)
-  return raw && (raw === 'date' || isOverviewGrouping(raw)) ? raw : 'status'
-}
-
-export function saveSidebarGroupBy(groupBy: SidebarGroupBy, storage?: StorageWriter | null): SidebarGroupBy {
-  writeStorageItem(SIDEBAR_GROUP_BY_STORAGE_KEY, groupBy, storage)
-  return groupBy
-}
-
-function sliceQuietGroup(cards: ReadonlyArray<OverviewCard>, activeIds: ReadonlySet<number>, quietLimit: number) {
-  const pinnedActive: OverviewCard[] = []
-  const pinnedQuiet: OverviewCard[] = []
-  const active: OverviewCard[] = []
-  const quiet: OverviewCard[] = []
-  for (const c of cards) {
-    if (c.root.pinned) (c.bucket === 'quiet' ? pinnedQuiet : pinnedActive).push(c)
-    else (c.bucket === 'quiet' ? quiet : active).push(c)
-  }
-  const byRecency = (a: OverviewCard, b: OverviewCard) => b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
-  pinnedQuiet.sort(byRecency)
-  quiet.sort(byRecency)
-  const cap = Math.max(0, quietLimit)
-  const kept = quiet.filter((c, i) => i < cap || activeIds.has(c.root.id) || c.descendants.some((d) => activeIds.has(d.conv.id)))
-  return { cards: [...pinnedActive, ...pinnedQuiet, ...active, ...kept], omittedQuietCount: quiet.length - kept.length }
-}
-
 const sortSidebarCards = (cards: ReadonlyArray<OverviewCard>): OverviewCard[] =>
-  [...cards].sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
+  [...cards].sort((a, b) => Number(!!b.root.pinned) - Number(!!a.root.pinned) ||
+    CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
 
 export function buildSidebarGroupedWorkingSet(input: {
   groupBy: SidebarGroupBy
   mainConversationId?: number
+  tracking?: ReadonlyMap<number, ConversationTracking>
   directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
-  activeConversationIds: ReadonlySet<number>
   agentStandings?: ReadonlyArray<AgentStanding>
   query?: string
-  recentLimit?: number
-  perGroupQuietLimit?: number
   nowMs?: number
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
-  const {
-    directories, cards, activeConversationIds, agentStandings, query = '',
-    recentLimit = SIDEBAR_RECENT_QUIET_LIMIT, perGroupQuietLimit = SIDEBAR_PER_GROUP_QUIET_LIMIT, nowMs, t,
-  } = input
+  const { directories, cards, agentStandings, query = '', nowMs, t } = input
   const directory = directories?.find(d => d.key === input.groupBy)
   const groupBy = isConversationGroupKey(input.groupBy) && !directory ? 'status' : input.groupBy
   const roots = cards.filter((c) => !c.automated)
@@ -581,35 +548,44 @@ export function buildSidebarGroupedWorkingSet(input: {
   const needle = query.trim().toLowerCase()
   const searchActive = needle !== ''
 
-  // Promote a complete matching tree before pinning and quiet limits, keeping one order for navigation and selection.
+  // Promote a complete matching tree before pinning, keeping one order for navigation and selection.
   const matches = searchActive ? roots.filter(card => overviewCardMatchesQuery(card, needle, directories)) : roots
   const main = input.mainConversationId === undefined ? undefined : matches.find(c => c.root.id === input.mainConversationId)
   const scoped = main ? matches.filter(c => c !== main) : matches
-  const result = (groups: SidebarWorkingSetGroup[], omittedQuietCount: number): SidebarGroupedWorkingSet => {
-    if (main) groups.unshift({ key: 'main', kind: 'main', label: main.root.title, cards: [main], totalGroupCount: 1 })
-    return { groups, totalRootCount, omittedQuietCount, searchActive }
+  const result = (groups: SidebarWorkingSetGroup[]): SidebarGroupedWorkingSet => {
+    if (main) groups.unshift({ key: 'main', kind: 'main', label: main.root.title, cards: [main] })
+    return { groups, totalRootCount, searchActive }
   }
 
   if (groupBy === 'status' || groupBy === 'project' || groupBy === 'date') {
     const pinned = sortSidebarCards(scoped.filter((c) => c.root.pinned))
     const unpinned = scoped.filter((c) => !c.root.pinned)
     const groups: SidebarWorkingSetGroup[] = pinned.length
-      ? [{ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned, totalGroupCount: pinned.length }]
+      ? [{ key: 'pinned', kind: 'pinned', label: t('shell.sidebar.pinnedGroup'), cards: pinned }]
       : []
-    let omittedQuietCount = 0
-    const pushBucket = (meta: Omit<SidebarWorkingSetGroup, 'cards' | 'totalGroupCount'>, raw: OverviewCard[], limit: number) => {
-      if (searchActive) {
-        groups.push({ ...meta, cards: sortSidebarCards(raw), totalGroupCount: raw.length })
-      } else {
-        const sliced = sliceQuietGroup(raw, activeConversationIds, limit)
-        omittedQuietCount += sliced.omittedQuietCount
-        groups.push({ ...meta, cards: sliced.cards, totalGroupCount: raw.length })
-      }
+    const pushBucket = (meta: Omit<SidebarWorkingSetGroup, 'cards'>, raw: OverviewCard[]) => {
+      if (raw.length) groups.push({ ...meta, cards: sortSidebarCards(raw) })
     }
 
     if (groupBy === 'status') {
-      const rest = searchActive ? unpinned : (() => { const s = sliceQuietGroup(unpinned, activeConversationIds, recentLimit); omittedQuietCount = s.omittedQuietCount; return s.cards })()
-      for (const g of groupOverviewCards(rest, 'status', t)) groups.push({ ...g, totalGroupCount: g.cards.length })
+      for (const group of groupOverviewCards(unpinned, 'status', t)) {
+        if (group.bucket !== 'quiet') {
+          groups.push(group)
+          continue
+        }
+        const following: OverviewCard[] = []
+        const recent: OverviewCard[] = []
+        const resolved: OverviewCard[] = []
+        for (const card of group.cards) {
+          const state = input.tracking?.get(card.root.id)
+          if (state === 'open') following.push(card)
+          else if (state === 'resolved') resolved.push(card)
+          else recent.push(card)
+        }
+        pushBucket({ key: 'bucket:following', kind: 'bucket', label: t('shell.sidebar.following') }, following)
+        pushBucket({ key: group.key, kind: 'bucket', bucket: 'quiet', label: t('shell.sidebar.recent') }, recent)
+        pushBucket({ key: 'bucket:resolved', kind: 'bucket', label: t('shell.sidebar.resolved') }, resolved)
+      }
     } else if (groupBy === 'date') {
       const byBucket = new Map<SidebarDateBucket, OverviewCard[]>()
       for (const c of unpinned) {
@@ -620,7 +596,7 @@ export function buildSidebarGroupedWorkingSet(input: {
       }
       for (const b of DATE_BUCKET_ORDER) {
         const raw = byBucket.get(b)
-        if (raw?.length) pushBucket({ key: `date:${b}`, kind: 'date', dateBucket: b, label: t(DATE_BUCKET_LABEL_KEYS[b]) }, raw, b === 'today' ? recentLimit : perGroupQuietLimit)
+        if (raw?.length) pushBucket({ key: `date:${b}`, kind: 'date', dateBucket: b, label: t(DATE_BUCKET_LABEL_KEYS[b]) }, raw)
       }
     } else {
       const byProject = new Map<string, OverviewCard[]>()
@@ -639,32 +615,14 @@ export function buildSidebarGroupedWorkingSet(input: {
         return Math.max(...cb.map((c) => c.root.updatedAt)) - Math.max(...ca.map((c) => c.root.updatedAt)) || a.localeCompare(b)
       })
       for (const [pk, raw] of entries) {
-        pushBucket({ key: pk ? `project:${pk}` : 'project:none', kind: 'project', projectKey: pk, label: pk ? overviewProjectLabel(pk, allKeys) : t('shell.overview.noProject') }, raw, perGroupQuietLimit)
+        pushBucket({ key: pk ? `project:${pk}` : 'project:none', kind: 'project', projectKey: pk, label: pk ? overviewProjectLabel(pk, allKeys) : t('shell.overview.noProject') }, raw)
       }
     }
-    return result(groups, omittedQuietCount)
+    return result(groups)
   }
 
-  const standingByProfile = new Map((agentStandings ?? []).map((s) => [s.profileId, s] as const))
-  if (searchActive) {
-    const groups = groupOverviewCards(scoped, groupBy, t, directory).map((g) => {
-      const sorted = sortSidebarCards(g.cards)
-      if (groupBy !== 'profile') return { ...g, cards: sorted, totalGroupCount: g.cards.length }
-      const profileId = g.cards[0]!.root.profileId
-      const s = standingByProfile.get(profileId)
-      return { ...g, cards: sorted, profileId, label: s?.label || g.label, canCreateConversation: s?.canCreateConversation === true, totalGroupCount: g.cards.length }
-    })
-    return result(groups, 0)
-  }
-
-  let omittedQuietCount = 0
-  if (groupBy === 'node' || isConversationGroupKey(groupBy)) {
-    const groups = groupOverviewCards(scoped, groupBy, t, directory).map((g) => {
-      const sliced = sliceQuietGroup(g.cards, activeConversationIds, perGroupQuietLimit)
-      omittedQuietCount += sliced.omittedQuietCount
-      return { ...g, cards: sliced.cards, totalGroupCount: g.cards.length }
-    })
-    return result(groups, omittedQuietCount)
+  if (groupBy !== 'profile') {
+    return result(groupOverviewCards(scoped, groupBy, t, directory).map(group => ({ ...group, cards: sortSidebarCards(group.cards) })))
   }
 
   const byProfile = new Map<string, OverviewCard[]>()
@@ -676,17 +634,15 @@ export function buildSidebarGroupedWorkingSet(input: {
   const seen = new Set<string>()
   const groups: SidebarWorkingSetGroup[] = []
   const appendProfile = (profileId: string, label: string, canCreateConversation: boolean, raw: OverviewCard[]) => {
-    const sliced = sliceQuietGroup(raw, activeConversationIds, perGroupQuietLimit)
-    omittedQuietCount += sliced.omittedQuietCount
-    groups.push({ key: `profile:${profileId}`, kind: 'profile', profileId, label, canCreateConversation, cards: sliced.cards, totalGroupCount: raw.length })
+    groups.push({ key: `profile:${profileId}`, kind: 'profile', profileId, label, canCreateConversation, cards: sortSidebarCards(raw) })
     seen.add(profileId)
   }
   for (const s of agentStandings ?? []) {
     const raw = byProfile.get(s.profileId) ?? []
-    if (raw.length > 0 || s.canCreateConversation) appendProfile(s.profileId, s.label, s.canCreateConversation, raw)
+    if (raw.length > 0 || (!searchActive && s.canCreateConversation)) appendProfile(s.profileId, s.label, s.canCreateConversation, raw)
   }
   for (const [pid, raw] of byProfile) if (!seen.has(pid)) appendProfile(pid, raw[0]!.profileLabel || pid, false, raw)
-  return result([...groups.filter((g) => g.cards.length > 0), ...groups.filter((g) => g.cards.length === 0)], omittedQuietCount)
+  return result([...groups.filter((g) => g.cards.length > 0), ...groups.filter((g) => g.cards.length === 0)])
 }
 
 export function resolveSidebarOverviewDescendants(input: {

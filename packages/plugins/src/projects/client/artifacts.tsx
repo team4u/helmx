@@ -5,13 +5,13 @@ import type { ProjectArtifactPage } from '../artifacts.ts'
 import type { ProjectDirectory } from '../contracts.ts'
 import { projectTarget, useProjectLink, useText } from './project-model.ts'
 
-interface ArtifactProps { projectId: string; compact: boolean; onNavigate?: () => void }
+interface ArtifactProps { projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: () => void }
 
 export function ProjectArtifacts(props: ArtifactProps) {
   return <ArtifactList key={`${props.projectId}/${props.compact}`} {...props} />
 }
 
-function ArtifactList({ projectId, compact, onNavigate }: ArtifactProps) {
+function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: ArtifactProps) {
   const ctx = usePluginContext()
   const t = useText()
   const openSource = useConversationLink()
@@ -42,7 +42,6 @@ function ArtifactList({ projectId, compact, onNavigate }: ArtifactProps) {
   const data = query.ready ? query.data : undefined
   useEffect(() => { if (data && offset && offset >= data.total) setOffset(0) }, [data, offset])
   const title = compact ? t('Recent artifacts', '最近成果') : t('Project artifacts', '项目成果')
-  const mode = compact && !onNavigate ? 'preview' : 'modal'
   const labels = { user: t('User attachment', '用户附件'), generated: t('Generated', '生成成果'),
     registered: t('Registered', '已登记'), upload: t('Upload', '上传文件') }
   return <ScreenSection title={title} count={data?.total} rule titleExtra={<>

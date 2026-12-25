@@ -295,8 +295,11 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
   await rejectsCode(() => host.disable('p:wf'), 'plugin_has_live_tasks')
   await firing
   assert.deepEqual(settledRuns, ['wf_a', 'wf_b'])
+  const queued = [...workflowListeners]
   await host.disable('p:wf')
   assert.equal(workflowListeners.size, 0)
+  for (const listener of queued) await listener({ id: 'wf_late' })
+  assert.deepEqual(settledRuns, ['wf_a', 'wf_b'])
 
   // Stale epoch rejects lifecycle acquisitions
   let stolenHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
@@ -320,6 +323,22 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
   await extHost.updateConversation(1, { title: 'ext-renamed' })
   assert.deepEqual(updatedCalls, [{ id: 1, patch: { title: 'renamed' } }, { id: 1, patch: { title: 'ext-renamed' } }])
   assert.deepEqual(marked, [{ id: 5, owner: 'helmx' }, { id: 5, owner: 'human' }])
+})
+
+test('an event queued behind another listener cannot enter a disposed plugin host', async t => {
+  const { host, workflowListeners } = await openContractHost(t)
+  const received: unknown[] = []
+  await host.register({ id: 'p:subscriber', definePlugin(ctx) {
+    const doc = ctx.doc('index', {}, { durable: false })
+    ctx.host.onEvent('conversation.deleted', () => { received.push(doc.get()) })
+  } })
+  const snapshot = [...workflowListeners]
+  assert.equal(snapshot.length, 1)
+  const closing = host.dispose()
+  try {
+    await snapshot[0]!({ conversationId: 1 })
+    assert.deepEqual(received, [])
+  } finally { await closing }
 })
 
 // --- 5. Relative routes & 6. Action CLI metadata extensions ---

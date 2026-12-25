@@ -119,7 +119,7 @@ flowchart LR
 
 | `ctx.ui` 方法 | 协议表面标识 | 挂载位置与用途 |
 | :--- | :--- | :--- |
-| `sidebarItem` | `'sidebar.item'` | 左侧全局导航入口。指向 `screen` 的入口可以用 `conversationGroups: { doc, label, groupParam }` 在会话侧栏贡献可展开的分组，公开文档包含 `revision`、`groups` 与 `byConversation`。总览筛选、新话题归属与页面内的 `<GroupComposer groupId={id} />` 共用该目录。 |
+| `sidebarItem` | `'sidebar.item'` | 左侧全局导航入口。指向 `screen` 的入口可以用 `conversationGroups: { doc, label, groupParam, homeParams?, links? }` 贡献可下钻的目录。`homeParams` 指定首页，`links` 为同一 Screen 的菜单项 `{ label, icon, params }`，宿主注入分组参数，禁止覆盖，公开文档包含 `revision`、`groups` 与 `byConversation`。总览筛选、新话题归属与页面内的 `<GroupComposer groupId={id} />` 共用该目录。 |
 | `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到任务视图「活动」范围、命令面板 `activity` Scope 与标签状态灯，可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）；可选 `activityPreview: ScreenActivityPreviewSpec`（`{ export, screenParam, workbenchPanel? }`）：任务视图卡片对插件页面**只加载这个只读摘要组件、绝不渲染完整页面**——组件须由与 `client` 相同的客户端模块导出，接收 `ScreenActivityPreviewProps { surface: 'screen' \| 'workbench', params? }`；`screenParam` 限定只在携带该非空参数的页面目标上提供摘要，`workbenchPanel` 可选把摘要扩展到该插件的工作台面板；未命中时宿主回退到页面描述 / 摘要 / 路径。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
@@ -159,8 +159,8 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `ComposerToolbarSlotProps` (扩展 `draftScope?`、`setDraftScope?`、`draftMeta?`, `setDraftMeta?`, `disabled?`) | `optional` | 输入框底部 `.composer-toolbar-left` 内紧邻 `ModelPicker` 的紧凑状态胶囊或工具条按钮（支持待命态草稿绑定） |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `ComposerScopeProps` (`conversation`, `composer`) | `required` | 会话输入区上方（`AskDock` 之上）停靠托盘（如 `builtin:steps`、`builtin:plan`、`builtin:workflow` / `builtin:swarm`） |
-| `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `ConversationHeaderSlotProps` (`conversation`, `isSplit`, `mobile`, `menuOpen`, `registerMenuItems`) | `required` | 会话标题前的快捷导航和「更多会话操作」菜单。菜单打开时注册操作，关闭和卸载时注销。 |
-| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 多智能体总览卡片的扩展元信息条 |
+| `CONVERSATION_HEADER_SLOT` | `builtin:conversation/header` | `ConversationHeaderSlotProps` (`conversation`, `isSplit`, `mobile`, `menuOpen`, `registerMenuItems`) | `required` | 会话标题前的快捷导航和「更多会话操作」菜单。菜单打开时注册操作，关闭和卸载时注销。组件声明 `supportsMenuOnly = true` 可在侧栏和总览复用。`menuOnly` 时只提供菜单，在布局效果中用 `retainMenu()` 保持弹窗和在途操作，返回释放函数。导航后调用 `onNavigate?.()` 关闭手机抽屉。 |
+| `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 总览卡片的扩展元信息条。可用 `trackingDoc` 指向公开的 `{ byConversation: Record<string, 'open' 或 'resolved'> }` 文档，侧栏只订阅汇总投影。 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`, `onFeedback?`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 
 ### 6.3 插件快捷键校验与待命态（Standby）功能对等
