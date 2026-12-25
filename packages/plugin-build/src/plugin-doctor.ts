@@ -94,31 +94,26 @@ export async function doctorPluginDir(dir: string, options: PluginDoctorOptions)
       ...(screens !== undefined ? { screens: [...screens] } : {}),
       ...(manifest !== undefined ? { manifest } : {}),
     });
-    const push = async (id: string, label: string, run: () => void | Promise<void>): Promise<boolean> => {
+    const check = async <T>(id: string, label: string, run: () => Promise<T>): Promise<T | undefined> => {
       try {
-        await run();
+        const result = await run();
         checks.push({ id, label });
-        return true;
+        return result;
       } catch (err) {
         checks.push({ id, label, error: toErrorInfo(err) });
-        return false;
+        return undefined;
       }
     };
 
-    let entryPath: string | undefined;
-    if (!(await push('manifest', 'manifest and entry resolution', async () => { entryPath = await resolvePluginEntry(dir); })) || !entryPath) {
-      return buildReport();
-    }
-
-    let def: PluginDefinition | undefined;
-    if (!(await push('backend', 'backend module isolated import', async () => { def = normalizeDefinition(await importPluginDefinition(dir, entryPath!, { generation: nextPluginGeneration(dir) }), dir); })) || !def) {
-      return buildReport();
-    }
-    const resolvedDef = def;
+    const entryPath = await check('manifest', 'manifest and entry resolution', () => resolvePluginEntry(dir));
+    if (!entryPath) return buildReport();
+    const resolvedDef = await check('backend', 'backend module isolated import', async () =>
+      normalizeDefinition(await importPluginDefinition(dir, entryPath, { generation: nextPluginGeneration(dir) }), dir),
+    );
+    if (!resolvedDef) return buildReport();
 
     const clientRefs = [...(resolvedDef.clientEntries ?? [])];
     const screenIds: string[] = [];
-    let summary: PluginSummary | undefined;
     let manifest: PluginManifestProjection | undefined;
     const wrappedDef: PluginDefinition = {
       ...resolvedDef,
@@ -144,48 +139,46 @@ export async function doctorPluginDir(dir: string, options: PluginDoctorOptions)
       },
     };
 
-    const registerOk = await withDoctorScratch((scratch) =>
-      push('register', 'real registration dry-run', async () => {
+    const summary = await withDoctorScratch((scratch) =>
+      check('register', 'real registration dry-run', async () => {
         const host = options.createDoctorHost(scratch);
         try {
           await host.register(wrappedDef, { enabled: false, onManifestProjected: (p) => { manifest = p; } });
-          summary = host.list().find((s) => s.id === resolvedDef.id);
+          const summary = host.list().find((s) => s.id === resolvedDef.id);
           if (!summary) {
             throw new HelmxError('invalid_plugin_definition', `Plugin ${resolvedDef.id} not found in host summary after registration (inconsistent doctor state)`, 500, {
               dir,
               pluginId: resolvedDef.id,
             });
           }
+          return summary;
         } finally {
           await host.dispose().catch(() => {});
         }
       }),
     );
-    if (!registerOk) return buildReport(resolvedDef.id);
+    if (!summary) return buildReport(resolvedDef.id);
 
     await withDoctorScratch((scratch) =>
-      push('client', 'frontend module compilation and export validation', async () => {
-        if (resolvedDef.prebuiltClientDir !== undefined) {
-          verifyPrebuiltClientDir(resolvedDef.prebuiltClientDir, resolvedDef.id);
-          await verifyClientExports(resolvedDef.id, clientRefs, (m) => readPrebuiltClientBundle(resolvedDef.prebuiltClientDir!, m, undefined, resolvedDef.id).exports);
-          return assertClientDirUiHygiene(resolvedDef.id, dir, resolvedDef.clientRoot);
-        }
-        if (clientRefs.length > 0 && !options.buildProvider) {
-          throw new HelmxError('unsupported_client_build', 'Plugin declared client module references, but host has no buildProvider wired to compile client modules', 501, { dir });
-        }
-        const clientRoot = resolvedDef.clientRoot;
-        if (!options.buildProvider) return assertClientDirUiHygiene(resolvedDef.id, dir, clientRoot);
-        if (!clientRoot) {
-          if (clientRefs.length > 0) {
-            throw new HelmxError('invalid_plugin_definition', `Plugin ${resolvedDef.id} declared client references without a resolved clientRoot`, 400, { pluginId: resolvedDef.id, dir });
+      check('client', 'frontend module compilation and export validation', async () => {
+        const { id: pluginId, prebuiltClientDir, clientRoot } = resolvedDef;
+        const { buildProvider } = options;
+        if (prebuiltClientDir !== undefined) {
+          verifyPrebuiltClientDir(prebuiltClientDir, pluginId);
+          await verifyClientExports(pluginId, clientRefs, (m) => readPrebuiltClientBundle(prebuiltClientDir, m, undefined, pluginId).exports);
+        } else if (clientRefs.length) {
+          if (!buildProvider) {
+            throw new HelmxError('unsupported_client_build', 'Plugin declared client module references, but host has no buildProvider wired to compile client modules', 501, { dir });
           }
-          return;
+          if (!clientRoot) {
+            throw new HelmxError('invalid_plugin_definition', `Plugin ${pluginId} declared client references without a resolved clientRoot`, 400, { pluginId, dir });
+          }
+          const npmRoots = clientNpmRootsOf(resolvedDef.npmDependencies);
+          await verifyClientExports(pluginId, clientRefs, async (moduleRef) =>
+            (await buildProvider.compileClientModule({ pluginId, clientRoot, moduleRef, cacheDir: scratch, npmRoots })).exports,
+          );
         }
-        const npmRoots = clientNpmRootsOf(resolvedDef.npmDependencies);
-        await verifyClientExports(resolvedDef.id, clientRefs, async (moduleRef) =>
-          (await options.buildProvider!.compileClientModule({ pluginId: resolvedDef.id, clientRoot, moduleRef, cacheDir: scratch, npmRoots })).exports,
-        );
-        assertClientDirUiHygiene(resolvedDef.id, dir, clientRoot);
+        assertClientDirUiHygiene(pluginId, dir, clientRoot);
       }),
     );
 

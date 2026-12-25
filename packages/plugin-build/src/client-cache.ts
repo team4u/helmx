@@ -20,7 +20,7 @@ import {
 import { atomicWriteFileSync, readPrebuiltClientBundle } from '@helmx/env-io';
 import { writePrebuiltModuleArtifacts } from './client-artifacts.js';
 import { isPluginSharedContract } from './client-containment.js';
-import { isInside, isMissingErrno, realpathOrNull, safeFileName, sha256 } from './client-paths.js';
+import { isInside, isMissingErrno, realpathOrNull, safeFileName, sha256, tryFs } from './client-paths.js';
 
 export const DEPS_LIST_VERSION = 31;
 const MAX_MEMORY_COMPILED_CACHE = 128;
@@ -54,15 +54,6 @@ export const npmRootsKey = (roots: ReadonlyArray<PluginClientNpmRoot>): string =
 export const npmSpecifiersKey = (roots: ReadonlyArray<PluginClientNpmRoot>): string[] =>
   roots.flatMap((r) => r.specifiers.map((s) => `${r.packageRoot}\0${s}`)).sort();
 export const moduleArtifactDir = (stagingDir: string, moduleRef: string): string => join(stagingDir, safeFileName(moduleRef));
-
-function tryFs<T>(fn: () => T): T | undefined {
-  try {
-    return fn();
-  } catch (err) {
-    if (isMissingErrno(err)) return undefined;
-    throw err;
-  }
-}
 
 export function lookupMemoryCache(memKey: string): PluginClientBundle | undefined {
   const entry = memoryCompiledCache.get(memKey);

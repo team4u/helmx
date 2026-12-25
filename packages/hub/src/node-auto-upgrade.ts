@@ -7,6 +7,7 @@ import {
   compareStrictSemver,
   HelmxError,
   isStrictSemver,
+  isJsonObject,
   type LocalizedText,
   type NodeAutoUpgradePhase,
   type NodeAutoUpgradeStatus,
@@ -94,7 +95,7 @@ interface EntryBase {
 type NodeUpgradeEntry =
   | (EntryBase & { kind: 'pending'; manualForce: boolean })
   | (EntryBase & { kind: 'upgrading'; notifiedTerminal: boolean })
-  | (EntryBase & { kind: 'failed_backoff'; backoffUntil?: number; manualForce: boolean })
+  | (EntryBase & { kind: 'failed_backoff'; backoffUntil?: number })
   | (EntryBase & { kind: 'failed_exhausted'; exhaustedAt: number; disconnectedSinceExhausted: boolean; notifiedTerminal: boolean })
   | (EntryBase & { kind: 'skip'; status: SkipStatus; handshakeUnsupported: boolean })
 
@@ -106,22 +107,14 @@ const nonNeg = (v: number | undefined, fb: number) => (v !== undefined && Number
 const isCode = (e: unknown, code: string) => e instanceof HelmxError && e.code === code
 
 function readCooldownMs(error: unknown): number | undefined {
-  if (!isCode(error, 'node_upgrade_cooldown')) return undefined
-  const details = (error as HelmxError).details
-  const raw = details && typeof details === 'object' && !Array.isArray(details)
-    ? (details as Record<string, unknown>)['retryAfterMs'] : undefined
+  if (!(error instanceof HelmxError) || error.code !== 'node_upgrade_cooldown' || !isJsonObject(error.details)) return undefined
+  const raw = error.details['retryAfterMs']
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.ceil(raw) : undefined
 }
 
 export class NodeAutoUpgradeCoordinator {
   readonly #deps: NodeAutoUpgradeDeps
-  readonly #busyPollMs: number
-  readonly #connectDwellMs: number
-  readonly #reconnectDwellMs: number
-  readonly #retryBaseMs: number
-  readonly #retryMaxMs: number
-  readonly #maxAttempts: number
-  readonly #exhaustedProbeCooldownMs: number
+  readonly #policy: Required<Omit<NodeAutoUpgradeRetryPolicy, 'now'>>
   readonly #now: () => number
   readonly #entries = new Map<string, NodeUpgradeEntry>()
   readonly #conns = new Map<string, { connectedAt: number }>()
@@ -130,14 +123,17 @@ export class NodeAutoUpgradeCoordinator {
   constructor(deps: NodeAutoUpgradeDeps) {
     this.#deps = deps
     const p = deps.policy ?? {}
-    this.#busyPollMs = posNum(p.busyPollMs, DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS)
-    this.#connectDwellMs = nonNeg(p.connectDwellMs, DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS)
-    this.#reconnectDwellMs = nonNeg(p.reconnectDwellMs, DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS)
-    this.#retryBaseMs = posNum(p.retryBaseMs, DEFAULT_AUTO_UPGRADE_RETRY_BASE_MS)
-    this.#retryMaxMs = Math.max(this.#retryBaseMs, posNum(p.retryMaxMs, DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS))
-    this.#maxAttempts = p.maxAttempts !== undefined && Number.isInteger(p.maxAttempts) && p.maxAttempts > 0
-      ? p.maxAttempts : DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS
-    this.#exhaustedProbeCooldownMs = posNum(p.exhaustedProbeCooldownMs, DEFAULT_AUTO_UPGRADE_EXHAUSTED_PROBE_COOLDOWN_MS)
+    const retryBaseMs = posNum(p.retryBaseMs, DEFAULT_AUTO_UPGRADE_RETRY_BASE_MS)
+    this.#policy = {
+      busyPollMs: posNum(p.busyPollMs, DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS),
+      connectDwellMs: nonNeg(p.connectDwellMs, DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS),
+      reconnectDwellMs: nonNeg(p.reconnectDwellMs, DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS),
+      retryBaseMs,
+      retryMaxMs: Math.max(retryBaseMs, posNum(p.retryMaxMs, DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS)),
+      maxAttempts: p.maxAttempts !== undefined && Number.isInteger(p.maxAttempts) && p.maxAttempts > 0
+        ? p.maxAttempts : DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS,
+      exhaustedProbeCooldownMs: posNum(p.exhaustedProbeCooldownMs, DEFAULT_AUTO_UPGRADE_EXHAUSTED_PROBE_COOLDOWN_MS),
+    }
     this.#now = p.now ?? Date.now
   }
 
@@ -171,7 +167,7 @@ export class NodeAutoUpgradeCoordinator {
     if (e.kind === 'failed_exhausted') { e.disconnectedSinceExhausted = true; return }
     if (e.kind === 'pending') {
       if (e.attempts === 0 && e.transientInterrupts === 0) this.#entries.delete(nodeId)
-      else this.#set(nodeId, { ...e, kind: 'failed_backoff', manualForce: false })
+      else this.#set({ ...e, kind: 'failed_backoff' })
     }
   }
 
@@ -231,7 +227,7 @@ export class NodeAutoUpgradeCoordinator {
 
     this.#ensureConn(nodeId)
     this.#drop(nodeId)
-    this.#set(nodeId, { kind: 'pending', nodeId, targetVersion, attempts: 0, transientInterrupts: 0, updatedAt: this.#now(), reason: '', manualForce: true })
+    this.#set({ kind: 'pending', nodeId, targetVersion, attempts: 0, transientInterrupts: 0, updatedAt: this.#now(), reason: '', manualForce: true })
     this.#evaluate(nodeId, 'manual_retry')
     const status = this.statusOf(nodeId)
     if (!status) throw err('node_auto_upgrade_not_eligible', `node ${nodeId} could not enter auto-upgrade`, 409)
@@ -252,7 +248,7 @@ export class NodeAutoUpgradeCoordinator {
   }
 
   #backoffMs(count: number): number {
-    return Math.min(this.#retryMaxMs, this.#retryBaseMs * Math.pow(5, Math.min(Math.max(0, count - 1), 10)))
+    return Math.min(this.#policy.retryMaxMs, this.#policy.retryBaseMs * Math.pow(5, Math.min(Math.max(0, count - 1), 10)))
   }
 
   #remainingDwell(nodeId: string, dwellMs: number): number {
@@ -264,7 +260,8 @@ export class NodeAutoUpgradeCoordinator {
     if (e.timer !== undefined) { clearTimeout(e.timer); e.timer = undefined }
   }
 
-  #set<T extends NodeUpgradeEntry>(nodeId: string, next: T): T {
+  #set<T extends NodeUpgradeEntry>(next: T): T {
+    const { nodeId } = next
     const prev = this.#entries.get(nodeId)
     if (prev && prev !== next) this.#clearTimer(prev)
     this.#entries.set(nodeId, next)
@@ -300,8 +297,8 @@ export class NodeAutoUpgradeCoordinator {
   #park(nodeId: string, targetVersion: string, reason: string, pollMs?: number): void {
     const prev = this.#entries.get(nodeId)
     const changed = !prev || prev.kind !== 'pending' || prev.reason !== reason
-    const manualForce = !!prev && (prev.kind === 'pending' || prev.kind === 'failed_backoff') && prev.manualForce
-    const next = this.#set(nodeId, {
+    const manualForce = prev?.kind === 'pending' && prev.manualForce
+    const next = this.#set({
       kind: 'pending', nodeId, targetVersion, attempts: prev?.attempts ?? 0,
       transientInterrupts: prev?.transientInterrupts ?? 0, updatedAt: this.#now(), reason, manualForce,
     })
@@ -312,7 +309,7 @@ export class NodeAutoUpgradeCoordinator {
   #recordSkip(nodeId: string, targetVersion: string, version: string, status: SkipStatus, reason: string, handshakeUnsupported = false): void {
     const prev = this.#entries.get(nodeId)
     const same = prev?.kind === 'skip' && prev.status === status
-    this.#set(nodeId, {
+    this.#set({
       kind: 'skip', nodeId, targetVersion, status, handshakeUnsupported,
       attempts: same ? prev.attempts : 0, transientInterrupts: same ? prev.transientInterrupts : 0,
       updatedAt: this.#now(), reason,
@@ -320,22 +317,24 @@ export class NodeAutoUpgradeCoordinator {
     if (!same || prev.reason !== reason) this.#emit(nodeId, `status=${status} version=${version} target=${targetVersion}`)
   }
 
+  // Carry counters across transitions without retaining a timer or fields from the previous phase.
+  #failureBase({ nodeId, targetVersion, attempts, transientInterrupts }: EntryBase, reason: string): EntryBase {
+    return { nodeId, targetVersion, attempts, transientInterrupts, updatedAt: this.#now(), reason }
+  }
+
   #toBackoff(prev: EntryBase, reason: string, backoffMs: number, online: boolean, logExtra = ''): void {
-    const next = this.#set(prev.nodeId, {
-      kind: 'failed_backoff', nodeId: prev.nodeId, targetVersion: prev.targetVersion,
-      attempts: prev.attempts, transientInterrupts: prev.transientInterrupts,
-      updatedAt: this.#now(), reason, backoffUntil: this.#now() + backoffMs, manualForce: false,
+    const next = this.#set({
+      ...this.#failureBase(prev, reason), kind: 'failed_backoff', backoffUntil: this.#now() + backoffMs,
     })
-    const retry = online ? Math.max(backoffMs, this.#remainingDwell(prev.nodeId, this.#reconnectDwellMs)) : 'after-backoff-on-reconnect'
+    const retry = online ? Math.max(backoffMs, this.#remainingDwell(prev.nodeId, this.#policy.reconnectDwellMs)) : 'after-backoff-on-reconnect'
     if (typeof retry === 'number') this.#armTimer(next, retry)
-    this.#emit(prev.nodeId, `status=failed ${logExtra}target=${prev.targetVersion} attempt=${prev.attempts}/${this.#maxAttempts} retryMs=${retry} reason="${reason}"`)
+    this.#emit(prev.nodeId, `status=failed ${logExtra}target=${prev.targetVersion} attempt=${prev.attempts}/${this.#policy.maxAttempts} retryMs=${retry} reason="${reason}"`)
   }
 
   #toExhausted(prev: EntryBase, reason: string, exhaustedAt: number, opts: { disconnected: boolean; notified: boolean; notifyNow: boolean; logDetail: string }): void {
-    const next = this.#set(prev.nodeId, {
-      kind: 'failed_exhausted', nodeId: prev.nodeId, targetVersion: prev.targetVersion,
-      attempts: prev.attempts, transientInterrupts: prev.transientInterrupts,
-      updatedAt: this.#now(), reason, exhaustedAt, disconnectedSinceExhausted: opts.disconnected, notifiedTerminal: opts.notified,
+    const next = this.#set({
+      ...this.#failureBase(prev, reason), kind: 'failed_exhausted', exhaustedAt,
+      disconnectedSinceExhausted: opts.disconnected, notifiedTerminal: opts.notified,
     })
     this.#emit(prev.nodeId, opts.logDetail)
     if (opts.notifyNow && !next.notifiedTerminal) {
@@ -404,28 +403,28 @@ export class NodeAutoUpgradeCoordinator {
       this.#drop(nodeId)
     }
     const active = this.#entries.get(nodeId)
-    const manualForce = !!active && (active.kind === 'pending' || active.kind === 'failed_backoff') && active.manualForce
+    const manualForce = active?.kind === 'pending' && active.manualForce
 
     let priorExhaustedAt: number | undefined
     let notifiedTerminal = false
     if (active?.kind === 'failed_exhausted') {
-      if (!active.disconnectedSinceExhausted || this.#now() - active.exhaustedAt < this.#exhaustedProbeCooldownMs) return
-      const dwell = this.#remainingDwell(nodeId, this.#reconnectDwellMs)
+      if (!active.disconnectedSinceExhausted || this.#now() - active.exhaustedAt < this.#policy.exhaustedProbeCooldownMs) return
+      const dwell = this.#remainingDwell(nodeId, this.#policy.reconnectDwellMs)
       if (dwell > 0) {
         if (!active.timer) { this.#armTimer(active, dwell); this.#deps.publishNodeChanged(nodeId) }
         return
       }
       if (!this.#deps.isHubReady()) return
       if (this.#deps.hasUpgradeInFlight(nodeId) || this.#deps.describeNodeBusy(nodeId) !== undefined) {
-        this.#armTimer(active, this.#busyPollMs)
+        this.#armTimer(active, this.#policy.busyPollMs)
         return
       }
       active.disconnectedSinceExhausted = false
       priorExhaustedAt = active.exhaustedAt
       notifiedTerminal = active.notifiedTerminal
-    } else if (active?.kind === 'failed_backoff' && !manualForce) {
+    } else if (active?.kind === 'failed_backoff') {
       const remBackoff = trigger !== 'timer' && active.backoffUntil !== undefined ? Math.max(0, active.backoffUntil - this.#now()) : 0
-      const waitMs = Math.max(remBackoff, this.#remainingDwell(nodeId, this.#reconnectDwellMs))
+      const waitMs = Math.max(remBackoff, this.#remainingDwell(nodeId, this.#policy.reconnectDwellMs))
       if (waitMs > 0) {
         if (!active.timer || active.nextRetryAt === undefined || active.nextRetryAt < this.#now() + Math.max(1, Math.floor(waitMs))) {
           this.#armTimer(active, waitMs)
@@ -438,16 +437,16 @@ export class NodeAutoUpgradeCoordinator {
 
     if (!this.#deps.isHubReady()) return this.#park(nodeId, targetVersion, WAITING_HUB_READY_REASON)
     if (active?.kind !== 'failed_backoff' && active?.kind !== 'failed_exhausted' && !manualForce) {
-      const dwellMs = (active?.attempts ?? 0) > 0 || (active?.transientInterrupts ?? 0) > 0 ? this.#reconnectDwellMs : this.#connectDwellMs
+      const dwellMs = (active?.attempts ?? 0) > 0 || (active?.transientInterrupts ?? 0) > 0 ? this.#policy.reconnectDwellMs : this.#policy.connectDwellMs
       const rem = this.#remainingDwell(nodeId, dwellMs)
       if (rem > 0) return this.#park(nodeId, targetVersion, WAITING_STABILITY_REASON, rem)
     }
 
     const busyReason = this.#deps.hasUpgradeInFlight(nodeId) ? UPGRADE_IN_FLIGHT_REASON : this.#deps.describeNodeBusy(nodeId)
-    if (busyReason !== undefined) return this.#park(nodeId, targetVersion, busyReason, this.#busyPollMs)
+    if (busyReason !== undefined) return this.#park(nodeId, targetVersion, busyReason, this.#policy.busyPollMs)
 
     const attempts = (active?.attempts ?? 0) + 1
-    const upgrading = this.#set(nodeId, {
+    const upgrading = this.#set({
       kind: 'upgrading', nodeId, targetVersion, attempts, transientInterrupts: active?.transientInterrupts ?? 0,
       updatedAt: this.#now(), reason: `upgrading from ${version} to ${targetVersion}`, notifiedTerminal,
     })
@@ -475,9 +474,8 @@ export class NodeAutoUpgradeCoordinator {
 
       if (isCode(error, 'node_upgrade_source_mode') || isCode(error, 'node_upgrade_not_supported')) {
         const status: SkipStatus = isCode(error, 'node_upgrade_source_mode') ? 'source_skipped' : 'not_supported'
-        this.#set(nodeId, {
-          kind: 'skip', nodeId, targetVersion, status, handshakeUnsupported: false,
-          attempts: entry.attempts, transientInterrupts: entry.transientInterrupts, updatedAt: this.#now(), reason: message,
+        this.#set({
+          ...this.#failureBase(entry, message), kind: 'skip', status, handshakeUnsupported: false,
         })
         return this.#emit(nodeId, `status=${status} target=${targetVersion} reason="${message}"`)
       }
@@ -485,7 +483,7 @@ export class NodeAutoUpgradeCoordinator {
       if (isCode(error, 'node_upgrade_busy')) {
         entry.attempts = Math.max(0, entry.attempts - 1)
         if (!this.#deps.getOnlineNode(nodeId)) { this.#drop(nodeId); this.#deps.publishNodeChanged(nodeId); return }
-        return this.#park(nodeId, targetVersion, UPGRADE_IN_FLIGHT_REASON, this.#busyPollMs)
+        return this.#park(nodeId, targetVersion, UPGRADE_IN_FLIGHT_REASON, this.#policy.busyPollMs)
       }
 
       const latestConn = this.#deps.getOnlineNode(nodeId)
@@ -500,7 +498,7 @@ export class NodeAutoUpgradeCoordinator {
       if (offlineErr || cooldownErr || disconnected) {
         entry.attempts = Math.max(0, entry.attempts - 1)
         if (cooldownErr) {
-          const cd = readCooldownMs(error) ?? this.#retryMaxMs
+          const cd = readCooldownMs(error) ?? this.#policy.retryMaxMs
           return this.#toBackoff(entry, message, cd, latestConn !== undefined, `cooldownMs=${cd} `)
         }
         if (ctx.priorExhaustedAt !== undefined) {
@@ -519,10 +517,10 @@ export class NodeAutoUpgradeCoordinator {
       }
 
       entry.transientInterrupts = 0
-      if (entry.attempts >= this.#maxAttempts) {
+      if (entry.attempts >= this.#policy.maxAttempts) {
         return this.#toExhausted(entry, message, this.#now(), {
           disconnected: false, notified: entry.notifiedTerminal, notifyNow: true,
-          logDetail: `status=failed exhausted=true target=${targetVersion} attempt=${entry.attempts}/${this.#maxAttempts} reason="${message}"`,
+          logDetail: `status=failed exhausted=true target=${targetVersion} attempt=${entry.attempts}/${this.#policy.maxAttempts} reason="${message}"`,
         })
       }
       this.#toBackoff(entry, message, this.#backoffMs(entry.attempts), true)

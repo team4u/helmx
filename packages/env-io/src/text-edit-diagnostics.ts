@@ -1,4 +1,5 @@
 /** Diagnostic suggestions only. All inputs must already be redacted before slicing or classifying. */
+import { commonEdges } from './text-lines.js'
 import type { TextEditError, TextEditHint, TextEditHintKind } from './text-edit.js'
 
 const MAX_MATCHES_SHOWN = 4
@@ -52,10 +53,7 @@ const describeCodePoints = (text: string): string => {
   if (cps.every((c) => c.length === 1 && c >= ' ' && c <= '~')) {
     return cps.length <= 24 ? JSON.stringify(text) : `${JSON.stringify(text.slice(0, 24))} (+${cps.length - 24} more)`
   }
-  const shown = cps.slice(0, 4).map((c) => {
-    const cp = c.codePointAt(0)!
-    return cp >= 0x20 && cp <= 0x7e ? JSON.stringify(c) : cpLabel(cp)
-  })
+  const shown = cps.slice(0, 4).map(describeChar)
   return shown.join(', ') + (cps.length > shown.length ? `, +${cps.length - shown.length} more` : '')
 }
 
@@ -69,111 +67,53 @@ const describeWhitespace = (ws: string): string => {
   return describeCodePoints(ws)
 }
 
-interface ClassifiedDifference {
-  kind: TextEditHintKind
-  message: string
-  fileCodePoints: readonly string[]
-  oldTextCodePoints: readonly string[]
-}
+const LOOKALIKES = [
+  [UNICODE_SPACE_RE, 'unicode_space', 'whitespace differs'],
+  [SMART_QUOTE_RE, 'smart_quote', 'quote characters differ'],
+  [DASH_RE, 'dash', 'dash characters differ'],
+  [FULLWIDTH_RE, 'fullwidth', 'fullwidth characters differ'],
+] as const
 
 /** Classify the first differing middle segment between a file line part and the corresponding `oldText` line part. */
-function classifyDifference(fileLine: string, oldLine: string, line: number, startColumn: number): { column: number } & ClassifiedDifference {
-  let prefix = 0
-  const minLen = Math.min(fileLine.length, oldLine.length)
-  while (prefix < minLen && fileLine[prefix] === oldLine[prefix]) prefix += 1
-  let suffix = 0
-  while (suffix < minLen - prefix && fileLine[fileLine.length - 1 - suffix] === oldLine[oldLine.length - 1 - suffix]) suffix += 1
+function classifyDifference(fileLine: string, oldLine: string, line: number, startColumn: number): Omit<TextEditHint, 'line'> {
+  const { prefix, suffix } = commonEdges(fileLine, oldLine)
   const fileMid = fileLine.slice(prefix, fileLine.length - suffix)
   const oldMid = oldLine.slice(prefix, oldLine.length - suffix)
   const column = prefix + startColumn
-  const at = `line ${line} col ${column}`
-  const where = `(${at})`
-  const fileCps = [...fileMid].slice(0, 4).map((c) => cpLabel(c.codePointAt(0)!))
-  const oldCps = [...oldMid].slice(0, 4).map((c) => cpLabel(c.codePointAt(0)!))
-  const whitespaceOnly = /^\s*$/.test(fileMid) && /^\s*$/.test(oldMid)
-  const atEnd = prefix + fileMid.length >= fileLine.length && prefix + oldMid.length >= oldLine.length
-  const atStart = prefix === 0 && startColumn === 1
-  if (whitespaceOnly) {
-    if (atEnd) {
-      return {
-        column,
-        kind: 'trailing_whitespace',
-        fileCodePoints: fileCps,
-        oldTextCodePoints: oldCps,
-        message:
-          fileMid !== '' && oldMid === ''
-            ? `the file line ends with ${describeWhitespace(fileMid)} that oldText lacks ${where}`
-            : oldMid !== '' && fileMid === ''
-              ? `oldText ends with ${describeWhitespace(oldMid)} that the file line lacks ${where}`
-              : `trailing whitespace differs ${where}: file has ${describeWhitespace(fileMid)}, oldText has ${describeWhitespace(oldMid)}`,
-      }
+  const where = `(line ${line} col ${column})`
+  const codePoints = (text: string) => [...text].slice(0, 4).map((c) => cpLabel(c.codePointAt(0)!))
+  const hint = (kind: TextEditHintKind, message: string) => ({
+    column, kind, fileCodePoints: codePoints(fileMid), oldTextCodePoints: codePoints(oldMid), message,
+  })
+  if (/^\s*$/.test(fileMid) && /^\s*$/.test(oldMid)) {
+    const details = `file has ${describeWhitespace(fileMid)}, oldText has ${describeWhitespace(oldMid)}`
+    if (!suffix) {
+      if (fileMid && !oldMid) return hint('trailing_whitespace', `the file line ends with ${describeWhitespace(fileMid)} that oldText lacks ${where}`)
+      if (oldMid && !fileMid) return hint('trailing_whitespace', `oldText ends with ${describeWhitespace(oldMid)} that the file line lacks ${where}`)
+      return hint('trailing_whitespace', `trailing whitespace differs ${where}: ${details}`)
     }
-    if (atStart) {
-      return {
-        column,
-        kind: 'indentation',
-        fileCodePoints: fileCps,
-        oldTextCodePoints: oldCps,
-        message: `indentation differs ${where}: file has ${describeWhitespace(fileMid)}, oldText has ${describeWhitespace(oldMid)}`,
-      }
-    }
-    return {
-      column,
-      kind: 'unicode_space',
-      fileCodePoints: fileCps,
-      oldTextCodePoints: oldCps,
-      message: `whitespace differs ${where}: file has ${describeWhitespace(fileMid)}, oldText has ${describeWhitespace(oldMid)}`,
-    }
+    return prefix === 0 && startColumn === 1
+      ? hint('indentation', `indentation differs ${where}: ${details}`)
+      : hint('unicode_space', `whitespace differs ${where}: ${details}`)
   }
-  const pairIsUnicodeSpace = UNICODE_SPACE_RE.test(fileMid) || UNICODE_SPACE_RE.test(oldMid)
   if (ZERO_WIDTH_RE.test(fileMid) || ZERO_WIDTH_RE.test(oldMid)) {
-    return {
-      column, kind: 'zero_width', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-      message: oldMid === ''
-        ? `the file contains a zero-width character ${where} that oldText lacks: ${describeCodePoints(fileMid)}`
-        : fileMid === ''
-          ? `oldText contains a zero-width character ${where} that the file lacks: ${describeCodePoints(oldMid)}`
-          : `zero-width characters differ ${where}: file has ${describeCodePoints(fileMid)}, oldText has ${describeCodePoints(oldMid)}`,
-    }
+    return hint('zero_width', oldMid === ''
+      ? `the file contains a zero-width character ${where} that oldText lacks: ${describeCodePoints(fileMid)}`
+      : fileMid === ''
+        ? `oldText contains a zero-width character ${where} that the file lacks: ${describeCodePoints(oldMid)}`
+        : `zero-width characters differ ${where}: file has ${describeCodePoints(fileMid)}, oldText has ${describeCodePoints(oldMid)}`)
   }
-  if (pairIsUnicodeSpace) {
-    return {
-      column, kind: 'unicode_space', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-      message: `whitespace differs ${where}: ${describeDifference(fileMid, oldMid, column)}`,
-    }
-  }
-  if (SMART_QUOTE_RE.test(fileMid) || SMART_QUOTE_RE.test(oldMid)) {
-    return {
-      column, kind: 'smart_quote', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-      message: `quote characters differ ${where}: ${describeDifference(fileMid, oldMid, column)}`,
-    }
-  }
-  if (DASH_RE.test(fileMid) || DASH_RE.test(oldMid)) {
-    return {
-      column, kind: 'dash', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-      message: `dash characters differ ${where}: ${describeDifference(fileMid, oldMid, column)}`,
-    }
-  }
-  if (FULLWIDTH_RE.test(fileMid) || FULLWIDTH_RE.test(oldMid)) {
-    return {
-      column, kind: 'fullwidth', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-      message: `fullwidth characters differ ${where}: ${describeDifference(fileMid, oldMid, column)}`,
-    }
+  for (const [pattern, kind, label] of LOOKALIKES) {
+    if (pattern.test(fileMid) || pattern.test(oldMid)) return hint(kind, `${label} ${where}: ${describeDifference(fileMid, oldMid, column)}`)
   }
   if (normalizeCluster(fileMid) === normalizeCluster(oldMid)) {
-    return {
-      column, kind: 'nfkc', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-      message: `Unicode compatibility forms differ ${where}: ${describeDifference(fileMid, oldMid, column)}`,
-    }
+    return hint('nfkc', `Unicode compatibility forms differ ${where}: ${describeDifference(fileMid, oldMid, column)}`)
   }
-  return {
-    column, kind: 'character', fileCodePoints: fileCps, oldTextCodePoints: oldCps,
-    message: fileMid === ''
-      ? `oldText has ${describeCodePoints(oldMid)} ${where} that the file lacks`
-      : oldMid === ''
-        ? `the file has ${describeCodePoints(fileMid)} ${where} that oldText lacks`
-        : `the file has ${describeCodePoints(fileMid)} ${where} where oldText has ${describeCodePoints(oldMid)}`,
-  }
+  return hint('character', fileMid === ''
+    ? `oldText has ${describeCodePoints(oldMid)} ${where} that the file lacks`
+    : oldMid === ''
+      ? `the file has ${describeCodePoints(fileMid)} ${where} that oldText lacks`
+      : `the file has ${describeCodePoints(fileMid)} ${where} where oldText has ${describeCodePoints(oldMid)}`)
 }
 
 /** `“ (U+201C) vs " (U+0022) at col 1; ...` for equal-length look-alike substitutions (at most 3 pairs). */
@@ -221,13 +161,7 @@ function charSimilarity(a: string, b: string): number {
   const maxLen = Math.max(a.length, b.length)
   if (maxLen === 0) return 1
   if (a.length > MAX_CANDIDATE_LINE_CHARS || b.length > MAX_CANDIDATE_LINE_CHARS) return 0
-  const minLen = Math.min(a.length, b.length)
-  let prefix = 0
-  while (prefix < minLen && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix += 1
-  let suffix = 0
-  while (suffix < minLen - prefix && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)) {
-    suffix += 1
-  }
+  const { prefix, suffix } = commonEdges(a, b)
   return (prefix + suffix) / maxLen
 }
 

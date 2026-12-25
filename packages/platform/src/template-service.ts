@@ -11,7 +11,7 @@ import {
   type PromptTemplate,
   type TemplatesChangedEvent,
 } from '@helmx/protocol'
-import { assertModelPresetEnabled, LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
+import { assertModelPresetEnabled, catalogEntries, LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PromptTemplate }
 
@@ -24,11 +24,7 @@ export interface TemplateServiceEvents {
 }
 
 function normalizeTemplatesFile(raw: unknown): PromptTemplate[] {
-  if (raw === undefined) return []
-  if (!isJsonObject(raw)) throw new Error('templates.json structure is invalid (expected an object)')
-  const list = raw['templates']
-  if (list === undefined) return []
-  if (!Array.isArray(list)) throw new Error('templates.json templates field must be an array')
+  const list = catalogEntries(raw, 'templates')
   if (list.length > GLOBAL_TEMPLATES_MAX_ITEMS) {
     throw new Error(`templates.json exceeds maximum capacity of ${GLOBAL_TEMPLATES_MAX_ITEMS} items`)
   }

@@ -86,8 +86,8 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     }
   }
 
-  #releaseSink(): void {
-    this.#liveExecsWithOutput = Math.max(0, this.#liveExecsWithOutput - 1)
+  #releaseSink(all = false): void {
+    this.#liveExecsWithOutput = all ? 0 : Math.max(0, this.#liveExecsWithOutput - 1)
     if (this.#liveExecsWithOutput === 0 && this.#sinkRegistered) {
       this.#resolver.removeOutputSink?.(this.#nodeId, this.onEnvExecOutput)
       this.#sinkRegistered = false
@@ -158,10 +158,14 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
   async #call<T>(fn: (rpc: NodeEnvRpcFunctions) => Promise<RpcResult<T>>, context: Context, path?: string): Promise<Result<T, FileError>> {
     const rpc = await this.#rpcBounded(context)
+    return this.#invokeFile(() => fn(rpc), path, context)
+  }
+
+  async #invokeFile<T>(fn: () => Promise<RpcResult<T>>, path?: string, context?: Context): Promise<Result<T, FileError>> {
     try {
-      return unwrapFile(await fn(rpc), path)
+      return unwrapFile(await fn(), path)
     } catch (error) {
-      if (context.abortSignal?.aborted) throw error
+      if (context?.abortSignal?.aborted) throw error
       throw new Error(lostMessage(this.#nodeId, error))
     }
   }
@@ -185,23 +189,15 @@ export class RemoteExecutionEnv implements ExecutionEnv {
     ) => THandle,
   ): Promise<Result<THandle, FileError>> {
     const rpc = await this.#rpcBounded(context)
-    let readerId: string
-    try {
-      const opened = await open(rpc)
-      if (!opened.ok) return unwrapFile(opened, path)
-      readerId = opened.value.readerId
-    } catch (error) {
-      if (context.abortSignal?.aborted) throw error
-      throw new Error(lostMessage(this.#nodeId, error))
-    }
+    const opened = await this.#invokeFile(async () => {
+      const result = await open(rpc)
+      return result.ok ? { ok: true, value: result.value.readerId } : result
+    }, path, context)
+    if (!opened.ok) return opened
+    const readerId = opened.value
     const call = async <T>(fn: () => Promise<RpcResult<T>>, respectAbort = false): Promise<Result<T, FileError>> => {
       if (!this.#isCurrentRpc(rpc)) return { ok: false, error: this.#staleReaderError(path) }
-      try {
-        return unwrapFile(await fn(), path)
-      } catch (error) {
-        if (respectAbort && context.abortSignal?.aborted) throw error
-        throw new Error(lostMessage(this.#nodeId, error))
-      }
+      return this.#invokeFile(fn, path, respectAbort ? context : undefined)
     }
     const close = async (): Promise<void> => {
       try { if (this.#isCurrentRpc(rpc)) await closeRpc(rpc, readerId) } catch { /* reclaimed on disconnect */ }
@@ -351,11 +347,7 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
   async cleanup(_context: Context): Promise<void> {
     await Promise.all([...this.#watches].map(stop => stop()))
-    this.#liveExecsWithOutput = 0
-    if (this.#sinkRegistered) {
-      this.#resolver.removeOutputSink?.(this.#nodeId, this.onEnvExecOutput)
-      this.#sinkRegistered = false
-    }
+    this.#releaseSink(true)
   }
 
   // ---- Shell -----------------------------------------------------------------

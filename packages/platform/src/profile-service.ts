@@ -47,6 +47,8 @@ export interface ProfileMutationHooks {
   readonly isProfileInUse?: (profileId: string) => Promise<boolean> | boolean
 }
 
+type ProfileSaveHooks = Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>
+
 type BootstrapSnapshot = string | null | 'directory'
 
 const describeFailure = (e: unknown) =>
@@ -86,6 +88,14 @@ const managedImmutableError = (profileId: string, managedByPlugin: string | unde
     403,
     { profileId, managedByPlugin },
   )
+
+function assertDeletableId(id: string): void {
+  if (id === DEFAULT_PROFILE_ID) {
+    throw new HelmxError('profile_default_locked', `default profile '${DEFAULT_PROFILE_ID}' cannot be deleted`, 403, { profileId: id })
+  }
+}
+
+const inUseError = (id: string) => new HelmxError('profile_in_use', `profile ${id} is still bound by conversations; unbind before deleting`, 409, { profileId: id })
 
 export class ProfileService {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; profile: Profile }>()
@@ -204,12 +214,8 @@ export class ProfileService {
   async delete(id: string, deps?: ProfileDeleteDeps): Promise<void> {
     this.guard.check()
     assertProfileId(id)
-    if (id === DEFAULT_PROFILE_ID) {
-      throw new HelmxError('profile_default_locked', `default profile '${DEFAULT_PROFILE_ID}' cannot be deleted`, 403, { profileId: id })
-    }
-    if (deps && (await deps.isProfileInUse(id))) {
-      throw new HelmxError('profile_in_use', `profile ${id} is still bound by conversations; unbind before deleting`, 409, { profileId: id })
-    }
+    assertDeletableId(id)
+    if (deps && (await deps.isProfileInUse(id))) throw inUseError(id)
     const existing = await this.get(id)
     await this.guard.run(() => rm(this.dirOf(id), { recursive: true, force: true }))
     this.invalidateCache(id)
@@ -245,7 +251,7 @@ export class ProfileService {
 
   private async commitGuarded(
     profile: Profile,
-    hooks: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'> | undefined,
+    hooks: ProfileSaveHooks | undefined,
     checkStarters = true,
   ): Promise<Profile> {
     assertModelPresetEnabled(profile.model, hooks?.assertModelEnabled)
@@ -255,7 +261,7 @@ export class ProfileService {
     return { ...saved, system: await this.getSystem(saved.id) }
   }
 
-  async createProfile(profile: Profile, hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>): Promise<Profile> {
+  async createProfile(profile: Profile, hooks?: ProfileSaveHooks): Promise<Profile> {
     if (profile.managedByPlugin !== undefined) {
       throw new HelmxError('profile_managed_by_plugin', 'managedByPlugin is declared by plugin bootstrap and cannot be set via profile create', 403, { profileId: profile.id })
     }
@@ -266,7 +272,7 @@ export class ProfileService {
     return this.commitGuarded(profile, hooks)
   }
 
-  async replaceProfile(profileId: string, profile: Profile, hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>): Promise<Profile> {
+  async replaceProfile(profileId: string, profile: Profile, hooks?: ProfileSaveHooks): Promise<Profile> {
     if (profile.id !== undefined && profile.id !== profileId) {
       throw new HelmxError('validation_error', 'body.id (when provided) must match the path parameter', 400)
     }
@@ -279,7 +285,7 @@ export class ProfileService {
     profileId: string,
     rawInput: Record<string, unknown>,
     parsedPatch: Profile,
-    hooks?: Pick<ProfileMutationHooks, 'assertModelEnabled' | 'alignProfileConversations'>,
+    hooks?: ProfileSaveHooks,
   ): Promise<Profile> {
     const existing = await this.requireExisting(profileId)
     if (Object.hasOwn(rawInput, 'managedByPlugin') && rawInput['managedByPlugin'] !== existing.managedByPlugin) {
@@ -288,22 +294,21 @@ export class ProfileService {
     if (!Object.keys(rawInput).some((k) => k !== 'id' && k !== 'managedByPlugin')) {
       throw new HelmxError('validation_error', 'profile update requires at least one updatable field', 400)
     }
-    const merged: Record<string, unknown> = { ...existing, id: profileId }
-    const patch = parsedPatch as unknown as Record<string, unknown>
-    for (const k of PATCH_DIRECT_KEYS) if (Object.hasOwn(rawInput, k)) merged[k] = patch[k]
-    for (const k of PATCH_CLEARABLE_KEYS) if (Object.hasOwn(rawInput, k)) { if (rawInput[k] === '') delete merged[k]; else merged[k] = patch[k] }
-    if (existing.managedByPlugin !== undefined) merged.managedByPlugin = existing.managedByPlugin
-    else delete merged.managedByPlugin
-    return this.commitGuarded(merged as unknown as Profile, hooks, Object.hasOwn(rawInput, 'starters'))
+    const merged = { ...existing, id: profileId }
+    const copy = <K extends keyof Profile>(key: K) => { merged[key] = parsedPatch[key] }
+    for (const key of PATCH_DIRECT_KEYS) if (Object.hasOwn(rawInput, key)) copy(key)
+    for (const key of PATCH_CLEARABLE_KEYS) {
+      if (!Object.hasOwn(rawInput, key)) continue
+      if (rawInput[key] === '') delete merged[key]
+      else copy(key)
+    }
+    if (existing.managedByPlugin === undefined) delete merged.managedByPlugin
+    return this.commitGuarded(merged, hooks, Object.hasOwn(rawInput, 'starters'))
   }
 
   async deleteProfile(profileId: string, hooks?: Pick<ProfileMutationHooks, 'isProfileInUse'>): Promise<void> {
-    if (hooks?.isProfileInUse && (await hooks.isProfileInUse(profileId))) {
-      throw new HelmxError('profile_in_use', `profile ${profileId} is still bound by conversations; unbind before deleting`, 409, { profileId })
-    }
-    if (profileId === DEFAULT_PROFILE_ID) {
-      throw new HelmxError('profile_default_locked', `default profile '${DEFAULT_PROFILE_ID}' cannot be deleted`, 403, { profileId })
-    }
+    if (hooks?.isProfileInUse && (await hooks.isProfileInUse(profileId))) throw inUseError(profileId)
+    assertDeletableId(profileId)
     const target = await this.get(profileId)
     if (target?.managedByPlugin !== undefined) {
       throw new HelmxError('profile_managed_by_plugin', `profile ${profileId} is managed by plugin ${target.managedByPlugin} and cannot be deleted`, 403, { profileId, managedByPlugin: target.managedByPlugin })

@@ -1,24 +1,16 @@
 /**
  * Local in-process bidirectional pipe process (`nodeId === 'local'`) and shared `OpenPipeProcessInput` validator.
  */
+import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { applyUnsetEnv, normalizePipeProcessInput, prependEnvPath, setEnvEntry } from '@helmx/env-io'
+import { applyUnsetEnv, normalizePipeProcessInput, prependEnvPath, setEnvEntry, type NormalizedPipeProcessInput } from '@helmx/env-io'
 import { HelmxError, type OpenPipeProcessInput, type PipeProcessExit, type PipeProcessHandle } from '@helmx/protocol'
 import { MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
 
 const STRIPPED_LOCAL_ENV_KEYS = new Set([...MANAGED_EXEC_ENV_VARS, 'HELMX_TOKEN'].map((k) => k.toUpperCase()))
 
-export interface NormalizedOpenPipeProcessInput {
-  readonly command: string
-  readonly args: readonly string[]
-  readonly cwd: string
-  readonly env: Readonly<Record<string, string>> | undefined
-  readonly unsetEnv: readonly string[] | undefined
-  readonly detached: boolean
-  readonly detachable: boolean
-  readonly timeoutMs: number
-}
+export interface NormalizedOpenPipeProcessInput extends Omit<NormalizedPipeProcessInput, 'pipeId'> {}
 
 export interface OpenLocalPipeOptions {
   signal?: AbortSignal
@@ -28,8 +20,7 @@ export interface OpenLocalPipeOptions {
 export function normalizeOpenPipeProcessInput(input: OpenPipeProcessInput): NormalizedOpenPipeProcessInput {
   const res = normalizePipeProcessInput(input, { label: 'openPipeProcess' })
   if (!res.ok) throw new HelmxError('validation_error', res.message, 400, res.details)
-  const { command, args, cwd, env, unsetEnv, detached, detachable, timeoutMs } = res.value
-  return { command, args, cwd, env, unsetEnv, detached, detachable, timeoutMs }
+  return res.value
 }
 
 function buildLocalPipeEnv(
@@ -61,30 +52,25 @@ export async function openLocalPipeProcess(input: OpenPipeProcessInput, options:
     detached: normalized.detached,
   })
 
-  await new Promise<void>((resolve, reject) => {
-    let settled = false
-    const done = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.removeListener('spawn', onSpawn)
-      child.removeListener('error', onError)
-      signal?.removeEventListener('abort', onAbort)
-      fn()
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), normalized.timeoutMs)
+  timer.unref()
+  const abort = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+  const details = { nodeId: 'local', pipeId }
+  try {
+    await once(child, 'spawn', { signal: abort })
+  } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError' && abort.aborted)) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new HelmxError('node_pipe_spawn_failed', `local pipe spawn failed (${normalized.command}): ${message}`, 502, { ...details, command: normalized.command })
     }
-    const teardown = () => {
-      try { child.kill('SIGTERM') } catch { /* ignore */ }
-      child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy()
-    }
-    const onSpawn = () => done(resolve)
-    const onError = (err: Error) => done(() => reject(new HelmxError('node_pipe_spawn_failed', `local pipe spawn failed (${normalized.command}): ${err.message}`, 502, { nodeId: 'local', pipeId, command: normalized.command })))
-    const onAbort = () => done(() => { teardown(); reject(new HelmxError('aborted', 'local pipe process cancelled', 499, { nodeId: 'local', pipeId })) })
-    const timer = setTimeout(() => done(() => { teardown(); reject(new HelmxError('node_pipe_timeout', `local pipe spawn timed out after ${normalized.timeoutMs}ms`, 504, { nodeId: 'local', pipeId })) }), normalized.timeoutMs)
-    timer.unref?.()
-    child.once('spawn', onSpawn)
-    child.once('error', onError)
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
+    try { child.kill('SIGTERM') } catch { /* ignore */ }
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy()
+    if (deadline.signal.aborted) throw new HelmxError('node_pipe_timeout', `local pipe spawn timed out after ${normalized.timeoutMs}ms`, 504, details)
+    throw new HelmxError('aborted', 'local pipe process cancelled', 499, details)
+  } finally {
+    clearTimeout(timer)
+  }
 
   let exitedSettled = false
   let closed = false

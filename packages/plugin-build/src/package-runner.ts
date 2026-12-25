@@ -1,32 +1,21 @@
 /**
  * Controlled subprocess execution wrapper for plugin package install/update (`npm`, `git`, `tar`).
  */
-import { ensureNodeExecDirInPath, resolveNpmCommand, runControlledProcess, type ResolveNpmCommandIo } from '@helmx/env-io';
+import { ensureNodeExecDirInPath, resolveNpmCommand, runControlledProcess, type ControlledProcessOptions, type ControlledProcessResult } from '@helmx/env-io';
 import { HelmxError } from '@helmx/protocol';
 
-export interface RunResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-  stdoutTruncated?: boolean;
-  stderrTruncated?: boolean;
-}
-
-export interface PackageRunnerOptions {
-  cwd: string;
-  timeoutMs: number;
-  maxOutputChars?: number;
-}
+type Output = 'code' | 'stdout' | 'stderr';
+export interface RunResult extends Pick<ControlledProcessResult, Output>, Partial<Omit<ControlledProcessResult, Output>> {}
+export interface PackageRunnerOptions extends Omit<ControlledProcessOptions, 'env'> {}
 
 export type PackageRunner = (cmd: string, args: string[], opts: PackageRunnerOptions) => Promise<RunResult>;
 
 export function createPackageRunner(
-  resolveNpm: (io?: ResolveNpmCommandIo) => { command: string; args: string[] } = resolveNpmCommand,
+  resolveNpm: typeof resolveNpmCommand = resolveNpmCommand,
 ): PackageRunner {
   return async (cmd, args, opts) => {
     const resolved = cmd === 'npm' ? resolveNpm() : { command: cmd, args: [] as string[] };
-    const { code, stdout, stderr, timedOut, stdoutTruncated, stderrTruncated } = await runControlledProcess(
+    return runControlledProcess(
       resolved.command,
       [...resolved.args, ...args],
       {
@@ -47,7 +36,6 @@ export function createPackageRunner(
         },
       },
     );
-    return { code, stdout, stderr, timedOut, stdoutTruncated, stderrTruncated };
   };
 }
 

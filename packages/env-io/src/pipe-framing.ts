@@ -65,64 +65,48 @@ export function encodePipeFramesChunked(
 /** Stateful streaming decoder for 5-byte pipe frames; enters a terminal failed state on violation. */
 export class PipeFrameDecoder {
   readonly #maxPayloadBytes: number;
-  readonly #headerBuf = Buffer.alloc(NODE_PIPE_FRAME_HEADER_BYTES);
-  #headerFilled = 0;
-  #state: 'header' | 'payload' | 'failed' = 'header';
-  #frameType: NodePipeFrameType = NODE_PIPE_FRAME.STDIN;
-  #payloadBuf: Buffer | undefined;
-  #payloadLength = 0;
-  #payloadFilled = 0;
+  readonly #header = Buffer.alloc(NODE_PIPE_FRAME_HEADER_BYTES);
+  #pending?: DecodedPipeFrame;
+  #filled = 0;
+  #failed = false;
 
   constructor(maxPayloadBytes = NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES) {
     this.#maxPayloadBytes = maxPayloadBytes;
   }
 
   hasIncompleteFrame(): boolean {
-    return this.#headerFilled > 0 || this.#state === 'payload';
+    return this.#filled > 0 || this.#pending !== undefined;
   }
 
   push(chunk: Uint8Array): DecodedPipeFrame[] {
-    if (this.#state === 'failed') throw protocolError('pipe frame decoder already failed on previous protocol violation');
+    if (this.#failed) throw protocolError('pipe frame decoder already failed on previous protocol violation');
     const input = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     const frames: DecodedPipeFrame[] = [];
     let offset = 0;
     while (offset < input.length) {
-      if (this.#state === 'header') {
-        const take = Math.min(NODE_PIPE_FRAME_HEADER_BYTES - this.#headerFilled, input.length - offset);
-        input.copy(this.#headerBuf, this.#headerFilled, offset, offset + take);
-        this.#headerFilled += take;
-        offset += take;
-        if (this.#headerFilled < NODE_PIPE_FRAME_HEADER_BYTES) break;
-        const rawType = this.#headerBuf[0]!;
-        const length = this.#headerBuf.readUInt32BE(1);
+      const target = this.#pending?.payload ?? this.#header;
+      const take = Math.min(target.length - this.#filled, input.length - offset);
+      input.copy(target, this.#filled, offset, offset + take);
+      offset += take;
+      this.#filled += take;
+      if (this.#filled < target.length) break;
+
+      if (!this.#pending) {
+        const type = this.#header[0]!;
+        const length = this.#header.readUInt32BE(1);
         try {
-          assertValidPipeHeader(rawType, length, this.#maxPayloadBytes);
+          assertValidPipeHeader(type, length, this.#maxPayloadBytes);
         } catch (err) {
-          this.#state = 'failed';
+          this.#failed = true;
           throw err;
         }
-        if (length === 0) {
-          frames.push({ type: rawType, payload: Buffer.alloc(0) });
-          this.#headerFilled = 0;
-          continue;
-        }
-        this.#frameType = rawType;
-        this.#payloadLength = length;
-        this.#payloadBuf = Buffer.allocUnsafe(length);
-        this.#payloadFilled = 0;
-        this.#state = 'payload';
-      } else {
-        const take = Math.min(this.#payloadLength - this.#payloadFilled, input.length - offset);
-        input.copy(this.#payloadBuf!, this.#payloadFilled, offset, offset + take);
-        this.#payloadFilled += take;
-        offset += take;
-        if (this.#payloadFilled === this.#payloadLength) {
-          frames.push({ type: this.#frameType, payload: this.#payloadBuf! });
-          this.#payloadBuf = undefined;
-          this.#payloadLength = this.#payloadFilled = this.#headerFilled = 0;
-          this.#state = 'header';
-        }
+        this.#filled = 0;
+        this.#pending = { type, payload: length === 0 ? Buffer.alloc(0) : Buffer.allocUnsafe(length) };
+        if (length > 0) continue;
       }
+      frames.push(this.#pending);
+      this.#pending = undefined;
+      this.#filled = 0;
     }
     return frames;
   }

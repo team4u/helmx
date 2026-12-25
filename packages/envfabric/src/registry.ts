@@ -11,6 +11,7 @@ import {
   type EnvExecOutputEvent,
   type EnvWatchEvent,
   isEnvWatchEvent, isWatchId,
+  type HubEnvStreamFunctions,
   type NodeCapabilities,
   type NodeEnvRpcFunctions,
   type NodeHealthSnapshot,
@@ -38,18 +39,10 @@ export type NodeSideFunctions = NodeEnvRpcFunctions & {
   heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>
 }
 
-export interface NodeMetadata {
-  readonly nodeId: string
-  readonly hostname: string
-  readonly platform: string
-  readonly version?: string
-  readonly installMode?: NodeInstallMode
-  readonly upgradeAttemptId?: string
-  readonly hubUrl?: string
-  readonly connectedAt: number
-  readonly lastSeenAt: number
-  readonly health?: NodeHealthSnapshot
-  readonly healthReceivedAt?: number
+export interface NodeMetadata extends Readonly<Pick<NodeConnection,
+  | 'nodeId' | 'hostname' | 'platform' | 'version' | 'installMode' | 'upgradeAttemptId' | 'hubUrl'
+  | 'connectedAt' | 'lastSeenAt' | 'health' | 'healthReceivedAt'
+>> {
   readonly upgradeSupport: { readonly check: boolean; readonly upgrade: boolean }
 }
 
@@ -70,10 +63,7 @@ export interface NodeConnection {
   capabilities?: NodeCapabilities
 }
 
-export interface HubConnectionLocal {
-  onEnvWatchEvent(event: EnvWatchEvent): void
-  onEnvExecOutput(event: EnvExecOutputEvent): void
-}
+export interface HubConnectionLocal extends Required<HubEnvStreamFunctions> {}
 
 export interface RegisterOutcome {
   accepted: boolean

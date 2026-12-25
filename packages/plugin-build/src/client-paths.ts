@@ -22,34 +22,30 @@ export const isMissingErrno = (err: unknown): boolean => {
   return code === 'ENOENT' || code === 'ENOTDIR';
 };
 
-export function realPathOrThrow(p: string, message: string): string {
+export function tryFs<T>(fn: () => T): T | undefined {
   try {
-    const st = statSync(p);
-    if (!st.isFile() && !st.isDirectory()) throw new HelmxError('client_root_invalid', message, 400, { path: p });
-    return nativeRealpathSync(p);
+    return fn();
   } catch (err) {
-    if (err instanceof HelmxError) throw err;
-    if (isMissingErrno(err)) throw new HelmxError('client_root_invalid', message, 400, { path: p });
+    if (isMissingErrno(err)) return undefined;
     throw err;
   }
+}
+
+export function realPathOrThrow(p: string, message: string): string {
+  const real = tryFs(() => {
+    const st = statSync(p);
+    return st.isFile() || st.isDirectory() ? nativeRealpathSync(p) : undefined;
+  });
+  if (real === undefined) throw new HelmxError('client_root_invalid', message, 400, { path: p });
+  return real;
 }
 
 export function realpathOrNull(p: string): string | null {
-  try {
-    return nativeRealpathSync(p);
-  } catch (err) {
-    if (isMissingErrno(err)) return null;
-    throw err;
-  }
+  return tryFs(() => nativeRealpathSync(p)) ?? null;
 }
 
 export function isRegularFile(filePath: string): boolean {
-  try {
-    return statSync(filePath).isFile();
-  } catch (err) {
-    if (isMissingErrno(err)) return false;
-    throw err;
-  }
+  return tryFs(() => statSync(filePath).isFile()) ?? false;
 }
 
 export const isInside = (rootReal: string, target: string): boolean => !isOutsideBase(rootReal, target, { caseAware: false });
@@ -63,17 +59,13 @@ export const isInsideClientSource = (rootReal: string, targetReal: string): bool
 
 export function assertEntryInsideRoot(pluginId: string, rootReal: string, moduleRef: string): string {
   const absPath = join(rootReal, moduleRef);
-  let real: string;
-  try {
+  const real = tryFs(() => {
     if (!statSync(absPath).isFile()) {
       throw new HelmxError('client_root_invalid', `plugin ${pluginId} client module is not a regular file: ${moduleRef}`, 400, { pluginId, module: moduleRef });
     }
-    real = nativeRealpathSync(absPath);
-  } catch (err) {
-    if (err instanceof HelmxError) throw err;
-    if (isMissingErrno(err)) throw new HelmxError('client_root_invalid', `plugin ${pluginId} client module is missing: ${moduleRef}`, 400, { pluginId, module: moduleRef });
-    throw err;
-  }
+    return nativeRealpathSync(absPath);
+  });
+  if (real === undefined) throw new HelmxError('client_root_invalid', `plugin ${pluginId} client module is missing: ${moduleRef}`, 400, { pluginId, module: moduleRef });
   if (!isInsideClientSource(rootReal, real)) {
     throw new HelmxError('client_module_out_of_root', `plugin ${pluginId} client module escapes clientRoot (possible symlink escape or node_modules entry): ${moduleRef}`, 400, {
       pluginId,
@@ -156,19 +148,21 @@ export function assertContainedInPluginDir(
   }
 }
 
+export interface PluginEntryFileOptions {
+  readonly missingStatus?: number;
+  readonly readFailureCode?: 'plugin_scan_failed' | 'plugin_manifest_invalid';
+  readonly readFailureStatus?: number;
+  readonly dirDetailKey?: 'dirPath' | 'pluginDir';
+  readonly caseAware?: boolean;
+}
+
 export function assertPluginEntryRegularFile(
   dirLabel: string,
   dirAbs: string,
   dirReal: string,
   rawMain: string,
   fieldLabel: string,
-  options: {
-    readonly missingStatus?: number;
-    readonly readFailureCode?: 'plugin_scan_failed' | 'plugin_manifest_invalid';
-    readonly readFailureStatus?: number;
-    readonly dirDetailKey?: 'dirPath' | 'pluginDir';
-    readonly caseAware?: boolean;
-  } = {},
+  options: PluginEntryFileOptions = {},
 ): string {
   const details = { [options.dirDetailKey ?? 'dirPath']: dirLabel, main: rawMain };
   const caseAware = options.caseAware ?? true;

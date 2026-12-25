@@ -124,15 +124,13 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
       push(line, 'hover-media-gate', `":hover" rule must sit inside @media (hover: hover) or @media (hover: none): ${shortSel}`);
     }
 
-    let erasesOutline = false;
-    let erasesBoxShadow = false;
-    let hasOutline = false;
-    let hasBoxShadow = false;
+    // An absent declaration neither supplies a delegated focus ring nor erases one.
+    let erasesOutline: boolean | undefined;
+    let erasesBoxShadow: boolean | undefined;
     let hasExplicitFocus = false;
     let hasVisualBar = false;
     let hasEllipsis = false;
     let hasLineClamp = false;
-    let hasOverflowDecl = false;
     let overflowX: string | undefined;
     let overflowY: string | undefined;
     let hasMinWidth = false;
@@ -150,12 +148,10 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
       if (FOCUS_TOKEN_RE.test(rawVal)) hasExplicitFocus = hasVisualBar = true;
       if (prop === 'outline' || prop === 'outline-style' || prop === 'outline-width') {
         erasesOutline = (prop !== 'outline-width' && val === 'none') || (prop !== 'outline-style' && ZERO_LENGTH_RE.test(val));
-        hasOutline = !erasesOutline;
-        if (hasOutline) hasVisualBar = true;
+        if (!erasesOutline) hasVisualBar = true;
       } else if (prop === 'box-shadow') {
         erasesBoxShadow = val === 'none';
-        hasBoxShadow = !erasesBoxShadow;
-        if (hasBoxShadow) hasVisualBar = true;
+        if (!erasesBoxShadow) hasVisualBar = true;
       } else if (BORDER_PROP_RE.test(prop) && val !== 'none' && val !== 'transparent' && !ZERO_LENGTH_RE.test(val)) {
         hasExplicitFocus = hasVisualBar = true;
       } else if (
@@ -168,14 +164,11 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
       } else if (prop === '-webkit-line-clamp' || prop === 'line-clamp') {
         hasLineClamp = clean !== 'none' && clean !== '0';
       } else if (prop === 'overflow') {
-        hasOverflowDecl = true;
         const parts = clean.split(/\s+/).filter(Boolean);
         if (parts.length) [overflowX, overflowY] = [parts[0], parts[1] ?? parts[0]];
       } else if (prop === 'overflow-x' || prop === 'overflow-inline') {
-        hasOverflowDecl = true;
         overflowX = clean;
       } else if (prop === 'overflow-y' || prop === 'overflow-block') {
-        hasOverflowDecl = true;
         overflowY = clean;
       } else if (prop === 'min-width' || prop === 'min-inline-size') {
         hasMinWidth = true;
@@ -187,7 +180,7 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
     }
 
     if (selector && hasEllipsis && !hasLineClamp) {
-      if (hasOverflowDecl) {
+      if (overflowX !== undefined || overflowY !== undefined) {
         if ((overflowY !== undefined && overflowY !== 'visible') || (overflowX !== undefined && overflowX !== 'clip')) {
           push(
             line,
@@ -211,7 +204,7 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
       }
     }
 
-    if (hasExplicitFocus || hasOutline || hasBoxShadow) {
+    if (hasExplicitFocus || erasesOutline === false || erasesBoxShadow === false) {
       for (const sel of rule.selectors) {
         for (const inner of extractHasInnerSelectors(sel, splitComma)) if (hasPseudo(inner, /:focus-visible\b/)) delegated.add(inner);
       }
@@ -492,7 +485,6 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
   if (!source.trim()) return [];
   const ast = parseTsxAst(source);
   const violations: PluginUiHygieneViolation[] = [];
-  let interactiveAncestors: string[] = [];
   const checkGlobalKeydown = isPluginClientPath(filePath);
   const sourceLines = checkGlobalKeydown ? source.split(/\r?\n/) : [];
   const emit = (line: number, rule: PluginUiHygieneRule, message: string) => violations.push({ file: filePath, line, rule, message });
@@ -511,13 +503,13 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
     emit(line, 'no-ui-emoji', `UI Emoji "${match[0]}" is forbidden (use plain text and <HelmxIcon> vector icons)`);
   };
 
-  const checkJsxOpening = (opening: AstNode): string => {
+  const checkJsxOpening = (opening: AstNode, ancestor?: string): string => {
     const tagName = jsxNameToString(opening.name as AstNode);
     const tagLine = nodeLine(opening);
     const isIntrinsic = INTRINSIC_TAG_RE.test(tagName);
     if (tagName === 'select') emit(tagLine, 'no-native-select', 'native <select> is forbidden (use @helmx/ui <Select> or <MultiSelect>)');
-    if (INTERACTIVE_TAGS.has(tagName) && interactiveAncestors.length) {
-      emit(tagLine, 'no-nested-interactive', `nested interactive <${tagName}> inside <${interactiveAncestors.at(-1)}> is forbidden (use sibling action slots instead)`);
+    if (INTERACTIVE_TAGS.has(tagName) && ancestor) {
+      emit(tagLine, 'no-nested-interactive', `nested interactive <${tagName}> inside <${ancestor}> is forbidden (use sibling action slots instead)`);
     }
 
     let searchReported = false;
@@ -571,25 +563,20 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
     return tagName;
   };
 
-  const walk = (node: AstNode): void => {
+  const walk = (node: AstNode, ancestor?: string): void => {
     switch (node.type) {
       case 'JSXElement': {
         const opening = node.openingElement as AstNode;
-        const tagName = checkJsxOpening(opening);
-        const saved = interactiveAncestors;
-        interactiveAncestors = [];
+        const tagName = checkJsxOpening(opening, ancestor);
+        // Attribute expressions form independent trees, only children inherit the nearest interactive ancestor.
         for (const attr of opening.attributes as AstNode[]) walk(attr);
-        interactiveAncestors = INTERACTIVE_TAGS.has(tagName) ? [...saved, tagName] : saved;
-        try {
-          for (const child of node.children as AstNode[]) walk(child);
-        } finally {
-          interactiveAncestors = saved;
-        }
+        const parent = INTERACTIVE_TAGS.has(tagName) ? tagName : ancestor;
+        for (const child of node.children as AstNode[]) walk(child, parent);
         return;
       }
       case 'JSXAttribute': {
         const val = node.value as AstNode | null;
-        if (val) val.type === 'StringLiteral' ? checkEmoji(val, val.value as string, 'jsx', true) : walk(val);
+        if (val) val.type === 'StringLiteral' ? checkEmoji(val, val.value as string, 'jsx', true) : walk(val, ancestor);
         return;
       }
       case 'JSXText':
@@ -625,8 +612,8 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
       if (AST_SKIP_KEYS.has(key) || (skipSource && key === 'source') || (node.type === 'TSExternalModuleReference' && key === 'expression')) continue;
       const child = node[key];
       if (Array.isArray(child)) {
-        for (const item of child) if (isAstNode(item)) walk(item);
-      } else if (isAstNode(child)) walk(child);
+        for (const item of child) if (isAstNode(item)) walk(item, ancestor);
+      } else if (isAstNode(child)) walk(child, ancestor);
     }
   };
 
