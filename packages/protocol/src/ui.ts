@@ -158,6 +158,8 @@ export interface MarkdownCodeBlockProps {
 export interface ToolViewSpec extends UiSpecBase {
   priority?: number
   toolNames: string[]
+  /** Plugin-local action ID. Also match its execution via action tools and the mcp__helmx__ aliases of toolNames. */
+  actionId?: string
   replaceRow?: boolean
   foldable?: boolean
   /** Optional content inside the host-owned tool detail dialog. */
