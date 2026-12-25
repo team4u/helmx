@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -8,6 +9,7 @@ import {
 } from '../src/projects/contracts.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import type { DispatchIdentity, ReportOutput } from '../src/projects/dispatch-actions.js'
+import { createNotesPlugin } from '../src/notes.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
@@ -233,4 +235,27 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
   await waitFor(async () => (await act<{ dispatches: { status: string }[] }>('dispatches', { projectId })).dispatches.every(d => d.status === 'closed'))
   await act('detach', { projectId, conversationId: targetConversationId })
   assert.equal(conversations.getConversation(targetConversationId).completionSeq, 1)
+})
+
+test('真实目录、UTF-8 文件和笔记按需读取，资料预览按实际行数连续翻页', async t => {
+  const { kernel, dataDir } = await openMinimalRuntime([createNotesPlugin(), createProjectsPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const path = join(dataDir, 'guide.md')
+  await writeFile(path, `${'a'.repeat(20_000)}\n${'b'.repeat(20_000)}\n文件结尾`)
+  const notes = <T>(action: string, args: object) => plugins.invokeAction('builtin:notes', action, args) as Promise<T>
+  await notes('create', { title: 'StorageSpec', content: '来自共享笔记' })
+  const { items } = await notes<{ items: { reference: object }[] }>('complete_notes', { query: 'StorageSpec', limit: 1 })
+  const { id: projectId } = await plugins.invokeAction(pluginId, 'create', { name: 'Resources', resources: [
+    { kind: 'workspace', name: 'Root', id: 'root', nodeId: 'local', cwd: dataDir },
+    { kind: 'file', name: 'Guide', id: 'guide', nodeId: 'local', path },
+    { kind: 'reference', name: 'Specs', id: 'specs', reference: items[0]!.reference },
+  ] }) as Project
+  const { id: conversationId } = await conversations.createConversation({})
+  await plugins.invokeAction(pluginId, 'attach', { projectId, conversationId })
+  const read = (resourceId: string, offset = 1) => plugins.invokeAction(pluginId, 'read_resource', { projectId, resourceId, offset }, { conversationId }) as Promise<{ content: string; nextOffset?: number }>
+  assert.equal((await read('guide')).nextOffset, 2)
+  assert.match((await read('guide', 2)).content, /^b+\n文件结尾$/)
+  assert.match((await read('specs')).content, /来自共享笔记/)
+  await plugins.disable('builtin:notes')
+  await assertRejectsCode(() => read('specs'), 'reference_provider_unavailable')
 })

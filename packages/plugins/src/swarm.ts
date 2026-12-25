@@ -158,10 +158,13 @@ export function createSwarmPlugin(): PluginDefinition {
         },
       })
       ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
-        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(({ id, title, status, coordinatorConversationId }) =>
-          ids.has(coordinatorConversationId)
-            ? [{ conversationId: coordinatorConversationId, execution: { kind: 'swarm', id, title, status, target: `conversation:${coordinatorConversationId}` } }]
-            : []),
+        active: (ids) => [...groupsRuntime.activeGroups()].flatMap(({ id, title, coordinatorConversationId, members }) => {
+          if (!ids.has(coordinatorConversationId)) return []
+          const busy = members.some(m => m.lifecycle === 'active' && isWorkerBusy(coordinator, m, undefined, id))
+          return [{ conversationId: coordinatorConversationId, execution: {
+            kind: 'swarm', id, title, status: busy ? 'running' : 'idle', target: `conversation:${coordinatorConversationId}`,
+          } }]
+        }),
       })
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['swarm_dispatch_worker'] })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, { toolNames: [...SWARM_TOOL_NAMES] })
