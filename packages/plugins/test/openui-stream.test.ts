@@ -21,3 +21,14 @@ test('the preview uses declared defaults and immutable references before the fen
   assert.equal(frame.ready.view.isStreaming,true)
   assert.match(JSON.stringify(frame.ready.root),/"text":10/)
 })
+
+test('streaming and final frames unwrap exactly one field around object defaults', () => {
+  const source = `root = Card([Text($row.name), Text($row.value)])
+$row = {value:9,name:"after"}`
+  for (const frame of [preview(source), prepareProgram(source)]) {
+    assert.ok(frame.ready, JSON.stringify(frame.issues))
+    assert.deepEqual(frame.ready.get('row'), { value: 9, name: 'after' })
+    assert.match(JSON.stringify(frame.ready.root), /"text":"after"/)
+    assert.match(JSON.stringify(frame.ready.root), /"text":9/)
+  }
+})

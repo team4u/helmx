@@ -134,3 +134,22 @@ test('preflight bounds input, syntax depth, references, mapped arguments and str
   denyBeforeParser(base + 's0 = "' + 'a'.repeat(20_000) + '"\n' + Array.from({ length: 8 }, (_, i) => `s${i + 1}=s${i}+s${i}`).join('\n'), 'string_limit')
   denyBeforeParser(base + `$s=@Each(${rows(150)},x,@Each(${rows(150)},y,@Each(${rows(150)},z,1)))`)
 })
+
+test('state reads and action targets must be declared even in unreachable expressions', () => {
+  for (const expr of ['@Set($missing, 1)', '@Reset($missing)', '@Reset($x, $missing)', '$missing', '$missing = $value', '@Set($value, 1)']) {
+    denyBeforeParser(`root = Stack([Text("ok")])\n$x = 1\nunused = false ? ${expr} : null`, 'undeclared_state')
+  }
+  accept('root = Stack([Button("Reset",@Reset($x))])\n$x = "default"')
+})
+
+test('event placeholders survive only as direct action parameters and nested data leaves', () => {
+  const program = (input: string) => `root = Stack([Button("OK",@Call("test:go",${input}))])\nevent = @Event("value")`
+  accept(program('event'))
+  accept(program('{items:[{value:event}]}'))
+  for (const expr of ['"prefix" + event', 'event.name', 'event[0]', 'event ? 1 : 2', 'false ? event : 1',
+    '!event', '@Count([event])', '{key:event}.key', 'event == 1']) {
+    denyBeforeParser(program(`{x:${expr}}`), 'invalid_event')
+  }
+  denyBeforeParser('root = Text(@Event("value"))', 'invalid_event')
+  denyBeforeParser('root = Button("OK", @Call("test:go", args))\nargs = other\nother = null', 'invalid_input')
+})

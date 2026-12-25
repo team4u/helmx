@@ -1,16 +1,14 @@
-import { isElementNode, isReactiveAssign, type ActionPlan, type ActionStep, type ElementNode, type Store } from '@openuidev/lang-core'
+import { evaluate, isElementNode, isReactiveAssign, type ActionPlan, type ActionStep, type ElementNode, type EvaluationContext, type Store } from '@openuidev/lang-core'
 import { createRendererRuntime } from '@openuidev/lang-core/runtime'
 import { isSafeStateKey } from './data-contract.js'
 import { bindings, componentSchemas, library, type ComponentName } from './library.js'
+import { checkDestination, type ActionCatalog } from './preflight-actions.js'
+import { checkSecretAction } from './secret.js'
+import { measureData } from './state-data.js'
 import { preflight } from './preflight.js'
 import { inspectSchemaFieldTree } from './spec-contract.js'
 
-type Issue = ReturnType<typeof preflight>['issues'][number]
-export interface ActionCatalog {
-  knownActions: ReadonlySet<string>
-  forbiddenActions: ReadonlySet<string>
-  actionReadOnly: ReadonlyMap<string, boolean>
-}
+export type { ActionCatalog }
 
 export function singleStep(plan: unknown): ActionStep {
   const steps = (plan as ActionPlan | null)?.steps
@@ -50,16 +48,13 @@ export function checkAction(step: ActionStep, declarations: Record<string, unkno
   const { actionId, resultKey, target } = step.params
   if (resultKey !== undefined) declared(`$${resultKey}`)
   if (step.name === 'Open' && typeof target === 'string' && !isNavigationTarget(target)) throw new Error('Invalid Helmx target')
-  if (!catalog || typeof actionId !== 'string') return
-  if (catalog.forbiddenActions.has(actionId)) throw new Error(`Internal action ${actionId}`)
-  if (!catalog.knownActions.has(actionId)) throw new Error(`Unknown action ${actionId}`)
-  if (step.name === 'Refresh' && !catalog.actionReadOnly.get(actionId)) throw new Error(`Refresh requires a read-only action (${actionId})`)
+  if (typeof actionId === 'string') checkDestination(step.name, actionId, catalog)
 }
 
 export const isNavigationTarget = (target: string) => /^(?:conversation|artifact|screen|workbench|settings|agent|group|plugin):[^\s]+$/.test(target) || target === 'overview'
 
 /** Validate evaluated values too. Parser recovery or a bad dynamic value must never arm a malformed control. */
-export function checkTree(root: ElementNode, store: Store, declarations: Record<string, unknown>, catalog?: ActionCatalog) {
+export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarations: Record<string, unknown>, catalog?: ActionCatalog) {
   const bound = new Set<string>()
   const results = new Set<string>()
   let title = ''
@@ -81,6 +76,7 @@ export function checkTree(root: ElementNode, store: Store, declarations: Record<
     if (bindings.has(name) && !bind && !props['action']) throw new Error(`${name} needs a $variable or an action`)
     if (secret && (props['value'] != null || bind || config['inputType'] === 'number')) throw new Error('Secret input cannot have a default or binding')
     if (name === 'SchemaForm') {
+      if (typeof config['bind'] === 'string' && !Object.hasOwn(declarations, `$${config['bind']}`)) throw new Error(`Undeclared binding $${config['bind']}`)
       const problem = inspectSchemaFieldTree(props['schema'] as Record<string,unknown>)
       if (problem) throw new Error(problem.message)
     }
@@ -101,7 +97,7 @@ export function checkTree(root: ElementNode, store: Store, declarations: Record<
       const step = singleStep(plan)
       checkAction(step, declarations, catalog)
       if (['onSelectionChange','onFilterChange'].includes(slot) && step.type !== 'set' && step.type !== 'reset') throw new Error(`${slot} only accepts @Set or @Reset`)
-      if (secret && (step.type !== 'custom_action' || step.name !== 'Call' || step.params['resultKey'] !== undefined)) throw new Error('Secret input needs @Call without a result binding')
+      if (secret) checkSecretAction(step, catalog)
       const refresh = step.type === 'custom_action' && step.name === 'Refresh'
       if ((slot === 'refresh') !== refresh || (refresh && candidate !== root)) throw new Error('Use @Refresh only on the root Card')
       if (step.type === 'custom_action' && typeof step.params['resultKey'] === 'string') results.add(step.params['resultKey'])
@@ -120,22 +116,47 @@ export function checkTree(root: ElementNode, store: Store, declarations: Record<
 }
 
 export function prepareProgram(code: string, streaming = false, catalog?: ActionCatalog) {
-  const checked = preflight(code, library, streaming)
+  const { analysis, ...checked } = preflight(code, library, streaming, catalog)
   const { issues, program } = checked
   const report = (message:string) => issues.push({ code: 'invalid_program', path: 'root', message, severity: 'error' })
-  if (issues.some((issue:Issue) => issue.severity === 'error') || !program) return { ...checked, ready: null }
+  if (!analysis || issues.some(issue => issue.severity === 'error') || !program) return { ...checked, ready: null }
   try {
     let diagnostics: string[] = []
     const runtime = createRendererRuntime({ library, callbacks: () => ({ onError(errors) {
       diagnostics = errors.filter(error => error.severity !== 'warning').map(error => error.message)
     } }) })
-    const {view} = runtime.render(program, streaming)
+    const { view: renderer } = runtime.render(program, streaming)
     const parsed = runtime.getParseResult()
     if (!parsed || parsed.queryStatements.length || parsed.mutationStatements.length) throw new Error('Expected a local OpenUI program')
-    const defaults = parsed.stateDeclarations
-    // The official runtime owns parsing, expression evaluation and the sole reactive store.
-    // Only the local store is observed. A tool provider and query lifecycle are never mounted.
-    view.store.initialize(defaults, {})
+    const { states, bindKeys, checkState } = analysis
+    const defaults = Object.fromEntries([...states].map(name => [name, parsed.stateDeclarations[name]]))
+    let sizes = new Map(Object.entries(defaults).map(([name, value]) => [name, measureData(value)]))
+    if (sizes.size) checkState(sizes)
+    // lang-core unwraps one field envelope on every read. Wrap even plain
+    // objects so a business property named "value" survives that operation.
+    renderer.store.initialize(Object.fromEntries(Object.entries(defaults).map(([name, value]) => [name, { value }])), {})
+    const read = (name: string) => renderer.getFieldValue(undefined, name)
+    const get = (key: string) => read(`$${key}`)
+    const write = (key: unknown, value: unknown) => {
+      if (!isSafeStateKey(key) || !states.has(`$${key}`)) throw new Error('Invalid or undeclared state key')
+      const name = `$${key}`
+      const next = new Map(sizes).set(name, measureData(value))
+      checkState(next)
+      sizes = next
+      renderer.setFieldValue(undefined, undefined, name, value, false)
+    }
+    // Expose subscriptions and evaluation, keeping all writes behind checkState.
+    const { subscribe, getSnapshot } = renderer.store
+    const view = { store: { subscribe, getSnapshot, get: read }, isStreaming: renderer.isStreaming, evaluationContext: renderer.evaluationContext }
+    if (!streaming && analysis.secrets.size) {
+      // Inactive branches have no rendered action plan. Let lang-core evaluate
+      // just the checked calls with their immutable statement references.
+      const context: EvaluationContext = { ...view.evaluationContext, resolveRef(name) {
+        const expr = analysis.definitions.get(name)
+        return expr ? evaluate(expr, context) : undefined
+      } }
+      for (const action of analysis.secrets) checkSecretAction(singleStep(evaluate(action, context)), catalog)
+    }
     const render = () => {
       const {tree} = runtime.render(program, streaming)
       runtime.reportOnServer()
@@ -144,8 +165,8 @@ export function prepareProgram(code: string, streaming = false, catalog?: Action
       return tree.root
     }
     const root = render()
-    const meta = streaming ? { title:'', bindKeys: new Set<string>() } : checkTree(root, view.store, defaults, catalog)
-    return { ...checked, ready: { render, view, defaults, root, ...meta } }
+    const title = streaming ? '' : checkTree(root, view.store, defaults, catalog).title
+    return { ...checked, ready: { render, view, defaults, root, title, bindKeys, get, write } }
   } catch (error) {
     if (!streaming) report(error instanceof Error ? error.message : 'Invalid OpenUI program')
     return { ...checked, ready: null }
