@@ -457,7 +457,7 @@ test('project note tree selects across vaults and folders, filters by body, and 
     assert.equal(labeled('Research').getAttribute('aria-expanded'), 'false')
     assert.equal(checked(folder), 'true')
     assert.equal(checked(workGuide), 'true')
-    assert.match(dialog().textContent!, /3 selected/)
+    assert.match(dialog().textContent!, /3 selected · 55 remaining/)
     assert.ok(!h.logs.actions.some(a => a.actionId === 'index' && a.input.vault === 'away'))
     await click('Save', dialog())
     assert.equal(h.logs.actions.filter(a => a.actionId === 'update').length, 1)

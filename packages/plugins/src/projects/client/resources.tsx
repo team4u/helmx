@@ -40,6 +40,7 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const issue = !reference && node ? nodeIssue(nodes, node, t) : undefined
   const note = choices.length === 1 ? choices[0]!.reference : undefined
   const available = 64 - base.resources.length
+  const remaining = Math.max(0, available - choices.length)
   const overLimit = !original && (reference ? choices.length : 1) > available
   const existing = base.resources.filter(r => r.id !== original?.id).map(r => r.name)
   const suggested = reference && !overLimit ? suggestResourceNames(existing, choices.map(c => c.reference.label)) : []
@@ -87,14 +88,14 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
           <DirectoryInput key={node} value={path} onChange={setPath} nodeId={node} mode={workspace ? 'directory' : 'file'} disabled={!node || !!issue} />
         </Field>
       </>}
-      {reference && <PluginSlot name="builtin:notes/picker" mode="single"
+      {reference && <PluginSlot name={`${notesId}/picker`} mode="single"
         fallback={<Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>}
         slotProps={{
           multiple: !original, disabledIds, disabledReason: t('Already added', '已添加'), value: choices,
           onChange: next => { setChoices(next); if (!original) setName('') },
         } satisfies NotesPickerProps} />}
       {reference && !original && <div className="flex-row">
-        <span className="text-muted tabular-nums flex-1" role="status">{t(`${choices.length} selected · ${available} available`, `已选 ${choices.length} 篇 · 还可添加 ${available} 项`)}</span>
+        <span className="text-muted tabular-nums flex-1" role="status">{t(`${choices.length} selected · ${remaining} remaining`, `已选 ${choices.length} 篇 · 剩余 ${remaining} 项`)}</span>
         {!!choices.length && <Button size="xs" variant="ghost" onClick={() => { setChoices([]); setName('') }}>{t('Clear selection', '清空选择')}</Button>}
       </div>}
       {overLimit && <Callout tone="warn"><span role="alert">{t(`Limit of 64 resources. You can add ${available} more.`, `项目资料最多 64 项，还可添加 ${available} 项。`)}</span></Callout>}
