@@ -10,7 +10,8 @@ import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
-import { makeTestStore, stubStoreActions } from './helpers/store.js'
+import { UiStateStore } from '@helmx/ui'
+import { createMemoryUiStateStorage, makeTestStore, stubStoreActions } from './helpers/store.js'
 import { createPluginClientContext, PluginClientContext, useConversation, useConversations } from '@helmx/plugin-client'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
 import { COMPOSER_DRAFT_KEY, getStandbyDraft, getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
@@ -175,6 +176,46 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
   assert.equal(getStandbyFocusRequest()?.panel, 'primary')
   assert.deepEqual(getStandbyFocusRequest()?.draftScope, b.draftScope)
   assert.throws(() => ctx.openAgentStandby('coder', { draftScope: { pluginId: '__proto__', id: 'x' } }), /draftScope/)
+})
+
+test('a reloaded project tab and the tab displaced on recovery both retain their saved draft links', () => {
+  const sessionStorage = createMemoryUiStateStorage()
+  const createStore = () => makeTestStore({
+    uiState: new UiStateStore({ sessionStorage, localStorage: null, autoBindUnload: false }),
+    profiles: [{ id: 'coder' }], conversations: [summary(1, 'idle')],
+  })
+  const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'alpha' }, nodeId: 'remote-1', cwd: '/old' }
+  const next = { ...old, cwd: '/next' }
+  const other = { ...old, cwd: '/other' }
+  const key = (target: typeof old) => standbyDraftKey({ panel: 'primary', ...target })
+  const address = (target: typeof old) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key(target)) })
+  const before = createStore()
+  const saved = { text: 'work in progress', references: [], updatedAt: 1 }
+  const refs = { text: '', references: [{ provider: 'docs', id: '1', label: 'Guide' }], updatedAt: 2 }
+  before.uiState.set(address(old), saved, { tier: 'session' })
+  before.uiState.set(address(other), refs, { tier: 'session' })
+  before.actions.openTarget(old)
+  before.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  before.uiState.flushAll()
+  before.dispose()
+
+  const store = createStore()
+  assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === 'agent:coder/scope/team/alpha'))
+  createPluginClientHostPort(store).openAgentStandby('coder', { ...next, onlyIfEmpty: true, appendText: 'suggestion' })
+  assert.deepEqual(store.getPrimaryTarget(), next)
+  const first = store.getNotices().at(-1)
+  assert.ok(first?.action && first.body?.includes('remote-1 · /old'))
+  assert.equal(getStandbyDraft(key(old)).text, '')
+  store.actions.openTarget(other)
+  first.action.onAction()
+  assert.deepEqual(store.getPrimaryTarget(), old)
+  const second = store.getNotices().at(-1)
+  assert.ok(second?.action && second.body?.includes('remote-1 · /other'))
+  second.action.onAction()
+  assert.deepEqual(store.getPrimaryTarget(), other)
+  assert.deepEqual(store.uiState.get(address(old), null, { tier: 'session' }), saved)
+  assert.deepEqual(store.uiState.get(address(other), null, { tier: 'session' }), refs)
+  assert.equal(getStandbyDraft(key(next)).text, 'suggestion')
 })
 
 test('插件跨目录预填只写入目标项目目录，左右栏共享同一稿件，恢复同范围的纯附件草稿不重放预填', () => {
