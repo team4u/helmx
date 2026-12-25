@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
 import { PaneShortcutContext, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
@@ -94,17 +94,20 @@ function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: 
   </>
 }
 
-export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registerMenuItems }: ConversationHeaderSlotProps) {
+export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpen, registerMenuItems, retainMenu, onNavigate }: ConversationHeaderSlotProps) {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const { data, status, retry } = usePluginDocState<ProjectDirectory>('directory')
   const conversationId = conversation.id
   const projectId = data?.byConversation[conversationId]
   const group = data?.groups.find(g => g.id === projectId)
   const main = group?.mainConversationId === conversationId
-  const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
+  const navigate = isSplit ? ctx.openSplitScreen : ctx.openScreen
+  const openScreen = useCallback((target: string) => { navigate(target); onNavigate?.() }, [navigate, onNavigate])
   const [picker, setPicker] = useState<{ fromProjectId?: string }>()
   const { run, pending } = usePluginAction({ notifyError: true })
 
+  const active = menuOpen || pending || !!(data && picker)
+  useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])
   useLayoutEffect(() => {
     if (!menuOpen) return
     const t = (en: string, zh: string) => locale === 'zh-CN' ? zh : en
@@ -129,8 +132,9 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOpen, registe
   }, [menuOpen, registerMenuItems, conversationId, projectId, group, main, data, status, retry, pending, run, openScreen, locale])
 
   return <>
-    {group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group} directory={data} isSplit={isSplit} mobile={mobile} />}
+    {!menuOnly && group && data && <ProjectNavigation key={group.id} conversation={conversation} group={group} directory={data} isSplit={isSplit} mobile={mobile} />}
     {data && picker && <AssignmentPicker directory={data} conversationId={conversationId} fromProjectId={picker.fromProjectId}
       mobile={mobile} create={() => openScreen(`${projectsTarget}?dialog=create`)} close={() => setPicker(undefined)} />}
   </>
 }
+ProjectHeader.supportsMenuOnly = true

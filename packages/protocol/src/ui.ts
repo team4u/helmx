@@ -377,7 +377,13 @@ export interface ConversationHeaderSlotProps {
   isSplit: boolean
   mobile: boolean
   menuOpen: boolean
-  /** Register from an effect and return its disposer. Dialogs stay mounted in the header after menu dismissal. */
+  /** Only components declaring `supportsMenuOnly = true` receive this mode. Omit title UI and its effects. */
+  menuOnly?: boolean
+  /** Keep a row contribution mounted while its menu, dialog or request is active. Return the disposer from a layout effect. */
+  retainMenu?: () => () => void
+  /** Dismiss the containing sidebar after navigating from a menu or picker. */
+  onNavigate?: () => void
+  /** Register from an effect and return its disposer. */
   registerMenuItems: (items: readonly ConversationMenuItem[]) => () => void
 }
 
