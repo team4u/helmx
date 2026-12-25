@@ -162,10 +162,11 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
  * Projects one assistant turn into a compact execution section and a readable answer section.
  * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
  */
-export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean } = {}): AssistantTurnPresentation {
+export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; waitingForReport?: boolean } = {}): AssistantTurnPresentation {
   const blocks = groupTurnRenderSegments(turn.segments)
   const hasOpenProcess = blocks.some(hasRunningTool)
   const canPresentAnswer =
+    !turn.followedByReport && !options.waitingForReport &&
     turn.isFinalChunk !== false &&
     turn.endedWithFailure !== true &&
     turn.interrupted !== true &&
