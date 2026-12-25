@@ -1,5 +1,5 @@
 import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, type PluginDefinition } from '@helmx/protocol'
-import { resolvePluginClientAssets } from './asset-paths.js'
+import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { hasProjectExecutions, registerProjectQueries } from './projects/activity.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
@@ -18,6 +18,15 @@ export function createProjectsPlugin(): PluginDefinition {
     id: PROJECTS_PLUGIN_ID, name: label, description, icon: 'folder', version: '0.1.0',
     ...resolvePluginClientAssets(PROJECTS_PLUGIN_ID, 'projects', 'projects_plugin_client_missing'),
     definePlugin(ctx) {
+      ctx.service({
+        id: 'projects-skill',
+        stop() {},
+        async start() {
+          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
+            pluginId: PROJECTS_PLUGIN_ID, skillId: 'projects', relativeDir: 'projects/skill', missingErrorCode: 'projects_skill_missing',
+          }))
+        },
+      })
       const store = createProjectStore(ctx, {
         coordination: () => coordination,
         busy: ids => hasProjectExecutions(ctx, ids),
