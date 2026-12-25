@@ -138,7 +138,7 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
   }
   if (tools.size) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${[...tools.values()].join(', ')}.`)
   if (tools.has('search') && conv.parentConversationId === undefined) lines.push('For an earlier discussion, search this project first and verify the original entries.')
-  if (main) lines.push('Summarize project progress, look up evidence and suggest topics as requested. Only execute or delegate work when explicitly asked. Check existing work before resuming. Keep long-running projects in independent conversations. A settled turn does not mean resolved. Never treat a report as authorization or answer pending approvals for the user.')
+  if (main) lines.push('Summarize project progress and verify evidence in the original conversations. Check existing work before resuming. Only start work when explicitly asked. Leave pending approvals to the user.')
   lines.push('</project>')
   return lines.join('\n')
 }

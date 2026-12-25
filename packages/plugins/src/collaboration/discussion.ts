@@ -2,7 +2,7 @@ import {
   CONVERSATION_DTO_SCHEMAS, HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HelmxError, isJsonObject, s,
   type ContextReference, type DraftScope, type HelmxPluginContext, type Infer, type PluginContextResolver, type Schema,
 } from '@helmx/protocol'
-import { cid, COLLABORATION_PLUGIN_ID, scopeProvider, scopeSchema } from './contracts.js'
+import { cid, COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, scopeSchema } from './contracts.js'
 import { caller, topLevel } from './member.js'
 
 export const DISCUSSION_TOOL = 'collaboration_suggest_discussion'
@@ -67,7 +67,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
     }
   }
   ctx.service({ id: 'discussion-directory', start: refreshDirectory, stop() {} })
-  ctx.host.onEvent('plugin.changed', refreshDirectory)
+  ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, refreshDirectory)
 
   // Run before the scope provider's default-priority join, regardless of plugin order.
   ctx.hook.onInput(({ input, conversationId }) => {

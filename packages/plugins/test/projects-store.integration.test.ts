@@ -268,6 +268,8 @@ test('真实排队委托主动撤回与解除跟进均不开始新回合，输�
     assert.ok(nested)
     const submission = await conversations.getConversationSubmission(targetConversationId, `collaboration:dispatch:${first.dispatchId}`)
     assert.ok(submission?.status === 'queued')
+    await assertRejectsCode(() => work('report', { conversationId: targetConversationId, dispatchId: first.dispatchId,
+      summary: 'Too soon', kind: 'result' }), 'dispatch_not_placed', 409)
     await conversations.withdrawQueuedInput(targetConversationId, { submissionId: submission.id })
     const withdrawn = await conversations.getConversationSubmission(targetConversationId, submission.requestId)
     assert.ok(withdrawn?.unplaced)

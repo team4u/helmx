@@ -11,7 +11,7 @@ import type { DiscussionDestination } from '../src/collaboration/discussion.js'
 import { createMemoryPlugin } from '../src/memory.js'
 import { PROJECTS_PLUGIN_ID as projects, createProjectsPlugin } from '../src/projects.js'
 import type { Project } from '../src/projects/contracts.js'
-import { openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
 
 async function fixture(t: TestContext) {
   const { kernel, faux } = await openMinimalRuntime([createCollaborationPlugin(), createProjectsPlugin(), createMemoryPlugin()], { t })
@@ -55,6 +55,7 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   assert.equal(follow(source), 'open')
   const { request } = await dispatch()
   assert.equal(follow(target), 'open')
+  await assertRejectsCode(() => call('report', { dispatchId: request.dispatchId, kind: 'result', summary: 'Invalid', entryId: 999999 }, target), 'not_found', 404)
   await report(request.dispatchId)
   assert.equal(follow(target), 'resolved')
   const { items } = await call<ConversationActivity>('activity', { conversationIds: [source, target] })

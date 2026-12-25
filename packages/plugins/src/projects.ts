@@ -12,7 +12,7 @@ export { PROJECTS_PLUGIN_ID }
 export function createProjectsPlugin(): PluginDefinition {
   const label = { en: 'Projects', 'zh-CN': '项目' }
   const description = {
-    en: 'Continue work across conversations with shared instructions, resources, memory and follow-ups.',
+    en: 'Organize conversations, share instructions, resources and memory, and review project progress.',
     'zh-CN': '把相关会话放在一起，共享项目指令、资料和记忆，查看进展与待处理事项。',
   }
   return {

@@ -34,10 +34,11 @@ export function CollaborationMessage({ entry, conversationId }: TimelineRenderer
   const data = record(entry.data), meta = record(data.meta)
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
   const report = meta.renderer === 'collaboration:report'
+  const requestId = report ? `collaboration:report:${meta.reportId}` : `collaboration:dispatch:${meta.dispatchId}`
   const text = typeof data.text === 'string' ? data.text : ''
   const title = report ? t('Report', '工作回报') : t('Request', '工作委托')
   return <>
-    <WorkCard conversationId={conversationId} meta={meta} report={report} incoming title={title}
+    <WorkCard conversationId={conversationId} meta={data.id === requestId && data.origin === 'agent' ? meta : {}} report={report} incoming title={title}
       detail={{ label: t('Message details', '消息详情'), onOpen: setTrigger }} />
     {trigger && <TimelineDetail trigger={trigger} title={title} onClose={() => setTrigger(null)}><ToolDetailText text={text} /></TimelineDetail>}
   </>
@@ -79,7 +80,8 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
   const verified = task && (!report || receipt !== undefined)
   const recipient = receipt?.delivery === 'delivered' ? receipt.recipientConversationId : undefined
   const peer = report ? (incoming ? target : recipient) : (incoming ? source : target)
-  const { summary: worker, pendingAsks, live } = useConversation(verified ? task.targetConversationId : undefined, { includeDetail: false })
+  const monitor = !!(verified && task.scope && !incoming && !report && !receipt && task.status === 'pending')
+  const { summary: worker, pendingAsks, live, detail: history } = useConversation(verified ? task.targetConversationId : undefined, { includeDetail: false, includeLive: monitor })
   const { summary: other } = useConversation(verified && isConversationId(peer) && peer !== target ? peer : undefined, { includeDetail: false, includeLive: false })
   const icon = report ? 'message-square' : 'arrow-right'
   if (!verified || !worker || worker.parentConversationId !== undefined) {
@@ -89,13 +91,16 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
       actions={error && <TimelineRowAction><Button variant="inline" size="xs" onClick={changes.error ? changes.retry : query.retry}>{t('Retry', '重试')}</Button></TimelineRowAction>} />
   }
 
-  const ask = pendingAsks[0]
+  // Never put a different turn’s live text, question or error into the sender's timeline.
+  const latestInput = monitor && !history?.newerCursor && history?.entries.findLast(e => e.kind === 'helmx.input' || e.kind === 'pi.user')
+  const current = latestInput && record(latestInput.data).id === `collaboration:dispatch:${dispatchId}` && history?.lastEntryId === worker.lastEntryId
+  const ask = current && pendingAsks[0]
   const state = worker.pendingAskCount || ask ? 'blocked' : worker.status
   const status = state && ({
     blocked: t('Waiting for input', '等待答复'), working: t('Working', '进行中'), idle: t('Idle', '空闲'),
     done: t('Turn ended', '本轮结束'), error: t('Error', '异常'),
   })[state]
-  const progress = ask ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : state === 'error' ? worker.lastError
+  const progress = !current ? undefined : ask ? questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale) : state === 'error' ? worker.lastError
     : state === 'working' ? live?.text.trim().slice(-240) || worker.doing : undefined
   const closed = !report && task.status === 'closed'
   // A delivered report has its own timeline entry. Keep the original request visible alongside it.
@@ -106,7 +111,7 @@ function WorkCard({ conversationId, title, detail, incoming, report, meta }: {
   const delivery = receipt && (receipt.delivery === 'pending' ? t('Pending', '待投递')
     : receipt.delivery === 'stored' ? t('Saved', '已保存') : report ? t('Delivered', '已送达')
     : recipient && t(`Delivered to #${recipient}`, `已送达 #${recipient}`))
-  const text = incoming && !report || delivered ? task.text : receipt?.summary || task.error || (!closed && progress) || task.text
+  const text = (incoming && !report) || delivered ? task.text : receipt?.summary || task.error || (!closed && progress) || task.text
   const destination = peer === target ? worker : other?.parentConversationId === undefined ? other : undefined
   const name = destination?.title
   const entry = delivered ? undefined : receipt?.entryId

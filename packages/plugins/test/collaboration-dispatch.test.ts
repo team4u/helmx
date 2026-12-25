@@ -79,6 +79,15 @@ function fixture(t: TestContext) {
         id: COLLABORATION_PLUGIN_ID, version: '1.0.0', definePlugin(ctx) {
           coordination = registerCoordination({ ...ctx, host: {
             ...ctx.host,
+            async invokeAction(plugin, action, input, context) {
+              if (plugin === 'core:conversations' && action === 'entry') {
+                const { conversationId, entryId } = input as { conversationId: number; entryId: number }
+                assert.equal(conversationId, 2)
+                assert.ok([10, 23].includes(entryId))
+                return { id: entryId, kind: 'pi.assistant' }
+              }
+              return ctx.host.invokeAction(plugin, action, input, context)
+            },
             async deliverAgentReport(id, text, opts) {
               const delivery: Delivery = { id, text, opts: structuredClone(opts) }
               assert.equal(delivery.opts.whenPendingAsk, 'reject')
@@ -373,7 +382,7 @@ test('an interrupted dispatch is reported once across duplicate settlement and s
   const resumed = await f.boot()
   assert.equal(f.sent.length, 2)
   assert.equal(f.sent[1]?.opts.meta.kind, 'blocked')
-  const settlement = { conversation: resumed.conversations.get(2)!, inputs: [{ id: 'in', origin: 'agent' as const, text: 'x', meta: f.sent[0]!.opts.meta, createdAt: 2 }],
+  const settlement = { conversation: resumed.conversations.get(2)!, inputs: [{ id: f.sent[0]!.opts.requestId, origin: 'agent' as const, text: 'x', meta: f.sent[0]!.opts.meta, createdAt: 2 }],
     outcome: 'failed' as const, error: 'interrupted', settledAt: 3 }
   await resumed.host.runHook('turn_settled', settlement)
   await resumed.upsert(2, { status: 'error' })
@@ -551,6 +560,7 @@ test('提供者停用期间主路由不回退，直接委托独立运行，复�
     h.dispatchEvent('plugin.changed', { plugin: { id: scope.pluginId } }),
     h.dispatchEvent('plugin.doc.updated', { doc: { pluginId: scope.pluginId, name: 'directory' } }),
   ])
+  await f.drain()
   assert.equal(h.coordination.pendingMain(scope), false)
   assert.equal((await h.report(main.dispatchId, 'ready')).recipientConversationId, 3)
   await h.host.disable(COLLABORATION_PLUGIN_ID)
@@ -578,7 +588,7 @@ test('跨范围自动阻塞回报不转发目标的错误内容或无关条目',
   const meta = f.sent[0]!.opts.meta
   const conversation = h.conversations.get(5)!
   await h.host.runHook('turn_settled', {
-    conversation: { ...conversation, lastEntryId: 42 }, inputs: [{ id: 'in', origin: 'agent', text: 'x', meta, createdAt: 2 }],
+    conversation: { ...conversation, lastEntryId: 42 }, inputs: [{ id: f.sent[0]!.opts.requestId, origin: 'agent', text: 'x', meta, createdAt: 2 }],
     outcome: 'failed', error: 'other private context', settledAt: 3,
   })
   const report = (await h.list({ dispatchId })).dispatches[0]!.reports[0]!
@@ -618,4 +628,105 @@ test('协作插件停用期间范围被删除，复启后保留成果，不把�
   assert.equal(reports[0]?.recipientConversationId, undefined)
   assert.equal(f.tracking.get(2), 'resolved')
   assert.equal(f.sent.length, 1)
+})
+
+test('an unrelated input cannot settle a request by copying its metadata', async t => {
+  const f = fixture(t), h = await f.boot()
+  await h.dispatch()
+  const { meta, requestId } = f.sent[0]!.opts
+  const fail = (id: string) => h.host.runHook('turn_settled', {
+    conversation: h.conversations.get(2)!, inputs: [{ id, origin: 'agent', text: 'other', meta, createdAt: 2 }],
+    outcome: 'failed', error: 'private details', settledAt: 3,
+  })
+  await fail('unrelated')
+  assert.equal(f.sent.length, 1)
+  await fail(requestId)
+  assert.equal(f.sent.length, 2)
+  assert.equal(h.coordination.latest(2)?.kind, 'blocked')
+})
+
+test('reactivation respects manual follow-up edits and revokes stale capability references', async t => {
+  const f = fixture(t), h = await f.boot()
+  await h.dispatch()
+  const second = await h.dispatch({ ...request, requestId: 'another', targetConversationId: 3 })
+  f.tracking.delete(2)
+  f.tracking.set(3, 'resolved')
+  const prior = h.coordination
+  await h.host.disable(COLLABORATION_PLUGIN_ID)
+  await h.host.enable(COLLABORATION_PLUGIN_ID)
+  assert.equal(f.tracking.get(2), undefined)
+  assert.equal(f.tracking.get(3), 'resolved')
+  assert.throws(() => prior.instruction(3), { code: 'plugin_context_expired' })
+  assert.equal((await h.list({ dispatchId: second.dispatchId })).total, 1)
+})
+
+test('scoped requests cannot deliver to a moved sender or carry a moved target’s error on recovery', async t => {
+  for (const moved of [2, 3]) {
+    const f = fixture(t), h = await f.boot()
+    const { dispatchId } = await h.dispatch(request, 3)
+    const key = `2/${f.sent[0]!.opts.requestId}`
+    if (moved === 3) {
+      await h.upsert(3, { status: 'working' })
+      assert.equal((await h.report(dispatchId, 'Private result')).delivery, 'pending')
+      h.conversations.get(3)!.status = 'idle'
+    } else {
+      f.submissions.set(key, { ...f.submissions.get(key)!, status: 'unanswered' })
+      Object.assign(h.conversations.get(2)!, { lastError: 'other project error', lastEntryId: 77, status: 'error' })
+    }
+    await h.host.dispose()
+    f.members.set(moved, { id: 'other', workspaces: [] })
+    const next = await f.boot()
+    assert.equal(f.sent.length, 1)
+    const task = (await next.list()).dispatches[0]!
+    if (moved === 3) assert.equal(task.reports[0]?.delivery, 'stored')
+    else assert.equal(task.status, 'closed')
+    assert.doesNotMatch(JSON.stringify(task), /other project error/)
+    assert.equal(next.coordination.pending(2), false)
+  }
+})
+
+test('a stored result remains inspectable by the target when a direct sender has gone away', async t => {
+  const f = fixture(t), h = await f.boot(false)
+  const { dispatchId } = await h.dispatch()
+  h.conversations.delete(1)
+  await h.deleted(1)
+  const report = await h.report(dispatchId, 'Verified')
+  assert.equal(report.delivery, 'stored')
+  assert.equal((await h.list()).dispatches[0]?.reports[0]?.summary, 'Verified')
+  assert.deepEqual(await h.report(dispatchId, 'Verified'), report)
+  h.conversations.delete(2)
+  await h.deleted(2)
+  assert.equal((await h.list()).total, 0)
+})
+
+test('withdrawing the last ordinary queued input wakes just the affected recipient’s pending reports', async t => {
+  const f = fixture(t), h = await f.boot(false)
+  const { dispatchId } = await h.dispatch()
+  f.options.before = async () => { throw new HelmxError('conversation_busy', 'queued', 409) }
+  assert.equal((await h.report(dispatchId, 'Ready')).delivery, 'pending')
+  f.options.before = async () => {}
+  const live = (queuedInputs: unknown[]) => h.dispatchEvent('conversation.live', { live: { conversationId: 1, queuedInputs } })
+  await live([{ id: 42 }])
+  assert.equal(f.sent.length, 1)
+  await live([])
+  assert.equal(f.sent.length, 2)
+  assert.equal((await h.list()).dispatches[0]?.reports[0]?.delivery, 'delivered')
+})
+
+test('a deletion queued during a scope provider change reacquires its lock and releases the remaining sender', async t => {
+  const f = fixture(t), h = await f.boot()
+  await h.host.disable(scope.pluginId)
+  const first = await h.dispatch()
+  const entered = deferred(), release = deferred()
+  f.options.before = async () => { entered.resolve(); await release.promise }
+  const sending = h.dispatch({ ...request, requestId: 'other', targetConversationId: 5 })
+  await entered.promise
+  h.conversations.delete(2)
+  const deleting = h.deleted(2)
+  try { await h.host.enable(scope.pluginId) } finally { release.resolve() }
+  await Promise.all([sending, deleting])
+  await f.drain()
+  assert.equal((await h.list({ dispatchId: first.dispatchId })).total, 0)
+  assert.equal(h.coordination.pending(2), false)
+  assert.ok(!h.emittedEvents.some(e => e.type === 'notification'))
 })

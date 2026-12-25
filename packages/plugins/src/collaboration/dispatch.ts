@@ -5,7 +5,7 @@ import {
   type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload,
 } from '@helmx/protocol'
 import { asDeletedConversationId, createSerialQueue, getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
-import { scopeProvider, type ConversationReport, type Coordination, type FollowUps } from './contracts.js'
+import { COLLABORATION_SCOPE_CAPABILITY_ID, scopeProvider, type ConversationReport, type Coordination, type FollowUps } from './contracts.js'
 import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, createLedger, identity, keyOf, reportHistory, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
@@ -26,7 +26,17 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   const diagnostic = (error: unknown) => host.redact(error instanceof HelmxError ? `${error.code}: ${error.message}` : errorMessageOf(error)).slice(0, 500)
   const exists = (id: number) => !!getConversationOrUndefined(host, id)
   const pending = (task: Dispatch) => ledger.outbox.has(task) || active(task) || task.state === 'sending'
+  // A scoped conversation can move or its group can disappear while the ledger is offline.
+  function leftScope(task: Dispatch) {
+    if (!task.scope) return false
+    const { pluginId, id } = task.scope
+    const owner = scopeProvider(ctx, pluginId)?.impl
+    if (!owner) return false
+    const moved = (conversationId: number) => exists(conversationId) && owner.resolve(conversationId)?.id !== id
+    return !owner.get(id) || moved(task.targetConversationId) || (task.route === 'source' && moved(task.sourceConversationId))
+  }
   function recipient(task: Dispatch) {
+    if (task.scope && (!scopeProvider(ctx, task.scope.pluginId) || leftScope(task))) return
     if (task.route === 'source') return task.sourceConversationId
     if (!task.scope) return
     const provider = scopeProvider(ctx, task.scope.pluginId)?.impl
@@ -37,15 +47,21 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   // Keep a single ledger writer even when the scope owner is disabled or reloaded.
   const writes = createSerialQueue()
   const writer = new AsyncLocalStorage<{ running: boolean }>()
-  async function exclusive<T>(fn: () => Promise<T>) {
+  const scopeReplaced = Symbol('scope replaced while waiting')
+  async function exclusive<T>(fn: () => Promise<T>, recovery = false): Promise<T> {
     if (writer.getStore()?.running) throw new HelmxError('dispatch_write_reentrant', 'Cannot change dispatches from a hook invoked by their own write', 409)
-    const provider = scopeProvider(ctx)?.impl
-    const run = () => writes.enqueue(async () => {
-      if (provider !== scopeProvider(ctx)?.impl) throw scopeChanged()
-      const token = { running: true }
-      try { return await writer.run(token, fn) } finally { token.running = false }
-    })
-    return provider ? provider.exclusive(run) : run()
+    for (;;) {
+      const provider = scopeProvider(ctx)?.impl
+      const run = () => writes.enqueue(async (): Promise<T | typeof scopeReplaced> => {
+        if (provider !== scopeProvider(ctx)?.impl) return scopeReplaced
+        const token = { running: true }
+        try { return await writer.run(token, fn) } finally { token.running = false }
+      })
+      const result = await (provider ? provider.exclusive(run) : run())
+      if (result !== scopeReplaced) return result
+      // Reacquire the new owner's lock only for a recovery job that has not started.
+      if (!recovery || host.isClosing) throw scopeChanged()
+    }
   }
 
   const queued = new Set<Dispatch>()
@@ -57,12 +73,13 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     }
   }
 
-  async function track(task: Dispatch) {
+  async function track(task: Dispatch, admitted = false) {
     const id = task.targetConversationId
     if (!exists(id)) return
     const previous = followUps.get(id)
     const state = outstanding(id).length ? 'open' : task.state === 'closed' ? null : 'resolved'
-    if (state !== 'open' && (!task.autoTracked || previous !== 'open')) return
+    // Opening is an admission event. Replaying it would undo manual untracking or resolution.
+    if (state === 'open' ? !admitted : !task.autoTracked || previous !== 'open') return
     if ((previous ?? null) !== state) await followUps.set(id, state)
   }
 
@@ -90,7 +107,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     task.state = 'pending'
     delete task.error
     await ledger.save(task)
-    await track(task)
+    await track(task, true)
     return true
   }
 
@@ -192,11 +209,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       } else if (report.kind === 'blocked' && (!exists(task.targetConversationId) || !active(task) || task.reports.at(-1) !== report || !currentBlocker(task, report))) {
         report.delivery = 'stored'
       } else if (id === undefined || !exists(id)) {
-        const scope = task.scope
-        const owner = scope && scopeProvider(ctx, scope.pluginId)?.impl
-        // The owner may have deleted the scope while collaboration was offline.
-        if (task.route === 'source' || (scope && owner && !owner.get(scope.id))) report.delivery = 'stored'
-        else report.error = 'No scope main conversation available'
+        if (leftScope(task) || (task.route === 'source' && !exists(task.sourceConversationId))) report.delivery = 'stored'
+        else report.error = 'No verified recipient available in the original scope'
       } else if (id === task.targetConversationId) {
         report.delivery = 'stored'
       } else {
@@ -241,7 +255,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
 
   function orphaned(task: Dispatch) {
     return !ledger.outbox.has(task) && (!exists(task.targetConversationId)
-      || task.route === 'source' && !active(task) && !exists(task.sourceConversationId))
+      || task.route === 'source' && !active(task) && !exists(task.sourceConversationId) && task.reports.at(-1)?.delivery !== 'stored')
   }
 
   async function record(task: Dispatch, input: ReportInput, requestId: string, askKey?: string) {
@@ -252,6 +266,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (report.kind !== input.kind || report.entryId !== input.entryId || report.summary !== summary) throw conflict()
     } else {
       if (!active(task)) throw new HelmxError('dispatch_not_pending', `Dispatch ${task.dispatchId} is not waiting for a report`, 409)
+      if (leftScope(task)) throw scopeChanged()
       const { scope, dispatchId, sourceConversationId, targetConversationId } = task
       const last = task.reports.at(-1)
       report = {
@@ -284,7 +299,16 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       if (task.targetConversationId !== id) throw new HelmxError('conversation_scope_violation', `Dispatch ${task.dispatchId} is not assigned to #${id}`, 403)
       topLevel(ctx, id)
       if (task.state === 'sending') await confirm(task)
-      return record(task, input, keyOf('report', input.requestId ?? context.callId ?? keyOf(input.kind, input.summary, input.entryId)))
+      const requestId = keyOf('report', input.requestId ?? context.callId ?? keyOf(input.kind, input.summary, input.entryId))
+      if (active(task) && !task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) {
+        const submission = await host.getConversationSubmission(id, submissionKey(task))
+        if (submission?.unplaced) await closeTask(task)
+        if (!submission || submission.unplaced || submission.status === 'queued') {
+          throw new HelmxError('dispatch_not_placed', 'The assigned input has not reached the target conversation.', 409)
+        }
+        if (input.entryId !== undefined) await host.invokeAction('core:conversations', 'entry', { conversationId: id, entryId: input.entryId })
+      }
+      return record(task, input, requestId)
     }),
     list({ scope, dispatchId, sourceConversationId, targetConversationId, offset = 0, limit = 30 }) {
       const matches = tasks().filter(t => (!scope || sameScope(t.scope, scope)) && (!dispatchId || t.dispatchId === dispatchId)
@@ -298,16 +322,14 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   })
 
   // A completed turn can be just a progress update. Only the assignee can declare a result.
-  async function settle({ conversation, inputs, outcome, error }: TurnSettledPayload) {
+  async function settle({ conversation, inputs, outcome }: TurnSettledPayload) {
     for (const input of inputs) {
       if (input.origin !== 'agent' || input.meta?.['renderer'] !== 'collaboration:dispatch') continue
       const id = input.meta['dispatchId']
       const task = typeof id === 'string' && ledger.records.get(id)
-      if (!task || !active(task) || task.targetConversationId !== conversation.id || task.reports.length) continue
-      // A peer's last error and entry can contain unrelated private context.
-      const summary = (task.scope && error) || `Turn ${outcome}`
-      await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: summary.slice(0, 8000),
-        entryId: task.scope ? conversation.lastEntryId || undefined : undefined }, 'interrupted')
+      if (!task || !active(task) || task.targetConversationId !== conversation.id || task.reports.length || input.id !== submissionKey(task)) continue
+      // A turn may contain other inputs. Only explicit reports can cite private text and evidence.
+      await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: `Turn ${outcome}` }, 'interrupted')
     }
   }
 
@@ -325,10 +347,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const requestId = waiting ? keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq) : 'interrupted'
     if (task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) return
     const summary = waiting ? `Conversation #${target.id} is waiting for an answer.`
-      : (task.scope && target.lastError) || `Dispatch to #${target.id} was interrupted without an answer.`
+      : `Dispatch to #${target.id} was interrupted without an answer.`
     await record(task, {
       dispatchId: task.dispatchId, kind: 'blocked', summary: summary.slice(0, 8000),
-      entryId: task.scope ? target.lastEntryId || undefined : undefined,
     }, requestId, waiting ? requestId : undefined)
   }
 
@@ -348,7 +369,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   let running = false
   function background(fn: () => Promise<void>) {
     if (!running || host.isClosing) return
-    const job = outsideWrite(() => exclusive(fn)).catch(detail => {
+    const job = outsideWrite(() => exclusive(fn, true)).catch(detail => {
       reportPluginError(host, { logTag: 'collaboration', title: 'Dispatch recovery failed', detail })
     }).finally(() => live.delete(job))
     live.add(job)
@@ -367,7 +388,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
   })
   const unsub: Array<() => void> = []
   ctx.service({
-    id: 'collaboration-dispatch', prepare: ledger.prepare, reconcile: () => exclusive(reconcile),
+    id: 'collaboration-dispatch', prepare: ledger.prepare, reconcile: () => exclusive(reconcile, true),
     start() {
       running = true
       unsub.push(host.onEvent('conversation.upsert', ({ conversation }) => {
@@ -378,17 +399,20 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         })
         if (!pendingAskCount) return retry(id)
       }), host.onEvent('conversation.live', ({ live }) => {
-        if (!queued.size) return
+        const idle = !live.queuedInputs?.length && hasPendingReports() && getConversationOrUndefined(host, live.conversationId)
+        const delivery = idle && idle.status !== 'working' && !idle.pendingAskCount ? retry(live.conversationId) : undefined
+        if (!queued.size) return delivery
         const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.dispatchId === t.dispatchId))
         if (removed.length) return background(async () => {
           for (const task of removed) if (queued.has(task)) await checkBlocker(task)
         })
+        return delivery
       }), host.onEvent('node.changed', ({ node }) => { if (node.online) return retry() }),
       host.onEvent('plugin.doc.updated', ({ doc }) => {
         // Directory notifications can be awaited by the scope writer that owns the queue.
         if (hasPendingReports() && doc.name === scopeProvider(ctx, doc.pluginId)?.impl.directoryDoc) void retry()
-      }), host.onEvent('plugin.changed', ({ plugin }) => {
-        if (hasPendingReports() && scopeProvider(ctx, plugin.id)) return retry()
+      }), ctx.onCapabilityChanged(COLLABORATION_SCOPE_CAPABILITY_ID, () => {
+        if (running && !host.isClosing && ledger.records.size && scopeProvider(ctx)) void background(reconcile)
       }), host.onEvent('conversation.deleted', payload => {
         const id = asDeletedConversationId(payload)
         if (id !== undefined) return background(() => removeConversation(id))
@@ -403,15 +427,26 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     },
   })
 
+  const assertRunning = () => {
+    if (!running) throw new HelmxError('plugin_context_expired', 'This collaboration instance is no longer active.', 409)
+  }
   return {
-    pendingMain: scope => tasks().some(t => t.route === 'main' && sameScope(scope, t.scope) && pending(t)),
-    pending: id => tasks().some(t => pending(t) && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id)),
+    pendingMain(scope) {
+      assertRunning()
+      return tasks().some(t => t.route === 'main' && sameScope(scope, t.scope) && pending(t))
+    },
+    pending(id) {
+      assertRunning()
+      return tasks().some(t => pending(t) && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id))
+    },
     instruction(id) {
+      assertRunning()
       const open = outstanding(id)
       if (!open.length) return undefined
       return `Pending dispatches: ${open.map(t => `${t.dispatchId} (${status(t)})`).join(', ')}. ${guidance}`
     },
     latest(id, scope) {
+      assertRunning()
       let latest: ConversationReport | undefined
       let blocker: ConversationReport | undefined
       for (const task of ledger.byTarget.get(id) ?? []) {
@@ -466,7 +501,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         await ledger.save(task)
         continue
       }
-      if (active(task) || ledger.outbox.has(task)) await track(task)
+      if (active(task) && leftScope(task)) {
+        await closeTask(task)
+        continue
+      }
+      if (ledger.outbox.has(task)) await track(task)
       if (active(task)) await checkBlocker(task, true)
       if (ledger.outbox.has(task)) await drain(task)
     }
