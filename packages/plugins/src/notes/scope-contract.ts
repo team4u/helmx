@@ -8,7 +8,13 @@ export interface NotesScope {
   vaultPath: string
 }
 
+export interface NotesScopeReadResult {
+  content: string
+  truncated: boolean
+  readMoreHint?: string
+}
+
 export interface NotesScopeReader {
   check(scope: NotesScope, signal?: AbortSignal): Promise<void>
-  read(scope: NotesScope, options: { query?: string; path?: string; signal?: AbortSignal }): Promise<string>
+  read(scope: NotesScope, options: { query?: string; path?: string; signal?: AbortSignal }): Promise<NotesScopeReadResult>
 }

@@ -866,7 +866,7 @@ export function createNotesPlugin(): PluginDefinition {
         },
       })
 
-      ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, createNotesScopeReader(registry, indexSync, ctx.host))
+      ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, createNotesScopeReader(registry, ctx.host))
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
         meta: { label: { en: 'Notes Library', 'zh-CN': '笔记库' }, icon: 'book-open' },
