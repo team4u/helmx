@@ -318,6 +318,23 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     } finally { api.restore(); h.unmount() }
   })
 
+  test('重新显示保活的空输入框时保留另一个面板刚保存的草稿', async () => {
+    const conversation = makeConv(1)
+    const store = makeTestStore({ conversations: [conversation], models: BASE_MODELS })
+    const address = { owner: 'host', key: 'composer-draft', scopeKey: 'conv:1' }
+    const pane = (mode: 'visible' | 'hidden') => <React.Activity mode={mode}><Composer conversation={conversation} prefill={null} /></React.Activity>
+    const m = await mountStoreRoot(store, pane('visible'))
+    try {
+      await waitForComposerEditor(m.host)
+      await m.rerender(pane('hidden'))
+      store.uiState.set(address, { text: '来自右栏', references: [], updatedAt: 1 }, { tier: 'session' })
+      await m.rerender(pane('visible'))
+      assert.equal(store.uiState.get(address, { text: '' }, { tier: 'session' }).text, '来自右栏')
+      await actClick(m.host.querySelector('.composer-session-draft-banner button'))
+      assert.equal(readComposerText(findVisibleComposerEditor(m.host)!), '来自右栏')
+    } finally { m.unmount() }
+  })
+
   test('selecting a model before restoring a saved draft preserves its text', async () => {
     const h = await mountComposerApp(makeConv(1), [], '上次保留的正文')
     try {

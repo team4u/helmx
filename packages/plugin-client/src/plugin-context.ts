@@ -130,7 +130,10 @@ export function createPluginClientContext(
       port.openAgentStandby(trimmed || undefined, options)
     },
     openConversationInSplit: (targetConversationId) => port.openConversationInSplit(targetConversationId),
-    openArtifact: (artifactId, options) => port.openArtifactPreview(artifactId, conversationId, resolvePreviewMode(options?.mode)),
+    openArtifact: (artifactId, options) => {
+      if (options?.conversationId !== undefined) assertConversationId(options.conversationId, 'options.conversationId')
+      port.openArtifactPreview(artifactId, options?.conversationId ?? conversationId, resolvePreviewMode(options?.mode))
+    },
     ...(port.openWorkspaceFile !== undefined
       ? {
           openWorkspaceFile: (options: OpenWorkspaceFileOptions) => {

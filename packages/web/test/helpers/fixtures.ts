@@ -300,9 +300,9 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientCo
       openConversationInSplitCalls.push(conversationId)
       overrides.openConversationInSplit?.(conversationId)
     },
-    openArtifact: (artifactId) => {
+    openArtifact: (artifactId, options) => {
       openArtifactCalls.push(artifactId)
-      overrides.openArtifact?.(artifactId)
+      overrides.openArtifact?.(artifactId, options)
     },
     openWorkbench: (panelId, params) => {
       openWorkbenchCalls.push({

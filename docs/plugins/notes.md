@@ -17,7 +17,7 @@
 
 ## 在其他插件里选择笔记
 
-Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔记，也用它替换单篇笔记。插件可通过 `@helmx/plugin-client` 的 `PluginSlot` 嵌入该选择器。`NotesPickerProps`、`NoteSelection`、`NoteChoice` 和 `NoteScopeChoice` 类型由 `@helmx/plugins/notes/contracts` 导出。
+Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔记，也用它替换单篇笔记。在[项目总览](projects.md#一边聊天一边对照)的「资料」中可直接打开已关联的笔记、目录或整库。插件可通过 `@helmx/plugin-client` 的 `PluginSlot` 嵌入该选择器。`NotesPickerProps`、`NoteSelection`、`NoteChoice` 和 `NoteScopeChoice` 类型由 `@helmx/plugins/notes/contracts` 导出。
 
 ```tsx
 <PluginSlot name="builtin:notes/picker" mode="single" fallback={<span>笔记选择器不可用</span>}

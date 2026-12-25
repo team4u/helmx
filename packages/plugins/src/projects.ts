@@ -1,6 +1,7 @@
 import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { hasProjectExecutions, registerProjectQueries } from './projects/activity.js'
+import { registerProjectArtifacts } from './projects/artifacts.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './projects/discussion.js'
@@ -34,6 +35,7 @@ export function createProjectsPlugin(): PluginDefinition {
       })
       const coordination = createProjectCoordination(ctx, store)
       registerProjectQueries(ctx, store, coordination)
+      registerProjectArtifacts(ctx, store)
       registerProjectContext(ctx, store, coordination)
       registerDiscussion(ctx, store)
 
@@ -56,14 +58,14 @@ export function createProjectsPlugin(): PluginDefinition {
       ctx.ui.slot({ id: 'project-menu', target: COMPOSER_MENU_SLOT, order: 24, client: { module: 'composer.tsx', export: 'ProjectMenuItem' } })
       ctx.ui.slot({ id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 10, client: { module: 'composer.tsx', export: 'ProjectHeader' } })
       ctx.ui.toolView({
-        id: 'project-coordination', toolNames: ['projects_dispatch', 'projects_report'], replaceRow: true,
-        client: { module: 'timeline.tsx', export: 'ProjectDispatchRow' },
-      })
-      ctx.ui.toolView({
         id: 'project-discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true,
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
       for (const kind of ['dispatch', 'report']) {
+        ctx.ui.toolView({
+          id: `project-coordination-${kind}`, actionId: kind, toolNames: [`projects_${kind}`], replaceRow: true,
+          client: { module: 'timeline.tsx', export: 'ProjectDispatchRow' },
+        })
         ctx.ui.timelineRenderer({
           id: `project-${kind}`, kinds: ['helmx.input'], matchMeta: { renderer: `projects:${kind}` },
           client: { module: 'timeline.tsx', export: 'ProjectMessage' },

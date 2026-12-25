@@ -1,48 +1,10 @@
-import { useMemo } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
-import { PluginQueryState, usePluginQuery, useConversations, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginQuery, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
 import { Badge, Button, CardGrid, EmptyState, IconButton, Screen, ScreenToolbar, SearchBox, SelectCard, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime } from '@helmx/ui'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { useProjectLink, useProjectStandby, useText } from './project-model.ts'
-
-interface Summary {
-  count: number
-  recent?: ConversationSummary
-  waiting?: ConversationSummary
-  running: number
-}
-
-// The catalog only needs the shared directory and live conversation summaries, not one activity query per card.
-function summarize(directory: ProjectDirectory | undefined, conversations: ConversationSummary[]) {
-  const groups = new Map<string, Summary>()
-  if (!directory) return groups
-  for (const id of Object.values(directory.byConversation)) {
-    const group = groups.get(id) ?? { count: 0, running: 0 }
-    group.count++
-    groups.set(id, group)
-  }
-  const byId = new Map(conversations.map(c => [c.id, c]))
-  for (const c of conversations) {
-    let root = c
-    const seen = new Set<number>()
-    while (root.parentConversationId !== undefined && !seen.has(root.id)) {
-      seen.add(root.id)
-      const parent = byId.get(root.parentConversationId)
-      if (!parent) break
-      root = parent
-    }
-    const id = directory.byConversation[root.id]
-    const group = id && groups.get(id)
-    if (!group) continue
-    if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
-    if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
-    if (c.status === 'working') group.running++
-  }
-  return groups
-}
+import { useProjectLink, useProjectStandby, useText, type ProjectSummary } from './project-model.ts'
 
 function ProjectCard({ project, summary, updated, open }: {
-  project: Project; summary?: Summary; updated: number; open: () => void
+  project: Project; summary?: Pick<ProjectSummary, 'count' | 'running' | 'waiting' | 'recent'>; updated: number; open: () => void
 }) {
   const t = useText()
   const openLink = useProjectLink()
@@ -72,18 +34,16 @@ function ProjectCard({ project, summary, updated, open }: {
   </SelectCard>
 }
 
-export function ProjectList({ scope, directory, dialog }: {
-  scope: ScreenParamsScope; directory?: ProjectDirectory; dialog: UseScreenDialogResult
+export function ProjectList({ scope, directory, summaries, dialog, openProject }: {
+  scope: ScreenParamsScope; directory?: ProjectDirectory; summaries: Map<string, ProjectSummary>; dialog: UseScreenDialogResult; openProject: (project: Project) => void
 }) {
   const t = useText()
   const { params, setParams } = scope
-  const conversations = useConversations()
   const result = usePluginQuery<{ projects: Project[] }>('list', { includeArchived: true }, { revision: directory?.revision })
   const projects = result.data?.projects ?? []
   const archived = params.archived === '1'
   const filter = params.filter ?? ''
   const count = projects.filter(p => p.archivedAt !== undefined).length
-  const summaries = useMemo(() => summarize(directory, conversations), [directory, conversations])
   const updated = (p: Project) => Math.max(p.updatedAt, summaries.get(p.id)?.recent?.updatedAt ?? 0)
   const term = filter.trim().toLowerCase()
   const visible = projects.filter(p => (p.archivedAt !== undefined) === archived &&
@@ -106,7 +66,7 @@ export function ProjectList({ scope, directory, dialog }: {
     <PluginQueryState query={result} />
     {result.data && (visible.length ? <CardGrid aria-label={label} gap="sm">{visible.map(p => <ProjectCard key={p.id} project={p} updated={updated(p)}
       summary={summaries.get(p.id) ?? (directory ? { count: 0, running: 0 } : undefined)}
-      open={() => setParams({ projectId: p.id, tab: undefined, q: undefined }, { push: true })} />)}</CardGrid>
+      open={() => openProject(p)} />)}</CardGrid>
       : <EmptyState prominent icon={filter ? 'search' : 'folder'} title={filter ? t('No matching projects', '没有匹配的项目')
         : archived ? t('No archived projects', '没有已归档的项目') : t('No projects yet', '还没有项目')}
         hint={!filter && !archived ? t('Create a project to keep related conversations and resources together.', '新建项目，集中管理相关会话和资料。') : undefined} />)}

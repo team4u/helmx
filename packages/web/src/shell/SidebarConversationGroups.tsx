@@ -32,7 +32,13 @@ function GroupRow({ directory, row, expanded, searching, onNavigate, onTogglePin
   const { key, group, pinned, attention, cards, total } = row
   const [menuOpen, setMenuOpen] = useState(false)
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.sidebar-directory-name', onOpen: () => setMenuOpen(false) })
-  const open = () => { openTarget(conversationGroupTarget(directory, group.id)); onNavigate?.() }
+  const openGroup = () => { openTarget(conversationGroupTarget(directory, group.id)); onNavigate?.() }
+  const openOverview = () => { openTarget({ kind: 'overview', params: { scope: key } }); onNavigate?.() }
+  const open = () => {
+    if (row.mainConversationId === undefined) return openGroup()
+    openTarget({ kind: 'conversation', conversationId: row.mainConversationId })
+    onNavigate?.()
+  }
   const summary = attention?.tone ? composeAttentionSummary(attention, t) : ''
   const title = [group.label, group.nodeId, group.cwd, summary].filter(Boolean).join(' · ')
   const more = t('shell.sidebar.groupActions', { label: group.label })
@@ -41,8 +47,8 @@ function GroupRow({ directory, row, expanded, searching, onNavigate, onTogglePin
       <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => onTogglePin(key)}>
         {t(pinned ? 'shell.sidebar.unpinGroup' : 'shell.sidebar.pinGroup', { name: directory.label })}
       </DropdownMenuItem>
-      <DropdownMenuItem icon={directory.icon} onSelect={open}>{t('shell.sidebar.openGroup', { name: directory.label })}</DropdownMenuItem>
-      <DropdownMenuItem icon="activity" onSelect={() => { openTarget({ kind: 'overview', params: { scope: key } }); onNavigate?.() }}>
+      <DropdownMenuItem icon={directory.icon} onSelect={openGroup}>{t('shell.sidebar.openGroup', { name: directory.label })}</DropdownMenuItem>
+      <DropdownMenuItem icon="activity" onSelect={openOverview}>
         {t('shell.sidebar.groupOverview')}
       </DropdownMenuItem>
     </>
@@ -61,11 +67,12 @@ function GroupRow({ directory, row, expanded, searching, onNavigate, onTogglePin
           <HelmxIcon name={pinned ? 'pin' : directory.icon} size={13} className={pinned ? 'sidebar-pin-indicator' : undefined} />
           <span className="truncate">{group.label}</span>
         </button>
+        {!!attention?.needsAttentionCount && <span className="sidebar-directory-pending" aria-hidden="true">{attention.needsAttentionCount}</span>}
         {attention?.tone && <StatusLight size="sm" tone={attention.tone} aria-label={summary} title={summary} />}
         <IconButton
           className="sidebar-directory-new-topic" icon="plus" size="sm" tabIndex={-1}
           label={t('shell.agents.newTopicUnder', { label: group.label })}
-          onClick={() => void startNewTopic(externalStore, { scope: { directory, group }, onNavigate })}
+          onClick={() => void startNewTopic(externalStore, { scope: { directory, group }, panel: 'primary', onNavigate })}
         />
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
@@ -82,7 +89,7 @@ function GroupRow({ directory, row, expanded, searching, onNavigate, onTogglePin
           {children}
           {!total && <EmptyState compact className="sidebar-directory-empty" title={t('shell.sidebar.overviewEmpty')} />}
           {total > cards.length && (
-            <Button size="sm" variant="ghost" className="sidebar-directory-more" onClick={open}>
+            <Button size="sm" variant="ghost" className="sidebar-directory-more" onClick={openOverview}>
               {t('shell.sidebar.moreGroupConversations', { count: total })}
             </Button>
           )}

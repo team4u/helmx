@@ -53,7 +53,7 @@ export interface PublicStoreNavActions {
   setFocusMode: (enabled: boolean) => void
   toggleFocusMode: () => void
   openRightConversation: (conversationId: number) => void
-  openRightWorkbench: (options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }) => void
+  openRightWorkbench: (options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }) => void
   collapseRightStage: () => void
   expandRightStage: () => void
   activateRightTab: (key: string) => void
@@ -260,7 +260,7 @@ export function createStoreNavActions(
       patchNav({
         rightStage: tabs.openRightFrame(stage, nextFrame, 'pinned'),
         rightCollapsed: false,
-        focusedPanel: 'split',
+        ...(opts?.focus !== false ? { focusedPanel: 'split' as const } : {}),
         workbenchTab: tab,
         workbenchParams: nextParams,
         ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
@@ -407,6 +407,11 @@ export function createStoreNavActions(
           ...(resolvedReplace ? { replaceTarget: resolvedReplace } : {}),
           ...(opts?.focus === false ? { focus: false } : {}),
         })
+        // A locked overlay should survive navigation without obscuring the requested primary target.
+        if (nav.rightLocked && nav.rightOpen && opts?.focus !== false && (!isInlineRightStageViewport() || nav.rightMaximized)) {
+          const current = store.getNavSlice()
+          if (isSameResolvedTarget(current.primaryTarget, anchored)) revealPrimaryTargetFromSplit(current, true)
+        }
         return
       }
 

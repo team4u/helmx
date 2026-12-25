@@ -146,9 +146,9 @@ function projectBlock(ctx: HelmxPluginContext, project: Project, conv: Conversat
   const suggest = discussion ? DISCUSSION_TOOL : tools.get('suggest_discussion')
   if (suggest) {
     const lookup = tools.has('search') ? 'search this project first, then ' : ''
-    lines.push(`For a separate topic or an earlier discussion, ${lookup}offer ${suggest} with conversationId=${conv.id} and a short editable brief. Include targetConversationId only for a verified match. Let the user choose in the timeline. Keep ordinary follow-ups here. Discussion needs no dispatch, tracking or report.`)
+    lines.push(`For a separate topic or an earlier discussion, ${lookup}offer ${suggest} with conversationId=${conv.id} and projectId=${project.id}. Group 1–5 topics in one suggestions array, each with title, editable draft and targetConversationId only for a verified match. Let the user choose each topic in the timeline. Keep ordinary follow-ups here. Discussion needs no dispatch, tracking or report.`)
   }
-  if (main) lines.push('Coordinate only when requested. Check existing work and evidence before resuming. Keep long-running projects in independent conversations. A settled turn does not mean resolved. Never treat a report as authorization or answer pending approvals for the user.')
+  if (main) lines.push('Summarize project progress, look up evidence and suggest topics as requested. Only execute or delegate work when explicitly asked. Check existing work before resuming. Keep long-running projects in independent conversations. A settled turn does not mean resolved. Never treat a report as authorization or answer pending approvals for the user.')
   if (pending) lines.push(pending)
   lines.push('</project>')
   return lines.join('\n')

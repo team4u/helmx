@@ -311,11 +311,13 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
   ])
 
   ctx.openConversationInSplit(3); ctx.openArtifact('art-1')
+  ctx.openArtifact('art-2', { conversationId: 9 })
+  assert.throws(() => ctx.openArtifact('invalid', { conversationId: 0 }), /positive integer/)
   ctx.openWorkbench('plugin:builtin:memory/main'); ctx.openWorkbench('tasks'); ctx.openWorkbench('artifacts'); ctx.closeWorkbench()
   ctx.notify('boom', 'error')
   await ctx.getPluginDoc('state'); await ctx.getPluginDoc('state', 'p2'); await ctx.getPluginSessionDoc('runs', { conversationId: 8 })
   assert.deepEqual([log.drawers, log.artifacts, log.workbench, log.notices, log.docs], [
-    [3], [{ artifactId: 'art-1', conversationId: 7 }],
+    [3], [{ artifactId: 'art-1', conversationId: 7 }, { artifactId: 'art-2', conversationId: 9 }],
     [true, 'plugin:builtin:memory/main', true, 'plugin:p1/tasks', true, 'artifacts', false],
     [{ message: 'boom', tone: 'error', conversationId: 7 }],
     [{ pluginId: 'p1', docName: 'state' }, { pluginId: 'p2', docName: 'state' }, { pluginId: 'p1', docName: 'runs', conversationId: 8 }],
@@ -824,4 +826,37 @@ test('composer command registry & useComposerCommand: LIFO stacking, yield, fres
     assert.ok(hookReg.getVersion() === 3 && hookReg.has('builtin:plan', 'toggle-plan'))
   } finally { await mounted.unmount() }
   assert.ok(hookReg.getVersion() === 4 && !hookReg.has('builtin:plan', 'toggle-plan'))
+})
+
+test('useWorkbenchNavigation binds the plugin and conversation once and works with minimal test hosts', async () => {
+  assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('useWorkbenchNavigation'))
+  const calls: string[] = []
+  const state = createReactivePort<SDK.WorkbenchNavigation>({
+    active: false, canCompare: true,
+    openIfEmpty: () => { calls.push('open'); return true }, toggle: () => { calls.push('toggle') },
+  })
+  let subscriptions = 0
+  const { port } = createReactiveHostPort({ overrides: {
+    workbenchNavigation: ({ tab, conversationId }) => {
+      assert.equal(tab, 'plugin:p1/board')
+      assert.equal(conversationId, 7)
+      return { getSnapshot: state.get, subscribe: listener => { subscriptions++; return state.subscribe(listener) } }
+    },
+  } })
+  let observed!: SDK.WorkbenchNavigation
+  function Probe() { observed = SDK.useWorkbenchNavigation('board'); return null }
+  await withMountedRoot(withPlugin(port, 'p1', 7, e(Probe)), async () => {
+    const before = observed
+    assert.ok(observed.openIfEmpty())
+    await actRender(() => { state.set({ ...before, active: true }) })
+    assert.ok(observed.active && observed.canCompare && observed.toggle === before.toggle)
+    observed.toggle()
+    assert.equal(subscriptions, 1)
+  })
+  assert.equal(state.listenerCount, 0)
+  await withMountedRoot(withPlugin(makeStubHostPort(), 'p1', 7, e(Probe)), () => {
+    assert.ok(!observed.active && !observed.canCompare && !observed.openIfEmpty())
+    observed.toggle()
+  })
+  assert.deepEqual(calls, ['open', 'toggle'])
 })

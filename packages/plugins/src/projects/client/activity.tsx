@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react'
-import { PluginQueryState, usePluginQuery, useConversations, usePluginAction, usePluginContext } from '@helmx/plugin-client'
-import type { ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { PluginQueryState, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import type { AskSpec, ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { useProjectLink, useText, type Text } from './project-model.ts'
+import { questionLabel, useProjectLink, useText, type Text } from './project-model.ts'
 
 const buckets = ['attention', 'running', 'tracking', 'recent', 'resolved'] as const
 const bucketLabels = (t: Text) => ({
@@ -26,7 +26,11 @@ function Pager({ offset, size, more, change }: { offset: number; size: number; m
   </Stack>
 }
 
-export function ProjectHistory({ projectId, q, revision }: { projectId: string; q: string; revision: string }) {
+type ConversationLink = (target: string) => void
+
+export function ProjectHistory({ projectId, q, revision, openConversation }: {
+  projectId: string; q: string; revision: string; openConversation?: ConversationLink
+}) {
   const t = useText()
   const openLink = useProjectLink()
   const [offset, setOffset] = useState(0)
@@ -36,10 +40,10 @@ export function ProjectHistory({ projectId, q, revision }: { projectId: string; 
   const { hits, hasMore } = search.data
   return <ScreenSection title={t('Project history', '项目历史')} count={hits.length} rule>
     {hits.length === 0 ? <EmptyState compact icon="search" title={t('No matching messages', '没有匹配的消息')} />
-      : <List label={t('Search results', '搜索结果')}>{hits.map((hit, i) => <ListRow key={i}
-        title={hit.title || `#${hit.conversationId}`} description={hit.snippet} meta={<span className="mono">#{hit.conversationId}</span>}
+      : <List density={openConversation ? 'compact' : 'default'} label={t('Search results', '搜索结果')}>{hits.map((hit, i) => <ListRow key={i}
+        title={hit.title || `#${hit.conversationId}`} description={hit.snippet}
         leading={<HelmxIcon name="message-square" size={14} />} trailing={<HelmxIcon name="arrow-up-right" size={13} />}
-        onSelect={() => openLink(target(hit.conversationId, hit.entryId))} />)}</List>}
+        onSelect={() => (openConversation ?? openLink)(target(hit.conversationId, hit.entryId))} />)}</List>}
     <Pager offset={offset} size={limit} more={hasMore} change={setOffset} />
   </ScreenSection>
 }
@@ -79,15 +83,15 @@ export function AttachConversation({ project, directory, close, saved }: {
   </ModalDialog>
 }
 
-function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
-  projectId: string; targetConversationId: number; revision: string; saved: () => void
+function DispatchHistory({ projectId, targetConversationId, revision, saved, jump }: {
+  projectId: string; targetConversationId: number; revision: string; saved: () => void; jump: ConversationLink
 }) {
   const t = useText()
-  const openLink = useProjectLink()
   const [offset, setOffset] = useState(0)
   const [closing, setClosing] = useState<string>()
   const action = usePluginAction({ onSuccess: saved })
   const limit = 10
+  const directory = usePluginDoc<ProjectDirectory>('directory')
   const history = usePluginQuery<DispatchList>('dispatches', { projectId, targetConversationId, limit, offset }, { revision })
   if (!history.data) return <PluginQueryState query={history} />
   if (!history.data.total) return null
@@ -100,10 +104,13 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
     {action.error && <Callout tone="err">{action.error}</Callout>}
     <List density="compact" label={t('Requests', '委托记录')}>{history.data.dispatches.map(d => {
       const report = d.reports.at(-1)
+      const source = directory?.byConversation[d.sourceConversationId] === projectId
+      const recipient = report?.delivery === 'delivered' ? report.recipientConversationId : undefined
       const pending = report?.delivery === 'pending'
       const status = pending ? t('Report delivery pending', '回报待投递') : labels[d.status]
-      return <ListRow key={d.dispatchId} title={d.text} meta={status} description={d.error ?? report?.error ?? report?.summary}
-        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={() => openLink(target(d.sourceConversationId))}
+      const receiver = recipient ? t(`Delivered to #${recipient}`, `已送达 #${recipient}`) : undefined
+      return <ListRow key={d.dispatchId} title={d.text} meta={[status, receiver].filter(Boolean).join(' · ')} description={d.error ?? report?.error ?? report?.summary}
+        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={source ? () => jump(target(d.sourceConversationId)) : undefined}
         trailing={(d.status === 'pending' || d.status === 'blocked') && <Button size="xs" disabled={action.pending} onClick={() => setClosing(d.dispatchId)}>{close}</Button>} />
     })}</List>
     <Pager offset={offset} size={limit} more={offset + limit < history.data.total} change={setOffset} />
@@ -113,8 +120,8 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
   </ScreenSection>
 }
 
-function ConversationDialog({ project, item, compact, close, saved, revision }: {
-  project: Project; item: ProjectActivityItem; compact: boolean; revision: string; close: () => void; saved: () => void
+function ConversationDialog({ project, item, compact, close, saved, revision, openConversation }: {
+  project: Project; item: ProjectActivityItem; compact: boolean; openConversation: ConversationLink; revision: string; close: () => void; saved: () => void
 }) {
   const t = useText()
   const openLink = useProjectLink()
@@ -124,7 +131,11 @@ function ConversationDialog({ project, item, compact, close, saved, revision }: 
   const main = project.mainConversationId === c.id
   const canEdit = project.archivedAt === undefined
   const ids = { projectId: project.id, conversationId: c.id }
-  const jump = (address: string) => { close(); openLink(address) }
+  const jump = (address: string) => {
+    close()
+    if (address.startsWith('conversation:')) openConversation(address)
+    else openLink(address)
+  }
   const remove = t('Remove from project', '移出项目')
   const setMain = main ? t('Unset main conversation', '取消主会话') : project.mainConversationId
     ? t(`Replace main conversation #${project.mainConversationId}`, `替换主会话 #${project.mainConversationId}`) : t('Set as main conversation', '设为主会话')
@@ -155,7 +166,7 @@ function ConversationDialog({ project, item, compact, close, saved, revision }: 
         {t(`Review #${targetConversationId}`, `前往处理 #${targetConversationId}`)}</Button>}
       {report && <Callout tone={report.kind === 'blocked' ? 'warn' : 'info'}>{report.summary} {report.entryId &&
         <Button variant="inline" size="xs" onClick={() => jump(target(c.id, report.entryId))}>{t('View source', '查看原文')}</Button>}</Callout>}
-      <DispatchHistory projectId={project.id} targetConversationId={c.id} revision={revision} saved={saved} />
+      <DispatchHistory jump={jump} projectId={project.id} targetConversationId={c.id} revision={revision} saved={saved} />
       {!!executions.length && <List density="compact" label={t('Executions', '执行详情')}>{executions.map(e => <ListRow key={`${e.kind}:${e.id}`}
         title={e.title} meta={e.kind} description={e.status} onSelect={e.target ? () => jump(e.target!) : undefined} />)}</List>}
     </Stack>
@@ -165,108 +176,135 @@ function ConversationDialog({ project, item, compact, close, saved, revision }: 
   </ModalDialog>
 }
 
-function useInlineWorkbench(compact: boolean) {
-  const [inline, setInline] = useState(false)
-  useEffect(() => {
-    if (!compact || !window.matchMedia) return
-    // Match the host's inline right stage. A narrow workbench overlays the conversation.
-    const query = '(min-width: 1024px)'
-    const desktop = window.matchMedia(query)
-    const update = () => setInline(window.matchMedia(query).matches)
-    setInline(desktop.matches)
-    desktop.addEventListener('change', update)
-    return () => desktop.removeEventListener('change', update)
-  }, [compact])
-  return compact && inline
+// Include execution descendants, even if a new approval hasn't reached the activity page yet.
+function activityVersion(byId: Map<number, ConversationSummary>, projectId: string, directory?: ProjectDirectory, data?: ProjectActivity) {
+  const members = new Set(data?.items.flatMap(i => [i.conversation.id, i.targetConversationId]))
+  const versions: string[] = []
+  for (const c of byId.values()) {
+    let id: number | undefined = c.id
+    // Bound the walk even if a stale host snapshot contains a parent cycle.
+    for (let depth = 0; id !== undefined && depth <= byId.size; depth++) {
+      if (directory?.byConversation[id] === projectId || members.has(id)) {
+        // Tool-by-tool progress updates come straight from the live summary.
+        versions.push([c.id, c.status, c.pendingAskCount, c.completionSeq, c.status === 'working' ? '' : c.updatedAt].join(':'))
+        break
+      }
+      id = byId.get(id)?.parentConversationId
+    }
+  }
+  return versions.sort().join(',')
 }
 
-export function ProjectConversations({ project, directory, refresh, revision, currentId, selectedId, select }: {
+function useActivitySummaries(projectId: string, directory: ProjectDirectory | undefined, data: ProjectActivity | undefined, retry: () => void) {
+  const conversations = useConversations()
+  const byId = useMemo(() => new Map(conversations.map(c => [c.id, c])), [conversations])
+  const version = useMemo(() => activityVersion(byId, projectId, directory, data), [byId, projectId, directory, data])
+  const seen = useRef({ byId, version })
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => {
+    const previous = seen.current
+    seen.current = { byId, version }
+    // Changing pages or receiving unrelated events must not restart a pending refresh.
+    if (previous.byId === byId || previous.version === version) return
+    clearTimeout(timer.current)
+    timer.current = setTimeout(retry, 200)
+  }, [byId, version, retry])
+  useEffect(() => () => clearTimeout(timer.current), [projectId])
+  return byId
+}
+
+function AttentionRow({ id, render }: { id: number; render: (ask?: AskSpec) => ReactNode }) {
+  const { pendingAsks } = useConversation(id, { includeDetail: false, includeLive: false })
+  return render(pendingAsks[0])
+}
+
+export function ProjectConversations({ project, directory, refresh, revision, currentId, selectedId, select, home, openConversation }: {
   project: Project; directory?: ProjectDirectory; refresh: () => void; revision: string
-  currentId?: number; selectedId?: number; select: (id?: number) => void
+  currentId?: number; selectedId?: number; select: (id?: number) => void; home?: boolean; openConversation?: ConversationLink
 }) {
   const t = useText()
+  const translate = usePluginTranslator()
+  const locale = usePluginLocale()
   const openLink = useProjectLink()
-  const conversations = useConversations()
-  const { openConversationInSplit } = usePluginContext()
   const compact = currentId !== undefined
-  const inline = useInlineWorkbench(compact)
-  const [offset, setOffset] = useState(0)
+  const jump = compact && openConversation ? openConversation : openLink
+  const [pageOffset, setOffset] = useState(0)
+  const offset = home ? 0 : pageOffset
   const limit = 100
-  const activity = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, offset, limit }, { revision })
+  const page = home ? { previewLimit: 3 } : { offset, limit }
+  const activity = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, ...page }, { revision })
   const { data, retry } = activity
-  // Runtime updates don't necessarily change project membership. Re-fetch server-owned buckets
-  // on member or approval-target changes, without polling or refreshing for unrelated sessions.
-  const targets = new Set(data?.items.flatMap(i => [i.conversation.id, i.targetConversationId]))
-  const byId = new Map(conversations.map(c => [c.id, c]))
-  const changes = conversations.filter(c => {
-    const seen = new Set<number>()
-    let current: ConversationSummary | undefined = c
-    while (current && !seen.has(current.id)) {
-      if (directory?.byConversation[current.id] === project.id || targets.has(current.id)) return true
-      seen.add(current.id)
-      current = current.parentConversationId === undefined ? undefined : byId.get(current.parentConversationId)
-    }
-    return false
-  })
-    .map(c => [c.id, c.updatedAt, c.stateChangeSeq, c.status, c.pendingAskCount].join(':')).sort().join(',')
-  const [seen, setSeen] = useState(changes)
-  useEffect(() => {
-    if (seen === changes) return
-    const timer = setTimeout(() => { setSeen(changes); retry() }, 200)
-    return () => clearTimeout(timer)
-  }, [changes, seen, retry])
+  const byId = useActivitySummaries(project.id, directory, data, retry)
   useEffect(() => { if (data && offset > 0 && offset >= data.total) setOffset(0) }, [data, offset])
   const labels = bucketLabels(t)
-  const items = (data?.items ?? []).map(item => {
+  const items = useMemo(() => (data?.items ?? []).map(item => {
     const current = item.conversation
     const live = byId.get(current.id)
     if (live && (live.updatedAt > current.updatedAt || (live.updatedAt === current.updatedAt && live.stateChangeSeq > current.stateChangeSeq))) {
       return { ...item, conversation: live }
     }
     return item
-  }).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt)
-  const selected = items.find(i => i.conversation.id === selectedId)
+  }).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.conversation.id - a.conversation.id), [data, byId])
+  const visible = items.find(i => i.conversation.id === selectedId)
+  const lookup = !!data && !visible && selectedId !== undefined
+  const detail = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, rootId: selectedId }, { enabled: lookup, revision })
+  const selected = visible ?? (lookup && detail.ready ? detail.data?.items.find(i => i.conversation.id === selectedId) : undefined)
   const mainId = project.mainConversationId
-  // The main conversation can be outside this page. Only show review and details from a real activity item.
+  const multipleProfiles = items.some(i => i.conversation.profileId !== items[0]?.conversation.profileId)
+  // The main conversation can be outside this page. Only offer management for real activity items.
   const row = (id: number, item?: ProjectActivityItem) => {
     const c = item?.conversation ?? byId.get(id)
     const reviewId = item?.bucket === 'attention' ? item.targetConversationId : undefined
-    const approval = reviewId && (byId.get(reviewId)?.pendingAskCount ?? c?.pendingAskCount ?? 0) > 0
-    return <ListRow key={id} data-conversation-id={id} selected={currentId === id}
-      leading={project.mainConversationId === id && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
-      title={c?.title || `#${id}`}
-      meta={!compact && c && <span className="tabular-nums">#{id} · {c.profileId} · {formatTime(c.updatedAt)}</span>}
-      description={c?.lastError || c?.doing || item?.report?.summary || item?.executions[0]?.title}
-      onSelect={() => openLink(target(id))}
-      trailing={<>
-        {reviewId && <Button size="xs" onClick={() => openLink(target(reviewId))}>
-          {approval ? t('Review approval', '前往审批') : t('Review', '前往处理')}
-        </Button>}
-        {inline && id !== currentId && <IconButton size="xs" icon="panel-right" label={t(`Open #${id} in split view`, `分屏对照 #${id}`)}
-          onClick={() => openConversationInSplit(id)} />}
-        {item && <IconButton size="xs" icon="info" label={t(`Conversation details #${id}`, `会话详情 #${id}`)} onClick={() => select(id)} />}
-      </>}
-      status={c && <StatusLight status={c.status} label={item && labels[item.bucket]} />} />
+    const subject = reviewId && reviewId !== id ? byId.get(reviewId) ?? c : c
+    const info = [(multipleProfiles || subject?.profileId !== c?.profileId) && subject?.profileId,
+      subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId, !compact && !home && c && formatTime(c.updatedAt)]
+    const render = (ask?: AskSpec) => {
+      const pending = (subject?.pendingAskCount ?? 0) > 0
+      const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask || pending ? t('Review approval', '前往审批') : t('Review', '前往处理')
+      const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (subject?.status === 'error' && subject.lastError)
+        || (reviewId && item?.report?.kind === 'blocked' && item.report.summary)
+        || (reviewId && pending && t('Awaiting a response', '等待回复'))
+        || subject?.doing || item?.executions[0]?.title || item?.report?.summary
+      return <ListRow key={id} data-conversation-id={id} selected={currentId === id}
+        leading={mainId === id && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
+        title={c?.title || `#${id}`} description={[reason, ...info].filter(Boolean).join(' · ') || undefined}
+        onSelect={() => jump(target(id))}
+        trailing={reviewId && <Button size="xs" variant="inline" onClick={() => jump(target(reviewId))}>{review}</Button>}
+        actions={item && <IconButton size="xs" icon="info" label={t(`Conversation details #${id}`, `会话详情 #${id}`)} onClick={() => select(id)} />}
+        status={subject && <StatusLight status={ask || pending ? 'blocked' : subject.status} label={item && labels[item.bucket]} />} />
+    }
+    return reviewId ? <AttentionRow key={id} id={reviewId} render={render} /> : render()
   }
-  return <Stack gap={compact ? 'sm' : 'md'}>
-    {mainId && <List density="compact" label={t('Main conversation', '主会话')}>
-      {row(mainId, items.find(i => i.conversation.id === mainId))}
-    </List>}
+  const groups = home ? ['attention', 'recent'] as const : buckets
+  const groupRows = (bucket: ProjectActivityItem['bucket']) => {
+    if (!home) return items.filter(i => i.conversation.id !== mainId && i.bucket === bucket)
+    // An active or tracked conversation can be recent, but must not repeat an attention row.
+    return items.filter(i => bucket === 'attention' ? i.bucket === 'attention' : i.bucket !== 'attention' && i.bucket !== 'resolved')
+  }
+  if (home && data && !data.unavailable.length && !data.total) return null
+  return <Stack gap={compact || home ? 'sm' : 'md'}>
     {!data ? <PluginQueryState query={activity} /> : <>
       {!!data.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
-      {!data.total && <EmptyState compact icon="message-square" title={t('No conversations yet', '还没有会话')}
+      {!home && mainId && <List density="compact" label={t('Main conversation', '主会话')}>
+        {row(mainId, items.find(i => i.conversation.id === mainId))}
+      </List>}
+      {!home && !data.total && <EmptyState compact icon="message-square" title={t('No conversations yet', '还没有会话')}
         hint={project.archivedAt === undefined ? t('Start a conversation or link an existing one.', '新建会话或关联已有会话。') : undefined} />}
-      {buckets.map(bucket => {
-        const rows = items.filter(i => i.conversation.id !== mainId && i.bucket === bucket)
+      {groups.map(bucket => {
+        const rows = groupRows(bucket)
         if (!rows.length) return null
-        return <ScreenSection key={bucket} collapsible rule title={labels[bucket]} count={rows.length}
-          defaultOpen={!compact || bucket !== 'resolved' || rows.some(i => i.conversation.id === currentId)}>
-          <List density={compact ? 'compact' : 'default'} label={labels[bucket]}>{rows.map(i => row(i.conversation.id, i))}</List>
+        return <ScreenSection key={bucket} collapsible={!home} rule title={labels[bucket]} count={home ? undefined : rows.length}
+          defaultOpen={!compact || bucket !== 'resolved'}>
+          <List density={compact || home ? 'compact' : 'default'} label={labels[bucket]}>{rows.map(i => row(i.conversation.id, i))}</List>
         </ScreenSection>
       })}
-      <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />
+      {!home && <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />}
     </>}
-    {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision} compact={compact} close={() => select()}
-      saved={() => { select(); retry(); refresh() }} />}
+    {lookup && !selected && <>
+      <PluginQueryState query={detail} />
+      {detail.ready && <Callout tone="warn">{t('Conversation unavailable', '会话不可用')} <Button size="xs" variant="inline" onClick={() => select()}>{t('Close', '关闭')}</Button></Callout>}
+    </>}
+    {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision} compact={compact}
+      openConversation={jump} close={() => select()} saved={() => { select(); retry(); refresh() }} />}
   </Stack>
 }

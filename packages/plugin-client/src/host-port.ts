@@ -114,7 +114,19 @@ export interface PluginClientActionPort {
   submitConversationInput(conversationId: number, input: { text: string; whenBusy?: WhenBusy }): Promise<void>
 }
 
+export interface WorkbenchNavigation {
+  readonly active: boolean
+  readonly canCompare: boolean
+  /** Only true when this call opened the panel without moving focus. */
+  openIfEmpty(): boolean
+  toggle(): void
+}
+
 export interface PluginClientNavigationPort {
+  workbenchNavigation?(source: { pluginId: string; tab: string; conversationId?: number; isSplit?: boolean }): {
+    subscribe(listener: () => void): () => void
+    getSnapshot(): WorkbenchNavigation
+  }
   openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void
   closeTarget?(target: string, options?: CloseScreenOptions): void
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
