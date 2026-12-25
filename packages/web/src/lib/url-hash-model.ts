@@ -68,7 +68,7 @@ const extractEnv = (params: URLSearchParams, includeCwd: boolean): { nodeId?: st
   return { ...(node ? { nodeId: node } : {}), ...(cwd ? { cwd } : {}) }
 }
 
-const applyTargetEnv = (t: { kind: 'agent'; profileId: string } | { kind: 'skills'; skillId?: string }, env: { nodeId?: string; cwd?: string }): ResolvedTarget =>
+const applyTargetEnv = (t: Extract<ResolvedTarget, { kind: 'agent' | 'skills' }>, env: { nodeId?: string; cwd?: string }): ResolvedTarget =>
   env.nodeId === undefined && env.cwd === undefined ? t : { ...t, ...env }
 
 function formatTargetEnvParams(t: ResolvedTarget): Array<[string, string]> {
@@ -312,7 +312,7 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 }
 
 const primarySlotKey = (t: ResolvedTarget | null): string =>
-  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? `a/${t.profileId}` : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'group' ? formatTargetValue(t) : t.kind === 'overview' ? 'overview' : `settings/${t.kind}`
+  !t ? '' : t.kind === 'conversation' ? `c/${t.conversationId}` : t.kind === 'agent' ? formatTargetValue(t) : t.kind === 'screen' ? `views/${encodeSegment(t.pluginId)}/${encodeSegment(t.screenId)}` : t.kind === 'group' ? formatTargetValue(t) : t.kind === 'overview' ? 'overview' : `settings/${t.kind}`
 
 export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: WorkspaceLocationState): boolean {
   if (

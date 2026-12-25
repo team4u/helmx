@@ -1,0 +1,305 @@
+import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'vitest'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import type { PluginDefinition } from '@helmx/protocol'
+import {
+  PROJECTS_PLUGIN_ID as pluginId, PROJECT_MEMBERSHIP_DOC, PROJECT_DIRECTORY_DOC, type ProjectDirectory, type Project,
+} from '../src/projects/contracts.js'
+import { createWorktreePlugin } from '../src/worktree.js'
+import type { DispatchIdentity, ReportOutput } from '../src/projects/dispatch-actions.js'
+import { createNotesPlugin } from '../src/notes.js'
+import { createMemoryPlugin } from '../src/memory.js'
+import { createProjectsPlugin } from '../src/projects.js'
+import { createProjectStore } from '../src/projects/store.js'
+import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+
+test('real first input, durable project and membership, disabled cascade and reactivation repair', async t => {
+  const dataDir = await useTempDir(t, 'helmx-project-store-')
+  const removed: number[] = []
+  const plugin: PluginDefinition = {
+    id: pluginId,
+    definePlugin(ctx) {
+      ctx.ui.sidebarItem({
+        id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`,
+        conversationGroups: { doc: PROJECT_DIRECTORY_DOC, label: 'Project', groupParam: 'projectId' },
+      })
+      createProjectStore(ctx, {
+        coordination: () => ({
+          latest: () => undefined, instruction: () => undefined, pending: () => false,
+          async removeProject() {}, async removeConversation(id) { removed.push(id) }, async reconcile() {},
+        }),
+        busy: () => false,
+      })
+    },
+  }
+  const first = await openMinimalRuntime([plugin], { t, dataDir })
+  const { plugins, conversations } = first.kernel
+  const { id } = await conversations.createConversation({})
+  const project = await plugins.invokeAction(pluginId, 'create', { name: 'Durable' }) as Project
+  const target = { projectId: project.id, conversationId: id }
+  const meta = { [pluginId]: { scopeId: project.id } }
+  first.faux.setResponses([fauxAssistantMessage('ok')])
+  await conversations.submitInput(id, 'first', { meta })
+  await conversations.waitForIdle(id)
+  await plugins.invokeAction(pluginId, 'set_main', target)
+  const membership = plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value
+  assert.ok(membership)
+  await first.close()
+  const { kernel } = await openMinimalRuntime([plugin], { t, dataDir })
+  const directory = () => kernel.plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value as ProjectDirectory
+  assert.deepEqual(directory().byConversation, { [id]: project.id })
+  assert.equal(directory().groups[0]?.mainConversationId, id)
+  assert.deepEqual(kernel.plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, id).value, membership)
+  await kernel.plugins.invokeAction(pluginId, 'detach', target)
+  await assertRejectsCode(() => kernel.conversations.submitInput(id, 'late', { meta }), 'input_blocked')
+  await kernel.plugins.invokeAction(pluginId, 'attach', target)
+  await kernel.plugins.invokeAction(pluginId, 'set_main', target)
+  await kernel.plugins.disable(pluginId)
+  await kernel.conversations.deleteConversation(id)
+  assert.equal(kernel.sessionDocStore.get(pluginId, PROJECT_MEMBERSHIP_DOC, id), undefined)
+  await kernel.plugins.enable(pluginId)
+  assert.deepEqual(directory().byConversation, {})
+  assert.equal(directory().groups[0]?.mainConversationId, undefined)
+  const next = await kernel.conversations.createConversation({})
+  await kernel.plugins.invokeAction(pluginId, 'attach', { ...target, conversationId: next.id })
+  await kernel.conversations.deleteConversation(next.id)
+  await waitFor(() => removed.includes(next.id))
+  assert.deepEqual(directory().byConversation, {})
+})
+
+test('同角色同目录的两个项目首轮注入各自记忆，Dream、原文检索、主会话删除与停用对账互不串用', async t => {
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const memory = <T>(action: string, args: object) => plugins.invokeAction('builtin:memory', action, args) as Promise<T>
+  const projects = <T>(action: string, args: object) => plugins.invokeAction(pluginId, action, args) as Promise<T>
+  const a = await projects<Project>('create', { name: 'Alpha', instructions: 'Instructions-A' })
+  const b = await projects<Project>('create', { name: 'Beta', instructions: 'Instructions-B' })
+  const scope = { projectId: a.id }
+  const profile = { profileId: 'assistant' }
+  await memory('set', { ...profile, text: 'profile-knowledge' })
+  await memory('set', { ...scope, text: 'alpha-knowledge' })
+  await memory('set', { projectId: b.id, text: 'beta-knowledge' })
+  const talk = async (project: Project, text: string) => {
+    const { id } = await conversations.createConversation({ ...profile, title: project.name })
+    let prompt = ''
+    faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('Received.') }])
+    await conversations.submitInput(id, text, { origin: 'human', meta: { [pluginId]: { scopeId: project.id } } })
+    await conversations.waitForIdle(id)
+    assert.match(prompt, /profile-knowledge/)
+    assert.ok(prompt.includes(project.instructions!))
+    assert.ok(prompt.includes(`${project.name.toLowerCase()}-knowledge`))
+    return { id, prompt }
+  }
+  const first = await talk(a, '本项目长期使用独立发布流程，保留历史标识 trace-stone。')
+  const second = await talk(b, '这个产品需要单独管理多语言文档，保留历史标识 trace-stone。')
+  assert.doesNotMatch(first.prompt, /beta-knowledge|Instructions-B/)
+  assert.doesNotMatch(second.prompt, /alpha-knowledge|Instructions-A/)
+  assert.equal((await projects<{ total: number }>('activity', scope)).total, 1)
+  const counts = () => memory<{ projects: { candidateCount: number }[] }>('dream_status', scope)
+  await waitFor(async () => (await counts()).projects[0]?.candidateCount === 1)
+  const profileStatus = await memory<{ profiles: { candidateCount: number }[] }>('dream_status', profile)
+  assert.equal(profileStatus.profiles[0]?.candidateCount, 0)
+  const query = async () => (await projects<{ hits: { conversationId: number }[] }>('search', { ...scope, q: 'trace-stone' })).hits
+  await waitFor(async () => (await query()).length > 0)
+  assert.ok((await query()).every(hit => hit.conversationId === first.id))
+  faux.setResponses([fauxAssistantMessage('{"memory":"alpha-knowledge consolidated"}')])
+  assert.ok((await memory<{ applied: boolean }>('dream', scope)).applied)
+  assert.equal((await memory<{ content: string }>('get', scope)).content, 'alpha-knowledge consolidated')
+  const other = await conversations.createConversation(profile)
+  await projects('attach', { ...scope, conversationId: other.id })
+  await projects('set_main', { ...scope, conversationId: first.id })
+  await conversations.deleteConversation(first.id)
+  await waitFor(async () => !(await projects<Project>('get', scope)).mainConversationId)
+  assert.equal((await projects<Project>('set_main', { ...scope, conversationId: other.id })).mainConversationId, other.id)
+  await plugins.disable('builtin:memory')
+  await projects('delete', scope)
+  await plugins.enable('builtin:memory')
+  assert.equal((await projects<{ project: Project | null }>('current', { conversationId: other.id })).project, null)
+  await assertRejectsCode(() => memory('get', scope), 'project_not_found')
+  assert.equal((await memory<{ content: string }>('get', { projectId: b.id })).content, 'beta-knowledge')
+  assert.equal((await memory<{ content: string }>('get', profile)).content, 'profile-knowledge')
+})
+
+test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保留成果并向新主会话只投递一次', async t => {
+  const root = await useTempDir(t, 'helmx-project-peer-')
+  const repo = join(root, 'repo')
+  const git = createGitTemplate()
+  t.onTestFinished(() => git.cleanup())
+  git.cloneTo(repo)
+  const { kernel, faux } = await openMinimalRuntime([createWorktreePlugin(), createProjectsPlugin()], { t, cwd: repo })
+  const { plugins, conversations } = kernel
+  const act = <T>(name: string, args: object, conversationId?: number) => plugins.invokeAction(pluginId, name, args, { conversationId }) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Work', resources: [{ id: 'repo', kind: 'workspace', name: 'Source', nodeId: 'local', cwd: repo }] })
+  const source = await conversations.createConversation({ title: 'First main' })
+  const next = await conversations.createConversation({ title: 'New main' })
+  for (const { id } of [source, next]) await act('attach', { projectId, conversationId: id })
+  await act('set_main', { projectId, conversationId: source.id })
+  faux.setResponses([fauxAssistantMessage('Started')])
+  const input = { projectId, workspaceId: 'repo', text: 'Check the release.', isolation: 'worktree', requestId: 'dispatch-test' }
+  const delegated = await act<DispatchIdentity>('dispatch', input, source.id)
+  const { dispatchId, targetConversationId: peerId } = delegated
+  await conversations.waitForIdle(peerId)
+  assert.deepEqual(await act('dispatch', input, source.id), delegated)
+  const peer = conversations.getConversation(peerId)
+  assert.ok(delegated.worktreeId && peer.cwd !== repo && peer.status !== 'error')
+  assert.equal(peer.parentConversationId, undefined)
+  assert.equal(peer.ownedBy, 'human')
+  assert.equal((await act<{ membership: { tracking: string } }>('current', { conversationId: peerId })).membership.tracking, 'open')
+  await conversations.deleteConversation(source.id)
+  await waitFor(async () => !(await act<Project>('get', { projectId })).mainConversationId)
+  const report = { dispatchId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
+  assert.equal((await act<ReportOutput>('report', report, peerId)).delivery, 'pending')
+  faux.setResponses([fauxAssistantMessage('Read')])
+  await act('set_main', { projectId, conversationId: next.id })
+  await waitFor(async () => (await conversations.getConversationDetail(next.id)).entries.some(e => e.kind === 'helmx.input'))
+  await conversations.waitForIdle(next.id)
+  const receipt = await act<ReportOutput>('report', report, peerId)
+  assert.equal(receipt.delivery, 'delivered')
+  assert.equal(receipt.recipientConversationId, next.id)
+  const [entry, ...duplicates] = (await conversations.getConversationDetail(next.id)).entries.filter(e => e.kind === 'helmx.input')
+  assert.equal(duplicates.length, 0)
+  const data = entry!.data as { origin: string; meta: { renderer: string }; text: string }
+  assert.equal(data.origin, 'agent')
+  assert.equal(data.meta.renderer, 'projects:report')
+  assert.match(data.text, /Verified release/)
+  assert.equal((await act<{ membership: { tracking: string } }>('current', { conversationId: peerId })).membership.tracking, 'resolved')
+  await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
+})
+
+test('独立分叉在首条输入前取得项目归属，跟进、主会话与后续移动各自独立，归档时拒绝且无残留', async t => {
+  const { kernel, faux } = await openMinimalRuntime([createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Fork scope' })
+  const { id } = await conversations.createConversation({ title: 'Source' })
+  const source = { projectId, conversationId: id }
+  await act('attach', source)
+  await act('track', { ...source, tracking: 'open' })
+  await act('set_main', source)
+  faux.setResponses([fauxAssistantMessage('Accepted.')])
+  await conversations.submitInput(id, '项目的发布流程。')
+  await conversations.waitForIdle(id)
+  const fork = await conversations.forkConversation(id)
+  const membership = (conversationId: number) => plugins.getPublicSessionDoc(pluginId, PROJECT_MEMBERSHIP_DOC, conversationId).value as { projectId: string; tracking?: string } | null
+  assert.equal(fork.parentConversationId, undefined)
+  assert.equal(membership(fork.id)?.projectId, projectId)
+  assert.equal(membership(fork.id)?.tracking, undefined)
+  assert.equal(membership(id)?.tracking, 'open')
+  assert.equal((await act<Project>('get', { projectId })).mainConversationId, id)
+  const update = await plugins.executeTool('update_memory', { mode: 'replace', text: 'Project-only fact' }, { conversationId: fork.id }) as { presentationMeta: { projectId: string } }
+  assert.equal(update.presentationMeta.projectId, projectId)
+  const child = await conversations.forkConversation(id, { parentConversationId: id })
+  assert.equal(membership(child.id), null)
+  const independent = await conversations.forkConversation(child.id)
+  assert.equal(membership(independent.id)?.projectId, projectId)
+  await act('archive', { projectId })
+  const ids = () => conversations.listConversations().map(c => c.id)
+  const before = ids()
+  await assertRejectsCode(() => conversations.forkConversation(id), 'project_archived', 409)
+  assert.deepEqual(ids(), before)
+  await act('restore', { projectId })
+  await act('detach', source)
+  assert.equal(membership(fork.id)?.projectId, projectId)
+  assert.equal(membership(independent.id)?.projectId, projectId)
+  assert.equal(membership((await conversations.forkConversation(id)).id), null)
+})
+
+test('结算完成前不能移动归属，停用 Projects 时独立会话仍能写入角色记忆且项目成员不会串写', async t => {
+  const started = deferred(), release = deferred()
+  const barrier: PluginDefinition = { id: 'test:barrier', definePlugin(ctx) {
+    ctx.hook.onTurnSettled(async () => { started.resolve(); await release.promise }, { priority: 1000 })
+  } }
+  const { kernel, faux } = await openMinimalRuntime([barrier, createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const { id: projectId } = await plugins.invokeAction(pluginId, 'create', { name: 'Scope' }) as Project
+  const { id } = await conversations.createConversation({ title: 'Assigned' })
+  const { id: other } = await conversations.createConversation({ title: 'Independent' })
+  const assignment = { projectId, conversationId: id }
+  await plugins.invokeAction(pluginId, 'attach', assignment)
+  faux.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage('Received.')))
+  await conversations.submitInput(id, '此项目每次发版都需要验证文档。')
+  await started.promise
+  try {
+    assert.equal(conversations.getConversation(id).status, 'done')
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'detach', assignment), 'project_conversation_busy')
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'delete', { projectId }), 'project_conversation_busy')
+  } finally { release.resolve() }
+  await conversations.waitForIdle(id)
+  await plugins.disable(pluginId)
+  const update = (conversationId: number) => plugins.executeTool('update_memory', { mode: 'replace', text: 'Scoped' }, { conversationId })
+  await assertRejectsCode(() => update(id), 'project_context_unavailable')
+  const copy = await conversations.forkConversation(id)
+  await assertRejectsCode(() => update(copy.id), 'project_context_unavailable')
+  assert.ok((await update(other) as { presentationMeta: { profileId: string } }).presentationMeta.profileId === 'assistant')
+  await conversations.submitInput(id, '这条项目经验不能进入角色记忆。')
+  await conversations.waitForIdle(id)
+  await conversations.submitInput(other, '请长期记住我喜欢简洁的中文回复。')
+  await conversations.waitForIdle(other)
+  const result = await plugins.invokeAction('builtin:memory', 'dream_status', { profileId: 'assistant' }) as { profiles: { candidateCount: number }[] }
+  assert.equal(result.profiles[0]?.candidateCount, 1)
+})
+
+test('真实排队委托主动撤回与解除跟进均不开始新回合，输入钩子重入写入明确拒绝', async t => {
+  let nested = false
+  const hook: PluginDefinition = { id: 'test:recursive', definePlugin(ctx) {
+    ctx.hook.onInput(async ({ conversationId, input }) => {
+      if (input.meta?.renderer !== 'projects:dispatch') return
+      await assertRejectsCode(() => ctx.host.invokeAction(pluginId, 'track', {
+        projectId: input.meta?.projectId, conversationId, tracking: 'open',
+      }), 'project_write_reentrant', 409)
+      nested = true
+    })
+  } }
+  const { kernel, faux } = await openMinimalRuntime([hook, createProjectsPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const act = <T>(name: string, args: object) => plugins.invokeAction(pluginId, name, args) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Queue' })
+  const { id: sourceConversationId } = await conversations.createConversation({ title: 'Source' })
+  const { id: targetConversationId } = await conversations.createConversation({ title: 'Target' })
+  for (const conversationId of [sourceConversationId, targetConversationId]) await act('attach', { projectId, conversationId })
+  const started = deferred(), release = deferred()
+  faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('Only turn') }])
+  await conversations.submitInput(targetConversationId, 'hold')
+  await started.promise
+  try {
+    const input = { projectId, sourceConversationId, targetConversationId, text: 'Handle this later' }
+    const first = await act<DispatchIdentity>('dispatch', input)
+    assert.ok(nested)
+    const submission = await conversations.getConversationSubmission(targetConversationId, `projects:dispatch:${first.dispatchId}`)
+    assert.ok(submission?.status === 'queued')
+    await conversations.withdrawQueuedInput(targetConversationId, { submissionId: submission.id })
+    const withdrawn = await conversations.getConversationSubmission(targetConversationId, submission.requestId)
+    assert.ok(withdrawn?.unplaced)
+    const second = await act<DispatchIdentity>('dispatch', input)
+    await act('close_dispatch', { projectId, dispatchId: second.dispatchId })
+  } finally { release.resolve() }
+  await conversations.waitForIdle(targetConversationId)
+  await waitFor(async () => (await act<{ dispatches: { status: string }[] }>('dispatches', { projectId })).dispatches.every(d => d.status === 'closed'))
+  await act('detach', { projectId, conversationId: targetConversationId })
+  assert.equal(conversations.getConversation(targetConversationId).completionSeq, 1)
+})
+
+test('真实目录、UTF-8 文件和笔记按需读取，资料预览按实际行数连续翻页', async t => {
+  const { kernel, dataDir } = await openMinimalRuntime([createNotesPlugin(), createProjectsPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const path = join(dataDir, 'guide.md')
+  await writeFile(path, `${'a'.repeat(20_000)}\n${'b'.repeat(20_000)}\n文件结尾`)
+  const notes = <T>(action: string, args: object) => plugins.invokeAction('builtin:notes', action, args) as Promise<T>
+  await notes('create', { title: 'StorageSpec', content: '来自共享笔记' })
+  const { items } = await notes<{ items: { reference: object }[] }>('complete_notes', { query: 'StorageSpec', limit: 1 })
+  const { id: projectId } = await plugins.invokeAction(pluginId, 'create', { name: 'Resources', resources: [
+    { kind: 'workspace', name: 'Root', id: 'root', nodeId: 'local', cwd: dataDir },
+    { kind: 'file', name: 'Guide', id: 'guide', nodeId: 'local', path },
+    { kind: 'reference', name: 'Specs', id: 'specs', reference: items[0]!.reference },
+  ] }) as Project
+  const { id: conversationId } = await conversations.createConversation({})
+  await plugins.invokeAction(pluginId, 'attach', { projectId, conversationId })
+  const read = (resourceId: string, offset = 1) => plugins.invokeAction(pluginId, 'read_resource', { projectId, resourceId, offset }, { conversationId }) as Promise<{ content: string; nextOffset?: number }>
+  assert.equal((await read('guide')).nextOffset, 2)
+  assert.match((await read('guide', 2)).content, /^b+\n文件结尾$/)
+  assert.match((await read('specs')).content, /来自共享笔记/)
+  await plugins.disable('builtin:notes')
+  await assertRejectsCode(() => read('specs'), 'reference_provider_unavailable')
+})

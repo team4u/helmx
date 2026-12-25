@@ -41,6 +41,7 @@ export interface SubmitInputOptions {
   origin?: InputOrigin
   whenBusy?: WhenBusy
   whenPendingAsk?: WhenPendingAsk
+  preserveRejectPolicies?: boolean
   whenIdle?: 'reject'
   meta?: Record<string, unknown>
   attachments?: string[]
@@ -156,7 +157,7 @@ function prepareAdmission(conversationId: number, input: ConversationInput, cont
 
 function assertNoQueuedModelInput(id: number, items: readonly InboxItem[]): void {
   if (items.some((item) => item.mode !== 'write' || item.entry.model !== undefined)) {
-    throw new HelmxError('conversation_busy', `Conversation ${id} still has queued submissions; run or withdraw them before sending with a model selection`, 409, { conversationId: id })
+    throw new HelmxError('conversation_busy', `Conversation ${id} still has queued submissions; run or withdraw them before this submission`, 409, { conversationId: id })
   }
 }
 
@@ -194,7 +195,7 @@ export async function submitDurableInput(options: DurableInputSubmitOptions): Pr
       const running = live.run !== undefined
       if (requireEmptyInbox || oneTurnModel !== undefined) {
         if (running || (live.compactions?.length ?? 0) > 0) {
-          throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before sending with a model selection`, 409, { conversationId })
+          throw new HelmxError('conversation_busy', `Conversation ${conversationId} must be idle before this submission`, 409, { conversationId })
         }
         assertNoQueuedModelInput(conversationId, inbox.items)
       }
@@ -442,8 +443,8 @@ export async function prepareInput(
     finalInput = value.input as ConversationInput
     const violation = conversationInputViolation(finalInput)
     if (violation !== null) throw new HelmxError('invalid_hook_result', `input hook transform input failed ConversationInput validation: ${violation}`, 500)
-    finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
-    finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
+    if (!opts?.preserveRejectPolicies || finalWhenBusy !== 'reject') finalWhenBusy = finalInput.whenBusy ?? finalWhenBusy
+    if (!opts?.preserveRejectPolicies || finalWhenPendingAsk !== 'reject') finalWhenPendingAsk = finalInput.whenPendingAsk ?? finalWhenPendingAsk
   }
   if (finalInput.origin !== origin) throw new HelmxError('invalid_hook_result', `input hook must not modify input.origin (${origin} -> ${String(finalInput.origin)})`, 500)
   if (finalInput.id !== inputId) throw new HelmxError('invalid_hook_result', `input hook must not modify input.id (${inputId} -> ${String(finalInput.id)})`, 500)
@@ -578,11 +579,13 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   ctx.assertWritable()
   ctx.assertOpen()
   let expectedSeq = opts?.expectedStateSeq
+  let assertInputScopes: (() => void) | undefined
   const assertBeforeCommit = (): void => {
     assertConversationExpectedStateSeq((cid) => ctx.summaryWithOwnership(cid), id, expectedSeq)
     opts?.assertBeforeCommit?.()
+    assertInputScopes?.()
   }
-  assertBeforeCommit()
+  if (opts?.requestId === undefined) assertBeforeCommit()
   const { trimmedOneTurnModel, normalizedOneTurnThinking, hasModelOverride, effectiveModelScope } = normalizeSubmitOverrides(opts)
 
   ctx.assertNotDeleting(id)
@@ -598,6 +601,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     const previous = await ctx.harness.commit((tx) => tx.submissionByRequest(asConversationId(id), opts.requestId!), BACKGROUND_CONTEXT)
     ctx.assertNotDeleting(id)
     if (previous !== undefined) return { status: 'accepted', submissionId: previous.id }
+    assertBeforeCommit()
   }
   assertInputSize(id, Buffer.byteLength(text), MAX_INPUT_ENTRY_BYTES)
   if (opts?.attachments !== undefined && (!Array.isArray(opts.attachments) || opts.attachments.some((a) => typeof a !== 'string' || a.length === 0))) {
@@ -639,6 +643,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   if (opts?.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts?.replaceFromEntryId)
   const initialAttachments = opts?.attachments?.length ? await resolveAuthorizedAttachments(ctx, id, opts.attachments) : undefined
+  if (opts?.meta) assertInputScopes = ctx.o.guardInputScopes(id, opts.meta)
   const prepared = await prepareInput({
     stash: ctx.stash,
     runInputHook: ctx.o.runInputHook,
@@ -772,7 +777,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
         harness: ctx.harness, conversation, conversationId: id,
         input: { ...prepared.finalInput, text: prepared.effectiveText, whenBusy: prepared.finalWhenBusy, attachments: prepared.resolvedAttachments?.map((r) => r.ref) },
         whenBusy: prepared.finalWhenBusy, content, requestId: opts?.requestId ?? prepared.finalInput.id,
-        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: sessionPatch !== undefined, oneTurnModel,
+        whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker, requireEmptyInbox: sessionPatch !== undefined || (opts?.preserveRejectPolicies && prepared.finalWhenBusy === 'reject'), oneTurnModel,
         assertMutationGuard: () => {
           if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard)
           combinedBeforeCommit()
@@ -796,7 +801,8 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     }
     return { status: 'accepted', submissionId: admitted.submissionId }
   }
-  return ctx.withMutationGate(id, () => hasModelOverride ? ctx.o.withAskAdmission(id, submit) : submit())
+  const lockAsks = hasModelOverride || (opts?.preserveRejectPolicies && assertPendingAsk !== undefined)
+  return ctx.withMutationGate(id, () => lockAsks ? ctx.o.withAskAdmission(id, submit) : submit())
 }
 
 export async function continueConversation(

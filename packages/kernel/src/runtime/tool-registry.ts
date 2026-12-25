@@ -179,7 +179,8 @@ export class RuntimeToolRegistry {
           .map((m) => ({
             actionId: `${m.pluginId}.${m.id}`,
             description: compactDiscoverDescription(redact(m.description)),
-            parameterSummary: compactDiscoverParameterSummary(compactActionSignature(m.inputSchema)),
+            // Keep the full unfiltered catalog inline. Narrow queries also show the parameter summary.
+            ...(filter || q ? { parameterSummary: compactDiscoverParameterSummary(compactActionSignature(m.inputSchema)) } : {}),
             ...(m.idempotent ? { idempotent: true as const } : {}),
             ...(m.exposeAsTool === true && m.toolName !== undefined ? { toolName: m.toolName } : {}),
           }))

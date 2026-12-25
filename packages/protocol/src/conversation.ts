@@ -310,6 +310,8 @@ export interface ConversationSubmissionInfo {
   readonly id: number
   readonly requestId: string
   readonly status: ConversationSubmissionStatus
+  /** Terminal input never placed in history, e.g. a withdrawn queued message. */
+  readonly unplaced?: true
 }
 
 export interface TurnSettledPayload {
@@ -332,4 +334,21 @@ export function deriveConversationTitle(text: string): string {
       .trim()
       .slice(0, 36) || 'New conversation'
   )
+}
+
+/** One human-facing row for a conversation and its execution descendants. */
+export function summarizeConversationActivity(
+  root: ConversationSummary, members: readonly ConversationSummary[], hasBackground: (id: number) => boolean,
+) {
+  let waiting: ConversationSummary | undefined
+  let hasMachineActive = false, hasError = false, activeDescendantCount = 0
+  for (const member of members) {
+    if (member.status === 'error') hasError = true
+    if ((member.status === 'blocked' || member.pendingAskCount > 0) && (!waiting || member.updatedAt > waiting.updatedAt ||
+        (member.updatedAt === waiting.updatedAt && member.id > waiting.id))) waiting = member
+    const running = member.status === 'working' || hasBackground(member.id)
+    if (running) hasMachineActive = true
+    if (member.id !== root.id && (running || member.status === 'blocked')) activeDescendantCount++
+  }
+  return { hasWaiting: waiting !== undefined, hasError, hasMachineActive, activeDescendantCount, targetConversationId: waiting?.id ?? root.id }
 }

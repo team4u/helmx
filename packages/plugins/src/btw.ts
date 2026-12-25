@@ -135,6 +135,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       }, { priority: -50 })
       ctx.hook.onTurnSettled((p) => runner.handleTurnSettled(p.conversation.id, p.outcome, p.error, p.assistantText))
 
+      ctx.host.onEvent('conversation.turn_context', (event) => runner.handleTurnContext(event.conversationId))
       ctx.host.onEvent('conversation.upsert', (p) => runner.handleConversationUpsert(p))
       ctx.host.onEvent('conversation.entry', (p) => runner.handleConversationEntry(p))
       ctx.host.onEvent('conversation.deleted', (p) => runner.handleConversationDeleted(p))

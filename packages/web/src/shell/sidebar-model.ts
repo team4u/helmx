@@ -463,11 +463,6 @@ export function activeConversationIdsOf(store: Pick<HelmxStoreValue, 'primaryTar
   return ids
 }
 
-export function openAgentStandby(store: Pick<HelmxStoreValue, 'openTarget'>, profileId: string, onNavigate?: () => void): void {
-  store.openTarget({ kind: 'agent', profileId })
-  onNavigate?.()
-}
-
 export function shouldSkipNavRowClick(target: EventTarget | null, rowElement: HTMLElement): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false
   const interactive = target.closest('button, a, input, select, textarea, [role="button"], [role="menuitem"], [role="checkbox"]')

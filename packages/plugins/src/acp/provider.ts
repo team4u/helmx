@@ -64,6 +64,7 @@ import {
   buildConversationHistoryHandoff,
   buildSteeredTurnContextPrefix,
   computeNonSystemPrefixHash,
+  computeSessionContextHash,
   decideAcpTurnRoute,
   extractNonSystemMessages,
   extractSystemSections,
@@ -311,7 +312,7 @@ async function collectExternalAgentContext(params: {
   readonly cwd: string
   readonly isTopLevel: boolean
   readonly readOnly: boolean
-  readonly slot: AcpSessionSlot
+  readonly mcpConnected: boolean
   readonly allowActions: readonly string[]
   readonly signal?: AbortSignal
 }): Promise<{
@@ -324,7 +325,7 @@ async function collectExternalAgentContext(params: {
   const providers = params.ctx.consume<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)
   if (providers.length === 0) return { sessionOpen, turnConstraint }
 
-  const mcpConnected = params.slot.mcpStatus === 'mounted'
+  const { mcpConnected } = params
   const input: ExternalAgentContextInput = {
     conversation: params.conversation,
     nodeId: params.nodeId,
@@ -893,7 +894,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       mcpAllowKey = mcpPlan.allowActionsKey
       const fallbackMcpStatus: AcpMcpStatus = mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported'
 
-      const buildExternalPromptContext = async (targetSlot: AcpSessionSlot, includeSessionOpen: boolean, readOnly: boolean) => {
+      const buildExternalPromptContext = async (mcpConnected: boolean, readOnly: boolean) => {
         const collected = await collectExternalAgentContext({
           ctx,
           conversation: readLatestConv(),
@@ -901,24 +902,25 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           cwd,
           isTopLevel,
           readOnly,
-          slot: targetSlot,
+          mcpConnected,
           allowActions: mcpPlan.allowActions,
           signal: options?.signal,
         })
-        const sessionContextPrefix = includeSessionOpen
-          ? buildAcpSessionContextPrefix({
-              profileSystemPrompt: await resolveProfileSystemPrompt(ctx, turnCtx.profileId, systemSections),
-              contributions: collected.sessionOpen,
-              redact,
-            })
-          : undefined
-        const turnConstraint = buildAcpTurnConstraints({ contributions: collected.turnConstraint, readOnly, redact })
+        const sessionContextPrefix = buildAcpSessionContextPrefix({
+          profileSystemPrompt: await resolveProfileSystemPrompt(ctx, turnCtx.profileId, systemSections),
+          contributions: collected.sessionOpen,
+          redact,
+        })
         return {
-          ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
-          ...(turnConstraint !== undefined ? { turnConstraint } : {}),
+          mcpConnected,
+          sessionContextPrefix,
+          sessionContextHash: computeSessionContextHash(sessionContextPrefix),
+          turnConstraint: buildAcpTurnConstraints({ contributions: collected.turnConstraint, readOnly, redact }),
         }
       }
 
+      // Check the exact bounded, redacted prefix before sending session/resume or session/load.
+      const candidateContext = bindingBeforePrompt && await buildExternalPromptContext(bindingBeforePrompt.mcpStatus === 'mounted', readOnlyActive)
       let existingSlot = pool.getConversationSlot(conversationId)
       if (existingSlot?.transport.isClosed) {
         pool.destroySlot(existingSlot)
@@ -932,7 +934,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         existingSlot.agentId === agent.id &&
         existingSlot.nodeId === nodeId &&
         existingSlot.cwd === cwd &&
-        existingSlot.allowActionsKey === mcpAllowKey
+        existingSlot.allowActionsKey === mcpAllowKey &&
+        existingSlot.mcpStatus === bindingBeforePrompt.mcpStatus
 
       const route = decideAcpTurnRoute({
         binding: bindingBeforePrompt,
@@ -941,6 +944,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         nodeId,
         cwd,
         mcpAllowKey,
+        sessionContextHash: candidateContext?.sessionContextHash,
         nonSystem,
       })
 
@@ -960,10 +964,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           latestObservedOccupancy = undefined
           docs.clearStaleRuntimeOccupancy(conversationId, true)
         }
-        if (existingSlot) {
-          pool.destroySlot(existingSlot)
-          existingSlot = undefined
-        }
+        const currentSlot = pool.getConversationSlot(conversationId)
+        if (currentSlot) pool.destroySlot(currentSlot)
         const slotRef: { current?: AcpSessionSlot } = {}
         const minted = pool.mintConversationMcpSpec(conversationId, nodeId, mcpPlan)
         const baseOpts = {
@@ -987,24 +989,17 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           signal: options?.signal,
         }
         const opened = resumeBinding
-          ? await pool.openColdResumedSlot({ ...baseOpts, acpSessionId: resumeBinding.acpSessionId })
+          ? await pool.openColdResumedSlot({
+              ...baseOpts, acpSessionId: resumeBinding.acpSessionId, expectedMcpConnected: resumeBinding.mcpStatus === 'mounted',
+            })
           : await pool.openFreshSlot(baseOpts)
         slotRef.current = opened
         return opened
       }
 
-      const buildInitialPrompt = async (targetSlot: AcpSessionSlot, users: UserMessage[], prior: readonly NonSystemMessage[] = [], interruptionNotice?: string) =>
-        buildAcpPromptBlocksFromUsers(users, {
-          supportsImages: targetSlot.initInfo.supportsImages,
-          ...await buildExternalPromptContext(targetSlot, openedFreshSession, readOnlyActive),
-          handoffPrefix: buildHandoff(prior),
-          interruptionNotice,
-        })
-
       let slot: AcpSessionSlot
       let currentSegmentUsers: UserMessage[]
-      let promptBlocks: Array<Record<string, unknown>>
-      let recoveredViaCrashResume = false
+      let prior: readonly NonSystemMessage[] = []
       const notifyRebuild = (body: string) => docs.emitConversationNotice(conversationId, 'info', `ACP 会话已重建（${agent.name}）`, body)
 
       if (route.kind === 'incremental_warm') {
@@ -1014,16 +1009,14 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         slot.onContextOccupancyUpdate = observeSlotOccupancy(() => warmSlot)
         await pool.applyModelAndThinking(slot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
         currentSegmentUsers = route.tailUsers
-        promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers)
       } else if (route.kind === 'incremental_cold_resume') {
         currentSegmentUsers = route.tailUsers
         try {
           slot = activeSlot = await openConversationSlot(bindingBeforePrompt!)
-          promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers)
         } catch (err) {
           if (!(err instanceof HelmxError && err.code === 'acp_session_unresumable')) throw err
           slot = activeSlot = await openConversationSlot()
-          promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers, nonSystem.slice(0, nonSystem.length - currentSegmentUsers.length))
+          prior = nonSystem.slice(0, nonSystem.length - currentSegmentUsers.length)
           await notifyRebuild('该 ACP 代理会话已失效或无法跨进程恢复，已基于当前会话历史重建新进程会话。')
         }
       } else if (route.kind === 'crash_recovery') {
@@ -1035,10 +1028,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             if (options?.signal?.aborted || (err instanceof HelmxError && err.code === 'aborted')) throw err
           }
         }
-        recoveredViaCrashResume = recovered !== undefined
+        const recoveredViaCrashResume = recovered !== undefined
         slot = activeSlot = recovered ?? await openConversationSlot()
         currentSegmentUsers = recoveredViaCrashResume && route.prefixMatched ? route.tailUsers : route.currentUsers
-        promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers, recovered ? [] : route.prior, INTERRUPTION_RECOVERY_NOTICE)
+        if (!recovered) prior = route.prior
         await docs.emitConversationNotice(
           conversationId,
           'warning',
@@ -1050,7 +1043,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       } else {
         slot = activeSlot = await openConversationSlot()
         currentSegmentUsers = route.currentUsers
-        promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers, route.prior)
+        prior = route.prior
         if (route.kind === 'unresumable_rebuild') {
           await notifyRebuild('该 ACP 代理不支持跨进程恢复，已基于当前会话历史重建新进程会话。')
         } else if (route.reason === 'mcp_allow_changed' && route.prior.length > 0) {
@@ -1061,6 +1054,16 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       await pool.syncReadOnlyMode(slot, readOnlyActive, options?.signal)
       resolvedMcpStatus = slot.mcpStatus ?? fallbackMcpStatus
 
+      const mounted = resolvedMcpStatus === 'mounted'
+      let external = candidateContext?.mcpConnected === mounted ? candidateContext : await buildExternalPromptContext(mounted, readOnlyActive)
+      let promptBlocks = buildAcpPromptBlocksFromUsers(currentSegmentUsers, {
+        supportsImages: slot.initInfo.supportsImages,
+        sessionContextPrefix: openedFreshSession ? external.sessionContextPrefix : undefined,
+        turnConstraint: external.turnConstraint,
+        handoffPrefix: buildHandoff(prior),
+        interruptionNotice: route.kind === 'crash_recovery' ? INTERRUPTION_RECOVERY_NOTICE : undefined,
+      })
+
       const makeBinding = (targetSlot: AcpSessionSlot, count: number, hash: string, inFlight: boolean): AcpConversationBinding => ({
         agentId: agent.id,
         acpSessionId: targetSlot.acpSessionId,
@@ -1068,6 +1071,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         cwd,
         syncedNonSystemCount: count,
         syncedNonSystemHash: hash,
+        sessionContextHash: external.sessionContextHash,
         mcpAllowKey,
         mcpStatus: resolvedMcpStatus,
         inFlight,
@@ -1075,10 +1079,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         loadable: targetSlot.initInfo.loadable,
       })
 
-      const keepSyncedPrefix =
-        route.kind === 'incremental_warm' ||
-        route.kind === 'incremental_cold_resume' ||
-        (route.kind === 'crash_recovery' && recoveredViaCrashResume && route.prefixMatched)
+      const keepSyncedPrefix = !openedFreshSession && (route.kind !== 'crash_recovery' || route.prefixMatched)
       sessionDoc.set(
         conversationId,
         makeBinding(
@@ -1295,12 +1296,15 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         consumedSteerUsers.push(...newSteerUsers)
         const nextReadOnlyActive = isConversationReadOnly(ctx, conversationId)
 
-        if (warmSlotUsable && !segSlot.transport.isClosed) {
+        const nextContext = warmSlotUsable && !segSlot.transport.isClosed
+          ? await buildExternalPromptContext(segSlot.mcpStatus === 'mounted', nextReadOnlyActive)
+          : undefined
+
+        if (nextContext?.sessionContextHash === external.sessionContextHash && !segSlot.transport.isClosed) {
           if (thinkingLevelChanged) {
             await pool.applyModelAndThinking(segSlot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
           }
           await pool.syncReadOnlyMode(segSlot, nextReadOnlyActive, options?.signal)
-          const { turnConstraint } = await buildExternalPromptContext(segSlot, false, nextReadOnlyActive)
           const steeredTurnContext = buildSteeredTurnContextPrefix({
             interruptedUsers: currentSegmentUsers,
             partialAssistantText: segmentText,
@@ -1310,7 +1314,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           promptBlocks = buildAcpPromptBlocksFromUsers(newSteerUsers, {
             supportsImages: segSlot.initInfo.supportsImages,
             ...(steeredTurnContext !== undefined ? { steeredTurnContext } : {}),
-            ...(turnConstraint !== undefined ? { turnConstraint } : {}),
+            turnConstraint: nextContext.turnConstraint,
             redact,
           })
         } else {
@@ -1319,19 +1323,21 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           activeSlot = slot
           resolvedMcpStatus = slot.mcpStatus ?? fallbackMcpStatus
           await pool.syncReadOnlyMode(slot, nextReadOnlyActive, options?.signal)
+          const connected = resolvedMcpStatus === 'mounted'
+          external = nextContext?.mcpConnected === connected ? nextContext : await buildExternalPromptContext(connected, nextReadOnlyActive)
           sessionDoc.set(conversationId, makeBinding(slot, 0, '', true))
           await sessionDoc.flush()
 
           const partialSnapshot: AssistantMessage = { ...partial, content: partial.content.map((b) => ({ ...b })), stopReason: 'stop' }
           const snapshotTrace: AcpTurnTrace = { ...activeTrace, toolSteps: [...priorSegmentToolSteps] }
-          const ext = await buildExternalPromptContext(slot, true, nextReadOnlyActive)
           const handoffPrefix = buildConversationHistoryHandoff([...nonSystem, ...priorConsumedSteers, partialSnapshot], ACP_HANDOFF_BUDGET_BYTES, {
             archivedTurns: archivedTurnsForHandoff ? [...archivedTurnsForHandoff, snapshotTrace] : [snapshotTrace],
             redact,
           })
           promptBlocks = buildAcpPromptBlocksFromUsers(newSteerUsers, {
             supportsImages: slot.initInfo.supportsImages,
-            ...ext,
+            sessionContextPrefix: external.sessionContextPrefix,
+            turnConstraint: external.turnConstraint,
             ...(handoffPrefix !== undefined ? { handoffPrefix } : {}),
             redact,
           })

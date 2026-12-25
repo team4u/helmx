@@ -661,9 +661,9 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
       <ProfileMemorySection profileId="assistant" isNew={false} disabled={false} />,
       {
         pluginId: 'builtin:memory',
-        onAction: async (id) =>
-          id === 'get' ? { enabled: true, content: 'core', topics: [] }
-            : id === 'dream_status' ? { config: { enabled: false, intervalHours: 24 }, status: { running: false, candidates: 0 } }
+        onAction: async (id, input) =>
+          id === 'get' ? { ...input as object, enabled: true, content: 'core', topics: [] }
+            : id === 'dream_status' ? { config: { enabled: false, hour: 3, timezone: 'UTC' }, running: [], profiles: [{ profileId: 'assistant', candidateCount: 0 }] }
               : { ok: true, topic: 'notes' },
       },
     )

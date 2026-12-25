@@ -52,6 +52,8 @@ export interface SidebarItemSpec extends UiSpecBase {
   target?: string
   order?: number
   badge?: SidebarItemBadgeSpec
+  /** Public grouping directory. groupParam selects the group on the sidebar item's screen. */
+  conversationGroups?: { doc: string; label: LocalizedText; groupParam: string }
   quickEntry?: boolean
 }
 
@@ -236,6 +238,8 @@ export interface WorkbenchPanelSpec extends UiSpecBase {
   preferredWidth?: WorkbenchPanelWidth
   purpose?: WorkbenchPanelPurpose
   badge?: WorkbenchPanelBadgeSpec
+  /** Only offer the panel when this conversation has an entry in the public document. */
+  visibleFor?: { doc: string; byConversationField: string }
 }
 
 export interface CommandSpec extends UiSpecBase {
@@ -562,7 +566,15 @@ export interface ComposerStatusSlotProps {
   profileId?: string
 }
 
+/** Identifies a plugin-owned draft independently of its role and execution environment. */
+export interface DraftScope {
+  pluginId: string
+  id: string
+}
+
 export interface ComposerToolbarSlotProps {
+  draftScope?: DraftScope
+  setDraftScope?: (scope: DraftScope | undefined, environment?: { nodeId?: string; cwd?: string }) => void
   conversation?: ConversationSummary
   composer?: ComposerController
   effectiveModel?: string
@@ -626,6 +638,7 @@ export interface PluginNotifyOptions {
 }
 
 export interface OpenAgentStandbyOptions {
+  draftScope?: DraftScope
   split?: boolean
   references?: ReadonlyArray<ContextReference>
   appendText?: string

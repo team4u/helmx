@@ -5,6 +5,7 @@
  */
 import {
   HelmxError,
+  SCHEMA_PRIMITIVES,
   compileValidator,
   formatValidationIssues,
   isBuiltinNamespace,
@@ -27,6 +28,7 @@ import {
   type ScopedNodeFs,
   type ScopedProcessTokenHandle,
   type TargetPathRef,
+  type WhenBusy,
 } from '@helmx/protocol';
 import { withAbortSignal } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
@@ -49,7 +51,7 @@ import {
 export interface HostApiDependencies {
   backend: PluginHostBackend;
   tracker: PluginTaskTracker;
-  options: Pick<PluginHostOptions, 'redactText'>;
+  options: Pick<PluginHostOptions, 'redactText' | 'sessionDocs'>;
   plugins: Map<string, PluginState>;
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
@@ -178,16 +180,14 @@ function createControlledScopedNodeFs(
   return out as unknown as ScopedNodeFs;
 }
 
-export interface NormalizedAgentReportOptions {
-  readonly requestId: string;
-  readonly whenBusy: 'followUp' | 'steer';
-  readonly meta: { readonly renderer: string; readonly [key: string]: unknown };
-}
+export type NormalizedAgentReportOptions = Readonly<HelmxAgentReportOptions & { whenBusy: WhenBusy }>;
 
 const AGENT_REPORT_OPTIONS_VALIDATOR = compileValidator(
   s.object({
     requestId: s.string({ pattern: /\S/ }),
-    whenBusy: s.optional(s.enum(['followUp', 'steer'] as const)),
+    whenBusy: s.optional(s.enum(['followUp', 'steer', 'reject'] as const)),
+    whenPendingAsk: s.optional(s.literal('reject')),
+    expectedStateSeq: s.optional(SCHEMA_PRIMITIVES.safeNonNegativeInt),
     meta: s.object({ renderer: s.string({ pattern: /\S/ }) }, { additionalProperties: true }),
   }),
 );
@@ -207,7 +207,13 @@ export function normalizeAgentReportOptions(
     const detail = formatValidationIssues(AGENT_REPORT_OPTIONS_VALIDATOR.errors(opts)) || 'invalid options';
     throw new HelmxError('validation_error', `deliverAgentReport ${detail}`, 400);
   }
-  return { requestId: opts.requestId, whenBusy: opts.whenBusy ?? 'followUp', meta: { ...opts.meta, renderer: opts.meta.renderer } };
+  return {
+    requestId: opts.requestId,
+    whenBusy: opts.whenBusy ?? 'followUp',
+    ...(opts.whenPendingAsk !== undefined ? { whenPendingAsk: opts.whenPendingAsk } : {}),
+    ...(opts.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
+    meta: { ...opts.meta, renderer: opts.meta.renderer },
+  };
 }
 
 function normalizeScopedTokenRequest(
@@ -368,7 +374,7 @@ const READ_ONLY_GIT_HISTORY_MEMBERS: { [K in keyof NonNullable<PluginHostBackend
 };
 
 const SYNC_BACKEND_PORTS = [
-  'redact', 'emitEvent', 'listConversations', 'getConversation',
+  'redact', 'emitEvent', 'listConversations', 'getConversation', 'isConversationBusy',
   'getConversationOwnership', 'markConversationOwnership', 'listActiveSpawnExecutions',
 ] as const;
 
@@ -545,6 +551,11 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
         Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, context)),
       );
       return deps.options.redactText ? redactJsonValue(raw, deps.options.redactText) : raw;
+    },
+    hasStoredSessionDoc(owner: string, name: string, conversationId: number) {
+      guard('host.hasStoredSessionDoc');
+      const store = deps.options.sessionDocs;
+      return store && store.get(owner, name, conversationId) !== undefined;
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
     listPlugins: () => { guard('host.listPlugins'); return deps.list(); },

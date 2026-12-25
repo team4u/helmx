@@ -13,6 +13,7 @@ import {
   type ConversationOwnership,
   type ConversationSummary,
   type GuardedMutationExpectation,
+  type ForkInitializerCapability,
   type PluginContextResolver,
 } from '@helmx/protocol'
 import type { ProfileReader } from '../../platform-ports.js'
@@ -44,6 +45,7 @@ export interface ConversationServiceOptions {
   }
   readonly evictConversationBase: (conversationId: number) => void
   readonly onConversationDeleted?: (conversationId: number) => void
+  readonly initializeFork: ForkInitializerCapability['initializeFork']
   readonly onForkPromptPrefix?: (targetConversationId: number, sourceConversationId: number) => void
   readonly onConversationContextCleared?: (conversationId: number) => void
   readonly managedConversations: Map<number, Set<string>>
@@ -54,6 +56,7 @@ export interface ConversationServiceOptions {
   readonly supersedePendingAsks?: (id: number) => Promise<void>
   readonly markOwnership: (id: number, owner: ConversationOwnership) => void
   readonly ownershipOf: (id: number) => ConversationOwnership
+  readonly guardInputScopes: (conversationId: number, meta: Record<string, unknown>) => (() => void) | undefined
   readonly runInputHook: (payload: unknown) => Promise<{ action: string; value?: unknown; reason?: string; result?: unknown } | undefined>
   readonly isClosed: () => boolean
   readonly isStarted: () => boolean

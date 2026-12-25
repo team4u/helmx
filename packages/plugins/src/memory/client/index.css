@@ -14,3 +14,11 @@
   font-size: 11px;
   color: var(--fg-muted);
 }
+.memory-topic-count {
+  font-size: var(--control-font-sm);
+  font-weight: 400;
+}
+.memory-search-results {
+  max-height: min(240px, 35dvh);
+  overflow-y: auto;
+}

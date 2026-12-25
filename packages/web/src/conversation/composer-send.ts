@@ -10,6 +10,7 @@ import {
   type ContextReference,
   type ConversationAttachmentRef,
   type ConversationSummary,
+  type DraftScope,
   type PromptModelScope,
   type QueuedConversationInput,
   type WhenBusy,
@@ -38,6 +39,9 @@ import {
   type TemplateApplyDecision,
   type TemplateApplyReasonKey,
 } from './composer-model.js'
+import {
+  composerGroupLabels, readComposerGroups, sameComposerGroups, useConversationDraftPersistence, type ConversationSessionDraft,
+} from './composer-groups.js'
 import { useComposerTemplateControls } from './composer-shell-props.js'
 import { mergeContextReferences, removeContextReference } from './context-references.js'
 import {
@@ -52,10 +56,8 @@ import {
   recallComposerHistory,
   setComposerDirty,
   setRecoverableDraft,
-  useComposerDraftPersistence,
   useRecoverableDraft,
   type ComposerDirtySnapshot,
-  type PersistedSessionDraft,
 } from './conversation-stores.js'
 import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
@@ -77,6 +79,7 @@ export interface ComposerPrefill {
 }
 
 export interface ComposerSendInput {
+  confirmGroupChange: (question: string) => Promise<boolean>
   conversation: ConversationSummary
   prefill: ComposerPrefill | null
   onSendingChange?: (sending: boolean) => void
@@ -92,6 +95,7 @@ export interface ComposerSendInput {
 }
 
 interface ComposerDraft {
+  groups?: DraftScope[]
   text: string
   templateSession?: TemplateSessionState
   attachments: PendingAttachment[]
@@ -138,7 +142,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const [runningCommand, setRunningCommand] = useState<QualifiedCommand | null>(null)
   const [envBlocker, setEnvBlocker] = useState<SessionEnvBlocker>(ENV_BLOCKER_CLEAR)
   const [uploadTasks, setUploadTasks] = useState<UploadFileTask[]>([])
-  const [savedSessionDraft, setSavedSessionDraft] = useState<PersistedSessionDraft | null>(null)
+  const [savedSessionDraft, setSavedSessionDraft] = useState<ConversationSessionDraft | null>(null)
   const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null)
 
   const uploadTasksRef = useRef<UploadFileTask[]>([])
@@ -173,15 +177,17 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const patchDraft = useCallback((patch: Partial<ComposerDraft>): ComposerDraft => {
     // Submit, uploads and editor events must see changes before React commits the next render.
     const next = { ...draftRef.current, ...patch }
+    if (!hasDraft(next) && uploadingRef.current === 0) next.groups = undefined
+    else next.groups ??= readComposerGroups(externalStore, conversationId).groups
     draftRef.current = next
     setRenderedDraft(next)
     publishHiddenDirty()
     return next
-  }, [publishHiddenDirty])
+  }, [conversationId, externalStore, publishHiddenDirty])
 
   const replaceFullDraft = useCallback((next: ComposerDraft) => {
     setSavedSessionDraft(null)
-    patchDraft({ ...next, templateSession: next.templateSession, modelOverride: next.modelOverride })
+    patchDraft({ ...next, groups: next.groups, templateSession: next.templateSession, modelOverride: next.modelOverride })
   }, [patchDraft])
 
   const handleEnvBlocker = useStableCallback((blocker: SessionEnvBlocker) => {
@@ -217,7 +223,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     onClear: handleClearTemplate,
   })
   const recoverableDraft = useRecoverableDraft(conversationId)
-  const draftPersistence = useComposerDraftPersistence()
+  const draftPersistence = useConversationDraftPersistence()
   const sessionScopeKey = conversationDraftScopeKey(conversationId)
 
   const focusEndNextFrame = useCallback(() => {
@@ -268,8 +274,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       draftPersistence.writeSavedDraft(sessionScopeKey, { ...savedSessionDraft, modelOverride: modelOverride ?? savedSessionDraft.modelOverride })
       return
     }
-    draftPersistence.writeSavedDraft(sessionScopeKey, { text, references, modelOverride })
-  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, text, references, modelOverride, editingEntryId, templateSession, savedSessionDraft, sending])
+    draftPersistence.writeSavedDraft(sessionScopeKey, { text, references, modelOverride, groups: draft.groups })
+  }, [conversationId, draftPersistence, hydratedScopeKey, sessionScopeKey, text, references, modelOverride, draft.groups, editingEntryId, templateSession, savedSessionDraft, sending])
 
   const warnBlocked = useCallback(
     (key: TemplateApplyReasonKey) => pushNotice({ type: 'notification', level: 'warning', title: t(key), target: { kind: 'conversation', conversationId } }),
@@ -495,6 +501,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (isActiveConv(targetId)) updateUploadTasks((tasks) => [...tasks, ...created])
     uploadingRef.current += files.length
     setUploading(uploadingRef.current)
+    // Capture a file-only draft when the file is selected, before the upload can race a move.
+    if (isActiveConv(targetId) && !draftRef.current.groups) patchDraft({})
     for (const task of created) {
       try {
         if (task.file.size > 15 * 1024 * 1024) throw new Error(t('composer.attach.tooLarge'))
@@ -512,10 +520,14 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.attach.uploadFailedTitle', { name: task.name }), err)
       } finally {
         uploadingRef.current--
-        if (isActiveConv(targetId)) { setUploading(uploadingRef.current); publishHiddenDirty() }
+        if (isActiveConv(targetId)) {
+          setUploading(uploadingRef.current)
+          if (uploadingRef.current === 0 && !hasDraft(draftRef.current)) patchDraft({})
+          else publishHiddenDirty()
+        }
       }
     }
-  }, [addAttachment, conversationId, isActiveConv, isActiveMountedConv, notifyErrorFor, publishHiddenDirty, t, updateUploadTasks])
+  }, [addAttachment, conversationId, isActiveConv, isActiveMountedConv, notifyErrorFor, patchDraft, publishHiddenDirty, t, updateUploadTasks])
 
   const dismissUpload = useCallback((key: string) => {
     updateUploadTasks((tasks) => tasks.filter((item) => item.key !== key))
@@ -559,7 +571,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
           },
           restoreDraftIfUntouched: () => {
             if (mode !== 'none' && isActiveMountedConv(targetId) && gen === commandGenRef.current && draftRef.current.templateSession === undefined && sameDraftVersion(versionOf(draftRef.current), expectedAfterClear)) {
-              patchDraft({ text: before.text, templateSession: before.templateSession })
+              patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups })
             }
           },
           setPending: (pending, command) => {
@@ -596,7 +608,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return true
     } catch (err) {
       if (isActiveMountedConv(targetId) && gen === commandGenRef.current && draftRef.current.templateSession === undefined && sameDraftVersion(versionOf(draftRef.current), expectedAfterClear)) {
-        patchDraft({ text: before.text, templateSession: before.templateSession })
+        patchDraft({ text: before.text, templateSession: before.templateSession, groups: before.groups })
       }
       notifyErrorFor(targetId, t(failureKey), err)
       if (strict) throw err
@@ -663,7 +675,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   const send = useStableCallback(async (busyMode?: WhenBusy, strict: boolean = false) => {
     const before = draftRef.current
-    const { text: submittedText, editingEntryId: targetEntryId, templateSession: frozenTemplate, attachments: frozenAtts, references: frozenRefs, modelOverride: stagedModel } = before
+    const { text: submittedText, editingEntryId: targetEntryId, attachments: frozenAtts, references: frozenRefs, modelOverride: stagedModel } = before
     const payload = submittedText.trim()
     if ((payload === '' && frozenAtts.length === 0 && frozenRefs.length === 0) || isBusy()) {
       if (strict) throw new Error(t('composer.send.busyOrEmpty'))
@@ -698,6 +710,18 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return
     }
 
+    const current = readComposerGroups(externalStore, targetId)
+    if (before.groups && !sameComposerGroups(before.groups, current.groups)) {
+      const label = (groups: DraftScope[]) => composerGroupLabels(externalStore, groups) || t('composer.send.ungrouped')
+      const question = t('composer.send.groupChanged', { from: label(before.groups), to: label(current.groups) })
+      const confirmed = await input.confirmGroupChange(question)
+      if (!confirmed || !isActiveMountedConv(targetId) || draftRef.current !== before || isBusy() ||
+          !sameComposerGroups(current.groups, readComposerGroups(externalStore, targetId).groups)) {
+        if (strict) throw new Error(t('composer.send.groupCancelled'))
+        return
+      }
+    }
+
     const sentAttIds = new Set(frozenAtts.map((attachment) => attachment.artifactId))
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     dismissSavedSessionDraft()
@@ -706,7 +730,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     try {
       const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === stagedModel?.thinkingLevel)
       const message = {
-        text: payload,
+        text: payload, ...current.input,
         ...(stagedModel?.model !== undefined ? { model: stagedModel.model } : {}),
         ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(stagedModel?.modelScope !== undefined ? { modelScope: stagedModel.modelScope } : {}),
@@ -727,13 +751,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       const canRestore = isActiveConv(targetId) && draftRef.current.templateSession === undefined && sameDraftVersion(versionOf(draftRef.current), expectedAfterClear)
       if (canRestore) patchDraft(before)
       if (!canRestore || !isActiveMountedConv(targetId)) {
-        setRecoverableDraft({
-          conversationId: targetId, text: submittedText,
-          ...(frozenTemplate !== undefined ? { templateSession: frozenTemplate } : {}),
-          ...(targetEntryId !== null ? { entryId: targetEntryId } : {}),
-          ...(stagedModel !== undefined ? { modelOverride: stagedModel } : {}),
-          attachments: frozenAtts, ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}), kind: 'failed',
-        })
+        setRecoverableDraft({ ...before, conversationId: targetId, entryId: targetEntryId ?? undefined, kind: 'failed' })
       }
       const detail = err instanceof Error ? err.message : String(err)
       const summary = formatRecoverableDraftSummary(submittedText, frozenAtts, 'failed', t, frozenRefs)
@@ -761,7 +779,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     try {
-      await conversationsApi.submitInput(targetId, { text: payload, ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
+      await conversationsApi.submitInput(targetId, { text: payload, ...readComposerGroups(externalStore, targetId).input, ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
       revealSubmittedInput(targetId)
     } catch (err) {
       if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.send.sendFailed'), err)

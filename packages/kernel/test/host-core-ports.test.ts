@@ -19,8 +19,9 @@ import type { PluginHostBackend } from '../src/plugins/index.js'
 import type { PluginHostOptionalFunctionPort } from '../src/plugins/types.js'
 import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
 import { MAX_ARTIFACT_BYTES } from '../src/services/index.js'
-import { deferred, type CleanupRegistrar } from './helpers.js'
+import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
 import { createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { holdNextTurn } from './helpers/conv-fixture.js'
 import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
@@ -340,6 +341,122 @@ describe('host public mechanism suite', () => {
     await rejectsCode(async () => realHost.forkConversation(parent.id, { entryId: lastEntryId }), 'plugin_context_expired', 409)
   })
 
+  test('agent reports to a human root use CAS and one durable submission across concurrent retries and restart', async (t) => {
+    const { runtime, dir, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:reports')
+    const target = await host.createConversation({ title: 'report recipient', ownedBy: 'human' })
+    const { id, stateChangeSeq } = target
+    assert.equal(target.parentConversationId, undefined)
+    assert.equal(target.ownedBy, 'human')
+    const options = {
+      requestId: 'report-1', expectedStateSeq: stateChangeSeq, meta: { renderer: 'test:report' },
+      whenPendingAsk: 'reject', whenBusy: 'reject',
+    } as const
+    const entered = deferred<void>(), release = deferred<void>()
+    t.onTestFinished(() => release.resolve())
+    await runtime.plugins.register({ id: 'test:report-delay', definePlugin(ctx) {
+      ctx.hook.onInput(async ({ input }) => {
+        if (input.text === 'delayed') { entered.resolve(); await release.promise }
+      })
+    } })
+    faux.setResponses([fauxAssistantMessage('received')])
+    const concurrent = host.deliverAgentReport(id, 'delayed', options)
+    await entered.promise
+    await host.deliverAgentReport(id, 'original', options)
+    await runtime.conversations.waitForIdle(id)
+    const record = await host.getConversationSubmission(id, options.requestId)
+    assert.ok(record && record.id > 0 && record.status === 'done')
+    assert.equal(record.requestId, options.requestId)
+    assert.equal(await host.getConversationSubmission(1, options.requestId), undefined)
+    assert.ok(host.getConversation(id).stateChangeSeq > stateChangeSeq)
+    release.resolve()
+    await concurrent
+    await rejectsCode(() => host.deliverAgentReport(id, 'stale', { ...options, requestId: 'stale' }), 'state_seq_conflict', 409)
+    assert.equal(await host.getConversationSubmission(id, 'stale'), undefined)
+    await runtime.close()
+
+    const { runtime: restarted } = await openTestRuntimeCtx(t, { dir })
+    const restored = await captureHostApi(restarted.plugins, 'test:reports')
+    const pending = restarted.asks.createAsk({ id: 'later-ask', conversationId: id, title: 'Proceed?', kind: 'approval', inputSchema: { type: 'object' } })
+    await waitFor(() => restarted.asks.getAsk('later-ask')?.status === 'pending')
+    await restored.deliverAgentReport(id, 'retry', options)
+    assert.equal(restarted.asks.getAsk('later-ask')?.status, 'pending')
+    await restarted.asks.cancelAsk('later-ask')
+    await pending
+    assert.deepEqual(await restored.getConversationSubmission(id, options.requestId), record)
+    const inputs = (await restored.getConversationDetail(id)).entries.filter(e => e.kind === 'helmx.input')
+    assert.equal(inputs.length, 1)
+    assert.partialDeepStrictEqual(inputs[0]!.data, {
+      id: options.requestId, text: 'original', origin: 'agent', meta: options.meta, whenBusy: 'reject', whenPendingAsk: 'reject',
+    })
+  })
+
+  test('new report rechecks state and pending asks after hooks and leaves rejected requests unsubmitted', async (t) => {
+    const { runtime } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:report-checks')
+    const { id, stateChangeSeq } = await host.createConversation({ title: 'before' })
+    const meta = { renderer: 'test:report' }
+    const askId = 'report-approval'
+    let pending: ReturnType<typeof runtime.asks.createAsk> | undefined
+    await runtime.plugins.register({ id: 'test:concurrent-change', definePlugin(ctx) {
+      ctx.hook.onInput(async payload => {
+        if (payload.input.id === 'ask-race') {
+          pending = runtime.asks.createAsk({ id: askId, conversationId: id, title: 'Proceed?', kind: 'approval', inputSchema: { type: 'object' } })
+          await waitFor(() => runtime.asks.getAsk(askId)?.status === 'pending')
+          return { action: 'transform', value: { ...payload, input: { ...payload.input, whenPendingAsk: 'supersede' } } }
+        }
+      })
+    } })
+    // Advance the watermark after both locks have been acquired, before durable admission.
+    const admission = runtime.asks.withInputAdmission.bind(runtime.asks)
+    runtime.asks.withInputAdmission = (cid, operation) => admission(cid, async () => {
+      await host.updateConversation(cid, { title: 'after' })
+      return operation()
+    })
+    await rejectsCode(() => host.deliverAgentReport(id, 'obsolete', {
+      requestId: 'changed', meta, expectedStateSeq: stateChangeSeq, whenPendingAsk: 'reject',
+    }), 'state_seq_conflict', 409)
+    runtime.asks.withInputAdmission = admission
+    assert.equal(host.getConversation(id).title, 'after')
+    assert.equal(await host.getConversationSubmission(id, 'changed'), undefined)
+    for (const requestId of ['ask-race', 'already-pending']) {
+      await rejectsCode(() => host.deliverAgentReport(id, 'wait', { requestId, meta, whenPendingAsk: 'reject' }), 'ask_pending', 409)
+      assert.equal(await host.getConversationSubmission(id, requestId), undefined)
+      assert.equal(runtime.asks.getAsk(askId)?.status, 'pending')
+    }
+    assert.equal((await host.getConversationDetail(id)).entries.some(e => e.kind === 'helmx.input'), false)
+    await runtime.asks.cancelAsk(askId)
+    await pending
+  })
+
+  test('busy reports can reject or keep the default followUp and retries reuse the queued submission', async (t) => {
+    const { runtime, faux } = await openTestRuntimeCtx(t)
+    const host = await captureHostApi(runtime.plugins, 'test:report-busy')
+    const { id } = await host.createConversation({ title: 'busy' })
+    const turn = holdNextTurn(runtime, t)
+    await runtime.conversations.submitInput(id, 'hold')
+    await turn.started
+    const meta = { renderer: 'test:report' }
+    const options = { requestId: 'report-busy', meta }
+    await runtime.plugins.register({ id: 'test:report-transform', definePlugin(ctx) {
+      ctx.hook.onInput(payload => ({ action: 'transform', value: { ...payload, input: { ...payload.input, whenBusy: 'followUp' } } }))
+    } })
+    await rejectsCode(() => host.deliverAgentReport(id, 'rejected', { ...options, whenBusy: 'reject' }), 'conversation_busy', 409)
+    assert.equal(await host.getConversationSubmission(id, options.requestId), undefined)
+    await runtime.plugins.disable('test:report-transform')
+    await host.deliverAgentReport(id, 'queued', options)
+    const queued = await host.getConversationSubmission(id, options.requestId)
+    assert.ok(queued && queued.status === 'queued')
+    const input = await runtime.conversations.readQueuedInput(id, queued.id)
+    assert.deepEqual([input?.mode, input?.input.origin, input?.input.text], ['followUp', 'agent', 'queued'])
+    await host.deliverAgentReport(id, 'retry', { ...options, expectedStateSeq: 0, whenBusy: 'reject' })
+    assert.deepEqual(await host.getConversationSubmission(id, options.requestId), queued)
+    faux.appendResponses([fauxAssistantMessage('report received')])
+    turn.resolve()
+    await runtime.conversations.waitForIdle(id)
+    assert.deepEqual(await host.getConversationSubmission(id, options.requestId), { ...queued, status: 'done' })
+  })
+
   test('ctx.host.createArtifact / readArtifact / reset+compact / report / search: real runtime', async (t) => {
     const { runtime, dir: rtDir, faux } = await openTestRuntimeCtx(t, { prefix: 'helmx-host-attach-rt-', buildProvider: createPluginBuildProvider() })
     const convs = runtime.conversations
@@ -463,7 +580,9 @@ describe('host public mechanism suite', () => {
     assert.equal((await realHost.getConversationSubmission(conv.id, 'host-core-ports:non-builtin'))?.status, 'done')
 
     for (const badOpts of [
-      { requestId: '   ', meta: { renderer: 'test:probe' } }, { requestId: 'r-bad-busy', whenBusy: 'reject' as never, meta: { renderer: 'test:probe' } },
+      { requestId: '   ', meta: { renderer: 'test:probe' } }, { requestId: 'r-bad-busy', whenBusy: 'queue' as never, meta: { renderer: 'test:probe' } },
+      { requestId: 'r-bad-ask', whenPendingAsk: 'supersede' as never, meta: { renderer: 'test:probe' } },
+      ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '0', null].map(expectedStateSeq => ({ requestId: 'bad-seq', expectedStateSeq, meta: { renderer: 'test:probe' } }) as never),
       { requestId: 'r-bad-meta', meta: {} as never }, { requestId: 'r-bad-rend', meta: { renderer: '   ' } },
       { requestId: 'r-att', meta: { renderer: 'test:probe' }, attachments: [textMeta.id] } as never,
       { requestId: 'r-rpl', meta: { renderer: 'test:probe' }, replaceFromEntryId: 1 } as never,
@@ -495,6 +614,15 @@ describe('host public mechanism suite', () => {
     const allHits = await realHost.searchConversations('shared_search_needle')
     assert.equal(allHits.hasMore, false)
     assert.deepEqual(allHits.hits.map((h) => h.conversationId).sort((a, b) => a - b), [conv.id, childConv.id, assistantConv.id].sort((a, b) => a - b))
+    const scoped = await realHost.searchConversations('shared_search_needle', { conversationIds: [conv.id, childConv.id, conv.id], ownedBy: 'human' })
+    assert.deepEqual(scoped.hits.map(h => h.conversationId), [conv.id])
+    assert.deepEqual(await realHost.searchConversations('shared_search_needle', { conversationIds: [] }), { hits: [], hasMore: false })
+    const wide = [...Array.from({ length: 1001 }, (_, i) => i + 100_000), conv.id]
+    assert.deepEqual((await realHost.searchConversations('shared_search_needle', { conversationIds: wide })).hits.map(h => h.conversationId), [conv.id])
+    for (const conversationIds of [null, '1', [0], [-1], [1.5], [Number.NaN], [Number.MAX_SAFE_INTEGER + 1], ['2'], Array(1)]) {
+      await rejectsCode(() => realHost.searchConversations('shared_search_needle', { conversationIds: conversationIds as number[] }), 'validation_error', 400)
+    }
+    await rejectsCode(() => realHost.searchConversations('shared_search_needle', { conversationId: conv.id, conversationIds: [] }), 'validation_error', 400)
     const courierTop = await realHost.searchConversations('shared_search_needle', { profileId: 'courier', ownedBy: 'human', topLevelOnly: true, limit: 5 })
     assert.deepEqual(courierTop.hits.map((h) => ({ id: h.conversationId, profileId: h.profileId, ownedBy: h.ownedBy })), [{ id: conv.id, profileId: 'courier', ownedBy: 'human' }])
     assert.equal(typeof courierTop.hits[0]?.updatedAt, 'number')

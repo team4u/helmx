@@ -9,8 +9,10 @@ import {
   compareCodeUnit,
   isBuiltinNamespace,
   isCoreNamespace,
+  isPlainObject,
   isValidCoreOwnerId,
   ownValue,
+  parsePluginUiContribution,
   pluginConfigMetadata,
   pluginConfigProperties,
   s,
@@ -466,6 +468,38 @@ export class PluginHost {
   listPublicDocs(): PublicPluginDoc[] { this.assertNotDisposed(); return this.docRegistry.listPublicDocs(getActiveEnabledPluginIds(this.plugins)); }
 
   // --- hooks, actions, tools ---
+
+  /** Pin the caller's expectations before transforms. First input may establish membership in a hook. */
+  guardInputScopes(conversationId: number, meta: Record<string, unknown>): (() => void) | undefined {
+    const checks: Array<() => void> = [];
+    for (const [pluginId, value] of Object.entries(meta)) {
+      if (!isPlainObject(value) || !Object.hasOwn(value, 'scopeId')) continue;
+      const { scopeId } = value;
+      if (scopeId !== null && (typeof scopeId !== 'string' || !scopeId.trim())) {
+        throw new HelmxError('input_blocked', `Invalid scopeId for ${pluginId}`, 400);
+      }
+      const provider = this.getPluginLifecycle(pluginId);
+      const docs = this.uiRegistry.getUiByPlugin(pluginId).flatMap(item => {
+        const ui = parsePluginUiContribution(item);
+        return ui?.surface === 'sidebar.item' && ui.spec.conversationGroups ? [ui.spec.conversationGroups.doc] : [];
+      });
+      const unavailable = () => new HelmxError('input_blocked', `Conversation groups unavailable for ${pluginId}. Refresh before sending.`, 409);
+      if (!provider?.enabled || !docs.length) throw unavailable();
+      checks.push(() => {
+        const current = this.getPluginLifecycle(pluginId);
+        if (!current?.enabled || current.identity !== provider.identity || current.epoch !== provider.epoch) throw unavailable();
+        const matches = (name: string) => {
+          const doc = this.getPublicDoc(pluginId, name).value;
+          if (!isPlainObject(doc) || !isPlainObject(doc.byConversation)) return false;
+          const actual = ownValue(doc.byConversation, String(conversationId));
+          return scopeId === null ? actual === undefined : actual === scopeId;
+        };
+        const confirmed = scopeId === null ? docs.every(matches) : docs.some(matches);
+        if (!confirmed) throw new HelmxError('input_blocked', `Conversation ${conversationId} does not belong to the requested group for ${pluginId}. Refresh before sending.`, 409);
+      });
+    }
+    if (checks.length) return () => { for (const check of checks) check(); };
+  }
 
   private activeHookParticipants(name: HookName) {
     const pipeline = this.pipelines.get(name);

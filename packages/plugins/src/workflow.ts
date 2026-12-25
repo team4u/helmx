@@ -15,6 +15,7 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import {
+  CONVERSATION_ACTIVITY_CAPABILITY_ID, type ConversationActivityCapability,
   CONVERSATION_DEPTH_CAPABILITY_ID,
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID,
   DEFAULT_MAX_SUBAGENT_DEPTH,
@@ -362,6 +363,12 @@ export function createWorkflowPlugin(): PluginDefinition {
         inflightSubagents: new InflightSubagentRegistry(),
       }
       registerWorkflowTools(ctx, sharedDispatchDeps)
+      ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+        active: (ids) => workflows.listActiveRuns().flatMap(({ id, name, kind, status, conversationId }) =>
+          conversationId !== undefined && ids.has(conversationId) && status === 'running'
+            ? [{ conversationId, execution: { kind: kind ?? 'workflow', id, title: name, status, target: `${WORKFLOW_LIBRARY_TARGET}?tab=runs&run=${encodeURIComponent(id)}` } }]
+            : []),
+      })
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES] })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],

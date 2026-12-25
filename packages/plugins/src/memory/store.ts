@@ -1,11 +1,12 @@
 /**
  * MemoryStore: file storage for `MEMORY.md` (L0 core) and `memory/<topic>.md` (L1 topics)
- * owned by `builtin:memory`, serialized per-Profile on `<profileDir>/MEMORY.md`.
+ * owned by `builtin:memory`, serialized per scope on its MEMORY.md lock.
  */
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, splitSearchTerms, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
+import { assertNotSymlink, memoryTarget, projectIdOf, type MemoryWritePurpose, type ProjectMemory } from './project.js'
 
 type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile' | 'redact'>
 
@@ -25,7 +26,8 @@ export interface MemorySearchResult { results: MemorySearchMatch[]; hasMore: boo
 export interface MemorySnapshot { memory: string; topics: MemoryTopicDetail[]; hash: string }
 export type DreamTopicPatch = { topic: string; op: 'upsert'; description: string; content: string } | { topic: string; op: 'delete' }
 export interface DreamMemoryCommitPatch { memory: string; topics?: DreamTopicPatch[] }
-export interface DreamCommitResult { applied: boolean; guarded?: boolean; writtenChars?: number; topicsUpserted?: number; topicsDeleted?: number; topicCount?: number }
+export interface DreamChangePreview { before: string; after: string; truncated: boolean }
+export interface DreamCommitResult { applied: boolean; guarded?: boolean; writtenChars?: number; topicsUpserted?: number; topicsDeleted?: number; topicCount?: number; change?: DreamChangePreview }
 
 const isEnoent = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === 'ENOENT'
 export const isMemoryNotFoundError = (err: unknown): boolean => err instanceof HelmxError && err.code === 'not_found'
@@ -104,16 +106,6 @@ async function readMemoryFile(path: string): Promise<string> {
 const readMemoryFileOrUndefined = (path: string): Promise<string | undefined> =>
   readMemoryFile(path).catch((err: unknown) => { if (isMemoryNotFoundError(err)) return undefined; throw err })
 
-async function assertNotSymlink(path: string): Promise<void> {
-  try {
-    if ((await lstat(path)).isSymbolicLink()) {
-      throw new HelmxError('memory_path_escape', `refusing symbolic link in memory storage: ${path}`, 403, { path })
-    }
-  } catch (err) {
-    if (!isEnoent(err)) throw err
-  }
-}
-
 const hashOf = (content: string): string => createHash('sha256').update(content, 'utf8').digest('hex')
 const snapshotHashOf = (core: string, topics: ReadonlyArray<{ topic: string; raw: string }>): string =>
   hashOf(JSON.stringify([core, topics.map((t) => [t.topic, t.raw])]))
@@ -125,32 +117,62 @@ const toTopicDetail = (topic: string, raw: string, mtimeMs: number): MemoryTopic
   return { topic, description: parsed.description, chars: parsed.body.length, updatedAt: Math.trunc(mtimeMs), content: parsed.body }
 }
 
-const memoryLimitError = (profileId: string, wouldBe: number, mode: 'append' | 'replace', inputLength: number, target = 'MEMORY.md', limit = MAX_MEMORY_CHARS): HelmxError =>
-  new HelmxError('memory_limit_exceeded', `${target} would reach ${wouldBe} chars after the write, over the cap of ${limit}; please trim before writing (use a full replace to consolidate long-term memory)`, 400, { profileId, target, wouldBe, limit, mode, inputLength })
+const memoryLimitError = (key: string, wouldBe: number, mode: 'append' | 'replace', inputLength: number, target = 'MEMORY.md', limit = MAX_MEMORY_CHARS): HelmxError =>
+  new HelmxError('memory_limit_exceeded', `${target} would reach ${wouldBe} chars after the write, over the cap of ${limit}; please trim before writing (use a full replace to consolidate long-term memory)`, 400, { ...memoryTarget(key), target, wouldBe, limit, mode, inputLength })
 
-const topicLimitError = (profileId: string, wouldBe: number): HelmxError =>
-  new HelmxError('memory_topic_limit_exceeded', `Profile '${profileId}' would reach ${wouldBe} topic memory files, over the limit of ${MAX_TOPICS_PER_PROFILE}; consolidate or delete unused topics first`, 400, { profileId, wouldBe, limit: MAX_TOPICS_PER_PROFILE })
+const topicLimitError = (key: string, wouldBe: number): HelmxError =>
+  new HelmxError('memory_topic_limit_exceeded', `Memory '${key}' would reach ${wouldBe} topic memory files, over the limit of ${MAX_TOPICS_PER_PROFILE}; consolidate or delete unused topics first`, 400, { ...memoryTarget(key), wouldBe, limit: MAX_TOPICS_PER_PROFILE })
+
+type ChangedFile = { path: string; before: string; after: string }
+
+function dreamChangePreview(changes: ChangedFile[]): DreamChangePreview {
+  // Share each side's budget across files and align both excerpts on the first changed character.
+  const perFile = Math.floor(16_000 / changes.length)
+  let truncated = false
+  const files = changes.map(({ path, before, after }) => {
+    const header = `## ${path}\n`
+    const limit = perFile - header.length - 2 // separator
+    const length = Math.max(before.length, after.length)
+    if (length <= limit) return { before: header + before, after: header + after }
+    truncated = true
+    let first = 0
+    while (first < length && before[first] === after[first]) first++
+    const width = limit - 2 // omission markers
+    const start = Math.min(length - width, Math.max(0, first - Math.floor(width / 3)))
+    const end = start + width
+    const excerpt = (text: string) => header + (start ? '…' : '') + text.slice(start, end) + (text.length > end ? '…' : '')
+    return { before: excerpt(before), after: excerpt(after) }
+  })
+  return { before: files.map((f) => f.before).join('\n\n'), after: files.map((f) => f.after).join('\n\n'), truncated }
+}
 
 interface RawTopicEntry { detail: MemoryTopicDetail; raw: string }
 
 export class MemoryStore {
-  constructor(private readonly host: MemoryFileHost) {}
+  constructor(private readonly host: MemoryFileHost, private readonly projects?: ProjectMemory) {}
 
-  private async paths(profileId: string): Promise<{ memory: string; dir: string }> {
-    const base = await this.host.profiles.directory(profileId)
+  private write<T>(key: string, memory: string, purpose: MemoryWritePurpose, fn: () => Promise<T>): Promise<T> {
+    const id = projectIdOf(key)
+    return id && this.projects ? this.projects.write(id, purpose, fn) : this.host.withFileLock(memory, fn)
+  }
+
+  private async paths(key: string): Promise<{ memory: string; dir: string }> {
+    const id = projectIdOf(key)
+    const base = id && this.projects ? await this.projects.directory(id) : await this.host.profiles.directory(key)
+    await assertNotSymlink(join(base, 'MEMORY.md'))
     return { memory: join(base, 'MEMORY.md'), dir: join(base, 'memory') }
   }
 
-  private redactBounded(profileId: string, raw: string, mode: 'append' | 'replace', inputRaw: string, target = 'MEMORY.md', limit = MAX_MEMORY_CHARS): string {
+  private redactBounded(key: string, raw: string, mode: 'append' | 'replace', inputRaw: string, target = 'MEMORY.md', limit = MAX_MEMORY_CHARS): string {
     const redacted = this.host.redact(raw)
     if (redacted.length > limit) {
-      throw memoryLimitError(profileId, redacted.length, mode, raw === inputRaw ? redacted.length : this.host.redact(inputRaw).length, target, limit)
+      throw memoryLimitError(key, redacted.length, mode, raw === inputRaw ? redacted.length : this.host.redact(inputRaw).length, target, limit)
     }
     return redacted
   }
 
-  private async readTopicsInternal(profileId: string, knownDir?: string): Promise<RawTopicEntry[]> {
-    const dir = knownDir ?? (await this.paths(profileId)).dir
+  private async readTopicsInternal(key: string, knownDir?: string): Promise<RawTopicEntry[]> {
+    const dir = knownDir ?? (await this.paths(key)).dir
     await assertNotSymlink(dir)
     const entries = await readdir(dir, { withFileTypes: true }).catch((err: unknown) => {
       if (isEnoent(err)) return null
@@ -170,9 +192,9 @@ export class MemoryStore {
     return items.sort((a, b) => a.detail.topic.localeCompare(b.detail.topic))
   }
 
-  async ensureMemory(profileId: string): Promise<string> {
-    const { memory } = await this.paths(profileId)
-    return this.host.withFileLock(memory, async () => {
+  async ensureMemory(key: string, purpose: 'edit' | 'enable' = 'edit'): Promise<string> {
+    const { memory } = await this.paths(key)
+    return this.write(key, memory, purpose, async () => {
       const current = await readMemoryFileOrUndefined(memory)
       if (current !== undefined) return current
       await this.host.atomicWriteFile(memory, MEMORY_DEFAULT)
@@ -180,22 +202,22 @@ export class MemoryStore {
     })
   }
 
-  async getMemory(profileId: string): Promise<string> {
-    return readMemoryFile((await this.paths(profileId)).memory)
+  async getMemory(key: string): Promise<string> {
+    return readMemoryFile((await this.paths(key)).memory)
   }
 
-  async readMemoryWithHash(profileId: string): Promise<{ content: string; hash: string }> {
-    const content = await this.getMemory(profileId)
+  async readMemoryWithHash(key: string): Promise<{ content: string; hash: string }> {
+    const content = await this.getMemory(key)
     return { content, hash: hashOf(content) }
   }
 
-  async listTopics(profileId: string): Promise<MemoryTopicSummary[]> {
-    return (await this.readTopicsInternal(profileId)).map(({ detail: { content: _c, ...summary } }) => summary)
+  async listTopics(key: string): Promise<MemoryTopicSummary[]> {
+    return (await this.readTopicsInternal(key)).map(({ detail: { content: _c, ...summary } }) => summary)
   }
 
-  async getTopic(profileId: string, topic: string): Promise<MemoryTopicDetail> {
+  async getTopic(key: string, topic: string): Promise<MemoryTopicDetail> {
     const slug = assertTopicId(topic)
-    const { dir } = await this.paths(profileId)
+    const { dir } = await this.paths(key)
     await assertNotSymlink(dir)
     const path = join(dir, `${slug}.md`)
     await assertNotSymlink(path)
@@ -203,39 +225,39 @@ export class MemoryStore {
     return toTopicDetail(slug, raw, (await stat(path)).mtimeMs)
   }
 
-  async readSnapshotWithHash(profileId: string): Promise<MemorySnapshot> {
-    const { memory: memPath, dir } = await this.paths(profileId)
+  async readSnapshotWithHash(key: string): Promise<MemorySnapshot> {
+    const { memory: memPath, dir } = await this.paths(key)
     const memory = await readMemoryFile(memPath)
-    const entries = await this.readTopicsInternal(profileId, dir)
+    const entries = await this.readTopicsInternal(key, dir)
     return { memory, topics: entries.map((e) => e.detail), hash: snapshotHashOf(memory, entries.map((e) => ({ topic: e.detail.topic, raw: e.raw }))) }
   }
 
-  async updateMemory(profileId: string, text: string, mode: 'append' | 'replace'): Promise<string> {
+  async updateMemory(key: string, text: string, mode: 'append' | 'replace', purpose: 'edit' | 'enable' = 'edit'): Promise<string> {
     if (typeof text !== 'string') throw new Error('memory text must be a string')
-    const { memory } = await this.paths(profileId)
-    return this.host.withFileLock(memory, async () => {
+    const { memory } = await this.paths(key)
+    return this.write(key, memory, purpose, async () => {
       const current = mode === 'replace' ? '' : ((await readMemoryFileOrUndefined(memory)) ?? '')
-      const next = this.redactBounded(profileId, combineText(current, text, mode), mode, text)
+      const next = this.redactBounded(key, combineText(current, text, mode), mode, text)
       await this.host.atomicWriteFile(memory, next)
       return next
     })
   }
 
-  async updateTopic(profileId: string, topic: string, input: { text: string; mode: 'append' | 'replace'; description?: string }): Promise<MemoryTopicDetail> {
+  async updateTopic(key: string, topic: string, input: { text: string; mode: 'append' | 'replace'; description?: string }): Promise<MemoryTopicDetail> {
     const slug = assertTopicId(topic)
     if (typeof input.text !== 'string') throw new Error('topic memory text must be a string')
-    const { memory, dir } = await this.paths(profileId)
+    const { memory, dir } = await this.paths(key)
     const path = join(dir, `${slug}.md`)
-    return this.host.withFileLock(memory, async () => {
+    return this.write(key, memory, 'edit', async () => {
       await assertNotSymlink(dir)
       await assertNotSymlink(path)
       const existingRaw = await readFile(path, 'utf8').catch((err: unknown) => { if (isEnoent(err)) return undefined; throw err })
       if (existingRaw === undefined) {
-        const existingTopics = await this.readTopicsInternal(profileId, dir)
-        if (existingTopics.length >= MAX_TOPICS_PER_PROFILE) throw topicLimitError(profileId, existingTopics.length + 1)
+        const existingTopics = await this.readTopicsInternal(key, dir)
+        if (existingTopics.length >= MAX_TOPICS_PER_PROFILE) throw topicLimitError(key, existingTopics.length + 1)
       }
       const parsedExisting = existingRaw !== undefined ? parseTopicMarkdown(existingRaw) : undefined
-      const body = this.redactBounded(profileId, combineText(parsedExisting?.body ?? '', input.text, input.mode), input.mode, input.text, slug, MAX_TOPIC_CHARS)
+      const body = this.redactBounded(key, combineText(parsedExisting?.body ?? '', input.text, input.mode), input.mode, input.text, slug, MAX_TOPIC_CHARS)
 
       let description: string
       if (input.description !== undefined) {
@@ -256,26 +278,26 @@ export class MemoryStore {
     })
   }
 
-  async deleteTopic(profileId: string, topic: string): Promise<{ deleted: true; topic: string }> {
+  async deleteTopic(key: string, topic: string): Promise<{ deleted: true; topic: string }> {
     const slug = assertTopicId(topic)
-    const { memory, dir } = await this.paths(profileId)
+    const { memory, dir } = await this.paths(key)
     const path = join(dir, `${slug}.md`)
-    return this.host.withFileLock(memory, async () => {
+    return this.write(key, memory, 'edit', async () => {
       await assertNotSymlink(dir)
       await assertNotSymlink(path)
       try { await unlink(path) } catch (err) {
-        if (isEnoent(err)) throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { profileId, topic: slug })
+        if (isEnoent(err)) throw new HelmxError('not_found', `memory topic '${slug}' does not exist`, 404, { ...memoryTarget(key), topic: slug })
         throw err
       }
       return { deleted: true, topic: slug }
     })
   }
 
-  async searchMemory(profileId: string, query: string, options?: MemorySearchOptions): Promise<MemorySearchMatch[]> {
-    return (await this.searchMemoryPage(profileId, query, options)).results
+  async searchMemory(key: string, query: string, options?: MemorySearchOptions): Promise<MemorySearchMatch[]> {
+    return (await this.searchMemoryPage(key, query, options)).results
   }
 
-  async searchMemoryPage(profileId: string, query: string, options?: MemorySearchOptions): Promise<MemorySearchResult> {
+  async searchMemoryPage(key: string, query: string, options?: MemorySearchOptions): Promise<MemorySearchResult> {
     const trimmed = typeof query === 'string' ? query.trim() : ''
     const terms = splitSearchTerms(trimmed).map((t) => t.toLowerCase()).filter(Boolean)
     if (!trimmed || terms.length === 0) throw new HelmxError('validation_error', 'search query must be a non-empty string', 400, {})
@@ -302,7 +324,7 @@ export class MemoryStore {
       return hits.sort((a, b) => b.score - a.score || a.line - b.line).slice(0, 5).map(({ line, preview }) => ({ line, preview }))
     }
 
-    const { memory, dir } = await this.paths(profileId)
+    const { memory, dir } = await this.paths(key)
     const results: MemorySearchMatch[] = []
     let hasMore = false
     const pushMatch = (match: MemorySearchMatch): boolean => {
@@ -317,7 +339,7 @@ export class MemoryStore {
       if (coreHits.length > 0) pushMatch({ target: 'MEMORY.md', matches: coreHits })
     }
     if (!hasMore) {
-      for (const { detail } of await this.readTopicsInternal(profileId, dir)) {
+      for (const { detail } of await this.readTopicsInternal(key, dir)) {
         const hits = scanText(detail.content, detail.description)
         if (hits.length > 0 && !pushMatch({ target: detail.topic, description: detail.description, matches: hits })) break
       }
@@ -325,34 +347,39 @@ export class MemoryStore {
     return { results, hasMore }
   }
 
-  async commitDreamMemory(profileId: string, expectedHash: string, next: string, opts?: { guard?: () => boolean }): Promise<DreamCommitResult> {
+  async commitDreamMemory(key: string, expectedHash: string, next: string, opts?: { guard?: () => boolean }): Promise<DreamCommitResult> {
     if (typeof next !== 'string') throw new Error('memory text must be a string')
-    const { memory } = await this.paths(profileId)
-    return this.host.withFileLock(memory, async () => {
+    const { memory } = await this.paths(key)
+    return this.write(key, memory, 'dream', async () => {
       const current = await readMemoryFileOrUndefined(memory)
       if (current === undefined || hashOf(current) !== expectedHash) return { applied: false }
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
-      const redacted = this.redactBounded(profileId, next, 'replace', next)
+      const redacted = this.redactBounded(key, next, 'replace', next)
       await this.host.atomicWriteFile(memory, redacted)
       return { applied: true, writtenChars: redacted.length }
     })
   }
 
-  async commitDreamSnapshot(profileId: string, expectedHash: string, patch: DreamMemoryCommitPatch, opts?: { guard?: () => boolean }): Promise<DreamCommitResult> {
+  async commitDreamSnapshot(key: string, expectedHash: string, patch: DreamMemoryCommitPatch, opts?: { guard?: () => boolean }): Promise<DreamCommitResult> {
     if (typeof patch.memory !== 'string') throw new Error('memory text must be a string')
-    const { memory, dir } = await this.paths(profileId)
-    return this.host.withFileLock(memory, async () => {
+    const { memory, dir } = await this.paths(key)
+    return this.write(key, memory, 'dream', async () => {
       const current = await readMemoryFileOrUndefined(memory)
       if (current === undefined) return { applied: false }
-      const existingTopics = await this.readTopicsInternal(profileId, dir)
+      const existingTopics = await this.readTopicsInternal(key, dir)
       if (snapshotHashOf(current, existingTopics.map((e) => ({ topic: e.detail.topic, raw: e.raw }))) !== expectedHash) return { applied: false }
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
 
-      const redactedCore = this.redactBounded(profileId, patch.memory, 'replace', patch.memory)
+      const redactedCore = this.redactBounded(key, patch.memory, 'replace', patch.memory)
       const seenSlugs = new Set<string>()
       const resultingTopics = new Set(existingTopics.map((e) => e.detail.topic))
       const preparedUpserts: Array<{ path: string; content: string }> = []
       const preparedDeletes: string[] = []
+      const changes: ChangedFile[] = []
+      const track = (path: string, before: string, after: string) => {
+        if (projectIdOf(key) && before !== after) changes.push({ path, before: this.host.redact(before), after })
+      }
+      track('MEMORY.md', current, redactedCore)
 
       await assertNotSymlink(dir)
       for (const op of patch.topics ?? []) {
@@ -362,24 +389,33 @@ export class MemoryStore {
         const topicFile = join(dir, `${slug}.md`)
         await assertNotSymlink(topicFile)
 
+        const previous = existingTopics.find((entry) => entry.detail.topic === slug)?.raw
         if (op.op === 'upsert') {
-          const redactedBody = this.redactBounded(profileId, op.content, 'replace', op.content, slug, MAX_TOPIC_CHARS)
+          const redactedBody = this.redactBounded(key, op.content, 'replace', op.content, slug, MAX_TOPIC_CHARS)
           const redactedDesc = collapseTopicDescription(this.host.redact(op.description))
           const desc = redactedDesc ? boundTopicDescription(redactedDesc) : deriveTopicDescription(redactedBody)
           resultingTopics.add(slug)
-          preparedUpserts.push({ path: topicFile, content: serializeTopicMarkdown(desc, redactedBody) })
+          const content = serializeTopicMarkdown(desc, redactedBody)
+          track(`memory/${slug}.md`, previous ?? '', content)
+          preparedUpserts.push({ path: topicFile, content })
         } else if (resultingTopics.delete(slug)) {
+          track(`memory/${slug}.md`, previous ?? '', '')
           preparedDeletes.push(topicFile)
         }
       }
-      if (resultingTopics.size > MAX_TOPICS_PER_PROFILE) throw topicLimitError(profileId, resultingTopics.size)
+      if (resultingTopics.size > MAX_TOPICS_PER_PROFILE) throw topicLimitError(key, resultingTopics.size)
 
+      if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
       await this.host.atomicWriteFile(memory, redactedCore)
       if (preparedUpserts.length > 0) await mkdir(dir, { recursive: true })
       for (const item of preparedUpserts) await this.host.atomicWriteFile(item.path, item.content)
       for (const delPath of preparedDeletes) await unlink(delPath).catch((err: unknown) => { if (!isEnoent(err)) throw err })
 
-      return { applied: true, writtenChars: redactedCore.length, topicsUpserted: preparedUpserts.length, topicsDeleted: preparedDeletes.length, topicCount: resultingTopics.size }
+      return {
+        applied: true, writtenChars: redactedCore.length, topicCount: resultingTopics.size,
+        topicsUpserted: preparedUpserts.length, topicsDeleted: preparedDeletes.length,
+        ...(changes.length ? { change: dreamChangePreview(changes) } : {}),
+      }
     })
   }
 }

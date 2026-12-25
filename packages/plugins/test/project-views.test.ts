@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'vitest'
+import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, type ExternalAgentContextCapability,
+  type HelmxPluginContext, type PluginSearchProvider,
+} from '@helmx/protocol'
+import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
+import { collectTrees, hasProjectExecutions, registerProjectQueries } from '../src/projects/activity.js'
+import { registerProjectContext } from '../src/projects/context.js'
+import { PROJECTS_PLUGIN_ID, type Project, type ProjectActivity } from '../src/projects/contracts.js'
+import { makeConversationSummary, makeProfile, openPluginHostHarness } from './helpers/plugin-test-env.js'
+
+async function fixture(t: TestContext) {
+  const project: Project = {
+    id: 'p-1', name: 'Test <project>', instructions: 'Keep it simple', mainConversationId: 1, createdAt: 1, updatedAt: 1,
+    resources: [
+      { id: 'w', kind: 'workspace', name: 'Sources', nodeId: 'local', cwd: '/work' },
+      { id: 'f', kind: 'file', name: 'Read me', nodeId: 'local', path: '/work/README.md' },
+      { id: 'n', kind: 'reference', name: 'Design', reference: { provider: 'test:docs', id: 'read', label: 'Design' } },
+      { id: 'us', kind: 'file', name: 'Other', nodeId: 'local', path: '/work-other/README.md' },
+      { id: 'remote', kind: 'file', name: 'Elsewhere', nodeId: 'offline', path: '/work/README.md' },
+    ],
+  }
+  const memberIds = [1, 2, 3]
+  const store = {
+    require: () => project, members: () => memberIds, list: () => [project],
+    resolve: (id: number) => id <= 5 ? project : undefined,
+    membership: (id: number) => ({ projectId: project.id, joinedAt: 1, ...(id === 1 ? { tracking: 'resolved' as const } : {}) }),
+  }
+  let projects!: HelmxPluginContext
+  const queries: unknown[] = []
+  const seed = [1, 2, 3, 4, 5, 6].map((id) => makeConversationSummary({ id, cwd: '/work',
+    ...(id === 4 ? { parentConversationId: 1 } : id === 5 ? { parentConversationId: 4, pendingAskCount: 1 } :
+      id === 6 ? { forkedFrom: { conversationId: 1 }, status: 'working' as const } : {}),
+  }))
+  const h = await openPluginHostHarness(t, {
+    seedConversations: seed, seedProfiles: [makeProfile({ restrictToCwd: true })],
+    backend: { async searchConversations(_, options) { queries.push(options); return { hits: [{ conversationId: 5, entryId: 12, snippet: 'original' }], hasMore: false } } },
+    plugins: [
+      { id: WORKFLOW_PLUGIN_ID, name: 'Activity', definePlugin(ctx) {
+        ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
+          active(ids) { return ids.has(2) ? [{ conversationId: 2, execution: { kind: 'workflow', id: 'r', title: 'Test', status: 'running' } }] : [] },
+        })
+      } },
+      { id: PROJECTS_PLUGIN_ID, name: 'Projects', definePlugin(ctx) {
+        projects = ctx
+        registerProjectContext(ctx, store, { instruction: () => undefined })
+        registerProjectQueries(ctx, store, { latest: () => undefined })
+      } },
+    ],
+  })
+  return { ...h, memberIds, project, queries, projects, invoke: (id: string, payload = {}, conversationId?: number) =>
+    h.host.invokeAction(PROJECTS_PLUGIN_ID, id, { projectId: project.id, ...payload }, conversationId ? { conversationId } : {}) }
+}
+
+test('项目活动按执行血缘去重、真实审批优先、未安装的执行源显示不可用，普通分叉独立', async (t) => {
+  const f = await fixture(t)
+  const first = await f.invoke('activity', { limit: 2 }) as ProjectActivity
+  assert.equal(first.total, 3)
+  assert.deepEqual(first.items.map((i) => [i.bucket, i.targetConversationId]), [['attention', 5], ['running', 2]])
+  assert.deepEqual(first.unavailable, ['builtin:swarm'])
+  assert.equal(first.items[1]?.executions[0]?.id, 'r')
+  const busy = (id: number) => hasProjectExecutions(f.projects, collectTrees(f.projects, [id]).ids)
+  assert.ok(busy(2))
+  f.conversations.get(5)!.pendingAskCount = 0
+  assert.ok(!busy(1))
+  const last = await f.invoke('conversations', { offset: 2 }) as ProjectActivity
+  assert.equal(last.items[0]!.bucket, 'resolved')
+  await f.host.disable(WORKFLOW_PLUGIN_ID)
+  assert.equal(busy(2), false)
+})
+
+test('搜索限定成员和实际后代，空项目不执行全局查询，命令面板可直达项目', async (t) => {
+  const f = await fixture(t)
+  await f.invoke('search', { q: 'original', limit: 4 })
+  const opts = f.queries[0] as { conversationIds: number[]; limit: number }
+  assert.deepEqual(opts.conversationIds.sort(), [1, 2, 3, 4, 5])
+  assert.equal(opts.limit, 4)
+  f.memberIds.length = 0
+  assert.deepEqual(await f.invoke('search', { q: 'original' }), { hits: [], hasMore: false })
+  assert.equal(f.queries.length, 1)
+  const search = f.host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)[0]!.impl
+  const hits = await search.search({ query: 'sources', limit: 2 }, new AbortController().signal)
+  assert.equal(hits[0]!.target, 'screen:builtin:projects/projects?projectId=p-1')
+})
+
+test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录、离线和停用的资源均明确拒绝', async (t) => {
+  const f = await fixture(t)
+  const conversation = f.conversations.get(1)!
+  const before = await f.host.runHook('before_turn', { conversation, messages: [], sections: [], inputs: [], tools: [] })
+  assert.ok(before.action === 'transform')
+  const text = before.value.sections[0]!.text
+  assert.ok(text.includes('Keep it simple') && text.includes('Read me') && !text.includes('README.md'))
+  assert.ok(!text.includes('run_action') && !text.includes('<project>'))
+  const cap = f.host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)[0]!.impl
+  f.project.instructions = 'Revised'
+  const external = { conversation, nodeId: 'local', cwd: '/work', isTopLevel: true, readOnly: false, mcp: { connected: false, resolveActionTool: () => undefined } }
+  const parts = await cap.buildContext(external)
+  assert.equal(parts[0]!.scope, 'turn_constraint')
+  assert.ok(parts[0]!.text.includes('Revised') && !parts[0]!.text.includes('run_action'))
+  assert.deepEqual(await cap.buildContext({ ...external, conversation: f.conversations.get(6)! }), [])
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'us' }, 1), { code: 'path_outside_workspace' })
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }, 1), { code: 'path_outside_workspace' })
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }), { code: 'node_offline' })
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'n' }, 1), { code: 'reference_provider_unavailable' })
+})

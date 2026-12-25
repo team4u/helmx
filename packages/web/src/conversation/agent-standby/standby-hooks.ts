@@ -5,8 +5,8 @@ import { previewIntent, type PreviewModifiers } from '../../lib/preview-model.js
  * send path, draft actions, profile/env navigation, and attachment items.
  * Pure .ts module (Fast Refresh safe).
  */
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import type { HelmxLocale, Profile } from '@helmx/protocol/browser'
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { isPluginSummaryActive, type ComposerToolbarSlotProps, type DraftScope, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
 import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { createComposerCommandRegistry, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
@@ -14,11 +14,14 @@ import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
 import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
 import { errorText } from '../../lib/error-text.js'
+import { draftGroup } from '../../lib/conversation-directory.js'
 import { useActiveModal, useHelmxExternalStore, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, type ResolvedTarget } from '../../lib/types.js'
+import { agentSlot, agentStandbyTarget, type AgentTarget } from '../../lib/target-path-model.js'
+import { isInlineRightStageViewport, isSameResolvedTarget } from '../../lib/types.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
+import { openNewTopic } from '../../shell/new-topic-navigation.js'
 import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication, type TemplateApplyDecision } from '../composer-model.js'
@@ -90,6 +93,7 @@ export function buildStandbyAttachmentItems(
 export interface StandbyFocusInput {
   panel: 'primary' | 'split'
   profileId: string
+  draftScope?: DraftScope
   standbyIdentity: string
   standbyReady: boolean
   assetsLoaded: boolean
@@ -101,7 +105,7 @@ export interface StandbyFocusInput {
 }
 
 export function useStandbyFocus(input: StandbyFocusInput): void {
-  const { panel, profileId, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
+  const { panel, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
   const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
   const externalStore = useHelmxExternalStore()
   const paneId = useContext(PaneShortcutContext)
@@ -113,7 +117,8 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
 
   const autoFocusedKeyRef = useRef<string | null>(null)
   const focusRequest = useStandbyFocusRequest()
-  const matchingReq = focusRequest && focusRequest.panel === panel && focusRequest.profileId === profileId ? focusRequest : null
+  const slot = agentSlot(input)
+  const matchingReq = focusRequest && focusRequest.panel === panel && agentSlot(focusRequest) === slot ? focusRequest : null
   const matchingSeq = matchingReq?.seq ?? null
   const consumedSeqRef = useRef<number | null>(null)
   const ctxRef = useRef({ panel, focusedPanel, rightOpen, rightMaximized, rightOverlayOpen, activeModal, isMobile, sending })
@@ -153,14 +158,14 @@ export function useStandbyFocus(input: StandbyFocusInput): void {
     if (!pendingReq && autoFocusedKeyRef.current === standbyIdentity) return
     const run = (): void => {
       const raw = getStandbyFocusRequest()
-      const live = raw && raw.panel === panel && raw.profileId === profileId && raw.seq !== consumedSeqRef.current ? raw : null
+      const live = raw && raw.panel === panel && agentSlot(raw) === slot && raw.seq !== consumedSeqRef.current ? raw : null
       if (!live && autoFocusedKeyRef.current === standbyIdentity) return
       tryFocus(live)
     }
     if (typeof requestAnimationFrame !== 'function') { run(); return }
     const rafId = requestAnimationFrame(run)
     return () => cancelAnimationFrame(rafId)
-  }, [standbyIdentity, standbyReady, focusedPanel, rightOpen, rightMaximized, activeModal, rightOverlayOpen, matchingSeq, panel, profileId, tryFocus])
+  }, [standbyIdentity, standbyReady, focusedPanel, rightOpen, rightMaximized, activeModal, rightOverlayOpen, matchingSeq, panel, slot, tryFocus])
 }
 
 // ---- Draft actions ----
@@ -322,9 +327,7 @@ export interface StandbySendActions {
 
 export function useStandbySend(input: {
   draftKey: string
-  profileId: string
-  inheritedNodeId: string | undefined
-  inheritedCwd: string | undefined
+  target: AgentTarget
   modelDefaultEnv?: StandbyModelDefaultEnv
   modelPreflight?: StandbySendModelPreflight
   profile?: Pick<Profile, 'nodeId' | 'cwd'>
@@ -335,37 +338,41 @@ export function useStandbySend(input: {
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbySendActions {
-  const { draftKey, profileId, inheritedNodeId, inheritedCwd, modelDefaultEnv, modelPreflight, profile, isSplit, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
+  const { draftKey, target, modelDefaultEnv, modelPreflight, profile, isSplit, commandPendingRef, executeStandbyPluginCommand, slashPluginCommands, pushNotice, t } = input
   const { openTarget } = useStoreActions()
-  const { primaryTarget, rightTarget } = useLocationTargets()
   const draftPersistence = useComposerDraftPersistence()
-  const uiState = useHelmxExternalStore()?.uiState
+  const store = useHelmxExternalStore()
+  const uiState = store?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
-  const coordinateTarget = useMemo<ResolvedTarget>(
-    () => ({ kind: 'agent', profileId, ...(inheritedNodeId !== undefined ? { nodeId: inheritedNodeId } : {}), ...(inheritedCwd !== undefined ? { cwd: inheritedCwd } : {}) }),
-    [profileId, inheritedNodeId, inheritedCwd],
-  )
-  const viewingRef = useRef(false)
-  const isViewing = isSplit ? isSameResolvedTarget(rightTarget, coordinateTarget) : isSameResolvedTarget(primaryTarget, coordinateTarget)
-  useLayoutEffect(() => { viewingRef.current = isViewing }, [isViewing])
-  useEffect(() => () => { viewingRef.current = false }, [])
-
+  // While create/upload is pending, a scoped editor may have moved to the other panel.
+  const viewingPanel = useCallback(() => {
+    if (!store) return null
+    if ((!isSplit || target.draftScope) && isSameResolvedTarget(store.getPrimaryTarget(), target)) return 'primary'
+    if ((isSplit || target.draftScope) && isSameResolvedTarget(store.getRightTarget(), target)) return 'split'
+    return null
+  }, [isSplit, store, target])
   const send = useCallback((): Promise<StandbySendResult> =>
-    executeStandbySend(draftKey, profileId, {
+    executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
+      isScopeAvailable: scope => {
+        if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
+        const items = store.getGroupedUi().sidebarItems
+        const group = draftGroup(scope, items, store.getPluginDoc)
+        return !!group && !group.archived
+      },
       create: (init) => conversationsApi.create(init),
       patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel: thinkingLevel || null }).then(() => undefined),
       upload: (id, file) => conversationsApi.uploadArtifact(id, file),
       submit: (id, payload) => conversationsApi.submitInput(id, payload).then(() => undefined),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
-      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, { history: 'replace', tabMode: 'pinned', ...(isSplit ? { split: true } : {}), replaceTarget: { kind: 'agent', profileId } }),
-      isStillViewing: () => viewingRef.current,
+      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, { history: 'replace', tabMode: 'pinned', ...(viewingPanel() === 'split' ? { split: true } : {}), replaceTarget: target }),
+      isStillViewing: () => viewingPanel() !== null,
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
       onSubmitted: ({ text, references }) => {
         draftPersistence.clearSavedDraft(scopeKey)
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
       },
-    }, t, modelDefaultEnv, modelPreflight, profile), [draftKey, draftPersistence, uiState, scopeKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
+    }, t, modelDefaultEnv, modelPreflight, profile), [draftPersistence, uiState, store, scopeKey, target, isSplit, viewingPanel, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)
@@ -393,45 +400,71 @@ export function useStandbySend(input: {
 export interface StandbyProfileNavigation {
   readonly resetEnvToDefault: () => void
   readonly switchProfile: (nextProfileId: string, closePicker?: () => void) => void
+  readonly setDraftScope: NonNullable<ComposerToolbarSlotProps['setDraftScope']>
 }
 
 export function useStandbyProfileNavigation(input: {
   draftKey: string
-  draft: StandbyDraftState
   panel: 'primary' | 'split'
-  profileId: string
-  isSplit?: boolean
+  target: AgentTarget
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
 }): StandbyProfileNavigation {
-  const { draftKey, draft, panel, profileId, isSplit, pushNotice, t } = input
+  const { draftKey, panel, target, pushNotice, t } = input
+  const { profileId, draftScope } = target
   const { openTarget } = useStoreActions()
-  const { primaryTarget } = useLocationTargets()
+  const store = useHelmxExternalStore()
+  const persistence = useComposerDraftPersistence()
+  const isSplit = panel === 'split'
+  const targetPanel = (next: AgentTarget) => isSplit && isSameResolvedTarget(next, store?.getPrimaryTarget() ?? null) ? 'primary' : panel
+  const locked = () => {
+    const draft = getStandbyDraft(draftKey)
+    return draft.sending || draft.conversationId !== undefined
+  }
 
-  const resetEnvToDefault = useCallback(() => {
-    if (draft.sending || draft.conversationId !== undefined) return
-    const toKey = standbyDraftKey({ panel, profileId })
-    if (toKey === draftKey) { resetEnvStandbyDraft(draftKey, toKey); return }
-    if (!resetEnvStandbyDraft(draftKey, toKey)) {
-      pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.defaultEnvHasDraftTitle'), body: t('composer.standby.defaultEnvHasDraftBody') })
+  const setDraftScope: StandbyProfileNavigation['setDraftScope'] = (scope, environment) => {
+    if (locked()) return
+    // Select the destination draft without carrying text, attachments or metadata across scopes.
+    const next = agentStandbyTarget(profileId, scope, environment)
+    if (scope && environment && agentSlot(target) === agentSlot(next)) {
+      // Choosing a project directory again supersedes a manual edit at that coordinate.
+      const key = standbyDraftKey({ panel, ...next })
+      const draft = getStandbyDraft(key)
+      if (draft.envCustomized && !draft.sending && draft.conversationId === undefined) resetEnvStandbyDraft(key, key)
     }
-    openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined)
-  }, [draft.sending, draft.conversationId, draftKey, isSplit, openTarget, panel, profileId, pushNotice, t])
+    openNewTopic({
+      target: next, panel, openTarget, t, pushNotice,
+      getWorkspaceTabs: () => store?.getWorkspaceTabs(), getRightStage: () => store?.getRightStage(),
+    })
+  }
 
-  const switchProfile = useCallback((nextProfileId: string, closePicker?: () => void) => {
+  const resetEnvToDefault = () => {
+    if (locked()) return
+    const next: AgentTarget = { kind: 'agent', profileId, ...(draftScope && { draftScope }) }
+    const toKey = standbyDraftKey({ panel: targetPanel(next), ...next })
+    if (toKey === draftKey) { resetEnvStandbyDraft(draftKey, toKey); return }
+    if (persistence.readSavedDraft(standbyDraftScopeKey(toKey)) || !resetEnvStandbyDraft(draftKey, toKey)) {
+      pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.defaultEnvHasDraftTitle'), body: t('composer.standby.defaultEnvHasDraftBody') })
+    } else persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
+    openTarget(next, isSplit ? { split: true } : undefined)
+  }
+
+  const switchProfile = (nextProfileId: string, closePicker?: () => void) => {
     if (nextProfileId === profileId) { closePicker?.(); return }
-    if (draft.sending || draft.conversationId !== undefined) return
-    const nextTarget = { kind: 'agent' as const, profileId: nextProfileId }
-    const targetPanel: 'primary' | 'split' = isSplit && isSameResolvedTarget(nextTarget, primaryTarget) ? 'primary' : panel
-    const result = transferStandbyDraftOnProfileSwitch(draftKey, standbyDraftKey({ panel: targetPanel, profileId: nextProfileId }))
+    if (locked()) return
+    const next: AgentTarget = draftScope ? { ...target, profileId: nextProfileId } : { kind: 'agent', profileId: nextProfileId }
+    const destination = { panel: targetPanel(next), ...next }
+    const toKey = standbyDraftKey(destination)
+    const result = persistence.readSavedDraft(standbyDraftScopeKey(toKey)) ? 'target-occupied'
+      : transferStandbyDraftOnProfileSwitch(draftKey, toKey, !!draftScope)
     if (result === 'target-occupied') {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.switchProfileTargetOccupiedTitle'), body: t('composer.standby.switchProfileTargetOccupiedBody') })
-    }
-    openStandbyWithFocus({ panel: targetPanel, profileId: nextProfileId }, () => {
+    } else if (result === 'moved') persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
+    openStandbyWithFocus(destination, () => {
       closePicker?.()
-      openTarget(nextTarget, { history: 'replace', ...(isSplit ? { split: true } : {}), ...(result !== 'target-occupied' ? { replaceTarget: { kind: 'agent', profileId } } : {}) })
+      openTarget(next, { history: 'replace', ...(isSplit ? { split: true } : {}), ...(result !== 'target-occupied' ? { replaceTarget: target } : {}) })
     })
-  }, [draft.sending, draft.conversationId, draftKey, isSplit, openTarget, panel, primaryTarget, profileId, pushNotice, t])
+  }
 
-  return { resetEnvToDefault, switchProfile }
+  return { resetEnvToDefault, switchProfile, setDraftScope }
 }

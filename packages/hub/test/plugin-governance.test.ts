@@ -1,5 +1,5 @@
 /**
- * 插件治理、故障隔离、配置分层与 22 个内置插件契约投影专项测试。
+ * 插件治理、故障隔离、配置分层与 23 个内置插件契约投影专项测试。
  */
 import { JsonConfigFile } from '@helmx/env-io'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
@@ -307,12 +307,12 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   for (const bad of [{ token: null }, { nope: 'x' }, { token: 42 }]) await rejectsCode(store.set('ext:req', bad, reqSchema), 'validation_error', 400)
 })
 
-test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
+test('createHelmx 全部 23 个内置插件的只读契约投影完整暴露 presentationMetaSchema', async (t) => {
   const dataDir = useTempDir(t, 'helmx-hub-manifests-')
   const { app, kernel } = await createHubTestApp({ dataDir, cwd: dataDir })
   try {
     const all = kernel.plugins.listManifests()
-    assert.ok(all.length === 22 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
+    assert.ok(all.length === 23 && all.every((m) => m.id.startsWith('builtin:') && m.status === 'active'))
     const get = (id: string) => kernel.plugins.getManifest(id)
     const docFlags = (id: string, name: string) => { const d = get(id).docs.find((x) => x.name === name); return d ? [d.durable, d.public] : undefined }
     const act = (id: string, aid: string) => get(id).actions.find((a) => a.id === aid)
@@ -353,6 +353,14 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     const changes = get('builtin:changes')
     assert.deepEqual([uiSpec('builtin:changes', 'sidebar.item'), uiSpec('builtin:changes', 'screen')?.id, uiSpec('builtin:changes', 'workbench.panel')?.id, changes.ui.filter((u) => u.surface === 'plugin.slot').length], [undefined, 'inspector', 'changes', 4])
     assert.deepEqual([act('builtin:changes', 'inspect_workspace')?.idempotent, act('builtin:changes', 'inspect_workspace_file')?.idempotent], [true, true])
+
+    const projects = get('builtin:projects')
+    assert.deepEqual(docFlags(projects.id, 'directory'), [false, true])
+    assert.deepEqual(docFlags(projects.id, 'membership'), [true, true])
+    assert.deepEqual(uiSpec(projects.id, 'workbench.panel')?.visibleFor, { doc: 'directory', byConversationField: 'byConversation' })
+    assert.equal(uiSpec(projects.id, 'screen')?.id, 'projects')
+    assert.ok(projects.actions.every(a => a.visibility === 'public'))
+    assert.equal(uiSpec('builtin:memory', 'plugin.slot', 'project-memory-section')?.target, 'builtin:projects/memory')
 
     const notes = get('builtin:notes')
     assert.deepEqual([docFlags('builtin:notes', 'meta'), docFlags('builtin:notes', 'sources'), notes.tools.length], [[false, true], [true, true], 0])

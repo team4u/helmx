@@ -590,7 +590,15 @@ test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search f
   assert.equal((await call(handler, 'GET', '/api/search?q=hello&topLevelOnly=false&limit=100&maxPerConversation=20')).status, 200)
   assert.deepEqual(searchCalls.at(-1)?.options, { topLevelOnly: false, limit: 100, maxPerConversation: 20 })
   assert.equal((await call(handler, 'GET', '/api/search?q=hello&maxPerConversation=1')).status, 200)
+  for (const conversationIds of [[], [1, 2, 1], Array.from({ length: 500 }, (_, i) => i + 1)]) {
+    const params = new URLSearchParams({ q: 'hello', conversationIds: JSON.stringify(conversationIds), offset: '2' })
+    assert.equal((await call(handler, 'GET', `/api/search?${params}`)).status, 200)
+    assert.deepEqual(searchCalls.at(-1)?.options, { conversationIds, offset: 2 })
+  }
   const beforeBad = searchCalls.length
+  for (const raw of ['', '1', '1,2', 'null', '{}', '[0]', '[-1]', '[1.1]', '["1"]', '[9007199254740992]', JSON.stringify(Array(1001).fill(1)), '[]&conversationId=2', '[]&conversationIds=[1]']) {
+    assert.equal((await call(handler, 'GET', `/api/search?q=hello&conversationIds=${raw}`)).status, 400, raw)
+  }
   for (const qs of ['q=', 'q=hello&profileId=', 'q=hello&profileId=%20%20', 'q=hello&ownedBy=bot', 'q=hello&topLevelOnly=maybe', 'q=hello&limit=0', 'q=hello&limit=-5', 'q=hello&limit=101', 'q=hello&limit=1.5', 'q=hello&limit=abc', 'q=hello&limit=', 'q=hello&maxPerConversation=0', 'q=hello&maxPerConversation=-2', 'q=hello&maxPerConversation=21', 'q=hello&maxPerConversation=1.5', 'q=hello&maxPerConversation=abc', 'q=hello&maxPerConversation=']) {
     assert.equal((await call(handler, 'GET', `/api/search?${qs}`)).status, 400, qs)
   }

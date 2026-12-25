@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import type { OmniboxPluginHit, OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { copyToClipboard, type StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
+import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
@@ -249,12 +250,13 @@ export function useOmniboxCatalog({
     else actions.setWorkbenchOpen(open)
   }, [actions, paneScope])
 
+  const workbenchPanels = useVisibleWorkbenchPanels(groupedUi.workbenchPanels, activeConversation?.id)
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
     activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     ...(paneActions ? { paneActions, convertPaneTargets } : {}),
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
     localePref, quietNotifyEnabled, conversations, background, lastCreatedProfileId, profiles, templates, providers, credentials,
-    models, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi,
+    models, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },
     scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
     locale, t, setWorkbenchOpen, closeRightStage: actions.closeRightStage,
     expandRightStage: actions.expandRightStage, toggleRightLocked: actions.toggleRightLocked,
@@ -266,7 +268,7 @@ export function useOmniboxCatalog({
     activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
     background, lastCreatedProfileId, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
-    catalogActions, pluginConfigCatalog, groupedUi, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
+    catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
     openShortcutsModal, openActivityModal, setWorkbenchOpen, paneActions, convertPaneTargets,
   ])

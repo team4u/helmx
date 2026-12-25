@@ -48,6 +48,7 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
   submitInputGuarded(..._a: Args<'submitInputGuarded'>): Ret<'submitInputGuarded'> { unsupported('host.submitInputGuarded') }
   createConversation(..._a: Args<'createConversation'>): Ret<'createConversation'> { unsupported('host.createConversation') }
   forkConversation(..._a: Args<'forkConversation'>): Ret<'forkConversation'> { unsupported('host.forkConversation') }
+  isConversationBusy(..._a: Args<'isConversationBusy'>): Ret<'isConversationBusy'> { unsupported('host.isConversationBusy') }
   listConversations(..._a: Args<'listConversations'>): Ret<'listConversations'> { unsupported('host.listConversations') }
   searchConversations(..._a: Args<'searchConversations'>): Ret<'searchConversations'> { unsupported('host.searchConversations') }
   getConversation(..._a: Args<'getConversation'>): Ret<'getConversation'> { unsupported('host.getConversation') }

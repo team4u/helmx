@@ -276,15 +276,17 @@ describe('RuntimeToolRegistry and wrapToolExecute unit tests', () => {
     }
 
     const items = await discover()
+    assert.equal((await discover({ pluginId: 'builtin:alpha' }))[0]?.parameterSummary, 'q: string(optional)')
+    assert.equal((await discover({ query: 'inspect' }))[0]?.parameterSummary, 'id: string(required), verbose: boolean(optional)')
     assert.equal(invokeCount, 0)
     assert.deepEqual(items, [
-      { actionId: 'builtin:alpha.normal', description: 'Normal public action', parameterSummary: 'q: string(optional)' },
-      { actionId: 'builtin:alpha.tool_action', description: 'Direct tool action', parameterSummary: '(no parameters)', toolName: 'alpha_tool' },
-      { actionId: 'builtin:triggers.webhook_update', description: 'Update webhook metadata', parameterSummary: 'id: string(required)' },
-      { actionId: 'builtin:zeta.inspect', description: 'Inspect zeta with [REDACTED]', parameterSummary: 'id: string(required), verbose: boolean(optional)', idempotent: true },
-      { actionId: 'core:conversations.search', description: 'Search conversations', parameterSummary: 'q: string(required)', idempotent: true },
-      { actionId: 'core:profiles.list', description: 'List profiles', parameterSummary: '(no parameters)', idempotent: true },
-      { actionId: 'core:profiles.no_cli_hidden', description: 'Hidden CLI core action', parameterSummary: '(no parameters)' },
+      { actionId: 'builtin:alpha.normal', description: 'Normal public action' },
+      { actionId: 'builtin:alpha.tool_action', description: 'Direct tool action', toolName: 'alpha_tool' },
+      { actionId: 'builtin:triggers.webhook_update', description: 'Update webhook metadata' },
+      { actionId: 'builtin:zeta.inspect', description: 'Inspect zeta with [REDACTED]', idempotent: true },
+      { actionId: 'core:conversations.search', description: 'Search conversations', idempotent: true },
+      { actionId: 'core:profiles.list', description: 'List profiles', idempotent: true },
+      { actionId: 'core:profiles.no_cli_hidden', description: 'Hidden CLI core action' },
     ])
     for (const omitted of ['pluginId', 'id', 'exposeAsTool', 'toolName']) assert.equal(Object.hasOwn(items[0]!, omitted), false)
     assert.equal(Object.hasOwn(items[1]!, 'idempotent'), false)

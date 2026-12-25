@@ -13,7 +13,7 @@ export type {
   PluginClientProfilesPort, PluginClientRenderPort, PluginSessionDocKey, PluginSessionDocState, PluginSlotPortItem,
 } from './host-port.js'
 export type {
-  ContextReference, HostModelEntry, HostModelsSlice, HostNodesSlice, HostProfilesSlice, OpenAgentStandbyOptions,
+  ComposerToolbarSlotProps, ContextReference, DraftScope, HostModelEntry, HostModelsSlice, HostNodesSlice, HostProfilesSlice, OpenAgentStandbyOptions,
 } from '@helmx/protocol/browser'
 
 // ---- Plugin context & screen params ----

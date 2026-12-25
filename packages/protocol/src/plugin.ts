@@ -269,6 +269,12 @@ export interface ConversationActionGuardCapability {
   }): void
 }
 
+/** Synchronously seed session documents before a new independent fork becomes observable. Throw to reject the fork. */
+export const FORK_INITIALIZER_CAPABILITY_ID = 'helmx.fork-initializer' as const
+export interface ForkInitializerCapability {
+  initializeFork(input: { sourceConversationId: number; targetConversationId: number }): undefined
+}
+
 export const FORK_CWD_RESOLVER_CAPABILITY_ID = 'helmx.fork-cwd-resolver' as const
 export interface ForkCwdResolverCapability {
   resolveForkCwd(input: { sourceConversationId: number; nodeId: string; cwd: string }): string | undefined
@@ -444,7 +450,10 @@ export interface HelmxHostTriggerApi {
 
 export interface HelmxAgentReportOptions {
   requestId: string
-  whenBusy?: 'followUp' | 'steer'
+  whenBusy?: WhenBusy
+  whenPendingAsk?: 'reject'
+  /** Checked for new submissions only. An accepted requestId remains idempotent. */
+  expectedStateSeq?: number
   meta: { renderer: string; [key: string]: unknown }
 }
 
@@ -503,6 +512,8 @@ export interface HelmxHostConversationApi {
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
   searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   getConversation(id: number): ConversationSummary
+  /** Includes retained inputs and in-flight turn_settled hooks even when the conversation already displays as done. */
+  isConversationBusy(id: number): boolean
   getConversationDetail(
     id: number,
     options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' },
@@ -554,6 +565,8 @@ export interface HelmxHostActionApi {
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean }
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]
+  /** Presence only, even while the owner is inactive. Undefined if durable session storage is unavailable. */
+  hasStoredSessionDoc(pluginId: string, name: string, conversationId: number): boolean | undefined
   listPlugins(): PluginSummary[]
   listUi(): PluginUiContribution[]
 }

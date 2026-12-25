@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { HelmxError, assertDirectoryOnEnv, cwdNotFoundError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import type { GitDiffFileResult } from '../contracts.js'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
-import { COMMIT_HEX_RE, dirExistsOnNode, gitExec, normalizePathValue, parseStatusPorcelainV2, resolveRepoAuthority } from './worktree-git.js'
+import { COMMIT_HEX_RE, dirExistsOnNode, gitExec, matchWorktreeEntry, normalizePathValue, parseStatusPorcelainV2, resolveRepoAuthority } from './worktree-git.js'
 import { WorktreeStore, type ManagedWorktreeRecord, type WorktreeRecordSelector } from './worktree-store.js'
 import { inspectWorktree, inspectWorktreeFile, verifyWorktreeForResume, type WorktreeInspectFileInput, type WorktreeInspectInput, type WorktreeInspectResult } from './worktree-inspect.js'
 import { cleanupWorktree } from './worktree-cleanup.js'
@@ -32,8 +32,7 @@ export class WorktreeAllocator {
     return this.repoQueue.enqueue(`${nodeId}\u0000${canonicalCommonDir}`, fn)
   }
 
-  async allocate(input: AllocateInput): Promise<ManagedWorktreeRecord> {
-    const { nodeId, sourceCwd, signal } = input
+  private async readSource(nodeId: string, sourceCwd: string, signal?: AbortSignal) {
     const redactOpt = this.deps.redact !== undefined ? { redact: this.deps.redact } : {}
 
     const rev = await gitExec(this.deps, nodeId, sourceCwd, ['rev-parse', '--path-format=absolute', '--is-bare-repository', '--git-common-dir', '--show-toplevel'], signal)
@@ -68,6 +67,43 @@ export class WorktreeAllocator {
       })
     }
 
+    return { commonDir, sourceToplevel }
+  }
+
+  async verifyForAttach(record: ManagedWorktreeRecord, source: { nodeId: string; cwd: string }, signal?: AbortSignal) {
+    const { nodeId, cwd } = source
+    const mismatch = (reason: string) => new HelmxError(
+      'worktree_mismatch',
+      `当前目录 '${this.redact(cwd)}'（节点 ${nodeId}）与保留的工作树 '${record.path}'（节点 ${record.nodeId}，主仓 ${record.repoRoot}）不匹配：${reason}，拒绝切换。请回到原仓库或先检视并清理保留的工作树`,
+      409, { worktreeId: record.id, nodeId, cwd: this.redact(cwd), repoRoot: record.repoRoot, path: record.path },
+    )
+    if (nodeId !== record.nodeId) throw mismatch('节点已变更')
+    if (!(await dirExistsOnNode(this.deps, nodeId, record.path))) {
+      throw new HelmxError(
+        'worktree_missing',
+        `会话 ${record.parentConversationId} 保留的受管工作树 '${record.path}'（节点 ${nodeId}）目录缺失，无法复用也不会重复分配；请先 cleanup_worktree（worktreeId: ${record.id}，目录缺失时传 force: true）清掉陈旧登记后重试`,
+        409, { worktreeId: record.id, path: record.path, nodeId, branch: record.branch },
+      )
+    }
+    const current = await this.readSource(nodeId, cwd, signal)
+    const authority = await resolveRepoAuthority(this.deps, nodeId, current.sourceToplevel, signal, current.commonDir)
+    if (normalizePathValue(authority.mainPath) !== normalizePathValue(record.repoRoot)) throw mismatch('源仓库已变更')
+    const entry = matchWorktreeEntry(authority.entries, record.path)
+    if (!entry || entry.prunable || entry === authority.entries[0]) throw mismatch('原仓库中没有对应的有效工作树登记')
+
+    // 目录被另一个仓库替换后，原仓库仍可能保留旧路径登记。
+    const tree = cwd === record.path ? current : await this.readSource(nodeId, record.path, signal)
+    if (normalizePathValue(tree.commonDir) !== normalizePathValue(current.commonDir)
+      || normalizePathValue(tree.sourceToplevel) !== normalizePathValue(record.path)) {
+      throw mismatch('登记目录已被替换')
+    }
+    const onWorktree = this.store.containsPath(record.path, cwd) && normalizePathValue(current.sourceToplevel) === normalizePathValue(record.path)
+    return { onWorktree }
+  }
+
+  async allocate(input: AllocateInput): Promise<ManagedWorktreeRecord> {
+    const { nodeId, sourceCwd, signal } = input
+    const { commonDir, sourceToplevel } = await this.readSource(nodeId, sourceCwd, signal)
     const authority = await resolveRepoAuthority(this.deps, nodeId, sourceToplevel, signal, commonDir)
     const status = await gitExec(this.deps, nodeId, sourceCwd, ['status', '--porcelain=v2', '--branch'], signal)
     if (!status.ok) {

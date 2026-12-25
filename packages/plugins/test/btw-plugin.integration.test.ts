@@ -197,6 +197,80 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   assert.ok(ui.some((u) => u.surface === 'timeline.renderer' && (u.spec as { id?: string }).id === BTW_JOIN_RENDERER_ID))
 })
 
+test('project /btw rebuilds its own prefix and routes default update_memory to the project before and after keep', async () => {
+  const { kernel, faux, turnContexts } = env
+  const { plugins, conversations } = kernel
+  const projects = (action: string, input: object) => plugins.invokeAction('builtin:projects', action, input)
+  const { id: projectId } = await projects('create', { name: 'btw-isolation' }) as { id: string }
+  const parent = await conversations.createConversation({ title: 'Project parent' })
+  const target = { projectId, conversationId: parent.id }
+  const memory = async (scope: object) => (await plugins.invokeAction('builtin:memory', 'get', scope) as { content: string }).content
+  const profile = { profileId: parent.profileId }
+  const ask = (question: string) => btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { conversationId: parent.id, question, keepOpen: true })
+  await projects('attach', target)
+  await projects('set_main', target)
+  await plugins.invokeAction('builtin:memory', 'set', { projectId, text: 'initial project facts' })
+  faux.setResponses([
+    fauxAssistantMessage('Ready.'),
+    fauxToolMsg('update_memory', { mode: 'replace', text: 'side project facts' }), fauxAssistantMessage('Updated.'),
+    fauxToolMsg('update_memory', { mode: 'replace', text: 'kept project facts' }), fauxAssistantMessage('Updated again.'),
+    fauxAssistantMessage('Detached.'),
+  ])
+  await seedTurn(kernel, parent.id, 'Set up project history')
+  const before = await memory(profile)
+  const result = await ask('Remember this in our project')
+  assert.equal(result.prefixInherited, false)
+  const id = result.btwConversationId!
+  assert.equal(conversations.getConversation(id).forkedFrom?.conversationId, parent.id)
+  const main = turnContexts.find(c => c.conversationId === parent.id)!
+  const side = turnContexts.find(c => c.conversationId === id)!
+  const contextHash = (receipt: ConversationTurnContextEvent) => receipt.sections.find(s => s.id === 'projects.context')?.sha256
+  assert.ok(contextHash(main) && contextHash(side) && contextHash(main) !== contextHash(side))
+  assert.equal(await memory({ projectId }), 'side project facts')
+  assert.equal(await memory(profile), before)
+  await btwInvoke(kernel, BTW_ACTION_KEEP, { conversationId: id })
+  await seedTurn(kernel, id, 'Update it again')
+  assert.equal(await memory({ projectId }), 'kept project facts')
+  assert.equal(await memory(profile), before)
+
+  await projects('detach', target)
+  const detached = await ask('What context applies now?')
+  assert.equal(detached.prefixInherited, false)
+  const after = turnContexts.find(c => c.conversationId === detached.btwConversationId)!
+  assert.ok(!after.sections.some(s => s.id === 'projects.context' || s.id.startsWith('memory.project.')))
+  await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: parent.id })
+})
+
+test('project /btw covers empty history and cross-profile peers, and preserves existing sessions on archive', async () => {
+  const { kernel, faux } = env
+  const { plugins, conversations } = kernel
+  const { id: projectId } = await plugins.invokeAction('builtin:projects', 'create', { name: 'btw-empty' }) as { id: string }
+  const { id: conversationId } = await conversations.createConversation({ title: 'Empty project parent' })
+  await plugins.invokeAction('builtin:projects', 'attach', { projectId, conversationId })
+  const ask = () => btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { conversationId, question: 'Context?', keepOpen: true })
+  faux.setResponses([fauxAssistantMessage('Ready.')])
+  const result = await ask()
+  assert.ok(!result.prefixInherited && result.btwConversationId)
+  const current = await plugins.invokeAction('builtin:projects', 'current', { conversationId: result.btwConversationId }) as { membership: { projectId: string } }
+  assert.equal(current.membership.projectId, projectId)
+  await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId })
+  await env.saveProfile({ id: 'observer', name: 'Observer', model: 'faux/faux-alt' })
+  faux.setResponses([fauxAssistantMessage('Cross-profile reply.')])
+  const cross = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, { conversationId, question: '@observer Review', keepOpen: true })
+  assert.ok(cross.crossProfile && !cross.prefixInherited)
+  const peer = await plugins.invokeAction('builtin:projects', 'current', { conversationId: cross.btwConversationId }) as { membership: { projectId: string } }
+  assert.equal(peer.membership.projectId, projectId)
+  await plugins.invokeAction('builtin:projects', 'archive', { projectId })
+  await assertRejectsCode(ask, 'project_archived', 409)
+  assert.equal(readBtwDocOn(kernel, conversationId)?.btwConversationId, cross.btwConversationId)
+  await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId })
+  const ids = () => conversations.listConversations().map(c => c.id).sort((a, b) => a - b)
+  const before = ids()
+  await assertRejectsCode(ask, 'project_archived', 409)
+  assert.deepEqual(ids(), before)
+  assert.equal(readBtwDocOn(kernel, conversationId), null)
+})
+
 test('cross-profile /btw @reviewer, selective join, and pi.reset isolation', async () => {
   const { kernel } = env
   await env.saveProfile({ id: 'reviewer', name: 'Reviewer', model: 'faux/faux-alt', system: 'Critical reviewer.' })

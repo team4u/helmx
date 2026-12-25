@@ -168,7 +168,9 @@ function extractQueryParams(spec: CoreOperationSpec, url: URL): Record<string, u
     if (raw === null) continue
     const t = props?.[fieldName]?.['type']
     const types = typeof t === 'string' ? [t] : Array.isArray(t) ? t.filter((x): x is string => typeof x === 'string') : []
-    if (types.includes('boolean')) {
+    if (types.includes('array')) {
+      try { out[fieldName] = JSON.parse(raw) } catch { throw new ValidationError(`${queryKey} must be a JSON array`) }
+    } else if (types.includes('boolean')) {
       const parsed = parseOptionalBooleanFlag(url, queryKey)
       if (parsed !== undefined) out[fieldName] = parsed
     } else if (types.includes('integer')) {

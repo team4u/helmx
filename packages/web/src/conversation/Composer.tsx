@@ -10,7 +10,7 @@ import {
   type ConversationSummary,
   type WhenBusy,
 } from '@helmx/protocol/browser'
-import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
+import { Badge, Button, ConfirmDialog, HelmxIcon, Kbd } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -131,8 +131,21 @@ export const Composer = memo(function Composer({
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
   const sessionHistory = useComposerInputHistory(conversationDraftScopeKey(conversation.id))
   const mergedInputHistory = useMemo(() => buildMergedInputHistory(sessionHistory, detail?.entries), [sessionHistory, detail?.entries])
+  const [groupQuestion, setGroupQuestion] = useState<string>()
+  const pendingGroupChange = useRef<(accepted: boolean) => void>(undefined)
+  const answerGroupChange = (accepted: boolean) => {
+    pendingGroupChange.current?.(accepted)
+    pendingGroupChange.current = undefined
+    setGroupQuestion(undefined)
+  }
+  useEffect(() => () => pendingGroupChange.current?.(false), [])
   const sendState = useComposerSend(
     {
+      confirmGroupChange: question => new Promise(resolve => {
+        if (pendingGroupChange.current) { resolve(false); return }
+        pendingGroupChange.current = resolve
+        setGroupQuestion(question)
+      }),
       conversation,
       prefill,
       onSendingChange,
@@ -481,6 +494,9 @@ export const Composer = memo(function Composer({
         }}
       />
       </div>
+      {groupQuestion && <ConfirmDialog open title={t('composer.send.groupChangedTitle')} description={groupQuestion}
+        confirmText={t('composer.sendControls.send')} onConfirm={() => answerGroupChange(true)}
+        onOpenChange={open => { if (!open) answerGroupChange(false) }} />}
     </ComposerCommandContext.Provider>
   )
 })

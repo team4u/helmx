@@ -241,7 +241,7 @@ describe('use-version-watcher', () => {
     let sendApi: ComposerSendApi | null = null
     const ComposerSendHost = () => {
       const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
-      sendApi = useComposerSend({ conversation: hostConv, prefill: null, textareaRef, slashPluginCommands: [], envConfigurable: false, working: false, dirtyKey: 'watch-composer-instance' })
+      sendApi = useComposerSend({ confirmGroupChange: async () => false, conversation: hostConv, prefill: null, textareaRef, slashPluginCommands: [], envConfigurable: false, working: false, dirtyKey: 'watch-composer-instance' })
       return null
     }
     const cm = await mountDomRoot(<HelmxExternalStoreContext.Provider value={makeTestStore({})}><ComposerSendHost /></HelmxExternalStoreContext.Provider>)

@@ -1,0 +1,399 @@
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { act, type ComponentType } from 'react'
+import { beforeAll, beforeEach, test } from 'vitest'
+import { useScreenParams } from '@helmx/plugin-client'
+import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
+import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
+import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
+
+ensureHappyDom()
+const pluginId = 'builtin:projects'
+let Screen: ComponentType<ScreenProps>
+let Panel: ComponentType<WorkbenchPanelProps>
+beforeAll(async () => {
+  mountSharedPluginNamespaces({ realHooks: true })
+  const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
+  const client = await importCompiledPluginClient(pluginId, root)
+  Screen = client.ProjectsScreen as typeof Screen
+  Panel = client.ProjectsPanel as typeof Panel
+})
+beforeEach(() => resetHappyDom())
+function Page() {
+  return <Screen pluginId={pluginId} screenId="projects" {...useScreenParams()!} />
+}
+const dialog = () => mustQuery<HTMLElement>(document.body, '[role="dialog"]')
+const confirm = () => mustQuery<HTMLElement>(document.body, '[role="alertdialog"]')
+const labeled = (label: string) => mustQuery<HTMLButtonElement>(document.body, `button[aria-label="${label}"]`)
+const click = (text: string | RegExp, root: ParentNode = document.body) => actClick(buttonByText(root, text))
+const select = async (index: number, option: string) => {
+  await actClick(dialog().querySelectorAll('[role="combobox"]')[index])
+  await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes(option)))
+}
+const note = { provider: 'builtin:notes', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
+const nodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }, { id: 'away', kind: 'byom', online: false }]
+const profiles: HostProfilesSlice = [{ id: 'design' }, { id: 'editor' }]
+const project: Project = {
+  id: 'alpha', name: 'Alpha', createdAt: 1, updatedAt: 12, mainConversationId: 1, description: 'First draft',
+  defaultProfileId: 'design', defaultWorkspaceId: 'src', resources: [
+    { id: 'src', kind: 'workspace', nodeId: 'build', cwd: '/code', name: 'Source' },
+    { id: 'doc', kind: 'workspace', nodeId: 'local', cwd: '/docs', name: 'Documents' },
+    { id: 'readme', kind: 'file', nodeId: 'build', path: '/code/README.md', name: 'Readme' },
+    { id: 'guide', kind: 'file', nodeId: 'local', path: '/guide.txt', name: 'Guide' },
+    { id: 'hidden', kind: 'file', nodeId: 'away', path: '/private', name: 'Remote' },
+    { id: 'note', kind: 'reference', name: 'Milestones', reference: note },
+  ],
+}
+const conversation = makeConversation(1, { title: 'Design', nodeId: 'build', updatedAt: 55 })
+const review = makeConversation(2, { title: 'Check tests', status: 'blocked', pendingAskCount: 1, nodeId: 'build', updatedAt: 54 })
+const member = { projectId: 'alpha', joinedAt: 1 }
+const item = (c: typeof conversation, bucket: ProjectActivityItem['bucket']): ProjectActivityItem => ({
+  conversation: c, bucket, targetConversationId: c.id, membership: member, executions: [],
+})
+const initialItems: ProjectActivityItem[] = [
+  item(conversation, 'recent'), { ...item(review, 'attention'), targetConversationId: 9, report: { kind: 'blocked', summary: 'Approval required', entryId: 25, createdAt: 1 },
+    executions: [{ kind: 'workflow', title: 'Build details', id: 'job', status: 'running', target: 'screen:builtin:workflow/library?run=job' }] },
+  item(makeConversation(3, { title: 'Running build', status: 'working' }), 'running'),
+  { ...item(makeConversation(4, { title: 'Monitor' }), 'tracking'), membership: { ...member, tracking: 'open' } },
+  { ...item(makeConversation(5, { title: 'Done' }), 'resolved'), membership: { ...member, tracking: 'resolved' } },
+  item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'recent'),
+]
+function setup(locale: 'en' | 'zh-CN' = 'en') {
+  let directory: ProjectDirectory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }], byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' } }
+  const state = { project, items: initialItems, assigned: true, failure: '', unavailable: [] as string[] }
+  const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
+  const standby: unknown[] = []
+  const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
+    plugins: [makePlugin({ id: 'builtin:notes' })], onAction: (_id, action, args) => {
+      if (action === state.failure) throw new Error('project_conflict')
+      switch (action) {
+        case 'get': return args.projectId === 'old' ? archive : state.project
+        case 'list': return { projects: [archive, state.project] }
+        case 'create': return { ...project, name: args.name }
+        case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
+        case 'attach': state.assigned = true; return {}
+        case 'close_dispatch': return { closed: true }
+        case 'dispatches': return args.targetConversationId === 4
+          ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', sourceConversationId: 1, reports: [] }] }
+          : { total: 0, dispatches: [] }
+        case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
+        case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
+        case 'complete_notes': return { items: [{ reference: note }] }
+        case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
+        case 'archive': case 'restore': case 'delete': case 'update': case 'set_main': case 'track': case 'detach': return {}
+        default: throw new Error(`Unexpected action ${action}`)
+      }
+    } })
+  h.ctx.openAgentStandby = (profileId, opts) => standby.push({ profileId, opts })
+  h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
+  h.port.getNodes = () => nodes
+  h.port.getProfiles = () => profiles
+  h.port.subscribeNodes = h.port.subscribeProfiles = () => () => {}
+  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory : undefined
+  const listeners = new Set<() => void>()
+  h.port.subscribePluginDoc = (_key, listener) => { listeners.add(listener); return () => listeners.delete(listener) }
+  const revise = () => act(async () => {
+    directory = { ...directory, revision: directory.revision + 1 }
+    for (const listener of listeners) listener()
+  })
+  h.port.slots = {
+    collectItems: target => target === 'builtin:projects/memory' ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }] : [],
+    renderItem: (_, { slotProps }) => <div>Memory for {String(slotProps?.projectId)}</div>,
+  }
+  const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
+  return { ...h, standby, revise, state, last }
+}
+const detail = { projectId: 'alpha' }
+const resources = { ...detail, tab: 'resources' }
+
+test('desktop project list, filters, push navigation, standby scope and directory updates', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.deepEqual(h.last('list'), { includeArchived: true })
+    assert.doesNotMatch(container.textContent!, /Old project/)
+    await click(/Archived/)
+    assert.match(container.textContent!, /Old project/)
+    await click(/Active/)
+    const input = mustQuery<HTMLInputElement>(container, 'input')
+    await actType(input, 'no match')
+    assert.match(container.textContent!, /No matching projects/)
+    await actType(input, '')
+    await click(/Alpha/)
+    assert.ok(h.logs.paramUpdates.at(-1)?.push && h.last('get')?.projectId === 'alpha')
+    await actClick(labeled('New conversation'))
+    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
+    h.state.project = { ...project, name: 'Renamed' }
+    await h.revise()
+    assert.match(container.textContent!, /Renamed/)
+    await actClick(labeled('All projects'))
+    assert.ok(container.querySelector('[data-project-id="alpha"]'))
+  })
+})
+
+test('mobile deep link opens a name-only create dialog and replaces its hash with the created project', async () => {
+  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
+  try {
+    const h = setup('zh-CN')
+    await h.withMount(<Page />, async ({ container }) => {
+      assert.ok(dialog().closest('.helmx-modal-backdrop-mobile-fullscreen'))
+      assert.equal(dialog().querySelectorAll('input, textarea, [role="combobox"]').length, 1)
+      await actType(mustQuery<HTMLInputElement>(dialog(), 'input'), '  新项目  ')
+      await click('创建', dialog())
+      assert.deepEqual(h.last('create'), { name: '新项目' })
+      assert.ok(h.logs.paramUpdates.at(-1)?.patch.projectId === 'alpha' && !h.logs.paramUpdates.at(-1)?.push)
+      assert.ok(!document.querySelector('[role="dialog"]') && container.textContent?.includes('待处理'))
+      await click('资料')
+      assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'resources')
+      assert.ok(labeled('添加资料') && container.textContent?.includes('节点离线'))
+      await actClick(labeled('项目设置'))
+      assert.match(dialog().textContent!, /默认工作目录/)
+      await click('取消', dialog())
+    }, { dialog: 'create' })
+  } finally { viewport.restore() }
+})
+
+test('settings preserve edit revision during external changes, clear optional fields and surface conflicts', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Project settings'))
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    const [description, instructions] = dialog().querySelectorAll('textarea')
+    await actType(description!, '')
+    await actType(instructions!, 'Check changes')
+    await select(0, 'editor')
+    await select(1, 'Use profile default')
+    h.state.project = { ...project, updatedAt: 45 }
+    h.state.failure = 'update'
+    await h.revise()
+    await click('Save', dialog())
+    assert.deepEqual(h.last('update'), { projectId: 'alpha', expectedUpdatedAt: 12, name: 'Alpha', description: null, instructions: 'Check changes', defaultProfileId: 'editor', defaultWorkspaceId: null })
+    assert.match(dialog().textContent!, /project_conflict/)
+    assert.equal(instructions!.value, 'Check changes')
+  }, detail)
+})
+
+test('archive, restore and confirmed deletion use the project identity and leave conversations intact', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async ({ setParams }) => {
+    await click('Archive project', dialog())
+    await click('Archive project', confirm())
+    assert.deepEqual(h.last('archive'), detail)
+    await setParams({ projectId: 'old', dialog: 'settings' })
+    await click('Restore project', dialog())
+    assert.deepEqual(h.last('restore'), { projectId: 'old' })
+    await actClick(labeled('Project settings'))
+    await click('Delete project', dialog())
+    assert.ok(!h.last('delete'))
+    await click('Delete project', confirm())
+    assert.deepEqual(h.last('delete'), { projectId: 'old' })
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.projectId, undefined)
+  }, { ...detail, dialog: 'settings' })
+})
+
+test('activity uses real update order and server buckets, opens approval targets, source entries and executions', async () => {
+  const h = setup()
+  h.state.unavailable = ['workflow']
+  await h.withMount(<Page />, async ({ container }) => {
+    const rows = () => [...container.querySelectorAll('[data-conversation-id]')].map(el => el.getAttribute('data-conversation-id'))
+    assert.deepEqual(rows(), ['2', '3', '4', '6', '1', '5'])
+    assert.match(container.textContent!, /Unavailable · workflow/)
+    await click(/Check tests/)
+    await click('Review approval')
+    await actClick(labeled('Conversation details #2'))
+    await click('Build details', dialog())
+    await actClick(labeled('Conversation details #2'))
+    await click('View source', dialog())
+    assert.deepEqual(h.logs.screens, ['conversation:2', 'conversation:9', 'screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
+    const working = { ...conversation, status: 'working' as const, updatedAt: 120, title: 'Revised' }
+    h.state.items = [item(working, 'running'), ...initialItems.slice(1)]
+    await h.updateConversation(working)
+    assert.match(container.textContent!, /Revised/)
+    await waitForCondition(() => h.logs.actions.filter(a => a.actionId === 'activity').length >= 2)
+    assert.ok(rows().indexOf('1') < rows().indexOf('4'))
+    const search = mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]')
+    await actType(search, 'words')
+    await waitForCondition(() => !!container.textContent?.includes('matching words'))
+    assert.deepEqual(h.last('search'), { ...detail, q: 'words', limit: 30, offset: 0 })
+    await click(/Indexed result/)
+    assert.equal(h.logs.screens.at(-1), 'conversation:2?entry=33')
+  }, detail)
+})
+
+test('conversation details support replacing or clearing main, tracking, resolving, reopening and detaching', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    const manage = async (id: number, text: string) => {
+      await actClick(labeled(`Conversation details #${id}`))
+      await click(text, dialog())
+    }
+    await manage(2, 'Replace main conversation #1')
+    assert.deepEqual(h.last('set_main'), { ...detail, conversationId: 2 })
+    await manage(1, 'Unset main conversation')
+    assert.deepEqual(h.last('set_main'), { ...detail, conversationId: null })
+    await manage(2, 'Follow up')
+    await manage(4, 'Resolve')
+    await manage(4, 'Stop following')
+    await manage(5, 'Reopen')
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'track').map(a => a.input), [
+      { ...detail, conversationId: 2, tracking: 'open' }, { ...detail, conversationId: 4, tracking: 'resolved' },
+      { ...detail, conversationId: 4, tracking: null }, { ...detail, conversationId: 5, tracking: null },
+    ])
+    await manage(4, 'Close request')
+    await click('Close request', confirm())
+    assert.deepEqual(h.last('close_dispatch'), { ...detail, dispatchId: 'review' })
+    await manage(4, 'Remove from project')
+    assert.ok(!h.last('detach'))
+    await click('Remove', confirm())
+    assert.deepEqual(h.last('detach'), { ...detail, conversationId: 4 })
+  }, detail)
+})
+
+test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Link conversation'))
+    assert.doesNotMatch(dialog().textContent!, /Check tests/)
+    await click(/Transferred/, dialog())
+    assert.match(confirm().textContent!, /Other/)
+    assert.ok(!h.last('attach'))
+    await click('Move', confirm())
+    assert.deepEqual(h.last('attach'), { ...detail, conversationId: 7, fromProjectId: 'other' })
+    await actClick(labeled('Link conversation'))
+    await click(/Unassigned/, dialog())
+    assert.deepEqual(h.last('attach'), { ...detail, conversationId: 8 })
+  }, detail)
+})
+
+test('resource links use the right node, preserve note targets, expose memory, and page non-member files from line one', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.match(container.textContent!, /Memory for alpha/)
+    await click(/Milestones/)
+    assert.equal(h.logs.screens.at(-1), note.target)
+    await click(/Documents/)
+    assert.match(dialog().textContent!, /Documents · local/)
+    await click('New conversation here', dialog())
+    assert.deepEqual(h.standby.at(-1), { profileId: 'design', opts: { nodeId: 'local', cwd: '/docs', draftScope: { pluginId, id: 'alpha' } } })
+    assert.ok(buttonByText(container, /Remote/).disabled)
+    assert.match(container.textContent!, /Offline · away/)
+    await click(/Readme/)
+    assert.deepEqual(h.logs.workspaceFileOpens, [{ conversationId: 1, path: '/code/README.md' }])
+    await click(/Guide/)
+    assert.deepEqual(h.last('read_resource'), { ...detail, resourceId: 'guide', offset: 1, limit: 200 })
+    assert.match(dialog().textContent!, /Page from 1/)
+    await actClick(labeled('Next page'))
+    assert.match(dialog().textContent!, /Page from 77/)
+    assert.ok(labeled('Next page').disabled)
+    await actClick(labeled('Previous page'))
+    assert.match(dialog().textContent!, /Page from 1/)
+  }, resources)
+})
+
+test('resource editor saves named remote paths and canonical Notes completions and clears a removed default atomically', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    for (const kind of ['workspace', 'file'] as const) {
+      await actClick(labeled('Add resource'))
+      if (kind === 'file') await click('File', dialog())
+      await select(0, 'build')
+      const [path, name] = dialog().querySelectorAll('input')
+      await actType(path!, '/code/plan')
+      await actType(name!, 'Plan')
+      await click('Save', dialog())
+      const update = h.last('update')!
+      assert.equal(update.expectedUpdatedAt, 12)
+      const resources = update.resources as Project['resources']
+      assert.deepEqual(resources.slice(0, -1), project.resources)
+      const last = resources.at(-1)!
+      assert.match(last.id, /^[a-zA-Z0-9-]+$/)
+      assert.deepEqual(last, { kind, id: last.id, name: 'Plan', nodeId: 'build', [kind === 'file' ? 'path' : 'cwd']: '/code/plan' })
+    }
+    await actClick(labeled('Add resource'))
+    await click('Note', dialog())
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]'), 'plan')
+    await waitForCondition(() => h.last('complete_notes')?.query === 'plan')
+    assert.equal(h.logs.actions.at(-1)?.pluginId, note.provider)
+    await click(/Roadmap/, dialog())
+    await click('Save', dialog())
+    const added = (h.last('update')?.resources as Project['resources']).at(-1)
+    assert.ok(added?.kind === 'reference')
+    assert.deepEqual(added.reference, note)
+    await actClick(labeled('Edit Source'))
+    await click('Remove resource', dialog())
+    await click('Remove', confirm())
+    assert.deepEqual(h.last('update'), { ...detail, expectedUpdatedAt: 12, resources: project.resources.slice(1), defaultWorkspaceId: null })
+  }, resources)
+})
+
+test('compact mobile workbench joins an unassigned conversation and reuses the live project roster', async () => {
+  const viewport = mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 })
+  try {
+    const h = setup('zh-CN')
+    h.state.assigned = false
+    await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+      assert.deepEqual(h.last('current'), { conversationId: 1 })
+      await actClick(labeled('新建项目'))
+      await click(/Alpha/)
+      assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
+      assert.ok(container.querySelector('.helmx-list-compact [data-conversation-id="1"] button[aria-pressed="true"]'))
+      await actClick(labeled('打开项目'))
+      await actClick(labeled('资料'))
+      await click('前往审批')
+      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create', 'screen:builtin:projects/projects?projectId=alpha', 'screen:builtin:projects/projects?projectId=alpha&tab=resources', 'conversation:9'])
+      await actClick(labeled('会话详情 #4'))
+      await click('取消跟进', dialog())
+      assert.deepEqual(h.last('track'), { ...detail, conversationId: 4, tracking: null })
+      assert.equal(h.logs.paramUpdates.length, 0)
+      h.state.project = { ...project, defaultWorkspaceId: 'src', resources: [{ kind: 'workspace', id: 'src', name: 'Blocked', nodeId: 'away', cwd: '/work' }] }
+      await h.revise()
+      assert.ok(labeled('新建会话').disabled)
+      assert.match(container.textContent!, /节点离线 · away/)
+      assert.deepEqual(h.standby, [])
+    })
+  } finally { viewport.restore() }
+})
+
+test('empty project uses host defaults without creating a conversation, and failed reads can be retried', async () => {
+  const h = setup()
+  h.state.project = { id: 'alpha', name: 'Empty', resources: [], createdAt: 1, updatedAt: 1 }
+  h.state.items = []
+  h.state.failure = 'get'
+  await h.withMount(<Page />, async ({ container }) => {
+    assert.match(container.textContent!, /project_conflict/)
+    h.state.failure = ''
+    await click('Retry')
+    assert.match(container.textContent!, /No conversations yet/)
+    await actClick(labeled('New conversation'))
+    assert.deepEqual(h.standby, [{ profileId: undefined, opts: { draftScope: { pluginId, id: 'alpha' } } }])
+    assert.ok(!h.last('create') && !h.last('attach'))
+    await actClick(labeled('Link conversation'))
+    h.state.items = [item(makeConversation(8, { title: 'Linked just now' }), 'recent')]
+    await click(/Unassigned/, dialog())
+    assert.match(container.textContent!, /Linked just now/)
+  }, detail)
+})
+
+test('workbench membership events switch the roster even before a directory update', async () => {
+  const h = setup()
+  const listeners = new Set<() => void>()
+  h.port.subscribeSessionDoc = (key, listener) => {
+    assert.deepEqual(key, { pluginId, conversationId: 1, docName: 'membership' })
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  const assigned = { connected: true, hasValue: true, deleted: false, value: member }
+  const removed = { connected: true, hasValue: false, deleted: true }
+  h.port.getSessionDocState = () => h.state.assigned ? assigned : removed
+  await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
+    assert.ok(container.querySelector('[data-conversation-id]'))
+    h.state.assigned = false
+    await act(async () => { for (const listener of listeners) listener() })
+    assert.ok(!container.querySelector('[data-conversation-id]'))
+    assert.match(container.textContent!, /Link this conversation to a project/)
+  })
+  assert.equal(listeners.size, 0)
+})

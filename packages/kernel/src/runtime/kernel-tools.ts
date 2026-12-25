@@ -13,7 +13,8 @@ import { safeResultText, type ActionManifest } from '@helmx/protocol'
 export interface ListedPluginAction {
   actionId: string
   description: string
-  parameterSummary: string
+  /** Only included for filtered discovery. */
+  parameterSummary?: string
   idempotent?: true
   /** Present only when the action is also exposed directly as a standalone model tool (`exposeAsTool`). */
   toolName?: string
@@ -53,7 +54,7 @@ const runActionParameters = obj({
   actionId: opt(str({ description: 'Action ID in pluginId.actionId format (required unless discover: true)' })),
   input: opt(unsafe<Record<string, unknown>>({ type: 'object', description: 'Action input object' })),
   describe: opt(bool({ description: 'Return full input/outputSchema without executing' })),
-  discover: opt(bool({ description: 'Discover reachable public actions without executing' })),
+  discover: opt(bool({ description: 'List public actions. Filter by pluginId or query to include parameter summaries.' })),
   pluginId: opt(str({ description: 'Filter for discover: true (exact ID or prefix ending with ":")' })),
   query: opt(str({ description: 'Optional case-insensitive substring filter for discover: true (matches actionId, toolName, or description)' })),
 })

@@ -1,0 +1,2 @@
+.project-composer-trigger { max-width: min(12em, 22vw); min-width: 0; }
+.project-composer-picker { width: min(280px, 90vw); max-height: min(460px, var(--radix-popover-content-available-height)); overflow-y: auto; }

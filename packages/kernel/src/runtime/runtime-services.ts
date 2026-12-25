@@ -6,6 +6,7 @@ import { JsonConfigFile } from '@helmx/env-io'
 import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
 import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
+  FORK_INITIALIZER_CAPABILITY_ID,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isAbsoluteAgentPath,
@@ -13,6 +14,7 @@ import {
   type ConversationInput,
   type ConversationSummary,
   type ForkCwdResolverCapability,
+  type ForkInitializerCapability,
   type ModelsChangedEvent,
   type PluginBuildProvider,
   type PluginContextResolver,
@@ -413,6 +415,15 @@ export function assembleRuntimeServices(
         hookBridge.clearPromptPrefix(id)
         late.agentSpawn.get().deleteConversationSessions(id)
       },
+      initializeFork(input) {
+        for (const { impl, pluginId } of runtime.plugins.consumeCapability<ForkInitializerCapability>(FORK_INITIALIZER_CAPABILITY_ID)) {
+          const result: unknown = impl.initializeFork(input)
+          if (result !== undefined) {
+            if (result instanceof Promise) void result.catch(() => {})
+            throw new HelmxError('invalid_fork_initializer', `Fork initializer from ${pluginId} must return synchronously without a value`, 500)
+          }
+        }
+      },
       onForkPromptPrefix: (targetId, sourceId) => hookBridge.freezePromptPrefixFrom(targetId, sourceId),
       onConversationContextCleared: (id) => hookBridge.clearPromptPrefix(id),
       managedConversations: ownership.managedConversations,
@@ -430,6 +441,7 @@ export function assembleRuntimeServices(
       },
       markOwnership: (id, owner) => ownership.markOwnership(id, owner),
       ownershipOf: (id) => ownership.getOwnership(id),
+      guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
       isClosed: () => runtime.isClosing,
       isStarted: () => runtime.started,

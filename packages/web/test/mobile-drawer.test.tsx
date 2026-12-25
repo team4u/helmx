@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary, HelmxSnapshot } from '@helmx/protocol'
 import {
   beginDrawerSwipe, endDrawerSwipe, hasActiveTextSelection, hasBlockingOverlay,
   isSwipeExcludedTarget, moveDrawerSwipe, SWIPE_EDGE_GUARD_PX,
 } from '../src/shell/mobile-drawer-gesture.js'
 import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
-import { actClick, actKey, flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import {
   actHashChange,
   actPointerDown,
@@ -24,6 +24,7 @@ import {
 } from './helpers/dom-interactions.js'
 import { stubFetchJson, type FetchJsonRouteEntry, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
+import { groupDirectoryFixture } from './helpers/overview-harness.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 
 const { useMobileDrawerSwipe } = await import('../src/shell/use-mobile-drawer-swipe.js')
@@ -59,6 +60,7 @@ interface MobileAppOptions {
   conversations?: ConversationSummary[]
   profiles?: Array<{ id: string; name: string }>
   bootId?: string
+  contributions?: Pick<HelmxSnapshot, 'plugins' | 'ui' | 'pluginDocs'>
   appProps?: Record<string, unknown>
   withModels?: boolean
   extraRoutes?: FetchJsonRouteEntry[]
@@ -92,7 +94,7 @@ async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTML
       respond: ({ signal }: RecordedFetchCall) => new Response(
         hangingEventStream((send) => {
           opts.onSseSend?.(send)
-          send(encoder.encode(makeSnapshotFrame({ bootId: opts.bootId ?? 'test-boot', seq: 1, conversations: convs })))
+          send(encoder.encode(makeSnapshotFrame({ bootId: opts.bootId ?? 'test-boot', seq: 1, conversations: convs, ...opts.contributions })))
         }, { signal }),
         { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
       ),
@@ -579,6 +581,32 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       assert.ok(!shell.classList.contains('sidebar-open') && document.activeElement === toggleBtn)
     },
   )
+})
+
+test('手机侧栏与总览在项目待命页实际聚焦输入框', async () => {
+  const { plugins, uiContributions, pluginDocs } = groupDirectoryFixture()
+  await withMobileApp({
+    hash: '#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fb',
+    matchMedia: (q) => q.includes('max-width') || q === '(hover: none) and (pointer: coarse)',
+    profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }],
+    withModels: true,
+    contributions: {
+      plugins, ui: uiContributions,
+      pluginDocs: [{ pluginId: 'demo:teams', name: 'roster', value: pluginDocs['demo:teams/roster'] }],
+    },
+  }, async ({ container }) => {
+    const focused = (profile: string) => document.activeElement === container.querySelector(`.agent-standby-pane[data-agent="${profile}"] [data-composer-draft-managed="true"]`)
+    await waitForCondition(() => !!container.querySelector('.overview-scoped-newtopic-btn'))
+    await openListboxAndClick(container.querySelector<HTMLButtonElement>('.overview-scoped-newtopic-btn')!, 'Assistant')
+    await waitForCondition(() => focused('assistant'))
+    assert.equal(window.location.hash, '#/a/assistant/scope/demo:teams/b')
+    await actClick(container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!)
+    await actClick(container.querySelector<HTMLButtonElement>('.sidebar-scope-trigger')!)
+    await actClick(buttonByText(document.querySelector('.sidebar-scope-options')!, 'Beta'))
+    await openListboxAndClick(container.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!, 'Coder')
+    await waitForCondition(() => focused('coder') && !container.querySelector('.sidebar-open'))
+    assert.equal(window.location.hash, '#/a/coder/scope/demo:teams/b')
+  })
 })
 
 test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKeyHint=send, and applyDocumentTheme syncs theme-color', async () => {

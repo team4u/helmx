@@ -122,6 +122,12 @@ const WorkbenchBadgeSchema = TB.strictObj({
   byConversationField: TB.optNonEmpty,
 })
 
+const ConversationGroupsSchema = TB.strictObj({
+  doc: CompleterDocName,
+  label: TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })]),
+  groupParam: ScreenParamKey,
+})
+
 const SidebarBadgeSchema = TB.strictObj({
   doc: TB.nonEmpty,
   countField: TB.nonEmpty,
@@ -134,7 +140,7 @@ const TimelineMatchMetaSchema = TB.strictObj({ renderer: TB.nonEmpty })
 
 /** TypeBox schemas for all validated plugin UI extension surfaces, keyed by `UI_SURFACES`. */
 export const UI_SPEC_SCHEMAS = Object.freeze({
-  'sidebar.item': TB.obj({ badge: TB.opt(SidebarBadgeSchema) }),
+  'sidebar.item': TB.obj({ badge: TB.opt(SidebarBadgeSchema), conversationGroups: TB.opt(ConversationGroupsSchema) }),
   screen: TB.obj({ keywords: TB.opt(Keywords), workspaceTabs: TB.opt(WorkspaceTabsSchema), activity: TB.opt(ActivitySchema), activityPreview: TB.opt(ActivityPreviewSchema) }),
   'timeline.renderer': TB.obj({ matchMeta: TB.opt(TimelineMatchMetaSchema), coalesceAdjacent: TB.optBool }),
   'markdown.codeBlock': TB.obj({ languages: TB.arr(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
@@ -152,6 +158,7 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     preferredWidth: TB.opt(TB.en(WORKBENCH_PANEL_WIDTHS)),
     purpose: TB.opt(TB.en(WORKBENCH_PANEL_PURPOSES)),
     badge: TB.opt(WorkbenchBadgeSchema),
+    visibleFor: TB.opt(TB.strictObj({ doc: TB.nonEmpty, byConversationField: TB.nonEmpty })),
   }),
   commandPalette: TB.obj({
     slash: TB.opt(TB.pattern(UI_SPEC_PATTERNS.commandSlash)),
@@ -188,9 +195,9 @@ type _UiLocks = [
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
   AssertExact<Static<typeof WorkbenchBadgeSchema>, WorkbenchPanelBadgeSpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['workbench.panel']>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge' | 'visibleFor'>>,
   AssertExact<Static<typeof SidebarBadgeSchema>, SidebarItemBadgeSpec>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['sidebar.item']>, Pick<SidebarItemSpec, 'badge'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['sidebar.item']>, Pick<SidebarItemSpec, 'badge' | 'conversationGroups'>>,
 ]
 const _assertUiLocks: _UiLocks = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 void _assertUiLocks

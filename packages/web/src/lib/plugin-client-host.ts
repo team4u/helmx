@@ -5,8 +5,11 @@ import { ConversationActivityLine } from '../conversation/ConversationActivityLi
 import { mergeContextReferences } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
-import { getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey, updateStandbyDraft, type StandbyDraftState } from '../conversation/conversation-stores.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
+import {
+  canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  updateStandbyDraft, type StandbyDraftState,
+} from '../conversation/conversation-stores.js'
 import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { createWebTranslator } from '../i18n/catalog.js'
@@ -15,6 +18,7 @@ import { PluginUiView } from '../ui/PluginUiView.js'
 import { assetsApi, getStoredToken, nodesApi, pluginsApi } from './api.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { serverNow } from './server-clock.js'
+import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
 
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
@@ -135,34 +139,35 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {
-      const pid = resolveStandbyProfile(profileId)
-      const nodeId = typeof options?.nodeId === 'string' && options.nodeId.trim() ? options.nodeId.trim() : undefined
-      const cwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined
+      const target = agentStandbyTarget(resolveStandbyProfile(profileId), options?.draftScope, options)
       const split = resolveSplit(options?.split === true)
-      const panel: 'primary' | 'split' = split ? 'split' : 'primary'
       const hasRefs = Array.isArray(options?.references) && options.references.length > 0
       const hasAppend = typeof options?.appendText === 'string' && options.appendText.trim() !== ''
-      if (hasRefs || hasAppend) {
-        const draftKey = standbyDraftKey({ panel, profileId: pid, nodeId, cwd })
-        const cur = getStandbyDraft(draftKey)
-        if (!cur.sending && cur.conversationId === undefined) {
-          const patch: Partial<StandbyDraftState> = {}
+      openNewTopic({
+        target, panel: split ? 'split' : 'primary', openTarget: store.actions.openTarget,
+        t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice,
+        getWorkspaceTabs: store.getWorkspaceTabs, getRightStage: store.getRightStage,
+      }, {
+        flush: false, caret: 'end',
+        prefill: (coordinate) => {
+          if (!hasRefs && !hasAppend) return
+          const draftKey = standbyDraftKey(coordinate)
+          const cur = getStandbyDraft(draftKey)
+          if (cur.sending || cur.conversationId !== undefined) return
+          // A plugin can prefill a restored tab before its composer has mounted.
+          const saved = canRestoreStandbyDraft(cur) ? readSavedComposerDraft(store.uiState, standbyDraftScopeKey(draftKey)) : null
+          const patch: Partial<StandbyDraftState> = saved ? { text: saved.text, references: saved.references } : {}
           if (hasRefs && options?.references) {
-            const m = mergeContextReferences(cur.references, options.references)
+            const m = mergeContextReferences(patch.references ?? cur.references, options.references)
             if (m.changed) patch.references = m.references
           }
           if (hasAppend && options?.appendText !== undefined) {
-            const m = mergeStandbyDraftAppendText(cur.text, options.appendText, options.dedupeToken)
+            const m = mergeStandbyDraftAppendText(patch.text ?? cur.text, options.appendText, options.dedupeToken)
             if (m.changed) { patch.text = m.text; patch.templateSession = undefined }
           }
           if (Object.keys(patch).length > 0) updateStandbyDraft(draftKey, patch)
-        }
-      }
-      openStandbyWithFocus(
-        { panel, profileId: pid, caret: 'end' },
-        () => store.actions.openTarget({ kind: 'agent', profileId: pid, ...(nodeId ? { nodeId } : {}), ...(cwd ? { cwd } : {}) }, split ? { split: true } : undefined),
-        { flush: false },
-      )
+        },
+      })
     },
     openConversationInSplit: (id) => store.actions.openRightConversation(id),
     openArtifactPreview: (artifactId, conversationId, mode) => store.actions.openArtifactPreview({ artifactId, ...(mode ? { mode } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }),

@@ -22,7 +22,7 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
-import { jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { deferred, jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
 import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
@@ -620,6 +620,47 @@ describe('timeline-workbench-ux', () => {
     const html = renderToString(e(HostStoreProviders, { value: makeTestStore(storeOpts) }, e(ConversationPane, { conversationId: 42, isSplit })))
     for (const text of expected) assert.ok(html.includes(text))
     assert.ok(!html.includes('split-close-btn'))
+  })
+
+  test('工作台深链等候 visibleFor 文档，失败可重试，确认无归属才重置且普通会话不列出面板', async () => {
+    const pending = deferred<Response>()
+    let attempts = 0
+    const tab = 'plugin:sample/roster'
+    seedPluginClientModule('sample', 'roster.tsx', { Roster: () => e('div', null, 'Member data') }, 'h1')
+    const conv = makeConv(1)
+    const store = makeTestStore({
+      conversations: [conv], conversationDetails: detailsMap([conv]), workbenchOpen: true, workbenchTab: tab,
+      plugins: [makePlugin({ id: 'sample', clientHashes: { 'roster.tsx': 'h1' } })],
+      uiContributions: [{ pluginId: 'sample', surface: 'workbench.panel', spec: {
+        id: 'roster', label: 'Team membership', visibleFor: { doc: 'teams', byConversationField: 'members' },
+        client: { module: 'roster.tsx', export: 'Roster' },
+      } }],
+    })
+    const ui = mountNode()
+    await withFetchStub(async (input) => {
+      if (String(input) !== '/api/plugins/sample/docs/teams') return jsonResponse({})
+      if (++attempts === 1) return pending.promise
+      return jsonResponse({ key: 'teams', value: { members: { 1: 'alpha' } } })
+    }, async () => {
+      await ui.render(store, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
+      const body = () => ui.host.querySelector('.workbench-body')!
+      assert.ok(body().querySelector('[role="status"]'))
+      assert.equal(body().getAttribute('aria-label'), 'Team membership')
+      assert.equal(store.getSnapshot().workbenchTab, tab)
+      await act(async () => pending.resolve(new Response('offline', { status: 503 })))
+      await waitForCondition(() => !!body().textContent?.includes('Retry'))
+      assert.equal(store.getSnapshot().workbenchTab, tab)
+      await actClick(buttonByText(body(), 'Retry'))
+      await waitForCondition(() => !!body().textContent?.includes('Member data'))
+      assert.equal(attempts, 2)
+      assert.equal(store.getSnapshot().workbenchTab, tab)
+      await act(async () => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'sample/teams': { members: { 2: 'alpha' } } } })))
+      assert.equal(store.getSnapshot().workbenchTab, 'artifacts')
+      assert.ok(!ui.host.textContent?.includes('Member data'))
+      const items = await openPickerMenu(ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!)
+      assert.ok(items.every((item) => !item.textContent?.includes('Team membership')))
+      await closePickerMenu(items[0])
+    })
   })
 
   test('动态工作台 scope/order/badge/首帧深链回退，以及 openRightWorkbench params 透传与清理', async () => {

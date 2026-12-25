@@ -58,6 +58,11 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     await rpc.call('conversations.reset', { conversationId: 5, handoff: 'summary' })
     assert.deepEqual(JSON.parse(mock.requests[4]!.body!), { handoff: 'summary' })
 
+    for (const conversationIds of [[], [1, 2, 1]]) {
+      await rpc.call('conversations.search', { q: 'needle', conversationIds })
+      assert.equal(mock.requests.at(-1)?.url, `/api/search?q=needle&conversationIds=${encodeURIComponent(JSON.stringify(conversationIds))}`)
+    }
+
     await assert.rejects(
       () => rpc.call('profiles.get', {} as { id: string }),
       (err: unknown) => err instanceof CoreRpcError && err.code === 'validation_error' && err.status === 400,

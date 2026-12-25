@@ -786,6 +786,10 @@ export class ConversationTracker {
     for (const resolve of waiters) resolve()
   }
 
+  hasQueuedInputs(conversationId: number): boolean {
+    return this.mirrors.get(conversationId)?.inbox?.some(item => item.mode !== 'write') === true
+  }
+
   isConversationBusy(conversationId: number): boolean {
     const m = this.mirrors.get(conversationId)
     return m !== undefined && (m.busyActive > 0 || m.busyCompactions > 0 || m.busyQueued > 0 || m.busySettling > 0)

@@ -1,12 +1,30 @@
 # 长期记忆（`builtin:memory`）
 
-`builtin:memory` 为每个角色（Profile）维护一套**两层结构化 Markdown 长期记忆**（常驻 L0 `MEMORY.md` + 按需召回 L1 `memory/<topic>.md`），并通过纯 `turn_settled` 回合采集与每日保守 Dream 整理沉淀跨会话增量知识，兼顾长期不失忆、低噪音、Prompt Cache 稳定与每回合低 Token 开销。
+`builtin:memory` 为每个角色（Profile）和每个项目各维护一套**两层结构化 Markdown 长期记忆**（常驻 L0 `MEMORY.md` + 按需召回 L1 `memory/<topic>.md`），并通过纯 `turn_settled` 回合采集与每日保守 Dream 整理沉淀跨会话增量知识，兼顾长期不失忆、低噪音、Prompt Cache 稳定与每回合低 Token 开销。
+
+## 角色记忆与项目记忆
+
+项目中的顶层会话同时读取当前角色和当前项目的 L0 与 L1 目录。两个来源分别标注，项目段落使用 `memory.project.*`。每个来源最多注入 4,000 字符的 L0 和 32 条主题摘要。ACP 在 `session_open` 使用同样的边界。同一项目的不同角色共享项目文件、候选、开关和整理结果，各自的角色记忆相互独立。
+
+| 操作 | 默认目标 | 指定目标 |
+| --- | --- | --- |
+| `update_memory` | 项目会话写项目，独立会话写角色 | `scope: "project"` 写当前项目。只有明确的通用偏好才用 `scope: "profile"` 写当前角色 |
+| `get`、`set`、`delete`、`configure`、`search`、`dream`、`dream_status` | 当前角色。无会话且无参数的 `dream_status` 列出角色 | 传 `projectId`（UUID）或 `profileId`，两者互斥且优先于 `scope`。也可传 `scope: "project"` 解析当前会话。`allProfiles` 只搜索角色 |
+| `dream_configure` | 无 `projectId` 时配置全局调度 | `{ projectId, enabled }` 只控制该项目的自动整理，沿用全局时间和时区 |
+
+项目动作以 `projectId` 取代 `profileId`。`dream_status` 返回单元素 `projects` 数组，`running` 仅列出该项目。`globalEnabled` 表示全局开关，`projects[0].autoEnabled` 表示项目开关，`config.enabled` 是两者的交集，暂停时省略 `nextRunAt`。暂停自动整理仍可采集候选和手动执行。`projects[0].enabled` 是独立的记忆总开关，关闭后停止该项目的注入、写入、采集与整理，保留数据供管理读取。项目记忆关闭时，默认写入会报 `memory_disabled_for_project`，不会改写角色。
+
+`projects[0].lastChange` 可选，仅保存最近一次 Dream 实际修改的文件预览 `{ before, after, at }`。前后文本各最多 16,000 字符，按变更文件分配预算，包括 L1 的新增、修改和删除。`at` 为毫秒时间戳。手动编辑、空跑和 CAS 冲突均保留上一次预览。
+
+Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确定项目，之后会话移动不迁移已有候选。项目回合仅进入项目候选池。整理时选用项目当前最近更新的顶层人类会话获取模型，无可用会话时保留候选。Projects 停用期间，已确认无归属的会话继续使用角色记忆。项目成员或无法确认归属的会话跳过采集，默认工具写入报 `project_context_unavailable`。从未安装 Projects 的宿主仍按角色工作。
+
+项目文件与候选位于 Memory 插件数据目录 `projects/<projectId>/`，开关和最近一次结果按项目 ID 存在 `projects` KV 命名空间。收到 `project.deleted` 后，在该项目的写锁内再次检查项目是否存在，再清理文件与状态。插件服务对账及 Projects 能力恢复时也会检查遗留记录，覆盖 Memory 停用期间发生的删除。能力不可用时保留项目数据。
 
 ## 为什么好用 / 适用场景
 
-- **热冷分层、保住 Prompt Cache**：L0 `MEMORY.md`（上限 `4,000` 字符）只保留全局偏好、行为纠偏与跨项目硬约定，顶层会话每回合稳定注入；成块的非代码仓隐性背景或跨会话高频踩坑下沉到 L1 `memory/<topic>.md`（单篇 `8,000` 字符，每角色最多 `32` 篇），每回合仅注入稳定的一行目录索引（不含动态字数），需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与只读 `/plan` 模式下均可使用。
+- **热冷分层、保住 Prompt Cache**：L0 `MEMORY.md`（上限 `4,000` 字符）只保留全局偏好、行为纠偏与跨项目硬约定，顶层会话每回合稳定注入；成块的非代码仓隐性背景或跨会话高频踩坑下沉到 L1 `memory/<topic>.md`（单篇 `8,000` 字符，每个作用域最多 `32` 篇），每回合仅注入稳定的一行目录索引（不含动态字数），需要时再通过 `builtin:memory.get` / `search` 按需读取，在普通模式与只读 `/plan` 模式下均可使用。
 - **宁漏勿滥与单一事实来源（SSOT）**：只记录 30 天后依然改变行为且无法从代码/仓库文档（`AGENTS.md`/`docs/`）或系统工具实时查到的隐性知识；严禁记录任务进度/完成态（“已保存/已校验/尚未触发”）、一次性任务产物与路径、仓库已有规范、或关于如何维护记忆的自指元规则（长篇排障复盘归 `builtin:notes`，记忆最多留一句检索指针）。
-- **单锁多文件 CAS + 预算自愈**：Dream 提示词直接明示当次硬预算、保守准入门槛、存量垃圾清退权与主题上限，超限触发一次带原记忆基线的定向压缩修复轮，写回时在单把 Profile 文件锁内对 `MEMORY.md` 与全部主题做联合 `sha256` 校验，绝不覆盖整理期间的人工修改。
+- **单锁多文件 CAS + 预算自愈**：Dream 提示词直接明示当次硬预算、保守准入门槛、存量垃圾清退权与主题上限，超限触发一次带原记忆基线的定向压缩修复轮，写回时在目标作用域的文件锁内对 `MEMORY.md` 与全部主题做联合 `sha256` 校验，绝不覆盖整理期间的人工修改。
 
 ## 快速上手
 
@@ -28,6 +46,11 @@
 helmx memory get --current --json
 helmx memory get --current --topic deploy-topology --json
 
+# 读取当前项目，或按项目 UUID 查看状态与暂停自动整理
+helmx memory get --current --scope project --json
+helmx memory dream_status --project-id "$PROJECT_ID" --json
+helmx memory dream_configure --project-id "$PROJECT_ID" --enabled false
+
 # 写入 L0 主记忆或 L1 主题记忆
 helmx memory set --profile-id assistant --text "- 偏好先给结论再展开细节" --mode append
 helmx memory set --current --topic deploy-topology --description "生产集群与节点拓扑" --text "# Deploy\n- Hub: 3202"
@@ -48,7 +71,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 ### 1. `before_turn` 两层注入与缺失诚实提示
 
-每回合开始前，本插件仅对 **Profile 记忆开启** 且 **顶层会话**（`parentConversationId === undefined`）执行注入（子会话自动剥离 `update_memory`）：
+每回合开始前，插件仅对顶层会话（`parentConversationId === undefined`）注入已开启的记忆。子会话自动剥离 `update_memory`。
 
 | 段落 ID | 触发条件 | 注入内容与行为 |
 | :--- | :--- | :--- |
@@ -64,18 +87,18 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 ### 2. 存储安全、配额与单锁多文件原子 CAS
 
 - **路径安全与符号链接防护**：主题标识严格校验 `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`；读写与扫描前对 `memory/` 目录及目标 `.md` 文件执行 `lstat` 校验，拒绝符号链接逃逸（`403 memory_path_escape`）。
-- **硬配额与同口径计数**：L0 `MEMORY.md` 上限 `4,000` 字符；每篇 L1 主题**脱敏后纯正文**（不含 Frontmatter）上限 `8,000` 字符，单行 `description` 上限 `120` 字符（缺省自动从首行标题派生），每角色最多 `32` 篇主题。
-- **单锁多文件提交**：所有单文件修改与 Dream 多文件批量提交均串行于同一把 Profile `MEMORY.md` 文件锁内，先全部脱敏与校验配额再逐一原子落盘，任一目标超限均显式回滚拒绝。
+- **硬配额与同口径计数**：L0 `MEMORY.md` 上限 `4,000` 字符；每篇 L1 主题**脱敏后纯正文**（不含 Frontmatter）上限 `8,000` 字符，单行 `description` 上限 `120` 字符（缺省自动从首行标题派生），每个作用域最多 `32` 篇主题。
+- **单锁多文件提交**：所有单文件修改与 Dream 多文件批量提交均串行于目标作用域的同一把 `MEMORY.md` 文件锁内，先全部脱敏与校验配额再逐一原子落盘，任一目标超限均显式回滚拒绝。
 
 ### 3. 候选采集与 Dream 自动整理引擎
 
 1. **纯 `turn_settled` 单源有界采集**：
    - 仅监听标准 `turn_settled` 钩子（`outcome === 'completed'`、顶层 `ownedBy === 'human'`）：抽取并去噪脱敏人类输入（`<= 1,500` 字符，保留 Markdown 标题/列表/加粗要点与中文短纠偏，过滤纯寒暄确认词），并附带头尾有界的 `assistantText`（`<= 800` 字符）**仅作只读指代消歧上下文**（严禁单凭助手总结或任务产出生成记忆）。
    - 不采集 `pi.compaction` 短期工作态交接摘要，避免将半截任务进度灌入长期记忆或在中途写回记忆击穿活跃会话的 Prompt Cache。
-   - 候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL，满池按新近优先裁剪）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
+   - 角色候选池落盘 `<dataDir>/plugins/builtin%3Amemory/dream/<profileId>/candidates.json`（上限 `64` 条、`14` 天 TTL，满池按新近优先裁剪）；文件损坏时显式报 `500 dream_candidates_corrupt` 且不清空原文件。
 2. **定时与积满自动触发**：
    - 每日本地 `03:00`（`createDurableScheduler` claim-before-sweep）扫掠清理过期候选并整理。
-   - 全局开关与该 Profile 开关开启时，若待整理候选达 `>= 32` 条或总字符 `>= 20,000` 字符，异步拉起单飞 `dreamFor`；在途期间新到触发通过尾随标记在 `applied: true` 收敛后补跑一轮；自动运行失败或 CAS 冲突后施加 `1` 小时冷却防空转（不阻塞手动与每日定时）。
+   - 全局调度、目标记忆和对应自动整理开关都开启时，若待整理候选达 `>= 32` 条或总字符 `>= 20,000` 字符，异步拉起单飞 `dreamFor`；在途期间新到触发通过尾随标记在 `applied: true` 收敛后补跑一轮；自动运行失败或 CAS 冲突后施加 `1` 小时冷却防空转（不阻塞手动与每日定时）。
 3. **保守过滤、存量清退、修复轮与分级通知**：
    - **严准入、常态 No-op 与主动清退**：系统与用户提示词明示当次目标线与硬拒绝上限 `min(4000, max(3000, 当前长度))`、严格准入门槛（30 天行为改变测试 + SSOT 非可现查原则，常规干活回合原样返回 `topics: []` 为常态）、L1 高门槛（不为单次偶发任务建主题）、唯有人类意图/纠偏/确认可产出规则（助手摘录仅消歧）、主动清退存量中混入的任务进度/重复仓库规范/自指元规则（清退后无实质价值的主题直接 `delete`），以及反空洞化与语言一致性；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
    - **脱敏后校验与单次压缩修复轮**：严格裸 JSON `{"memory": string, "topics"?: [...]}` 校验在 `redact` 之后执行并附完整诊断 `{ reason, target, length, budget, cap }`；若首轮仅因长度或篇数超限被拒（`over_cap` / `over_budget` / `over_topic_cap` / `too_many_topics`），在同一 `300s` 截止计时内发起一次独立压缩修复轮（携带基准 `MEMORY.md`、可写/只读主题清单与已脱敏草稿，要求压至 `85%` 安全目标线，不重发 `20k` 候选）；写回锁内若遇二次脱敏超限同样映射到 `failRun` 落库。
@@ -87,7 +110,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 | 工具名 | 适用范围 | 说明 |
 | :--- | :--- | :--- |
-| `update_memory` | 仅顶层会话且 Profile 记忆开启 | 入参 `{ target?, mode: 'append' \| 'replace' \| 'delete', description?, text? }`。省略 `target` 写 `MEMORY.md`；传主题 slug 写或删 L1 主题。子会话调用报 `403 memory_session_not_eligible`；关闭记忆报 `403 memory_disabled_for_profile` |
+| `update_memory` | 仅顶层会话且目标记忆开启 | 入参 `{ scope?, target?, mode: 'append' \| 'replace' \| 'delete', description?, text? }`。省略 `target` 写 `MEMORY.md`；传主题 slug 写或删 L1 主题。子会话调用报 `403 memory_session_not_eligible`；关闭记忆报 `403 memory_disabled_for_profile` |
 
 ### 插件动作（`ctx.action`）
 
@@ -99,10 +122,10 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 | `set` | `helmx memory set [--topic <slug>] [--description <str>] --text <str> [--mode replace\|append]` | 写入 `MEMORY.md` 或指定主题（默认 `replace`）；关闭记忆报 `403`，超限报 `400 memory_limit_exceeded` / `memory_topic_limit_exceeded` |
 | `delete` | `helmx memory delete --topic <slug>` | 删除指定 L1 主题文件（不存在报 `404`） |
 | `search` | `helmx memory search --query <str> [--profile-id <id> \| --current] [--all-profiles] [--limit <1-200>]` | 在 `MEMORY.md` 与全部主题中做多词 AND 关键词检索（大小写不敏感，支持引号短语），返回 `{ results, hasMore }`；`allProfiles` 跨全部角色检索（每条结果带 `profileId`，与 `profileId` 互斥） |
-| `configure` | `helmx memory configure --enabled <bool> [--text <str>]` | 切换单 Profile 记忆开关；可选原子替换 `MEMORY.md` 后再提交开关 |
+| `configure` | `helmx memory configure --enabled <bool> [--text <str>]` | 切换单个角色或项目的记忆开关；可选原子替换 `MEMORY.md` 后再提交开关 |
 | `dream` | `helmx memory dream` | 立即触发一次 Dream 整理（`cli.timeoutMs: 0`）；返回应用与主题增删统计 |
 | `dream_status` | `helmx memory dream_status` | 查看全局调度、下次运行时间、在途 Profile 与各角色统计（含 `topicCount`） |
-| `dream_configure` | `helmx memory dream_configure` | 修改全局每日 Dream 调度（`--enabled`、`--hour`、`--timezone`） |
+| `dream_configure` | `helmx memory dream_configure` | 切换项目自动整理，或修改全局每日 Dream 调度（`--enabled`、`--hour`、`--timezone`） |
 
 ## 源码与测试入口
 
@@ -110,6 +133,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 | :--- | :--- |
 | 插件入口（动作/工具/钩子/插槽/服务接线） | `packages/plugins/src/memory.ts` |
 | 记忆文件存储（L0/L1、文件锁、多文件原子 CAS） | `packages/plugins/src/memory/store.ts` |
+| 项目作用域、存储和对账 | `packages/plugins/src/memory/project.ts` |
 | Dream 引擎（单源采集、积满与定时触发、修复轮、CAS 写回） | `packages/plugins/src/memory/dream.ts` |
 | 受管技能资产 | `packages/plugins/src/memory/skill/SKILL.md` |
 | 前端组件与文案 | `packages/plugins/src/memory/client/` |

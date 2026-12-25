@@ -228,6 +228,8 @@ helmx skills export-kit ./my-review-kit \
 
 ## 四、分层长期记忆与自动 Dream 整理（`builtin:memory`）
 
+如果多个角色共同处理一个长期目标，可以创建[项目](../plugins/projects.md)。顶层项目会话同时读取角色与项目记忆。项目回合的 Dream 候选只进入所属项目。`update_memory` 默认写入当前项目，显式通用偏好用 `scope: "profile"`。在项目「资料」中可查看与修订项目记忆，或检查上次整理的差异。
+
 ### 1. 核心机制与红线
 
 - **两层按角色独立存储**：

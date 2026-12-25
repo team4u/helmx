@@ -52,16 +52,14 @@ async function mountHarness(profileId = 'assistant', nodeId?: string) {
     commands = useStandbyPluginCommands({ draftKey, textareaRef, invokePluginAction, pushNotice, locale: 'zh-CN', t })
     send = useStandbySend({
       draftKey,
-      profileId,
-      inheritedNodeId: nodeId,
-      inheritedCwd: undefined,
+      target: { kind: 'agent', profileId, nodeId },
       commandPendingRef: commands.commandPendingRef,
       executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
       slashPluginCommands: [pingCommand],
       pushNotice,
       t,
     })
-    navigation = useStandbyProfileNavigation({ draftKey, draft: getStandbyDraft(draftKey), panel: 'primary', profileId, pushNotice, t })
+    navigation = useStandbyProfileNavigation({ draftKey, panel: 'primary', target: { kind: 'agent', profileId, nodeId }, pushNotice, t })
     return null
   }
 

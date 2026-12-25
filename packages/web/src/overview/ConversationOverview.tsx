@@ -13,8 +13,11 @@ import {
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
+import { conversationScopeKey, scopedAgentTarget } from './conversation-groups.js'
+import { ConversationScopeStatus } from './ConversationScopeStatus.js'
+import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import {
@@ -33,14 +36,14 @@ import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
   buildArchivedOverviewCards, buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewActiveFilters, buildOverviewCards,
-  clearErrorBatchNotice, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
+  clearErrorBatchNotice, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
   hasConversationRowActions, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
   markReadBatchNotice, overviewBucketCounts, overviewFilterAvailability, overviewFilterParamsRepair, overviewNodeOptions,
   overviewProfileOptions, overviewProjectKey, overviewProjectLabel, overviewProjectOptions,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
   type ConversationOpenRequest, type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket,
-  type OverviewFilterParamKey, type OverviewGroupBy, type OverviewSourceFilter,
+  type OverviewFilterParamKey, type OverviewSourceFilter,
 } from './overview-model.js'
 
 export interface ConversationOverviewProps { isSplit?: boolean }
@@ -51,12 +54,6 @@ const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
   needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
 }
-const GROUP_BY_OPTIONS: ReadonlyArray<{ value: OverviewGroupBy; icon: string; labelKey: 'shell.overview.groupByStatus' | 'shell.overview.groupByProject' | 'shell.overview.groupByProfile' | 'shell.overview.groupByNode' }> = [
-  { value: 'status', icon: 'activity', labelKey: 'shell.overview.groupByStatus' },
-  { value: 'project', icon: 'folder', labelKey: 'shell.overview.groupByProject' },
-  { value: 'profile', icon: 'bot', labelKey: 'shell.overview.groupByProfile' },
-  { value: 'node', icon: 'server', labelKey: 'shell.overview.groupByNode' },
-]
 
 interface OverviewCardCtx {
   isSplit: boolean
@@ -349,7 +346,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
 
   const routeTarget = isSplit ? rightTarget : primaryTarget
   const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
-  const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
+  const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy: requestedGroupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
+  const { directories, groupingDirectory, groupBy, scope, scopeIssue, filterCards } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
@@ -408,16 +406,19 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const clearAllFilters = useCallback(() => {
     clearSearchTimer()
     setSearchDraft('')
-    applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined })
+    applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, scope: undefined, source: undefined, q: undefined })
   }, [applyFilterParam, clearSearchTimer])
 
   useEffect(() => {
     const repair = overviewFilterParamsRepair(overviewParams)
-    if (repair) setScreenParams(repair, { split: isSplit })
-  }, [overviewParams, isSplit, setScreenParams])
+    if (scopeIssue?.status === 'invalid') setScreenParams({ ...repair, scope: undefined }, { split: isSplit })
+    else if (repair) setScreenParams(repair, { split: isSplit })
+  }, [overviewParams, isSplit, setScreenParams, scopeIssue?.status])
 
-  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }), [conversations, background, profiles, plugins, viewedConversationIds, t])
-  const archivedCards = useMemo(() => buildArchivedOverviewCards({ conversations, background, profiles, plugins }), [conversations, background, profiles, plugins])
+  const allCards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }), [conversations, background, profiles, plugins, viewedConversationIds, t])
+  const allArchivedCards = useMemo(() => buildArchivedOverviewCards({ conversations, background, profiles, plugins }), [conversations, background, profiles, plugins])
+  const cards = useMemo(() => filterCards(allCards), [allCards, filterCards])
+  const archivedCards = useMemo(() => filterCards(allArchivedCards), [allArchivedCards, filterCards])
   const pendingAsksByConv = useMemo(() => {
     const map = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
@@ -439,8 +440,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
   const humanVisibleCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => !c.automated) : visibleCards), [visibleCards, splitAuto])
 
-  const showSectionHeaders = overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
-  const cardGroups = useMemo(() => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t) : []), [showSectionHeaders, humanVisibleCards, groupBy, t])
+  const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
+  const cardGroups = useMemo(() => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory) : []), [showSectionHeaders, humanVisibleCards, groupBy, t, groupingDirectory])
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', tier: 'local' })
 
   const renderedCards = useMemo(() => {
@@ -459,8 +460,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
   const sourcePoolTotal = isArchivedView ? archivedCards.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
   const activeFilters = useMemo(
-    () => buildOverviewActiveFilters({ project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
-    [projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
+    () => buildOverviewActiveFilters({ scope, project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
+    [scope, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
   )
   const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
@@ -486,6 +487,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
   const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])
   const batch = useBulkArchive({ renderedRoots, archiveSourceRoots, targetArchived: !isArchivedView, pushNotice, t })
+  useEffect(() => { if (scopeIssue && batch.batchMode) batch.exitBatchMode() }, [scopeIssue, batch.batchMode, batch.exitBatchMode])
   const selectedUnreadRoots = useMemo(() => renderedRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread), [renderedRoots, batch.selectedIds])
 
   const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
@@ -526,10 +528,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   })
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
-  const openNewTopic = useCallback(
-    (profileId: string, opts?: { flush?: boolean }) => openStandbyWithFocus({ panel: isSplit ? 'split' : 'primary', profileId }, () => openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined), opts),
-    [isSplit, openTarget],
-  )
+  const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
+    openNewTopic({
+      target: scopedAgentTarget(profileId, scope), panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
+      getWorkspaceTabs: externalStore?.getWorkspaceTabs, getRightStage: externalStore?.getRightStage,
+    }, opts)
+  }, [isSplit, openTarget, scope, t, pushNotice, externalStore])
 
   const statsSubtitle = isArchivedView
     ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length }) : t('shell.overview.statsArchived', { count: visibleCards.length })
@@ -571,7 +575,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const showProfileFilter = filterAvailability.profile || profileFilter !== ''
   const showNodeFilter = filterAvailability.node || nodeFilter !== ''
   const showSourceFilter = !isArchivedView && (filterAvailability.source || sourceFilter !== 'human')
-  const showFilterEntry = showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
+  const showFilterEntry = directories.length > 0 || showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
 
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
     <Button variant="secondary" size="xs" icon="check" pending={markingAllRead} className="overview-mark-all-read-btn" onClick={() => void handleMarkAllRead()}>
@@ -605,6 +609,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     </ScreenSection>
   ) : null
 
+  if (scopeIssue) return (
+    <Screen topbar className={`conversation-overview${isSplit ? ' is-split' : ''}`} dataView="conversation-overview" icon="activity" title={t('shell.overview.title')}>
+      <ConversationScopeStatus issue={scopeIssue} onClear={() => applyFilterParam({ scope: undefined })} />
+    </Screen>
+  )
+
   return (
     <Screen
       topbar
@@ -614,7 +624,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={<NewTopicButton variant="toolbar" className="overview-newtopic-btn" candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openNewTopic} />}
+      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openStandby} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"
@@ -640,6 +650,18 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                     <PopoverContent className="overview-filter-popover" align="end" sideOffset={4} aria-label={t('shell.overview.advancedFilters')}>
                       <PopoverHeader title={t('shell.overview.advancedFilters')} divider />
                       <div className="overview-filter-fields">
+                        {directories.map((directory) => (
+                          <Select
+                            key={directory.key} size="sm" searchable className="overview-filter-select" aria-label={directory.label}
+                            value={scope?.directory === directory ? conversationScopeKey(directory, scope.group?.id) : ''}
+                            options={[
+                              { value: '', label: `${directory.label} · ${t('shell.scope.all')}` },
+                              { value: conversationScopeKey(directory), label: t('shell.scope.unlinked') },
+                              ...Array.from(directory.groups.values()).filter((g) => !g.archived).map((g) => ({ value: conversationScopeKey(directory, g.id), label: g.label })),
+                            ]}
+                            onChange={(e) => applyFilterParam({ scope: e.target.value || undefined })}
+                          />
+                        ))}
                         {showProjectFilter && (
                           <Select size="sm" className="overview-filter-select" aria-label={t('shell.overview.projectFilterLabel')} value={projectFilter} options={projectSelectOptions} onChange={(e) => applyFilterParam({ project: e.target.value || undefined })} />
                         )}
@@ -691,7 +713,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 <DropdownMenuPortal>
                   <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
                     <DropdownMenuLabel>{t('shell.overview.groupByLabel')}</DropdownMenuLabel>
-                    {GROUP_BY_OPTIONS.map((opt) => (
+                    {conversationGroupOptions(directories, t).map((opt) => (
                       <DropdownMenuItem
                         key={opt.value}
                         icon={opt.icon}
@@ -700,7 +722,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                         data-group-by-option={opt.value}
                         onSelect={() => applyFilterParam({ group: opt.value === 'status' ? undefined : opt.value })}
                       >
-                        {t(opt.labelKey)}
+                        {opt.label}
                       </DropdownMenuItem>
                     ))}
                     <DropdownMenuSeparator />
@@ -820,6 +842,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 group.kind === 'bucket' && group.bucket && group.bucket !== 'archived'
                   ? <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
                   : group.kind === 'profile' ? <HelmxIcon name="bot" size={12} className="overview-section-icon" />
+                  : group.kind === 'linked' ? <HelmxIcon name={groupingDirectory?.icon ?? 'layers'} size={12} className="overview-section-icon" />
                   : group.kind === 'project' ? <HelmxIcon name="folder" size={12} className="overview-section-icon" />
                   : group.kind === 'node' ? <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
                   : undefined

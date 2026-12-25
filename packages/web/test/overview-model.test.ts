@@ -19,6 +19,7 @@ import {
   SIDEBAR_DESCENDANT_AUTO_LIMIT, SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_PER_GROUP_QUIET_LIMIT, SIDEBAR_RECENT_QUIET_LIMIT,
   type OverviewCard,
 } from '../src/overview/overview-model.js'
+import { conversationScopeKey, readConversationDirectory, resolveConversationScope, scopedAgentTarget, scopeOverviewCards } from '../src/overview/conversation-groups.js'
 import { buildAgentStandings, buildNewTopicCandidates } from '../src/shell/sidebar-model.js'
 import { formatLocationHash, hashHasPrimaryTarget, parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { spaceForTarget } from '../src/lib/types.js'
@@ -35,6 +36,28 @@ const buildCards = (
   overrides: { profiles?: Array<{ id: string; name?: string; managedByPlugin?: string }>; plugins?: Array<{ id: string; enabled: boolean }> } = {},
 ) => buildOverviewCards({ conversations, background, profiles: overrides.profiles ?? [], plugins: overrides.plugins ?? [], t: enT })
 const idsOf = (cards: ReadonlyArray<OverviewCard>): number[] => cards.map((c) => c.root.id)
+
+test('conversation grouping validates public documents and keeps same-named groups isolated by provider', () => {
+  const item = { pluginId: 'demo', spec: { id: 'spaces', label: 'Spaces', target: 'screen:demo/spaces', conversationGroups: { doc: 'index', label: 'Space', groupParam: 'space' } } }
+  const doc = { revision: 1, groups: [{ id: 'one/two', label: 'Space A' }, { id: 'old', label: 'Old', archived: true }], byConversation: { 1: 'one/two', 2: 'old' } }
+  for (const invalid of [null, {}, { ...doc, revision: '1' }, { ...doc, groups: [...doc.groups, doc.groups[0]] },
+    { ...doc, groups: [{ id: 'one', label: 'One', cwd: 5 }] }, { ...doc, byConversation: [] }, { ...doc, byConversation: { 1: false } }]) {
+    assert.equal(readConversationDirectory(item, invalid, 'en'), undefined)
+  }
+  const directory = readConversationDirectory(item, doc, 'en')!
+  const other = readConversationDirectory({ ...item, pluginId: 'other' }, doc, 'en')!
+  const key = conversationScopeKey(directory, 'one/two')
+  assert.equal(resolveConversationScope([other], key), undefined)
+  assert.equal(resolveConversationScope([directory], conversationScopeKey(directory, 'old')), undefined)
+  const scope = resolveConversationScope([other, directory], key)
+  const unlinked = resolveConversationScope([directory], conversationScopeKey(directory))
+  const cards = buildCards([conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 })])
+  assert.deepEqual(idsOf(scopeOverviewCards(cards, scope)), [1])
+  assert.deepEqual(idsOf(scopeOverviewCards(cards, unlinked)), [3])
+  assert.deepEqual(scopedAgentTarget('coder', scope), { kind: 'agent', profileId: 'coder', draftScope: { pluginId: 'demo', id: 'one/two' } })
+  assert.deepEqual(scopedAgentTarget('coder', unlinked), { kind: 'agent', profileId: 'coder' })
+  assert.deepEqual(overviewFilterParamsRepair({ group: directory.key, scope: key }), null)
+})
 
 test('buildOverviewCards：桶序+倒序、信号优先后代、memberIds 与暴露边界', () => {
   const ordered = buildCards([
@@ -188,7 +211,7 @@ test('时间观测纯函数、项目归一化分组与错误/未读跳转目标'
   assert.deepEqual(resolveOverviewCardTiming(projCards[1]!, 100_000), { settledRunMs: 42_000 })
   assert.deepEqual(overviewProjectOptions(projCards), [{ id: '/work/a/app', label: 'a/app' }, { id: '/work/b/app', label: 'b/app' }])
   assert.deepEqual(idsOf(filterOverviewCards(projCards, { bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' })), [3, 1])
-  assert.deepEqual(groupOverviewCards(projCards, 'project', enT).map((g) => [g.key, g.label, idsOf(g.cards)]), [['project:/work/a/app', 'a/app', [3, 1]], ['project:none', 'No project', [4]], ['project:/work/b/app', 'b/app', [2]]])
+  assert.deepEqual(groupOverviewCards(projCards, 'project', enT).map((g) => [g.key, g.label, idsOf(g.cards)]), [['project:/work/a/app', 'a/app', [3, 1]], ['project:none', 'No directory', [4]], ['project:/work/b/app', 'b/app', [2]]])
   assert.equal(overviewShouldShowSectionHeaders({ groupBy: 'project', bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' }), false)
 })
 
@@ -214,7 +237,7 @@ test('overviewFilterAvailability / buildOverviewActiveFilters：筛选只在有�
   assert.deepEqual(
     buildOverviewActiveFilters({ project: '/work/alpha/app', profileId: 'coder', nodeId: 'remote-1', source: 'automated', archivedView: false, profileOptions, t: enT }).map((f) => [f.kind, f.param, f.icon, f.label, f.clearLabel]),
     [
-      ['project', 'project', 'folder', 'Project app', 'Remove filter Project: app'],
+      ['project', 'project', 'folder', 'Directory app', 'Remove filter Directory: app'],
       ['profile', 'profile', 'bot', 'Agent 编码专员', 'Remove filter Agent: 编码专员'],
       ['node', 'node', 'server', 'Node remote-1', 'Remove filter Node: remote-1'],
       ['source', 'source', 'cpu', 'Source Automated', 'Remove filter Source: Automated'],

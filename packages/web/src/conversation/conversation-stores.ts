@@ -17,13 +17,14 @@ import {
   type ConversationEntry,
   type ConversationInit,
   type ConversationSummary,
+  type DraftScope,
   type HostModelsSlice,
   type Profile,
   type WhenBusy,
 } from '@helmx/protocol/browser'
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
-import { usePersistedState, useUiStateStore } from '@helmx/ui'
+import { usePersistedState, useUiStateStore, type UiStateStore } from '@helmx/ui'
 import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -32,6 +33,7 @@ import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
+import type { AgentTarget } from '../lib/target-path-model.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { isTextInputElement } from '../shell/version-watch-model.js'
@@ -407,6 +409,7 @@ export interface StandbyFocusRequest {
   readonly panel: 'primary' | 'split'
   readonly profileId: string
   readonly explicit: boolean
+  readonly draftScope?: DraftScope
   readonly caret?: 'start' | 'end'
 }
 
@@ -438,6 +441,9 @@ const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
 const isStandbyRecordDirty = (d: StandbyDraftState): boolean =>
   hasStandbyUserContent(d) || d.uploaded.length > 0 || d.sending || d.conversationId !== undefined
 
+export const canRestoreStandbyDraft = (draft: StandbyDraftState): boolean =>
+  draft.text === '' && !isStandbyRecordDirty(draft)
+
 function dirtyKeysOf(drafts: ReadonlyMap<string, StandbyDraftState>): ReadonlyArray<string> {
   const keys = [...drafts.entries()].filter(([, draft]) => isStandbyRecordDirty(draft)).map(([key]) => key).sort()
   return keys.length === 0 ? EMPTY_STANDBY_DIRTY_KEYS : keys
@@ -452,7 +458,7 @@ export const subscribeStandbyDrafts = (listener: () => void): (() => void) =>
 const subscribeStandbyFocus = (listener: () => void): (() => void) =>
   standbyStore.subscribe((state) => state.focus, () => listener())
 
-export function requestStandbyFocus(input: { panel: 'primary' | 'split'; profileId: string; explicit?: boolean; caret?: 'start' | 'end' }): number {
+export function requestStandbyFocus(input: { panel: 'primary' | 'split'; profileId: string; draftScope?: DraftScope; explicit?: boolean; caret?: 'start' | 'end' }): number {
   const seq = standbyStore.getState().focusSeq + 1
   standbyStore.setState({
     focusSeq: seq,
@@ -461,6 +467,7 @@ export function requestStandbyFocus(input: { panel: 'primary' | 'split'; profile
       panel: input.panel,
       profileId: input.profileId,
       explicit: input.explicit !== false,
+      ...(input.draftScope && { draftScope: input.draftScope }),
       ...(input.caret !== undefined ? { caret: input.caret } : {}),
     },
   })
@@ -481,15 +488,14 @@ export function isStandbyDraftDirty(key: string): boolean {
 
 export const standbyDirtyDraftKeys = (): ReadonlyArray<string> => standbyStore.getState().dirtyKeys
 
-export interface StandbyCoordinate {
+export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
   panel: 'primary' | 'split'
-  profileId: string
-  nodeId?: string
-  cwd?: string
 }
 
 export function standbyDraftKey(c: StandbyCoordinate): string {
-  const normalized: Record<string, string> = { panel: c.panel, profileId: c.profileId }
+  // A scoped target owns a single editor even when moved between panels.
+  const normalized: StandbyCoordinate = { panel: c.draftScope ? 'primary' : c.panel, profileId: c.profileId }
+  if (c.draftScope) normalized.draftScope = { pluginId: c.draftScope.pluginId, id: c.draftScope.id }
   if (c.nodeId) normalized.nodeId = c.nodeId
   if (c.cwd) normalized.cwd = c.cwd
   return JSON.stringify(normalized)
@@ -603,7 +609,8 @@ export const currentStandbyDraftEpoch = (): number => standbyStore.getState().ep
 export function resetEnvStandbyDraft(from: string, to: string): boolean {
   const state = standbyStore.getState()
   const record = state.drafts.get(from)
-  if (record === undefined || (from !== to && state.drafts.has(to))) return false
+  if (from !== to && state.drafts.has(to)) return false
+  if (record === undefined) return true
   const drafts = new Map(state.drafts)
   drafts.set(to, { ...record, envCustomized: false, envNodeId: undefined, envCwd: undefined })
   if (from !== to) drafts.delete(from)
@@ -613,7 +620,7 @@ export function resetEnvStandbyDraft(from: string, to: string): boolean {
 
 export type StandbyDraftTransferResult = 'none' | 'moved' | 'target-occupied'
 
-export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: string): StandbyDraftTransferResult {
+export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: string, preserveEnvironment = false): StandbyDraftTransferResult {
   if (fromKey === toKey) return 'none'
   const state = standbyStore.getState()
   const from = state.drafts.get(fromKey)
@@ -621,10 +628,11 @@ export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: stri
   const hasMeta = from.inputMeta !== undefined && Object.keys(from.inputMeta).length > 0
   if (!hasStandbyUserContent(from) && !hasMeta) return 'none'
   const target = state.drafts.get(toKey)
-  if (target !== undefined && isStandbyRecordDirty(target)) return 'target-occupied'
+  if (target !== undefined && (isStandbyRecordDirty(target) || target.inputMeta !== undefined)) return 'target-occupied'
   const drafts = new Map(state.drafts)
   drafts.set(toKey, {
     ...EMPTY_STANDBY_DRAFT,
+    ...(preserveEnvironment && { envCustomized: from.envCustomized, envNodeId: from.envNodeId, envCwd: from.envCwd }),
     text: from.text,
     ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
     references: from.references,
@@ -692,6 +700,12 @@ export const inheritedEnvOf = (target: { nodeId?: string; cwd?: string }): { nod
   ...(target.nodeId ? { nodeId: target.nodeId } : {}),
   ...(target.cwd ? { cwd: target.cwd } : {}),
 })
+
+/** Route coordinates survive a cleared draft. Only an explicit edit shadows them. */
+export function resolveStandbyDraft(draft: StandbyDraftState, target: Pick<AgentTarget, 'nodeId' | 'cwd'>): StandbyDraftState {
+  if (draft.envCustomized || (!target.nodeId && !target.cwd)) return draft
+  return { ...draft, envCustomized: true, envNodeId: target.nodeId, envCwd: target.cwd }
+}
 
 export type StandbyManageAction = { kind: 'clear-draft' } | { kind: 'needs-conversation'; command: string } | null
 export function standbyManageAction(payload: string): StandbyManageAction {
@@ -829,6 +843,7 @@ export function buildStandbyCreateInit(
 }
 
 export interface StandbySendDeps {
+  isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
   upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
@@ -857,15 +872,16 @@ export interface StandbySendModelPreflight {
 }
 
 export async function executeStandbySend(
-  key: string,
-  profileId: string,
+  coordinate: StandbyCoordinate,
   deps: StandbySendDeps,
   t: WebMessageTranslator,
   modelDefaultEnv?: StandbyModelDefaultEnv,
   modelPreflight?: StandbySendModelPreflight,
   profile?: Pick<Profile, 'nodeId' | 'cwd'>,
 ): Promise<StandbySendResult> {
-  const record = getStandbyDraft(key)
+  const { profileId, draftScope: scope } = coordinate
+  const key = standbyDraftKey(coordinate)
+  const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
   const initialRefs = mergeContextReferences([], record.references).references
   if (payload === '' && record.localFiles.length === 0 && record.uploaded.length === 0 && initialRefs.length === 0) return 'invalid'
@@ -889,7 +905,15 @@ export async function executeStandbySend(
   const epoch = currentStandbyDraftEpoch()
   const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
+  const checkScope = (draft: StandbyDraftState): void => {
+    if (!scope) return
+    if (!deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
+    if (draft.inputMeta && Object.hasOwn(draft.inputMeta, scope.pluginId)) {
+      throw new Error(`${t('shell.nav.invalidTarget')} · draftScope / inputMeta conflict (${scope.pluginId})`)
+    }
+  }
   try {
+    checkScope(record)
     if (conversationId === undefined) {
       const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
@@ -916,11 +940,14 @@ export async function executeStandbySend(
     const references = mergeContextReferences([], latest.references).references
     const nextTurnModel = latest.nextTurnModel?.trim()
     const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
+    // Creation and uploads can outlive the plugin that owns this draft.
+    checkScope(latest)
+    const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
     await deps.submit(conversationId, {
       text: payload,
       ...(nextTurnModel ? { model: nextTurnModel } : {}),
       ...(nextTurnThinkingLevel ? { thinkingLevel: nextTurnThinkingLevel } : {}),
-      ...(latest.inputMeta && Object.keys(latest.inputMeta).length > 0 ? { meta: { ...latest.inputMeta } } : {}),
+      ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
       ...(references.length > 0 ? { references } : {}),
     })
@@ -1288,6 +1315,9 @@ const SESSION_DRAFT_OPTIONS = { tier: 'session', parse: (value: unknown) => pars
 const SESSION_HISTORY_OPTIONS = { tier: 'session', parse: parsePersistedInputHistory } as const
 const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
 
+export const readSavedComposerDraft = (store: UiStateStore | null, scopeKey: string): PersistedSessionDraft | null =>
+  scopeKey ? store?.get(draftAddress(scopeKey), null, SESSION_DRAFT_OPTIONS) ?? null : null
+
 export function useComposerDraftPersistence() {
   const store = useUiStateStore()
   return useMemo(() => {
@@ -1296,8 +1326,7 @@ export function useComposerDraftPersistence() {
     }
     return {
       clearSavedDraft,
-      readSavedDraft: (scopeKey: string): PersistedSessionDraft | null =>
-        scopeKey ? store?.get(draftAddress(scopeKey), null, SESSION_DRAFT_OPTIONS) ?? null : null,
+      readSavedDraft: (scopeKey: string) => readSavedComposerDraft(store, scopeKey),
       writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference>; modelOverride?: NextTurnModelOverride }): void {
         if (!store || !scopeKey) return
         const saved = parsePersistedSessionDraft({ ...draft, updatedAt: Date.now() })

@@ -11,6 +11,7 @@ import {
   type ConversationActionGuardCapability, type ConversationEntry, type ConversationSummary,
   type HelmxPluginContext, type ModelCatalog, type PluginKvHandle, type PluginSessionDocHandle, type TurnOutcome,
 } from '@helmx/protocol'
+import { PROJECT_CONTEXT_CAPABILITY_ID, type ProjectContextCapability } from '../contracts.js'
 import {
   asConversationEntryEvent, asDeletedConversationId, createKeyedQueue, errorMessageOf,
   getConversationOrUndefined, ignoreConversationNotFound, isConversationNotFoundError,
@@ -195,6 +196,8 @@ export class BtwRunner {
   private readonly deps: BtwRunnerDeps
   private readonly managedByParent = new Map<number, ManagedBtwSession>()
   private readonly managedByChild = new Map<number, ManagedBtwSession>()
+  // A detach leaves the host's last converged prompt intact until the next model request.
+  private readonly projectPrefixes = new Set<number>()
   private readonly pendingReapIds = new Set<number>()
   private readonly pendingReapRawKeys = new Set<string>()
   private readonly parentQueue = createKeyedQueue<number>()
@@ -537,6 +540,15 @@ export class BtwRunner {
     }
   }
 
+  private get projectProvider() {
+    return this.deps.ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)[0]
+  }
+
+  handleTurnContext(conversationId: number): void {
+    if (this.projectProvider?.impl.resolve(conversationId)) this.projectPrefixes.add(conversationId)
+    else this.projectPrefixes.delete(conversationId)
+  }
+
   async ask(targetConversationId: number, input: BtwAskInput): Promise<BtwAskResult> {
     if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
     const parsedQuery = parseBtwAskQuery(input.question, input.profileId)
@@ -547,6 +559,8 @@ export class BtwRunner {
     const { session, run } = await this.parentQueue.enqueue(parentConversationId, async () => {
       if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
       const parent = this.deps.ctx.host.getConversation(parentConversationId)
+      const projects = this.projectProvider
+      const project = projects?.impl.resolve(parentConversationId)
       const config = this.deps.getConfig()
       const effectiveModel = normalizeBtwModel(input.model) ?? normalizeBtwModel(config.model)
       const timeoutMs = normalizeBtwTimeoutMs(input.timeoutMs, normalizeBtwTimeoutMs(config.timeoutMs))
@@ -578,11 +592,15 @@ export class BtwRunner {
 
       await this.guardAgentTurnModel(parent, effectiveModel, isCrossProfile, crossTargetProfileModel)
 
+      if (project?.archivedAt !== undefined) {
+        throw new HelmxError('project_archived', `Restore project '${project.name}' before opening /btw`, 409)
+      }
       const existing = this.managedByParent.get(parentConversationId)
       if (existing !== undefined) await this.teardownSession(existing, { kind: 'destroy', abortIfInFlight: true })
 
       const readOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
-      const requestInheritPrefix = !isCrossProfile && !readOnly && (effectiveModel === undefined || effectiveModel === parent.model)
+      const requestInheritPrefix = !isCrossProfile && !readOnly && !project && !this.projectPrefixes.has(parentConversationId)
+        && (effectiveModel === undefined || effectiveModel === parent.model)
       const tempTitle = formatBtwTempTitle(rawQuestion, isCrossProfile ? effectiveProfileId : undefined)
 
       let btwSummary: ConversationSummary
@@ -630,6 +648,11 @@ export class BtwRunner {
         this.deps.kv.set(String(btwId), toKvRecord(sessionRecord))
         await this.deps.kv.flush()
 
+        // Cross-profile and empty-history conversations bypass the fork initializer.
+        if (projects && project && !forkedFromHistory) {
+          await this.deps.ctx.host.invokeAction(projects.pluginId, 'attach', { projectId: project.id, conversationId: btwId })
+        }
+
         const needsTag = !btwSummary.tags.includes(BTW_TAG)
         const needsModel = effectiveModel !== undefined && btwSummary.model !== effectiveModel
         if (needsTag || needsModel) {
@@ -663,6 +686,10 @@ export class BtwRunner {
             })
           : rawQuestion
 
+        const current = this.projectProvider?.impl
+        if (current?.resolve(parentConversationId)?.id !== project?.id || current?.resolve(btwId)?.id !== project?.id) {
+          throw new HelmxError('project_membership_changed', 'Project membership changed while opening /btw. Retry the question.', 409)
+        }
         await this.deps.ctx.host.submitInputGuarded(btwId, submittedText, { origin: 'agent', whenBusy: 'reject', requestId: `btw:${runId}` }, { expectedOwnership: 'helmx' })
         return { session: sessionRecord, run: runRecord }
       } catch (err: unknown) {
@@ -867,6 +894,7 @@ export class BtwRunner {
     if (this.stopping) return
     const conversationId = asDeletedConversationId(payload)
     if (conversationId === undefined) return
+    this.projectPrefixes.delete(conversationId)
     const childSession = this.managedByChild.get(conversationId)
     if (childSession !== undefined) {
       const run = childSession.activeRun
@@ -994,6 +1022,7 @@ export class BtwRunner {
     this.pendingReapIds.clear()
     this.pendingReapRawKeys.clear()
     for (const session of sessions) await this.teardownSession(session, { kind: 'stop', isHostClosing })
+    this.projectPrefixes.clear()
     this.managedByParent.clear()
     this.managedByChild.clear()
     try { await this.deps.kv.flush() } catch { /* KV handle may be inactive during teardown */ }

@@ -12,6 +12,7 @@ import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
 import {
+  getStandbyDraft,
   isCoarseTouchViewport,
   resolveStandbyEffectiveModel,
   resolveStandbyThinkingLevel,
@@ -159,10 +160,16 @@ export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetTo
   const isMobile = useIsMobileViewport()
   const envBarRef = useRef<HTMLDivElement | null>(null)
   const pendingFocusKeyRef = useRef<string | null>(null)
-  const onDraftChange = useCallback((next: EnvDraft) => {
-    updateStandbyDraft(draftKey, { envNodeId: next.nodeId, envCwd: next.cwd })
+  const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
+    updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: nodeId, envCwd: cwd })
   }, [draftKey])
-  const { resolving, error, onNodeChange, resolveHome, clearError, cancelPending } = useEnvNodeHome(onDraftChange)
+  const applyNodeHome = useCallback((next: EnvDraft) => {
+    // Node changes clear cwd synchronously. A late home lookup must not undo /new or a directory selection.
+    const current = getStandbyDraft(draftKey)
+    if (next.cwd && (!current.envCustomized || current.envNodeId !== next.nodeId || current.envCwd !== '')) return
+    editEnv(next)
+  }, [draftKey, editEnv])
+  const { resolving, error, onNodeChange, resolveHome, clearError, cancelPending } = useEnvNodeHome(applyNodeHome)
   const fieldsDisabled = disabled || resolving
 
   useEffect(() => {
@@ -192,8 +199,8 @@ export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetTo
         <Button size="sm" variant="inline" disabled={fieldsDisabled} onClick={() => {
           if (fieldsDisabled) return
           pendingFocusKeyRef.current = draftKey
-          updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: defaultEnv.nodeId, envCwd: defaultEnv.cwd ?? '' })
-          if (defaultEnv.cwd === undefined) resolveHome(defaultEnv.nodeId, (cwd) => updateStandbyDraft(draftKey, { envCwd: cwd }))
+          editEnv({ nodeId: defaultEnv.nodeId, cwd: defaultEnv.cwd ?? '' })
+          if (defaultEnv.cwd === undefined) resolveHome(defaultEnv.nodeId, (cwd) => applyNodeHome({ nodeId: defaultEnv.nodeId, cwd }))
         }}>
           {t('composer.standby.customEnvButton')}
         </Button>
@@ -213,7 +220,7 @@ export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetTo
         cwdAriaLabel={t('composer.standby.envCwdAria')}
         cwdPlaceholder={t('composer.env.cwdPlaceholder')}
         onNodeChange={(nextNodeId) => onNodeChange({ nodeId, cwd: draft.envCwd ?? '' }, nextNodeId)}
-        onCwdChange={(nextCwd) => { clearError(); updateStandbyDraft(draftKey, { envCwd: nextCwd }) }}
+        onCwdChange={(nextCwd) => { clearError(); editEnv({ nodeId, cwd: nextCwd }) }}
       />
       <Button size="sm" disabled={fieldsDisabled} onClick={() => { cancelPending(); onResetToDefault() }} title={t(disabled ? 'composer.standby.envLockedTitle' : 'composer.standby.clearEnvTitle')}>
         {t('composer.standby.restoreDefaults')}

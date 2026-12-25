@@ -195,7 +195,11 @@ export async function getConversationSubmission(
     throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
   }
   const record = await ctx.harness.commit((tx) => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
-  return record ? { id: record.id, requestId: record.requestId ?? requestId, status: record.status } : undefined
+  if (!record) return undefined
+  return {
+    id: record.id, requestId: record.requestId ?? requestId, status: record.status,
+    ...(record.status === 'unanswered' && record.entry === undefined ? { unplaced: true as const } : {}),
+  }
 }
 
 /**
