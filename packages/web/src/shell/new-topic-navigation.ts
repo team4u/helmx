@@ -1,7 +1,5 @@
 /**
- * Shared "new topic" commit for the workspace tab bar `+` and `Mod+Shift+O` (the Omnibox
- * "New conversation" command routes through it as well): both resolve one target with
- * `resolveNewTopicTarget` and navigate from here.
+ * Shared navigation for contextual new topics and explicit standby links.
  *
  * It also keeps an unsent standby draft reachable when the new topic displaces it. The standby
  * tab key includes the agent and draft scope but excludes node/cwd, so

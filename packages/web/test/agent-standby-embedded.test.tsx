@@ -19,6 +19,7 @@ import {
 ensureHappyDom()
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
+const { GroupComposerHost } = await import('../src/conversation/GroupComposerHost.js')
 const project = { kind: 'screen' as const, pluginId: 'team', screenId: 'list', params: { team: 'alpha' } }
 const draft = { profileId: 'assistant', nodeId: 'remote-1', cwd: '/project', draftScope: { pluginId: 'team', id: 'alpha' } }
 const key = standbyDraftKey({ panel: 'primary', ...draft })
@@ -60,6 +61,22 @@ async function mountProject(split = false) {
   if (!getStandbyDraft(key).templateSession) await waitForComposerEditor(mounted.host)
   return { store, root: mounted, view }
 }
+
+test('group host follows changed defaults only after the current draft is clear', async () => {
+  const { store, root } = await mountProject()
+  const setDefault = (profileId: string, cwd: string) => act(async () => store.updateLive(s => ({ ...s,
+    pluginDocs: { 'team/groups': { revision: 2, byConversation: {}, groups: [{ id: 'alpha', label: 'Alpha', profileId, nodeId: 'remote-1', cwd }] } },
+  })))
+  await setDefault('assistant', '/project')
+  await root.rerender(<HostStoreProviders value={store}><GroupComposerHost draftScope={draft.draftScope} isSplit={false} /></HostStoreProviders>)
+  await actType(await waitForComposerEditor(root.host), 'scoped draft')
+  await setDefault('coder', '/new')
+  assert.equal(getStandbyDraft(key).text, 'scoped draft')
+  assert.ok(root.host.querySelector('[data-agent="assistant"]'))
+  await act(async () => { updateStandbyDraft(key, { text: '' }) })
+  assert.ok(root.host.querySelector('[data-agent="coder"]'))
+  assert.match(root.host.textContent ?? '', /\/new/)
+})
 
 test('embedded first send leaves focus alone, retains the anchored draft on failure and opens a pinned conversation on retry', async () => {
   const prior = document.body.appendChild(document.createElement('input'))

@@ -14,7 +14,6 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  useConversations,
   useFocusMode,
   useFocusedPanel,
   useGroupedUi,
@@ -30,8 +29,8 @@ import {
 import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import { startNewTopic } from './contextual-new-topic.js'
-import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, isModModifier, resolveNewTopicTarget } from './shortcuts-model.js'
+import { collectEnabledPluginIds, isHumanSelectableProfile } from './conversation-status-model.js'
+import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, isModModifier } from './shortcuts-model.js'
 import { GroupMenuItems, PaneTargetMenuItems } from './PanePicker.js'
 import { type GroupMode, isPaneGroupTab, paneLabel, PaneActionsContext, workspacePaneTarget } from './pane-actions.js'
 import { useGroupTabItems } from './use-group-tab-items.js'
@@ -56,7 +55,6 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   const workspaceTabs = useWorkspaceTabs()
   const rightStage = useRightStage()
-  const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
@@ -109,12 +107,10 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     return true
   }
 
-  const lastCreatedProfileId = useLastCreatedProfileId()
-  const newTopicTarget = useMemo(
-    () => resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId),
-    [conversations, profiles, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
-  )
-  const hasNewTopic = newTopicTarget.kind === 'agent'
+  const hasNewTopic = useMemo(() => {
+    const enabled = collectEnabledPluginIds(plugins)
+    return profiles.some(p => isHumanSelectableProfile(p, enabled))
+  }, [profiles, plugins])
 
   const handleNewTopic = useCallback(() => {
     if (!hasNewTopic) return

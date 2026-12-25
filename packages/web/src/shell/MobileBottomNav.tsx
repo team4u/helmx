@@ -13,7 +13,6 @@ import {
   StatusLight,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useActiveModal,
@@ -22,7 +21,6 @@ import {
   useLocationTargets,
   usePlugins,
   useHelmxExternalStore,
-  useProfilesSlice,
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
@@ -31,8 +29,7 @@ import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
 import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
-import { startNewTopic } from './contextual-new-topic.js'
-import { resolveNewTopicTarget } from './shortcuts-model.js'
+import { defaultTopicProfile, startNewTopic } from './contextual-new-topic.js'
 import { resolveSidebarBadgeStatusTone, type SidebarViewItem } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
 import { useGlobalActivity } from './use-global-activity.js'
@@ -70,7 +67,6 @@ export function MobileBottomNav({
   const externalStore = useHelmxExternalStore()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
-  const { profiles } = useProfilesSlice()
   const { openTarget, openSpace, setActiveModal, toggleFocusMode } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
@@ -114,9 +110,7 @@ export function MobileBottomNav({
   // 新话题保持本次解析出的节点/目录，不静默顶掉那份草稿的待命标签；无可建会话角色时回落到会话列表。
   const handleNewClick = () => {
     setMenu(null)
-    const lastCreatedProfileId = externalStore ? getLastCreatedProfileId(externalStore.uiState) : undefined
-    const standby = resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId)
-    if (standby.kind === 'agent') {
+    if (externalStore && defaultTopicProfile(externalStore)) {
       void startNewTopic(externalStore)
       return
     }
