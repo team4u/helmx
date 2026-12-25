@@ -156,7 +156,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
         preview={showHome} project={project} directory={directory} refresh={retry} revision={revision}
         selectedId={selectedId} select={id => id ? dialog.openItem(`conversation-${id}`, { tab }) : closeDialog()} />}
       {project && showHome && <>
-        <ProjectResults projectId={project.id} jump={openLink} />
+        <ProjectResults projectId={project.id} jump={openLink} dialog={dialog} />
         <ProjectArtifacts compact projectId={project.id} />
       </>}
     </Stack>

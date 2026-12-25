@@ -47,7 +47,7 @@
 
 `builtin:collaboration.dispatches` 默认按委托创建时间倒序返回完整回报历史。传入 `orderBy: "resultAt"` 后，`reports` 只含该委托的最终 `result`，按这条回报的 `createdAt` 降序排列，同一时间按 `dispatchId` 升序排列。未送达的结果也保留。`scope`、`dispatchId`、`sourceConversationId` 和 `targetConversationId` 同时生效。查询会先核验目标会话仍存在且属于委托原有范围，再计算 `total` 并应用 `offset` 和 `limit`。移到其他项目后，原项目和新项目都不会展示这条历史结果。跨项目委托没有共享范围，仅能在项目结果页之外查询。
 
-Projects 在首页和工作台复用 `builtin:collaboration/results` 插槽，传入 `scope`、`directoryDoc`、`compact` 和导航回调 `jump(target)`。插槽订阅项目目录和协作 `revision`，切换项目时清除选中项和页码。
+Projects 在首页和工作台复用 `builtin:collaboration/results` 插槽，传入 `scope`、`directoryDoc`、`compact` 和导航回调 `jump(target)`。首页通过 `route` 将回报弹窗交给项目页面的 `dialog` 参数管理。插槽订阅项目目录和协作 `revision`，切换项目时清除选中项和页码。
 
 ## CLI 示例
 

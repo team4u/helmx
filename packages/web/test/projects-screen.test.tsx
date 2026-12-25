@@ -106,7 +106,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
     revision: 1, groups: [{ id: 'alpha', label: 'Alpha', mainConversationId: initial.mainConversationId }, { id: 'other', label: 'Other' }],
     byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' },
   }
-  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[] }
+  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[], results: [] as object[] }
   let libraryVaults = vaults
   let sources = { vaults: vaults.slice(1) }
   let hostNodes = nodes
@@ -131,7 +131,8 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
         case 'close_dispatch': return { closed: true }
-        case 'dispatches': return args.targetConversationId === 4
+        case 'dispatches': return args.orderBy === 'resultAt' ? { total: state.results.length, dispatches: state.results }
+          : args.targetConversationId === 4
           ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', scope: { pluginId, id: 'alpha' }, sourceConversationId: 1, targetConversationId: 4, reports: [] }] }
           : { total: 0, dispatches: [] }
         case 'artifacts': return { total: 0, items: [] }
@@ -1260,5 +1261,30 @@ test('the split home offers only the verified main and follows replacements with
     assert.doesNotMatch(container.textContent!, /继续主会话/)
     assert.deepEqual(h.logs.splitScreens, ['conversation:1', 'conversation:2'])
     assert.deepEqual(h.logs.screens, [])
+  }, home)
+})
+
+test('project results follow the home dialog route and leave the topic draft mounted across back, deep link and source jumps', async () => {
+  const h = setup()
+  const dispatchId = 'abc1'.repeat(8)
+  h.state.results = [{ dispatchId, scope: { pluginId, id: 'alpha' }, targetConversationId: 2, text: 'Run unit tests',
+    reports: [{ kind: 'result', summary: 'Tests passed', entryId: 17, createdAt: 90, delivery: 'delivered', recipientConversationId: 1 }] }]
+  const route = { ...home, dialog: `results-2-${dispatchId}` }
+  await h.withMount(<SplitProjects />, async ({ container, setParams }) => {
+    const editor = mustQuery(container, '[data-group-composer]')
+    await click(/Tests passed/, container)
+    assert.deepEqual(h.logs.paramUpdates.at(-1), { patch: { tab: 'home', dialog: route.dialog }, push: true })
+    assert.match(dialog().textContent!, /Run unit tests/)
+    await setParams(home)
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    await setParams(route)
+    await click('View source', dialog())
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=17'])
+    assert.deepEqual(h.logs.paramUpdates.at(-1)?.patch, { tab: 'home', dialog: undefined })
+    await click('View all', container)
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.dialog, 'results-all')
+    await setParams(home)
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.ok(container.querySelector('[data-group-composer]') === editor)
   }, home)
 })

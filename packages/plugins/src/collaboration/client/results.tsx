@@ -6,11 +6,20 @@ import type { DispatchList } from '../dispatch-actions.ts'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, useText } from './model.ts'
 
-type Props = { scope: DraftScope; directoryDoc: string; compact: boolean; jump: (target: string) => void }
+type Props = {
+  scope: DraftScope; directoryDoc: string; compact: boolean; jump: (target: string) => void
+  route?: { item?: string; open: (item: string) => void; close: () => void }
+}
 type Directory = { revision: number; byConversation: Record<string, string> }
 type Request = DispatchList['dispatches'][number]
 type Selection = Pick<Request, 'dispatchId' | 'targetConversationId'>
-type View = { offset?: number; selected?: Selection }
+type View = Selection | 'all'
+
+function readView(item?: string): View | undefined {
+  if (item === 'all') return item
+  const match = item?.match(/^([1-9]\d*)-([a-f0-9]{32})$/)
+  if (match && Number.isSafeInteger(Number(match[1]))) return { targetConversationId: Number(match[1]), dispatchId: match[2]! }
+}
 const pageSize = 10
 
 function ResultsError({ query, compact }: { query: { error?: string; retry: () => void }; compact: boolean }) {
@@ -19,38 +28,42 @@ function ResultsError({ query, compact }: { query: { error?: string; retry: () =
     {t('Retry recent results', '重试加载最近回报')}</Button> : <PluginQueryState query={query} />
 }
 
-export function RecentResults({ scope, directoryDoc, compact, jump }: Props) {
+export function RecentResults({ scope, directoryDoc, compact, jump, route }: Props) {
   const directory = usePluginDocState<Directory>(directoryDoc, scope.pluginId)
   const changes = usePluginDocState<{ revision: number }>('revision')
   const problem = directory.status !== 'ready' ? directory : changes.status !== 'ready' ? changes : undefined
   if (problem?.error) return <ResultsError query={problem} compact={compact} />
   if (problem || !directory.data || !changes.data) return null
-  return <Results key={JSON.stringify([scope.pluginId, scope.id, directoryDoc])} scope={scope} compact={compact} jump={jump}
+  return <Results key={JSON.stringify([scope.pluginId, scope.id, directoryDoc])} scope={scope} compact={compact} jump={jump} route={route}
     members={directory.data.byConversation} revision={`${directory.data.revision}/${changes.data.revision}`} />
 }
 
-function Results({ scope, compact, jump, members, revision }: Omit<Props, 'directoryDoc'> & {
+function Results({ scope, compact, jump, route, members, revision }: Omit<Props, 'directoryDoc'> & {
   members: Directory['byConversation']; revision: string
 }) {
   const t = useText()
   const title = t('Recent results', '最近回报')
-  const [view, setView] = useState<View>()
+  const [localView, setLocalView] = useState<View>()
+  const view = route ? readView(route.item) : localView
+  const setView = (next: View) => {
+    if (route) route.open(next === 'all' ? next : `${next.targetConversationId}-${next.dispatchId}`)
+    else setLocalView(next)
+  }
+  const close = route ? route.close : () => setLocalView(undefined)
   const preview = usePluginQuery<DispatchList>('dispatches', { scope, orderBy: 'resultAt', limit: compact ? 1 : 3 }, { revision })
-  const removed = view?.selected && members[view.selected.targetConversationId] !== scope.id
+  const removed = view && view !== 'all' && members[view.targetConversationId] !== scope.id
   const total = preview.data?.total
-  useEffect(() => {
-    if (removed || total === 0 || preview.error) setView(undefined)
-  }, [removed, total, preview.error])
+  const dismiss = !!view && (removed || total === 0 || !!preview.error)
+  useEffect(() => { if (dismiss) close() }, [dismiss, close])
   if (preview.error) return <ResultsError query={preview} compact={compact} />
   if (!preview.data || !total) return null
   const visible = (task: Request) => task.scope?.pluginId === scope.pluginId && task.scope.id === scope.id
     && members[task.targetConversationId] === scope.id && task.reports.at(-1)?.kind === 'result'
-  const open = () => setView({ offset: 0 })
-  const close = () => setView(undefined)
+  const open = () => setView('all')
   return <>
     {preview.data.dispatches.every(visible) && (compact ? <Button variant="ghost" size="sm" className="tabular-nums" onClick={open}>{title} {total}</Button>
       : <ScreenSection title={title} count={total} rule titleExtra={<Button variant="inline" size="sm" onClick={open}>{t('View all', '查看全部')}</Button>}>
-        <ResultRows data={preview.data} select={selected => setView({ selected })} />
+        <ResultRows data={preview.data} select={setView} />
       </ScreenSection>)}
     {view && !removed && <ResultsDialog scope={scope} revision={revision} visible={visible} view={view} setView={setView}
       close={close} jump={target => { close(); jump(target) }} />}
@@ -80,27 +93,28 @@ function ResultsDialog({ scope, revision, visible, view, setView, close, jump }:
   setView: (view: View) => void; close: () => void; jump: Props['jump']
 }) {
   const t = useText()
-  const { selected, offset = 0 } = view
+  const [offset, setOffset] = useState(0)
+  const selected = view === 'all' ? undefined : view
   // Read by ID so a new report cannot replace the result being read on a moving page.
   const query = usePluginQuery<DispatchList>('dispatches', {
     scope, orderBy: 'resultAt', ...(selected ? { ...selected, limit: 1 } : { offset, limit: pageSize }),
   }, { revision })
   const { data } = query
   useEffect(() => {
-    if (!selected && offset && data && offset >= data.total) setView({ offset: 0 })
-  }, [selected, offset, data, setView])
+    if (!selected && offset && data && offset >= data.total) setOffset(0)
+  }, [selected, offset, data])
   const task = selected && data?.dispatches.find(d => d.dispatchId === selected.dispatchId && d.targetConversationId === selected.targetConversationId && visible(d))
   return <ModalDialog open fullscreenOnMobile dockable title={selected ? t('Report', '工作回报') : t('Recent results', '最近回报')}
     onClose={close} meta={task && <MonoId value={`#${task.targetConversationId}`} />}>
     <Stack gap="md">
-      {selected && view.offset !== undefined && <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => setView({ offset })}>
+      {selected && <Button size="sm" variant="ghost" icon="arrow-left" onClick={() => setView('all')}>
         {t('Back to results', '返回回报列表')}</Button>}
       <PluginQueryState query={query} />
       {task && <ResultDetail key={task.dispatchId} task={task} jump={jump} />}
       {data && selected && !task && <EmptyState compact title={t('Result unavailable', '回报已不可用')} />}
       {data && !selected && data.dispatches.every(visible) && <>
-        <ResultRows data={data} select={selected => setView({ offset, selected })} />
-        <DispatchPager offset={offset} limit={pageSize} more={offset + pageSize < data.total} setOffset={offset => setView({ offset })} />
+        <ResultRows data={data} select={setView} />
+        <DispatchPager offset={offset} limit={pageSize} more={offset + pageSize < data.total} setOffset={setOffset} />
       </>}
     </Stack>
   </ModalDialog>

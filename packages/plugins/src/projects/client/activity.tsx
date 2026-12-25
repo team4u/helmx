@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PluginQueryState, PluginSlot, questionLabel, usePlugins, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { PluginQueryState, PluginSlot, questionLabel, usePlugins, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator, type UseScreenDialogResult } from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
@@ -8,11 +8,16 @@ import {
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
 import { projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
 
-export function ProjectResults({ projectId, compact = false, jump }: {
-  projectId: string; compact?: boolean; jump: (target: string) => void
+export function ProjectResults({ projectId, dialog, jump }: {
+  projectId: string; dialog?: UseScreenDialogResult; jump: (target: string) => void
 }) {
+  const route = dialog && {
+    item: dialog.itemId?.startsWith('results-') ? dialog.itemId.slice('results-'.length) : undefined,
+    open: (item: string) => dialog.openItem(`results-${item}`, { tab: 'home' }),
+    close: () => dialog.close({ tab: 'home' }),
+  }
   return <PluginSlot name="builtin:collaboration/results" slotProps={{
-    scope: { pluginId: 'builtin:projects', id: projectId }, directoryDoc: 'directory', compact, jump,
+    scope: { pluginId: 'builtin:projects', id: projectId }, directoryDoc: 'directory', compact: !dialog, jump, route,
   }} />
 }
 

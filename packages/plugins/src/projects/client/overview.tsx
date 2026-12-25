@@ -97,7 +97,7 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
               {t('Running', '进行中')} <span className="tabular-nums">{counts.running}</span>
             </Button>
           </>}</GroupActivity>
-          <ProjectResults compact projectId={project.id} jump={openConversation} />
+          <ProjectResults projectId={project.id} jump={openConversation} />
         </Stack>
         <ProjectQuickResources project={project} onNavigate={onNavigate} />
       </>}

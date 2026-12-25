@@ -65,13 +65,13 @@ flowchart LR
 
 ### 4. 跨插件与预览只读插槽（零静态依赖）
 
-本插件共注册四个纯只读 UI 插槽：
+本插件注册五个只读 UI 插槽。
 
-- 向协同兄弟插件贡献三个工作树检视按钮，全部统一调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
+- 向 Workflow 和 Swarm 提供三个工作树检视按钮，调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
   - `builtin:workflow/worktree-inspect`（工作台任务详情条）
-  - `builtin:collaboration/result-changes`（回报详情按委托登记核对关联工作树，打开时查看当前改动）
   - `builtin:workflow/worktree-trace-inspect`（时间线子代理轨迹行图标按钮）
   - `builtin:swarm/worktree-actions`（成员行、保留待合入分支行与看板 `worktreeSnapshot` 图标按钮）
+- `builtin:collaboration/result-changes` 在回报详情按委托登记核对关联工作树，通过所属页面的导航打开 `screen:builtin:changes/inspector?wt=...` 查看当前改动。
 - 向宿主文件预览工具栏（`builtin:preview/toolbar`，`PreviewFileDiffSlot`）贡献「查看改动」按钮：仅当预览的工作区文件按 `repoRoot` 路径对齐后确实存在于当前未提交改动列表时才渲染，点击直达工作台「改动」页签并选中该文件（非 Git 仓、仓外文件、干净文件与产物均不渲染）。
 
 ## 动作、工具与 CLI 速查
