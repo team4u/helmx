@@ -68,6 +68,8 @@
 .screen-section-content:not([hidden]) { display: flex; flex-direction: column; gap: inherit; }
 .screen-section-title { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .screen-section-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.screen-section-title > .screen-subtitle,
+.screen-section-head > .screen-subtitle { display: inline-flex; align-items: center; }
 .screen-section-toggle {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
   padding: 3px 8px 3px 4px; border: none; border-radius: var(--radius-sm); background: transparent;
