@@ -18,29 +18,11 @@ import {
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
   type FileCasResult,
-  type ScopedFsBinaryStreamResult,
-  type ScopedFsCreateDirOptions,
-  type ScopedFsCreateExclusiveOptions,
-  type ScopedFsDirEntry,
-  type ScopedFsEditTextOptions,
-  type ScopedFsEditTextResult,
-  type ScopedFsOpenBinaryStreamOptions,
-  type ScopedFsReadTextOptions,
-  type ScopedFsReadTextResult,
-  type ScopedFsReadTextTailOptions,
-  type ScopedFsReadTextTailResult,
   type ScopedFsRemoveDirOptions,
-  type ScopedFsRemoveFileOptions,
-  type ScopedFsRenameDirOptions,
-  type ScopedFsRenameFileOptions,
-  type ScopedFsRenameFileResult,
-  type ScopedFsStat,
   type ScopedFsTarget,
-  type ScopedFsTextEdit,
   type ScopedFsUpdateTextCasOptions,
   type ScopedFsUpdateTextResult,
   type ScopedFsUpdateTextSnapshot,
-  type ScopedFsWriteBinaryOptions,
   type ScopedFsWriteResult,
   type ScopedFsWriteTextCasOptions,
   type ScopedNodeFs,
@@ -82,16 +64,7 @@ export interface ScopedFsHostDeps {
   withTargetLock: TargetLockFn
 }
 
-const sha256Digest = (data: string | Uint8Array): string =>
-  typeof data === 'string'
-    ? createHash('sha256').update(data, 'utf8').digest('hex')
-    : createHash('sha256').update(data).digest('hex')
-
-const copyToDedicatedBytes = (bytes: Uint8Array): Uint8Array => {
-  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength))
-  copy.set(bytes)
-  return copy
-}
+const sha256Digest = (data: string | Uint8Array): string => createHash('sha256').update(data).digest('hex')
 
 const toContext = (signal?: AbortSignal): Context =>
   signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
@@ -232,6 +205,11 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     throw new HelmxError('validation_error', 'scopedFs requires a non-empty rootPath without NUL bytes', 400, { nodeId })
   }
 
+  const unwrap = <T>(result: Result<T, FileError>, path: string): T => {
+    if (!result.ok) throw mapFsError(result.error, nodeId, path)
+    return result.value
+  }
+
   const assertOnline = (signal?: AbortSignal): void => {
     if (signal?.aborted) throw new HelmxError('aborted', 'filesystem operation cancelled', 499, { nodeId })
     if (nodeId !== 'local' && !deps.isOnline(nodeId)) throw new HelmxError('node_offline', `node ${nodeId} is offline`, 409, { nodeId })
@@ -247,17 +225,12 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     const env = deps.envFor(nodeId, normRoot || '/')
     let targetRoot = normRoot
     if (targetRoot === '~' || targetRoot.startsWith('~/') || targetRoot.startsWith('~\\')) {
-      const absRes = await env.absolutePath(targetRoot, ctx)
-      if (!absRes.ok) throw mapFsError(absRes.error, nodeId, rootPath)
-      targetRoot = absRes.value
+      targetRoot = unwrap(await env.absolutePath(targetRoot, ctx), rootPath)
     }
-    const canonRes = await env.canonicalPath(targetRoot, ctx)
-    if (!canonRes.ok) throw mapFsError(canonRes.error, nodeId, rootPath)
-    const effectiveShape = resolveTargetShape(deps.nodePlatformOf(nodeId), canonRes.value)
-    const canonRoot = stripNonRootTrailingSep(pathRulesForShape(effectiveShape).normalize(canonRes.value), effectiveShape)
-    const infoRes = await env.fileInfo(canonRoot, ctx)
-    if (!infoRes.ok) throw mapFsError(infoRes.error, nodeId, rootPath)
-    if (infoRes.value.kind !== 'directory') {
+    const canonical = unwrap(await env.canonicalPath(targetRoot, ctx), rootPath)
+    const effectiveShape = resolveTargetShape(deps.nodePlatformOf(nodeId), canonical)
+    const canonRoot = stripNonRootTrailingSep(pathRulesForShape(effectiveShape).normalize(canonical), effectiveShape)
+    if (unwrap(await env.fileInfo(canonRoot, ctx), rootPath).kind !== 'directory') {
       throw new HelmxError('not_a_directory', `scoped root is not a directory on node ${nodeId}: ${rootPath}`, 400, { nodeId, rootPath })
     }
     return { canonRoot, shape: effectiveShape, env, ctx }
@@ -307,13 +280,12 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
 
   const assertExpectedSha256 = (normRel: string, expectedSha256: string | undefined, actualSha256: string): void => {
     if (expectedSha256 !== undefined && actualSha256 !== expectedSha256) {
-      throw new HelmxError('conflict', `CAS mismatch for '${normRel}': file was modified concurrently`, 409, { nodeId, path: normRel, expectedSha256, actualSha256 })
+      throw createWriteConflict(normRel, expectedSha256, 'file was modified concurrently', actualSha256)
     }
   }
 
   const commitFileWrite = async (r: ResolvedRoot, absPath: string, normRel: string, data: string | Uint8Array, size: number): Promise<ScopedFsWriteResult> => {
-    const writeRes = await r.env.writeFile(absPath, data, r.ctx)
-    if (!writeRes.ok) throw mapFsError(writeRes.error, nodeId, normRel)
+    unwrap(await r.env.writeFile(absPath, data, r.ctx), normRel)
     return readWriteResult(r, absPath, data, size)
   }
 
@@ -330,10 +302,9 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     if (r.env.writeFileCas === undefined) {
       throw new HelmxError('not_supported', 'execution environment does not support conditional file writes', 501, { nodeId, path: normRel })
     }
-    const written = await r.env.writeFileCas(path, content, expectedSha256, r.ctx)
-    if (!written.ok) throw mapFsError(written.error, nodeId, normRel)
-    if (!written.value.written) {
-      const { actualSha256 } = written.value
+    const written = unwrap(await r.env.writeFileCas(path, content, expectedSha256, r.ctx), normRel)
+    if (!written.written) {
+      const { actualSha256 } = written
       const reason = actualSha256 === null ? 'file disappeared before write' : 'file was modified concurrently'
       throw createWriteConflict(normRel, expectedSha256, reason, actualSha256)
     }
@@ -347,9 +318,8 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
   ): Promise<{ absPath: string; canonPath: string; info: FileInfo }> => {
     if (relPath === '') {
       if (!opts.allowRoot) throw new HelmxError('validation_error', 'relative path must not be empty', 400, { nodeId })
-      const rootInfo = await r.env.fileInfo(r.canonRoot, r.ctx)
-      if (!rootInfo.ok) throw mapFsError(rootInfo.error, nodeId, relPath)
-      return { absPath: r.canonRoot, canonPath: r.canonRoot, info: rootInfo.value }
+      const info = unwrap(await r.env.fileInfo(r.canonRoot, r.ctx), relPath)
+      return { absPath: r.canonRoot, canonPath: r.canonRoot, info }
     }
     const segments = relPath.split('/')
     const rules = pathRulesForShape(r.shape)
@@ -357,13 +327,12 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     for (let i = 0; i < segments.length; i += 1) {
       const isLeaf = i === segments.length - 1
       cursor = stripNonRootTrailingSep(rules.join(cursor, segments[i]!), r.shape)
-      const infoRes = await r.env.fileInfo(cursor, r.ctx)
-      if (!infoRes.ok) throw mapFsError(infoRes.error, nodeId, relPath)
-      if (infoRes.value.kind === 'symlink') {
+      const info = unwrap(await r.env.fileInfo(cursor, r.ctx), relPath)
+      if (info.kind === 'symlink') {
         if (isLeaf && opts.rejectSymlinkLeaf) throw pathEscapeError(nodeId, relPath, `symbolic link leaf rejected for '${relPath}'`)
         await assertCanonicalContained(r, cursor, relPath)
       }
-      if (isLeaf) return { absPath: cursor, canonPath: await assertCanonicalContained(r, cursor, relPath), info: infoRes.value }
+      if (isLeaf) return { absPath: cursor, canonPath: await assertCanonicalContained(r, cursor, relPath), info }
     }
     throw new HelmxError('validation_error', 'invalid relative path', 400, { nodeId, path: relPath })
   }
@@ -417,36 +386,37 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     return { absPath, existingInfo: leafInfo.value }
   }
 
+  const resolveForRead = async (r: ResolvedRoot, relPath: string, allowRoot = false) => {
+    const { absPath, canonPath, info } = await resolveExistingContained(r, relPath, { allowRoot })
+    const meta = info.kind === 'symlink' ? unwrap(await r.env.fileInfo(canonPath, r.ctx), relPath) : info
+    return { absPath, canonicalPath: canonPath, meta }
+  }
+
   const readExistingText = async (r: ResolvedRoot, normRel: string, maxBytes?: number, requireExactUtf8 = false) => {
-    const resolved = await resolveExistingContained(r, normRel)
-    let fileMeta = resolved.info
-    if (fileMeta.kind === 'symlink') {
-      const targetInfo = await r.env.fileInfo(resolved.canonPath, r.ctx)
-      if (!targetInfo.ok) throw mapFsError(targetInfo.error, nodeId, normRel)
-      fileMeta = targetInfo.value
-    }
+    const { absPath, canonicalPath, meta: fileMeta } = await resolveForRead(r, normRel)
     if (fileMeta.kind === 'directory') {
       throw new HelmxError('is_directory', `path is a directory on node ${nodeId}: ${normRel}`, 400, { nodeId, path: normRel })
     }
     assertWithinMaxBytes(fileMeta.size, normRel, maxBytes)
+    const snapshot = (data: string | Uint8Array, size: number, content: string) => ({
+      absPath, canonicalPath, content, size, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(data),
+    })
     if (typeof r.env.readBinaryFile === 'function') {
-      const binRes = await r.env.readBinaryFile(resolved.canonPath, r.ctx)
-      if (!binRes.ok) throw mapFsError(binRes.error, nodeId, normRel)
-      assertWithinMaxBytes(binRes.value.byteLength, normRel, maxBytes)
+      const bytes = unwrap(await r.env.readBinaryFile(canonicalPath, r.ctx), normRel)
+      assertWithinMaxBytes(bytes.byteLength, normRel, maxBytes)
       let content: string
       try {
-        content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(binRes.value)
+        content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       } catch {
         throw new HelmxError('invalid_utf8', `file '${normRel}' on node ${nodeId} contains invalid UTF-8 bytes`, 400, { nodeId, path: normRel })
       }
-      return { absPath: resolved.absPath, canonicalPath: resolved.canonPath, content, size: binRes.value.byteLength, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(binRes.value) }
+      return snapshot(bytes, bytes.byteLength, content)
     }
     if (requireExactUtf8) throw new HelmxError('not_supported', 'Versioned editing requires a byte-exact UTF-8 snapshot', 501, { nodeId, path: normRel })
-    const textRes = await r.env.readTextFile(resolved.canonPath, r.ctx)
-    if (!textRes.ok) throw mapFsError(textRes.error, nodeId, normRel)
-    const size = Buffer.byteLength(textRes.value, 'utf8')
+    const content = unwrap(await r.env.readTextFile(canonicalPath, r.ctx), normRel)
+    const size = Buffer.byteLength(content)
     assertWithinMaxBytes(size, normRel, maxBytes)
-    return { absPath: resolved.absPath, canonicalPath: resolved.canonPath, content: textRes.value, size, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(textRes.value) }
+    return snapshot(content, size, content)
   }
 
   /** Shared noFollow open + regular-file verification used by `readTextTail` and `openBinaryStream`. */
@@ -472,18 +442,17 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     }
     const reader = opened.value
     try {
-      const infoRes = await reader.info(r.ctx)
-      if (!infoRes.ok) throw mapFsError(infoRes.error, nodeId, normRel)
-      if (infoRes.value.kind !== 'file') {
+      const info = unwrap(await reader.info(r.ctx), normRel)
+      if (info.kind !== 'file') {
         throw new HelmxError(
-          infoRes.value.kind === 'directory' ? 'is_directory' : 'validation_error',
+          info.kind === 'directory' ? 'is_directory' : 'validation_error',
           `path is not a regular file on node ${nodeId}: ${normRel}`,
           400,
           { nodeId, path: normRel },
         )
       }
-      if (maxBytes !== undefined) assertWithinMaxBytes(infoRes.value.size, normRel, maxBytes)
-      return { reader, info: infoRes.value }
+      assertWithinMaxBytes(info.size, normRel, maxBytes)
+      return { reader, info }
     } catch (error) {
       await reader.close(BACKGROUND_CONTEXT).catch(() => undefined)
       throw error
@@ -551,11 +520,31 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     })
   }
 
+  const listEntries = async (r: ResolvedRoot, absPath: string, relPath: string) =>
+    unwrap(await r.env.listDir(absPath, r.ctx), relPath).filter((e) => e.name && e.name !== '.' && e.name !== '..')
+
+  const remove = async (relPath: string, opts: ScopedFsRemoveDirOptions | undefined, directory: boolean) =>
+    withScopedTarget(relPath, { signal: opts?.signal, lock: true }, async (r) => {
+      const path = r.normRel
+      const { absPath, info } = await resolveExistingContained(r, path, { rejectSymlinkLeaf: opts?.rejectSymlink !== false })
+      if (directory && info.kind !== 'directory') {
+        throw new HelmxError('not_a_directory', `cannot removeDir on non-directory '${path}'`, 400, { nodeId, path })
+      }
+      if (!directory && info.kind === 'directory') {
+        throw new HelmxError('is_directory', `cannot removeFile on directory '${path}'`, 400, { nodeId, path })
+      }
+      if (directory && opts?.recursive !== true) {
+        const entryCount = (await listEntries(r, absPath, path)).length
+        if (entryCount) throw new HelmxError('directory_not_empty', `directory is not empty on node ${nodeId}: ${path}`, 409, { nodeId, path, entryCount })
+      }
+      unwrap(await r.env.remove(absPath, { recursive: directory, force: false }, r.ctx), path)
+    })
+
   return {
     nodeId,
     rootPath,
 
-    async canonicalRoot(signal?: AbortSignal): Promise<string> {
+    async canonicalRoot(signal) {
       return (await resolveRoot(signal)).canonRoot
     },
 
@@ -576,7 +565,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       return watchScopedTarget(deps.envFor(nodeId, r.canonRoot), r.canonRoot, r.shape, resolved.canonPath, { path: rel, recursive, exclude }, onChange, signal)
     },
 
-    async stat(relPath: string, signal?: AbortSignal): Promise<ScopedFsStat> {
+    async stat(relPath, signal) {
       return withScopedTarget(relPath, { signal, allowEmpty: true }, async (r) => {
         const resolved = await resolveExistingContained(r, r.normRel, { allowRoot: true })
         let info = resolved.info
@@ -589,7 +578,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       })
     },
 
-    async readText(relPath: string, opts?: ScopedFsReadTextOptions): Promise<ScopedFsReadTextResult> {
+    async readText(relPath, opts) {
       assertValidMaxBytes(opts?.maxBytes, nodeId)
       return withScopedTarget(relPath, { signal: opts?.signal }, async (r) => {
         const { absPath: _, ...snapshot } = await readExistingText(r, r.normRel, opts?.maxBytes, opts?.requireExactUtf8)
@@ -597,7 +586,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       })
     },
 
-    async readTextTail(relPath: string, opts?: ScopedFsReadTextTailOptions): Promise<ScopedFsReadTextTailResult> {
+    async readTextTail(relPath, opts) {
       assertValidMaxBytes(opts?.maxBytes, nodeId)
       const budget = Math.min(MAX_TEXT_TAIL_BYTES, opts?.maxBytes ?? DEFAULT_TEXT_TAIL_MAX_BYTES)
       return withScopedTarget(relPath, { signal: opts?.signal }, async (r) => {
@@ -605,16 +594,13 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
         try {
           if (info.size === 0 || budget === 0) return { content: '', size: info.size, mtimeMs: info.mtimeMs, truncated: info.size > 0 }
           const startOffset = Math.max(0, info.size - budget)
-          const targetBytes = info.size - startOffset
           const chunks: Uint8Array[] = []
-          for (let offset = startOffset, collected = 0; collected < targetBytes; ) {
+          for (let offset = startOffset; offset < info.size; ) {
             assertOnline(opts?.signal)
-            const readRes = await reader.read(offset, targetBytes - collected, r.ctx)
-            if (!readRes.ok) throw mapFsError(readRes.error, nodeId, r.normRel)
-            if (readRes.value.byteLength === 0) break
-            chunks.push(readRes.value)
-            offset += readRes.value.byteLength
-            collected += readRes.value.byteLength
+            const chunk = unwrap(await reader.read(offset, info.size - offset, r.ctx), r.normRel)
+            if (chunk.byteLength === 0) break
+            chunks.push(chunk)
+            offset += chunk.byteLength
           }
           const merged = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
           const trimmed = startOffset > 0 ? skipLeadingUtf8Continuation(merged) : merged
@@ -628,13 +614,13 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
 
     writeTextCas: (relPath, content, opts) => writeText(relPath, content, opts),
 
-    async updateTextCas(relPath: string, updater: (snapshot: ScopedFsUpdateTextSnapshot) => string | Promise<string>, opts?: ScopedFsUpdateTextCasOptions): Promise<ScopedFsUpdateTextResult> {
+    async updateTextCas(relPath, updater, opts) {
       const normRel = normalizeScopedRelPath(relPath)
       if (typeof updater !== 'function') throw new HelmxError('validation_error', 'updater must be a function', 400, { nodeId, path: normRel })
       return updateExistingTextLocked(normRel, updater, opts)
     },
 
-    async editText(relPath: string, edits: readonly ScopedFsTextEdit[], opts?: ScopedFsEditTextOptions): Promise<ScopedFsEditTextResult> {
+    async editText(relPath, edits, opts) {
       const normRel = normalizeScopedRelPath(relPath)
       if (!Array.isArray(edits) || edits.length === 0) {
         throw new HelmxError('validation_error', 'edits must be a non-empty array of replacements', 400, { nodeId, path: normRel })
@@ -665,9 +651,9 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       return { ...updated, ...edit! }
     },
 
-    createExclusive: (relPath: string, content: string, opts?: ScopedFsCreateExclusiveOptions) => writeText(relPath, content, opts, true),
+    createExclusive: (relPath, content, opts) => writeText(relPath, content, opts, true),
 
-    async writeBinary(relPath: string, bytes: Uint8Array, opts?: ScopedFsWriteBinaryOptions): Promise<ScopedFsWriteResult> {
+    async writeBinary(relPath, bytes, opts) {
       const normRel = normalizeScopedRelPath(relPath)
       if (!(bytes instanceof Uint8Array)) throw new HelmxError('validation_error', 'bytes must be a Uint8Array', 400, { nodeId, path: normRel })
       assertValidMaxBytes(opts?.maxBytes, nodeId)
@@ -678,7 +664,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       })
     },
 
-    async openBinaryStream(relPath: string, opts?: ScopedFsOpenBinaryStreamOptions): Promise<ScopedFsBinaryStreamResult> {
+    async openBinaryStream(relPath, opts) {
       assertValidMaxBytes(opts?.maxBytes, nodeId)
       const rawChunk = opts?.chunkBytes ?? DEFAULT_BINARY_STREAM_CHUNK_BYTES
       if (typeof rawChunk !== 'number' || !Number.isSafeInteger(rawChunk) || rawChunk < 1) {
@@ -695,43 +681,37 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
         }
         try {
           const headLen = info.size > 0 ? Math.min(info.size, Math.min(HEAD_SNIFF_BYTES, chunkBytes)) : 0
-          let headBytes: Uint8Array = new Uint8Array(0)
-          if (headLen > 0) {
-            const headRes = await reader.read(0, headLen, r.ctx)
-            if (!headRes.ok) throw mapFsError(headRes.error, nodeId, r.normRel)
-            headBytes = copyToDedicatedBytes(headRes.value)
-          }
+          const headBytes = headLen > 0
+            ? new Uint8Array(unwrap(await reader.read(0, headLen, r.ctx), r.normRel))
+            : new Uint8Array(0)
           const sniffed = sniffBinaryMime(headBytes, r.normRel.slice(r.normRel.lastIndexOf('/') + 1))
-          let headEmitted = false
-          let offset = headBytes.byteLength
-          let totalStreamed = 0
-          const assertBudget = () => {
-            if (opts?.maxBytes !== undefined && totalStreamed > opts.maxBytes) {
-              throw new HelmxError('payload_too_large', `file '${r.normRel}' exceeded maxBytes limit (${opts.maxBytes} bytes)`, 413, { nodeId, path: r.normRel, maxBytes: opts.maxBytes })
-            }
+          let offset = 0
+          const assertActive = () => {
+            if (opts?.signal?.aborted) throw new HelmxError('aborted', 'binary stream cancelled', 499, { nodeId, path: r.normRel })
           }
           const stream = new ReadableStream<Uint8Array>({
             async pull(controller) {
               try {
-                if (opts?.signal?.aborted) throw new HelmxError('aborted', 'binary stream cancelled', 499, { nodeId, path: r.normRel })
-                if (!headEmitted) {
-                  headEmitted = true
-                  if (headBytes.byteLength === 0) { await close(); controller.close(); return }
-                  totalStreamed += headBytes.byteLength
-                  assertBudget()
-                  controller.enqueue(copyToDedicatedBytes(headBytes))
-                  if (headBytes.byteLength < headLen || offset >= info.size) { await close(); controller.close() }
-                  return
+                assertActive()
+                const first = offset === 0
+                let chunk: Uint8Array = headBytes
+                if (!first) {
+                  assertOnline(opts?.signal)
+                  const read = await reader.read(offset, chunkBytes, r.ctx)
+                  assertActive()
+                  chunk = unwrap(read, r.normRel)
                 }
-                assertOnline(opts?.signal)
-                const readRes = await reader.read(offset, chunkBytes, r.ctx)
-                if (opts?.signal?.aborted) throw new HelmxError('aborted', 'binary stream cancelled', 499, { nodeId, path: r.normRel })
-                if (!readRes.ok) throw mapFsError(readRes.error, nodeId, r.normRel)
-                if (readRes.value.byteLength === 0) { await close(); controller.close(); return }
-                offset += readRes.value.byteLength
-                totalStreamed += readRes.value.byteLength
-                assertBudget()
-                controller.enqueue(copyToDedicatedBytes(readRes.value))
+                if (chunk.byteLength > 0) {
+                  offset += chunk.byteLength
+                  if (opts?.maxBytes !== undefined && offset > opts.maxBytes) {
+                    throw new HelmxError('payload_too_large', `file '${r.normRel}' exceeded maxBytes limit (${opts.maxBytes} bytes)`, 413, { nodeId, path: r.normRel, maxBytes: opts.maxBytes })
+                  }
+                  controller.enqueue(new Uint8Array(chunk))
+                }
+                if (!chunk.byteLength || (first && (offset < headLen || offset >= info.size))) {
+                  await close()
+                  controller.close()
+                }
               } catch (err) {
                 await close()
                 controller.error(err)
@@ -747,18 +727,9 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       })
     },
 
-    async removeFile(relPath: string, opts?: ScopedFsRemoveFileOptions): Promise<void> {
-      return withScopedTarget(relPath, { signal: opts?.signal, lock: true }, async (r) => {
-        const resolved = await resolveExistingContained(r, r.normRel, { rejectSymlinkLeaf: opts?.rejectSymlink !== false })
-        if (resolved.info.kind === 'directory') {
-          throw new HelmxError('is_directory', `cannot removeFile on directory '${r.normRel}'`, 400, { nodeId, path: r.normRel })
-        }
-        const res = await r.env.remove(resolved.absPath, { recursive: false, force: false }, r.ctx)
-        if (!res.ok) throw mapFsError(res.error, nodeId, r.normRel)
-      })
-    },
+    removeFile: (relPath, opts) => remove(relPath, opts, false),
 
-    async renameFile(fromRelPath: string, toRelPath: string, opts?: ScopedFsRenameFileOptions): Promise<ScopedFsRenameFileResult> {
+    async renameFile(fromRelPath, toRelPath, opts) {
       const normFrom = normalizeScopedRelPath(fromRelPath)
       const normTo = normalizeScopedRelPath(toRelPath)
       return withScopedTarget('', { signal: opts?.signal, allowEmpty: true, lock: true }, async (r) => {
@@ -771,14 +742,13 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
         if (dest.existingInfo !== undefined && opts?.overwrite !== true && normFrom.toLowerCase() !== normTo.toLowerCase()) {
           throw new HelmxError('already_exists', `file already exists on node ${nodeId}: ${normTo}`, 409, { nodeId, path: normTo })
         }
-        const renameRes = await r.env.renameFile(resolvedFrom.absPath, dest.absPath, r.ctx)
-        if (!renameRes.ok) throw mapFsError(renameRes.error, nodeId, normTo)
+        unwrap(await r.env.renameFile(resolvedFrom.absPath, dest.absPath, r.ctx), normTo)
         const afterInfo = await r.env.fileInfo(dest.absPath, r.ctx)
         return { size: afterInfo.ok ? afterInfo.value.size : resolvedFrom.info.size, mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now() }
       })
     },
 
-    async createDir(relPath: string, opts?: ScopedFsCreateDirOptions): Promise<void> {
+    async createDir(relPath, opts) {
       const recursive = opts?.recursive === true
       return withScopedTarget(relPath, { signal: opts?.signal, lock: true }, async (r) => {
         const absPath = await prepareParentDir(r, r.normRel, recursive)
@@ -789,13 +759,12 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
           throw new HelmxError('already_exists', `path already exists on node ${nodeId}: ${r.normRel}`, 409, { nodeId, path: r.normRel })
         }
         if (leafInfo.error.code !== 'not_found') throw mapFsError(leafInfo.error, nodeId, r.normRel)
-        const mkRes = await r.env.createDir(absPath, { recursive: false }, r.ctx)
-        if (!mkRes.ok) throw mapFsError(mkRes.error, nodeId, r.normRel)
+        unwrap(await r.env.createDir(absPath, { recursive: false }, r.ctx), r.normRel)
         await assertCanonicalContained(r, absPath, r.normRel, 'fs_error')
       })
     },
 
-    async renameDir(fromRelPath: string, toRelPath: string, opts?: ScopedFsRenameDirOptions): Promise<void> {
+    async renameDir(fromRelPath, toRelPath, opts) {
       const normFrom = normalizeScopedRelPath(fromRelPath)
       const normTo = normalizeScopedRelPath(toRelPath)
       const root = await resolveRoot(opts?.signal)
@@ -822,51 +791,24 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
         } else if (destInfo.error.code !== 'not_found') {
           throw mapFsError(destInfo.error, nodeId, normTo)
         }
-        const renameRes = await r.env.renameFile(resolvedFrom.absPath, destAbsPath, r.ctx)
-        if (!renameRes.ok) throw mapFsError(renameRes.error, nodeId, normTo)
+        unwrap(await r.env.renameFile(resolvedFrom.absPath, destAbsPath, r.ctx), normTo)
       })
     },
 
-    async removeDir(relPath: string, opts?: ScopedFsRemoveDirOptions): Promise<void> {
-      return withScopedTarget(relPath, { signal: opts?.signal, lock: true }, async (r) => {
-        const resolved = await resolveExistingContained(r, r.normRel, { rejectSymlinkLeaf: opts?.rejectSymlink !== false })
-        if (resolved.info.kind !== 'directory') {
-          throw new HelmxError('not_a_directory', `cannot removeDir on non-directory '${r.normRel}'`, 400, { nodeId, path: r.normRel })
-        }
-        if (opts?.recursive !== true) {
-          const listed = await r.env.listDir(resolved.absPath, r.ctx)
-          if (!listed.ok) throw mapFsError(listed.error, nodeId, r.normRel)
-          const nonDot = listed.value.filter((e) => e.name && e.name !== '.' && e.name !== '..')
-          if (nonDot.length > 0) {
-            throw new HelmxError('directory_not_empty', `directory is not empty on node ${nodeId}: ${r.normRel}`, 409, { nodeId, path: r.normRel, entryCount: nonDot.length })
-          }
-        }
-        const res = await r.env.remove(resolved.absPath, { recursive: true, force: false }, r.ctx)
-        if (!res.ok) throw mapFsError(res.error, nodeId, r.normRel)
-      })
-    },
+    removeDir: (relPath, opts) => remove(relPath, opts, true),
 
-    async listDir(relDirPath = '', signal?: AbortSignal): Promise<ScopedFsDirEntry[]> {
+    async listDir(relDirPath = '', signal) {
       return withScopedTarget(relDirPath, { signal, allowEmpty: true }, async (r) => {
-        const resolved = await resolveExistingContained(r, r.normRel, { allowRoot: true })
-        let dirKind = resolved.info.kind
-        if (dirKind === 'symlink') {
-          const targetInfo = await r.env.fileInfo(resolved.canonPath, r.ctx)
-          if (!targetInfo.ok) throw mapFsError(targetInfo.error, nodeId, r.normRel)
-          dirKind = targetInfo.value.kind
-        }
-        if (dirKind !== 'directory') {
+        const { absPath, meta } = await resolveForRead(r, r.normRel, true)
+        if (meta.kind !== 'directory') {
           throw new HelmxError('not_a_directory', `path is not a directory on node ${nodeId}: ${r.normRel}`, 400, { nodeId, path: r.normRel })
         }
-        const listed = await r.env.listDir(resolved.absPath, r.ctx)
-        if (!listed.ok) throw mapFsError(listed.error, nodeId, r.normRel)
-        return listed.value
-          .filter((e) => e.name && e.name !== '.' && e.name !== '..')
+        return (await listEntries(r, absPath, r.normRel))
           .map((e) => ({ name: e.name, relPath: r.normRel === '' ? e.name : `${r.normRel}/${e.name}`, path: e.path, kind: e.kind, size: e.size, mtimeMs: e.mtimeMs }))
       })
     },
 
-    async scanTree(opts?: EnvScanTreeOptions, signal?: AbortSignal): Promise<EnvScanTreeResult> {
+    async scanTree(opts, signal) {
       return deps.scanTree(nodeId, (await resolveRoot(signal)).canonRoot, opts, signal)
     },
   }

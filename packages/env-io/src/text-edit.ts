@@ -19,12 +19,10 @@
  * disjointness plus the identifier-boundary guard on `replaceAll`.
  */
 import type { ScopedFsTextEdit } from '@helmx/protocol'
+import { lineNumberAt, scanLineStarts } from './text-lines.js'
 import { diagnoseAmbiguousText, diagnoseMissingText } from './text-edit-diagnostics.js'
 
-type LineEnding = '\r\n' | '\n' | '\r'
-
 type Match = Extract<ScopedFsTextEdit, { readonly oldText: string }>
-type LineReplacement = Extract<Exclude<ScopedFsTextEdit, Match>, { readonly start: number }>
 export type TextEditOperation = ScopedFsTextEdit
 export type NormalizedTextEditOperation = Required<Match> | Exclude<TextEditOperation, Match>
 
@@ -151,42 +149,30 @@ const invalidEditArgs = (detail: string, editIndex?: number): { ok: false; error
   },
 })
 
-const mixingError = (label: string, editIndex: number | undefined, foreign: readonly string[], own: readonly string[]): TextEditError =>
-  invalidEditArgs(`${label}: {${foreign.join(', ')}} cannot be combined with {${own.join(', ')}}; use exactly one edit form: ${EDIT_FORMS}`, editIndex).error
-
-function checkFlagTypes(record: Record<string, unknown>, label: string, editIndex: number | undefined): TextEditError | undefined {
-  for (const flag of OP_FLAG_KEYS) {
-    if (record[flag] !== undefined && typeof record[flag] !== 'boolean') return invalidEditArgs(`${label}.${flag} must be a boolean`, editIndex).error
-  }
-  return undefined
-}
-
-const normalizedFlags = (record: Record<string, unknown>): { replaceAll: boolean; allowEmbeddedMatch: boolean } => ({
-  replaceAll: record['replaceAll'] === true,
-  allowEmbeddedMatch: record['allowEmbeddedMatch'] === true,
-})
-
 type NormalizedOperationResult = { ok: true; op: NormalizedTextEditOperation } | { ok: false; error: TextEditError }
 
 /** Validate one edit record and normalize it into exactly one of the four forms (`undefined` counts as absent). */
 function normalizeOperation(record: Record<string, unknown>, label: string, editIndex: number | undefined): NormalizedOperationResult {
-  const fail = (detail: string): NormalizedOperationResult => ({ ok: false, error: invalidEditArgs(`${label}: ${detail}`, editIndex).error })
+  const fail = (detail: string) => invalidEditArgs(`${label}: ${detail}`, editIndex)
   const extra = Object.keys(record).find((key) => !OP_KEYS.includes(key as OpKey) && !(editIndex === undefined && ['path', 'artifact', 'revision'].includes(key)))
   if (extra) return fail(`unexpected property ${extra}`)
   for (const key of ['text', 'newText', 'oldText']) {
     const value = record[key]
     if (typeof value === 'string' && /[\u0000\uD800-\uDFFF]/u.test(value)) return fail(`${key} must be valid Unicode text without NUL`)
   }
-  const present = OP_KEYS.filter((k) => record[k] !== undefined)
-  const foreignTo = (allowed: readonly OpKey[]): OpKey[] => present.filter((k) => !allowed.includes(k))
-  const flagsError = checkFlagTypes(record, label, editIndex)
-  if (flagsError !== undefined) return { ok: false, error: flagsError }
+  for (const flag of OP_FLAG_KEYS) {
+    if (record[flag] !== undefined && typeof record[flag] !== 'boolean') return invalidEditArgs(`${label}.${flag} must be a boolean`, editIndex)
+  }
 
   // Directed insertion: { before | after, text }
   const { before, after, text } = record
   if (before !== undefined || after !== undefined || text !== undefined) {
-    const foreign = foreignTo(['before', 'after', 'text'])
-    if (foreign.length > 0) return { ok: false, error: mixingError(label, editIndex, foreign, present.filter((k) => !foreign.includes(k))) }
+    const present = OP_KEYS.filter((k) => record[k] !== undefined)
+    const foreign = present.filter((k) => !['before', 'after', 'text'].includes(k))
+    if (foreign.length) {
+      const own = present.filter((k) => !foreign.includes(k))
+      return fail(`{${foreign.join(', ')}} cannot be combined with {${own.join(', ')}}; use exactly one edit form: ${EDIT_FORMS}`)
+    }
     if (before !== undefined && after !== undefined) return fail('provide exactly one of before / after, not both')
     if (before === undefined && after === undefined) return fail('provide before or after (1-based line number)')
     const anchorKey = before !== undefined ? 'before' : 'after'
@@ -203,22 +189,20 @@ function normalizeOperation(record: Record<string, unknown>, label: string, edit
     if (!isPositiveSafeInteger(start)) return fail('start must be a positive safe integer line number')
     if (!isPositiveSafeInteger(end)) return fail('end must be a positive safe integer line number')
     if (start > end) return fail(`start (${start}) must not be greater than end (${end})`)
-    if (oldText !== undefined) {
-      if (!isNonEmptyString(oldText)) return fail('oldText must be a non-empty string')
-      if (typeof newText !== 'string') return fail('newText must be a string')
-      return { ok: true, op: { start, end, oldText, newText, ...normalizedFlags(record) } }
+    if (oldText === undefined) {
+      if (OP_FLAG_KEYS.some((key) => record[key] !== undefined)) {
+        return fail('replaceAll / allowEmbeddedMatch only apply to oldText matching; remove them or provide oldText')
+      }
+      if (typeof newText !== 'string') return fail('provide newText ("" to delete the lines)')
+      return { ok: true, op: { start, end, newText } }
     }
-    if (record['replaceAll'] !== undefined || record['allowEmbeddedMatch'] !== undefined) {
-      return fail('replaceAll / allowEmbeddedMatch only apply to oldText matching; remove them or provide oldText')
-    }
-    if (typeof newText !== 'string') return fail('provide newText ("" to delete the lines)')
-    return { ok: true, op: { start, end, newText } }
   }
 
-  // Exact text replacement: { oldText, newText }
+  // Exact text replacement, optionally scoped to a validated line range.
   if (!isNonEmptyString(oldText)) return fail('oldText must be a non-empty string')
   if (typeof newText !== 'string') return fail('newText must be a string')
-  return { ok: true, op: { oldText, newText, ...normalizedFlags(record) } }
+  const match = { oldText, newText, replaceAll: record['replaceAll'] === true, allowEmbeddedMatch: record['allowEmbeddedMatch'] === true }
+  return { ok: true, op: start === undefined ? match : { start, end, ...match } }
 }
 
 /** Operations addressed by line number; valid only against the exact snapshot the caller read. */
@@ -261,25 +245,9 @@ export function extractEditOperations(rawInput: unknown): ExtractTextEditOperati
   if (revision !== undefined && (typeof revision !== 'string' || !FILE_REVISION_RE.test(revision))) {
     return invalidEditArgs('revision must be the sha256 of the file snapshot (64 lowercase hex characters)')
   }
-  let operations: NormalizedTextEditOperation[]
-  if (hasEdits) {
-    const rawEdits = prepared['edits']
-    if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
-      return invalidEditArgs('edits must be a non-empty array of replacements')
-    }
-    operations = []
-    for (let i = 0; i < rawEdits.length; i += 1) {
-      const item = rawEdits[i]
-      if (!isPlainRecord(item)) return invalidEditArgs(`edits[${i}] must be an object`, i)
-      const parsed = normalizeOperation(item, `edits[${i}]`, i)
-      if (!parsed.ok) return parsed
-      operations.push(parsed.op)
-    }
-  } else {
-    const single = normalizeOperation(prepared, 'edit', undefined)
-    if (!single.ok) return single
-    operations = [single.op]
-  }
+  const parsed = normalizeBatch(hasEdits ? prepared['edits'] : [prepared], hasEdits ? 'batch' : 'top')
+  if (!parsed.ok) return parsed
+  const { operations } = parsed
   if (revision === undefined && operations.some(isLineOperation)) {
     return invalidEditArgs('revision (sha256 of the file snapshot, 64 lowercase hex) is required for line-number edits (start/end/before/after)')
   }
@@ -288,22 +256,18 @@ export function extractEditOperations(rawInput: unknown): ExtractTextEditOperati
 
 const toLF = (text: string): string => text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 
-function splitSeparators(text: string): LineEnding[] {
-  const separators: LineEnding[] = []
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text.charCodeAt(i)
-    if (ch === 13) {
-      if (text.charCodeAt(i + 1) === 10) {
-        separators.push('\r\n')
-        i += 1
-      } else {
-        separators.push('\r')
-      }
-    } else if (ch === 10) {
-      separators.push('\n')
-    }
+function normalizeBatch(items: unknown, mode: 'top' | 'batch' | 'apply'): ExtractTextEditOperationsResult {
+  if (!Array.isArray(items) || items.length === 0) return invalidEditArgs('edits must be a non-empty array of replacements')
+  const operations: NormalizedTextEditOperation[] = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    const label = mode === 'batch' || items.length > 1 ? `edits[${i}]` : 'edit'
+    if (!isPlainRecord(item)) return invalidEditArgs(`${label} must be an object`, i)
+    const parsed = normalizeOperation(item, label, mode === 'top' ? undefined : i)
+    if (!parsed.ok) return parsed
+    operations.push(parsed.op)
   }
-  return separators
+  return { ok: true, operations }
 }
 
 function countNewlines(text: string, start: number, end: number): number {
@@ -314,13 +278,13 @@ function countNewlines(text: string, start: number, end: number): number {
 
 function restorePerLineSeparators(
   lfOriginal: string,
-  baseSeparators: readonly LineEnding[],
-  dominantEnding: LineEnding,
-  replacements: readonly { offset: number; length: number; text: string }[],
+  baseSeparators: readonly string[],
+  replacements: readonly PlannedReplacement[],
 ): string {
+  const dominantEnding = baseSeparators[0] ?? '\n'
   const parts: string[] = []
   let origCursor = 0, sepCursor = 0
-  const emit = (text: string, nextSeparator: () => LineEnding): void => {
+  const emit = (text: string, nextSeparator: () => string): void => {
     let cursor = 0
     for (let pos = text.indexOf('\n'); pos >= 0; pos = text.indexOf('\n', cursor)) {
       if (pos > cursor) parts.push(text.slice(cursor, pos))
@@ -337,7 +301,7 @@ function restorePerLineSeparators(
     const spanNl = countNewlines(lfOriginal, r.offset, r.offset + r.length)
     let index = sepCursor
     const last = sepCursor + Math.max(0, spanNl - 1)
-    emit(r.text, () => baseSeparators[Math.min(index++, last)] ?? baseSeparators[sepCursor - 1] ?? dominantEnding)
+    emit(r.replacementText, () => baseSeparators[Math.min(index++, last)] ?? baseSeparators[sepCursor - 1] ?? dominantEnding)
     origCursor = r.offset + r.length
     sepCursor += spanNl
   }
@@ -345,29 +309,10 @@ function restorePerLineSeparators(
   return parts.join('')
 }
 
-function scanLineStarts(text: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10 && i + 1 < text.length) starts.push(i + 1)
-  }
-  return starts
-}
-
-function lineNumberAt(lineStarts: readonly number[], offset: number): number {
-  let lo = 0
-  let hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid]! <= offset) lo = mid
-    else hi = mid - 1
-  }
-  return lo + 1
-}
-
-function findOccurrences(haystack: string, needle: string, step: number): number[] {
+function findOccurrences(haystack: string, needle: string, step: number, limit = Infinity): number[] {
   if (needle === '') return []
   const offsets: number[] = []
-  for (let pos = haystack.indexOf(needle); pos !== -1; pos = haystack.indexOf(needle, pos + step)) {
+  for (let pos = haystack.indexOf(needle); pos !== -1 && offsets.length < limit; pos = haystack.indexOf(needle, pos + step)) {
     offsets.push(pos)
   }
   return offsets
@@ -451,40 +396,9 @@ interface LineRegion {
   readonly end: number
   readonly regionStart: number
   readonly regionEnd: number
-  /** The range includes the file's last line, so EOF newline semantics apply to the replacement. */
-  readonly atEof: boolean
 }
 
 type PlannedOperation = { ok: true; replacements: PlannedReplacement[] } | { ok: false; error: TextEditError }
-type LineAnchor = 'start' | 'end' | 'before' | 'after'
-
-function beyondEndError(itemLabel: string, displayPath: string, editIndex: number, anchor: LineAnchor, value: number, lineCount: number): TextEditError {
-  return invalidEditArgs(
-    `${itemLabel}: ${anchor} ${value} is beyond the end of ${displayPath} (${lineCount} line${lineCount === 1 ? '' : 's'}); use 1-${lineCount}`,
-    editIndex,
-  ).error
-}
-
-/** Map a 1-based inclusive line range onto `[regionStart, regionEnd)` of the LF original (a present terminator of line `end` is part of the region). */
-function resolveLineRegion(
-  start: number,
-  end: number,
-  lfOriginal: string,
-  lineStarts: readonly number[],
-  itemLabel: string,
-  displayPath: string,
-  editIndex: number,
-): { ok: true; region: LineRegion } | { ok: false; error: TextEditError } {
-  const lineCount = lineStarts.length
-  if (start > lineCount) return { ok: false, error: beyondEndError(itemLabel, displayPath, editIndex, 'start', start, lineCount) }
-  if (end > lineCount) return { ok: false, error: beyondEndError(itemLabel, displayPath, editIndex, 'end', end, lineCount) }
-  const atEof = end === lineCount
-  return {
-    ok: true,
-    region: { start, end, regionStart: lineStarts[start - 1]!, regionEnd: atEof ? lfOriginal.length : lineStarts[end]!, atEof },
-  }
-}
-
 /**
  * Whole-line text semantics: a trailing newline terminates the last line. Without one, the file's original
  * EOF newline state is preserved (`""` deletes); lines followed by more content are always terminated.
@@ -496,12 +410,6 @@ function completeLineBlock(text: string, atEof: boolean, lfOriginal: string): st
 
 const labelsOf = (editIndex: number, totalOps: number): { item: string; needle: string } =>
   totalOps === 1 ? { item: 'edit', needle: 'oldText' } : { item: `edits[${editIndex}]`, needle: `edits[${editIndex}].oldText` }
-
-function findOccurrencesUpTo(haystack: string, needle: string, limit: number): number[] {
-  const offsets: number[] = []
-  for (let pos = haystack.indexOf(needle); pos !== -1 && offsets.length < limit; pos = haystack.indexOf(needle, pos + 1)) offsets.push(pos)
-  return offsets
-}
 
 /** First occurrence of `needle` that touches the region without lying fully inside it (diagnostic only). */
 function firstStraddlingOccurrence(lfOriginal: string, needle: string, region: LineRegion): number {
@@ -515,83 +423,62 @@ function firstStraddlingOccurrence(lfOriginal: string, needle: string, region: L
   return -1
 }
 
-function planInsertion(
-  editIndex: number,
-  op: Extract<NormalizedTextEditOperation, { readonly text: string }>,
-  lfOriginal: string,
-  lineStarts: readonly number[],
-  itemLabel: string,
-  displayPath: string,
-): PlannedOperation {
+interface EditSnapshot {
+  lfOriginal: string
+  lineStarts: readonly number[]
+  displayPath: string
+  redact: (text: string) => string
+  safeSource: () => string
+}
+
+function planOperation(snapshot: EditSnapshot, editIndex: number, op: NormalizedTextEditOperation, totalOps: number): PlannedOperation {
+  const { lfOriginal, lineStarts, displayPath } = snapshot
+  const { item, needle: label } = labelsOf(editIndex, totalOps)
   const lineCount = lineStarts.length
-  if ('before' in op) {
-    if (op.before > lineCount) return { ok: false, error: beyondEndError(itemLabel, displayPath, editIndex, 'before', op.before, lineCount) }
-    // Line `before` still follows the block, so the block is always terminated.
-    return {
-      ok: true,
-      replacements: [{ editIndex, offset: lineStarts[op.before - 1]!, length: 0, replacementText: completeLineBlock(toLF(op.text), false, lfOriginal) }],
-    }
-  }
-  if (op.after > lineCount) return { ok: false, error: beyondEndError(itemLabel, displayPath, editIndex, 'after', op.after, lineCount) }
-  const atEof = op.after === lineCount
-  let text = toLF(op.text)
-  // An unterminated last line must be closed before a block appended at EOF.
-  if (atEof && !lfOriginal.endsWith('\n')) text = `\n${text}`
-  return {
+  const beyondEnd = (anchor: string, value: number) => invalidEditArgs(
+    `${item}: ${anchor} ${value} is beyond the end of ${displayPath} (${lineCount} line${lineCount === 1 ? '' : 's'}); use 1-${lineCount}`,
+    editIndex,
+  )
+  const block = (offset: number, length: number, text: string, atEof: boolean): PlannedOperation => ({
     ok: true,
-    replacements: [{ editIndex, offset: atEof ? lfOriginal.length : lineStarts[op.after]!, length: 0, replacementText: completeLineBlock(text, atEof, lfOriginal) }],
+    replacements: [{ editIndex, offset, length, replacementText: completeLineBlock(text, atEof, lfOriginal) }],
+  })
+  if ('text' in op) {
+    const before = 'before' in op
+    const line = before ? op.before : op.after
+    if (line > lineCount) return beyondEnd(before ? 'before' : 'after', line)
+    // Line `before` still follows the block. Only an insertion after the last line can reach EOF.
+    const atEof = !before && line === lineCount
+    const offset = atEof ? lfOriginal.length : lineStarts[before ? line - 1 : line]!
+    // An unterminated last line must be closed before a block appended at EOF.
+    const prefix = atEof && !lfOriginal.endsWith('\n') ? '\n' : ''
+    return block(offset, 0, prefix + toLF(op.text), atEof)
   }
+
+  // Convert inclusive lines to offsets once, including any terminator of the last line in the range.
+  let region: LineRegion | undefined
+  if ('start' in op) {
+    const { start, end } = op
+    if (start > lineCount) return beyondEnd('start', start)
+    if (end > lineCount) return beyondEnd('end', end)
+    // A range through the file's last line preserves its EOF newline state.
+    const atEof = end === lineCount
+    const regionStart = lineStarts[start - 1]!
+    const regionEnd = atEof ? lfOriginal.length : lineStarts[end]!
+    if (!('oldText' in op)) return block(regionStart, regionEnd - regionStart, toLF(op.newText), atEof)
+    region = { start, end, regionStart, regionEnd }
+  }
+  return planTextReplacement(snapshot, editIndex, op, label, region)
 }
 
-function planLineReplacement(
-  editIndex: number,
-  op: LineReplacement,
-  lfOriginal: string,
-  lineStarts: readonly number[],
-  itemLabel: string,
-  displayPath: string,
-): PlannedOperation {
-  const resolved = resolveLineRegion(op.start, op.end, lfOriginal, lineStarts, itemLabel, displayPath, editIndex)
-  if (!resolved.ok) return resolved
-  const { region } = resolved
-  return {
-    ok: true,
-    replacements: [{
-      editIndex,
-      offset: region.regionStart,
-      length: region.regionEnd - region.regionStart,
-      replacementText: completeLineBlock(toLF(op.newText), region.atEof, lfOriginal),
-    }],
-  }
-}
-
-function planTextReplacement(
-  editIndex: number,
-  op: Required<Match>,
-  totalOps: number,
-  lfOriginal: string,
-  lineStarts: readonly number[],
-  displayPath: string,
-  redact: (text: string) => string,
-  safeSource: () => string,
-): PlannedOperation {
-  const { item: itemLabel, needle: label } = labelsOf(editIndex, totalOps)
+function planTextReplacement(snapshot: EditSnapshot, editIndex: number, op: Required<Match>, label: string, region?: LineRegion): PlannedOperation {
+  const { lfOriginal, lineStarts, displayPath, redact, safeSource } = snapshot
   const { replaceAll, allowEmbeddedMatch } = op
   const needle = toLF(op.oldText)
   const newText = toLF(op.newText)
-
-  let haystack = lfOriginal
-  let base = 0
-  let where = displayPath
-  let region: LineRegion | undefined
-  if ('start' in op) {
-    const resolved = resolveLineRegion(op.start, op.end, lfOriginal, lineStarts, itemLabel, displayPath, editIndex)
-    if (!resolved.ok) return resolved
-    region = resolved.region
-    haystack = lfOriginal.slice(region.regionStart, region.regionEnd)
-    base = region.regionStart
-    where = `${displayPath} (lines ${region.start}-${region.end})`
-  }
+  const base = region?.regionStart ?? 0
+  const haystack = region ? lfOriginal.slice(base, region.regionEnd) : lfOriginal
+  const where = region ? `${displayPath} (lines ${region.start}-${region.end})` : displayPath
 
   // Writes are exact-only: the needle must occur verbatim (fully inside the range when one is given).
   const spans = findOccurrences(haystack, needle, replaceAll ? needle.length : 1).map((offset) => ({
@@ -614,7 +501,7 @@ function planTextReplacement(
         },
       }
     }
-    const elsewhere = findOccurrencesUpTo(lfOriginal, needle, MAX_MATCHES_SHOWN)
+    const elsewhere = findOccurrences(lfOriginal, needle, 1, MAX_MATCHES_SHOWN)
     if (elsewhere.length > 0) {
       const lines = [...new Set(elsewhere.map((offset) => lineNumberAt(lineStarts, offset)))]
       return {
@@ -654,22 +541,6 @@ function planTextReplacement(
   }
 }
 
-function planOperation(
-  editIndex: number,
-  op: NormalizedTextEditOperation,
-  totalOps: number,
-  lfOriginal: string,
-  lineStarts: readonly number[],
-  displayPath: string,
-  redact: (text: string) => string,
-  safeSource: () => string,
-): PlannedOperation {
-  const { item: itemLabel } = labelsOf(editIndex, totalOps)
-  if ('text' in op) return planInsertion(editIndex, op, lfOriginal, lineStarts, itemLabel, displayPath)
-  if (!('oldText' in op)) return planLineReplacement(editIndex, op, lfOriginal, lineStarts, itemLabel, displayPath)
-  return planTextReplacement(editIndex, op, totalOps, lfOriginal, lineStarts, displayPath, redact, safeSource)
-}
-
 /**
  * Match (exactly) and apply all operations atomically against `rawContent`, preserving BOM and per-line
  * separators. Every operation is planned against the same original snapshot; line-number operations are
@@ -680,29 +551,17 @@ export function applyTextEdits(
   operations: readonly TextEditOperation[],
   options: ApplyTextEditsOptions = {},
 ): ApplyTextEditsResult {
-  if (!Array.isArray(operations) || operations.length === 0) {
-    return { ok: false, error: invalidEditArgs('edits must be a non-empty array of replacements').error }
-  }
-  const itemLabel = (i: number): string => (operations.length === 1 ? 'edit' : `edits[${i}]`)
-  const normalized: NormalizedTextEditOperation[] = []
-  for (let i = 0; i < operations.length; i += 1) {
-    const op = operations[i]
-    if (!isPlainRecord(op)) return { ok: false, error: invalidEditArgs(`${itemLabel(i)} must be an object`, i).error }
-    const parsed = normalizeOperation(op, itemLabel(i), i)
-    if (!parsed.ok) return parsed
-    normalized.push(parsed.op)
-  }
+  const parsed = normalizeBatch(operations, 'apply')
+  if (!parsed.ok) return parsed
+  const normalized = parsed.operations
   if (options.allowLineOperations !== true) {
     const lineIndex = normalized.findIndex(isLineOperation)
     if (lineIndex !== -1) {
-      return {
-        ok: false,
-        error: invalidEditArgs(
-          `${itemLabel(lineIndex)}: line-number edits (start/end/before/after) are not allowed here; ` +
-            'this path only supports exact-text replacements ({oldText, newText})',
-          lineIndex,
-        ).error,
-      }
+      return invalidEditArgs(
+        `${labelsOf(lineIndex, normalized.length).item}: line-number edits (start/end/before/after) are not allowed here; ` +
+          'this path only supports exact-text replacements ({oldText, newText})',
+        lineIndex,
+      )
     }
   }
 
@@ -710,15 +569,15 @@ export function applyTextEdits(
   const redact = options.redact ?? ((text: string) => text)
   const bom = rawContent.startsWith('\uFEFF') ? '\uFEFF' : ''
   const rawNoBom = bom ? rawContent.slice(1) : rawContent
-  const baseSeparators = splitSeparators(rawNoBom)
-  const dominantEnding: LineEnding = baseSeparators[0] ?? '\n'
+  const baseSeparators = rawNoBom.match(/\r\n?|\n/g) ?? []
   const lfOriginal = toLF(rawNoBom)
   const lineStarts = scanLineStarts(lfOriginal)
   const safeSource = () => redact(toLF(redact(rawContent).replace(/^\uFEFF/, '')))
 
+  const snapshot = { lfOriginal, lineStarts, displayPath, redact, safeSource }
   const allReplacements: PlannedReplacement[] = []
   for (let i = 0; i < normalized.length; i += 1) {
-    const planned = planOperation(i, normalized[i]!, normalized.length, lfOriginal, lineStarts, displayPath, redact, safeSource)
+    const planned = planOperation(snapshot, i, normalized[i]!, normalized.length)
     if (!planned.ok) return planned
     for (const replacement of planned.replacements) allReplacements.push(replacement)
   }
@@ -748,12 +607,7 @@ export function applyTextEdits(
     }
   }
 
-  const restored = restorePerLineSeparators(
-    lfOriginal,
-    baseSeparators,
-    dominantEnding,
-    allReplacements.map((r) => ({ offset: r.offset, length: r.length, text: r.replacementText })),
-  )
+  const restored = restorePerLineSeparators(lfOriginal, baseSeparators, allReplacements)
   const updatedContent = bom + restored
 
   return {

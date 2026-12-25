@@ -5,7 +5,7 @@
  * the per-connection environment RPC server (`createNodeEnvRpcServer`), upgrade/doctor/service
  * primitives, and the CLI runner (`runNodeCli`).
  */
-export * from './daemon/env-rpc-server.js'
+export * from './daemon/env-rpc-server.js';
 export {
   collectNodeHealth,
   createNodeDaemon,
@@ -20,7 +20,7 @@ export {
   type NodeDaemonOptions,
   type NodeIdentity,
 } from './daemon/index.js';
-export * from './daemon/doctor.js'
+export * from './daemon/doctor.js';
 export {
   UpgradeRejectedError,
   UpgradeCooldownError,
@@ -60,4 +60,4 @@ export {
   type NodeServiceSpecOptions,
   type NodeServiceStatus,
 } from './daemon/service.js';
-export * from './cli.js'
+export * from './cli.js';

@@ -3,38 +3,24 @@
  * controlled hot reload, and npm/git/local package transactions over `<dataDir>/installed-plugins`.
  */
 import type {
-  PluginBuildProvider,
-  PluginDoctorHostFactory,
   PluginDoctorReport,
-  PluginManagementHost,
   PluginManagementPort,
   PluginPackagesConfigPort,
   PluginReloadResult,
 } from '@helmx/protocol';
-import { pickDefinedFields, assertDoctorTargetDir, HelmxError } from '@helmx/protocol';
+import { assertDoctorTargetDir, HelmxError } from '@helmx/protocol';
 import { findSourceDirByPluginId, reloadExternalPlugin, requirePluginSummary } from './external-loader.js';
 import { externalPluginsDir } from './installed-plugins-dir.js';
 import { doctorPluginDir, type PluginDoctorOptions } from './plugin-doctor.js';
 import { PluginPackageManager, type PluginPackageManagerOptions } from './package-manager.js';
 import { PluginPackageManagerStore } from './package-store.js';
-import { rescanExternalPlugins, scanExternalPlugins, type ExternalPluginScanOptions } from './scan-visitor.js';
+import { rescanExternalPlugins, scanExternalPlugins } from './scan-visitor.js';
 
-export interface CreatePluginManagementOptions {
-  dataDir: string;
-  cwd: string;
+export interface CreatePluginManagementOptions extends Omit<PluginPackageManagerOptions, 'store' | 'reloadInstalledPlugin'> {
   config: PluginPackagesConfigPort;
-  host: PluginManagementHost;
-  buildProvider?: PluginBuildProvider;
-  runner?: PluginPackageManagerOptions['runner'];
-  commandTimeoutMs?: number;
-  rename?: PluginPackageManagerOptions['rename'];
 }
 
-interface ManagementDeps {
-  dataDir: string;
-  host: PluginManagementHost;
-  buildProvider?: PluginBuildProvider;
-}
+type ManagementDeps = Pick<CreatePluginManagementOptions, 'dataDir' | 'host' | 'buildProvider'>;
 
 const doctorOptionsOf = (deps: ManagementDeps): PluginDoctorOptions => ({
   ...(deps.buildProvider !== undefined ? { buildProvider: deps.buildProvider } : {}),
@@ -42,7 +28,7 @@ const doctorOptionsOf = (deps: ManagementDeps): PluginDoctorOptions => ({
 });
 
 export async function doctorExternalPlugin(
-  options: { dataDir: string; buildProvider?: PluginBuildProvider; createDoctorHost: PluginDoctorHostFactory },
+  options: PluginDoctorOptions & { dataDir: string },
   target: { dir?: string; id?: string },
 ): Promise<PluginDoctorReport> {
   let dir: string;
@@ -105,27 +91,20 @@ export async function reloadExternalPluginFlow(
 }
 
 export function createPluginManagement(options: CreatePluginManagementOptions): PluginManagementPort {
-  const deps: ManagementDeps = {
-    dataDir: options.dataDir,
-    host: options.host,
-    ...(options.buildProvider !== undefined ? { buildProvider: options.buildProvider } : {}),
-  };
-  const scanOptions = (): ExternalPluginScanOptions => ({ ...deps });
+  const { dataDir, host, buildProvider, config, cwd, runner, commandTimeoutMs, rename } = options;
+  const deps = { dataDir, host, buildProvider };
   const reload = (pluginId: string, opts?: { doctor?: boolean }) => reloadExternalPluginFlow(deps, pluginId, opts);
   const packages = new PluginPackageManager({
-    dataDir: options.dataDir,
-    cwd: options.cwd,
-    store: new PluginPackageManagerStore(options.config),
-    host: options.host,
+    ...deps, cwd, runner, commandTimeoutMs, rename,
+    store: new PluginPackageManagerStore(config),
     reloadInstalledPlugin: async (pluginId) => (await reload(pluginId, { doctor: false })).summary,
-    ...pickDefinedFields(options, 'buildProvider', 'runner', 'commandTimeoutMs', 'rename'),
   });
 
   return {
-    load: () => packages.load(),
-    scan: () => scanExternalPlugins(scanOptions()),
+    load: packages.load,
+    scan: () => scanExternalPlugins(deps),
     rescan: async () => {
-      const { registered, skipped } = await rescanExternalPlugins(scanOptions());
+      const { registered, skipped } = await rescanExternalPlugins(deps);
       return { registered, skipped, plugins: deps.host.list() };
     },
     reload,
@@ -133,8 +112,8 @@ export function createPluginManagement(options: CreatePluginManagementOptions): 
     install: (source, opts) => packages.install(source, opts),
     update: (pluginId, opts) => packages.update(pluginId, opts),
     remove: (pluginId) => packages.remove(pluginId),
-    getRecord: (pluginId) => packages.getRecord(pluginId),
-    listRecords: () => packages.listRecords(),
+    getRecord: packages.getRecord,
+    listRecords: packages.listRecords,
     findSourceDir: (pluginId) =>
       findSourceDirByPluginId(deps.dataDir, pluginId, { transform: deps.buildProvider?.transformBackendTs }),
   };

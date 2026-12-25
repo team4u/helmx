@@ -10,16 +10,7 @@ export interface NodeCliIo {
   env?: NodeJS.ProcessEnv;
   out: (text: string) => void;
   err: (text: string) => void;
-  spawnDaemon?: (options: {
-    nodePath: string;
-    args: readonly string[];
-    execArgv: readonly string[];
-    dataDir: string;
-    env: NodeJS.ProcessEnv;
-    instanceId: string;
-    endpoint: string;
-    readyTimeoutMs?: number;
-  }) => Promise<{ pid: number; readyState: import('./control.js').DaemonReadyState; logPath: string }>;
+  spawnDaemon?: typeof import('./launcher.js').defaultSpawnDaemon;
   isAlive?: (pid: number) => boolean;
   readyTimeoutMs?: number;
   launcherPollMs?: number;

@@ -7,5 +7,5 @@
  * built-in plugins); this package implements no core mechanisms itself.
  */
 export { createHelmx, type HelmxOptions } from './app.js';
-export * from './activity-heartbeat.js'
-export * from './node-auto-upgrade.js'
+export * from './activity-heartbeat.js';
+export * from './node-auto-upgrade.js';

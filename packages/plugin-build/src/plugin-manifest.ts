@@ -12,7 +12,9 @@ import {
   isLexicallyOutsideDir,
   isMissingErrno,
   nativeRealpathSync,
+  tryFs,
   type PluginContainmentErrorOptions,
+  type PluginEntryFileOptions,
 } from './client-paths.js';
 
 export const MANIFEST_PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
@@ -46,12 +48,7 @@ export interface InspectedPluginDirManifest {
   readonly helmxField?: Record<string, unknown>;
 }
 
-export interface ResolvePluginEntryOptions {
-  readonly missingStatus?: number;
-  readonly readFailureCode?: 'plugin_scan_failed' | 'plugin_manifest_invalid';
-  readonly readFailureStatus?: number;
-  readonly dirDetailKey?: 'dirPath' | 'pluginDir';
-  readonly caseAware?: boolean;
+export interface ResolvePluginEntryOptions extends PluginEntryFileOptions {
   readonly pluginJsonMainMode?: 'loader' | 'standalone';
 }
 
@@ -102,14 +99,7 @@ export const dedupePreserveOrder = (items: readonly string[]): string[] => [...n
 const assertContained = (d: ManifestDirContext, raw: string, resolved: string, label: string, opts?: PluginContainmentErrorOptions) =>
   assertContainedInPluginDir(d.dirLabel, d.dirAbs, d.dirReal, raw, resolved, label, opts);
 
-function nativeRealpathOrFallback(dirAbs: string): string {
-  try {
-    return nativeRealpathSync(dirAbs);
-  } catch (err) {
-    if (isMissingErrno(err)) return dirAbs;
-    throw err;
-  }
-}
+const nativeRealpathOrFallback = (dirAbs: string) => tryFs(() => nativeRealpathSync(dirAbs)) ?? dirAbs;
 
 function readListField(m: InspectedPluginDirManifest, obj: Record<string, unknown> | undefined, src: string, field: keyof typeof LIST_RULES): string[] {
   const values = obj?.[field];
@@ -196,18 +186,14 @@ export function inspectPluginDirManifest(dirPath: string, options: InspectPlugin
     allowNonObjectPackageJson: options.allowNonObjectPackageJson ?? DEFAULT_READ_POLICY.allowNonObjectPackageJson,
   };
   let dirReal: string;
-  if (options.dirReal !== undefined) {
-    dirReal = options.dirReal;
-  } else {
-    try {
-      dirReal = nativeRealpathOrFallback(dirAbs);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      throw new HelmxError(policy.ioErrorCode, `Cannot resolve external plugin directory: ${dirAbs} (${describeError(err)})`, policy.ioErrorStatus, {
-        [policy.dirDetailKey]: dirLabel,
-        ...(code !== undefined ? { code } : {}),
-      });
-    }
+  try {
+    dirReal = options.dirReal !== undefined ? options.dirReal : nativeRealpathOrFallback(dirAbs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    throw new HelmxError(policy.ioErrorCode, `Cannot resolve external plugin directory: ${dirAbs} (${describeError(err)})`, policy.ioErrorStatus, {
+      [policy.dirDetailKey]: dirLabel,
+      ...(code !== undefined ? { code } : {}),
+    });
   }
   const dir: ManifestDirContext = { dirLabel, dirAbs, dirReal };
   const pluginJson = readOptionalManifestJson(dir, 'plugin.json', policy).obj;
@@ -387,7 +373,7 @@ export function resolvePluginClientBuildPlan(
   pluginDir: string,
   options: {
     readonly outDir?: string;
-    readonly validateOutDir?: (plan: { readonly pluginId: string; readonly dirReal: string; readonly clientRoot: string; readonly outDir: string }) => void;
+    readonly validateOutDir?: (plan: Omit<ResolvedPluginClientBuildPlan, 'npmRoots'>) => void;
   } = {},
 ): ResolvedPluginClientBuildPlan {
   const dirAbs = resolve(pluginDir);

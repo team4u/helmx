@@ -61,69 +61,50 @@ export function isTransientFsError(err: unknown): err is NodeJS.ErrnoException {
   return typeof code === 'string' && RETRYABLE_FS_CODES.has(code)
 }
 
-function annotateTransientExhaustion(
-  err: unknown,
-  retries: number,
-  startedAt: number,
-  label: string,
-  annotateWhenZero: boolean,
-): void {
-  if ((retries > 0 || annotateWhenZero) && err instanceof Error) {
-    try {
-      err.message = `${err.message} (${label}; still failed after ${retries} retries / ${Date.now() - startedAt}ms)`
-    } catch {
-      /* read-only message */
+function retryDelay(options?: RetryTransientFsOptions) {
+  const totalMs = Math.max(0, options?.totalMs ?? RENAME_BUSY_TOTAL_MS)
+  const initial = Math.max(1, options?.initialPollMs ?? RENAME_BUSY_INITIAL_POLL_MS)
+  const max = Math.max(initial, options?.maxPollMs ?? RENAME_BUSY_MAX_POLL_MS)
+  const start = Date.now()
+  const label = options?.label ?? 'rename target transiently locked'
+  return (error: unknown, retries: number) => {
+    if (!isTransientFsError(error)) throw error
+    if (Date.now() >= start + totalMs) {
+      if ((retries > 0 || options?.annotateWhenZeroRetries === true) && error instanceof Error) {
+        try {
+          error.message = `${error.message} (${label}; still failed after ${retries} retries / ${Date.now() - start}ms)`
+        } catch { /* read-only message */ }
+      }
+      throw error
     }
+    return Math.min(max, initial * 2 ** retries)
   }
-}
-
-function retryParams(opts?: RenameRetryOptions) {
-  const totalMs = Math.max(0, opts?.totalMs ?? RENAME_BUSY_TOTAL_MS)
-  const initialPollMs = Math.max(1, opts?.initialPollMs ?? RENAME_BUSY_INITIAL_POLL_MS)
-  const maxPollMs = Math.max(initialPollMs, opts?.maxPollMs ?? RENAME_BUSY_MAX_POLL_MS)
-  return { totalMs, initialPollMs, maxPollMs }
 }
 
 /** Run `op` with bounded exponential backoff on transient `EPERM`/`EACCES`/`EBUSY` errors. */
 export async function retryTransientFs<T>(op: () => Promise<T>, opts?: RetryTransientFsOptions): Promise<T> {
-  const { totalMs, initialPollMs, maxPollMs } = retryParams(opts)
-  const startedAt = Date.now()
-  const deadline = startedAt + totalMs
-  const label = opts?.label ?? 'rename target transiently locked'
-  for (let retries = 0; ; retries += 1) {
+  const delay = retryDelay(opts)
+  for (let retries = 0; ; retries++) {
     opts?.beforeAttempt?.()
     try {
       return await op()
-    } catch (err) {
-      if (!isTransientFsError(err) || Date.now() >= deadline) {
-        if (isTransientFsError(err)) {
-          annotateTransientExhaustion(err, retries, startedAt, label, opts?.annotateWhenZeroRetries === true)
-        }
-        throw err
-      }
-      await new Promise((r) => setTimeout(r, Math.min(maxPollMs, initialPollMs * 2 ** retries)))
+    } catch (error) {
+      const ms = delay(error, retries)
+      await new Promise((resolve) => setTimeout(resolve, ms))
     }
   }
 }
 
 /** Sync twin of `retryTransientFs` using `Atomics.wait` (only entered on rare transient contention). */
 export function retryTransientFsSync<T>(op: () => T, opts?: RetryTransientFsOptions): T {
-  const { totalMs, initialPollMs, maxPollMs } = retryParams(opts)
-  const startedAt = Date.now()
-  const deadline = startedAt + totalMs
-  const label = opts?.label ?? 'rename target transiently locked'
-  for (let retries = 0; ; retries += 1) {
+  const delay = retryDelay(opts)
+  for (let retries = 0; ; retries++) {
     opts?.beforeAttempt?.()
     try {
       return op()
-    } catch (err) {
-      if (!isTransientFsError(err) || Date.now() >= deadline) {
-        if (isTransientFsError(err)) {
-          annotateTransientExhaustion(err, retries, startedAt, label, opts?.annotateWhenZeroRetries === true)
-        }
-        throw err
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(maxPollMs, initialPollMs * 2 ** retries))
+    } catch (error) {
+      const ms = delay(error, retries)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
     }
   }
 }
@@ -176,14 +157,8 @@ async function resolveAtomicTarget(targetPath: string, followSymlinks: boolean):
   let current = targetPath
   for (let hop = 0; ; hop += 1) {
     const candidate = await canonicalizeExistingPrefix(current)
-    let st: fs.Stats
-    try {
-      st = await fsp.lstat(candidate)
-    } catch (err) {
-      if (isEnoent(err)) return candidate
-      throw err
-    }
-    if (!st.isSymbolicLink()) return candidate
+    const st = await fsp.lstat(candidate).catch(ignoreMissing)
+    if (!st?.isSymbolicLink()) return candidate
     if (hop >= MAX_SYMLINK_HOPS) {
       throw makeErrnoError('ELOOP', `ELOOP: too many symbolic links encountered, open '${targetPath}'`, targetPath)
     }
@@ -197,11 +172,9 @@ function resolveAtomicTargetSync(targetPath: string, followSymlinks: boolean): s
   for (let hop = 0; ; hop += 1) {
     const candidate = canonicalizeExistingPrefixSync(current)
     let st: fs.Stats
-    try {
-      st = fs.lstatSync(candidate)
-    } catch (err) {
-      if (isEnoent(err)) return candidate
-      throw err
+    try { st = fs.lstatSync(candidate) } catch (error) {
+      ignoreMissing(error)
+      return candidate
     }
     if (!st.isSymbolicLink()) return candidate
     if (hop >= MAX_SYMLINK_HOPS) {
@@ -222,24 +195,9 @@ function modeFromStat(resolvedTarget: string, st: fs.Stats | undefined, opts?: P
   return { openMode: st.mode & 0o7777, forceChmod: true }
 }
 
-async function resolveAtomicMode(resolvedTarget: string, opts?: Pick<AtomicWriteOptions, 'mode'>) {
-  if (opts?.mode !== 'preserve') return modeFromStat(resolvedTarget, undefined, opts)
-  try {
-    return modeFromStat(resolvedTarget, await fsp.stat(resolvedTarget), opts)
-  } catch (err) {
-    if (!isEnoent(err)) throw err
-    return modeFromStat(resolvedTarget, undefined, opts)
-  }
-}
-
-function resolveAtomicModeSync(resolvedTarget: string, opts?: Pick<AtomicWriteOptions, 'mode'>) {
-  if (opts?.mode !== 'preserve') return modeFromStat(resolvedTarget, undefined, opts)
-  try {
-    return modeFromStat(resolvedTarget, fs.statSync(resolvedTarget), opts)
-  } catch (err) {
-    if (!isEnoent(err)) throw err
-    return modeFromStat(resolvedTarget, undefined, opts)
-  }
+function ignoreMissing(error: unknown): undefined {
+  if (!isEnoent(error)) throw error
+  return undefined
 }
 
 /** Atomic file write (async): temp (default `0600`) -> fsync -> forced chmod (POSIX) -> rename with retry. */
@@ -250,7 +208,8 @@ export async function atomicWriteFile(
 ): Promise<void> {
   if (opts?.signal?.aborted) throw makeAbortError()
   const resolvedTarget = await resolveAtomicTarget(targetPath, opts?.followSymlinks === true)
-  const { openMode, forceChmod } = await resolveAtomicMode(resolvedTarget, opts)
+  const stat = opts?.mode === 'preserve' ? await fsp.stat(resolvedTarget).catch(ignoreMissing) : undefined
+  const { openMode, forceChmod } = modeFromStat(resolvedTarget, stat, opts)
   await fsp.mkdir(dirname(resolvedTarget), { recursive: true })
   if (opts?.signal?.aborted) throw makeAbortError()
   const tmp = tempPathFor(resolvedTarget)
@@ -286,7 +245,11 @@ export function atomicWriteFileSync(
 ): void {
   if (opts?.signal?.aborted) throw makeAbortError()
   const resolvedTarget = resolveAtomicTargetSync(targetPath, opts?.followSymlinks === true)
-  const { openMode, forceChmod } = resolveAtomicModeSync(resolvedTarget, opts)
+  let stat: fs.Stats | undefined
+  if (opts?.mode === 'preserve') {
+    try { stat = fs.statSync(resolvedTarget) } catch (error) { ignoreMissing(error) }
+  }
+  const { openMode, forceChmod } = modeFromStat(resolvedTarget, stat, opts)
   fs.mkdirSync(dirname(resolvedTarget), { recursive: true })
   const tmp = tempPathFor(resolvedTarget)
   let fd: number | undefined

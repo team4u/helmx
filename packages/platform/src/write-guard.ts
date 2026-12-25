@@ -8,7 +8,7 @@ import {
   withFileLock,
   withProcessFileLock,
 } from '@helmx/env-io'
-import type { ProfileStarterPrompt } from '@helmx/protocol'
+import { isJsonObject, type ProfileStarterPrompt } from '@helmx/protocol'
 
 export interface PlatformWriteOptions {
   assertWritable?: () => void
@@ -111,4 +111,14 @@ export class LockedJsonStore<TState> {
     this.opts.guard.check()
     return this.commit(async () => ({ next, result }))
   }
+}
+
+/** A missing catalog or missing collection is empty. Malformed persisted data must fail the read. */
+export function catalogEntries(raw: unknown, key: 'providers' | 'templates'): unknown[] {
+  if (raw === undefined) return []
+  if (!isJsonObject(raw)) throw new Error(`${key}.json structure is invalid (expected an object)`)
+  const list = raw[key]
+  if (list === undefined) return []
+  if (!Array.isArray(list)) throw new Error(`${key}.json ${key} field must be an array`)
+  return list
 }

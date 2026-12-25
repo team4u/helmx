@@ -43,7 +43,7 @@ export interface ServiceSpec {
 }
 
 export interface ServiceExec {
-  run(command: string, args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string; timedOut?: boolean }>;
+  run(command: string, args: readonly string[]): Promise<ExecResult>;
 }
 
 export const SERVICE_EXEC_TIMEOUT_MS = 30_000;
@@ -305,16 +305,10 @@ export function renderServiceSpec(options: ServiceSpecOptions): ServiceSpec {
   throw new Error(`unsupported platform ${JSON.stringify(platform)}: OS service management only supports darwin, linux, and win32`);
 }
 
-export interface ServiceOperationOptions {
-  platform?: NodeJS.Platform;
-  nodePath?: string;
-  envPath?: string;
-  env?: NodeJS.ProcessEnv;
+export interface ServiceOperationOptions extends ResolveStableNodePathOptions, Pick<ServiceSpecOptions, 'nodePath' | 'envPath' | 'serviceHome'> {
   beforeStart?: () => Promise<void>;
   afterStart?: (context: { exec: ServiceExec; desc: ServiceSpec; profile: OsServiceProfile; started: boolean }) => Promise<void>;
-  ephemeralRoots?: readonly string[];
   execCommand?: ServiceExec;
-  serviceHome?: string;
   lingerDir?: string;
   lingerUsername?: string;
 }
@@ -456,16 +450,11 @@ function prepareServiceOp(
         ...(options.ephemeralRoots !== undefined ? { ephemeralRoots: options.ephemeralRoots } : {}),
       })
     : undefined);
-  const desc = renderServiceSpec({
-    ...(options.platform !== undefined ? { platform: options.platform } : {}),
-    ...(nodePath !== undefined ? { nodePath } : {}),
-    ...(envPath !== undefined ? { envPath } : {}),
-    ...(options.serviceHome !== undefined ? { serviceHome: options.serviceHome } : {}),
-    cliEntryPath, dataDir, profile,
-  });
+  const desc = renderServiceSpec({ platform, nodePath, envPath, serviceHome: options.serviceHome, cliEntryPath, dataDir, profile });
   return {
     exec: options.execCommand ?? defaultServiceExec,
     desc,
+    checkLinger: () => checkLinuxLinger({ platform, lingerDir: options.lingerDir, username: options.lingerUsername }),
     base: { platform: desc.platform, configPath: desc.configPath, targetPath: desc.targetPath, content: desc.content },
   };
 }
@@ -477,20 +466,18 @@ export async function installOsService(
   profile: OsServiceProfile,
   options: ServiceOperationOptions = {},
 ): Promise<ServiceOperationResult> {
-  const { exec, desc, base } = prepareServiceOp(cliEntryPath, dataDir, profile, options, true);
+  const { exec, desc, base, checkLinger } = prepareServiceOp(cliEntryPath, dataDir, profile, options, true);
 
+  const probe = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
   if (desc.platform === 'linux') {
-    const probe = await exec.run('systemctl', ['--user', 'is-active', profile.linuxUnit]);
     if (probe.timedOut !== true && LINUX_ACTIVE_OR_TRANSITIONAL_STATES.has(probe.stdout.trim())) {
       await runChecked(exec, ['systemctl', '--user', 'stop', profile.linuxUnit], 'service stop ');
     }
   } else if (desc.platform === 'darwin') {
-    const probe = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
     if (probe.code === 0 && probe.timedOut !== true) {
       await runChecked(exec, desc.uninstallCmd, 'service reload (unload) ');
     }
   } else {
-    const probe = await exec.run(desc.statusCmd[0]!, desc.statusCmd.slice(1));
     if (parseRunningState('win32', probe, profile.darwinLabel) === 'running') {
       await runChecked(exec, ['schtasks', '/End', '/TN', profile.winTask], 'service stop ');
     }
@@ -521,11 +508,7 @@ export async function installOsService(
   }
 
   let linger = desc.platform === 'linux'
-    ? await checkLinuxLinger({
-        platform: desc.platform,
-        ...(options.lingerDir !== undefined ? { lingerDir: options.lingerDir } : {}),
-        ...(options.lingerUsername !== undefined ? { username: options.lingerUsername } : {}),
-      })
+    ? await checkLinger()
     : undefined;
   let lingerAutoEnabled = false;
   if (linger !== undefined && !linger.enabled && isSafeLingerUsername(linger.username)) {
@@ -543,24 +526,19 @@ export async function installOsService(
     }
   }
 
-  let started = false;
+  if (desc.platform === 'linux') await runChecked(exec, ['systemctl', '--user', 'daemon-reload'], 'systemd daemon-reload ');
+  await runChecked(exec, desc.installCmd, 'service registration ');
   let startWarning: string | undefined;
   if (desc.platform === 'linux') {
-    await runChecked(exec, ['systemctl', '--user', 'daemon-reload'], 'systemd daemon-reload ');
-    await runChecked(exec, desc.installCmd, 'service registration ');
     await runChecked(exec, ['systemctl', '--user', 'restart', profile.linuxUnit], 'service restart ');
-    started = true;
-  } else if (desc.platform === 'darwin') {
-    await runChecked(exec, desc.installCmd, 'service registration ');
-    started = true;
-  } else {
-    await runChecked(exec, desc.installCmd, 'service registration ');
+  } else if (desc.platform === 'win32') {
     const runCmd = ['schtasks', '/Run', '/TN', profile.winTask];
     const runResult = await exec.run(runCmd[0]!, runCmd.slice(1));
-    if (runResult.code === 0 && runResult.timedOut !== true) started = true;
-    else startWarning = `service registered for logon, but immediate start failed (${describeFailure(runCmd, runResult)}); run "schtasks /Run /TN ${profile.winTask}" from an interactive session or re-login`;
+    if (runResult.code !== 0 || runResult.timedOut === true) {
+      startWarning = `service registered for logon, but immediate start failed (${describeFailure(runCmd, runResult)}); run "schtasks /Run /TN ${profile.winTask}" from an interactive session or re-login`;
+    }
   }
-
+  const started = startWarning === undefined;
   if (started && options.afterStart !== undefined) {
     await options.afterStart({ exec, desc, profile, started });
   }
@@ -649,7 +627,7 @@ export async function getOsServiceStatus(
   profile: OsServiceProfile,
   options: ServiceOperationOptions = {},
 ): Promise<OsServiceStatus> {
-  const { exec, desc } = prepareServiceOp(cliEntryPath, dataDir, profile, options, false);
+  const { exec, desc, checkLinger } = prepareServiceOp(cliEntryPath, dataDir, profile, options, false);
   const hostTargetPath = toHostFsPath(desc.targetPath, desc.platform);
   const targetExists = await fsp.stat(hostTargetPath).then(() => true, (error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -685,11 +663,7 @@ export async function getOsServiceStatus(
   }
 
   const linger = desc.platform === 'linux' && installed === true
-    ? await checkLinuxLinger({
-        platform: desc.platform,
-        ...(options.lingerDir !== undefined ? { lingerDir: options.lingerDir } : {}),
-        ...(options.lingerUsername !== undefined ? { username: options.lingerUsername } : {}),
-      })
+    ? await checkLinger()
     : undefined;
   const fullDetail = diagnostics.length > 0 ? [detail, ...diagnostics].filter(Boolean).join('\n') : detail;
 

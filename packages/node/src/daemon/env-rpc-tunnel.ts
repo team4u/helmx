@@ -2,6 +2,7 @@
  * Node-side passthrough tunnel handler (`nodeTunnelOpen` / `nodeTunnelAbort`): opens a local TCP
  * socket (`host:port`, default `127.0.0.1`) and pipes it bidirectionally to `/ws/node-tunnel`.
  */
+import { once } from 'node:events';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { RpcEnvError, RpcResult } from '@helmx/protocol';
@@ -104,36 +105,26 @@ export function createTunnelHandler({ openTunnelStream, isDisposed, isDraining }
       teardownTunnel(tunnel);
     });
 
-    let onConnectAbort: (() => void) | undefined;
     try {
-      await new Promise<void>((resolve, reject) => {
-        onConnectAbort = () => reject(Object.assign(new Error('tunnel aborted'), { code: 'aborted' }));
-        if (tunnel.controller.signal.aborted) { onConnectAbort(); return; }
-        tcp.once('connect', () => resolve());
-        tcp.once('error', (error) => reject(connectFailed(error.message)));
-        tunnel.controller.signal.addEventListener('abort', onConnectAbort, { once: true });
-      });
+      await once(tcp, 'connect', { signal: tunnel.controller.signal });
     } catch {
       if (!op.isSettled()) {
         op.settleOnce(tunnel.controller.signal.aborted ? { ok: false, error: { code: 'aborted', message: 'tunnel aborted' } } : { ok: false, error: connectFailed('connection failed') });
       }
       teardownTunnel(tunnel);
       return op.promise;
-    } finally {
-      if (onConnectAbort !== undefined) tunnel.controller.signal.removeEventListener('abort', onConnectAbort);
     }
 
     // Pause TCP while WS handshake runs so early banners buffer; no-op readable listener lets libuv detect EOF/RST.
     tcp.pause();
     const keepPollingForEof = (): void => {};
-    let handshakeDone = false;
     const cleanupHandshakeListeners = (): void => {
       tcp.off('readable', keepPollingForEof);
       tcp.off('end', onHandshakePeerClosed);
       tcp.off('close', onHandshakePeerClosed);
     };
     const onHandshakePeerClosed = (): void => {
-      if (handshakeDone || activeTunnels.get(tunnelId) !== tunnel) return;
+      if (activeTunnels.get(tunnelId) !== tunnel) return;
       cleanupHandshakeListeners();
       op.settleOnce({ ok: false, error: connectFailed('peer closed connection during tunnel handshake') });
       teardownTunnel(tunnel);
@@ -152,14 +143,12 @@ export function createTunnelHandler({ openTunnelStream, isDisposed, isDraining }
         () => activeTunnels.get(tunnelId) !== tunnel,
       );
     } catch (error) {
-      handshakeDone = true;
-      cleanupHandshakeListeners();
       op.settleOnce(rpcFail(error));
       teardownTunnel(tunnel);
       return op.promise;
+    } finally {
+      cleanupHandshakeListeners();
     }
-    handshakeDone = true;
-    cleanupHandshakeListeners();
     if (op.isSettled() || activeTunnels.get(tunnelId) !== tunnel) { duplex.destroy(); return op.promise; }
 
     tunnel.duplex = duplex;

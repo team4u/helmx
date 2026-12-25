@@ -127,6 +127,8 @@ export async function resolveDaemonLaunchTarget(
   return { entryPath };
 }
 
+type DaemonReady = Awaited<ReturnType<typeof defaultSpawnDaemon>>;
+
 async function assertNoLiveInstance(io: NodeCliIo, dataDir: string): Promise<void> {
   const isAlive = isAliveOf(io);
   const existing = await readPidRecord(dataDir);
@@ -152,7 +154,7 @@ export async function startDaemon(
   io: NodeCliIo,
   dataDir: string,
   effectiveHub: string,
-): Promise<{ pid: number; logPath: string; readyState: DaemonReadyState }> {
+): Promise<DaemonReady> {
   const isAlive = isAliveOf(io);
   return withStartLock(dataDir, async () => {
     await assertNoLiveInstance(io, dataDir);
@@ -205,7 +207,7 @@ export async function runForegroundLauncher(io: NodeCliIo, dataDir: string, effe
   let stopError: string | undefined;
   let shutdownPromise: Promise<void> | undefined;
   let wakePoll: (() => void) | undefined;
-  let startPromise: Promise<{ pid: number; logPath: string; readyState: DaemonReadyState }> | undefined;
+  let startPromise: Promise<DaemonReady> | undefined;
 
   const shutdown = (reason: string): void => {
     if (shutdownPromise !== undefined) return;

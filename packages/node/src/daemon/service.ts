@@ -1,7 +1,6 @@
 /**
  * Node-daemon OS startup service binding over `@helmx/env-io`'s `os-service.ts`.
  */
-import { pickDefinedFields } from '@helmx/protocol'
 import { join } from 'node:path';
 import {
   getOsServiceStatus,
@@ -30,10 +29,9 @@ const nodeServiceProfile = (dataDir: string, hubUrl?: string): OsServiceProfile 
 });
 
 export function renderServiceSpec(options: NodeServiceSpecOptions & { cliEntryPath: string; dataDir: string }): ServiceSpec {
+  const { platform, nodePath, envPath, serviceHome, cliEntryPath, dataDir } = options;
   return renderOsServiceSpec({
-    ...pickDefinedFields(options, 'platform', 'nodePath', 'envPath', 'serviceHome'),
-    cliEntryPath: options.cliEntryPath,
-    dataDir: options.dataDir,
+    platform, nodePath, envPath, serviceHome, cliEntryPath, dataDir,
     profile: nodeServiceProfile(options.dataDir, options.hubUrl),
   });
 }

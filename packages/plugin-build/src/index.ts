@@ -24,10 +24,10 @@ export { assertOutDirDoesNotEncloseRoot, buildPluginClientBundleDir, resolveOutD
 export { buildPluginStandaloneBundle, STANDALONE_BUNDLE_SIZE_WARNING_BYTES } from './standalone-bundle.js';
 export { PLUGIN_CSS_SCOPE_ATTR, PLUGIN_LAYER_NAME, scopePluginCss } from './plugin-css-scope.js';
 export { installNodeChunkBridge } from './node-chunk-bridge.js';
-export * from './package-manager.js'
+export * from './package-manager.js';
 export { PluginPackageManagerStore } from './package-store.js';
 export { parsePluginSource } from './package-source.js';
-export * from './plugin-management.js'
+export * from './plugin-management.js';
 export { doctorPluginDir, type PluginDoctorOptions } from './plugin-doctor.js';
 export {
   findSourceDirByPluginId,
@@ -53,7 +53,7 @@ export {
   type ResolvePluginEntryOptions,
   type ResolvedPluginClientBuildPlan,
 } from './plugin-manifest.js';
-export * from './plugin-ui-hygiene.js'
+export * from './plugin-ui-hygiene.js';
 
 export interface CreatePluginBuildProviderOptions {
   builtinCacheDir?: string | false;
