@@ -1,0 +1,2 @@
+.helmx-virtual-rows { position: relative; flex: none; min-width: 0; width: 100%; grid-column: 1 / -1; overflow-anchor: none; }
+.helmx-virtual-rows > [data-virtual-index] { position: absolute; inset-inline: 0; display: flow-root; min-width: 0; }

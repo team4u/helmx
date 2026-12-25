@@ -31,6 +31,7 @@
 @import './primitives/List.css' layer(ui-primitives);
 @import './primitives/OutlineTree.css' layer(ui-primitives);
 @import './primitives/WorkingSet.css' layer(ui-primitives);
+@import './primitives/VirtualRows.css' layer(ui-primitives);
 @import './primitives/DataTable.css' layer(ui-primitives);
 @import './primitives/Screen.css' layer(ui-primitives);
 @import './primitives/PaneToolbar.css' layer(ui-primitives);

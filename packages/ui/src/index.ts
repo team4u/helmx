@@ -1,3 +1,4 @@
+export { VirtualRows, type VirtualRowsHandle, type VirtualRowsProps } from './primitives/VirtualRows.js'
 export { useWindowHeader } from './primitives/window-viewport.js'
 export { WindowViewportProvider } from './primitives/WindowViewportProvider.js'
 export { useReadingPosition, type ReadingPositionOptions } from './use-reading-position.js'
