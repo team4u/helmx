@@ -38,6 +38,7 @@ export function VirtualRows(props: VirtualRowsProps) {
 }
 
 function WindowedRows({ count, getKey, estimateSize, renderRow, scrollRef, apiRef, pinnedIndices, gap = 0, overscan = 10, className, anchorKey }: VirtualRowsProps) {
+  'use no memo' // TanStack Virtual updates the same instance on every scroll.
   const container = useRef<HTMLDivElement>(null)
   const getScrollElement = useCallback(() => scrollRef?.current ?? scrollParent(container.current), [scrollRef])
   const [margin, setMargin] = useState(0)
@@ -75,6 +76,7 @@ function WindowedRows({ count, getKey, estimateSize, renderRow, scrollRef, apiRe
     if (!extras.size) return defaultRangeExtractor
     return (range: Range) => [...new Set([...defaultRangeExtractor(range), ...extras])].sort((a, b) => a - b)
   }, [count, getKey, engaged, pinnedIndices])
+  // oxlint-disable-next-line react/incompatible-library -- Confine the mutable virtualizer to this uncompiled boundary.
   const virtual = useVirtualizer<HTMLElement, HTMLDivElement, RowKey>({
     count, getScrollElement, estimateSize, getItemKey: getKey, overscan, gap, scrollMargin: margin, rangeExtractor,
     indexAttribute: 'data-virtual-index', initialRect: { width: 0, height: 720 },

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { actClick, actEvent, ensureHappyDom, flushMicrotasks, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
@@ -297,10 +297,13 @@ test.each([
 })
 
 test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起点）与 HIG 按钮尺码对齐', async () => {
-  const { observeServerEpoch, resetServerClock } = await import('../src/lib/server-clock.js')
+  const clock = await import('../src/lib/server-clock.js')
+  const { observeServerEpoch, resetServerClock } = clock
   const now = Date.now()
   resetServerClock()
   observeServerEpoch(now - 5_000)
+  // This checks the calibrated display, independent of the time taken by earlier DOM assertions.
+  const frozen = vi.spyOn(clock, 'serverNow').mockReturnValue(clock.serverNow())
   const waitingConv = makeConv({ title: '首 token 等待', status: 'working', runStartedAt: now - 5_000 - 12_400 })
   try {
     await withMountedRoot(renderTimelineTree(waitingConv, [makeUserEntry('开始', { id: 1 })], { locale: 'zh-CN' }), async ({ host, rerender }) => {
@@ -360,7 +363,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       await rerender(renderTimelineTree({ ...waitingConv, runStartedAt: undefined }, liveEntries, { locale: 'zh-CN', live: { conversationId: 1, text: '无起点', tools: [], updatedAt: now - 5_000 } }))
       assert.ok(host.querySelector('.msg-live-elapsed') === null)
     })
-  } finally { resetServerClock() }
+  } finally { frozen.mockRestore(); resetServerClock() }
 
   const errConv = makeConv({ title: '尺码对齐检查', status: 'error', lastError: 'model_error: timeout' })
   await withMountedRoot(renderTimelineTree(errConv, [makeUserEntry('请重试一次', { id: 1 })]), async ({ host, rerender }) => {

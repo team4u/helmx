@@ -342,6 +342,7 @@
       "key": "conversations.list",
       "http": "GET /api/conversations",
       "queryParams": [
+        "conversationIds",
         "cursor",
         "cwd",
         "level",
@@ -358,6 +359,7 @@
       "cliCommand": "conversations list",
       "cliPositionals": [],
       "inputFields": [
+        "conversationIds",
         "cursor",
         "cwd",
         "level",
@@ -2227,6 +2229,7 @@
       "visibility": "public",
       "inputFields": [
         "conversationId",
+        "expectedMainConversationId",
         "projectId"
       ]
     },
@@ -3234,6 +3237,7 @@
       "qualifiedId": "core:conversations:list",
       "visibility": "public",
       "inputFields": [
+        "conversationIds",
         "cursor",
         "cwd",
         "level",
@@ -3840,6 +3844,7 @@
     "builtin:port-forward:plugin.slot:node-port-forwards",
     "builtin:port-forward:screen:main",
     "builtin:port-forward:sidebar.item:port-forward-manager",
+    "builtin:projects:plugin.slot:group-main-setup",
     "builtin:projects:plugin.slot:project-header",
     "builtin:projects:plugin.slot:project-menu",
     "builtin:projects:plugin.slot:project-picker",
