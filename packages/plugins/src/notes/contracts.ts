@@ -478,10 +478,8 @@ export type EditNoteResult = Infer<typeof EDIT_OUTPUT_SCHEMA>
 export type SaveNoteInput = Infer<typeof SAVE_INPUT_SCHEMA>
 export type CompleteNotesInput = Infer<typeof COMPLETE_NOTES_INPUT_SCHEMA>
 export type NoteSummary = Infer<typeof NOTE_SUMMARY_SCHEMA>
-export interface NoteTreeNode {
-  name: string; path: string; kind: 'dir' | 'file'
-  count?: number; title?: string; modifiedAt?: number; children?: NoteTreeNode[]
-}
+export interface NoteTreeNode extends Omit<Infer<typeof NOTE_TREE_NODE_SCHEMA>, 'children'> { children?: NoteTreeNode[] }
+export type NoteCompletionItem = Infer<typeof COMPLETE_NOTES_OUTPUT_SCHEMA>['items'][number]
 export interface NotesIndexResult extends Omit<Infer<typeof INDEX_OUTPUT_SCHEMA>, 'tree'> { tree: NoteTreeNode[] }
 export type NoteBacklink = Infer<typeof NOTE_BACKLINK_SCHEMA>
 export type NoteReadResult = Infer<typeof READ_OUTPUT_SCHEMA>

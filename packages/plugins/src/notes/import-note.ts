@@ -10,7 +10,7 @@ import {
   type ScopedNodeFs,
 } from '@helmx/protocol'
 import { getConversationOrUndefined, hasControlChar } from '../shared-helpers.js'
-import { formatDefaultInboxFolder } from './capture.js'
+import { readBoundedBytes } from './assets.js'
 import { NOTES_MAX_FILE_BYTES, type ImportNoteInput } from './contracts.js'
 import {
   assertConversationCwdGuard,
@@ -18,7 +18,7 @@ import {
   resolveVaultPathShape,
   stripNonRootTrailingSeparator,
 } from './sources.js'
-import { normalizeNoteFolderRelPath, writeUniqueMarkdownNoteWithFs, type RawNoteReadResult } from './vault.js'
+import { createVaultNoteWithFs, type RawNoteReadResult } from './vault.js'
 
 export type ImportNoteHost = Pick<
   HelmxHostApi,
@@ -55,26 +55,13 @@ export function decodeStrictUtf8NoteText(bytes: Uint8Array, sourceLabel: string)
 
 async function readStreamToBytes(stream: ReadableStream<Uint8Array>, maxBytes: number, sourceLabel: string): Promise<Uint8Array> {
   const reader = stream.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value || value.byteLength === 0) continue
-      total += value.byteLength
-      if (total > maxBytes) {
-        throw new HelmxError('notes_file_too_large', `Source '${sourceLabel}' exceeds the ${maxBytes}-byte note limit`, 413, { source: sourceLabel, size: total, maxBytes })
-      }
-      chunks.push(value)
-    }
+    return await readBoundedBytes(reader, maxBytes, size => {
+      throw new HelmxError('notes_file_too_large', `Source '${sourceLabel}' exceeds the ${maxBytes}-byte note limit`, 413, { source: sourceLabel, size, maxBytes })
+    })
   } finally {
     reader.releaseLock()
   }
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
-  return out
 }
 
 function mapSourceReadError(err: unknown, sourceLabel: string): never {
@@ -167,13 +154,6 @@ export async function importVaultNoteWithFs(
   input: Pick<ImportNoteInput, 'folder' | 'title'>,
   deps: { redact: (text: string) => string; now?: () => Date; defaultToRoot?: boolean; signal?: AbortSignal },
 ): Promise<RawNoteReadResult> {
-  const now = deps.now ? deps.now() : new Date()
-  const requestedFolder = input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''
-  const targetFolder = requestedFolder || (deps.defaultToRoot ? '' : formatDefaultInboxFolder(now))
-  const explicitTitle = typeof input.title === 'string' ? input.title.trim() : ''
-  return writeUniqueMarkdownNoteWithFs(
-    fs,
-    { folder: targetFolder, title: explicitTitle || source.defaultTitle, fullContent: source.rawContent, now, emptySlugFallback: 'Untitled' },
-    deps,
-  )
+  const title = typeof input.title === 'string' ? input.title.trim() : ''
+  return createVaultNoteWithFs(fs, { folder: input.folder, title: title || source.defaultTitle, content: source.rawContent }, deps)
 }

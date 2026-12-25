@@ -232,11 +232,7 @@ export function serializeUpstreamContext(params: {
     hasOlderHistory = false, artifactCount = 0,
   } = params
 
-  let startIndex = 0
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i]?.kind === 'pi.reset') { startIndex = i + 1; break }
-  }
-
+  const startIndex = entries.findLastIndex(entry => entry?.kind === 'pi.reset') + 1
   const extracted: Array<{ speaker: 'user' | 'upstream_assistant'; text: string }> = []
   for (let i = startIndex; i < entries.length; i += 1) {
     const entry = entries[i]!
@@ -323,6 +319,12 @@ async function createAndSubmitHandoffConversation<T = undefined>(params: {
   }
 }
 
+export function archivePlan(ctx: HelmxPluginContext, conversationId: number, draft: PlanDraftSummary) {
+  return ctx.host.createArtifact(conversationId, {
+    name: `plan-v${draft.version}.md`, bytes: utf8Encoder.encode(draft.markdown), mimeType: 'text/markdown',
+  })
+}
+
 /** Execute cross-profile `approve_handoff` from `plan_propose` (validates and creates target before archiving on source). */
 export async function executeCrossProfilePlanApprovalHandoff(params: {
   ctx: HelmxPluginContext
@@ -342,9 +344,7 @@ export async function executeCrossProfilePlanApprovalHandoff(params: {
   const { conversation, extra: artifact } = await createAndSubmitHandoffConversation({
     ctx, title, resolved, model: executionModel, thinkingLevel: safeThinking,
     preparePrompt: async () => {
-      const artifact = await ctx.host.createArtifact(sourceConversation.id, {
-        name: `plan-v${draft.version}.md`, bytes: utf8Encoder.encode(draft.markdown), mimeType: 'text/markdown',
-      })
+      const artifact = await archivePlan(ctx, sourceConversation.id, draft)
       return {
         extra: artifact,
         prompt: buildPlanHandoffText({
@@ -641,14 +641,13 @@ export async function distillGoalHandoff(params: {
   const citableEntryIds = new Set<number>()
   const sources: PlanHandoffSource[] = []
   const sourceEntryIds = new Set<number>()
-  for (const unit of selection.units) {
-    if (unit.pending === true || unit.abandoned === true) continue
-    if (unit.callEntryId !== undefined) citableEntryIds.add(unit.callEntryId)
-    if (unit.entryId === undefined) continue
-    citableEntryIds.add(unit.entryId)
-    if (sourceEntryIds.has(unit.entryId)) continue
-    sourceEntryIds.add(unit.entryId)
-    sources.push({ entryId: unit.entryId, role: unit.role })
+  for (const { entryId, callEntryId, pending, abandoned, role } of selection.units) {
+    if (pending || abandoned) continue
+    if (callEntryId !== undefined) citableEntryIds.add(callEntryId)
+    if (entryId === undefined || sourceEntryIds.has(entryId)) continue
+    citableEntryIds.add(entryId)
+    sourceEntryIds.add(entryId)
+    sources.push({ entryId, role })
   }
   const abandonedCalls = selection.units.filter((u) => u.abandoned === true)
   const evidenceNotes = [
@@ -756,35 +755,20 @@ export async function buildHandoffDraft(params: {
     goal,
   }
   const sourcePlan = await resolveSourcePlan(ctx, sourceConv.id, state.getRecord(sourceConv.id))
-  if (goal === '') {
-    if (sourcePlan) {
-      return {
-        ...base,
-        kind: 'plan',
-        sources: [],
-        title: buildHandoffTitle(sourcePlan.draft.title, `Plan v${sourcePlan.draft.version}`, redact),
-        draft: buildPlanHandoffText({
-          draft: sourcePlan.draft, artifactId: sourcePlan.artifactId, artifactName: sourcePlan.artifactName,
-          executionModel: request.model,
-          sourceConversation: { id: sourceConv.id, profileId: sourceConv.profileId },
-          headingPrefix: sourcePlan.isApproved ? 'Approved Plan Handoff' : 'Plan Draft Handoff',
-          footer: 'Review the handed-off plan above independently and proceed according to your role.',
-          redact,
-        }),
-      }
-    }
-    const context = await buildContextHandoff(ctx, sourceConv, redact)
-    return { ...base, kind: 'context', sources: [], title: context.title, draft: context.draft }
+  if (goal) {
+    const distilled = await distillGoalHandoff({ ctx, sourceConv, goal, sourcePlan, signal })
+    return { ...base, kind: 'goal', ...distilled, title: resolveHandoffTitle(undefined, goal, sourceConv.id, redact) }
   }
-  const distilled = await distillGoalHandoff({
-    ctx, sourceConv, goal, ...(sourcePlan ? { sourcePlan } : {}), ...(signal !== undefined ? { signal } : {}),
-  })
+  if (!sourcePlan) return { ...base, kind: 'context', sources: [], ...await buildContextHandoff(ctx, sourceConv, redact) }
+  const { draft, artifactId, artifactName, isApproved } = sourcePlan
   return {
-    ...base,
-    kind: 'goal',
-    sources: distilled.sources,
-    title: buildHandoffTitle(`Handoff: ${goal}`, `Handoff from #${sourceConv.id}`, redact),
-    draft: distilled.draft,
+    ...base, kind: 'plan', sources: [], title: buildHandoffTitle(draft.title, `Plan v${draft.version}`, redact),
+    draft: buildPlanHandoffText({
+      draft, artifactId, artifactName, executionModel: request.model, sourceConversation: sourceConv,
+      headingPrefix: isApproved ? 'Approved Plan Handoff' : 'Plan Draft Handoff',
+      footer: 'Review the handed-off plan above independently and proceed according to your role.',
+      redact,
+    }),
   }
 }
 

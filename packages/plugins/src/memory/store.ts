@@ -107,8 +107,8 @@ const readMemoryFileOrUndefined = (path: string): Promise<string | undefined> =>
   readMemoryFile(path).catch((err: unknown) => { if (isMemoryNotFoundError(err)) return undefined; throw err })
 
 const hashOf = (content: string): string => createHash('sha256').update(content, 'utf8').digest('hex')
-const snapshotHashOf = (core: string, topics: ReadonlyArray<{ topic: string; raw: string }>): string =>
-  hashOf(JSON.stringify([core, topics.map((t) => [t.topic, t.raw])]))
+const snapshotHashOf = (core: string, topics: readonly RawTopicEntry[]): string =>
+  hashOf(JSON.stringify([core, topics.map(({ detail, raw }) => [detail.topic, raw])]))
 const combineText = (current: string, text: string, mode: 'append' | 'replace'): string =>
   mode === 'replace' || current === '' ? text : current.endsWith('\n') ? current + text : `${current}\n${text}`
 
@@ -229,7 +229,7 @@ export class MemoryStore {
     const { memory: memPath, dir } = await this.paths(key)
     const memory = await readMemoryFile(memPath)
     const entries = await this.readTopicsInternal(key, dir)
-    return { memory, topics: entries.map((e) => e.detail), hash: snapshotHashOf(memory, entries.map((e) => ({ topic: e.detail.topic, raw: e.raw }))) }
+    return { memory, topics: entries.map((e) => e.detail), hash: snapshotHashOf(memory, entries) }
   }
 
   async updateMemory(key: string, text: string, mode: 'append' | 'replace', purpose: 'edit' | 'enable' = 'edit'): Promise<string> {
@@ -251,7 +251,7 @@ export class MemoryStore {
     return this.write(key, memory, 'edit', async () => {
       await assertNotSymlink(dir)
       await assertNotSymlink(path)
-      const existingRaw = await readFile(path, 'utf8').catch((err: unknown) => { if (isEnoent(err)) return undefined; throw err })
+      const existingRaw = await readMemoryFileOrUndefined(path)
       if (existingRaw === undefined) {
         const existingTopics = await this.readTopicsInternal(key, dir)
         if (existingTopics.length >= MAX_TOPICS_PER_PROFILE) throw topicLimitError(key, existingTopics.length + 1)
@@ -307,44 +307,33 @@ export class MemoryStore {
       const combinedLower = `${description ?? ''}\n${text}`.toLowerCase()
       if (!terms.every((term) => combinedLower.includes(term))) return []
       const hits: Array<{ line: number; preview: string; score: number }> = []
-      if (description) {
-        const descLower = description.toLowerCase()
-        const descMatches = terms.filter((t) => descLower.includes(t)).length
-        if (descMatches > 0) hits.push({ line: 0, preview: collapseTopicDescription(this.host.redact(description)).slice(0, 200), score: descMatches })
-      }
-      const lines = text.split(/\r?\n/)
-      for (let i = 0; i < lines.length; i += 1) {
-        const lineLower = lines[i]!.toLowerCase()
-        let score = 0
-        for (const term of terms) if (lineLower.includes(term)) score += 1
-        if (score === 0) continue
-        const redacted = collapseTopicDescription(this.host.redact(lines[i]!))
-        hits.push({ line: i + 1, preview: redacted.length > 200 ? `${redacted.slice(0, 199)}…` : redacted, score })
+      // Description is line zero and historically clips without an ellipsis.
+      const lines = [description ?? '', ...text.split(/\r?\n/)]
+      for (const [line, raw] of lines.entries()) {
+        const lower = raw.toLowerCase()
+        const score = terms.reduce((count, term) => count + Number(lower.includes(term)), 0)
+        if (!score) continue
+        const safe = collapseTopicDescription(this.host.redact(raw))
+        const preview = line && safe.length > 200 ? `${safe.slice(0, 199)}…` : safe.slice(0, 200)
+        hits.push({ line, preview, score })
       }
       return hits.sort((a, b) => b.score - a.score || a.line - b.line).slice(0, 5).map(({ line, preview }) => ({ line, preview }))
     }
 
     const { memory, dir } = await this.paths(key)
     const results: MemorySearchMatch[] = []
-    let hasMore = false
-    const pushMatch = (match: MemorySearchMatch): boolean => {
-      if (results.length >= maxResults) { hasMore = true; return false }
-      results.push(match)
-      return true
-    }
-
     const core = await readMemoryFileOrUndefined(memory)
     if (core !== undefined) {
-      const coreHits = scanText(core)
-      if (coreHits.length > 0) pushMatch({ target: 'MEMORY.md', matches: coreHits })
+      const matches = scanText(core)
+      if (matches.length) results.push({ target: 'MEMORY.md', matches })
     }
-    if (!hasMore) {
-      for (const { detail } of await this.readTopicsInternal(key, dir)) {
-        const hits = scanText(detail.content, detail.description)
-        if (hits.length > 0 && !pushMatch({ target: detail.topic, description: detail.description, matches: hits })) break
-      }
+    for (const { detail } of await this.readTopicsInternal(key, dir)) {
+      const matches = scanText(detail.content, detail.description)
+      if (!matches.length) continue
+      if (results.length >= maxResults) return { results, hasMore: true }
+      results.push({ target: detail.topic, description: detail.description, matches })
     }
-    return { results, hasMore }
+    return { results, hasMore: false }
   }
 
   async commitDreamMemory(key: string, expectedHash: string, next: string, opts?: { guard?: () => boolean }): Promise<DreamCommitResult> {
@@ -367,12 +356,12 @@ export class MemoryStore {
       const current = await readMemoryFileOrUndefined(memory)
       if (current === undefined) return { applied: false }
       const existingTopics = await this.readTopicsInternal(key, dir)
-      if (snapshotHashOf(current, existingTopics.map((e) => ({ topic: e.detail.topic, raw: e.raw }))) !== expectedHash) return { applied: false }
+      if (snapshotHashOf(current, existingTopics) !== expectedHash) return { applied: false }
       if (opts?.guard !== undefined && !opts.guard()) return { applied: false, guarded: true }
 
       const redactedCore = this.redactBounded(key, patch.memory, 'replace', patch.memory)
       const seenSlugs = new Set<string>()
-      const resultingTopics = new Set(existingTopics.map((e) => e.detail.topic))
+      const resultingTopics = new Map(existingTopics.map(({ detail, raw }) => [detail.topic, raw]))
       const preparedUpserts: Array<{ path: string; content: string }> = []
       const preparedDeletes: string[] = []
       const changes: ChangedFile[] = []
@@ -389,17 +378,17 @@ export class MemoryStore {
         const topicFile = join(dir, `${slug}.md`)
         await assertNotSymlink(topicFile)
 
-        const previous = existingTopics.find((entry) => entry.detail.topic === slug)?.raw
+        const previous = resultingTopics.get(slug) ?? ''
         if (op.op === 'upsert') {
           const redactedBody = this.redactBounded(key, op.content, 'replace', op.content, slug, MAX_TOPIC_CHARS)
           const redactedDesc = collapseTopicDescription(this.host.redact(op.description))
           const desc = redactedDesc ? boundTopicDescription(redactedDesc) : deriveTopicDescription(redactedBody)
-          resultingTopics.add(slug)
           const content = serializeTopicMarkdown(desc, redactedBody)
-          track(`memory/${slug}.md`, previous ?? '', content)
+          resultingTopics.set(slug, content)
+          track(`memory/${slug}.md`, previous, content)
           preparedUpserts.push({ path: topicFile, content })
         } else if (resultingTopics.delete(slug)) {
-          track(`memory/${slug}.md`, previous ?? '', '')
+          track(`memory/${slug}.md`, previous, '')
           preparedDeletes.push(topicFile)
         }
       }

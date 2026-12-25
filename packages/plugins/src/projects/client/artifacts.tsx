@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { PluginQueryState, useConversationLink, useConversations, usePluginContext, usePluginDoc, usePluginQuery } from '@helmx/plugin-client'
-import { Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, SearchBox, Stack, formatBytes, formatTime } from '@helmx/ui'
+import { Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, List, ListRow, ScreenSection, SearchBox, formatBytes, formatTime } from '@helmx/ui'
 import type { ProjectArtifactPage } from '../artifacts.ts'
 import type { ProjectDirectory } from '../contracts.ts'
-import { projectTarget, useProjectLink, useText } from './project-model.ts'
+import { ProjectPager } from './shared.tsx'
+import { projectAncestor, projectTarget, useProjectLink, useText } from './project-model.ts'
 
 interface ArtifactProps { projectId: string; compact: boolean; mode?: 'preview' | 'modal'; onNavigate?: () => void }
 
@@ -26,13 +27,10 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: Artifa
   const revision = useMemo(() => {
     const byId = new Map(conversations.map(c => [c.id, c]))
     const changes = conversations.filter(c => {
-      const seen = new Set<number>()
-      let root = byId.get(c.id)
-      while (root?.parentConversationId !== undefined && !seen.has(root.id)) {
-        seen.add(root.id)
-        root = byId.get(root.parentConversationId)
-      }
-      return root && directory?.byConversation[root.id] === projectId
+      const start = byId.get(c.id)
+      if (!start) return false
+      const { current, missing } = projectAncestor(byId, start)
+      return missing === undefined && directory?.byConversation[current.id] === projectId
     }).sort((a, b) => a.id - b.id).map(c => [c.id, c.completionSeq, c.title])
     return JSON.stringify([directory?.revision, changes])
   }, [conversations, directory, projectId])
@@ -73,10 +71,6 @@ function ArtifactList({ projectId, compact, mode = 'modal', onNavigate }: Artifa
             <CopyButton text={`artifact:${id}`} ariaLabel={copy} title={copy} />
           </>} />
       })}</List>)}
-    {!compact && data && (offset > 0 || data.total > limit) && <Stack direction="horizontal" align="center" justify="center">
-      <IconButton size="sm" icon="chevron-left" label={t('Previous page', '上一页')} disabled={!offset} onClick={() => setOffset(offset - limit)} />
-      <span className="tabular-nums">{offset / limit + 1} / {Math.ceil(data.total / limit)}</span>
-      <IconButton size="sm" icon="chevron-right" label={t('Next page', '下一页')} disabled={offset + limit >= data.total} onClick={() => setOffset(offset + limit)} />
-    </Stack>}
+    {!compact && data && <ProjectPager offset={offset} size={limit} total={data.total} change={setOffset} />}
   </ScreenSection>
 }

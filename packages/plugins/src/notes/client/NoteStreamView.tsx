@@ -2,12 +2,10 @@
  * Unified Note Card Stream (`NoteStreamView`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator,
-  DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, PointDropdownMenu, SearchBox, Stack,
-  useArrowItemNavigation, useContextMenuTrigger,
-} from '@helmx/ui'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Button, EmptyState, HelmxIcon, PointDropdownMenu, SearchBox, Stack } from '@helmx/ui'
+import { NoteMenuItems, NoteRowMenu, type NoteActions } from './NoteRowMenu.tsx'
+import { useNoteMenus } from './use-note-menus.ts'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
@@ -17,7 +15,7 @@ import {
 import { NOTES_COPY, notesLoadMoreLabel, notesNoteActionsAria, notesSearchAllMatchesLabel } from './copy.ts'
 import { NoteCardPreview } from './NoteCardPreview.tsx'
 
-export interface NoteStreamViewProps {
+export interface NoteStreamViewProps extends NoteActions {
   locale: HelmxLocale
   folder: string
   totalNoteCount: number
@@ -37,39 +35,19 @@ export interface NoteStreamViewProps {
   onRescueSearchInAllNotes: () => void
   onCreateNote: () => void
   onOpenAssistant: () => void
-  onRequestRenameNote?: (notePath: string, title: string) => void
-  onRequestMoveNote?: (notePath: string, title: string) => void
-  onRequestDeleteNote?: (notePath: string, title: string) => void
 }
 
-export function NoteStreamView({
-  locale, folder, totalNoteCount, notes, query, searchSnippetsByPath, globalSearchMatchCount,
-  creating = false, active = true, portalContainer, foldersTrigger, onQueryChange, onSelectFolder,
-  onSelectAllNotes, onOpenNotePinned, onResetFilters, onRescueSearchInAllNotes, onCreateNote,
-  onOpenAssistant, onRequestRenameNote, onRequestMoveNote, onRequestDeleteNote,
-}: NoteStreamViewProps): ReactNode {
+export function NoteStreamView(props: NoteStreamViewProps): ReactNode {
+  const {
+    locale, folder, totalNoteCount, notes, query, searchSnippetsByPath, globalSearchMatchCount,
+    creating = false, active = true, portalContainer, foldersTrigger, onQueryChange, onSelectFolder,
+    onSelectAllNotes, onOpenNotePinned, onResetFilters, onRescueSearchInAllNotes, onCreateNote, onOpenAssistant,
+  } = props
   const t = usePluginTranslator()
   const [visibleCount, setVisibleCount] = useState(NOTES_STREAM_BATCH_SIZE)
-  const [openBtnMenuPath, setOpenBtnMenuPath] = useState<string | null>(null)
-  const closeBtnMenu = useCallback(() => setOpenBtnMenuPath(null), [])
   const stageRef = useRef<HTMLDivElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
-  const streamNav = useArrowItemNavigation<HTMLDivElement>({
-    itemSelector: '.notes-card-main',
-    rowSelector: '.notes-card',
-    rowActionSelector: '.notes-card-more-btn',
-    orientation: 'vertical',
-    roving: true,
-  })
-
-  const hasNoteMenu = Boolean(onRequestRenameNote || onRequestMoveNote || onRequestDeleteNote)
-  const contextMenu = useContextMenuTrigger<string>({
-    returnFocusSelector: '.notes-card-main',
-    disabled: !hasNoteMenu,
-    onOpen: closeBtnMenu,
-  })
-  const closeContextMenu = contextMenu.close
-
+  const hasNoteMenu = Boolean(props.onRequestRenameNote || props.onRequestMoveNote || props.onRequestDeleteNote)
   useEffect(() => { setVisibleCount(NOTES_STREAM_BATCH_SIZE) }, [folder, query])
 
   const folderSegments = splitFolderSegments(folder)
@@ -81,37 +59,9 @@ export function NoteStreamView({
   const visibleNotes = useMemo(() => notes.slice(0, visibleCount), [notes, visibleCount])
   const remainingCount = Math.max(0, notes.length - visibleNotes.length)
 
-  const contextTargetNote = useMemo(
-    () => (contextMenu.target !== null ? (visibleNotes.find((item) => item.path === contextMenu.target) ?? null) : null),
-    [visibleNotes, contextMenu.target],
-  )
-  useEffect(() => { if (contextMenu.open && contextTargetNote === null) closeContextMenu() }, [contextMenu.open, contextTargetNote, closeContextMenu])
-  useEffect(() => { if (openBtnMenuPath !== null && !visibleNotes.some((item) => item.path === openBtnMenuPath)) setOpenBtnMenuPath(null) }, [openBtnMenuPath, visibleNotes])
-
-  const renderNoteMenuItems = useCallback(
-    (item: NoteSummary, closeMenu: () => void): ReactNode => (
-      <>
-        {onRequestRenameNote ? (
-          <DropdownMenuItem icon="edit-3" onSelect={() => { closeMenu(); onRequestRenameNote(item.path, item.title) }}>
-            {t(NOTES_COPY.renameNote)}
-          </DropdownMenuItem>
-        ) : null}
-        {onRequestMoveNote ? (
-          <DropdownMenuItem icon="folder" onSelect={() => { closeMenu(); onRequestMoveNote(item.path, item.title) }}>
-            {t(NOTES_COPY.moveNote)}
-          </DropdownMenuItem>
-        ) : null}
-        {onRequestDeleteNote ? (
-          <>
-            {onRequestRenameNote || onRequestMoveNote ? <DropdownMenuSeparator /> : null}
-            <DropdownMenuItem icon="trash-2" danger onSelect={() => { closeMenu(); onRequestDeleteNote(item.path, item.title) }}>
-              {t(NOTES_COPY.delete)}
-            </DropdownMenuItem>
-          </>
-        ) : null}
-      </>
-    ),
-    [onRequestRenameNote, onRequestMoveNote, onRequestDeleteNote, t],
+  const byPath = useMemo(() => new Map(visibleNotes.map(item => [item.path, item])), [visibleNotes])
+  const { nav: streamNav, context, target, button, closeButton } = useNoteMenus(
+    byPath, '.notes-card-main', '.notes-card', '.notes-card-more-btn', !hasNoteMenu,
   )
 
   useEffect(() => {
@@ -201,7 +151,7 @@ export function NoteStreamView({
             return (
               <article
                 key={item.path} className="notes-card flex-col" role="listitem"
-                {...contextMenu.getTriggerProps(item.path, { disabled: !hasNoteMenu })}
+                {...context.getTriggerProps(item.path, { disabled: !hasNoteMenu })}
               >
                 <div className={`notes-card-head flex-between min-w-0${hasNoteMenu ? ' has-actions' : ''}`}>
                   <button type="button" className="notes-card-main min-w-0" onClick={() => onOpenNotePinned(item.path)}>
@@ -217,20 +167,9 @@ export function NoteStreamView({
                   <NoteCardPreview text={markdownPreview} locale={locale} />
                 ) : null}
                 {hasNoteMenu ? (
-                  <DropdownMenu
-                    open={openBtnMenuPath === item.path}
-                    onOpenChange={(open) => { if (open) closeContextMenu(); setOpenBtnMenuPath(open ? item.path : null) }}
-                  >
-                    <DropdownMenuTrigger asChild>
-                      <IconButton
-                        variant="ghost" size="xs" icon="more-horizontal" className="notes-card-more-btn"
-                        label={notesNoteActionsAria(item.title, locale)} onClick={(ev) => ev.stopPropagation()}
-                      />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuPortal container={portalContainer ?? undefined}>
-                      <DropdownMenuContent align="end" sideOffset={4}>{renderNoteMenuItems(item, closeBtnMenu)}</DropdownMenuContent>
-                    </DropdownMenuPortal>
-                  </DropdownMenu>
+                  <NoteRowMenu {...button(item.path)} container={portalContainer} label={notesNoteActionsAria(item.title, locale)}>
+                    <NoteMenuItems actions={props} path={item.path} title={item.title} close={closeButton} />
+                  </NoteRowMenu>
                 ) : null}
                 {relFolder !== '' ? (
                   <div className="notes-card-meta flex-row flex-wrap">
@@ -246,10 +185,10 @@ export function NoteStreamView({
         </div>
 
         <PointDropdownMenu
-          {...contextMenu.menuProps} container={portalContainer ?? undefined}
-          aria-label={contextTargetNote !== null ? notesNoteActionsAria(contextTargetNote.title, locale) : undefined}
+          {...context.menuProps} container={portalContainer ?? undefined}
+          aria-label={target ? notesNoteActionsAria(target.title, locale) : undefined}
         >
-          {contextTargetNote !== null ? renderNoteMenuItems(contextTargetNote, closeContextMenu) : null}
+          {target && <NoteMenuItems actions={props} path={target.path} title={target.title} close={context.close} />}
         </PointDropdownMenu>
 
         {remainingCount > 0 ? (

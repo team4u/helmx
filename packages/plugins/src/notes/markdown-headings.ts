@@ -2,6 +2,7 @@
  * Pure Markdown ATX heading extractor, UTF-8 line-aligned truncation helper,
  * and bounded remaining-sections outline formatter for `builtin:notes`.
  */
+import { advanceLiteralFence, type MarkdownFence } from './text-primitives.js'
 import { normalizeNoteSourceText } from './note-markdown.js'
 
 export type MarkdownHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
@@ -20,29 +21,18 @@ export interface RemainingOutlineOptions { maxItems?: number; maxBytes?: number 
 const DEFAULT_OUTLINE_MAX_ITEMS = 12
 const DEFAULT_OUTLINE_MAX_BYTES = 512
 
-export function utf8ByteLength(text: string): number {
-  let bytes = 0
-  for (let i = 0; i < text.length; ) {
-    const cp = text.codePointAt(i)!
-    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-    i += cp > 0xffff ? 2 : 1
-  }
-  return bytes
-}
+export const utf8ByteLength = (text: string): number => Buffer.byteLength(text, 'utf8')
 
 export function truncateUtf8CodepointSafe(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !text) return ''
-  let bytes = 0
-  let cutIndex = 0
-  for (let i = 0; i < text.length; ) {
-    const cp = text.codePointAt(i)!
-    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-    if (bytes + utf8Len > maxBytes) break
-    bytes += utf8Len
-    i += cp > 0xffff ? 2 : 1
-    cutIndex = i
+  if (maxBytes <= 0) return ''
+  if (utf8ByteLength(text) <= maxBytes) return text
+  let end = 0
+  for (const ch of text) {
+    maxBytes -= utf8ByteLength(ch)
+    if (maxBytes < 0) break
+    end += ch.length
   }
-  return text.slice(0, cutIndex)
+  return text.slice(0, end)
 }
 
 export function cleanHeadingDisplayText(raw: string): string {
@@ -75,27 +65,17 @@ function leadingFrontmatterLineCount(lines: readonly string[]): number {
 
 export function extractRawMarkdownHeadings(markdown: string, options: ExtractHeadingsOptions = {}): RawMarkdownHeading[] {
   if (!markdown) return []
-  const minLevel = options.minLevel ?? 1
-  const maxLevel = options.maxLevel ?? 3
-  const lines = normalizeNoteSourceText(markdown).split('\n')
+  return headingsOf(normalizeNoteSourceText(markdown).split('\n'), options)
+}
 
+function headingsOf(lines: readonly string[], { minLevel = 1, maxLevel = 3 }: ExtractHeadingsOptions) {
   const headings: RawMarkdownHeading[] = []
-  let fenceChar: '`' | '~' | null = null
-  let fenceLen = 0
-
-  for (let i = leadingFrontmatterLineCount(lines); i < lines.length; i += 1) {
-    const line = lines[i] ?? ''
-    if (fenceChar !== null) {
-      const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
-      if (close && close[1]![0] === fenceChar && close[1]!.length >= fenceLen) { fenceChar = null; fenceLen = 0 }
-      continue
-    }
-    const open = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)
-    if (open && (open[1]![0] === '~' || !line.slice(open[0].length).includes('`'))) {
-      fenceChar = open[1]![0] as '`' | '~'
-      fenceLen = open[1]!.length
-      continue
-    }
+  let fence: MarkdownFence | null = null
+  for (let i = leadingFrontmatterLineCount(lines); i < lines.length; i++) {
+    const line = lines[i]!
+    const previous: MarkdownFence | null = fence
+    fence = advanceLiteralFence(line, fence)
+    if (previous || fence) continue
     const hm = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line)
     if (!hm) continue
     const level = hm[1]!.length as MarkdownHeadingLevel
@@ -112,10 +92,8 @@ export function extractRawMarkdownHeadings(markdown: string, options: ExtractHea
  * yields a single-line section.
  */
 export function buildMarkdownSections(markdown: string): MarkdownSection[] {
-  const headings = extractRawMarkdownHeadings(markdown, { minLevel: 1, maxLevel: 6 })
-  if (headings.length === 0) return []
   const lines = normalizeNoteSourceText(markdown).split('\n')
-  if (lines[lines.length - 1] === '') lines.pop()
+  const headings = headingsOf(lines, { maxLevel: 6 })
   const sections: MarkdownSection[] = []
   for (let i = 0; i < headings.length; i += 1) {
     const heading = headings[i]!

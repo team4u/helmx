@@ -1,4 +1,4 @@
-import { s, type HelmxPluginContext, type Infer, type Schema } from '@helmx/protocol'
+import { s, type HelmxPluginContext, type Infer, type PluginActionSpec, type Schema } from '@helmx/protocol'
 import { resolveTargetConversationId } from '../shared-helpers.js'
 import {
   membershipSchema, projectConversationIdSchema, projectFields, projectIdSchema, projectSchema,
@@ -21,6 +21,10 @@ const update = s.object({
 })
 const current = s.object({ conversationId: s.optional(projectConversationIdSchema) })
 const list = s.object({ includeArchived: s.optional(s.boolean()) })
+const currentResult = s.object({ project: s.nullable(projectSchema), membership: s.nullable(membershipSchema) })
+const listResult = s.object({ projects: s.array(projectSchema) })
+export type CurrentProject = Infer<typeof currentResult>
+export type ProjectListResult = Infer<typeof listResult>
 const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, idempotent: true } as const
 
 export type CreateProject = Infer<typeof create>
@@ -37,32 +41,25 @@ interface Management {
 }
 
 export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectStore, manage: Management): void {
-  ctx.action({
-    ...query, id: 'list', description: 'List projects, optionally including archived projects.',
-    inputSchema: list, outputSchema: s.object({ projects: s.array(projectSchema) }),
-    handler: ({ includeArchived }: Infer<typeof list>) => ({ projects: store.list().filter(p => includeArchived || p.archivedAt === undefined) }),
-  })
-  ctx.action({
-    ...query, id: 'get', description: 'Read a project by ID, including resources and instructions.',
-    inputSchema: byId, outputSchema: projectSchema,
-    handler: ({ projectId }: Infer<typeof byId>) => store.require(projectId),
-  })
-  ctx.action({
-    ...query, id: 'current', description: 'Resolve the project for a conversation or --current. Only top-level conversations have explicit membership.',
-    inputSchema: current, outputSchema: s.object({ project: s.nullable(projectSchema), membership: s.nullable(membershipSchema) }),
-    handler: ({ conversationId }: Infer<typeof current>, context) => {
-      const id = conversationId ?? resolveTargetConversationId(undefined, context)
-      ctx.host.getConversation(id)
-      return { project: store.resolve(id) ?? null, membership: store.membership(id) ?? null }
-    },
-  })
-
+  function read<I, O>(id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>, handler: PluginActionSpec<I, O>['handler']) {
+    ctx.action<I, O>({ ...query, id, description, inputSchema, outputSchema, handler })
+  }
   function write<I, O>(id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>, fn: (input: I) => Promise<O>) {
     ctx.action<I, O>({
       id, description, inputSchema, outputSchema, visibility: 'public', exposeToPrompt: false,
       handler: input => projectAction(store, () => fn(input)),
     })
   }
+  read('list', 'List projects, optionally including archived projects.', list, listResult,
+    ({ includeArchived }) => ({ projects: store.list().filter(p => includeArchived || p.archivedAt === undefined) }))
+  read('get', 'Read a project by ID, including resources and instructions.', byId, projectSchema,
+    ({ projectId }) => store.require(projectId))
+  read('current', 'Resolve the project for a conversation or --current. Only top-level conversations have explicit membership.',
+    current, currentResult, ({ conversationId }, context) => {
+      const id = conversationId ?? resolveTargetConversationId(undefined, context)
+      ctx.host.getConversation(id)
+      return { project: store.resolve(id) ?? null, membership: store.membership(id) ?? null }
+    })
   write('create', 'Create a project with a unique name and client-assigned resource IDs.', create, projectSchema, manage.create)
   write('update', 'Edit a project. Use expectedUpdatedAt to guard edits, null to clear optional fields and a full array to replace resources.', update, projectSchema, manage.update)
   write('archive', 'Hide a project from active lists while retaining its members.', byId, projectSchema, input => manage.archive(input.projectId, true))

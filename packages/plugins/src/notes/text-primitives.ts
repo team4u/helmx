@@ -7,19 +7,26 @@ const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 export const MARKDOWN_EXT_RE = /\.md$/i
 export const INLINE_LINK_RE = /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
 
-const UNSAFE_PATH_CHAR_RE = /[\x00-\x20\x7f()#?%<>[\]"`'\\]/
+const UNSAFE_PATH_CHAR_RE = /[\x00-\x20\x7f()#?%<>[\]"`'\\]/g
 
 export interface MarkdownFence { char: string; length: number }
 
 export function advanceCodeFence(line: string, fence: MarkdownFence | null): MarkdownFence | null {
   const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
-  if (fence) {
-    const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(trimmed)
-    return close && close[1]![0] === fence.char && close[1]!.length >= fence.length ? null : fence
-  }
-  const open = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
-  if (!open || (open[1]![0] === '`' && (open[2] ?? '').includes('`'))) return null
-  return { char: open[1]![0]!, length: open[1]!.length }
+  // The inline parser consumes one LF-delimited line, possibly still ending in CR.
+  if (!fence && /[\r\n\u2028\u2029]/.test(trimmed)) return null
+  return advanceLiteralFence(trimmed, fence)
+}
+
+// Headings and selection quotes recognize top-level fences only, without stripping blockquotes.
+export function advanceLiteralFence(line: string, fence: MarkdownFence | null): MarkdownFence | null {
+  const marker = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)
+  if (!marker) return fence
+  const run = marker[1]!
+  const tail = line.slice(marker[0].length)
+  if (fence) return run[0] === fence.char && run.length >= fence.length && /^[ \t]*$/.test(tail) ? null : fence
+  if (run[0] === '`' && tail.includes('`')) return null
+  return { char: run[0]!, length: run.length }
 }
 
 export const INLINE_CODE_RE = /(`+)([^\n]*?)\1/g
@@ -83,25 +90,18 @@ export function resolveRelativeHrefPath(fromNotePath: string, rawHref: string): 
 
 /** Percent-encode CommonMark-unsafe path characters per segment while keeping Unicode readable. */
 export function encodeMarkdownLinkPath(relPath: string): string {
-  return relPath
-    .split('/')
-    .map((segment) => {
-      if (segment === '.' || segment === '..') return segment
-      let out = ''
-      for (const ch of segment) {
-        if (!UNSAFE_PATH_CHAR_RE.test(ch)) {
-          out += ch
-          continue
-        }
-        out += `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`
-      }
-      return out
-    })
-    .join('/')
+  return relPath.replace(UNSAFE_PATH_CHAR_RE, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
 }
 
 /** Collapse link label to one line and escape `\`, `[`, `]`; blank labels fall back. */
 export function escapeMarkdownLinkLabel(label: string, fallback: string): string {
   const collapsed = label.replace(/[\r\n]+/g, ' ').trim()
   return (collapsed || fallback).replace(/([\\[\]])/g, '\\$1')
+}
+
+export function splitNoteLines(text: string): string[] {
+  if (!text) return []
+  const lines = text.split(/\r\n?|\n/)
+  if (lines.at(-1) === '') lines.pop()
+  return lines
 }

@@ -3,21 +3,6 @@
  * 类型以 `../contracts.js` 为唯一事实来源（仅 `import type`，编译期擦除，不会把服务端运行时代码拉进浏览器 bundle）；
  * 常量是运行时值，受 clientRoot 包含性约束必须留在 client 目录内（禁止从 client 外做运行时导入）。
  */
-import type {
-  PlanApprovedInfo,
-  PlanBadgeEntry,
-  PlanBadgesDoc,
-  PlanDraftSummary,
-  PlanHandoffDraft,
-  PlanHandoffKind,
-  PlanHandoffResult,
-  PlanHandoffSource,
-  PlanMode,
-  PlanProposeOutcome,
-  PlanSessionView,
-  PlanToolPresentationMeta,
-} from '../contracts.js'
-
 export type {
   PlanApprovedInfo,
   PlanBadgeEntry,
@@ -31,7 +16,7 @@ export type {
   PlanProposeOutcome,
   PlanSessionView,
   PlanToolPresentationMeta,
-}
+} from '../contracts.js'
 
 export const PLAN_PLUGIN_ID = 'builtin:plan' as const
 export const PLAN_SESSION_DOC = 'plan' as const

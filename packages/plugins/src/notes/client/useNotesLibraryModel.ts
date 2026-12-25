@@ -206,12 +206,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
   useVisibleSubscription({ active: hostTabActive, subscribe })
   useEffect(() => { store.handleMetaRevChange(metaRev) }, [store, metaRev])
   useEffect(() => { if (folder) store.expandDirAndAncestors(folder) }, [store, folder])
+  const allFolders = useMemo(() => collectAllDirPaths(index?.tree ?? []), [index])
   useEffect(() => {
     if (!index) return
-    const valid = new Set(collectAllDirPaths(index.tree))
+    const valid = new Set(allFolders)
     const next = persistedExpandedDirs.filter((d) => valid.has(d))
     if (next.length !== persistedExpandedDirs.length) writeExpandedDirs(next)
-  }, [index, persistedExpandedDirs, writeExpandedDirs])
+  }, [index, allFolders, persistedExpandedDirs, writeExpandedDirs])
 
   const createParam = params['create']
   useEffect(() => {
@@ -225,64 +226,47 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps) {
   const activeSearchKey = trimmedQuery ? `${activeVaultId}\0${trimmedQuery}` : ''
   useEffect(() => { store.scheduleRemoteSearch(trimmedQuery, activeSearchKey) }, [store, activeVaultId, activeSearchKey, trimmedQuery, index, activeVaultOffline])
 
-  const remoteHits = useMemo(() => (state.remoteSearchState?.key === activeSearchKey ? state.remoteSearchState.hits : []), [state.remoteSearchState, activeSearchKey])
-  const remoteHitPathSet = useMemo(() => new Set(remoteHits.map((h) => h.path)), [remoteHits])
-  const localFilteredNotes = useMemo(() => filterScopedNotes(allNotes, { folder, query }), [allNotes, folder, query])
-
-  const filteredNotes = useMemo(() => {
-    if (!trimmedQuery || remoteHits.length === 0) return localFilteredNotes
-    const seen = new Set(localFilteredNotes.map((n) => n.path))
-    const merged = [...localFilteredNotes]
-    for (const hit of remoteHits) {
-      if (seen.has(hit.path)) continue
-      const summary = summaryByPath.get(hit.path) ?? { path: hit.path, title: hit.title, excerpt: hit.excerpt, modifiedAt: hit.modifiedAt, size: 0, folder: getParentFolder(hit.path) }
-      if (!isNoteInFolder(summary, folder)) continue
-      seen.add(summary.path)
-      merged.push(summary)
-    }
-    return merged
-  }, [localFilteredNotes, remoteHits, trimmedQuery, folder, summaryByPath])
-
-  const searchAnchors = useMemo(() => {
-    const anchors = new Map<string, { anchor: string; revision?: string }>()
-    for (const hit of remoteHits) {
+  const { filteredNotes, filteredTree, searchAnchors, searchSnippetsByPath, globalSearchMatchCount } = useMemo(() => {
+    const hits = state.remoteSearchState?.key === activeSearchKey ? state.remoteSearchState.hits : []
+    const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
+    const searchAnchors = new Map<string, { anchor: string; revision?: string }>()
+    const searchSnippetsByPath: Record<string, string> = {}
+    const remotePaths = new Set<string>()
+    // Local cards retain their order. Only append additional FTS hits in server order.
+    const filteredNotes = filterScopedNotes(allNotes, { folder, query })
+    const seen = new Set(filteredNotes.map(note => note.path))
+    for (const hit of hits) {
+      const { path, title, excerpt, modifiedAt } = hit
+      remotePaths.add(path)
       const anchor = noteLineAnchor(hit.line, hit.endLine)
-      if (anchor) anchors.set(hit.path, { anchor, revision: validateNoteRevision(hit.revision) })
+      if (anchor) searchAnchors.set(path, { anchor, revision: validateNoteRevision(hit.revision) })
+      if (!trimmedQuery) continue
+      const card = summaryByPath.get(path)
+      const snippet = hit.snippet?.trim()
+      if (snippet) {
+        const visible = extractVisibleCardPreviewText(card?.preview || card?.excerpt || '').toLowerCase()
+        if (!tokens.every(token => visible.includes(token))) searchSnippetsByPath[path] = snippet
+      }
+      if (seen.has(path)) continue
+      const summary = card ?? { path, title, excerpt, modifiedAt, size: 0, folder: getParentFolder(path) }
+      if (!isNoteInFolder(summary, folder)) continue
+      seen.add(path)
+      filteredNotes.push(summary)
     }
-    return anchors
-  }, [remoteHits])
+    const filteredTree = filterNoteTree(index?.tree ?? [], query, summaryByPath, remotePaths)
+    let globalSearchMatchCount = 0
+    if (folder && trimmedQuery && !filteredNotes.length) {
+      for (const note of allNotes) if (matchesSearchQuery(note, query)) remotePaths.add(note.path)
+      globalSearchMatchCount = remotePaths.size
+    }
+    return { filteredNotes, filteredTree, searchAnchors, searchSnippetsByPath, globalSearchMatchCount }
+  }, [activeSearchKey, state.remoteSearchState, allNotes, summaryByPath, index, folder, query, trimmedQuery])
+
   const openSearchResult = useCallback((path: string): void => {
     const anchor = searchAnchors.get(path)
     if (anchor) store.openNoteTarget(activeVaultId, path, anchor.anchor, anchor.revision)
     else store.selectNote(path)
   }, [activeVaultId, searchAnchors, store])
-  const searchSnippetsByPath = useMemo<Readonly<Record<string, string>>>(() => {
-    if (!trimmedQuery || remoteHits.length === 0) return {}
-    const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
-    const map: Record<string, string> = {}
-    for (const hit of remoteHits) {
-      const snippet = hit.snippet?.trim() ?? ''
-      if (!snippet) continue
-      const summary = summaryByPath.get(hit.path)
-      const cardText = extractVisibleCardPreviewText(summary?.preview || summary?.excerpt || '').toLowerCase()
-      if (!(tokens.length > 0 && tokens.every((tok) => cardText.includes(tok)))) map[hit.path] = snippet
-    }
-    return map
-  }, [trimmedQuery, remoteHits, summaryByPath])
-
-  const globalSearchMatchCount = useMemo(() => {
-    if (!folder || !trimmedQuery || filteredNotes.length > 0) return 0
-    const matched = new Set<string>()
-    for (const item of allNotes) if (matchesSearchQuery(item, query)) matched.add(item.path)
-    for (const hit of remoteHits) matched.add(hit.path)
-    return matched.size
-  }, [allNotes, folder, query, trimmedQuery, filteredNotes.length, remoteHits])
-
-  const filteredTree = useMemo(
-    () => filterNoteTree(index?.tree ?? [], query, summaryByPath, remoteHitPathSet.size > 0 ? remoteHitPathSet : undefined),
-    [index, query, summaryByPath, remoteHitPathSet],
-  )
-  const allFolders = useMemo(() => collectAllDirPaths(index?.tree ?? []), [index])
   const effectiveExpandedDirs = useMemo<ReadonlySet<string>>(
     () => (trimmedQuery ? new Set(allFolders) : new Set(persistedExpandedDirs)),
     [persistedExpandedDirs, allFolders, trimmedQuery],

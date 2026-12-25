@@ -14,7 +14,9 @@ import {
   type ConversationActionGuardCapability,
   type ExternalAgentContextCapability,
   type Infer,
+  type PluginActionContext,
   type PluginDefinition,
+  type Schema,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
@@ -161,11 +163,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         goal: handoffGoalProp,
         args: handoffArgsProp,
       })
-      const handoffSchema = s.object({
-        conversationId: conversationIdProp,
-        profileId: handoffProfileIdProp,
-        goal: handoffGoalProp,
-        args: handoffArgsProp,
+      const handoffSchema = s.extend(handoffDraftSchema, {
         draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedNodeId and expectedCwd` })),
         expectedNodeId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'nodeId from handoff_draft (required with draft; give together with expectedCwd); 409 handoff_target_changed if the target now resolves elsewhere' })),
         expectedCwd: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'cwd from handoff_draft (required with draft; give together with expectedNodeId); 409 handoff_target_changed if the target now resolves elsewhere' })),
@@ -173,65 +171,47 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         model: s.optional(s.string({ minLength: 1, maxLength: 200, description: 'Optional model ref (provider/model or tier/<id>) for the new conversation' })),
         thinkingLevel: s.optional(s.enum(MODEL_THINKING_LEVELS, { description: 'Optional thinking level for the new conversation' })),
       })
-      const enforceSourceCwdScope = (context: { authKind?: 'user' | 'process'; conversationId?: number }): boolean =>
-        context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process')
+      const publicAction = { visibility: 'public', exposeToPrompt: false } as const
+      function sessionAction<I extends { conversationId?: number }>(
+        id: string, description: string, inputSchema: Schema<I>,
+        run: (id: number, input: I) => PlanSessionView | Promise<PlanSessionView>,
+      ) {
+        ctx.action<I, PlanSessionView>({
+          ...publicAction, id, description: `${description} (--conversation-id or --current)`,
+          inputSchema, outputSchema: PLAN_SESSION_VIEW_SCHEMA,
+          ...(id === 'get' ? { idempotent: true } : {}),
+          handler: (input, context) => run(resolveTargetConversationId(input.conversationId, context), input),
+        })
+      }
+      sessionAction('toggle', 'Toggle planning mode for a top-level conversation', selectorSchema, state.toggleMode)
+      sessionAction('set_mode', 'Set planning mode (normal or planning) for a top-level conversation', setModeSchema,
+        (id, input) => state.setMode(id, input.mode))
+      sessionAction('get', 'Read current plan mode state, draft, and latest approved plan info for a conversation', selectorSchema, state.getView)
+      sessionAction('update_draft', 'Update the plan draft title and markdown for a top-level conversation', updateDraftSchema, state.updateDraft)
 
-      const commonAction = { visibility: 'public' as const, exposeToPrompt: false as const, outputSchema: PLAN_SESSION_VIEW_SCHEMA }
-      ctx.action<Infer<typeof selectorSchema>, PlanSessionView>({
-        ...commonAction,
-        id: 'toggle',
-        description: 'Toggle planning mode for a top-level conversation (--conversation-id or --current)',
-        inputSchema: selectorSchema,
-        handler: (input, context) => state.toggleMode(resolveTargetConversationId(input.conversationId, context)),
-      })
-      ctx.action<Infer<typeof setModeSchema>, PlanSessionView>({
-        ...commonAction,
-        id: 'set_mode',
-        description: 'Set planning mode (normal or planning) for a top-level conversation (--conversation-id or --current)',
-        inputSchema: setModeSchema,
-        handler: (input, context) => state.setMode(resolveTargetConversationId(input.conversationId, context), input.mode),
-      })
-      ctx.action<Infer<typeof selectorSchema>, PlanSessionView>({
-        ...commonAction,
-        id: 'get',
-        description: 'Read current plan mode state, draft, and latest approved plan info for a conversation (--conversation-id or --current)',
-        idempotent: true,
-        inputSchema: selectorSchema,
-        handler: (input, context) => state.getView(resolveTargetConversationId(input.conversationId, context)),
-      })
-      ctx.action<Infer<typeof updateDraftSchema>, PlanSessionView>({
-        ...commonAction,
-        id: 'update_draft',
-        description: 'Update the plan draft title and markdown for a top-level conversation (--conversation-id or --current)',
-        inputSchema: updateDraftSchema,
-        handler: (input, context) =>
-          state.updateDraft(resolveTargetConversationId(input.conversationId, context), {
-            title: input.title,
-            markdown: input.markdown,
-            ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
-          }),
+      const handoffParams = (input: Infer<typeof handoffSchema>, context: PluginActionContext) => ({
+        ctx, state, input, sourceConversationId: resolveTargetConversationId(input.conversationId, context),
+        enforceSourceCwdScope: context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process'),
+        signal: context.signal,
       })
       ctx.action<Infer<typeof handoffDraftSchema>, PlanHandoffDraft>({
         id: PLAN_ACTION_HANDOFF_DRAFT,
         description: 'Prepare the opening handoff message for a target profile without creating anything: a model-distilled briefing around --goal (an existing plan is only excerpted and reconciled with the goal), else the plan verbatim, else the neutral recent-turn excerpt (--conversation-id or --current, --profile-id, --args)',
-        visibility: 'public',
-        exposeToPrompt: false,
+        ...publicAction,
         idempotent: true,
         // Distillation is a model call of unbounded latency; a CLI-side timeout would misreport a finished draft as failed.
         cli: { timeoutMs: 0 },
         inputSchema: handoffDraftSchema,
         outputSchema: PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA,
         handler: async (input, context) => {
-          const sourceConversationId = resolveTargetConversationId(input.conversationId, context)
-          const request = await resolveHandoffRequest({ ctx, state, sourceConversationId, input, enforceSourceCwdScope: enforceSourceCwdScope(context) })
-          return buildHandoffDraft({ ctx, state, request, ...(context.signal !== undefined ? { signal: context.signal } : {}) })
+          const request = await resolveHandoffRequest(handoffParams(input, context))
+          return buildHandoffDraft({ ctx, state, request, signal: context.signal })
         },
       })
       ctx.action<Infer<typeof handoffSchema>, PlanHandoffResult>({
         id: PLAN_ACTION_HANDOFF,
         description: 'Hand off to a target profile in a new top-level human conversation: a confirmed draft verbatim (with --expected-node-id and --expected-cwd from handoff_draft), else a model-distilled briefing around --goal, else the plan or recent conversation context (--profile-id, --conversation-id or --current, --title, --model, --thinking-level)',
-        visibility: 'public',
-        exposeToPrompt: false,
+        ...publicAction,
         idempotent: false,
         // No CLI timeout: a timed-out submit is ambiguous (the server may already have created the conversation), so wait for the outcome.
         // `--draft-file <path|->` takes a JSON string (e.g. `jq -Rs . < draft.md`): the action schema stays the single source of truth,
@@ -239,15 +219,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] },
         inputSchema: handoffSchema,
         outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
-        handler: (input, context) =>
-          executeStandaloneHandoff({
-            ctx,
-            state,
-            sourceConversationId: resolveTargetConversationId(input.conversationId, context),
-            input,
-            enforceSourceCwdScope: enforceSourceCwdScope(context),
-            ...(context.signal !== undefined ? { signal: context.signal } : {}),
-          }),
+        handler: (input, context) => executeStandaloneHandoff(handoffParams(input, context)),
       })
 
       ctx.ui.command({
