@@ -7,28 +7,45 @@ import { isImeComposingEvent } from './primitive-helpers.js'
 import { findEdgeEnabledIndex, findSteppedEnabledIndex } from './roving-nav.js'
 import { Checkbox } from './ToggleControls.js'
 
-export type TreeSelectNode<T> = {
+interface TreeSelectLabel {
   label: string
   title?: string
   icon?: string
-} & (
-  | { id: string; children: readonly TreeSelectNode<T>[]; defaultExpanded?: boolean }
-  | { value: T; detail?: string; disabledReason?: string }
-)
+  disabledReason?: string
+}
+
+interface Branch<T> extends TreeSelectLabel {
+  id: string
+  children: readonly TreeSelectNode<T>[]
+  defaultExpanded?: boolean
+  value?: T
+}
+
+interface Leaf<T> extends TreeSelectLabel {
+  value: T
+  detail?: string
+}
+
+export type TreeSelectNode<T> = Branch<T> | Leaf<T>
 
 export interface TreeSelectProps<T> {
   'aria-label': string
-  /** Branch ids and leaf ids must each be unique within the tree. */
+  /** Branch ids and selectable value ids must each be unique within the tree. */
   nodes: readonly TreeSelectNode<T>[]
   value: readonly T[]
   getId: (value: T) => string
   onChange: (value: T[]) => void
   multiple?: boolean
-  /** Pass the current search term and the matching subtree. Hidden selections survive a group toggle. */
+  /** In nodes mode a branch value replaces its descendants. Omit it for disclosure-only groups. */
+  selectionMode?: 'leaves' | 'nodes'
+  /** Pass the search term and matching subtree. In nodes mode omit branch values to hide their checkboxes. */
   filterKey?: string
 }
 
+type Option<T> = { id: string; value: T }
+
 interface Row<T> {
+  option?: Option<T>
   node: TreeSelectNode<T>
   id: string
   depth: number
@@ -37,80 +54,101 @@ interface Row<T> {
   start: number
   end: number
   after: number
+}
+
+interface VisibleRow<T> {
+  row: Row<T>
+  open?: boolean
+  parent?: number
+  covered: boolean
+  count: number
+  checked: boolean
+  mixed: boolean
+  hasCheckbox: boolean
+  canToggle: boolean
   disabled: boolean
 }
 
-// Preorder gives each branch one contiguous range of enabled leaves, even when collapsed.
+// Preorder gives each branch one contiguous range of values, even when collapsed.
 // Keep the traversal and DOM flat so a deep tree costs neither recursion nor per-ancestor copies.
-function indexTree<T>(nodes: readonly TreeSelectNode<T>[], getId: (value: T) => string) {
+function indexTree<T>(nodes: readonly TreeSelectNode<T>[], getId: (value: T) => string, nodesMode: boolean) {
   const rows: Row<T>[] = []
-  const leaves: { id: string; value: T }[] = []
+  const options: Option<T>[] = []
+  const optionFor = (value: T): Option<T> => ({ id: getId(value), value })
   const stack: { nodes: readonly TreeSelectNode<T>[]; next: number; parent?: Row<T> }[] = [{ nodes, next: 0 }]
   while (stack.length) {
     const level = stack.at(-1)!
     const node = level.nodes[level.next++]
     if (!node) {
       if (level.parent) {
-        level.parent.end = leaves.length
+        level.parent.end = options.length
         level.parent.after = rows.length
       }
       stack.pop()
       continue
     }
+    const branch = 'children' in node
+    const option = !branch ? optionFor(node.value)
+      : nodesMode && node.value !== undefined ? optionFor(node.value) : undefined
+    const start = options.length
+    // A node selection replaces even disabled descendants. Leaf batches leave them untouched.
+    if (option && (nodesMode || !node.disabledReason)) options.push(option)
     const row = {
-      node, id: 'value' in node ? getId(node.value) : node.id,
+      node, option, id: branch ? node.id : option!.id,
       depth: stack.length - 1, position: level.next, size: level.nodes.length,
-      start: leaves.length, end: leaves.length, after: rows.length + 1,
-      disabled: 'value' in node ? !!node.disabledReason : !node.children.length,
+      start, end: options.length, after: rows.length + 1,
     }
     rows.push(row)
-    if ('children' in node) stack.push({ nodes: node.children, next: 0, parent: row })
-    else if (!row.disabled) row.end = leaves.push({ id: row.id, value: node.value })
+    if (branch) stack.push({ nodes: node.children, next: 0, parent: row })
   }
-  return { rows, leaves }
-}
-
-function visibleRows<T>(rows: Row<T>[], expanded: ReadonlyMap<string, boolean> | undefined, filtering: boolean) {
-  const visible = []
-  const ancestors: number[] = []
-  for (let i = 0; i < rows.length;) {
-    const row = rows[i]!
-    const { node, id, depth } = row
-    const open = 'children' in node && !row.disabled ? expanded?.get(id) ?? (filtering || !!node.defaultExpanded) : undefined
-    visible.push({ row, open, parent: ancestors[depth - 1] })
-    ancestors[depth] = visible.length - 1
-    i = open ? i + 1 : row.after
-  }
-  return visible
+  return { rows, options }
 }
 
 function untabCheckbox(button: HTMLButtonElement | null) {
   if (button) button.tabIndex = -1
 }
 
-/** One Tab stop per tree. Enter operates the disclosure, Space toggles the enabled subtree. */
-export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false, filterKey, 'aria-label': label }: TreeSelectProps<T>) {
+/** One Tab stop per tree. Enter operates the disclosure, Space toggles the selection. */
+export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false, selectionMode = 'leaves', filterKey, 'aria-label': label }: TreeSelectProps<T>) {
   const t = useUiTranslator()
   const prefix = useId()
-  const { rows, leaves } = useMemo(() => indexTree(nodes, getId), [nodes, getId])
+  const nodesMode = selectionMode === 'nodes'
+  const { rows, options } = useMemo(() => indexTree(nodes, getId, nodesMode), [nodes, getId, nodesMode])
   const selected = useMemo(() => new Map(value.map(item => [getId(item), item])), [value, getId])
   const counts = useMemo(() => {
     const sums = [0]
-    for (const leaf of leaves) sums.push(sums.at(-1)! + Number(selected.has(leaf.id)))
+    for (const option of options) sums.push(sums.at(-1)! + Number(selected.has(option.id)))
     return sums
-  }, [leaves, selected])
+  }, [options, selected])
 
   const query = filterKey?.trim() ?? ''
   const [browse, setBrowse] = useState(() => new Map<string, boolean>())
   const [search, setSearch] = useState<{ query: string; expanded: Map<string, boolean> }>()
   if (search && search.query !== query) setSearch(undefined)
   const expanded = query ? search?.expanded : browse
-  const visible = useMemo(() => visibleRows(rows, expanded, !!query), [rows, expanded, query])
-  const selectionState = ({ node, id, start, end }: Row<T>) => {
-    const count = counts[end]! - counts[start]!
-    const checked = 'value' in node ? selected.has(id) : count > 0 && count === end - start
-    return { count, checked, mixed: count > 0 && !checked }
-  }
+  const visible = useMemo(() => {
+    const items: VisibleRow<T>[] = []
+    const ancestors: number[] = []
+    let coveredUntil = 0
+    for (let i = 0; i < rows.length;) {
+      const row = rows[i]!
+      const { node, id, depth, option, start, end } = row
+      const open = 'children' in node && node.children.length ? expanded?.get(id) ?? (!!query || !!node.defaultExpanded) : undefined
+      const covered = i < coveredUntil
+      const count = counts[end]! - counts[start]!
+      const checked = option ? covered || selected.has(option.id) : !nodesMode && count > 0 && count === end - start
+      const hasCheckbox = !!option || (!nodesMode && multiple)
+      const mixed = hasCheckbox && count > 0 && !checked
+      const canToggle = hasCheckbox && !covered && !node.disabledReason && end > start
+      // A locked branch can still be expanded to inspect its descendants.
+      const disabled = open === undefined && !canToggle
+      if (nodesMode && checked && !covered) coveredUntil = row.after
+      items.push({ row, open, parent: ancestors[depth - 1], covered, count, checked, mixed, hasCheckbox, canToggle, disabled })
+      ancestors[depth] = items.length - 1
+      i = open ? i + 1 : row.after
+    }
+    return items
+  }, [rows, expanded, query, selected, counts, nodesMode, multiple])
 
   const tree = useRef<HTMLDivElement>(null)
   const stop = useRef<HTMLElement | null>(null)
@@ -122,10 +160,10 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
     if (item) item.tabIndex = 0
     stop.current = item
   }
-  const disabled = (index: number) => visible[index]!.row.disabled
+  const disabled = (index: number) => visible[index]!.disabled
   useIsomorphicLayoutEffect(() => {
     if (stop.current && tree.current?.contains(stop.current) && !stop.current.hasAttribute('aria-disabled')) return
-    const firstChecked = visible.findIndex(({ row }) => !row.disabled && 'value' in row.node && selected.has(row.id))
+    const firstChecked = visible.findIndex(({ row, disabled, covered, checked }) => !disabled && !covered && !!row.option && checked)
     const first = firstChecked < 0 ? findEdgeEnabledIndex(visible.length, false, disabled) : firstChecked
     const moveFocus = stop.current && stop.current === stop.current.ownerDocument.activeElement
     const next = first < 0 ? null : itemAt(first)
@@ -133,15 +171,17 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
     if (moveFocus) next?.focus()
   })
 
-  const toggle = ({ start, end }: Row<T>, checked: boolean) => {
-    if (start === end) return
-    if (!multiple) { onChange(checked ? [leaves[start]!.value] : []); return }
+  const toggle = ({ row, canToggle }: VisibleRow<T>, checked: boolean) => {
+    if (!canToggle) return
+    const { option, start, end } = row
+    if (option && !multiple) { onChange(checked ? [option.value] : []); return }
     const next = new Map(selected)
     for (let i = start; i < end; i++) {
-      const { id, value } = leaves[i]!
-      if (checked) next.set(id, value)
+      const { id, value } = options[i]!
+      if (checked && !nodesMode) next.set(id, value)
       else next.delete(id)
     }
+    if (nodesMode && checked && option) next.set(option.id, option.value)
     onChange([...next.values()])
   }
   const expand = (id: string, open: boolean) => {
@@ -151,8 +191,9 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
   }
   const navigate = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
     if (event.defaultPrevented || isImeComposingEvent(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    const { row, open, parent } = visible[index]!
-    if (row.disabled) return
+    const item = visible[index]!
+    const { row, open, parent } = item
+    if (item.disabled) return
     const { key } = event
     let target: number | undefined
     if (key === 'Home' || key === 'End') target = findEdgeEnabledIndex(visible.length, key === 'End', disabled)
@@ -168,55 +209,67 @@ export function TreeSelect<T>({ nodes, value, getId, onChange, multiple = false,
         if (visible[next]?.parent === index) target = next
       }
     } else if (key === 'Enter' || key === ' ') {
-      if (open !== undefined && (key === 'Enter' || !multiple)) expand(row.id, open)
-      else toggle(row, !selectionState(row).checked)
+      if (open !== undefined && (key === 'Enter' || !item.hasCheckbox)) expand(row.id, open)
+      else toggle(item, !item.checked)
     } else return
     event.preventDefault()
     if (target !== undefined && target >= 0) itemAt(target)?.focus()
   }
 
-  const instructions = query
-    ? t({ en: 'Space toggles matching items in the group.', 'zh-CN': '空格键切换组内匹配项的选中状态。' })
-    : t({ en: 'Space toggles selectable items in the group.', 'zh-CN': '空格键切换组内可选项的选中状态。' })
+  const instructions = nodesMode
+    ? t({ en: 'Space toggles this group. Enter expands or collapses it.', 'zh-CN': '空格键切换此组的选中状态，回车键展开或收起此组。' })
+    : query
+      ? t({ en: 'Space toggles matching items in the group.', 'zh-CN': '空格键切换组内匹配项的选中状态。' })
+      : t({ en: 'Space toggles selectable items in the group.', 'zh-CN': '空格键切换组内可选项的选中状态。' })
+  const included = t({ en: 'Included by a parent group', 'zh-CN': '上级组已包含此项' })
   return <div className="helmx-tree-select" role="tree" ref={tree} aria-label={label} aria-multiselectable={multiple}>
-    {visible.map(({ row, open }, index) => {
-      const { node, id, depth, start, end } = row
+    {visible.map((item, index) => {
+      const { row, open, count, checked, mixed, covered, hasCheckbox, canToggle, disabled } = item
+      const { node, id, depth, start, end, option } = row
       const { title, label, icon } = node
-      const leaf = 'value' in node
-      const name = leaf && title ? `${label} · ${title}` : label
+      const branch = 'children' in node
+      const name = !branch && title ? `${label} · ${title}` : label
       const group = title || label
-      const { count, checked, mixed } = selectionState(row)
+      const selectLabel = branch ? t({ en: `Select ${group}`, 'zh-CN': `选择「${group}」` }) : name
       const description = `${prefix}-${index}-description`
-      const detail = leaf ? [node.disabledReason, node.detail].filter(Boolean).join(' · ') : undefined
-      const describedBy = !leaf || detail ? description : undefined
-      return <div key={`${leaf ? 'leaf' : 'branch'}:${id}`} className="helmx-tree-select-row" role="treeitem" tabIndex={-1}
+      const detail = [covered && included, node.disabledReason, !branch && node.detail].filter(Boolean).join(' · ')
+      const batch = branch && !nodesMode
+      const describeToggle = branch && open !== undefined && canToggle
+      const describeMixed = !multiple && mixed
+      const describedBy = batch || detail || describeToggle || describeMixed ? description : undefined
+      const descriptionText = describedBy && <span id={description} title={detail || undefined}
+        className={detail ? 'truncate text-muted helmx-tree-select-detail' : batch ? 'tabular-nums text-muted' : 'sr-only'}>
+        {batch && `${count ? `${count}/` : ''}${end - start}`}
+        {batch && detail && ' · '}{detail}
+        {describeMixed && <span className="sr-only">{t({ en: 'Contains the selected item.', 'zh-CN': '此组内有已选项。' })}</span>}
+        {describeToggle && <span className="sr-only"> {instructions}</span>}
+      </span>
+      return <div key={`${branch ? 'branch' : 'leaf'}:${id}`} className="helmx-tree-select-row" role="treeitem" tabIndex={-1}
         aria-label={name} aria-describedby={describedBy} aria-level={depth + 1} aria-posinset={row.position} aria-setsize={row.size}
-        aria-expanded={open} aria-disabled={row.disabled || undefined} aria-selected={!multiple && leaf ? checked : undefined}
-        aria-checked={multiple && (leaf || end > start) ? mixed ? 'mixed' : checked : undefined}
+        data-covered={covered || undefined} aria-expanded={open} aria-disabled={disabled || undefined}
+        aria-selected={!multiple && option ? checked && !covered : undefined}
+        aria-checked={multiple && (option || (batch && end > start)) ? mixed ? 'mixed' : checked : undefined}
         style={{ paddingInlineStart: `min(${depth * 16}px, 25%, 112px)` }}
         onFocus={event => {
-          if (row.disabled) return
+          if (disabled) return
           setStop(event.currentTarget)
           if (event.target !== event.currentTarget) event.currentTarget.focus({ preventScroll: true })
         }}
         onKeyDown={event => navigate(event, index)}>
-        {leaf ? <Checkbox ref={untabCheckbox} checked={checked} disabled={row.disabled} aria-label={name} aria-describedby={describedBy}
-          title={title ?? label} onChange={value => toggle(row, value)} label={<>
+        {option && open === undefined ? <Checkbox ref={untabCheckbox} checked={checked} disabled={!canToggle} aria-label={selectLabel} aria-describedby={describedBy}
+          title={title ?? label} onChange={value => toggle(item, value)} label={<>
             {icon && <HelmxIcon name={icon} size={13} className="shrink-0 text-muted" />}
             <span className="truncate">{label}</span>
-            {detail && <span id={description} className="truncate text-muted helmx-tree-select-detail" title={detail}>{detail}</span>}
+            {descriptionText}
           </>} /> : <>
-          <Button variant="ghost" size="sm" className="helmx-tree-select-group" title={group} tabIndex={-1} disabled={row.disabled}
+          <Button variant="ghost" size="sm" className="helmx-tree-select-group" title={group} tabIndex={-1} disabled={disabled}
             aria-expanded={open} aria-label={label} onClick={() => open !== undefined && expand(id, open)} icon={open ? 'chevron-down' : 'chevron-right'}>
             {icon && <HelmxIcon name={icon} size={13} />}<span className="truncate">{label}</span>
           </Button>
-          <span id={description} className="tabular-nums text-muted">
-            {count ? `${count}/` : ''}{end - start}
-            {multiple && end > start && <span className="sr-only"> {instructions}</span>}
-          </span>
-          {multiple && <Checkbox ref={untabCheckbox} id={`${prefix}-${index}`} aria-label={t({ en: `Select ${group}`, 'zh-CN': `选择「${group}」` })}
-            checked={checked} indeterminate={mixed} disabled={start === end} onChange={value => toggle(row, value)}
-            title={query ? t({ en: 'Select matching items in this group', 'zh-CN': '仅选择此组内的匹配项' }) : group} />}
+          {descriptionText}
+          {hasCheckbox && <Checkbox ref={untabCheckbox} id={`${prefix}-${index}`} aria-label={selectLabel} aria-describedby={describedBy}
+            checked={checked} indeterminate={mixed} disabled={!canToggle} onChange={value => toggle(item, value)}
+            title={batch && query ? t({ en: 'Select matching items in this group', 'zh-CN': '仅选择此组内的匹配项' }) : group} />}
         </>}
       </div>
     })}
