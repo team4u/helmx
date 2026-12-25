@@ -193,7 +193,6 @@ export class HelmxExternalStore {
 
     const { navActions, publicNavActions } = createStoreNavActions(this, this.workspaceTabs, { escAbortWindowMs: options?.escAbortWindowMs ?? ESC_ABORT_WINDOW_MS })
     this.navActions = navActions
-    if (bootLocation.primaryTarget.kind === 'conversation') this.cache.touchDetailAccessOrder(bootLocation.primaryTarget.conversationId)
 
     this.actions = {
       setTheme: this.setTheme,
@@ -257,7 +256,11 @@ export class HelmxExternalStore {
       this.batchDepth = 0
       this.batchStartState = this.pendingBatchState = null
     }
-    if (finalState !== start) this.zustand.setState(finalState, true)
+    if (finalState !== start) {
+      // A dormant full-store consumer must not pin an obsolete catalog after logout.
+      this.snapshotSourceState = this.snapshotCache = null
+      this.zustand.setState(finalState, true)
+    }
   }
 
   runInBatch = <T>(fn: () => T): T => {

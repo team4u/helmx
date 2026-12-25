@@ -28,6 +28,7 @@ import {
   type EntryWindowAnchor,
   type EntryWindowState,
 } from '../conversation/entry-window-model.js'
+import { changeSummary, compareSummaries, conversationIndex } from './conversation-index.js'
 import { isStructurallyEqual } from './structural-equal.js'
 
 export { isPluginSummaryActive, isTurnBoundaryKind, type PluginActivityLike }
@@ -55,15 +56,12 @@ export const emptyLiveState = (): LiveState => ({
   pendingAsks: [], plugins: [], uiContributions: [], pluginDocs: {}, nodes: [], nodesLoaded: false,
 })
 
-const sortConversations = (list: ConversationSummary[]): ConversationSummary[] =>
-  [...list].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt || b.id - a.id)
-
 export const sortNodes = (list: NodeInfo[]): NodeInfo[] =>
   [...list].sort((a, b) => Number(b.id === 'local') - Number(a.id === 'local') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 
 const upsert = <T extends { id: string | number }>(list: T[], item: T): T[] => [...list.filter((v) => v.id !== item.id), item]
 const omit = <T>(record: Record<string, T>, key: string): Record<string, T> =>
-  Object.fromEntries(Object.entries(record).filter(([k]) => k !== key))
+  Object.hasOwn(record, key) ? Object.fromEntries(Object.entries(record).filter(([k]) => k !== key)) : record
 
 export function sameClientHashes(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
   if (a === b) return true
@@ -222,7 +220,13 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
     conversationLives[live.conversationId] = live
   }
   const conversationDetails: Record<number, ConversationDetail> = {}
-  for (const conv of snapshot.conversations) {
+  const previousById = conversationIndex(previous.conversations)
+  const conversations = snapshot.conversations.map((conv) => {
+    const old = previousById.get(conv.id)
+    return old && isStructurallyEqual(old, conv) ? old : conv
+  }).sort(compareSummaries)
+  const unchanged = conversations.length === previous.conversations.length && conversations.every((c, i) => c === previous.conversations[i])
+  for (const conv of conversations) {
     const prev = previous.conversationDetails[conv.id]
     if (prev) {
       conversationDetails[conv.id] = withAuthoritativeSummaryFlags({
@@ -239,7 +243,7 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
   }
   const hasNodes = Array.isArray(snapshot.nodes)
   return {
-    ...emptyLiveState(), seq: snapshot.seq, conversations: sortConversations(snapshot.conversations),
+    ...emptyLiveState(), seq: snapshot.seq, conversations: unchanged ? previous.conversations : conversations,
     conversationDetails, conversationLives, pendingAsks: snapshot.pendingAsks, plugins: snapshot.plugins,
     uiContributions: snapshot.ui.filter((i) => !inactive.has(i.pluginId)), pluginDocs,
     nodes: hasNodes ? sortNodes(snapshot.nodes!) : [], nodesLoaded: hasNodes,
@@ -299,10 +303,10 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   nextEntries = fit.entries as ConversationEntry[]
   const tailWasTrimmed = olderPage && nextEntries.at(-1)?.id !== sorted.at(-1)?.id
   const newerCursor = olderPage ? (tailWasTrimmed ? undefined : current?.newerCursor) : detail.newerCursor
-  const summary = state.conversations.find((c) => c.id === detail.id)
+  const summary = conversationIndex(state.conversations).get(detail.id)
   const usage = summary?.contextUsage ?? detail.contextUsage
   const conversations = summary && usage !== undefined && summary.contextUsage === undefined
-    ? sortConversations(upsert(state.conversations, { ...summary, contextUsage: usage }))
+    ? changeSummary(state.conversations, summary.id, { ...summary, contextUsage: usage })
     : state.conversations
   const candidate = withAuthoritativeSummaryFlags({
     ...detail, ...(summary ?? {}),
@@ -441,7 +445,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
     case 'conversation.upsert':
       if ('conversation' in event) {
         const conv = event.conversation
-        next.conversations = sortConversations(upsert(state.conversations, conv))
+        next.conversations = changeSummary(state.conversations, conv.id, conv)
         const existingDetail = state.conversationDetails[conv.id]
         if (existingDetail) {
           next.conversationDetails = {
@@ -460,7 +464,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
     case 'conversation.deleted':
       if ('conversationId' in event) {
         const id = event.conversationId
-        next.conversations = state.conversations.filter((c) => c.id !== id)
+        next.conversations = changeSummary(state.conversations, id)
         next.conversationDetails = omit(state.conversationDetails, String(id))
         next.pendingEntries = omit(state.pendingEntries, String(id))
         next.pendingEntryOverflow = omitPendingOverflow(state.pendingEntryOverflow, id)

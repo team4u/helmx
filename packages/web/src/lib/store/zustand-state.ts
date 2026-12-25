@@ -22,9 +22,10 @@ import {
 import { buildSameTreeWorkspacesMap, type WorkspaceConversationNode } from '../../conversation/workspace-file-url.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { collectBackgroundBadgeDocs, summarizeConversationBackgroundActivity, type BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
-import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
+import { publishBackgroundIndex } from '../../shell/conversation-status-model.js'
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../../shell/workspace-tabs-model.js'
+import { affectedConversations, conversationIndex, summaryChange, type SummaryChange } from '../conversation-index.js'
 import { emptyLiveState, type LiveState } from '../live-state.js'
 import {
   activeRightStageFrame,
@@ -41,7 +42,7 @@ import {
 } from '../right-stage-model.js'
 import type { WorkspaceGroups, FloatingPage } from '../split-group-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
-import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
+import { matchesUiScope, conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ResolvedTarget, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type {
   AuthSlice,
@@ -62,7 +63,7 @@ export const EMPTY_TREE_WORKSPACES: ReadonlyArray<WorkspaceConversationNode> = O
 const EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS: ReadonlyArray<number> = Object.freeze([])
 const EMPTY_BADGE_DOCS: ReadonlyArray<BackgroundBadgeDocRef> = Object.freeze([])
 const EMPTY_PENDING_BADGE_DOCS: ReadonlySet<string> = new Set<string>()
-const EMPTY_BACKGROUND_INDEX: ConversationBackgroundIndex = new Map()
+const EMPTY_BACKGROUND_INDEX = publishBackgroundIndex(new Map())
 
 export const applyUpdater = <T>(prev: T, update: StoreUpdater<T>): T =>
   typeof update === 'function' ? (update as (p: T) => T)(prev) : update
@@ -118,7 +119,6 @@ export interface HelmxZustandState {
   pluginsUiSlice: PluginsUiSlice
   pluginsSnapshot: UsePluginsResult
   summaryById: ReadonlyMap<number, ConversationSummary>
-  workspaceNodesById: ReadonlyMap<number, WorkspaceConversationNode>
   treeWorkspacesByConv: ReadonlyMap<number, ReadonlyArray<WorkspaceConversationNode>>
   pluginById: ReadonlyMap<string, PluginSummary>
   pendingAsksByConv: ReadonlyMap<number, AskSpec[]>
@@ -224,8 +224,7 @@ export function createHelmxZustandStore(options: {
     groupedUi,
     pluginsUiSlice: { plugins: live.plugins, uiContributions: live.uiContributions, groupedUi },
     pluginsSnapshot: { plugins: live.plugins, screens: groupedUi.screens },
-    summaryById: new Map(),
-    workspaceNodesById: new Map(),
+    summaryById: conversationIndex(live.conversations),
     treeWorkspacesByConv: new Map(),
     pluginById: new Map(),
     pendingAsksByConv: new Map(),
@@ -258,16 +257,23 @@ function recomputeBackground(
   conversations: ConversationSummary[],
   pluginDocs: Record<string, unknown>,
   locale: HelmxLocale,
-  triggers: { panelsOrConversations: boolean; locale: boolean; changedDocKeys?: ReadonlySet<string> },
+  change?: SummaryChange,
 ): Partial<HelmxZustandState> {
-  if (!triggers.panelsOrConversations && !triggers.locale) {
-    const keys = triggers.changedDocKeys
-    if (!keys || keys.size === 0 || ![...keys].some((k) => prev.backgroundBadgeDocKeys.has(k))) return {}
-  }
   const prevSlice = prev.conversationBackground
+  const prevByConv = prevSlice.snapshot.byConversation
+  const panelsChanged = workbenchPanels !== prev.groupedUi.workbenchPanels
+  const docsChanged = pluginDocs !== prev.live.pluginDocs && [...prev.backgroundBadgeDocKeys].some(k =>
+    Object.hasOwn(prev.live.pluginDocs, k) !== Object.hasOwn(pluginDocs, k) || prev.live.pluginDocs[k] !== pluginDocs[k])
+  const sourcesChanged = panelsChanged || docsChanged || locale !== prev.prefs.locale
+  const single = !sourcesChanged ? change : undefined
+  const scopeChanged = single
+    ? workbenchPanels.some(({ spec }) => spec.badge?.byConversationField &&
+      (!!single.before && matchesUiScope(single.before, spec.scope)) !== (!!single.after && matchesUiScope(single.after, spec.scope)))
+    : conversations !== prev.live.conversations
+  if (!sourcesChanged && !scopeChanged && single?.before?.contextUsage?.compacting === single?.after?.contextUsage?.compacting) return {}
   let nextBadgeDocs = prevSlice.badgeDocs
   let nextBadgeDocKeys = prev.backgroundBadgeDocKeys
-  if (triggers.panelsOrConversations) {
+  if (panelsChanged || scopeChanged) {
     const collected = collectBackgroundBadgeDocs(workbenchPanels, conversations)
     if (collected.length !== prevSlice.badgeDocs.length || collected.some((d, i) => d.pluginId !== prevSlice.badgeDocs[i]!.pluginId || d.doc !== prevSlice.badgeDocs[i]!.doc)) {
       nextBadgeDocs = collected.length === 0 ? EMPTY_BADGE_DOCS : Object.freeze(collected)
@@ -282,16 +288,31 @@ function recomputeBackground(
   const samePending = rawPending.size === prevSlice.pendingBadgeDocs.size && [...rawPending].every((k) => prevSlice.pendingBadgeDocs.has(k))
   const nextPending = samePending ? prevSlice.pendingBadgeDocs : rawPending.size === 0 ? EMPTY_PENDING_BADGE_DOCS : rawPending
   const nextUnknown = nextPending.size > 0
-  const rawByConv = summarizeConversationBackgroundActivity({ panels: workbenchPanels, conversations, pluginDocs, locale, t: createWebTranslator(locale) })
-  const prevByConv = prevSlice.snapshot.byConversation
-  const sameIndex =
-    prevSlice.snapshot.unknown === nextUnknown &&
-    prevByConv.size === rawByConv.size &&
-    [...rawByConv.entries()].every(([id, e]) => {
-      const o = prevByConv.get(id)
-      return o !== undefined && o.active === e.active && o.summary === e.summary
-    })
-  const nextSnapshot = sameIndex ? prevSlice.snapshot : Object.freeze({ unknown: nextUnknown, byConversation: rawByConv.size === 0 ? EMPTY_BACKGROUND_INDEX : rawByConv })
+  const raw = summarizeConversationBackgroundActivity({
+    panels: workbenchPanels, conversations: single ? (single.after ? [single.after] : []) : conversations,
+    pluginDocs, locale, t: createWebTranslator(locale),
+  })
+  let byConversation = prevByConv
+  if (single) {
+    const id = (single.before ?? single.after)!.id
+    const before = prevByConv.get(id), after = raw.get(id)
+    if (before?.active !== after?.active || before?.summary !== after?.summary) {
+      const updated = new Map(prevByConv)
+      if (after) updated.set(id, after)
+      else updated.delete(id)
+      byConversation = updated
+    }
+  } else {
+    let changed = raw.size !== prevByConv.size
+    for (const [id, value] of raw) {
+      const old = prevByConv.get(id)
+      if (old && old.active === value.active && old.summary === value.summary) raw.set(id, old)
+      else changed = true
+    }
+    if (changed) byConversation = raw
+  }
+  const nextSnapshot = prevSlice.snapshot.unknown === nextUnknown && prevByConv === byConversation
+    ? prevSlice.snapshot : Object.freeze({ unknown: nextUnknown, byConversation: byConversation.size ? publishBackgroundIndex(byConversation) : EMPTY_BACKGROUND_INDEX })
   const out: Partial<HelmxZustandState> = { backgroundBadgeDocKeys: nextBadgeDocKeys }
   if (nextBadgeDocs !== prevSlice.badgeDocs || nextPending !== prevSlice.pendingBadgeDocs || nextSnapshot !== prevSlice.snapshot) {
     out.conversationBackground = { badgeDocs: nextBadgeDocs, pendingBadgeDocs: nextPending, snapshot: nextSnapshot }
@@ -315,7 +336,7 @@ export function deriveNextPrefsPatch(prev: HelmxZustandState, patch: Partial<Pre
   return {
     prefs: next,
     ...(next.locale !== p.locale
-      ? recomputeBackground(prev, prev.groupedUi.workbenchPanels, prev.live.conversations, prev.live.pluginDocs, next.locale, { panelsOrConversations: false, locale: true })
+      ? recomputeBackground(prev, prev.groupedUi.workbenchPanels, prev.live.conversations, prev.live.pluginDocs, next.locale)
       : {}),
   }
 }
@@ -413,23 +434,23 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
   if (nextLive === prev.live) return null
   const out: Partial<HelmxZustandState> = { live: nextLive }
   const convsChanged = nextLive.conversations !== prev.live.conversations
+  const delta = convsChanged ? summaryChange(nextLive.conversations) : undefined
+  const change = delta?.from.deref() === prev.live.conversations ? delta : undefined
   if (convsChanged) {
-    out.summaryById = new Map(nextLive.conversations.map((c) => [c.id, c]))
-    const topologyChanged =
-      nextLive.conversations.length !== prev.workspaceNodesById.size ||
-      nextLive.conversations.some((c) => {
-        const old = prev.workspaceNodesById.get(c.id)
-        return !old || old.nodeId !== (c.nodeId ?? 'local') || old.cwd !== (typeof c.cwd === 'string' ? c.cwd : '') || old.parentConversationId !== c.parentConversationId
-      })
-    if (topologyChanged) {
-      const nextNodesById = new Map<number, WorkspaceConversationNode>()
+    out.summaryById = conversationIndex(nextLive.conversations)
+    const topologyChanged = (c: ConversationSummary) => {
+      const old = prev.summaryById.get(c.id)
+      return !old || old.parentConversationId !== c.parentConversationId ||
+        (old.nodeId ?? 'local') !== (c.nodeId ?? 'local') || (old.cwd ?? '') !== (c.cwd ?? '')
+    }
+    if (nextLive.conversations.length !== prev.summaryById.size ||
+        (change?.after ? topologyChanged(change.after) : nextLive.conversations.some(topologyChanged))) {
       const nextNodes: WorkspaceConversationNode[] = []
-      for (const c of nextLive.conversations) {
+      for (const c of change ? affectedConversations(nextLive.conversations, change) : nextLive.conversations) {
         const node: WorkspaceConversationNode = {
           id: c.id, nodeId: c.nodeId ?? 'local', cwd: typeof c.cwd === 'string' ? c.cwd : '',
           ...(c.parentConversationId !== undefined ? { parentConversationId: c.parentConversationId } : {}),
         }
-        nextNodesById.set(c.id, node)
         nextNodes.push(node)
       }
       const nextTreeMap = buildSameTreeWorkspacesMap(nextNodes)
@@ -439,13 +460,17 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
         let stable = groupCache.get(list)
         if (!stable) {
           const prevList = prev.treeWorkspacesByConv.get(id)
-          stable = prevList && prevList.length === list.length && prevList.every((a, i) => a.id === list[i]!.id && a.nodeId === list[i]!.nodeId && a.cwd === list[i]!.cwd) ? prevList : list
+          stable = prevList && prevList.length === list.length && prevList.every((a, i) => a.id === list[i]!.id && a.nodeId === list[i]!.nodeId && a.cwd === list[i]!.cwd && a.parentConversationId === list[i]!.parentConversationId) ? prevList : list
           groupCache.set(list, stable)
         }
         if (stable !== list) nextTreeMap.set(id, stable)
       }
-      out.workspaceNodesById = nextNodesById
-      out.treeWorkspacesByConv = nextTreeMap
+      if (change) {
+        const merged = new Map(prev.treeWorkspacesByConv)
+        if (!change.after) merged.delete(change.before!.id)
+        for (const [id, list] of nextTreeMap) merged.set(id, list)
+        out.treeWorkspacesByConv = merged
+      } else out.treeWorkspacesByConv = nextTreeMap
     }
   }
   if (nextLive.pendingAsks !== prev.live.pendingAsks) {
@@ -470,19 +495,7 @@ export function deriveNextLivePatch(prev: HelmxZustandState, nextLive: LiveState
     out.pluginsSnapshot = { plugins: nextLive.plugins, screens: groupedUi.screens }
   }
   if (convsChanged || uiChanged || nextLive.pluginDocs !== prev.live.pluginDocs) {
-    const changedDocKeys = new Set<string>()
-    if (nextLive.pluginDocs !== prev.live.pluginDocs) {
-      for (const k of new Set([...Object.keys(prev.live.pluginDocs), ...Object.keys(nextLive.pluginDocs)])) {
-        if (Object.hasOwn(prev.live.pluginDocs, k) !== Object.hasOwn(nextLive.pluginDocs, k) || prev.live.pluginDocs[k] !== nextLive.pluginDocs[k]) {
-          changedDocKeys.add(k)
-        }
-      }
-    }
-    Object.assign(out, recomputeBackground(prev, groupedUi.workbenchPanels, nextLive.conversations, nextLive.pluginDocs, prev.prefs.locale, {
-      panelsOrConversations: convsChanged || uiChanged,
-      locale: false,
-      changedDocKeys,
-    }))
+    Object.assign(out, recomputeBackground(prev, groupedUi.workbenchPanels, nextLive.conversations, nextLive.pluginDocs, prev.prefs.locale, change))
   }
   if (nextLive.nodesLoaded !== prev.live.nodesLoaded || (nextLive.nodesLoaded && nextLive.nodes !== prev.live.nodes)) {
     out.hostNodesSlice = nextLive.nodesLoaded ? nextLive.nodes : undefined
