@@ -1,18 +1,12 @@
-import type { NotesVaultInfo, NoteTreeNode } from '../../notes/contracts.js'
-import type { ProjectResource } from '../contracts.js'
-
-export const notesId = 'builtin:notes'
-export interface NoteChoice {
-  reference: Extract<ProjectResource, { kind: 'reference' }>['reference']
-  nodeId?: string
-}
+import type { NoteChoice, NotesVaultInfo, NoteTreeNode } from '../contracts.js'
+import { buildNoteTarget, formatNoteReferenceId, NOTES_PLUGIN_ID } from '../navigation.js'
 
 export interface NoteBranch {
   path: string
   label: string
   choices: NoteChoice[]
   children?: NoteBranch[]
-  unavailable?: 'added' | 'invalid'
+  unavailable?: 'disabled' | 'invalid'
 }
 
 function compact(text: string, limit: number) {
@@ -22,23 +16,23 @@ function compact(text: string, limit: number) {
 }
 
 // Derive whole-note links from the vault target. Search targets can point at a specific line and revision.
-export function noteBranches(vault: NotesVaultInfo, target: string, nodes: NoteTreeNode[], added: ReadonlySet<string>, matches?: ReadonlySet<string>): NoteBranch[] {
+export function noteBranches(vault: NotesVaultInfo, nodes: NoteTreeNode[], disabled: ReadonlySet<string>, matches?: ReadonlySet<string>): NoteBranch[] {
   const branches: NoteBranch[] = []
   for (const node of nodes) {
     const { path } = node
     if (node.kind === 'dir') {
-      const children = noteBranches(vault, target, node.children ?? [], added, matches)
+      const children = noteBranches(vault, node.children ?? [], disabled, matches)
       if (children.length) branches.push({ path, label: node.name, children, choices: children.flatMap(child => child.choices) })
       continue
     }
     if (matches && !matches.has(path)) continue
-    const id = vault.isDefault ? path : `${vault.id}:${path}`
+    const id = formatNoteReferenceId(vault.id, path)
     const label = compact(node.title ?? '', 256) || compact(node.name, 256)
     const hint = compact(vault.isDefault ? path : `${vault.label} · ${path}`, 512)
-    const link = `${target}${target.includes('?') ? '&' : '?'}path=${encodeURIComponent(path)}`
-    const reference = { provider: notesId, id, label, hint, icon: 'file-text', target: link }
+    const link = buildNoteTarget(path, vault.id)
+    const reference = { provider: NOTES_PLUGIN_ID, id, label, hint, icon: 'file-text', target: link }
     const invalid = link.length > 512 || /[\x00-\x1f\x7f#]/.test(path) || (vault.isDefault && path.includes(':'))
-    const unavailable = added.has(id) ? 'added' : invalid ? 'invalid' : undefined
+    const unavailable = disabled.has(id) ? 'disabled' : invalid ? 'invalid' : undefined
     branches.push({ path, label, unavailable, choices: unavailable ? [] : [{ reference, nodeId: vault.nodeId }] })
   }
   return branches

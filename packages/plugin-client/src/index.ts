@@ -51,6 +51,8 @@ export type {
   ComposerCommandHandler, ComposerCommandInvokeMeta, ComposerCommandInvokeResult,
   ComposerCommandInvokeSource, ComposerCommandRegistry,
 } from './composer-commands.js'
+export { usePluginQuery, type PluginQuery } from './ui/use-plugin-query.js'
+export { PluginQueryState } from './ui/PluginQueryState.js'
 export { usePluginAction } from './ui/use-plugin-action.js'
 export type { RunPluginActionOptions, UsePluginActionOptions, UsePluginActionResult } from './ui/use-plugin-action.js'
 export { PaneShortcutContext, matchesPaneShortcut, resolveElementShortcutScope, usePanelShortcut } from './ui/pane-shortcut.js'

@@ -3764,6 +3764,7 @@
     "builtin:notes:commandPalette:view-inbox",
     "builtin:notes:composer.completer:note-references",
     "builtin:notes:plugin.slot:notes-capture-menu-item",
+    "builtin:notes:plugin.slot:notes-picker",
     "builtin:notes:plugin.slot:notes-preview-save-button",
     "builtin:notes:screen:library",
     "builtin:notes:sidebar.item:notes-assistant",

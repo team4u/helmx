@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
+  PluginQueryState, PluginSlot, usePluginQuery,
   DirectoryInput, DirectoryPickerModal, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
   useHostNodes, usePluginAction, usePluginContext, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
@@ -9,12 +10,12 @@ import {
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
-import { notesId, type NoteChoice } from './note-selection.ts'
-import { NotesPicker } from './notes-picker.tsx'
-import { nodeIssue, useProjectStandby, useQuery, useText, type Workspace } from './project-model.ts'
-import { QueryState, SaveButtons } from './shared.tsx'
+import type { NoteChoice, NotesPickerProps } from '../../notes/contracts.js'
+import { nodeIssue, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { SaveButtons } from './shared.tsx'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
+const notesId = 'builtin:notes'
 const newId = () => crypto.getRandomValues(new Uint32Array(4)).join('-')
 
 function ResourceEditor({ project, item, close, saved, notesEnabled }: {
@@ -30,6 +31,8 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
   const [node, setNode] = useState(item && item.kind !== 'reference' ? item.nodeId : '')
   const [path, setPath] = useState(item?.kind === 'workspace' ? item.cwd : item?.kind === 'file' ? item.path : '')
   const [choices, setChoices] = useState<NoteChoice[]>(item?.kind === 'reference' ? [{ reference: item.reference }] : [])
+  const disabledIds = useMemo(() => base.resources.flatMap(r => r.kind === 'reference' && r.id !== original?.id && r.reference.provider === notesId
+    ? [r.reference.id] : []), [base, original])
   const [removing, setRemoving] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
   const workspace = kind === 'workspace'
@@ -84,10 +87,12 @@ function ResourceEditor({ project, item, close, saved, notesEnabled }: {
           <DirectoryInput key={node} value={path} onChange={setPath} nodeId={node} mode={workspace ? 'directory' : 'file'} disabled={!node || !!issue} />
         </Field>
       </>}
-      {reference && (notesEnabled ? <NotesPicker resources={base.resources} editing={original} choices={choices} onChange={next => {
-        setChoices(next)
-        if (!original) setName('')
-      }} /> : <Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>)}
+      {reference && <PluginSlot name="builtin:notes/picker" mode="single"
+        fallback={<Callout tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Callout>}
+        slotProps={{
+          multiple: !original, disabledIds, disabledReason: t('Already added', '已添加'), value: choices,
+          onChange: next => { setChoices(next); if (!original) setName('') },
+        } satisfies NotesPickerProps} />}
       {reference && !original && <div className="flex-row">
         <span className="text-muted tabular-nums flex-1" role="status">{t(`${choices.length} selected · ${available} available`, `已选 ${choices.length} 篇 · 还可添加 ${available} 项`)}</span>
         {!!choices.length && <Button size="xs" variant="ghost" onClick={() => { setChoices([]); setName('') }}>{t('Clear selection', '清空选择')}</Button>}
@@ -111,7 +116,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
   const [pages, setPages] = useState([1])
   const offset = pages.at(-1)!
   const limit = 200
-  const query = useQuery<{ content: string; totalLines: number; truncated: boolean; nextOffset?: number }>('read_resource', { projectId, resourceId: file.id, offset, limit })
+  const query = usePluginQuery<{ content: string; totalLines: number; truncated: boolean; nextOffset?: number }>('read_resource', { projectId, resourceId: file.id, offset, limit })
   const { data } = query
   return <ModalDialog open fullscreenOnMobile size="lg" dockable closeWatcher={false} title={file.name} onClose={close}
     meta={<span className="mono">{file.nodeId} · {file.path}</span>}
@@ -121,7 +126,7 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
       <IconButton size="sm" label={t('Previous page', '上一页')} disabled={offset === 1} icon="chevron-left" onClick={() => setPages(pages.slice(0, -1))} />
       <IconButton size="sm" label={t('Next page', '下一页')} disabled={!data?.nextOffset} icon="chevron-right" onClick={() => { if (data?.nextOffset) setPages([...pages, data.nextOffset]) }} />
     </>}>
-    <QueryState query={query} />
+    <PluginQueryState query={query} />
     {data && <><pre className="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.content}</pre>
       {data.truncated && <Badge>{t('Partial preview', '部分预览')}</Badge>}</>}
   </ModalDialog>

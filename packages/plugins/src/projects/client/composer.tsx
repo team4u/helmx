@@ -1,12 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { ComposerMenuSlotProps, ComposerToolbarSlotProps } from '@helmx/protocol/browser'
-import { formatErrorMessage, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
+import { PluginQueryState, formatErrorMessage, usePluginContext, usePluginDocState, type PluginDocState } from '@helmx/plugin-client'
 import {
   CompletionPopoverShell, Dialog, DialogTitle, DropdownMenuItem, EmptyState, HelmxIcon, MobileSheet, PopoverHeader,
   PopoverItem, SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 import { projectsTarget, useText } from './project-model.ts'
-import { QueryState } from './shared.tsx'
 import type { Project, ProjectDirectory } from '../contracts.js'
 import './composer.css'
 
@@ -144,7 +143,7 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, cl
     onClick={row.select}><span className="w-full truncate">{row.label}</span></PopoverItem>
   const unavailable = directory.status === 'ready' && !directory.data
   const list = <div className={mobile ? 'project-navigation-list' : 'helmx-completion-list'}>
-    <QueryState query={unavailable ? { error: t('Projects unavailable', '项目列表不可用'), retry: directory.retry } : directory}/>
+    <PluginQueryState query={unavailable ? { error: t('Projects unavailable', '项目列表不可用'), retry: directory.retry } : directory}/>
     <div id={listId} role="listbox" aria-label={title}>
       {projects.map(option)}
       {group && workspaces.length > 0 && <div role="group" aria-label={group.label}>
@@ -152,7 +151,7 @@ function DraftOptions({ triggerRef, title, mobile, directory, scopeId, group, cl
         {workspaces.map((row, index) => option(row, projects.length + index))}
       </div>}
     </div>
-    {group && <QueryState query={project}/>}
+    {group && <PluginQueryState query={project}/>}
     {term && !rows.length && directory.data && (!group || project.data) && <EmptyState compact title={t('No matches', '无匹配结果')}/>}
   </div>
   // The destination editor can receive focus before the overlay finishes closing.

@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  GroupComposer, PluginSlot, usePluginAction, usePluginContext, usePluginDocState, usePluginSessionDocState,
+  GroupComposer, PluginQueryState, PluginSlot, usePluginQuery, usePluginAction, usePluginContext, usePluginDocState, usePluginSessionDocState,
   useScreenDialog, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
@@ -11,10 +11,9 @@ import {
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { AttachConversation, ProjectConversations, ProjectHistory } from './activity.tsx'
 import { ProjectList } from './catalog.tsx'
-import { projectTarget, projectsTarget, useProjectStandby, useQuery, useText } from './project-model.ts'
+import { projectTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectResources } from './resources.tsx'
 import { CreateProject, ProjectSettings } from './settings.tsx'
-import { QueryState } from './shared.tsx'
 
 function PrimaryAction({ label, onClick, disabled, hint }: { label: string; onClick: () => void; disabled?: boolean; hint?: string }) {
   return <Button variant="primary" size="sm" icon="plus" aria-label={label} title={hint ?? label} disabled={disabled} onClick={onClick}>
@@ -31,7 +30,7 @@ interface PageProps {
 function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { projectId: string }) {
   const t = useText()
   const { params, setParams } = scope
-  const result = useQuery<Project>('get', { projectId }, { revision: directory?.revision })
+  const result = usePluginQuery<Project>('get', { projectId }, { revision: directory?.revision })
   const { data: project, retry } = result
   const standby = useProjectStandby(project)
   const [linked, setLinked] = useState(0)
@@ -79,7 +78,7 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
         onValueChange={value => setParams({ tab: value === 'resources' ? value : undefined, q: undefined, dialog: undefined })} />
     </ScreenToolbar>}>
     <Stack gap="md">
-      <QueryState query={result} />
+      <PluginQueryState query={result} />
       {project && (archived || !!project.description) && <Stack direction="horizontal" align="center" wrap>
         {archived && <Badge>{t('Archived', '已归档')}</Badge>}
         {project.description && <span className="text-muted">{project.description}</span>}
@@ -110,7 +109,7 @@ export function ProjectsScreen(props: ScreenProps) {
   const projectId = scope.params.projectId
   const dialog = useScreenDialog({ param: 'dialog', scope })
   return <>
-    {directory.error && <QueryState query={directory} />}
+    {directory.error && <PluginQueryState query={directory} />}
     {projectId ? <ProjectPage dialog={dialog} key={projectId} projectId={projectId} directory={directory.data} scope={scope} />
       : <ProjectList dialog={dialog} scope={scope} directory={directory.data} />}
     {dialog.itemId === 'create' && <CreateProject close={() => dialog.close()}
@@ -144,13 +143,13 @@ export function ProjectsPanel({ conversation }: WorkbenchPanelProps) {
   const membership = usePluginSessionDocState<ProjectMembership>('membership', conversation.id)
   const [selected, select] = useState<number>()
   const revision = `${directory.data?.revision}/${membership.data?.projectId}/${membership.data?.tracking}`
-  const current = useQuery<{ project: Project | null; membership: ProjectMembership | null }>('current', { conversationId: conversation.id }, { revision })
+  const current = usePluginQuery<{ project: Project | null; membership: ProjectMembership | null }>('current', { conversationId: conversation.id }, { revision })
   const project = current.data?.project
   const standby = useProjectStandby(project ?? undefined)
   return <Stack gap="sm">
-    {(directory.error || project === null) && <QueryState query={directory} />}
-    {membership.error && <QueryState query={membership} />}
-    <QueryState query={current} />
+    {(directory.error || project === null) && <PluginQueryState query={directory} />}
+    {membership.error && <PluginQueryState query={membership} />}
+    <PluginQueryState query={current} />
     {project === null && <Unassigned conversationId={conversation.id} directory={directory.data} refresh={current.retry} />}
     {project && <>
       <PaneToolbar label={t('Project', '项目')} density="compact" meta={<span className="helmx-pane-toolbar-title" title={project.name}>{project.name}</span>}

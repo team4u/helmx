@@ -7,7 +7,7 @@ import { PluginClientContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
@@ -16,12 +16,14 @@ import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 ensureHappyDom()
 const pluginId = 'builtin:projects'
 let Screen: ComponentType<ScreenProps>
+let Picker: ComponentType<Record<string, unknown>>
 let Panel: ComponentType<WorkbenchPanelProps>
 beforeAll(async () => {
   mountSharedPluginNamespaces({ realHooks: true })
   const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
   const client = await importCompiledPluginClient(pluginId, root)
   Screen = client.ProjectsScreen as typeof Screen
+  Picker = (await importBuiltinClientModule('builtin:notes', 'notes-picker.tsx')).NotesPicker as typeof Picker
   Panel = client.ProjectsPanel as typeof Panel
 })
 beforeEach(() => resetHappyDom())
@@ -130,9 +132,16 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
     directory = { ...directory, revision: directory.revision + 1 }
     for (const listener of listeners) listener()
   })
+  const notesContext = { ...h.ctx, pluginId: note.provider, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: note.provider }) }
   h.port.slots = {
-    collectItems: target => target === 'builtin:projects/memory' ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }] : [],
-    renderItem: (_, { slotProps }) => <div>Memory for {String(slotProps?.projectId)}</div>,
+    collectItems: target => target === 'builtin:projects/memory'
+      ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }]
+      : target === 'builtin:notes/picker'
+        ? [{ pluginId: note.provider, contributionId: 'notes-picker', spec: { id: 'notes-picker', target, client: { module: 'notes-picker.tsx', export: 'NotesPicker' } } }]
+        : [],
+    renderItem: (item, { slotProps }) => item.pluginId === note.provider
+      ? <PluginClientContext.Provider value={notesContext}><Picker {...slotProps} /></PluginClientContext.Provider>
+      : <div>Memory for {String(slotProps?.projectId)}</div>,
   }
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
   return { ...h, standby, revise, state, last }

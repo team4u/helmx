@@ -796,7 +796,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'usePluginContext', 'usePluginLocale', 'usePluginTranslator',
   'usePluginDoc', 'usePluginDocState', 'usePluginSessionDoc', 'usePluginSessionDocState',
   'useToolActivity', 'useTimelineToolCalls', 'useConversations', 'useConversation', 'usePlugins', 'usePluginConfig',
-  'useScreenParams', 'useScreenDialog', 'useHostModels', 'useHostNodes', 'useHostProfiles', 'useSharedNowMs', 'usePluginAction',
+  'useScreenParams', 'useScreenDialog', 'useHostModels', 'useHostNodes', 'useHostProfiles', 'useSharedNowMs', 'usePluginAction', 'usePluginQuery', 'PluginQueryState',
   'ModelPickerControl', 'SchemaFieldControl', 'SchemaForm', 'TemplateSlotComposer',
   'resolveTemplateSlotComposerCopy', 'mergeTemplateSlotComposerCopy', 'parsePromptTemplate', 'hasTemplateSlots',
   'createTemplateSession', 'updateTemplateSessionValue', 'renderTemplateText', 'findFirstMissingRequiredSlot',

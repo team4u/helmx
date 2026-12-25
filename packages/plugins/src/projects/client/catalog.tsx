@@ -1,10 +1,9 @@
 import { useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { useConversations, usePluginContext, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginQuery, useConversations, usePluginContext, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
 import { Badge, Button, CardGrid, EmptyState, IconButton, Screen, ScreenToolbar, SearchBox, SelectCard, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime } from '@helmx/ui'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { useProjectStandby, useQuery, useText } from './project-model.ts'
-import { QueryState } from './shared.tsx'
+import { useProjectStandby, useText } from './project-model.ts'
 
 interface Summary {
   count: number
@@ -80,7 +79,7 @@ export function ProjectList({ scope, directory, dialog }: {
   const t = useText()
   const { params, setParams } = scope
   const conversations = useConversations()
-  const result = useQuery<{ projects: Project[] }>('list', { includeArchived: true }, { revision: directory?.revision })
+  const result = usePluginQuery<{ projects: Project[] }>('list', { includeArchived: true }, { revision: directory?.revision })
   const projects = result.data?.projects ?? []
   const archived = params.archived === '1'
   const filter = params.filter ?? ''
@@ -105,7 +104,7 @@ export function ProjectList({ scope, directory, dialog }: {
         </TabsList>
       </Tabs>
     </ScreenToolbar>}>
-    <QueryState query={result} />
+    <PluginQueryState query={result} />
     {result.data && (visible.length ? <CardGrid aria-label={label} gap="sm">{visible.map(p => <ProjectCard key={p.id} project={p} updated={updated(p)}
       summary={summaries.get(p.id) ?? (directory ? { count: 0, running: 0 } : undefined)}
       open={() => setParams({ projectId: p.id, tab: undefined, q: undefined }, { push: true })} />)}</CardGrid>

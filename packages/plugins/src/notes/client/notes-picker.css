@@ -1,0 +1,25 @@
+.notes-picker-tree {
+  height: min(38dvh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  border-block: 1px solid var(--border);
+}
+.notes-picker-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-h-md);
+  gap: 6px;
+  padding-inline-end: 6px;
+  border-radius: var(--control-radius-sm);
+  font-size: var(--control-font-sm);
+  white-space: nowrap;
+}
+.notes-picker-row .notes-picker-folder { flex: 1; min-width: 0; justify-content: flex-start; }
+.notes-picker-row .notes-picker-folder svg { flex-shrink: 0; color: var(--fg-muted); }
+.notes-picker-row .helmx-checkbox-wrap:first-child { flex: 1; min-width: 0; flex-direction: row-reverse; padding-inline-start: 8px; }
+.notes-picker-row .helmx-checkbox-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: var(--control-h-md); }
+.notes-picker-row .helmx-checkbox-label .mono { max-width: 45%; font-size: var(--control-font-xs); }
+@media (hover: hover) {
+  .notes-picker-row:has(.helmx-checkbox-label):hover { background: var(--bg-subtle); }
+}

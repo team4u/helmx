@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useConversations, usePluginAction, usePluginContext } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginQuery, useConversations, usePluginAction, usePluginContext } from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
@@ -7,8 +7,7 @@ import {
 } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { useQuery, useText, type Text } from './project-model.ts'
-import { QueryState } from './shared.tsx'
+import { useText, type Text } from './project-model.ts'
 
 const buckets = ['attention', 'running', 'tracking', 'recent', 'resolved'] as const
 const bucketLabels = (t: Text) => ({
@@ -32,8 +31,8 @@ export function ProjectHistory({ projectId, q, revision }: { projectId: string; 
   const ctx = usePluginContext()
   const [offset, setOffset] = useState(0)
   const limit = 30
-  const search = useQuery<ConversationSearchResponse>('search', { projectId, q, offset, limit }, { delay: 200, revision })
-  if (!search.data) return <QueryState query={search} />
+  const search = usePluginQuery<ConversationSearchResponse>('search', { projectId, q, offset, limit }, { delay: 200, revision })
+  if (!search.data) return <PluginQueryState query={search} />
   const { hits, hasMore } = search.data
   return <ScreenSection title={t('Project history', '项目历史')} count={hits.length} rule>
     {hits.length === 0 ? <EmptyState compact icon="search" title={t('No matching messages', '没有匹配的消息')} />
@@ -89,8 +88,8 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
   const [closing, setClosing] = useState<string>()
   const action = usePluginAction({ onSuccess: saved })
   const limit = 10
-  const history = useQuery<DispatchList>('dispatches', { projectId, targetConversationId, limit, offset }, { revision })
-  if (!history.data) return <QueryState query={history} />
+  const history = usePluginQuery<DispatchList>('dispatches', { projectId, targetConversationId, limit, offset }, { revision })
+  if (!history.data) return <PluginQueryState query={history} />
   if (!history.data.total) return null
   const labels = {
     preparing: t('Preparing', '准备中'), sending: t('Sending', '投递中'), failed: t('Failed', '投递失败'),
@@ -192,7 +191,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   const inline = useInlineWorkbench(compact)
   const [offset, setOffset] = useState(0)
   const limit = 100
-  const activity = useQuery<ProjectActivity>('activity', { projectId: project.id, offset, limit }, { revision })
+  const activity = usePluginQuery<ProjectActivity>('activity', { projectId: project.id, offset, limit }, { revision })
   const { data, retry } = activity
   // Runtime updates don't necessarily change project membership. Re-fetch server-owned buckets
   // on member or approval-target changes, without polling or refreshing for unrelated sessions.
@@ -252,7 +251,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
     {mainId && <List density="compact" label={t('Main conversation', '主会话')}>
       {row(mainId, items.find(i => i.conversation.id === mainId))}
     </List>}
-    {!data ? <QueryState query={activity} /> : <>
+    {!data ? <PluginQueryState query={activity} /> : <>
       {!!data.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
       {!data.total && <EmptyState compact icon="message-square" title={t('No conversations yet', '还没有会话')}
         hint={project.archivedAt === undefined ? t('Start a conversation or link an existing one.', '新建会话或关联已有会话。') : undefined} />}
