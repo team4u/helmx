@@ -7,7 +7,7 @@ import type { ConversationSummary, Profile } from '@helmx/protocol'
 import { TooltipProvider } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { SIDEBAR_GROUP_BY_STORAGE_KEY } from '../src/overview/overview-model.js'
-import { ROW_LONG_PRESS_DELAY_MS } from '../src/shell/sidebar-gesture-model.js'
+import { ROW_LONG_PRESS_DELAY_MS, ROW_TOUCH_CLICK_SUPPRESS_MS } from '../src/shell/sidebar-gesture-model.js'
 import {
   actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks,
   mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot,
@@ -575,17 +575,19 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
     const row = findRowByTitle(container, '触屏目标会话')
     assert.equal(row.getAttribute('data-swipe-ignore'), 'true')
 
-    await touch(row, 'touchstart', 140, 120)
-    await act(async () => { await new Promise((r) => setTimeout(r, ROW_LONG_PRESS_DELAY_MS + 40)) })
-    await touch(row, 'touchend', 140, 120)
-    const menu = queryByRole(document.body, 'menu')!
-    assert.ok(row.getAttribute('data-context-menu-open') === 'true' && menu !== null)
-    await actClick(row)
-    assert.equal(navigateCount, 0)
-    await actKey(menu, 'Escape')
-    await waitForCondition(() => queryByRole(document.body, 'menu') === null)
-    await flushMacrotask(0)
-    await act(async () => { await new Promise((r) => setTimeout(r, 460)) })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      await touch(row, 'touchstart', 140, 120)
+      act(() => vi.advanceTimersByTime(ROW_LONG_PRESS_DELAY_MS))
+      await touch(row, 'touchend', 140, 120)
+      const menu = queryByRole(document.body, 'menu')!
+      assert.ok(row.getAttribute('data-context-menu-open') === 'true' && menu !== null)
+      await actClick(row)
+      assert.equal(navigateCount, 0)
+      await actKey(menu, 'Escape')
+      act(() => vi.advanceTimersByTime(ROW_TOUCH_CLICK_SUPPRESS_MS))
+      assert.ok(queryByRole(document.body, 'menu') === null)
+    } finally { vi.useRealTimers() }
 
     await touch(row, 'touchstart', 160, 120)
     await touch(row, 'touchmove', 130, 121)

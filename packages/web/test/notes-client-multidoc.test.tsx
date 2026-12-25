@@ -6,7 +6,7 @@ import { isApplePlatform } from '@helmx/protocol/browser'
 import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
-  clickAndSettle, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
+  clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
   createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabItem, findTabTrigger, getWysiwygBody, makeNoteFixture,
   expandSidebarDir, makePngResponse, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
   setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
@@ -22,7 +22,7 @@ describe('notes-client-multidoc', () => {
     const createdDoc = makeNoteFixture('inbox/2026-12/fresh-note.md', 'fresh-note', '---\ntitle: ""\n---\n\n', { modifiedAt: MODIFIED_OVERVIEW_MS + 5000, size: 20, sha256: 'sha-fresh-1' })
     const mem = createNotesMemoryActions({ onCreate: (_in, store) => structuredClone((store[createdDoc.path] = createdDoc)) })
 
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, sidebarSlot, topbarActionsSlot, getParams, getBeforeTabClose, harness }) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, sidebarSlot, topbarActionsSlot, getParams, getBeforeTabClose, harness }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && getBeforeTabClose() === null && harness.logs.tabMetaUpdates.some((m) => m.icon === 'book-open'))
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null && buttonByText(topbarActionsSlot, 'Assistant') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
 
@@ -46,11 +46,11 @@ describe('notes-client-multidoc', () => {
       await actClick(topicsRow.querySelector('.notes-tree-dir-btn'))
       assert.ok(getParams()['folder'] === 'topics' && harness.logs.openScreens.length === openCount)
 
-      await clickAndSettle(buttonByText(topbarActionsSlot, 'New Note'))
+      await actClick(buttonByText(topbarActionsSlot, 'New Note'))
       assert.deepEqual(harness.logs.openScreens.at(-1), pinnedPush('screen:builtin:notes/library?path=inbox%2F2026-12%2Ffresh-note.md'))
     })
 
-    await withNotesHost({ locale: 'en', onAction: mem.onAction }, {}, async ({ host, openNote, store }) => {
+    await withNotesHost({ locale: 'en', hostedSidebar: true, onAction: mem.onAction }, {}, async ({ host, openNote, store }) => {
       const sidebar = host.querySelector('.sidebar-plugin-slot')!
       await expandSidebarDir(sidebar, 'topics')
       const modifier = isApplePlatform() ? { metaKey: true } : { ctrlKey: true }
@@ -104,7 +104,7 @@ describe('notes-client-multidoc', () => {
     })
     mem.noteStore['topics/overview.md'] = { ...mem.noteStore['topics/overview.md']!, content: rich, ...noteLineMeta(rich) }
 
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && (stageHost.textContent ?? '').includes('Vault Overview'))
       assert.deepEqual(harness.logs.tabMetaUpdates.at(-1), { title: 'Vault Overview', icon: 'file-text', tooltip: 'topics/overview.md', dirty: false })
       assert.ok(topbarActionsSlot.querySelectorAll('button').length <= 3 && topbarActionsSlot.querySelector('button[aria-label="Document outline"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Copy full note"]') === null)
@@ -140,7 +140,7 @@ describe('notes-client-multidoc', () => {
 
       await act(async () => deferredIndex.resolve(structuredClone(SAMPLE_INDEX))); await settle()
       await clickMenuItemByText(stageHost, 'Delete')
-      await clickAndSettle([...stageHost.querySelectorAll('[role="alertdialog"] button')].find((b) => (b.textContent ?? '').trim() === 'Delete'))
+      await actClick([...stageHost.querySelectorAll('[role="alertdialog"] button')].find((b) => (b.textContent ?? '').trim() === 'Delete'))
       assert.ok(harness.logs.actions.some((a) => a.actionId === 'delete'))
       assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])
     })
@@ -168,12 +168,12 @@ describe('notes-client-multidoc', () => {
     const current = await harness.mount({ path: source })
     try {
       const link = (label: string) => [...current.stageHost.querySelectorAll('.notes-markdown-body a')].find((el) => el.textContent === label)!
-      await clickAndSettle(link('Missing'))
+      await actClick(link('Missing'))
       assert.deepEqual(harness.logs.notices, [{ message: `File not found: ${missing}`, tone: 'error' }])
       assert.ok(current.getParams()['path'] === source && harness.logs.openScreens.length === 0)
 
       await actClick(link('Slow'))
-      await clickAndSettle(link('Linked'))
+      await actClick(link('Linked'))
       await act(async () => slow.resolve(makeNoteFixture(slowPath, 'Slow', 'Slow response.')))
       assert.deepEqual(harness.logs.openScreens, [pinnedPush('screen:builtin:notes/library?path=topics%2Flinked.md&anchor=chapter')])
 
@@ -348,8 +348,8 @@ describe('notes-client-multidoc', () => {
       await actClick(findTabTrigger(host, 'Vault Overview'))
       assert.equal(editor.mounts, 1)
       assert.equal(getWysiwygBody(pane()), 'Right-stage draft')
-      await clickAndSettle(findTabItem(host, 'Vault Overview').querySelector('.helmx-tab-strip-close'))
-      await clickAndSettle(buttonByText(pane(), 'Discard changes'))
+      await actClick(findTabItem(host, 'Vault Overview').querySelector('.helmx-tab-strip-close'))
+      await actClick(buttonByText(pane(), 'Discard changes'))
       assert.equal(editor.destroys, 1)
       assert.equal(getParams()['path'], 'topics/linked.md')
     })
@@ -369,10 +369,9 @@ describe('notes-client-multidoc', () => {
       beforeSave: () => save.promise,
       onAction: async (id) => { if (id === 'rename') await renameGate.promise },
     })
-    await withNotesHost({ isSplit, autoSaveDelayMs: 60_000, onAction: mem.onAction }, {}, async ({ host, pane, openNote, getParams, harness }) => {
+    await withNotesHost({ isSplit, autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path: 'topics/linked.md' }, async ({ host, pane, openNote, getParams, harness }) => {
       const writes = () => harness.logs.actions.filter(({ actionId }) => actionId === 'save' || actionId === 'rename')
       try {
-        await openNote('topics/linked.md')
         await openNote(originalPath)
         const editor = pane()
         await actClick(buttonByText(editor, 'Edit'))
@@ -464,7 +463,7 @@ Unsaved draft`)
       assert.equal(getParams()['path'], 'topics/System Architecture.md')
       assert.ok(pane() === stageHost && titleInput.isConnected)
       await setWysiwygBody(pane(), 'Saved under the new tab key by its close guard.')
-      await clickAndSettle(findTabItem(host, 'System Architecture').querySelector('.helmx-tab-strip-close'))
+      await actClick(findTabItem(host, 'System Architecture').querySelector('.helmx-tab-strip-close'))
       assert.equal(mem.noteStore['topics/System Architecture.md']?.content, 'Saved under the new tab key by its close guard.')
     })
   })
@@ -478,7 +477,7 @@ Unsaved draft`)
       await clickMenuItemByText(stageHost, 'Move to...')
       await actClick(buttonByText(stageHost, 'New folder'))
       await actType(stageHost.querySelector<HTMLInputElement>('.helmx-modal input[placeholder="e.g. projects/alpha"]')!, 'projects/q4', { dispatchChange: true })
-      await clickAndSettle(buttonByText(stageHost, 'Move'))
+      await actClick(buttonByText(stageHost, 'Move'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'create_folder')?.input, { path: 'projects/q4' })
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename')?.input, { path: 'topics/overview.md', newPath: 'projects/q4/overview.md' })
       assert.deepEqual(harness.logs.openScreens[0], {

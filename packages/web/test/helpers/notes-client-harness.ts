@@ -170,13 +170,13 @@ export const formatExpectedShortDate = (ms: number): string => {
 }
 
 export async function openDropdownMenu(trigger: HTMLElement): Promise<void> {
-  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) }); await flushAct(1)
+  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
 }
 export async function clickMenuItemByText(scope: ParentNode, text: string): Promise<void> {
   const items = [...scope.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   const found = items.find((el) => (el.textContent ?? '').includes(text))
   assert.ok(found !== undefined, `Expected menuitem "${text}", got: ${items.map((el) => el.textContent).join(' | ')}`)
-  await actClick(found); await flushAct(1)
+  await actClick(found)
 }
 export async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
   let pm: HTMLElement | null = null; await waitForCondition(() => (pm = host.querySelector<HTMLElement>('.helmx-md-host .ProseMirror')) !== null); return pm!
@@ -186,7 +186,7 @@ export const getWysiwygBody = (host: ParentNode): string => {
 }
 export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Promise<void> {
   const pm = host.querySelector<HTMLElement>('.helmx-md-host .ProseMirror'); assert.ok(pm !== null)
-  await act(async () => { pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown })) }); await flushAct(1)
+  await act(async () => { pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown })) })
 }
 export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> { await actClick(buttonByText(stageHost, 'Edit')); return waitForProseMirror(stageHost) }
 /**
@@ -206,7 +206,6 @@ export async function actViaSelectionBar(stageHost: ParentNode, action: 'bold' |
   await actClick(stageHost.querySelector<HTMLButtonElement>(sel))
 }
 export const toggleBoldViaSelectionBar = (stageHost: ParentNode): Promise<void> => actViaSelectionBar(stageHost, 'bold')
-export async function clickAndSettle(el: Element | null | undefined): Promise<void> { await actClick(el); await settle() }
 export function findByText<T extends Element = HTMLElement>(scope: ParentNode, selector: string, text: string): T {
   const found = [...scope.querySelectorAll<T>(selector)].find((el) => (el.textContent ?? '').includes(text))
   assert.ok(found !== undefined, `Expected ${selector} matching "${text}"`); return found
@@ -412,7 +411,7 @@ export function createHarness(options: NotesHarnessOptions) {
       ? Object.assign(document.createElement('span'), { className: 'pane-title-slot test-header-title-slot' }) : null
     if (topbarActionsSlot) host.appendChild(topbarActionsSlot)
     if (headerTitleSlot) host.appendChild(headerTitleSlot)
-    const sidebarSlot = options.hostedSidebar === true || observedFrame ? Object.assign(document.createElement('div'), { className: 'sidebar-plugin-slot' }) : null
+    const sidebarSlot = options.hostedSidebar && !options.isSplit ? Object.assign(document.createElement('div'), { className: 'sidebar-plugin-slot' }) : null
     if (sidebarSlot) {
       sidebarSlot.addEventListener('click', (ev) => { if (ev.target instanceof Element && ev.target.closest('[data-sidebar-nav-close="true"]')) logs.mobileCloses += 1 })
       host.appendChild(sidebarSlot)
@@ -440,7 +439,7 @@ export function createHarness(options: NotesHarnessOptions) {
         })
       }
       const injectedFrame: ScreenHostState = observedFrame
-        ? { hosted: true, active: tabActive, headerActionsSlot: topbarActionsSlot, headerTitleSlot, onHeaderTitleClaimChange: (claimed, opts) => logs.titleClaims.push({ claimed, hideIcon: opts?.hideIcon === true }), sidebarSlot: options.isSplit === true ? null : sidebarSlot, sidebarPluginId: 'builtin:notes', onTabMetaChange: (m) => logs.tabMetaUpdates.push(m), setBeforeTabClose: (h) => { beforeTabCloseHandler = h }, onPinTab: () => { logs.pinCount += 1 }, onCloseTab: (o) => logs.closeTabCalls.push(o) }
+        ? { hosted: true, active: tabActive, headerActionsSlot: topbarActionsSlot, headerTitleSlot, onHeaderTitleClaimChange: (claimed, opts) => logs.titleClaims.push({ claimed, hideIcon: opts?.hideIcon === true }), sidebarSlot, sidebarPluginId: 'builtin:notes', onTabMetaChange: (m) => logs.tabMetaUpdates.push(m), setBeforeTabClose: (h) => { beforeTabCloseHandler = h }, onPinTab: () => { logs.pinCount += 1 }, onCloseTab: (o) => logs.closeTabCalls.push(o) }
         : options.hostedSidebar === true
           ? { hosted: true, sidebarSlot, sidebarPluginId: 'builtin:notes', onSidebarClaimChange: (claimed, label) => logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) }), closeMobileSidebar: () => { logs.mobileCloses += 1 } }
           : { hosted: false }
@@ -463,7 +462,7 @@ export function createHarness(options: NotesHarnessOptions) {
             e(ScreenTopbarNavigationContext.Provider, { value: options.hostNavigation ?? {} },
               options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode)))))))
     }
-    await act(async () => { root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper)) }); await settle()
+    await act(async () => { root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper)) })
     return {
       host, stageHost, sidebarSlot, topbarActionsSlot: topbarActionsSlot!, headerTitleSlot,
       getParams: () => currentParams, getBeforeTabClose: () => beforeTabCloseHandler,
@@ -507,7 +506,7 @@ export function createHarness(options: NotesHarnessOptions) {
     function NotesStages() {
       const { primaryTarget } = useLocationTargets()
       return e(ScreenSidebarSlotProvider, null, e('div', { className: 'helmx-shell' },
-        split ? null : e(Sidebar),
+        !split && options.hostedSidebar ? e(Sidebar) : null,
         e('main', { className: 'helmx-main-stage' }, split
           ? e(RightStageShell, { inline: true, activeConversationId: undefined, renderTargetPane: (entry, frame) => entry.kind === 'screen'
               ? e(ScreenHost, { ...frame, pluginId: entry.pluginId, screenId: entry.screenId, targetOverride: entry, isSplit: true }) : null })
@@ -531,7 +530,6 @@ export function createHarness(options: NotesHarnessOptions) {
       host: mounted.host, store, pane, getParams,
       openNote: async (path?: string, tabMode: 'pinned' | 'preview' = 'pinned') => {
         await act(async () => store.actions.openTarget(noteScreenTarget(path ? { path } : {}), { split, tabMode }))
-        await settle()
       },
       unmount: () => { mounted.unmount(); store.dispose() },
     }

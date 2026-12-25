@@ -14,7 +14,7 @@ import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 import {
   CAPTURED_IDEA_ISO, EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS,
   SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, activeSurface, buttonByText,
-  clickAndSettle, clickMenuItemByText, clickTabMenuItem, createDomWysiwygLoader, createHarness,
+  clickMenuItemByText, clickTabMenuItem, createDomWysiwygLoader, createHarness,
   createNotesMemoryActions, e, enterEdit, expandSidebarDir, findByText, findCard, findCardMain,
   findSidebarFile, findTabItem, findTabTrigger, flushAct, flushMacrotask, formatExpectedLocalMinute,
   formatExpectedShortDate, getNotesComponents, getWysiwygBody, makeNoteFixture, makeNotesConv,
@@ -78,12 +78,12 @@ describe('notes-client-interactions', () => {
       } }, { path: sourcePath }, async ({ stageHost, getParams, harness }) => {
         const missing = [...stageHost.querySelectorAll('.notes-markdown-body a')].find((el) => el.textContent === 'Missing')!
         await act(async () => missing.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })))
-        await clickAndSettle(missing)
+        await actClick(missing)
         assert.ok(document.querySelector('.notes-link-preview-sheet') === null && getParams()['path'] === sourcePath)
         assert.deepEqual(harness.logs.notices, [{ message: 'File not found: inbox/2026/missing.md', tone: 'error' }])
         const sourceLink = stageHost.querySelector('.notes-markdown-body a')!
         await act(async () => sourceLink.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })))
-        await clickAndSettle(sourceLink)
+        await actClick(sourceLink)
         const preview = document.querySelector('.notes-link-preview-sheet')!
         const prose = preview.querySelector('.notes-markdown-body')!
         assert.ok(prose.textContent?.includes('End of the note.') && prose.textContent?.includes('Long paragraph for preview.'))
@@ -92,7 +92,7 @@ describe('notes-client-interactions', () => {
         assert.ok(preview.querySelector('img[alt="Local diagram"]') !== null && created.length === 1)
         assert.equal(getParams()['path'], sourcePath)
 
-        await clickAndSettle(prose.querySelector('a[href="./linked.md"]'))
+        await actClick(prose.querySelector('a[href="./linked.md"]'))
         assert.ok(document.querySelector('.notes-link-preview-sheet') === null)
         assert.equal(getParams()['path'], linkedPath)
         for (const path of [targetPath, linkedPath]) {
@@ -141,7 +141,7 @@ describe('notes-client-interactions', () => {
       assert.ok(stageHost.querySelector('.notes-folders-popover .notes-sidebar-inner') !== null)
       await actClick(findByText(popSidebar, '.notes-tree-dir-btn', 'topics')); await flushAct(1)
       assert.ok(getParams()['folder'] === 'topics' && stageHost.querySelector('.notes-folders-popover') === null)
-      await clickAndSettle(stageHost.querySelector('.notes-card-main'))
+      await actClick(stageHost.querySelector('.notes-card-main'))
       // Split list opens each note as its own right-stage tab instead of an inner tab.
       assert.ok(harness.logs.splitScreens.at(-1)?.includes('screen:builtin:notes/library?path=')
         && stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-doc-list-btn') !== null)
@@ -153,7 +153,7 @@ describe('notes-client-interactions', () => {
     const editor = { mounts: 0, destroys: 0 }
     const mem = createNotesMemoryActions({ beforeSave: () => { throw new Error('offline') } })
     await withNotesHost({ autoSaveDelayMs: 60_000, editorLoader: createDomWysiwygLoader(editor), onAction: mem.onAction }, {}, async ({ host, pane, getParams, openNote }) => {
-      await clickAndSettle(findCardMain(pane(), 'Vault Overview'))
+      await actClick(findCardMain(pane(), 'Vault Overview'))
       assert.equal(getParams()['path'], 'topics/overview.md')
       const overviewTab = () => findTabItem(host, 'Vault Overview')
       assert.ok(!overviewTab().classList.contains('is-preview'))
@@ -173,11 +173,11 @@ describe('notes-client-interactions', () => {
       await actClick(pane().querySelector('button[aria-label="Redo"]'))
       assert.ok(overviewTab().classList.contains('is-dirty'))
 
-      await clickAndSettle(overviewTab().querySelector('.helmx-tab-strip-close'))
-      await clickAndSettle(buttonByText(pane(), 'Keep editing'))
+      await actClick(overviewTab().querySelector('.helmx-tab-strip-close'))
+      await actClick(buttonByText(pane(), 'Keep editing'))
       assert.equal(editor.destroys, 0)
-      await clickAndSettle(overviewTab().querySelector('.helmx-tab-strip-close'))
-      await clickAndSettle(buttonByText(pane(), 'Discard changes'))
+      await actClick(overviewTab().querySelector('.helmx-tab-strip-close'))
+      await actClick(buttonByText(pane(), 'Discard changes'))
       assert.equal(editor.destroys, 1)
       assert.equal(getParams()['path'], 'topics/linked.md')
     })
@@ -213,7 +213,7 @@ describe('notes-client-interactions', () => {
     })
 
     await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
-      await clickAndSettle(findCardMain(stageHost, 'Vault Overview'))
+      await actClick(findCardMain(stageHost, 'Vault Overview'))
       assert.ok(getParams()['path'] === 'topics/overview.md' && harness.logs.openScreens.at(-1)?.options?.history === 'push')
       for (const sel of ['.notes-reader-head', '.helmx-mono-id', '.notes-doc-header-controls', '.notes-doc-menu-trigger']) assert.ok(stageHost.querySelector(sel) === null)
 
@@ -241,13 +241,13 @@ describe('notes-client-interactions', () => {
 
       await act(async () => mdBody.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await flushAct(2)
       assert.ok(stageHost.querySelector('.notes-editor-wrap') === null)
-      await clickAndSettle([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md'))
+      await actClick([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md'))
       assert.ok(getParams()['path'] === 'topics/linked.md' && harness.logs.openScreens.at(-1)?.options?.history === 'push')
 
       await clickTabMenuItem(stageHost, 'All Notes'); await settle()
       assert.equal(getParams()['path'], undefined)
 
-      await clickAndSettle(findCardMain(stageHost, 'Quick Architecture Idea'))
+      await actClick(findCardMain(stageHost, 'Quick Architecture Idea'))
       const surface = activeSurface(stageHost)
       assert.ok((surface.querySelector('.notes-reader-meta')?.textContent ?? '').includes(formatExpectedShortDate(MODIFIED_IDEA_MS)))
       assert.ok((surface.querySelector('.notes-reader-time')?.getAttribute('title') ?? '').includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)))
@@ -259,13 +259,13 @@ describe('notes-client-interactions', () => {
       await actKey(pm, 's', { ctrlKey: true }); await settle()
       assert.ok((stageHost.textContent ?? '').includes('Modified on disk') && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Conflict'))
 
-      await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await actClick(buttonByText(stageHost, 'Done'))
       const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
       assert.ok(saveCalls.length === 2 && saveCalls[1]!.input['expectedSha256'] === 'sha-idea-1')
 
       await clickTabMenuItem(stageHost, 'Delete')
       assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
-      await clickAndSettle([...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete').at(-1))
+      await actClick([...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete').at(-1))
       assert.ok(harness.logs.actions.filter((a) => a.actionId === 'delete').length === 1 && getParams()['path'] === undefined)
     })
   })
@@ -334,12 +334,12 @@ describe('notes-client-interactions', () => {
           const img = stageHost.querySelector<HTMLImageElement>('img.test-resolved-md-img')!
           assert.ok(img.getAttribute('src') === 'blob:notes-test-1' && img.getAttribute('alt') === 'Architecture' && stageHost.querySelector('[data-unresolved-src="../other/secret.png"]') !== null && !harness.logs.fetches.some((f) => f.path.includes('secret.png')))
 
-          await clickAndSettle([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === '../../assets/2026-12/spec.pdf'))
+          await actClick([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === '../../assets/2026-12/spec.pdf'))
           assert.ok(harness.logs.fetches.some((f) => f.method === 'GET' && f.path === '/assets?path=assets%2F2026-12%2Fspec.pdf&download=1') && clickedDownloads[0]!.download === 'spec.pdf')
 
           const strip = stageHost.querySelector('.notes-attachments-strip')!
           assert.ok((strip.textContent ?? '').includes('arch.png') && (strip.textContent ?? '').includes('spec.pdf'))
-          await clickAndSettle(strip.querySelector('button')); assert.equal(clickedDownloads.length, 2)
+          await actClick(strip.querySelector('button')); assert.equal(clickedDownloads.length, 2)
 
           const archCount = harness.logs.fetches.filter((f) => f.path === '/assets?path=assets%2F2026-12%2Farch.png').length
           await enterEdit(stageHost); await settle()
@@ -377,10 +377,10 @@ describe('notes-client-interactions', () => {
       const searchInput = sidebarSlot!.querySelector<HTMLInputElement>('input[type="text"]')!
       await actClick(buttonByText(stageHost, '编辑')); await actType(searchInput, 'Architecture')
       assert.equal(getParams()['path'], 'topics/overview.md')
-      await clickAndSettle(buttonByText(stageHost, '完成')); await actType(searchInput, ''); await actType(searchInput, 'Architecture'); await flushAct(1)
+      await actClick(buttonByText(stageHost, '完成')); await actType(searchInput, ''); await actType(searchInput, 'Architecture'); await flushAct(1)
       assert.equal(getParams()['path'], 'topics/overview.md')
       await actType(searchInput, '')
-      await clickAndSettle(findByText(sidebarSlot!, '.notes-tree-dir-btn', 'topics'))
+      await actClick(findByText(sidebarSlot!, '.notes-tree-dir-btn', 'topics'))
       await actType(searchInput, 'Architecture')
       assert.ok(getParams()['path'] === undefined && stageHost.querySelectorAll('.notes-card').length === 0)
       await actClick(buttonByText(stageHost, '在全部笔记中查看 1 条匹配')); await flushAct(1)
@@ -410,7 +410,6 @@ describe('notes-client-interactions', () => {
       close() { this.closed = true }
       async frame(data: object) {
         await act(async () => this.onmessage?.({ data: JSON.stringify(data) }))
-        await settle()
       }
     }
     const browser = (window as unknown as Window & { happyDOM: { setURL(url: string): void } }).happyDOM
@@ -419,7 +418,7 @@ describe('notes-client-interactions', () => {
     vi.stubGlobal('WebSocket', Socket)
     const ticket = vi.fn(async () => ({ ticket: 'test-ticket', expiresAt: Date.now() + 5000 }))
     try {
-      await withNotesMounted({ locale: 'en', observeHost: true, metaRev: 1, onAction: mem.onAction, requestChannelTicket: ticket }, { path }, async ({ harness, host, stageHost, setActive, sidebarSlot }) => {
+      await withNotesMounted({ locale: 'en', observeHost: true, hostedSidebar: true, metaRev: 1, onAction: mem.onAction, requestChannelTicket: ticket }, { path }, async ({ harness, host, stageHost, setActive, sidebarSlot }) => {
         const calls = (id: string) => harness.logs.actions.filter((a) => a.actionId === id)
         assert.deepEqual(ticket.mock.calls.at(-1), ['watch', { vault: 'default' }])
         const socket = sockets.at(-1)!
@@ -479,12 +478,17 @@ describe('notes-client-interactions', () => {
         assert.notEqual(resumed, socket)
         await resumed.frame({ type: 'ready', mode: 'polling' })
         assert.match(stageHost.textContent!, /Updated while hidden/)
-        await resumed.frame({ type: 'failed', code: 'offline', message: 'node unavailable' })
-        assert.ok(resumed.closed)
-        assert.match(stageHost.textContent!, /node unavailable/)
-        await waitForCondition(() => sockets.length === 3)
-        mem.noteStore[path] = makeNoteFixture(path, 'Vault Overview', 'After reconnect.', { sha256: 'live-3' })
-        await sockets[2]!.frame({ type: 'ready', mode: 'native' })
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          await resumed.frame({ type: 'failed', code: 'offline', message: 'node unavailable' })
+          assert.ok(resumed.closed)
+          assert.match(stageHost.textContent!, /node unavailable/)
+          assert.equal(sockets.length, 2)
+          await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+          assert.equal(sockets.length, 3)
+          mem.noteStore[path] = makeNoteFixture(path, 'Vault Overview', 'After reconnect.', { sha256: 'live-3' })
+          await sockets[2]!.frame({ type: 'ready', mode: 'native' })
+        } finally { vi.useRealTimers() }
         assert.match(stageHost.textContent!, /After reconnect/)
         assert.doesNotMatch(stageHost.textContent!, /node unavailable/)
         assert.equal(ticket.mock.calls.length, 3)
@@ -538,7 +542,7 @@ describe('notes-client-interactions', () => {
       await setWysiwygBody(stageHost, 'My unsaved local draft text')
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] }); await rerender()
       assert.ok(getWysiwygBody(stageHost) === 'My unsaved local draft text' && !(stageHost.textContent ?? '').includes('Modified on disk'))
-      await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await actClick(buttonByText(stageHost, 'Done'))
       assert.equal(harness.logs.actions.find((a) => a.actionId === 'save')?.input['expectedSha256'], 'sha-overview-4')
     })
   })
@@ -616,10 +620,10 @@ describe('notes-client-interactions', () => {
     } })
     const media = mockMatchMedia((query) => query.includes('max-width: 860px'))
     try {
-      await withNotesHost({ onAction: mem.onAction }, {}, async ({ host, getParams, store }) => {
+      await withNotesHost({ hostedSidebar: true, onAction: mem.onAction }, {}, async ({ host, getParams, store }) => {
         const sidebar = host.querySelector('.sidebar-plugin-slot')!
         await expandSidebarDir(sidebar, 'topics')
-        await clickAndSettle(findSidebarFile(sidebar, 'Linked Guide'))
+        await actClick(findSidebarFile(sidebar, 'Linked Guide'))
         assert.equal(getParams()['path'], 'topics/linked.md')
         const tabs = store.getWorkspaceTabs().strip
         assert.equal(tabs.tabs.find((tab) => tab.key === tabs.activeKey)?.preview ?? false, false)
@@ -670,21 +674,21 @@ describe('notes-client-interactions', () => {
       const folderInput = stageHost.querySelector<HTMLInputElement>('.helmx-modal input')!
       await actType(folderInput, 'assets'); await actClick(buttonByText(stageHost, 'Create'))
       assert.ok((stageHost.textContent ?? '').includes('reserved') && harness.logs.actions.filter((a) => a.actionId === 'create_folder').length === 0)
-      await actType(folderInput, 'archive'); await clickAndSettle(buttonByText(stageHost, 'Create'))
+      await actType(folderInput, 'archive'); await actClick(buttonByText(stageHost, 'Create'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'create_folder')?.input, { path: 'archive' })
 
       await openDropdownMenu(sidebarSlot!.querySelector<HTMLButtonElement>('button[aria-label="Folder actions for topics"]')!)
       await clickMenuItemByText(stageHost, 'Rename / Move')
       const renameInput = stageHost.querySelector<HTMLInputElement>('.helmx-modal input')!
       assert.equal(renameInput.value, 'topics')
-      await actType(renameInput, 'guides'); await clickAndSettle(buttonByText(stageHost, 'Save'))
+      await actType(renameInput, 'guides'); await actClick(buttonByText(stageHost, 'Save'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename_folder')?.input, { path: 'topics', newPath: 'guides' })
       assert.equal(getParams()['path'], 'guides/overview.md')
 
       await openDropdownMenu(sidebarSlot!.querySelector<HTMLButtonElement>('button[aria-label="Folder actions for reading"]')!)
       await clickMenuItemByText(stageHost, 'Delete folder'); await settle()
       assert.ok((stageHost.textContent ?? '').includes('2 non-note file(s)'))
-      await clickAndSettle(buttonByText(stageHost, 'Delete'))
+      await actClick(buttonByText(stageHost, 'Delete'))
       assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'delete_folder').map((a) => a.input), [{ path: 'reading' }, { path: 'reading', recursive: true }])
     })
   })
@@ -719,16 +723,16 @@ describe('notes-client-interactions', () => {
       await openDropdownMenu(moreBtn); assert.equal(getParams()['path'], undefined)
       await clickMenuItemByText(stageHost, 'Rename')
       const renameInput = stageHost.querySelector<HTMLInputElement>('.helmx-modal input')!; assert.equal(renameInput.value, 'Quick Architecture Idea')
-      await actType(renameInput, 'Refined Idea'); await clickAndSettle(buttonByText(stageHost, 'Save'))
+      await actType(renameInput, 'Refined Idea'); await actClick(buttonByText(stageHost, 'Save'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename')?.input, { path: 'inbox/2026-04/20260412-1030-idea.md', title: 'Refined Idea' })
 
       await openDropdownMenu(findCard(stageHost, 'Refined Idea').querySelector<HTMLButtonElement>('.notes-card-more-btn')!)
-      await clickMenuItemByText(stageHost, 'Move to...'); await actClick(findByText(stageHost, '.notes-move-folder-option', 'topics')); await clickAndSettle(buttonByText(stageHost, 'Move'))
+      await clickMenuItemByText(stageHost, 'Move to...'); await actClick(findByText(stageHost, '.notes-move-folder-option', 'topics')); await actClick(buttonByText(stageHost, 'Move'))
       assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'rename')[1]!.input, { path: 'inbox/2026-04/Refined Idea.md', newPath: 'topics/Refined Idea.md' })
 
       await openDropdownMenu(findCard(stageHost, 'Refined Idea').querySelector<HTMLButtonElement>('.notes-card-more-btn')!)
       await clickMenuItemByText(stageHost, 'Delete'); await settle(); assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
-      await clickAndSettle(buttonByText(stageHost, 'Delete'))
+      await actClick(buttonByText(stageHost, 'Delete'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'delete')?.input, { path: 'topics/Refined Idea.md' })
     })
   })
@@ -771,11 +775,11 @@ describe('notes-client-interactions', () => {
       await actType(streamSearch, 'deepsecretphrase'); assert.equal(sidebarSearch.value, 'deepsecretphrase')
       await waitForCondition(() => (stageHost.textContent ?? '').includes('View 1 match in All Notes'), 2000)
       assert.equal(stageHost.querySelectorAll('.notes-card').length, 0)
-      await clickAndSettle(buttonByText(stageHost, 'View 1 match in All Notes'))
+      await actClick(buttonByText(stageHost, 'View 1 match in All Notes'))
       assert.ok(getParams()['folder'] === undefined && stageHost.querySelectorAll('.notes-card').length === 1)
       const matched = stageHost.querySelector<HTMLElement>('.notes-card')!
       assert.ok((matched.querySelector('.notes-card-title')?.textContent ?? '').includes('Linked Guide') && matched.querySelector('.notes-card-excerpt')?.textContent === '...paragraph 30 mentions deepsecretphrase in full detail...')
-      await clickAndSettle(findCardMain(stageHost, 'Linked Guide'))
+      await actClick(findCardMain(stageHost, 'Linked Guide'))
       assert.deepEqual([getParams()['path'], getParams()['anchor'], getParams()['revision']], ['topics/linked.md', 'L30-L31', 'f'.repeat(64)])
     })
   })

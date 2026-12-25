@@ -5,8 +5,9 @@ import { beforeAll, beforeEach, test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import type { NoteChoice, NoteScopeChoice, NoteSelection, NotesPickerProps, NotesVaultInfo, NotesVaultsResult, NoteTreeNode } from '../../plugins/src/notes/contracts.js'
+import { startQueryClock } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 
 ensureHappyDom()
 const pluginId = 'builtin:notes'
@@ -74,8 +75,10 @@ test('picker coalesces source and meta notifications, ignores host telemetry and
   const h = setup()
   await h.withMount(<h.Form />, async ({ container }) => {
     await actClick(button(homeNote))
+    const flushQuery = startQueryClock()
     await actType(mustQuery<HTMLInputElement>(container, 'input'), 'plan')
-    await waitForCondition(() => !!container.querySelector(`button[aria-label="${workNote}"]`))
+    await flushQuery()
+    assert.ok(container.querySelector(`button[aria-label="${workNote}"]`))
     await actClick(button(workNote))
     h.state.nodes = [...nodes.map(n => ({ ...n, lastSeenAt: 123 })), { id: 'unrelated', kind: 'byom', online: false }]
     await h.publish('nodes')
@@ -85,7 +88,9 @@ test('picker coalesces source and meta notifications, ignores host telemetry and
     await h.publish('sources')
     assert.ok(!h.valid())
     await h.publish('meta')
-    await waitForCondition(() => h.valid() && h.calls('search').length >= 2)
+    await flushQuery() // Vault refresh schedules a new search.
+    await flushQuery()
+    assert.ok(h.valid())
     assert.equal(button('Plan · Team · plan.md').getAttribute('aria-checked'), 'true')
     assert.equal(button(homeNote).getAttribute('aria-checked'), 'true')
     assert.equal(h.calls('vaults').length, 2)
@@ -105,17 +110,21 @@ test('a missing node invalidates a saved reference without picker metadata, and 
     assert.deepEqual(h.calls('index').map(a => a.input.vault), ['default'])
     h.state.nodes = nodes
     h.state.vaults = [local, { ...work, exists: false }]
+    const flushQuery = startQueryClock()
     await h.publish('nodes')
-    await waitForCondition(() => !!document.body.textContent?.includes('Folder unavailable'))
+    await flushQuery()
+    assert.ok(document.body.textContent?.includes('Folder unavailable'))
     assert.ok(button('Work').disabled && !h.valid())
     h.state.vaults = [local, work]
     await h.publish('meta')
-    await waitForCondition(h.valid)
+    await flushQuery()
+    assert.ok(h.valid())
     assert.equal(button(workNote).getAttribute('aria-checked'), 'true')
     h.state.nodes = nodes.slice(0, 1)
     await h.publish('nodes')
     assert.ok(!h.valid())
-    await waitForCondition(() => !!document.body.textContent?.includes('Remove unavailable'))
+    await flushQuery()
+    assert.ok(document.body.textContent?.includes('Remove unavailable'))
     assert.ok(button('Work').disabled)
   })
 })
@@ -129,17 +138,21 @@ test('meta-only default root change and failed refresh keep saving blocked, igno
     await actClick(button(workNote))
     assert.ok(h.valid())
     h.state.load = () => pending.promise
+    const flushQuery = startQueryClock()
     await h.publish('meta')
     assert.ok(!h.valid())
-    await waitForCondition(() => h.calls('vaults').length === 2)
+    await flushQuery()
+    assert.equal(h.calls('vaults').length, 2)
     h.state.load = async () => { throw new Error('vault probe failed') }
     await h.publish('meta')
-    await waitForCondition(() => !!container.textContent?.includes('vault probe failed'))
+    await flushQuery()
+    assert.ok(container.textContent?.includes('vault probe failed'))
     assert.ok(!h.valid())
     h.state.load = undefined
     h.state.vaults = [{ ...local, path: '/new' }, work]
     await actClick(buttonByText(container, 'Retry'))
-    await waitForCondition(() => !!container.textContent?.includes('Remove unavailable'))
+    await flushQuery()
+    assert.ok(container.textContent?.includes('Remove unavailable'))
     await act(async () => pending.resolve({ vaults: [local, work] }))
     assert.ok(!h.valid())
     await actClick(buttonByText(container, 'Remove unavailable'))
@@ -210,8 +223,10 @@ test('single selection replaces a note with an empty directory or empty vault an
     assert.deepEqual(h.selection(), [scope(work)])
     assert.equal(checked(emptyFolder), 'false')
     h.state.tree = vault => vault === 'default' ? folders : [{ kind: 'file', name: 'new.md', path: 'new.md' }]
+    const flushQuery = startQueryClock()
     await h.publish('meta')
-    await waitForCondition(h.valid)
+    await flushQuery()
+    assert.ok(h.valid())
     assert.ok(button('new.md · Work · new.md').disabled)
     assert.deepEqual(h.selection(), [scope(work)])
     await actClick(button(folder))
@@ -248,9 +263,11 @@ test('a scope search only offers matching notes and keeps hidden choices and cov
     await actClick(button('Research'))
     await actClick(button(beta))
     const input = mustQuery<HTMLInputElement>(container, 'input')
+    const flushQuery = startQueryClock()
     await actType(input, 'Alpha')
     const workAlpha = 'Alpha · Work · Research/a.md'
-    await waitForCondition(() => !!container.querySelector(`button[aria-label="${workAlpha}"]`))
+    await flushQuery()
+    assert.ok(container.querySelector(`button[aria-label="${workAlpha}"]`))
     assert.ok(!container.querySelector('button[aria-label^="Select "]'))
     assert.ok(!container.querySelector(`button[aria-label="${beta}"]`))
     assert.ok(button(workAlpha).disabled && checked(workAlpha) === 'true')
@@ -280,22 +297,26 @@ test('refresh and source replacement keep the expanded tree, scroll and focus wh
     }
     const late = deferred<NoteTreeNode[]>()
     h.state.tree = () => late.promise
+    const flushQuery = startQueryClock()
     await h.publish('meta')
     assertStable()
     assert.ok(!h.valid())
-    await waitForCondition(() => h.calls('index').length === 2)
+    await flushQuery()
+    assert.equal(h.calls('index').length, 2)
     assertStable()
     assert.ok(!h.valid())
     h.state.tree = () => [...folders, { kind: 'dir', name: 'Fresh', path: 'Fresh' }]
     await h.publish('meta')
-    await waitForCondition(h.valid)
+    await flushQuery()
+    assert.ok(h.valid())
     await act(async () => late.resolve([]))
     assertStable()
     assert.ok(button('Select Home · Fresh'))
     h.state.vaults = [{ ...local, path: '/replacement' }, work]
     await h.publish('meta')
     assertStable()
-    await waitForCondition(() => !!container.textContent?.includes('Remove unavailable'))
+    await flushQuery()
+    assert.ok(container.textContent?.includes('Remove unavailable'))
     assertStable()
     assert.ok(!h.valid())
     await actClick(buttonByText(container, 'Remove unavailable'))
@@ -313,15 +334,18 @@ test('an expanded offline vault keeps its last tree and selection read-only unti
     const row = mustQuery<HTMLElement>(container, `[role="treeitem"][aria-label="${workNote}"]`)
     row.focus()
     h.state.nodes = nodes.slice(0, 1)
+    const flushQuery = startQueryClock()
     await h.publish('nodes')
-    await waitForCondition(() => !!container.textContent?.includes('Remove unavailable'))
+    await flushQuery()
+    assert.ok(container.textContent?.includes('Remove unavailable'))
     assert.ok(!h.valid() && row.isConnected && !row.closest('[hidden]') && document.activeElement === row)
     assert.ok(button('Select Work').disabled)
     await actClick(button(workNote))
     assert.equal(checked(workNote), 'true')
     h.state.nodes = nodes
     await h.publish('nodes')
-    await waitForCondition(h.valid)
+    await flushQuery()
+    assert.ok(h.valid())
     assert.ok(document.activeElement === row)
     assert.equal(checked(workNote), 'true')
   })
@@ -335,8 +359,10 @@ test('a folder also replaces selected descendants missing from a refreshed index
     await actClick(button(alpha))
     await actClick(button('Select Home · Research2'))
     h.state.tree = () => [{ kind: 'dir', name: 'Research', path: 'Research', children: [] }]
+    const flushQuery = startQueryClock()
     await h.publish('meta')
-    await waitForCondition(() => !!document.body.textContent?.includes('Remove unavailable'))
+    await flushQuery()
+    assert.ok(document.body.textContent?.includes('Remove unavailable'))
     assert.ok(!h.valid())
     await actClick(button(folder))
     assert.deepEqual(h.selection(), [scope(local, 'Research2'), scope(local, 'Research')])
@@ -354,16 +380,21 @@ test('a removed folder stays invalid when collapsed or filtered, reappearing at 
     await actClick(button('Home'))
     await actClick(button('Select Work'))
     h.state.tree = () => []
+    const flushQuery = startQueryClock()
     await h.publish('meta')
-    await waitForCondition(() => !!container.textContent?.includes('Remove unavailable'))
+    await flushQuery()
+    assert.ok(container.textContent?.includes('Remove unavailable'))
     assert.ok(!h.valid())
     h.state.hits = () => []
     await actType(mustQuery<HTMLInputElement>(container, 'input'), 'unrelated')
-    await waitForCondition(() => !!container.textContent?.includes('No notes found'))
+    await flushQuery()
+    assert.ok(container.textContent?.includes('No notes found'))
     assert.ok(!h.valid())
     h.state.tree = () => folders
     await h.publish('meta')
-    await waitForCondition(h.valid)
+    await flushQuery()
+    await flushQuery()
+    assert.ok(h.valid())
     assert.deepEqual(h.selection(), [scope(local, 'Research'), scope(work)])
     assert.ok(!h.calls('index').some(a => a.input.vault === 'work'))
   })
