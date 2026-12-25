@@ -1,6 +1,6 @@
 /** Projects owns membership. Other plugins observe the active provider instead of copying it. */
 import type { ConversationExecution } from '../contracts-types.js'
-import { s, type Infer, type ConversationSummary } from '@helmx/protocol/browser'
+import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema, type ConversationSummary } from '@helmx/protocol'
 
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
 export const PROJECTS_SCREEN_ID = 'projects' as const
@@ -15,11 +15,7 @@ export const projectIdSchema = s.string({ minLength: 1, maxLength: 80, pattern: 
 export const projectConversationIdSchema = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export const projectNameSchema = s.string({ minLength: 1, maxLength: 120, pattern: '^[^\\x00-\\x1f\\x7f]+$' })
 const coordinate = { nodeId: s.string({ minLength: 1, maxLength: 128 }), path: s.string({ minLength: 1, maxLength: 2048 }) }
-export const projectReferenceSchema = s.object({
-  provider: s.string({ minLength: 1, maxLength: 128 }), id: s.string({ minLength: 1, maxLength: 2048 }),
-  label: projectNameSchema, hint: s.optional(s.string({ maxLength: 512 })),
-  icon: s.optional(s.string({ maxLength: 64 })), target: s.optional(s.string({ maxLength: 4096 })),
-})
+export const projectReferenceSchema = CONVERSATION_DTO_SCHEMAS.contextReference as unknown as Schema<ContextReference>
 const resourceProps = { id: projectIdSchema, name: projectNameSchema }
 export const projectResourceSchema = s.union([
   s.object({ ...resourceProps, kind: s.literal('workspace'), nodeId: coordinate.nodeId, cwd: coordinate.path }),

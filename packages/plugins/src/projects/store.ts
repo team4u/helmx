@@ -9,6 +9,7 @@ import {
   projectIdSchema, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from './contracts.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
+import { collectTrees } from './activity.js'
 import { validateProject } from './store-fields.js'
 
 const inputScope = s.object({ scopeId: projectIdSchema })
@@ -26,7 +27,7 @@ function group(project: Project): ProjectDirectory['groups'][number] {
 
 export function createProjectStore(ctx: HelmxPluginContext, deps: {
   coordination: () => ProjectCoordination
-  busy: (conversationId: number) => boolean | Promise<boolean>
+  busy: (ids: ReadonlySet<number>) => boolean
 }): ProjectStore {
   const projects = ctx.kv<Project | 'deleting'>('projects')
   const memberships = ctx.sessionDoc<ProjectMembership | null>(PROJECT_MEMBERSHIP_DOC, null, { public: true, durable: true })
@@ -161,31 +162,16 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     throw new HelmxError('project_conversation_busy', `Conversation #${id} has active work, a pending approval or a dispatch in progress`, 409)
   }
 
-  function idleTree(ids: number[]): Set<number> {
-    const children = new Map<number, number[]>()
-    const conversations = ctx.host.listConversations({ level: 'all' })
-    for (const { id, parentConversationId: parent } of conversations) {
-      if (parent === undefined) continue
-      const siblings = children.get(parent) ?? []
-      siblings.push(id)
-      children.set(parent, siblings)
+  // Take one synchronous snapshot while holding the write queue. Do not yield before the membership write.
+  function assertMovable(roots: number[]): void {
+    if (!roots.length) return
+    const { ids, trees } = collectTrees(ctx, roots)
+    for (const { members } of trees) {
+      for (const c of members) {
+        if (c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || deps.coordination().pending(c.id)) busy(c.id)
+      }
     }
-    const tree = new Set(ids)
-    for (const id of tree) {
-      if (deps.coordination().pending(id)) busy(id)
-      for (const child of children.get(id) ?? []) tree.add(child)
-    }
-    for (const { id, status, pendingAskCount } of conversations) {
-      if (tree.has(id) && (status === 'working' || status === 'blocked' || pendingAskCount > 0)) busy(id)
-    }
-    return tree
-  }
-
-  async function assertMovable(ids: number[]): Promise<void> {
-    if (!ids.length) return
-    for (const id of idleTree(ids)) if (await deps.busy(id)) busy(id)
-    // Descendants can start a turn or open an approval while activity providers run.
-    idleTree(ids)
+    if (deps.busy(ids)) busy(roots[0]!)
   }
 
   async function join(projectId: string, id: number, fromProjectId?: string, tracking?: ProjectMembership['tracking']): Promise<ProjectMembership> {
@@ -202,7 +188,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     }
     const source = previous && requireProject(previous.projectId)
     if (previous) {
-      await assertMovable([id])
+      assertMovable([id])
       requireMember(previous.projectId, id)
     }
     const record = { projectId, joinedAt: Date.now(), ...(tracking ? { tracking } : {}) }
@@ -216,7 +202,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   async function detach(projectId: string, id: number): Promise<void> {
     const project = requireProject(projectId)
     requireMember(projectId, id)
-    await assertMovable([id])
+    assertMovable([id])
     memberships.delete(id)
     clearMain(project, id)
     rebuild()
@@ -249,7 +235,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   async function remove(projectId: string): Promise<void> {
     if (projects.get(projectId) !== 'deleting') {
       requireProject(projectId)
-      await assertMovable(members(projectId))
+      assertMovable(members(projectId))
       projects.set(projectId, 'deleting')
     }
     await finishDelete(projectId)

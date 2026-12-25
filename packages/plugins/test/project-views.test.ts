@@ -5,7 +5,7 @@ import {
   type HelmxPluginContext, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
-import { isProjectTreeBusy, registerProjectQueries } from '../src/projects/activity.js'
+import { collectTrees, hasProjectExecutions, registerProjectQueries } from '../src/projects/activity.js'
 import { registerProjectContext } from '../src/projects/context.js'
 import { PROJECTS_PLUGIN_ID, type Project, type ProjectActivity } from '../src/projects/contracts.js'
 import { makeConversationSummary, makeProfile, openPluginHostHarness } from './helpers/plugin-test-env.js'
@@ -60,13 +60,14 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   assert.deepEqual(first.items.map((i) => [i.bucket, i.targetConversationId]), [['attention', 5], ['running', 2]])
   assert.deepEqual(first.unavailable, ['builtin:swarm'])
   assert.equal(first.items[1]?.executions[0]?.id, 'r')
-  assert.ok(isProjectTreeBusy(f.projects, 1) && isProjectTreeBusy(f.projects, 2))
+  const busy = (id: number) => hasProjectExecutions(f.projects, collectTrees(f.projects, [id]).ids)
+  assert.ok(busy(2))
   f.conversations.get(5)!.pendingAskCount = 0
-  assert.ok(!isProjectTreeBusy(f.projects, 1))
+  assert.ok(!busy(1))
   const last = await f.invoke('conversations', { offset: 2 }) as ProjectActivity
   assert.equal(last.items[0]!.bucket, 'resolved')
   await f.host.disable(WORKFLOW_PLUGIN_ID)
-  assert.equal(isProjectTreeBusy(f.projects, 2), false)
+  assert.equal(busy(2), false)
 })
 
 test('搜索限定成员和实际后代，空项目不执行全局查询，命令面板可直达项目', async (t) => {

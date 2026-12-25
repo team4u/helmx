@@ -31,7 +31,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0], options: Op
   const plugin: PluginDefinition = {
     id: pluginId,
     definePlugin(ctx) {
-      store = createProjectStore(ctx, { coordination: () => { assert.ok(store); return coordination }, busy: async id => busy.has(id) })
+      store = createProjectStore(ctx, { coordination: () => { assert.ok(store); return coordination }, busy: ids => [...ids].some(id => busy.has(id)) })
     },
   }
   const h = await openPluginHostHarness(t, {

@@ -1,6 +1,6 @@
 import {
-  CONVERSATION_DTO_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s, summarizeConversationActivity,
-  type ConversationSummary, type HelmxPluginContext, type Infer, type PluginSearchProvider, type Schema,
+  CONVERSATION_DTO_SCHEMAS, CONVERSATION_READ_OUTPUT_SCHEMAS, HELMX_SEARCH_CAPABILITY_ID, HelmxError, s, summarizeConversationActivity,
+  type ConversationSearchResponse, type ConversationSummary, type HelmxPluginContext, type Infer, type PluginSearchProvider, type Schema,
 } from '@helmx/protocol'
 import {
   CONVERSATION_ACTIVITY_CAPABILITY_ID, SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID,
@@ -18,13 +18,6 @@ const page = {
 }
 const activityInput = s.object(page)
 const searchInput = s.object({ ...page, q: s.string({ pattern: /\S/, maxLength: 1000 }), limit: s.optional(s.integer({ minimum: 1, maximum: 100 })) })
-const searchOutput = s.object({
-  hasMore: s.boolean(), hits: s.array(s.object({
-    conversationId: projectConversationIdSchema, entryId: s.optional(projectConversationIdSchema), snippet: s.string(), title: s.optional(s.string()),
-    profileId: s.optional(s.string()), ownedBy: s.optional(s.enum(['human', 'helmx'])), updatedAt: s.optional(s.number()),
-    highlights: s.optional(s.array(s.object({ start: s.integer(), end: s.integer() }))),
-  })),
-})
 const activityOutput = s.object({
   total: s.integer(), unavailable: s.array(s.string()), items: s.array(s.object({
     conversation: CONVERSATION_DTO_SCHEMAS.summary as unknown as Schema<ConversationSummary>, membership: membershipSchema,
@@ -35,7 +28,7 @@ const activityOutput = s.object({
 })
 
 /** Only execution ancestry participates. Ordinary forks are independent roots. */
-function collectTrees(ctx: HelmxPluginContext, roots: number[]) {
+export function collectTrees(ctx: HelmxPluginContext, roots: number[]) {
   const conversations = ctx.host.listConversations()
   const byId = new Map(conversations.map((c) => [c.id, c]))
   const children = new Map<number, ConversationSummary[]>()
@@ -64,7 +57,7 @@ function collectTrees(ctx: HelmxPluginContext, roots: number[]) {
   return { ids, trees }
 }
 
-function executionsFor(ctx: HelmxPluginContext, ids: Set<number>, strict = false) {
+function executionsFor(ctx: HelmxPluginContext, ids: ReadonlySet<number>, strict = false) {
   const byConversation = new Map<number, ConversationExecution[]>()
   const providers = ctx.consume<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID)
   const unavailable: string[] = [WORKFLOW_PLUGIN_ID, SWARM_PLUGIN_ID].filter((id) => !providers.some((p) => p.pluginId === id))
@@ -85,10 +78,8 @@ function executionsFor(ctx: HelmxPluginContext, ids: Set<number>, strict = false
   return { byConversation, unavailable }
 }
 
-export function isProjectTreeBusy(ctx: HelmxPluginContext, conversationId: number): boolean {
-  const { ids, trees } = collectTrees(ctx, [conversationId])
-  const { byConversation } = executionsFor(ctx, ids, true)
-  return byConversation.size > 0 || trees.some(({ members }) => members.some((c) => c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting))
+export function hasProjectExecutions(ctx: HelmxPluginContext, ids: ReadonlySet<number>): boolean {
+  return executionsFor(ctx, ids, true).byConversation.size > 0
 }
 
 const rank = { attention: 0, running: 1, tracking: 2, recent: 3, resolved: 4 }
@@ -123,9 +114,9 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
       handler: (input) => readProjectActivity(ctx, store, coordination, input),
     })
   }
-  ctx.action<Infer<typeof searchInput>, Infer<typeof searchOutput>>({
+  ctx.action<Infer<typeof searchInput>, ConversationSearchResponse>({
     id: 'search', description: 'Search project conversations and their execution descendants for original messages. Use entry IDs to verify decisions.',
-    idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: searchOutput,
+    idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: searchInput, outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.search as unknown as Schema<ConversationSearchResponse>,
     async handler({ projectId, q, ...pageOptions }) {
       store.require(projectId)
       const { ids } = collectTrees(ctx, store.members(projectId))
