@@ -79,7 +79,12 @@ function useSeriesChart({ node, ctx, resolved }: SpecImplProps, kind: 'line' | '
   const summary = chartSummary(visible.flatMap((s) => rows.items.map((r) => num(r[s.field]))), format, locale, visible.map((s) => s.label))
   const ariaLabel = chartAriaLabel(kind, title, summary, locale)
   const selection = useChartSelection(node, ctx)
-  const selectAt = (i: number): ChartSelection => ({ category: rows.items[i]?.[xField], value: null, item: rows.items[i], index: i })
+  // One hit area spans the category. Only a single visible series identifies a specific value.
+  const field = visible.length === 1 ? visible[0]!.field : null
+  const selectAt = (index: number): ChartSelection => {
+    const item = rows.items[index]!
+    return { category: item[xField], series: field, value: field === null ? null : num(item[field]), item, index }
+  }
   const keys = useChartItemKeys(rows.items.length, (i) => selection.onSelect(selectAt(i)))
   const plotWidth = usePlotWidth(keys.containerRef, 640)
   const [hover, setHover] = useState<number | null>(null)

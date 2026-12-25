@@ -20,13 +20,15 @@ import {
   DEFAULT_PAGE_SIZE, MAX_BATCH_ACTIONS, MAX_EXPAND_FIELDS, computeSummary, compareCellValues,
   enumValues, formatCellForSearch, inferBadgeTone, isExportFormat, matchesColumnFilter, matchesExternalFilter, matchesSearch,
   pageSlice, parseColumns, parseFilters, parsePagination, parseRows, pruneSelection, readRowPath, resolveRowKeys, serializeTableRows,
-  toggleSelection, toNumber, toDateMs,
+  toggleSelection, toNumber, toDateMs, unkeyedRowIdentities,
   type CellFormat, type ColumnFilter, type ColumnSpec, type ExportFormat, type SortOrder, type TableLimitsNotice,
 } from './table-model.ts'
 import type { SpecImplProps } from './spec-primitives.tsx'
 import './table.css'
 
 type Row = Record<string, unknown>
+
+const sameKeys = (a: string[], b: string[]) => a.length === b.length && a.every((key, i) => key === b[i])
 
 const LOCAL_DIRECTIVE_TYPES = new Set(['set', 'reset'])
 
@@ -71,8 +73,8 @@ export const TABLE_COPY = {
   aggCount: { en: 'Count', 'zh-CN': '计数' },
   aggMin: { en: 'Min', 'zh-CN': '最小' },
   aggMax: { en: 'Max', 'zh-CN': '最大' },
-  duplicateRowKey: { en: 'rowKey values are not unique; selection, expansion and action feedback are reset when data changes', 'zh-CN': 'rowKey 不唯一，数据变化时将重置选中、展开与动作反馈' },
-  unstableRowKey: { en: 'no stable rowKey (id/key) found; selection, expansion and action feedback are reset when data changes', 'zh-CN': '未找到稳定行键（id/key），数据变化时将重置选中、展开与动作反馈' },
+  duplicateRowKey: { en: 'rowKey values are not unique; selection and expansion are reset when data changes', 'zh-CN': 'rowKey 不唯一，数据变化时将重置选中与展开' },
+  unstableRowKey: { en: 'no stable rowKey (id/key) found; selection and expansion are reset when data changes', 'zh-CN': '未找到稳定行键（id/key），数据变化时将重置选中与展开' },
   noRowsAfterFilter: { en: 'No rows match the current filters', 'zh-CN': '没有符合当前筛选的行' },
   localOnlyDirective: { en: 'Table filter/selection callbacks only support local @Set / @Reset directives', 'zh-CN': '表格筛选/选中回调仅支持本地 @Set / @Reset 指令' },
   details: { en: 'Details', 'zh-CN': '详情' },
@@ -250,7 +252,8 @@ function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNo
 /* --------------------------------------------------------------------------- */
 
 export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
-  const tableId = useId()
+  const reactId = useId()
+  const tableId = (ctx as SpecRenderContext & { controlId?: string }).controlId ?? reactId
   const locale: 'en' | 'zh-CN' = ctx.locale === 'zh-CN' ? 'zh-CN' : 'en'
   const readOnly = ctx.readOnly === true
   const copyCtx = useMemo<SpecRenderContext>(() => ({ ...ctx, locale }), [ctx, locale])
@@ -314,6 +317,13 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   // ---- row keys ----
   const { keys, stable: stableKeys, duplicate } = useMemo(() => resolveRowKeys(rows, rowKeyProp), [rows, rowKeyProp])
 
+  // Index keys remain public for selection. Action feedback follows the row even if its index changes.
+  const identities = useMemo(() => stableKeys ? keys.map(key => `row-${key}`)
+    : unkeyedRowIdentities(rows).map(id => `record-${id}`), [rows, keys, stableKeys])
+  const rowByKey = useMemo(() => new Map(keys.map((key, i) => [key, {
+    key, row: rows[i]!, identity: identities[i]!,
+  }])), [keys, rows, identities])
+
   // ---- local UI state ----
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ key: string; order: SortOrder } | null>(() => {
@@ -325,54 +335,41 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const [columnFilters, setColumnFilters] = useState<Map<string, ColumnFilter>>(() => new Map(initialFilters))
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(pagination?.pageSize ?? DEFAULT_PAGE_SIZE)
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => {
-    const remote = selectedBindRaw
-    if (Array.isArray(remote)) return new Set(remote.map((v) => String(v)))
-    return new Set()
-  })
+  const remoteKeys = useMemo(() => Array.isArray(selectedBindRaw) ? [...new Set(selectedBindRaw.map(String))] : null, [selectedBindRaw])
+  const [localSelection, setSelected] = useState<ReadonlySet<string>>(() => pruneSelection(new Set(remoteKeys), rowByKey))
+  const selected = pruneSelection(localSelection, rowByKey)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const filterTrigger = useRef<HTMLButtonElement>(null)
   const [filterColumnKey, setFilterColumnKey] = useState<string | null>(null)
-  const [feedbackEpoch, setFeedbackEpoch] = useState(0)
-  // Danger gating for row/batch actions reuses the controls' `resolveDangerConfirm` model and ConfirmDialog copy,
-  // so Table and Button/ActionBar agree on `variant/tone: "danger"` and on `confirm` declared either on the action
-  // descriptor (`rowActions[].confirm` / `batchActions[].confirm`, spec-contract.ts) or inside the directive —
-  // the shared model resolves `input.confirm ?? action.confirm ?? action.dangerConfirm` (02a85be1d).
-  const [confirmState, setConfirmState] = useState<{ title: string; description?: string; run: () => void } | null>(null)
-  const gateDanger = (confirm: { title: string; description?: string } | undefined, run: () => void): void => {
-    if (readOnly) return
-    if (confirm === undefined) { run(); return }
-    setConfirmState({ title: confirm.title, description: confirm.description, run })
-  }
 
-  // Reset transient per-dataset state when rows identity changes (no stable keys → drop everything index-bound).
-  const datasetRef = useRef<{ rows: unknown; stable: boolean }>({ rows: rawRows, stable: stableKeys })
+  // Compare the input keys before pruning so even an all-invalid external edit clears local selection.
+  const datasetRef = useRef({ identities, stableKeys, remoteKeys })
   useEffect(() => {
     const prev = datasetRef.current
-    if (prev.rows !== rawRows) {
-      if (!prev.stable || !stableKeys) {
-        // Index-derived keys would silently point at a different row after a refresh: drop everything row-bound.
-        setSelected(new Set())
-        setExpanded(new Set())
-        // Bump the feedback epoch so stale per-row pending/error/success keys (index-based) never resolve again.
-        setFeedbackEpoch((n) => n + 1)
-      } else {
-        const valid = new Set(keys)
-        setSelected((s) => pruneSelection(s, valid))
-        setExpanded((s) => pruneSelection(s, valid))
-      }
-      setPage((p) => (p === 1 ? p : Math.min(p, Math.max(1, Math.ceil(rows.length / pageSize)))))
-      datasetRef.current = { rows: rawRows, stable: stableKeys }
+    datasetRef.current = { identities, stableKeys, remoteKeys }
+    const reset = (!prev.stableKeys || !stableKeys) && !sameKeys(prev.identities, identities)
+    if (remoteKeys && (!prev.remoteKeys || !sameKeys(prev.remoteKeys, remoteKeys))) {
+      setSelected(pruneSelection(new Set(remoteKeys), rowByKey))
+    } else {
+      setSelected(s => reset ? new Set() : pruneSelection(s, rowByKey))
     }
-  }, [rawRows, keys, stableKeys, rows.length, pageSize])
+    setExpanded(s => reset ? new Set() : pruneSelection(s, rowByKey))
+    setPage(p => Math.min(p, Math.max(1, Math.ceil(rows.length / pageSize))))
+  }, [identities, stableKeys, remoteKeys, rowByKey, rows.length, pageSize])
 
-  // Controlled selection echo: an external `$state.selected` change (user-driven elsewhere) re-syncs without dispatching.
-  const selectedRemoteKey = Array.isArray(selectedBindRaw) ? JSON.stringify([...new Set(selectedBindRaw.map((v) => String(v)))].sort()) : null
-  useEffect(() => {
-    if (selectedRemoteKey === null) return
-    const next = new Set(JSON.parse(selectedRemoteKey) as string[])
-    setSelected((prev) => (prev.size === next.size && [...prev].every((k) => next.has(k)) ? prev : next))
-  }, [selectedRemoteKey])
+  // A confirmation is only valid for the original row or the exact batch the user saw.
+  const selectedIds = [...selected].map(key => rowByKey.get(key)!.identity)
+  const [confirmState, setConfirmState] = useState<{
+    title: string; description?: string; target: string | string[]; run: () => void
+  } | null>(null)
+  const gateDanger = (confirm: { title: string; description?: string } | undefined, target: string | string[], run: () => void): void => {
+    if (readOnly) return
+    if (confirm === undefined) { run(); return }
+    setConfirmState({ ...confirm, target, run })
+  }
+  const canConfirm = !readOnly && confirmState !== null && (typeof confirmState.target === 'string'
+    ? identities.includes(confirmState.target) : sameKeys(confirmState.target, selectedIds))
+  useEffect(() => { if (!canConfirm) setConfirmState(null) }, [canConfirm])
 
   // ---- dispatch helpers (user interaction only) ----
   const dispatchLocal = useCallback((rawAction: unknown, extra: Record<string, unknown>, pendingKey: string) => {
@@ -391,11 +388,11 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     return searchKeys.map((k) => all.find((c) => c.key === k)).filter((c): c is { key: string; format: CellFormat } => c !== undefined)
   }, [columns, searchKeys])
 
-  const filtered = useMemo(() => {
-    let out = rows.filter((row) => matchesExternalFilter(row, externalFilter))
-    if (search.trim() !== '') out = out.filter((row) => matchesSearch(row, search, searchableColumns))
+  const filteredEntries = useMemo(() => {
+    let out = [...rowByKey.values()].filter(({ row }) => matchesExternalFilter(row, externalFilter))
+    if (search.trim() !== '') out = out.filter(({ row }) => matchesSearch(row, search, searchableColumns))
     if (columnFilters.size > 0) {
-      out = out.filter((row) => {
+      out = out.filter(({ row }) => {
         for (const [key, filter] of columnFilters) {
           const column = columns.find((c) => c.key === key)
           if (!column) continue
@@ -417,16 +414,16 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       const column = columns.find((c) => c.key === sort.key)
       if (column) {
         const { key, order } = sort
-        out = [...out].sort((a, b) => compareCellValues(readRowPath(a, key), readRowPath(b, key), column.format, locale) * (order === 'desc' ? -1 : 1))
+        out = [...out].sort((a, b) => compareCellValues(readRowPath(a.row, key), readRowPath(b.row, key), column.format, locale) * (order === 'desc' ? -1 : 1))
       }
     }
     return out
-  }, [rows, externalFilter, search, searchableColumns, columnFilters, columns, sort, locale])
+  }, [rowByKey, externalFilter, search, searchableColumns, columnFilters, columns, sort, locale])
 
-  const paged = pagination ? pageSlice(filtered, page, pageSize) : null
-  const visible = paged ? paged.slice : filtered
-  const keyForVisibleRow = useCallback((row: Row) => { const idx = rows.indexOf(row); return idx >= 0 ? keys[idx]! : '' }, [rows, keys])
-  const visibleKeys = useMemo(() => visible.map((row) => keyForVisibleRow(row)), [visible, keyForVisibleRow])
+  const filtered = useMemo(() => filteredEntries.map(entry => entry.row), [filteredEntries])
+  const paged = pagination ? pageSlice(filteredEntries, page, pageSize) : null
+  const visible = paged ? paged.slice : filteredEntries
+  const visibleKeys = visible.map(entry => entry.key)
 
   // ---- summary over filtered (not paged) rows ----
   const summary = useMemo(() => computeSummary(filtered, columns, rawSummary), [filtered, columns, rawSummary])
@@ -435,11 +432,16 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const selectedCount = selected.size
   const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selected.has(k))
   const someVisibleSelected = visibleKeys.some((k) => selected.has(k))
+  const selectionScope = useCallback((selection: ReadonlySet<string>) => {
+    const valid = [...pruneSelection(selection, rowByKey)]
+    const selectedRows = valid.map(key => rowByKey.get(key)!.row)
+    return { $selection: { keys: valid, rows: selectedRows }, $rows: selectedRows }
+  }, [rowByKey])
+  const batchScope = batchActions.length && selectedCount ? { ...ctx.scope, ...selectionScope(selected) } : ctx.scope
   const emitSelection = useCallback((next: ReadonlySet<string>) => {
     if (onSelectionChangeRaw === undefined) return
-    const selectedRows = rows.filter((_, i) => next.has(keys[i]!))
-    dispatchLocal(onSelectionChangeRaw, { $selection: { keys: [...next], rows: selectedRows }, $rows: selectedRows }, `${tableId}-selection`)
-  }, [onSelectionChangeRaw, rows, keys, dispatchLocal, tableId])
+    dispatchLocal(onSelectionChangeRaw, selectionScope(next), `${tableId}-selection`)
+  }, [onSelectionChangeRaw, selectionScope, dispatchLocal, tableId])
   const toggleAllVisible = (): void => {
     const next = new Set(selected)
     if (allVisibleSelected) for (const k of visibleKeys) next.delete(k)
@@ -630,8 +632,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   <EmptyState compact title={empty || (search || columnFilters.size > 0 ? tc(copyCtx, 'noRowsAfterFilter') : tr(copyCtx, JR_COPY.tableEmpty))} />
                 </td></tr>
               )}
-              {visible.map((row) => {
-                const key = keyForVisibleRow(row)
+              {visible.map(({ row, key, identity }) => {
                 const rowScope: EvalScope = { ...ctx.scope, $row: row }
                 const isExpanded = expanded.has(key)
                 const detailFields = expandSpec.fields.length > 0
@@ -665,7 +666,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                         <td className="jr-table-actions-cell">
                           <div className="jr-row-actions">
                             {rowActions.slice(0, rowActionsExpanded ? rowActions.length : 3).map((ra, k) => {
-                              const pendingKey = `${tableId}-e${feedbackEpoch}-row-${key}-${k}`
+                              const pendingKey = `${tableId}-${identity}-${k}`
                               const desc = resolveActionDescriptor(ra, rowScope, {
                                 fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
                                 confirmFallbackTitle: jrCopy('confirmTitle', locale),
@@ -678,13 +679,13 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
                                     variant={desc.variant}
-                                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))}
+                                    onClick={() => gateDanger(desc.confirm, identity, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))}
                                     title={desc.label}
                                   >
                                     {desc.label}
                                   </Button>
                                   {error !== undefined && (
-                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly ? undefined : ctx.retryActionFor?.(pendingKey)} />
+                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || desc.confirm ? undefined : ctx.retryActionFor?.(pendingKey)} />
                                   )}
                                 </span>
                               )
@@ -740,9 +741,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
             <>
               {batchActions.map((a, i) => {
                 const pendingKey = `${tableId}-batch-${i}`
-                const selectedRows = rows.filter((_, idx) => selected.has(keys[idx]!))
-                const scope: EvalScope = { ...ctx.scope, $selection: { keys: [...selected], rows: selectedRows }, $rows: selectedRows }
-                const desc = resolveActionDescriptor(a, scope, {
+                const desc = resolveActionDescriptor(a, batchScope, {
                   fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
                   confirmFallbackTitle: jrCopy('confirmTitle', locale),
                 })
@@ -751,7 +750,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   <Button
                     key={i} size="sm" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
                     variant={desc.variant}
-                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, scope, pendingKey))}
+                    onClick={() => gateDanger(desc.confirm, selectedIds, () => ctx.runAction(desc.action, batchScope, pendingKey))}
                   >
                     {desc.label}
                   </Button>
@@ -762,9 +761,9 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
           }
         />
       )}
-      <ActionConfirmation locale={locale} open={confirmState !== null} confirm={confirmState ?? undefined}
+      <ActionConfirmation locale={locale} open={canConfirm} confirm={confirmState ?? undefined}
         onOpenChange={(open) => { if (!open) setConfirmState(null) }}
-        onConfirm={() => { const run = confirmState?.run; setConfirmState(null); run?.() }}
+        onConfirm={() => { setConfirmState(null); if (canConfirm) confirmState.run() }}
         onCancel={() => setConfirmState(null)}
       />
       {pagination && (
