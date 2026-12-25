@@ -618,3 +618,5 @@ export function collectCapabilityToolNames(
   }
   return names
 }
+
+export { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SLOT, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from './projects/contracts.js'
