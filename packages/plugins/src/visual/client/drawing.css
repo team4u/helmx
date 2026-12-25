@@ -1,0 +1,4 @@
+.visual-drawing { min-width: 0; max-width: 100%; }
+.visual-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.visual-scroll:focus-visible { box-shadow: inset 2px 0 0 var(--border-focus); }
+.visual-fit { display: flex; align-items: center; justify-content: center; gap: var(--space-2); font-size: var(--control-font-xs); color: var(--fg-muted); }
