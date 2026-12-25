@@ -167,27 +167,26 @@ export function asConversationTurnContextEvent(payload: unknown): ConversationTu
   }
 }
 
-function parseTokenField(usage: Record<string, unknown>, key: string): { present: boolean; value: number } | null {
-  if (!(key in usage) || usage[key] === undefined) return { present: false, value: 0 }
-  const raw = usage[key]
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null
+function parseTokenField(raw: unknown): number | undefined {
+  if (raw === undefined) return 0
+  if (!isNonNegativeFinite(raw)) return undefined
   const rounded = Math.round(raw)
-  return Number.isSafeInteger(rounded) ? { present: true, value: rounded } : null
+  return Number.isSafeInteger(rounded) ? rounded : undefined
 }
 
-function parseAssistantUsage(rawUsage: unknown): ContextReceiptMeasuredUsage | undefined {
-  if (!isJsonObject(rawUsage)) return undefined
-  const inp = parseTokenField(rawUsage, 'input')
-  const read = parseTokenField(rawUsage, 'cacheRead')
-  const write = parseTokenField(rawUsage, 'cacheWrite')
-  const out = parseTokenField(rawUsage, 'output')
-  if (!inp || !read || !write || !out || (!inp.present && !read.present && !write.present)) return undefined
-  const promptTokens = inp.value + read.value + write.value
+function parseAssistantUsage(raw: unknown): ContextReceiptMeasuredUsage | undefined {
+  if (!isJsonObject(raw)) return undefined
+  const inputTokens = parseTokenField(raw.input)
+  const cacheReadTokens = parseTokenField(raw.cacheRead)
+  const cacheWriteTokens = parseTokenField(raw.cacheWrite)
+  const outputTokens = parseTokenField(raw.output)
+  if (inputTokens === undefined || cacheReadTokens === undefined || cacheWriteTokens === undefined || outputTokens === undefined) return undefined
+  const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens
   if (promptTokens <= 0 || !Number.isSafeInteger(promptTokens)) return undefined
-  const rawRate = Math.min(1, Math.max(0, read.value / promptTokens))
   // Preserve strict 0 / 1 bounds so partial hits never round into fake 100% or 0%.
-  const cacheHitRate = read.value <= 0 ? 0 : read.value >= promptTokens ? 1 : Math.min(0.9999, Math.max(0.0001, Math.round(rawRate * 10_000) / 10_000))
-  return { inputTokens: inp.value, cacheReadTokens: read.value, cacheWriteTokens: write.value, promptTokens, outputTokens: out.value, cacheHitRate }
+  const rate = cacheReadTokens / promptTokens
+  const cacheHitRate = cacheReadTokens <= 0 ? 0 : cacheReadTokens >= promptTokens ? 1 : Math.min(0.9999, Math.max(0.0001, Math.round(rate * 10_000) / 10_000))
+  return { inputTokens, cacheReadTokens, cacheWriteTokens, promptTokens, outputTokens, cacheHitRate }
 }
 
 /** Strictly parse a settled `pi.assistant` `conversation.entry` envelope; invalid payloads return `undefined`. */
@@ -198,22 +197,19 @@ export function asAssistantEntryFact(payload: unknown, redact?: (text: string) =
   const model = entry['model']
   if (!Array.isArray(model) || model.length === 0) return undefined
 
-  let assistantMsg: Record<string, unknown> | undefined
-  for (let i = model.length - 1; i >= 0; i -= 1) {
-    const candidate = model[i]
-    if (isJsonObject(candidate) && candidate['role'] === 'assistant') { assistantMsg = candidate; break }
-  }
+  const assistantMsg = model.findLast((candidate): candidate is Record<string, unknown> => isJsonObject(candidate) && candidate.role === 'assistant')
   if (!assistantMsg) return undefined
 
   const sr = assistantMsg['stopReason']
   const outcome: Exclude<ContextReceiptOutcome, 'pending'> = sr === 'error' || sr === 'aborted' || sr === 'deferred' ? sr : 'ok'
   const durationMs = isNonNegativeFinite(assistantMsg['durationMs']) ? assistantMsg['durationMs'] : undefined
+  const fact = { conversationId: payload.conversationId, taskId: entry.taskId, outcome, ...(durationMs !== undefined ? { durationMs } : {}) }
   if (outcome !== 'ok') {
     const rawErr = assistantMsg['errorMessage']
     const normalized = typeof rawErr === 'string' ? (redact ? redact(rawErr) : rawErr).replace(/\s+/g, ' ').trim() : ''
     const errorMessage = normalized ? normalized.slice(0, 240) : undefined
-    return { conversationId: payload['conversationId'], taskId: entry['taskId'], outcome, ...(durationMs !== undefined ? { durationMs } : {}), ...(errorMessage !== undefined ? { errorMessage } : {}) }
+    return { ...fact, ...(errorMessage !== undefined ? { errorMessage } : {}) }
   }
   const measuredUsage = parseAssistantUsage(assistantMsg['usage'])
-  return { conversationId: payload['conversationId'], taskId: entry['taskId'], outcome: 'ok', ...(durationMs !== undefined ? { durationMs } : {}), ...(measuredUsage !== undefined ? { measuredUsage } : {}) }
+  return { ...fact, ...(measuredUsage !== undefined ? { measuredUsage } : {}) }
 }

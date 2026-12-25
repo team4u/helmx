@@ -1,77 +1,34 @@
 /** Pure runtime parsers, eligibility guards, and presentation view models for builtin:steps client. */
 import { isNonNegInt, isPosInt, isRecord } from '@helmx/plugin-client'
 import type { BadgeTone, StatusLightTone } from '@helmx/ui'
-import type { ConversationStatus, ConversationSummary } from '@helmx/protocol/browser'
-import type { StepItem, StepStatus, StepsSessionView, StepsSettledOutcome, StepsToolPresentationMeta } from './types.ts'
+import type { ConversationStatus } from '@helmx/protocol/browser'
+import type { StepStatus, StepsSessionView, StepsSettledOutcome, StepsToolPresentationMeta } from './types.ts'
+
+import { isStepsConversationEligible, buildStepsPresentationMeta, isSettledOutcome, isStepsAllTerminal, parseStepItems, summarizeStepItems, type StepsConversation } from '../checklist.js'
 
 export const DESKTOP_DEFAULT_EXPAND_MIN_WIDTH = 680
-
-const VALID_STEP_STATUSES: ReadonlySet<string> = new Set<StepStatus>(['pending', 'in_progress', 'done', 'skipped', 'failed'])
-const VALID_SETTLED_OUTCOMES: ReadonlySet<string> = new Set<StepsSettledOutcome>(['completed', 'failed', 'aborted'])
-const TERMINAL_STATUSES: ReadonlySet<StepStatus> = new Set<StepStatus>(['done', 'skipped', 'failed'])
-
 export { isRecord as isPlainObject }
-const isPlainObject = isRecord
-
-function parseStepItems(raw: unknown): StepItem[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: StepItem[] = []
-  for (const item of raw) {
-    if (!isPlainObject(item)) return undefined
-    const title = typeof item['title'] === 'string' ? item['title'].trim() : ''
-    const status = item['status']
-    if (title === '' || typeof status !== 'string' || !VALID_STEP_STATUSES.has(status)) return undefined
-    out.push({ title, status: status as StepStatus })
-  }
-  return out
-}
-
-function summarizeStepItems(steps: readonly StepItem[]) {
-  let done = 0, failed = 0, skipped = 0, inProgress = 0
-  let firstInProgress: string | undefined, firstFailed: string | undefined, firstPending: string | undefined
-  for (const s of steps) {
-    if (s.status === 'done') done += 1
-    else if (s.status === 'failed') { failed += 1; firstFailed ??= s.title }
-    else if (s.status === 'skipped') skipped += 1
-    else if (s.status === 'in_progress') { inProgress += 1; firstInProgress ??= s.title }
-    else if (s.status === 'pending') firstPending ??= s.title
-  }
-  return { done, failed, skipped, inProgress, firstInProgress, firstFailed, firstPending }
-}
-
-export function isStepsEligibleConversation(
-  conversation: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
-): conversation is Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> {
-  return conversation !== undefined && conversation.parentConversationId === undefined
-}
+export const isStepsEligibleConversation = (conv: StepsConversation | undefined): conv is StepsConversation => isStepsConversationEligible(conv)
 
 export function parseStepsSessionView(raw: unknown): StepsSessionView | undefined {
-  if (!isPlainObject(raw)) return undefined
-  const steps = parseStepItems(raw['steps'])
+  if (!isRecord(raw)) return undefined
+  const steps = parseStepItems(raw['steps'], 'display')
   const { version, updatedAt, settledOutcome: settledRaw } = raw
   if (!steps || !isNonNegInt(version) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) {
     return undefined
   }
   const allTerminal =
-    typeof raw['allTerminal'] === 'boolean' ? raw['allTerminal'] : steps.length > 0 && steps.every((s) => TERMINAL_STATUSES.has(s.status))
+    typeof raw['allTerminal'] === 'boolean' ? raw['allTerminal'] : isStepsAllTerminal(steps)
   const settledOutcome =
-    typeof settledRaw === 'string' && VALID_SETTLED_OUTCOMES.has(settledRaw) ? (settledRaw as StepsSettledOutcome) : undefined
+    isSettledOutcome(settledRaw) ? settledRaw : undefined
   return { steps, version, updatedAt, dismissed: raw['dismissed'] === true, allTerminal, ...(settledOutcome ? { settledOutcome } : {}) }
 }
 
 export function parseStepsToolPresentationMeta(raw: unknown): StepsToolPresentationMeta | undefined {
-  if (!isPlainObject(raw)) return undefined
-  const steps = parseStepItems(raw['steps'])
+  if (!isRecord(raw)) return undefined
+  const steps = parseStepItems(raw['steps'], 'display')
   if (!steps || !isPosInt(raw['version'])) return undefined
-  const c = summarizeStepItems(steps)
-  return {
-    version: raw['version'], total: steps.length, done: c.done, inProgressCount: c.inProgress,
-    failedCount: c.failed, skippedCount: c.skipped,
-    allTerminal: steps.length > 0 && steps.every((s) => TERMINAL_STATUSES.has(s.status)),
-    cleared: steps.length === 0,
-    ...(c.firstInProgress !== undefined ? { inProgressTitle: c.firstInProgress } : {}),
-    steps,
-  }
+  return buildStepsPresentationMeta(steps, raw['version'])
 }
 
 export function extractFirstErrorLine(result: unknown): string | undefined {

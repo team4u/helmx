@@ -2,7 +2,7 @@
  * `builtin:changes` actions (`inspect_workspace` / `inspect_workspace_file`).
  * Resolves `(nodeId, cwd)` strictly from conversation or registered terminal; never runs full-repo `git diff`.
  */
-import { pickDefinedFields, HelmxError, s, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
+import { HelmxError, s, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
 import {
   TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
   type GitDiffFileResult,
@@ -63,7 +63,7 @@ type InspectWorkspaceFileInput = Infer<typeof INSPECT_WORKSPACE_FILE_INPUT_SCHEM
 async function resolveAndProbeWorkspace(
   ctx: HelmxPluginContext,
   ports: GitDiffNodePorts,
-  input: Pick<InspectWorkspaceInput, 'conversationId' | 'terminalId' | 'scope' | 'commit' | 'baseCommit'>,
+  input: InspectWorkspaceInput,
   context: PluginActionContext,
 ) {
   const scope: WorkspaceDiffScope = input.scope ?? 'working'
@@ -101,7 +101,9 @@ async function resolveAndProbeWorkspace(
   }
 
   const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
-  return { scope, commit, baseCommit, nodeId, cwd, repoProbe }
+  if (!repoProbe.isGitRepo) return { ...repoProbe, nodeId, cwd }
+  const target = { mode: 'workspace' as const, nodeId, repoRoot: repoProbe.repoRoot, scope, commit, baseCommit, signal: context.signal }
+  return { isGitRepo: true as const, nodeId, cwd, target }
 }
 
 export function registerChangesActions(ctx: HelmxPluginContext): void {
@@ -124,24 +126,15 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
     outputSchema: INSPECT_WORKSPACE_OUTPUT_SCHEMA,
     cli: { command: ['changes', 'inspect'], description: 'Read-only Git change summary for a conversation workspace' },
     async handler(input, context) {
-      const { scope, commit, baseCommit, nodeId, cwd, repoProbe } = await resolveAndProbeWorkspace(ctx, ports, input, context)
+      const repoProbe = await resolveAndProbeWorkspace(ctx, ports, input, context)
+      const { nodeId, cwd } = repoProbe
       if (!repoProbe.isGitRepo) {
         return { isGitRepo: false, nodeId, cwd: ctx.host.redact(cwd), nonGitReason: repoProbe.nonGitReason }
       }
-      const res = await probeGitSummary(ports, {
-        mode: 'workspace', nodeId, repoRoot: repoProbe.repoRoot, scope,
-        ...(commit !== undefined ? { commit } : {}),
-        ...(baseCommit !== undefined ? { baseCommit } : {}),
-        signal: context.signal,
-      })
+      const { commitsAhead: _worktreeOnly, ...summary } = await probeGitSummary(ports, repoProbe.target)
       return {
-        isGitRepo: true, nodeId, cwd: ctx.host.redact(cwd), repoRoot: ctx.host.redact(repoProbe.repoRoot),
-        currentBranch: res.currentBranch,
-        ...pickDefinedFields(res, 'currentHead', 'upstream', 'commitsAheadOfUpstream', 'commitsBehindUpstream'),
-        scope, diffBase: res.diffBase as (typeof WORKSPACE_DIFF_BASES)[number],
-        ...(res.selectedCommit !== undefined ? { selectedCommit: res.selectedCommit } : {}),
-        ...(res.baseCommit !== undefined ? { baseCommit: res.baseCommit } : {}),
-        commits: res.commits, commitsTruncated: res.commitsTruncated, summary: res.summary, files: res.files, filesTruncated: res.filesTruncated,
+        isGitRepo: true, nodeId, cwd: ctx.host.redact(cwd), repoRoot: ctx.host.redact(repoProbe.target.repoRoot),
+        scope: repoProbe.target.scope, ...summary,
       }
     },
   })
@@ -155,21 +148,15 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
     outputSchema: GIT_DIFF_FILE_RESULT_SCHEMA,
     cli: { command: ['changes', 'file'], description: 'Read-only single-file Git diff or bounded untracked preview for a conversation workspace' },
     async handler(input, context) {
-      const { scope, commit, baseCommit, nodeId, cwd, repoProbe } = await resolveAndProbeWorkspace(ctx, ports, input, context)
+      const repoProbe = await resolveAndProbeWorkspace(ctx, ports, input, context)
+      const { nodeId, cwd } = repoProbe
       if (!repoProbe.isGitRepo) {
         throw new HelmxError('not_a_git_repo', `Directory '${ctx.host.redact(cwd)}' on node ${nodeId} is not a Git repository (${repoProbe.nonGitReason})`, 400, {
           nodeId, cwd: ctx.host.redact(cwd), reason: repoProbe.nonGitReason,
         })
       }
-      return probeGitFileDiff(ports, {
-        mode: 'workspace', nodeId, repoRoot: repoProbe.repoRoot, filePath: input.filePath,
-        ...(input.oldPath !== undefined ? { oldPath: input.oldPath } : {}),
-        scope,
-        ...(commit !== undefined ? { commit } : {}),
-        ...(baseCommit !== undefined ? { baseCommit } : {}),
-        ...(input.contextLines !== undefined ? { contextLines: input.contextLines } : {}),
-        signal: context.signal,
-      })
+      const { filePath, oldPath, contextLines } = input
+      return probeGitFileDiff(ports, { ...repoProbe.target, filePath, oldPath, contextLines })
     },
   })
 }

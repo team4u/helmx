@@ -1,9 +1,10 @@
 /** builtin:mermaid client component: on-demand ```mermaid code-block rendering with lazy fullscreen modal. */
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { Button, Callout, CopyButton, IconButton, LoadingState } from '@helmx/ui'
+import { Button, CopyButton, IconButton, LoadingState } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { getCachedMermaidSvg, renderMermaidPreview, retainMermaidFrame } from './mermaid-preview-render.ts'
+import { MermaidFailure } from './MermaidFailure.tsx'
 import { MERMAID_COPY as C } from './copy.ts'
 import './styles.css'
 
@@ -32,18 +33,7 @@ function LazyMermaidPreviewModal({ code, onClose }: { code: string; onClose: () 
   }, [Modal, attempt])
 
   if (Modal !== null) return <Modal code={code} onClose={onClose} />
-  if (loadError !== null) {
-    return (
-      <Callout tone="err" title={t(C.renderFailed)}>
-        <div className="mermaid-error-body flex-col gap-2">
-          <span className="selectable">{loadError}</span>
-          <div className="flex-row-md">
-            <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => setAttempt((n) => n + 1)}>{t(C.retry)}</Button>
-          </div>
-        </div>
-      </Callout>
-    )
-  }
+  if (loadError !== null) return <MermaidFailure message={loadError} retry={() => setAttempt(n => n + 1)} />
   return <LoadingState label={t(C.rendering)} />
 }
 
@@ -112,17 +102,9 @@ export function MermaidCodeBlock({ code, chrome = 'standalone', streaming, inter
       ) : svg !== null ? (
         <div className="mermaid-svg-host" dangerouslySetInnerHTML={{ __html: svg }} />
       ) : error !== null ? (
-        <Callout tone="err" title={t(C.renderFailed)}>
-          <div className="mermaid-error-body flex-col gap-2">
-            <span className="selectable">{error}</span>
-            <div className="flex-row-md">
-              <Button variant="secondary" size="sm" icon="refresh-cw" onClick={() => { setError(null); setSvg(null); setRetryCount((n) => n + 1) }}>
-                {t(C.retry)}
-              </Button>
-            </div>
-            <pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
-          </div>
-        </Callout>
+        <MermaidFailure message={error} retry={() => { setError(null); setSvg(null); setRetryCount(n => n + 1) }}>
+          <pre className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
+        </MermaidFailure>
       ) : (
         <LoadingState label={t(C.rendering)} />
       )}
