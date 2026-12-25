@@ -27,7 +27,7 @@ export function createServerClock(nowMs: () => number = Date.now): ServerClock {
   }
 }
 
-const serverClock = createServerClock()
+const serverClock = createServerClock(() => Date.now())
 export const observeServerEpoch = (epochMs: number): void => serverClock.observeServerEpoch(epochMs)
 export const serverNow = (): number => serverClock.now()
 export const resetServerClock = (): void => serverClock.reset()

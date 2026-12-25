@@ -297,13 +297,12 @@ test.each([
 })
 
 test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起点）与 HIG 按钮尺码对齐', async () => {
-  const clock = await import('../src/lib/server-clock.js')
-  const { observeServerEpoch, resetServerClock } = clock
+  const { observeServerEpoch, resetServerClock } = await import('../src/lib/server-clock.js')
   const now = Date.now()
   resetServerClock()
+  // Freeze the wall clock, leaving the real server-time calibration in the render path.
+  const frozen = vi.spyOn(Date, 'now').mockReturnValue(now)
   observeServerEpoch(now - 5_000)
-  // This checks the calibrated display, independent of the time taken by earlier DOM assertions.
-  const frozen = vi.spyOn(clock, 'serverNow').mockReturnValue(clock.serverNow())
   const waitingConv = makeConv({ title: '首 token 等待', status: 'working', runStartedAt: now - 5_000 - 12_400 })
   try {
     await withMountedRoot(renderTimelineTree(waitingConv, [makeUserEntry('开始', { id: 1 })], { locale: 'zh-CN' }), async ({ host, rerender }) => {
