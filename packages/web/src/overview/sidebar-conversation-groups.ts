@@ -2,7 +2,7 @@ import type { ConversationGroup } from '../lib/conversation-directory.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import type { AttentionTreeAggregate, GlobalAttentionIndicator } from '../shell/attention-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { conversationScopeKey, summarizeConversationGroupAttention, type ConversationDirectory } from './conversation-groups.js'
+import { conversationGroupMatchesQuery, conversationScopeKey, summarizeConversationGroupAttention, type ConversationDirectory } from './conversation-groups.js'
 import type { OverviewCard } from './overview-model.js'
 
 const GROUP_LIMIT = 5
@@ -48,15 +48,14 @@ export function buildSidebarDirectories(input: {
   trees: readonly AttentionTreeAggregate[]
   background: ConversationBackgroundIndex
   viewedConversationIds: ReadonlySet<number>
-  focusedConversationId: number | null
   target: ResolvedTarget
   pinned: readonly string[]
   query: string
 }) {
-  const { directories, cards, trees, background, viewedConversationIds, focusedConversationId, target, pinned, query } = input
+  const { directories, cards, trees, background, viewedConversationIds, target, pinned, query } = input
   if (!directories.length) return { sections: [], ordinary: cards, focusedKey: undefined }
-  const needle = query.toLowerCase()
-  const focusedRoot = focusedConversationId === null ? undefined : cards.find(c => c.memberIds.includes(focusedConversationId))
+  const needle = query.trim().toLowerCase()
+  const focusedRoot = target.kind === 'conversation' ? cards.find(c => c.memberIds.includes(target.conversationId)) : undefined
   const claimed = new Set<OverviewCard>()
   let focusedKey: string | undefined
   const sections = directories.map((directory): SidebarDirectory => {
@@ -76,8 +75,7 @@ export function buildSidebarDirectories(input: {
     }
     const rows = []
     for (const group of directory.groups.values()) {
-      if (group.archived) continue
-      if (needle && ![group.label, group.nodeId, group.cwd].some(value => value?.toLowerCase().includes(needle))) continue
+      if (!conversationGroupMatchesQuery(group, needle)) continue
       const key = conversationScopeKey(directory, group.id)
       const members = byGroup.get(group.id) ?? []
       const recent = members.reduce((time, card) => Math.max(time, updated.get(card)!), 0)

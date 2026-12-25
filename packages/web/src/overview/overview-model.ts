@@ -7,7 +7,7 @@ import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket }
 import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { resolveDateBucket, type AgentStanding, type SidebarDateBucket } from '../shell/sidebar-model.js'
-import { conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
+import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
 
 export { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
@@ -84,6 +84,7 @@ export interface OverviewCardFilter {
   project?: string
   source?: OverviewSourceFilter
   query?: string
+  directories?: readonly ConversationDirectory[]
 }
 
 export interface OverviewFilterState {
@@ -316,9 +317,9 @@ export function overviewDescendantMatchesQuery(descendant: OverviewDescendant, q
   return /^\d+$/.test(idNeedle) ? descendant.conv.id === Number(idNeedle) : descendant.conv.title.toLowerCase().includes(needle)
 }
 
-function overviewCardMatchesQuery(card: OverviewCard, query: string): boolean {
-  const needle = query.trim().toLowerCase()
+function overviewCardMatchesQuery(card: OverviewCard, needle: string, directories?: readonly ConversationDirectory[]): boolean {
   if (!needle) return true
+  if (directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(card.root.id), needle))) return true
   if (
     card.root.title.toLowerCase().includes(needle) ||
     card.profileLabel.toLowerCase().includes(needle) ||
@@ -335,8 +336,9 @@ function overviewCardMatchesQuery(card: OverviewCard, query: string): boolean {
   return card.descendants.some((d) => overviewDescendantMatchesQuery(d, needle))
 }
 
-export const filterOverviewCards = (cards: ReadonlyArray<OverviewCard>, f: OverviewCardFilter): OverviewCard[] =>
-  cards.filter(
+export function filterOverviewCards(cards: ReadonlyArray<OverviewCard>, f: OverviewCardFilter): OverviewCard[] {
+  const needle = f.query?.trim().toLowerCase() ?? ''
+  return cards.filter(
     (c) =>
       (f.bucket === 'all' || c.bucket === f.bucket) &&
       (!f.profileId || c.root.profileId === f.profileId) &&
@@ -344,16 +346,18 @@ export const filterOverviewCards = (cards: ReadonlyArray<OverviewCard>, f: Overv
       (!f.project || overviewProjectKey(c.root) === f.project) &&
       (f.source !== 'human' || !c.automated) &&
       (f.source !== 'automated' || c.automated) &&
-      overviewCardMatchesQuery(c, f.query ?? ''),
+      overviewCardMatchesQuery(c, needle, f.directories),
   )
+}
 
 export function overviewBucketCounts(
   cards: ReadonlyArray<OverviewCard>,
-  ctx: { profileId?: string; nodeId?: string; project?: string; source?: OverviewSourceFilter; query?: string } = {},
+  ctx: Partial<Omit<OverviewCardFilter, 'bucket'>> = {},
   archivedCards: ReadonlyArray<OverviewCard> = [],
 ): { all: number; needs_attention: number; running: number; unread_done: number; archived: number } {
-  const base = { bucket: 'all' as const, profileId: ctx.profileId ?? '', nodeId: ctx.nodeId ?? '', ...(ctx.project !== undefined ? { project: ctx.project } : {}), ...(ctx.query !== undefined ? { query: ctx.query } : {}) }
-  const scoped = filterOverviewCards(cards, { ...base, ...(ctx.source !== undefined ? { source: ctx.source } : {}) })
+  const { source, profileId = '', nodeId = '', ...filters } = ctx
+  const base = { ...filters, bucket: 'all' as const, profileId, nodeId }
+  const scoped = filterOverviewCards(cards, { ...base, source })
   const counts = { all: scoped.length, needs_attention: 0, running: 0, unread_done: 0, archived: archivedCards.length ? filterOverviewCards(archivedCards, base).length : 0 }
   for (const c of scoped) if (c.bucket === 'needs_attention' || c.bucket === 'running' || c.bucket === 'unread_done') counts[c.bucket] += 1
   return counts
@@ -550,16 +554,13 @@ function sliceQuietGroup(cards: ReadonlyArray<OverviewCard>, activeIds: Readonly
   return { cards: [...pinnedActive, ...pinnedQuiet, ...active, ...kept], omittedQuietCount: quiet.length - kept.length }
 }
 
-const searchHumanCards = (humanCards: ReadonlyArray<OverviewCard>, query: string) =>
-  filterOverviewCards(humanCards, { bucket: 'all', profileId: '', nodeId: '', source: 'all', query })
-
 const sortSidebarCards = (cards: ReadonlyArray<OverviewCard>): OverviewCard[] =>
   [...cards].sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
 
 export function buildSidebarGroupedWorkingSet(input: {
   groupBy: SidebarGroupBy
   mainConversationId?: number
-  directory?: ConversationDirectory
+  directories?: readonly ConversationDirectory[]
   cards: ReadonlyArray<OverviewCard>
   activeConversationIds: ReadonlySet<number>
   agentStandings?: ReadonlyArray<AgentStanding>
@@ -570,17 +571,18 @@ export function buildSidebarGroupedWorkingSet(input: {
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
   const {
-    directory, cards, activeConversationIds, agentStandings, query = '',
+    directories, cards, activeConversationIds, agentStandings, query = '',
     recentLimit = SIDEBAR_RECENT_QUIET_LIMIT, perGroupQuietLimit = SIDEBAR_PER_GROUP_QUIET_LIMIT, nowMs, t,
   } = input
-  const groupBy = isConversationGroupKey(input.groupBy) && directory?.key !== input.groupBy ? 'status' : input.groupBy
+  const directory = directories?.find(d => d.key === input.groupBy)
+  const groupBy = isConversationGroupKey(input.groupBy) && !directory ? 'status' : input.groupBy
   const roots = cards.filter((c) => !c.automated)
   const totalRootCount = roots.length
-  const trimmed = query.trim()
-  const searchActive = trimmed !== ''
+  const needle = query.trim().toLowerCase()
+  const searchActive = needle !== ''
 
   // Promote a complete matching tree before pinning and quiet limits, keeping one order for navigation and selection.
-  const matches = searchActive ? searchHumanCards(roots, trimmed) : roots
+  const matches = searchActive ? roots.filter(card => overviewCardMatchesQuery(card, needle, directories)) : roots
   const main = input.mainConversationId === undefined ? undefined : matches.find(c => c.root.id === input.mainConversationId)
   const scoped = main ? matches.filter(c => c !== main) : matches
   const result = (groups: SidebarWorkingSetGroup[], omittedQuietCount: number): SidebarGroupedWorkingSet => {

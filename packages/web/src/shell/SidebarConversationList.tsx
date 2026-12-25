@@ -46,7 +46,7 @@ import { conversationsApi } from '../lib/api.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from '../overview/overview-actions-model.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
-import { resolveFocusedPanel } from '../lib/panel-focus.js'
+import { activeTargetForPanel } from '../lib/panel-focus.js'
 import { useAuthConnection, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
@@ -732,7 +732,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [preferredGroupBy, setGroupBy] = useState<SidebarGroupBy>(() => loadSidebarGroupBy())
-  const { directories, emptyDirectories, groupingDirectory, groupBy } = useConversationGrouping(preferredGroupBy)
+  const { directories, emptyDirectories, groupBy } = useConversationGrouping(preferredGroupBy)
   const [pinnedGroups, setPinnedGroups] = usePersistedState<string[]>('sidebar-pinned-groups', [], {
     tier: 'local', parse: value => Array.isArray(value) && value.every(key => typeof key === 'string') ? value : undefined,
   })
@@ -800,15 +800,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus() }, [searchOpen])
 
   const reading = useHelmxSelector(state => state.readingPaneTarget)
-  const navigation = reading?.kind === 'conversation' ? { primaryTarget: reading, rightTarget: null, focusedPanel: 'primary' as const } : store
+  const navigation = reading ? { primaryTarget: reading, rightTarget: null, rightOpen: false, focusedPanel: 'primary' as const } : store
   const activeConversationIds = useMemo(() => activeConversationIdsOf(navigation), [navigation.primaryTarget, navigation.rightTarget])
-  const focusedConversationId = useMemo(() => {
-    if (reading?.kind === 'conversation') return reading.conversationId
-    const focused = resolveFocusedPanel(store.focusedPanel ?? 'primary', store.rightOpen ?? true)
-    if (focused === 'split' && store.rightTarget?.kind === 'conversation') return store.rightTarget.conversationId
-    if (store.primaryTarget.kind === 'conversation') return store.primaryTarget.conversationId
-    return store.rightTarget?.kind === 'conversation' ? store.rightTarget.conversationId : null
-  }, [reading, store.focusedPanel, store.rightOpen, store.primaryTarget, store.rightTarget])
+  const focusedTarget = activeTargetForPanel(navigation.primaryTarget, navigation.rightTarget, navigation.focusedPanel, navigation.rightOpen)
+  const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
 
   const baseCards = useMemo(
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t }),
@@ -836,8 +831,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const trees = useAttentionTrees()
   const { sections, ordinary, focusedKey } = useMemo(() => buildSidebarDirectories({
     directories: [...directories, ...emptyDirectories], cards: allCards, trees, background, viewedConversationIds,
-    focusedConversationId, target: navigation.primaryTarget, pinned: pinnedGroups, query: normalizedQuery,
-  }), [directories, emptyDirectories, allCards, trees, background, viewedConversationIds, focusedConversationId, navigation.primaryTarget, pinnedGroups, normalizedQuery])
+    target: focusedTarget, pinned: pinnedGroups, query: normalizedQuery,
+  }), [directories, emptyDirectories, allCards, trees, background, viewedConversationIds, focusedTarget, pinnedGroups, normalizedQuery])
   useEffect(() => { setCollapsedFocus(false) }, [focusedConversationId, focusedKey])
   const expanded = useMemo(() => {
     const keys = new Set(expandedGroups)
@@ -849,8 +844,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setExpandedGroups(prev => expanded.has(key) ? prev.filter(k => k !== key) : [...prev, key])
   }
   const grouping = useMemo(() => ({
-    groupBy, directory: groupingDirectory, activeConversationIds, agentStandings, nowMs: groupingDay, t,
-  }), [groupBy, groupingDirectory, activeConversationIds, agentStandings, groupingDay, t])
+    groupBy, directories, activeConversationIds, agentStandings, nowMs: groupingDay, t,
+  }), [groupBy, directories, activeConversationIds, agentStandings, groupingDay, t])
   // Selection and filtering operate on the global list, independent of the directory previews.
   const fullList = useMemo(() => buildSidebarGroupedWorkingSet({
     ...grouping, cards: allCards, query: search, recentLimit: Infinity, perGroupQuietLimit: Infinity,
@@ -1079,8 +1074,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
     openOverview(Object.keys(params).length > 0 ? params : undefined)
   }
-  const overviewActive = resolveSidebarTargetPresence(store, (target) => target.kind === 'overview').active
-  const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent')
+  const overviewActive = resolveSidebarTargetPresence(navigation, (target) => target.kind === 'overview').active
+  const standbyPresence = resolveSidebarTargetPresence(navigation, (target) => target.kind === 'agent')
   const newTopicButtonClass = `sidebar-new-topic-btn${standbyPresence.active ? ' is-active' : standbyPresence.splitSecondary ? ' is-split' : ''}${standbyPresence.focused ? ' nav-item-focused' : ''}`
 
   const topicActions = (
@@ -1241,8 +1236,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
           onKeyDown={(e) => {
             if (e.defaultPrevented || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
             if (e.key === 'ArrowDown') {
-              const first = rovingContainerRef.current?.querySelector<HTMLButtonElement>('.nav-item-main.nav-open:not(:disabled)')
-                ?? rovingContainerRef.current?.querySelector<HTMLButtonElement>('.sidebar-directory-name')
+              const first = rovingContainerRef.current?.querySelector<HTMLButtonElement>('.sidebar-directory-name, .nav-item-main.nav-open:not(:disabled)')
               if (first) { e.preventDefault(); first.focus() }
             } else if (e.key === 'Enter' && workingSet.searchActive && !batch.batchMode) {
               e.preventDefault(); showOverview()
