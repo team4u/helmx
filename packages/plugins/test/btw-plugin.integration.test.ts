@@ -204,6 +204,32 @@ test('keepOpen cache reuse, keep promotion, dismiss FTS5 cleanup, CLI busy/reset
   assert.ok(ui.some((u) => u.surface === 'timeline.renderer' && (u.spec as { id?: string }).id === BTW_JOIN_RENDERER_ID))
 })
 
+test('a steering message and original question share the final answer, and reset invalidates the selection', async () => {
+  const { kernel, faux } = env
+  const parent = await kernel.conversations.createConversation({ title: 'Steering' })
+  const hold = deferred<string>()
+  env.holdToolDeferred.current = hold
+  faux.setResponses([fauxToolMsg('test_hold', {}), fauxAssistantMessage('Both answers.')])
+  const { btwConversationId: id } = await btwInvoke<BtwAskResult>(kernel, BTW_ACTION_ASK, {
+    conversationId: parent.id, question: 'Check A', keepOpen: true, wait: false,
+  })
+  assert.ok(id)
+  try {
+    await waitFor(() => kernel.conversations.getConversation(id).doing?.includes('test_hold') === true)
+    await kernel.conversations.submitInput(id, 'Also check B', { whenBusy: 'steer' })
+  } finally {
+    hold.resolve('ready')
+    env.holdToolDeferred.current = undefined
+  }
+  await kernel.conversations.waitForIdle(id)
+  const { turns } = await btwInvoke<BtwTurnsOutput>(kernel, BTW_ACTION_TURNS, { conversationId: id })
+  assert.deepEqual(turns.map(t => [t.question, t.answer]), [['Check A\n\nAlso check B', 'Both answers.']])
+  await kernel.conversations.resetConversation(id)
+  await assertRejectsCode(() => btwInvoke(kernel, BTW_ACTION_JOIN, { conversationId: id, turnIds: [turns[0]!.id], dismiss: true }), 'btw_turns_changed', 409)
+  assert.ok(!kernel.conversations.getConversation(parent.id).lastEntryId)
+  await btwInvoke(kernel, BTW_ACTION_DISMISS, { conversationId: id })
+})
+
 test('project /btw rebuilds its own prefix and routes default update_memory to the project before and after keep', async () => {
   const { kernel, faux, turnContexts } = env
   const { plugins, conversations } = kernel

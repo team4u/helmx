@@ -12,6 +12,8 @@
   gap: var(--space-2);
 }
 
+.btw-session-strip[data-interrupted] { color: var(--warn); }
+.btw-profile-badge { max-width: 45%; min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .btw-session-strip-icon { color: var(--fg-muted); }
 .btw-dock-error { border-color: var(--err-border); }
 

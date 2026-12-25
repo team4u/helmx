@@ -770,6 +770,7 @@ export class BtwRunner {
 
   private settledConversation(session: ManagedBtwSession): ConversationSummary {
     const id = session.btwConversationId
+    if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
     if (this.managedByChild.get(id) !== session) throw new HelmxError('btw_not_found', `Side thread #${id} is no longer open`, 404)
     const conv = this.deps.ctx.host.getConversation(id)
     if (session.inFlightTurn || session.activeRun || isBusyStatus(conv.status)) {
@@ -781,12 +782,12 @@ export class BtwRunner {
   private async readTurns(session: ManagedBtwSession) {
     const before = this.settledConversation(session)
     // A single tool-heavy turn can span many pages. Retain only questions and assistant entries.
-    const entries: ConversationEntry[] = []
+    const pages: ConversationEntry[][] = []
     let cursor: string | undefined
     do {
       const page = await this.deps.ctx.host.getConversationDetail(before.id, { limit: 200, cursor })
-      const boundary = page.entries.findLastIndex(e => e.id === session.initialBaselineEntryId || e.kind === 'pi.reset')
-      entries.unshift(...page.entries.slice(boundary + 1).filter(e => e.kind === 'helmx.input' || e.kind === 'pi.assistant'))
+      const boundary = page.entries.findLastIndex(e => e.id <= (session.initialBaselineEntryId ?? 0) || e.kind === 'pi.reset')
+      pages.push(page.entries.slice(boundary + 1).filter(e => e.kind === 'helmx.input' || e.kind === 'pi.assistant'))
       if (boundary >= 0) break
       cursor = page.nextCursor
     } while (cursor)
@@ -794,7 +795,7 @@ export class BtwRunner {
     if (conv.lastEntryId !== before.lastEntryId || conv.completionSeq !== before.completionSeq) {
       throw new HelmxError('btw_turns_changed', 'The side thread changed. Reopen the turn list.', 409)
     }
-    const turns = extractBtwTurns(entries, session, text => this.deps.ctx.host.redact(text))
+    const turns = extractBtwTurns(pages.reverse().flat(), session, text => this.deps.ctx.host.redact(text))
     return { conv, turns }
   }
 

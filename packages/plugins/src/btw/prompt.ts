@@ -193,8 +193,12 @@ export function extractBtwTurns(
     if (entry.kind === 'pi.reset') { turns.length = 0; question = undefined; continue }
     if (entry.kind === 'helmx.input') {
       const input = isJsonObject(entry.data) ? entry.data : undefined
-      question = input?.['id'] === `btw:${session.runId}` ? session.question
-        : input?.['origin'] === 'human' && typeof input['text'] === 'string' ? input['text'].trim() : undefined
+      if (input?.['id'] === `btw:${session.runId}`) question = session.question
+      else if (input?.['origin'] === 'human' && typeof input['text'] === 'string') {
+        const text = input['text'].trim()
+        // Only inputs placed by the running task are steers. Idle messages may also request whenBusy=steer.
+        question = question && entry.taskId && input['whenBusy'] === 'steer' ? `${question}\n\n${text}` : text
+      } else question = undefined
       continue
     }
     if (entry.kind !== 'pi.assistant' || question === undefined || !Array.isArray(entry.model)) continue

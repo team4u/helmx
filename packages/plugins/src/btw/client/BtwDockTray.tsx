@@ -76,6 +76,7 @@ function BtwJoinButton({ conversationId, crossProfileId, disabled }: { conversat
       const last = result.turns.at(-1)
       if (!last) { ctx.notify(t(BTW_COPY.joinEmpty), 'info'); return }
       join.clearError()
+      setDismiss(false)
       setTurns(result.turns)
       setSelected([last.id])
     },
@@ -146,10 +147,10 @@ function BtwSessionStrip({ conversationId, conversation }: { conversationId: num
   const hintText = t(interruption ?? (summary?.status === 'error' ? BTW_COPY.statusError : sessionHint))
 
   return (
-    <section className="btw-session-strip flex-between w-full text-sm" aria-label={t(BTW_COPY.sessionStripAria)}>
+    <section data-interrupted={interruption ? true : undefined} className="btw-session-strip flex-between w-full text-sm" aria-label={t(BTW_COPY.sessionStripAria)}>
       <div className="flex-row flex-1 min-w-0">
         <HelmxIcon name="message-square" size={13} className="btw-session-strip-icon shrink-0" />
-        {crossProfileId !== undefined ? <Badge tone="accent" mono className="btw-profile-badge shrink-0">{`@${crossProfileId}`}</Badge> : null}
+        {crossProfileId !== undefined && !interruption ? <Badge tone="accent" mono className="btw-profile-badge">{`@${crossProfileId}`}</Badge> : null}
         <span className="truncate" role="status" title={summary?.status === 'error' ? summary.lastError ?? hintText : hintText}>{hintText}</span>
       </div>
       <div className="flex-row-sm shrink-0">
