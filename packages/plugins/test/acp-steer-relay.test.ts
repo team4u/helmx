@@ -574,6 +574,44 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.equal(h2.getTurns()!.turns[0]!.thinkingLevel, 'high')
   })
 
+  test('a changed session_open during steer replaces the live slot and persists the new context for subsequent turns', async () => {
+    let banner = 'INITIAL_BANNER'
+    const h = await setupHarness({ extraPlugins: [{
+      id: 'test:session-banner',
+      definePlugin(ctx) {
+        ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+          buildContext: () => [{ id: 'banner', scope: 'session_open', text: banner }],
+        })
+      },
+    }] })
+    const file = join(h.tmp, 'steer-session.json')
+    const gate = join(h.tmp, 'already-steered')
+    const agentId = 'session-banner'
+    await h.save(agentId, { FAKE_ACP_STATE_FILE: file, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_HANG_ONCE_FILE: gate })
+    const steerSim = createSteerQueueSim()
+    const initial: UserMessage = { role: 'user', content: 'initial task', timestamp: 1 }
+    const { stream } = h.startTurn({ agentId, messages: [initial], steerSim })
+    await waitEvent(file, 'session/prompt')
+    const first = h.getBinding()!
+    assert.ok(first.inFlight)
+    banner = 'NEW_BANNER'
+    writeFileSync(gate, '')
+    steerSim.enqueue('continue')
+    const result = await stream.result()
+    assert.equal(result.stopReason, 'stop')
+    const updated = h.getBinding()!
+    assert.notEqual(first.sessionContextHash, updated.sessionContextHash)
+    assert.notEqual(first.acpSessionId, updated.acpSessionId)
+    const history: Message[] = [initial, { role: 'user', content: 'continue', timestamp: 2 }, result]
+    assert.equal((await h.runProviderTurn({ agentId, prompt: 'next', history })).stopReason, 'stop')
+    const events = readAcpTrace(file)
+    assert.equal(countEvent(events, 'session/new'), 2)
+    const prompts = events.filter(e => e['event'] === 'session/prompt')
+    assert.match(String(prompts[1]!['promptText']), /NEW_BANNER[\s\S]*<conversation_history_handoff>/)
+    assert.equal(prompts[2]!['promptText'], 'next')
+    assert.equal(prompts[2]!['sessionId'], updated.acpSessionId)
+  })
+
   test('empty conversation model treats model as unchanged; steer relay recomputes turn_constraint live without repeating session_open', async () => {
     // 1) Empty summary model
     const h1 = await setupHarness()

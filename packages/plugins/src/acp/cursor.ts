@@ -226,6 +226,8 @@ export function buildAcpSessionContextPrefix(opts: BuildAcpSessionContextOptions
   return finalInner.trim() !== '' ? `${openTag}${finalInner}${closeTag}` : undefined
 }
 
+export const computeSessionContextHash = (prefix: string | undefined): string => sha256Hex(prefix ?? '')
+
 export interface BuildAcpTurnConstraintsOptions {
   readonly contributions?: readonly ResolvedExternalAgentContextContribution[]
   readonly readOnly: boolean
@@ -602,6 +604,7 @@ export interface AcpTurnRouteInput {
   readonly nodeId: string
   readonly cwd: string
   readonly mcpAllowKey: string
+  readonly sessionContextHash: string | undefined
   readonly nonSystem: readonly NonSystemMessage[]
 }
 
@@ -613,7 +616,7 @@ export function decideAcpTurnRoute(input: AcpTurnRouteInput): AcpTurnRouteDecisi
 
   const targetMatches = binding.agentId === agentId && binding.nodeId === nodeId && binding.cwd === cwd
   const mcpMatches = binding.mcpAllowKey === mcpAllowKey
-  const identityMatches = targetMatches && mcpMatches
+  const identityMatches = targetMatches && mcpMatches && binding.sessionContextHash === input.sessionContextHash
   const tail = nonSystem.slice(binding.syncedNonSystemCount)
   const prefixMatches =
     nonSystem.length > binding.syncedNonSystemCount &&

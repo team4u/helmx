@@ -464,7 +464,66 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       assert.equal(String(prompts[2]!['promptText']).includes('<plan_mode>'), false)
     }))
 
-  test('T17 & T18: first-turn session context, memory zero-restart, fork deep-copy, mcpAllowKey rebuild notice, and inline-suffixed effort lock in Hub catalog', () =>
+  test('project memory changes invalidate the ACP binding before warm reuse or cold resume', () =>
+    withStack('helmx-acp-projects-', async ({ kernel, rootDir, dataDir, save }) => {
+      const stateFile = join(rootDir, 'projects.json')
+      const agentId = 'project-agent'
+      await save({ id: agentId, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1' } })
+      const { plugins, conversations } = kernel
+      const { id: conversationId } = await conversations.createConversation({ model: `acp/${agentId}/fake-model-1` })
+      const projects = (action: string, args: object) => plugins.invokeAction('builtin:projects', action, args)
+      const create = async (name: string) => {
+        const { id } = await projects('create', { name }) as { id: string }
+        await plugins.invokeAction('builtin:memory', 'set', { projectId: id, text: `private-${name}` })
+        return id
+      }
+      const a = await create('alpha')
+      const b = await create('beta')
+      const park = () => plugins.invokeAction(ACP_PLUGIN_ID, 'park', { agentId })
+      let turns = 0
+      const turn = async (expectedOpen: 'new' | 'resume' | 'warm', memory?: string) => {
+        const offset = readStateEvents(stateFile).length
+        await conversations.submitInput(conversationId, `question ${++turns}`)
+        await conversations.waitForIdle(conversationId)
+        const events = readStateEvents(stateFile).slice(offset)
+        const opens = events.map(e => e['event']).filter(e => ['session/new', 'session/resume', 'session/load'].includes(String(e)))
+        assert.deepEqual(opens, expectedOpen === 'warm' ? [] : [`session/${expectedOpen}`])
+        const prompts = events.filter(e => e['event'] === 'session/prompt')
+        assert.equal(prompts.length, 1)
+        const text = String(prompts[0]!['promptText'])
+        assert.deepEqual(text.match(/private-(alpha|beta)/g) ?? [], memory ? [memory] : [])
+        if (expectedOpen !== 'new') assert.doesNotMatch(text, /<helmx_session_context>|<conversation_history_handoff>/)
+        else if (turns > 1) assert.match(text, /<conversation_history_handoff>/)
+        const binding = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, conversationId) as AcpConversationBinding
+        assert.match(binding.sessionContextHash, /^[0-9a-f]{64}$/)
+        assert.doesNotMatch(JSON.stringify(binding), /private-/)
+      }
+      await projects('attach', { projectId: a, conversationId })
+      await turn('new', 'private-alpha')
+      await projects('set_main', { projectId: a, conversationId })
+      await turn('warm')
+      await park()
+      await turn('resume')
+      await projects('attach', { projectId: b, fromProjectId: a, conversationId })
+      await turn('new', 'private-beta')
+      await turn('warm')
+      await park()
+      await projects('detach', { projectId: b, conversationId })
+      await turn('new')
+      await projects('attach', { projectId: a, conversationId })
+      await turn('new', 'private-alpha')
+      await plugins.invokeAction('builtin:memory', 'configure', { projectId: a, enabled: false })
+      await turn('new')
+      await turn('warm')
+      await plugins.invokeAction('builtin:memory', 'configure', { projectId: a, enabled: true })
+      await turn('new', 'private-alpha')
+      await park()
+      await plugins.disable('builtin:projects')
+      await turn('new')
+      await turn('warm')
+    }))
+
+  test('T17 & T18: first-turn session context, memory refresh, fork deep-copy, mcpAllowKey rebuild notice, and inline-suffixed effort lock in Hub catalog', () =>
     withStack('helmx-acp-t17-18-', async ({ kernel, rootDir, dataDir, notifications, save, getTurns }) => {
       // T17
       const stateFile = join(rootDir, 't17-state.json')
@@ -489,8 +548,10 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       await kernel.conversations.submitInput(conv.id, 'second warm turn after memory update')
       await waitForConvIdle(kernel, conv.id, 2)
       const pAfterT2 = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
-      assert.equal(pAfterT2[0]!['sessionId'], pAfterT2[1]!['sessionId'])
-      assert.equal(String(pAfterT2[1]!['promptText']).includes('<helmx_session_context>'), false)
+      assert.notEqual(pAfterT2[0]!['sessionId'], pAfterT2[1]!['sessionId'])
+      const refreshed = String(pAfterT2[1]!['promptText'])
+      assert.ok(refreshed.includes('<helmx_session_context>') && refreshed.includes('MEMORY_FACT_BETA'))
+      assert.ok(!refreshed.includes('MEMORY_FACT_ALPHA'))
 
       await waitFor(() => { const d = getTurns(conv.id); return d !== null && d.turns.length === 2 && d.turns.every((t) => t.assistantEntryId !== undefined) })
       const forkAtT1 = await kernel.conversations.forkConversation(conv.id, { entryId: turn1EntryId })
