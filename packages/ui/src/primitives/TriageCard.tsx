@@ -2,23 +2,18 @@ import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
 import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
-import { isSplitOpenKey } from './navigation-gestures.js'
+import { RowHeader } from './RowHeader.js'
+import { splitRowHeader, type DataAttributes, type RowHeaderProps } from './row-header-props.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import { TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR } from './triage-card-selectors.js'
-import { useRovingListProps } from './use-roving-list-props.js'
+import { useRovingListProps, type RovingListProps } from './use-roving-list-props.js'
 
 export type TriageCardTone = 'default' | 'running' | 'attention' | 'danger'
 
-type DataAttributes = { [key: `data-${string}`]: string | number | boolean | undefined }
 
-export interface TriageCardGridProps extends React.ComponentPropsWithoutRef<'div'> {
-  keyboardNav?: boolean
-  itemSelector?: string
-  rowSelector?: string
-  rowActionSelector?: string
-}
+export interface TriageCardGridProps extends RovingListProps {}
 
-export interface TriageCardProps extends Omit<React.ComponentPropsWithoutRef<'article'>, 'title'> {
+export interface TriageCardProps extends Omit<React.ComponentPropsWithoutRef<'article'>, 'title'>, RowHeaderProps {
   tone?: TriageCardTone
   quiet?: boolean
   selected?: boolean
@@ -26,10 +21,6 @@ export interface TriageCardProps extends Omit<React.ComponentPropsWithoutRef<'ar
   batchCheckbox?: React.ReactNode
   leading?: React.ReactNode
   title: React.ReactNode
-  titleTitle?: string
-  headLeading?: React.ReactNode
-  status?: React.ReactNode
-  actions?: React.ReactNode
   attention?: React.ReactNode
   attentionId?: string
   attentionProps?: Omit<React.ComponentPropsWithoutRef<'p'>, 'className' | 'children'> & DataAttributes
@@ -37,15 +28,6 @@ export interface TriageCardProps extends Omit<React.ComponentPropsWithoutRef<'ar
   context?: React.ReactNode
   children?: React.ReactNode
   onActivate?: (event: React.MouseEvent<HTMLElement>) => void
-  onSplitOpen?: () => void
-  headClassName?: string
-  triggerClassName?: string
-  triggerProps?: Omit<React.ComponentPropsWithoutRef<'button'>, 'type' | 'className' | 'children'> & DataAttributes
-  titleClassName?: string
-  headMetaClassName?: string
-  statusSlotClassName?: string
-  actionsClassName?: string
-  actionsProps?: Omit<React.ComponentPropsWithoutRef<'div'>, 'className' | 'children'> & DataAttributes
   attentionClassName?: string
   subtitleClassName?: string
   contextClassName?: string
@@ -70,92 +52,32 @@ const TRIAGE_CARD_TONE_CLASS: Record<TriageCardTone, string | undefined> = {
 }
 
 export const TriageCardGrid = React.forwardRef<HTMLDivElement, TriageCardGridProps>(function TriageCardGrid(
-  {
-    keyboardNav = true,
-    itemSelector = TRIAGE_CARD_TRIGGER_SELECTOR,
-    rowSelector = TRIAGE_CARD_SELECTOR,
-    rowActionSelector = TRIAGE_CARD_ACTION_SELECTOR,
-    className,
-    onKeyDown,
-    onFocusCapture,
-    children,
-    ...rest
-  },
-  ref,
+  { className, ...props }, ref,
 ) {
-  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
-    itemSelector,
-    rowSelector,
-    rowActionSelector,
+  const list = useRovingListProps(ref, props, {
+    itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR,
+    rowSelector: TRIAGE_CARD_SELECTOR,
+    rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
     orientation: 'grid',
-    enabled: keyboardNav,
   })
-  return (
-    <div
-      {...navProps}
-      className={joinClass('helmx-triage-grid', className)}
-      {...rest}
-    >
-      {children}
-    </div>
-  )
+  return <div {...list} className={joinClass('helmx-triage-grid', className)} />
 })
 
 export const TriageCard = React.forwardRef<HTMLElement, TriageCardProps>(function TriageCard(
   {
-    tone = 'default',
-    quiet = false,
-    selected = false,
-    disabled = false,
-    batchCheckbox,
-    leading,
+    tone = 'default', quiet = false, selected = false, disabled = false, batchCheckbox, leading,
+    attention, attentionId, attentionProps, attentionClassName, subtitle, subtitleClassName,
+    context, contextClassName, children, className, onActivate, onClick,
     title,
-    titleTitle,
-    headLeading,
-    status,
-    actions,
-    attention,
-    attentionId,
-    attentionProps,
-    subtitle,
-    context,
-    children,
-    onActivate,
-    onSplitOpen,
-    className,
-    headClassName,
-    triggerClassName,
-    triggerProps,
-    titleClassName,
-    headMetaClassName,
-    statusSlotClassName,
-    actionsClassName,
-    actionsProps,
-    attentionClassName,
-    subtitleClassName,
-    contextClassName,
-    onClick,
-    ...rest
+    ...rowProps
   },
   ref,
 ) {
-  const hasHeadLeading = hasRenderable(headLeading)
-  const hasStatus = hasRenderable(status)
-  const hasActions = hasRenderable(actions)
+  const { header, rest } = splitRowHeader(rowProps)
+  const { triggerProps } = header
   const hasAttention = hasRenderable(attention)
   const triggerDisabled = disabled || triggerProps?.disabled === true
   const resolvedAttentionId = attentionProps?.id ?? attentionId
-  const {
-    onClick: triggerOnClick,
-    onKeyDown: triggerOnKeyDown,
-    title: triggerPropTitle,
-    'aria-describedby': triggerAriaDescribedBy,
-    disabled: _ignoredTriggerDisabled,
-    ...restTriggerProps
-  } = triggerProps ?? {}
-  const { onClick: actionsOnClick, ...restActionsProps } = actionsProps ?? {}
-  const { id: _ignoredAttentionId, ...restAttentionProps } = attentionProps ?? {}
-
   return (
     <article
       ref={ref}
@@ -169,59 +91,29 @@ export const TriageCard = React.forwardRef<HTMLElement, TriageCardProps>(functio
       )}
       onClick={(event) => {
         onClick?.(event)
-        if (!disabled && !triggerDisabled && onActivate !== undefined && shouldTriggerSurfaceClick(event)) onActivate(event)
+        if (!triggerDisabled && onActivate !== undefined && shouldTriggerSurfaceClick(event)) onActivate(event)
       }}
       {...rest}
     >
-      <div className={joinClass('helmx-triage-card-head', headClassName)}>
-        {hasRenderable(batchCheckbox) ? batchCheckbox : null}
-        <button
-          type="button"
-          {...restTriggerProps}
-          className={joinClass('helmx-triage-card-open', triggerClassName)}
-          title={triggerPropTitle ?? titleTitle}
-          aria-describedby={triggerAriaDescribedBy ?? (hasAttention ? resolvedAttentionId : undefined)}
-          disabled={triggerDisabled}
-          onClick={(event) => {
+      <RowHeader
+        {...header}
+        prefix="helmx-triage-card"
+        beforeTrigger={batchCheckbox}
+        titleLeading={leading}
+        title={title}
+        triggerProps={{
+          ...triggerProps,
+          'aria-describedby': triggerProps?.['aria-describedby'] ?? (hasAttention ? resolvedAttentionId : undefined),
+          disabled: triggerDisabled,
+          onClick: (event) => {
             event.stopPropagation()
-            triggerOnClick?.(event)
-            if (!event.defaultPrevented && !triggerDisabled && onActivate !== undefined) onActivate(event)
-          }}
-          onKeyDown={(event) => {
-            triggerOnKeyDown?.(event)
-            if (event.defaultPrevented || triggerDisabled || onSplitOpen === undefined || !isSplitOpenKey(event)) return
-            event.preventDefault()
-            event.stopPropagation()
-            onSplitOpen()
-          }}
-        >
-          {leading}
-          <span className={joinClass('helmx-triage-card-title', titleClassName)}>{title}</span>
-        </button>
-        {(hasHeadLeading || hasStatus || hasActions) ? (
-          <div
-            className={joinClass(
-              'helmx-triage-card-head-meta',
-              !hasHeadLeading && !hasStatus && hasActions ? 'helmx-triage-card-head-meta-actions-only' : undefined,
-              headMetaClassName,
-            )}
-          >
-            {headLeading}
-            {hasStatus ? <span className={joinClass('helmx-triage-card-status-slot', statusSlotClassName)}>{status}</span> : null}
-            {hasActions ? (
-              <div
-                {...restActionsProps}
-                className={joinClass('helmx-triage-card-actions', actionsClassName)}
-                onClick={(e) => { e.stopPropagation(); actionsOnClick?.(e) }}
-              >
-                {actions}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+            triggerProps?.onClick?.(event)
+            if (!event.defaultPrevented && !triggerDisabled) onActivate?.(event)
+          },
+        }}
+      />
       {hasAttention ? (
-        <p {...restAttentionProps} id={resolvedAttentionId} className={joinClass('helmx-triage-card-attention', attentionClassName)}>
+        <p {...attentionProps} id={resolvedAttentionId} className={joinClass('helmx-triage-card-attention', attentionClassName)}>
           {attention}
         </p>
       ) : null}

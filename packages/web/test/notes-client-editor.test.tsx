@@ -10,7 +10,7 @@ import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/built
 import {
   EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_OVERVIEW_MS, actClick, actKey, actType, buttonByText,
   clickMenuItemByText, clickTabMenuItem, createDeferred, createDomWysiwygLoader,
-  createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
+  askAboutParagraph, createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
   findTabTrigger, flushAct, flushMacrotask, getWysiwygBody, makeNoteFixture, makePngResponse,
   makeRect, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
   actViaSelectionBar, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock,
@@ -817,37 +817,24 @@ describe('notes-client-editor', () => {
 
     await mountNote('topics/overview.md', { onAction: mem.onAction }, async ({ stageHost, harness }) => {
       const pm = await enterEdit(stageHost)
-      const selectAllP = async () => {
-        const tn = pm.querySelector('p')!.firstChild!
-        await act(async () => {
-          const r = document.createRange(); r.setStart(tn, 0); r.setEnd(tn, (tn.textContent ?? '').length)
-          const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
-          document.dispatchEvent(new Event('selectionchange'))
-        })
-        await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
+      for (const [failure, draft, message] of [
+        ['save-err', 'Draft preserved on save error.', 'disk full'],
+        ['conflict-409', 'Draft preserved on 409 conflict.', 'Modified on disk'],
+      ] as const) {
+        mode = failure
+        await setWysiwygBody(stageHost, draft)
+        await askAboutParagraph(stageHost, pm, draft)
+        assert.ok(stageHost.querySelector('.notes-editor-wrap'))
+        assert.equal(getWysiwygBody(stageHost), draft)
+        assert.ok(stageHost.textContent?.includes(message))
+        assert.equal(harness.logs.standbyCalls.length, 0)
       }
-
-      // 1. Save error -> stays in edit, keeps draft, no standby
-      await setWysiwygBody(stageHost, 'Draft preserved on save error.')
-      await selectAllP()
-      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
-      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved on save error.' && (stageHost.textContent ?? '').includes('disk full'))
-      assert.equal(harness.logs.standbyCalls.length, 0)
-
-      // 2. External 409 conflict -> stays in edit, keeps draft, no standby
-      mode = 'conflict-409'
-      await setWysiwygBody(stageHost, 'Draft preserved on 409 conflict.')
-      await selectAllP()
-      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
-      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved on 409 conflict.' && (stageHost.textContent ?? '').includes('Modified on disk'))
-      assert.equal(harness.logs.standbyCalls.length, 0)
 
       // 3. Rename 409 already_exists -> stays in edit, keeps title & body draft, no standby
       mode = 'rename-409'
       await setWysiwygBody(stageHost, 'Saved body before rename failure.')
       await actType(queryTitleInput(stageHost), 'linked')
-      await selectAllP()
-      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await askAboutParagraph(stageHost, pm, 'Saved body before rename failure.')
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && queryTitleInput(stageHost).value === 'linked' && (stageHost.querySelector('.notes-wysiwyg-title-error')?.textContent ?? '').includes('already exists'))
       assert.equal(harness.logs.standbyCalls.length, 0)
     })
@@ -861,17 +848,12 @@ describe('notes-client-editor', () => {
       beforeSave: async () => {
         if (saveGate) { const g = saveGate; saveGate = null; await g.promise }
       },
-      onAction: async (id, input, store) => {
-        if (id !== 'rename') return undefined
-        if (renameGate) { const g = renameGate; renameGate = null; await g.promise }
-        const oldPath = String(input['path'] ?? '')
-        const title = String(input['title'] ?? '').trim()
-        const dir = oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''
-        const newPath = `${dir}${title}.md`
-        const prev = store[oldPath]!
-        delete store[oldPath]
-        store[newPath] = { ...prev, path: newPath, title }
-        return { oldPath, path: newPath, title, updatedLinks: [], sha256: prev.sha256, modifiedAt: MODIFIED_OVERVIEW_MS + 2000, size: prev.content.length }
+      onAction: async (id) => {
+        if (id === 'rename' && renameGate) {
+          const gate = renameGate
+          renameGate = null
+          await gate.promise
+        }
       },
     })
 
@@ -902,16 +884,7 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 2)
 
       await setWysiwygBody(stageHost, '# Final Ask Target\n\nFreshly typed selected line.')
-      const tn = pm.querySelector('p')!.firstChild!
-      const idx = (tn.textContent ?? '').indexOf('Freshly typed selected line.')
-      await act(async () => {
-        const r = document.createRange(); r.setStart(tn, idx); r.setEnd(tn, idx + 'Freshly typed selected line.'.length)
-        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
-        document.dispatchEvent(new Event('selectionchange'))
-      })
-      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
-      const askBtn = stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!
-      await actClick(askBtn)
+      await askAboutParagraph(stageHost, pm, 'Freshly typed selected line.')
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
       assert.equal(harness.logs.standbyCalls.length, 0)
 
@@ -927,15 +900,7 @@ describe('notes-client-editor', () => {
       const pm3 = await enterEdit(stageHost)
       const gate3 = createDeferred<void>(); saveGate = gate3
       await setWysiwygBody(stageHost, '# Final Ask Target\n\nVersion one during save.')
-      const tn3 = pm3.querySelector('p')!.firstChild!
-      const idx3 = (tn3.textContent ?? '').indexOf('Version one during save.')
-      await act(async () => {
-        const r = document.createRange(); r.setStart(tn3, idx3); r.setEnd(tn3, idx3 + 'Version one during save.'.length)
-        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
-        document.dispatchEvent(new Event('selectionchange'))
-      })
-      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
-      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await askAboutParagraph(stageHost, pm3, 'Version one during save.')
       await setWysiwygBody(stageHost, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
       const titleInput3 = queryTitleInput(stageHost)
       await actType(titleInput3, 'Intermediate Title')

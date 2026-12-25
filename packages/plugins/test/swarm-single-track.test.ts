@@ -3,7 +3,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'vitest'
+import { test, type TestContext } from 'vitest'
 import { assertRejectsCode, makeConversationSummary } from '@helmx/test-kit'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -40,7 +40,7 @@ interface SingleTrackHarnessOptions {
   readonly mcpReadinessChecks?: ReadonlyArray<ModelMcpReadinessCapability>
 }
 
-function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOptions = {}) {
+function createSingleTrackHarness(t: TestContext, dataDir: string, options: SingleTrackHarnessOptions = {}) {
   const repoDir = join(dataDir, 'repo')
   mkdirSync(repoDir, { recursive: true })
   let nextConvId = 2
@@ -139,7 +139,7 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
   })
   const fakeCtx = Object.assign(rawCtx, { getConfig: () => ({}) }) as unknown as HelmxPluginContext
   let coordRef!: SwarmCoordinator
-  const groups = createTestCollabRuntime(fakeCtx, () => coordRef)
+  const groups = createTestCollabRuntime(t, fakeCtx, () => coordRef)
   coordRef = {
     isActive: () => true, isShutdown: () => false, getConfig: () => resolveSwarmConfig({}),
     getDocs: () => ({
@@ -209,7 +209,7 @@ test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront o
       if (input.modelRef === 'ext/remote-agent/v1' && input.nodeId !== 'local') throw new HelmxError('remote_hub_url_missing', 'Remote MCP requires hubUrl', 409)
     },
   }
-  const h = createSingleTrackHarness(dataDir, {
+  const h = createSingleTrackHarness(t, dataDir, {
     modelCatalog: {
       defaultModel: 'openai/gpt-5',
       models: [
@@ -253,7 +253,7 @@ test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront o
 
 test('swarm-single-track: applies generic ModelCatalogEntry.{defaultNodeId, defaultCwd} before acquire_worktree & createConversation with same-node cwd guard', async (t) => {
   const dataDir = useTempDir(t, 'helmx-swarm-st-target-')
-  const h = createSingleTrackHarness(dataDir, {
+  const h = createSingleTrackHarness(t, dataDir, {
     modelCatalog: {
       models: [
         { provider: 'ext', modelId: 'remote-coder/default', available: true, defaultNodeId: 'remote-1', defaultCwd: '/srv/remote-repo' },
@@ -283,7 +283,7 @@ test('swarm-single-track: rejects legacy agentType, authorizes scoped MCP tokens
   const dataDir = useTempDir(t, 'helmx-swarm-st-auth-')
   assert.throws(() => validateOrThrow(dispatchInputSchema, { name: 'legacy', prompt: 'hi', agentType: 'acp:codex' }, 'dispatchInputSchema'), (err: unknown) => err instanceof HelmxError && err.status === 400)
 
-  const h = createSingleTrackHarness(dataDir)
+  const h = createSingleTrackHarness(t, dataDir)
   const { groupId } = await h.groupHandlers.createGroup({ title: 'Auth Squad' }, 1)
   const worker = await h.workerHandlers.dispatchWorker({ groupId, name: 'builder', prompt: 'Build module' }, 1)
   const mcpPrincipal = `plugin:builtin:runtime:conv:${worker.workerConversationId}`

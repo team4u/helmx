@@ -29,13 +29,9 @@ const nodeServiceProfile = (dataDir: string, hubUrl?: string): OsServiceProfile 
 });
 
 export function renderServiceSpec(options: NodeServiceSpecOptions & { cliEntryPath: string; dataDir: string }): ServiceSpec {
+  const { platform, nodePath, envPath, serviceHome, cliEntryPath, dataDir } = options;
   return renderOsServiceSpec({
-    ...(options.platform !== undefined ? { platform: options.platform } : {}),
-    ...(options.nodePath !== undefined ? { nodePath: options.nodePath } : {}),
-    ...(options.envPath !== undefined ? { envPath: options.envPath } : {}),
-    ...(options.serviceHome !== undefined ? { serviceHome: options.serviceHome } : {}),
-    cliEntryPath: options.cliEntryPath,
-    dataDir: options.dataDir,
+    platform, nodePath, envPath, serviceHome, cliEntryPath, dataDir,
     profile: nodeServiceProfile(options.dataDir, options.hubUrl),
   });
 }

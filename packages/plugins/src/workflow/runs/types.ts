@@ -4,28 +4,20 @@
  */
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type {
-  ActionManifest,
+  HelmxHostApi,
   AgentExecutionInfo,
   AgentSpawnRequest,
   ConversationSummary,
   EnvExecRequest,
   EnvExecResponse,
   HostSkillReadOptions,
-  JsonSchema,
 } from '@helmx/protocol'
-import type {
-  WorkflowNonResumableCode,
-  WorkflowRunStatus,
-  WorkflowRunSummary,
-  WorkflowRuntimeKind,
-  WorkflowSkillRef,
-} from '../../contracts.js'
-import type { JournalWriter, WorkflowPhaseMeta } from '../dsl/index.js'
+import type { WorkflowRunSummary } from '../../contracts.js'
+import type { JournalWriter } from '../dsl/index.js'
 import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
-export interface WorkflowServiceHost {
-  spawnAgent(request: AgentSpawnRequest): Promise<unknown>
+export interface WorkflowServiceHost extends Pick<HelmxHostApi, 'spawnAgent' | 'listActions' | 'getConversation'> {
   abortConversationGuarded(id: number): Promise<void>
   invokeAction(
     pluginId: string,
@@ -43,8 +35,6 @@ export interface WorkflowServiceHost {
   executionEnv?(nodeId: string, cwd: string): ExecutionEnv
   isNodeOnline?(nodeId: string): boolean
   readSkillFile?(skillId: string, path?: string, options?: HostSkillReadOptions): Promise<string>
-  listActions(): ActionManifest[]
-  getConversation(id: number): ConversationSummary
   createConversation?(init: {
     title?: string
     profileId?: string
@@ -73,50 +63,29 @@ export interface WorkflowServiceHost {
 export type RunPhase = 'running' | 'suspended' | 'cleanup_pending' | 'settled'
 
 /** Sanitized single-subagent spawn specification (stored in RunDetail for restart reattach & explicit resume). */
-export interface PersistedSubagentSpec {
+export interface PersistedSubagentSpec extends Pick<AgentSpawnRequest,
+  'prompt' | 'agentType' | 'nodeId' | 'cwd' | 'gate' | 'gateTimeoutMs' | 'schema' |
+  'model' | 'effort' | 'fork' | 'attachments' | 'resume'
+> {
   agentId: string
   requestId: string
-  prompt: string
   label?: string
-  agentType?: string
-  nodeId?: string
-  cwd?: string
   isolation?: 'worktree'
-  gate?: string
-  gateTimeoutMs?: number
-  schema?: JsonSchema
   maxSubagentDepth?: number
-  model?: string
-  effort?: string
-  fork?: boolean
-  attachments?: string[]
-  resume?: string
 }
 
-interface RunHeaderBase extends RunProgressSnapshot {
-  id: string
-  name: string
-  conversationId?: number
-  parentToolCallId?: string
-  status: WorkflowRunStatus
+interface RunHeaderBase extends RunProgressSnapshot, Pick<WorkflowRunSummary,
+  'id' | 'name' | 'conversationId' | 'parentToolCallId' | 'status' | 'createdAt' | 'updatedAt' |
+  'settledAt' | 'error' | 'errorCode' | 'resumable' | 'nonResumableCode' | 'hasResult' |
+  'resultPreview' | 'replayedFrom' | 'journalIoErrors'
+> {
   phase: RunPhase
-  createdAt: number
-  updatedAt: number
   /** Sequence of the progress snapshot, shared by its KV and detail projections. */
   snapshotSeq?: number
-  settledAt?: number
-  error?: string
-  errorCode?: string
-  resumable?: boolean
-  nonResumableCode?: WorkflowNonResumableCode
-  hasResult?: boolean
-  resultPreview?: string
-  replayedFrom?: string
   notifyParentOnSettle?: boolean
   notifiedAt?: number
   crashRecoveries?: number
   childConversationIds?: number[]
-  journalIoErrors?: string[]
 }
 
 export interface SubagentRunHeader extends RunHeaderBase {
@@ -127,35 +96,23 @@ export interface SubagentRunHeader extends RunHeaderBase {
   modelSpec?: Pick<PersistedSubagentSpec, 'model' | 'effort'>
 }
 
-export interface DslWorkflowRunHeader extends RunHeaderBase {
+export interface DslWorkflowRunHeader extends RunHeaderBase, Pick<WorkflowRunSummary,
+  'runtime' | 'savedName' | 'presetId' | 'presetName' | 'skillSource' | 'description' | 'phases' |
+  'carrierConversationId' | 'nodeId' | 'cwd' | 'profileId'
+> {
   kind: 'workflow'
-  runtime?: WorkflowRuntimeKind
   journalPath: string
-  savedName?: string
-  presetId?: string
-  presetName?: string
-  skillSource?: WorkflowSkillRef
-  description?: string
-  phases?: WorkflowPhaseMeta[]
   scriptPath?: string
-  carrierConversationId?: number
-  nodeId?: string
-  cwd?: string
-  profileId?: string
 }
 
 /** Compact persisted header stored per-key in `ctx.kv('runs')` (~1–3 KiB typical). */
 export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 
 /** Heavy per-run detail stored lazily on disk (`runs/<runId>.detail.json`). */
-export interface RunDetail extends RunProgressSnapshot {
-  id: string
+export interface RunDetail extends RunProgressSnapshot, Pick<WorkflowRunSummary,
+  'id' | 'error' | 'result' | 'liveOutput' | 'description' | 'phases'
+> {
   snapshotSeq?: number
-  error?: string
-  result?: unknown
-  liveOutput?: string
-  description?: string
-  phases?: WorkflowPhaseMeta[]
   script?: string
   args?: unknown
   /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */

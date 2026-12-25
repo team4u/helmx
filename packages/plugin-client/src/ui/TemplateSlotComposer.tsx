@@ -2,10 +2,10 @@
  * Shared inline fill-in-the-blank template slot composer (`<TemplateSlotComposer />`).
  * Exports only the component and TS types (Fast Refresh compliant).
  */
-import { Fragment, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, IconButton, isImeComposingEvent, Select } from '@helmx/ui'
+import { Button, HelmxIcon, IconButton, isImeComposingEvent, Select, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
 import { useResolvedCopy } from '../internal/hooks.js'
@@ -15,8 +15,6 @@ import {
   formatTemplateSlotMissingCopy, isTemplateSlotSubmitEnterEvent, isTemplateUntouched, parsePromptTemplate,
   type TemplateSessionState, type TemplateSlotComposerCopyOverride, type TemplateSlotFormat,
 } from './template-slot-composer-model.js'
-
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface TemplateSlotSubmitEvent { readonly metaKey: boolean; readonly ctrlKey: boolean }
 
@@ -94,39 +92,31 @@ export function TemplateSlotComposer({
     )
   }, [])
 
-  const focusOccurrence = useCallback(
-    (occurrenceIndex: number): boolean => {
-      const el = resolveControlElement(occurrenceIndex)
-      if (el === null) return false
-      el.focus({ preventScroll: true })
-      return true
-    },
-    [resolveControlElement],
-  )
+  const focusOccurrence = useCallback((index: number) => {
+    resolveControlElement(index)?.focus({ preventScroll: true })
+  }, [resolveControlElement])
 
-  const findFirstOccurrenceForName = useCallback(
-    (name: string): number => parsed.segments.find((s) => s.kind === 'slot' && s.name === name)?.kind === 'slot'
-      ? (parsed.segments.find((s) => s.kind === 'slot' && s.name === name) as { occurrenceIndex: number }).occurrenceIndex
-      : 0,
-    [parsed.segments],
-  )
+  const focusByName = useCallback((name?: string) => {
+    const segment = parsed.segments.find((s) => s.kind === 'slot' && s.name === name)
+    focusOccurrence(segment?.kind === 'slot' ? segment.occurrenceIndex : 0)
+  }, [focusOccurrence, parsed.segments])
 
   const focusFirstSlot = useCallback((): void => {
     if (disabled || parsed.occurrenceCount === 0) return
     const missing = findFirstMissingRequiredSlot(parsed, session.values)
-    focusOccurrence(missing !== null ? findFirstOccurrenceForName(missing.name) : 0)
-  }, [disabled, findFirstOccurrenceForName, focusOccurrence, parsed, session.values])
+    focusByName(missing?.name)
+  }, [disabled, focusByName, parsed, session.values])
 
   const validateAndFocusMissing = useCallback((): boolean => {
     const missing = findFirstMissingRequiredSlot(parsed, session.values)
     if (missing !== null) {
       setInvalidSlotName(missing.name)
-      focusOccurrence(findFirstOccurrenceForName(missing.name))
+      focusByName(missing.name)
       return false
     }
     setInvalidSlotName(null)
     return true
-  }, [findFirstOccurrenceForName, focusOccurrence, parsed, session.values])
+  }, [focusByName, parsed, session.values])
 
   useImperativeHandle(
     handleRef,

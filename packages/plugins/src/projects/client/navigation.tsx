@@ -2,10 +2,11 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useState } from 'r
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
 import { GroupActivity, PaneShortcutContext, useConversation, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import {
-  Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet, ModalDialog,
+  Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation,
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
+import { ProjectPickerDialog } from './shared.tsx'
 import { ProjectOverview } from './overview.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useText, verifiedMain } from './project-model.ts'
 
@@ -35,9 +36,7 @@ function AssignmentPicker({ directory, fromProjectId, conversationId, mobile, cr
     </Stack>
   </div>
   return <>
-    {mobile ? <Dialog open onOpenChange={next => { if (!next && !act.pending) close() }}>
-      <MobileSheet heading={<DialogTitle>{title}</DialogTitle>}>{body}</MobileSheet>
-    </Dialog> : <ModalDialog open size="sm" title={title} initialFocus="first-field" closeDisabled={act.pending} onClose={close}>{body}</ModalDialog>}
+    <ProjectPickerDialog mobile={mobile} title={title} pending={act.pending} close={close}>{body}</ProjectPickerDialog>
     {moving && <ConfirmDialog open onOpenChange={next => { if (!next) setMoving(undefined) }} pending={act.pending}
       title={t(`Move to ${moving.label}?`, `移动到「${moving.label}」？`)}
       description={t('The new project can search this entire history. Profile, node and directory stay unchanged. Future turns use the new project instructions and memory.', '新项目可检索本会话的全部历史。角色、节点和工作目录保持原样，后续使用新项目的指令和记忆。')}

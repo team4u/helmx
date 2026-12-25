@@ -7,10 +7,9 @@ import {
   targetPathShape,
   type NodeDirectoryEntry,
   type NodeDirectoryListing,
-  type TargetPlatform,
 } from '@helmx/protocol'
 import type { ExecutionTargetPort } from '../execution-ports.js'
-import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
+import { assertDirectoryPath, isTildePath, normalizePathForTarget, normalizeResolvedDirPath, stripNonRootTrailingSep, targetPlatformForNode } from '../target-platform.js'
 
 const DIR_READER_BATCH_SIZE = 256
 const MAX_SCAN_ENTRIES = 4_000
@@ -27,21 +26,6 @@ export interface ListNodeDirectoriesOptions {
   readonly path?: string
   readonly includeFiles?: boolean
   readonly signal?: AbortSignal
-}
-
-const isTildePath = (p: string): boolean => p === '~' || p.startsWith('~/') || p.startsWith('~\\')
-
-function stripNonRootTrailingSep(path: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') return path === '/' ? '/' : (path.replace(/\/+$/, '') || '/')
-  if (path === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
-  return path.replace(/[\\/]+$/, '') || '\\'
-}
-
-function normalizeResolvedDirPath(path: string, platform: TargetPlatform | undefined): string {
-  const shape = platform ?? targetPathShape(path) ?? 'posix'
-  return stripNonRootTrailingSep(pathRulesForShape(shape).normalize(path), shape)
 }
 
 function mapFileError(error: FileError, nodeId: string, targetPath: string): HelmxError {
@@ -81,14 +65,7 @@ export async function listNodeDirectories(
       throw new HelmxError('node_offline', `node ${nodeId} is offline or unreachable; cannot browse directories (never falls back to local)`, 409, { nodeId })
     }
   }
-  if (requestedPath !== undefined) {
-    if (requestedPath.includes('\u0000') || requestedPath.trim() === '') {
-      throw new HelmxError('validation_error', 'path must be a non-empty string without NUL bytes', 400, { nodeId, path: requestedPath })
-    }
-    if (!isTildePath(requestedPath) && !isAbsoluteTargetPath(requestedPath)) {
-      throw new HelmxError('validation_error', `path must be an absolute path or '~' (got '${requestedPath}')`, 400, { nodeId, path: requestedPath })
-    }
-  }
+  if (requestedPath !== undefined) assertDirectoryPath(nodeId, requestedPath)
 
   const platformInfo = targetPlatformForNode(deps.envFabric, nodeId)
   const platform = platformInfo.known ? platformInfo.platform : undefined

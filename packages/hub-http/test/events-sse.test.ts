@@ -6,15 +6,13 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'vitest'
 import { createEventSnapshotAssembler, HelmxError, type ConversationLive, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
-import { EventHub, type SnapshotProvider } from '@helmx/kernel'
+import { type EventHub } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
 import { createHubHandler, type SseTransportOptions } from '../src/index.js'
 import { createStreamAdmission } from '../src/sse.js'
-import { makeConversationSummary, waitFor as waitForCondition } from '@helmx/test-kit'
+import { makeConversationSummary, waitFor as waitForCondition, withTimeout } from '@helmx/test-kit'
 import { makeTempDir, cleanupDir } from '@helmx/test-kit/node'
-import { createHttpTestKernel, parseSseBlocks as parseSse, readStreamToDone as readToDone } from './helpers/mock-kernel.js'
-
-interface HubFixture { hub: EventHub; snapshotValue: ReturnType<SnapshotProvider>; persistedSeqs: number[] }
+import { collectSse, createHttpTestKernel, makeEventHub, parseSseBlocks as parseSse, readStreamToDone as readToDone } from './helpers/mock-kernel.js'
 
 let dataDir: string
 let token: string
@@ -24,21 +22,8 @@ let openReaders: Array<{ cancel: () => Promise<void> }>
 const waitFor = (predicate: () => boolean, message: string, ms = 2000) =>
   waitForCondition(predicate, { timeoutMs: ms, intervalMs: 5, message })
 
-function makeHub(opts?: { bootId?: string; initialSeq?: number; ringMaxFrames?: number; ringMaxBytes?: number; snapshot?: SnapshotProvider }): HubFixture {
-  const persistedSeqs: number[] = []
-  const initialSeq = opts?.initialSeq ?? 0
-  const fixture: HubFixture = {
-    snapshotValue: { seq: initialSeq, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] },
-    persistedSeqs,
-    hub: undefined as unknown as EventHub,
-  }
-  fixture.hub = new EventHub({
-    initialSeq, bootId: opts?.bootId,
-    snapshot: opts?.snapshot ?? (() => fixture.snapshotValue),
-    persistSeq: (seq) => persistedSeqs.push(seq),
-    ...(opts?.ringMaxFrames !== undefined ? { ringMaxFrames: opts.ringMaxFrames } : {}),
-    ...(opts?.ringMaxBytes !== undefined ? { ringMaxBytes: opts.ringMaxBytes } : {}),
-  })
+function makeHub(opts?: Parameters<typeof makeEventHub>[0]) {
+  const fixture = makeEventHub(opts)
   liveHubs.push(fixture.hub)
   return fixture
 }
@@ -50,17 +35,8 @@ function publishNotes(hub: EventHub, count: number, opts?: { bodyLength?: number
   }
 }
 
-async function readWithDeadline(reader: ReadableStreamDefaultReader<Uint8Array>, ms = 2000): Promise<ReadableStreamReadResult<Uint8Array>> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      reader.read(),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`read timed out (${ms}ms)`)), ms) }),
-    ])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-}
+const readWithDeadline = (reader: ReadableStreamDefaultReader<Uint8Array>, ms = 2000) =>
+  withTimeout(reader.read(), ms, `read timed out (${ms}ms)`)
 
 function makeHandler(hub: EventHub, sse?: Partial<SseTransportOptions>) {
   return createHubHandler({
@@ -78,18 +54,7 @@ async function rawOpen(handler: (req: Request) => Promise<Response>, path = '/ap
 
 async function openStream(handler: (req: Request) => Promise<Response>, path = '/api/events', signal?: AbortSignal) {
   const { response, reader } = await rawOpen(handler, path, signal)
-  const decoder = new TextDecoder()
-  let all = ''
-  const frames: Array<{ event: string; data: unknown }> = []
-  const readLoop = (async () => {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      all += decoder.decode(value, { stream: true })
-      frames.splice(0, frames.length, ...parseSse(all))
-    }
-  })()
-  return { response, reader, text: () => all, frames: () => frames, readLoop }
+  return { response, reader, ...collectSse(reader) }
 }
 
 beforeEach(async () => {

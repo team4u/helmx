@@ -4,6 +4,7 @@
  * bridges 5-byte frames with backpressure, and separates blocking vs detachable pipes on drain.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
 import { normalizePipeProcessInput } from '@helmx/env-io';
 import { NODE_PIPE_FRAME, type NodePipeExitPayload, type RpcResult } from '@helmx/protocol';
@@ -135,41 +136,17 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(input.command, input.args, { cwd: input.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: input.detached });
+      pipe.child = child;
+      await once(child, 'spawn', { signal: pipe.controller.signal });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      emitSpawnErrorAndClose(duplex, msg);
-      op.settleOnce({ ok: false, error: { code: 'spawn_error', message: `pipe spawn failed: ${msg}` } });
-      teardownPipe(pipe, { killChild: false, destroyDuplex: false });
-      return op.promise;
-    }
-    pipe.child = child;
-
-    const spawnOutcome = await new Promise<{ ok: true } | { ok: false; message: string; aborted?: boolean }>((resolve) => {
-      let done = false;
-      const finish = (res: { ok: true } | { ok: false; message: string; aborted?: boolean }): void => {
-        if (done) return;
-        done = true;
-        child.removeListener('spawn', onSpawn);
-        child.removeListener('error', onError);
-        pipe.controller.signal.removeEventListener('abort', onAbort);
-        resolve(res);
-      };
-      const onSpawn = (): void => finish({ ok: true });
-      const onError = (err: Error): void => finish({ ok: false, message: err.message });
-      const onAbort = (): void => finish({ ok: false, message: 'pipe aborted', aborted: true });
-      if (pipe.controller.signal.aborted) { onAbort(); return; }
-      child.once('spawn', onSpawn);
-      child.once('error', onError);
-      pipe.controller.signal.addEventListener('abort', onAbort, { once: true });
-    });
-
-    if (!spawnOutcome.ok) {
-      if (spawnOutcome.aborted) {
+      if (error instanceof Error && error.name === 'AbortError' && pipe.controller.signal.aborted) {
         op.settleOnce({ ok: false, error: { code: 'aborted', message: 'pipe aborted' } });
         teardownPipe(pipe);
       } else {
-        emitSpawnErrorAndClose(duplex, spawnOutcome.message);
-        op.settleOnce({ ok: false, error: { code: 'spawn_error', message: `pipe spawn failed (${input.command}): ${spawnOutcome.message}` } });
+        const msg = error instanceof Error ? error.message : String(error);
+        const label = pipe.child ? ` (${input.command})` : '';
+        emitSpawnErrorAndClose(duplex, msg);
+        op.settleOnce({ ok: false, error: { code: 'spawn_error', message: `pipe spawn failed${label}: ${msg}` } });
         teardownPipe(pipe, { killChild: false, destroyDuplex: false });
       }
       return op.promise;

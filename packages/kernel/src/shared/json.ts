@@ -43,25 +43,15 @@ export function stripUndefinedProperties<T>(value: T, options?: StripUndefinedOp
 
   const walk = (current: unknown): unknown => {
     if (current === null || typeof current !== 'object') return current
-    if (Array.isArray(current)) {
-      if (seen.has(current)) {
-        if (onCycle === 'throw') throw new HelmxError('invalid_json_value', cycleMessage, 500)
-        return current
-      }
-      seen.add(current)
-      try {
-        return current.map((item) => walk(item))
-      } finally {
-        seen.delete(current)
-      }
-    }
-    if (!shouldRecurseObject(current, filter)) return current
+    const array = Array.isArray(current)
+    if (!array && !shouldRecurseObject(current, filter)) return current
     if (seen.has(current)) {
       if (onCycle === 'throw') throw new HelmxError('invalid_json_value', cycleMessage, 500)
       return current
     }
     seen.add(current)
     try {
+      if (array) return current.map((item) => walk(item))
       const out: Record<string, unknown> = {}
       for (const [k, v] of Object.entries(current)) {
         if (v !== undefined) out[k] = walk(v)

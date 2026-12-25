@@ -28,14 +28,8 @@ export function parseModelTierRef(ref: string): string | undefined {
   return id.length > 0 ? id : undefined
 }
 
-export interface ProfileStarterPrompt {
-  label: string
-  prompt: string
+export interface ProfileStarterPrompt extends Omit<PromptTemplate, 'id'> {
   pinToEmpty?: boolean
-  autoSend?: boolean
-  model?: string
-  thinkingLevel?: string
-  modelScope?: PromptModelScope
 }
 
 export interface PromptTemplate {
@@ -131,10 +125,8 @@ export interface PluginProviderTurnTraceOptions {
   readonly archiveDoc: string
 }
 
-export interface ModelTurnTraceSource {
+export interface ModelTurnTraceSource extends PluginProviderTurnTraceOptions {
   readonly pluginId: string
-  readonly liveDoc: string
-  readonly archiveDoc: string
 }
 
 export interface ExternalTurnToolStep {
@@ -173,28 +165,25 @@ export interface ExternalTurnArchiveDoc {
   readonly turns?: ReadonlyArray<ExternalTurnTrace>
 }
 
-export interface ModelTierCatalogEntry extends ModelTierSpec {
-  id: string
+interface ModelAvailability {
   available: boolean
   disabled?: boolean
-  thinkingLevels?: string[]
   executionMode?: ModelExecutionMode
   defaultNodeId?: string
   defaultCwd?: string
   turnTrace?: ModelTurnTraceSource
 }
 
-export interface ModelCatalogEntry {
+export interface ModelTierCatalogEntry extends ModelTierSpec, ModelAvailability {
+  id: string
+  thinkingLevels?: string[]
+}
+
+export interface ModelCatalogEntry extends ModelAvailability {
   provider: string
   modelId: string
   label?: string
-  available: boolean
   contextWindow?: number
-  disabled?: boolean
-  executionMode?: ModelExecutionMode
-  defaultNodeId?: string
-  defaultCwd?: string
-  turnTrace?: ModelTurnTraceSource
 }
 
 export interface ModelCatalog {

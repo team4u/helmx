@@ -7,25 +7,11 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createTokenSpeedPlugin } from '../src/token-speed.js'
 import { MemoryConfigStore, MemoryDocStore, MemorySessionDocStore, cleanupDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
 import { DOC_WRITE_INTERVAL_MS, TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, asConversationStreamEvent, type TokenSpeedStatus } from '../src/token-speed/contracts.js'
-import { ConversationTokenSpeedTracker, SlidingWindow, estimateTokensOf } from '../src/token-speed/tracker.js'
+import { type ConversationTokenSpeedTracker, SlidingWindow, estimateTokensOf } from '../src/token-speed/tracker.js'
 import { tokenSpeedLabelOf } from '../src/token-speed/client/label.js'
 
-const WINDOW = 1000, MIN_SPAN = 100, CONV = 1
-const trackerOf = () => new ConversationTokenSpeedTracker({ windowMs: WINDOW, minSpanMs: MIN_SPAN })
-const reqStart = (taskId: number, at: number, attempt = 1, conversationId = CONV): ConversationStreamEvent => ({ type: 'conversation.stream', kind: 'request_start', conversationId, taskId, attempt, at })
-const blkStart = (taskId: number, at: number, blockType: 'text' | 'thinking' | 'toolCall', o?: { chars?: number; cjkChars?: number; usageOutput?: number; attempt?: number; conversationId?: number }): ConversationStreamEvent => ({
-  type: 'conversation.stream', kind: 'block_start', conversationId: o?.conversationId ?? CONV, taskId, attempt: o?.attempt ?? 1, blockType,
-  ...(o?.chars !== undefined ? { chars: o.chars } : {}), ...(o?.cjkChars !== undefined ? { cjkChars: o.cjkChars } : {}), ...(o?.usageOutput !== undefined ? { usageOutput: o.usageOutput } : {}), at,
-})
-const chunk = (taskId: number, at: number, blockType: 'text' | 'thinking' | 'toolCall', chars: number, o?: { cjkChars?: number; usageOutput?: number; attempt?: number; conversationId?: number }): ConversationStreamEvent => ({
-  type: 'conversation.stream', kind: 'delta', conversationId: o?.conversationId ?? CONV, taskId, attempt: o?.attempt ?? 1, blockType, chars, cjkChars: o?.cjkChars ?? 0, ...(o?.usageOutput !== undefined ? { usageOutput: o.usageOutput } : {}), at,
-})
-const blkEnd = (taskId: number, at: number, blockType: 'text' | 'thinking' | 'toolCall', o?: { usageOutput?: number; attempt?: number; conversationId?: number }): ConversationStreamEvent => ({
-  type: 'conversation.stream', kind: 'block_end', conversationId: o?.conversationId ?? CONV, taskId, attempt: o?.attempt ?? 1, blockType, ...(o?.usageOutput !== undefined ? { usageOutput: o.usageOutput } : {}), at,
-})
-const respEnd = (taskId: number, at: number, stopReason: string, o?: { usageOutput?: number; attempt?: number; conversationId?: number }): ConversationStreamEvent => ({
-  type: 'conversation.stream', kind: 'response_end', conversationId: o?.conversationId ?? CONV, taskId, attempt: o?.attempt ?? 1, stopReason, ...(o?.usageOutput !== undefined ? { usageOutput: o.usageOutput } : {}), at,
-})
+import { WINDOW, MIN_SPAN, trackerOf, reqStart, blkStart, chunk, blkEnd, respEnd } from './helpers/token-speed-events.js'
+
 const feed = (t: ConversationTokenSpeedTracker, evs: ConversationStreamEvent[]) => { for (const ev of evs) t.observeStream(ev) }
 const approx = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ≈ ${b}`)
 

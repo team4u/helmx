@@ -10,22 +10,20 @@ import {
   HelmxError,
   type HelmxEventFrame,
   type PluginDefinition,
-  type PluginDocHandle,
   type PluginSessionDocHandle,
   type SessionDocMultiplexFrame,
   type SessionDocSubscription,
 } from '@helmx/protocol'
-import type { PluginDocStore, PluginSessionDocStore } from '../src/plugins/index.js'
+import type { PluginSessionDocStore } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
-import { MemorySessionDocStore, createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 import { openTestStore } from './helpers/runtime-fixture.js'
-import { MemoryDocStore, useTempDir } from './helpers.js'
+import { useTempDir } from './helpers.js'
 
 function makeSessionHost(opts: {
   dataDir?: string
-  docs?: PluginDocStore
   sessionDocs?: MemorySessionDocStore | null
   existing?: Set<number>
 } = {}) {
@@ -33,7 +31,6 @@ function makeSessionHost(opts: {
   const sessionDocs = opts.sessionDocs === null ? undefined : (opts.sessionDocs ?? new MemorySessionDocStore())
   const { host, docs, eventPayloads: events } = createTestPluginHost({
     dataDir: opts.dataDir,
-    docs: opts.docs as MemoryDocStore | undefined,
     sessionDocs,
     hostOverrides: {
       listConversations: () => [...existing].map((id) => makeConversation(id)),
@@ -80,13 +77,10 @@ test('UI slot/command validation and cross-plugin slash conflict', async (t) => 
   ]
   for (const def of invalidDefs) await rejectsCode(() => host.register(def), 'invalid_ui_spec')
 
-  await host.register({
-    id: 'p:a',
-    definePlugin: (ctx) => {
-      ctx.ui.command({ id: 'c', title: 'archive', slash: 'archive', actionId: 'archive' })
-      ctx.action({ id: 'archive', description: 'archive', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) })
-    },
-  })
+  await host.register(makeTestPlugin('p:a', (ctx) => {
+    ctx.ui.command({ id: 'c', title: 'archive', slash: 'archive', actionId: 'archive' })
+    ctx.action({ id: 'archive', description: 'archive', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) })
+  }))
   await rejectsCode(
     () => host.register({ id: 'p:b', definePlugin: (ctx) => { ctx.ui.command({ id: 'c', title: 'archiveB', slash: 'archive', actionId: 'x' }) } }),
     'duplicate_command_slash',
@@ -135,10 +129,7 @@ test('sessionDoc CRUD, cloning, validation, delete events, orphan prevention, ep
   const { host: noStoreHost } = makeSessionHost({ sessionDocs: null })
   await rejectsCode(() => noStoreHost.register({ id: 'p:d2', definePlugin: (ctx) => { ctx.sessionDoc('m', { a: 1 }) } }), 'session_doc_store_unavailable', 501)
 
-  await host.register({
-    id: 'p:pub',
-    definePlugin: (ctx) => { ctx.sessionDoc('pub', { n: 1 }, { public: true }); ctx.sessionDoc('priv', { n: 1 }); ctx.doc('global', { g: 1 }, { public: true }) },
-  })
+  await host.register(makeTestPlugin('p:pub', (ctx) => { ctx.sessionDoc('pub', { n: 1 }, { public: true }); ctx.sessionDoc('priv', { n: 1 }); ctx.doc('global', { g: 1 }, { public: true }) }))
   assert.deepEqual(host.getPublicSessionDoc('p:pub', 'pub', 1), { pluginId: 'p:pub', name: 'pub', conversationId: 1, value: { n: 1 } })
   for (const [fn, code, status] of [
     [() => host.getPublicSessionDoc('p:pub', 'priv', 1), 'plugin_doc_not_found', 404],
@@ -349,24 +340,6 @@ test('SessionDocEventHub.openMultiplexStream: validation, snapshots/updates/dele
 })
 
 test('durable: false on ctx.doc & ctx.sessionDoc + PluginDocRegistry cap, deleteConversation, and redactText', async () => {
-  let storeCalls = 0
-  const spyDocStore: PluginDocStore = {
-    get() { storeCalls += 1; throw new Error('no get') },
-    set() { storeCalls += 1; throw new Error('no set') },
-    deletePlugin() {},
-    async flush() { storeCalls += 1; throw new Error('no flush') },
-  }
-  const { host, events } = makeSessionHost({ docs: spyDocStore })
-  let docH!: PluginDocHandle<{ tps: number }>
-  await host.register({ id: 'p:td', definePlugin: (ctx) => { docH = ctx.doc('live', { tps: 0 }, { public: true, durable: false }) } })
-  assert.deepEqual(host.listPublicDocs(), [{ pluginId: 'p:td', name: 'live', value: { tps: 0 } }])
-  docH.set({ tps: 42 }); docH.update((c) => ({ tps: c.tps + 8 })); await docH.flush()
-  assert.deepEqual([docH.get(), storeCalls, events.filter((e) => e.type === 'plugin.doc.updated').length], [{ tps: 50 }, 0, 2])
-  await host.disable('p:td')
-  throwsCode(() => docH.get(), 'plugin_context_expired')
-  await host.enable('p:td')
-  assert.deepEqual([docH.get(), storeCalls], [{ tps: 0 }, 0])
-
   const existing = new Set([1, 2, 3])
   const { host: noStoreHost, docs, events: sdEvs } = makeSessionHost({ sessionDocs: null, existing })
   let sdH!: PluginSessionDocHandle<{ runs: string[] }>

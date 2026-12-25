@@ -5,7 +5,7 @@ import { Badge, HelmxIcon, Stack, usePersistedState, useModelDisplay } from '@he
 import { modelCatalogRefreshNotice, resolveModelPickerCopy, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterTabSwitch, GuidedStepStrip, ToolbarAction } from '../centers/CenterPrimitives.js'
-import { notify, notifyError, useCenterFilters } from '../centers/center-hooks.js'
+import { notify, notifyError, centerTabs, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc } from '../lib/api.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
@@ -13,7 +13,6 @@ import { useCredentials, useModelDefaults, useModels, useProviders, useStoreActi
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
-import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { GlobalDefaultsPanel, type DefaultModelInfo } from './GlobalDefaultsPanel.js'
 import { ModelCard } from './ModelCard.js'
@@ -23,8 +22,7 @@ import {
   filterProviders, isProviderFilterEligible, sortProvidersConfiguredFirst, type ProviderFilterTab, type ProviderItem,
 } from './model-center-model.js'
 
-const STATUS_TABS: ReadonlyArray<ProviderFilterTab> = ['all', 'configured']
-const parseProviderFilterTab = createCategoryTabParser(STATUS_TABS)
+const STATUS_TABS = centerTabs<ProviderFilterTab>(['all', 'configured'])
 
 export interface ModelCenterProps {
   isSplit?: boolean; inlineDialog?: boolean; providers?: ProviderItem[]
@@ -81,7 +79,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
   const statusCounts = useMemo(() => buildProviderCategoryCounts(providers), [providers])
   const filters = useCenterFilters({
     isSplit, queryKey: 'models-query', tabKey: 'models-status-tab', defaultTab: 'all',
-    tabs: STATUS_TABS, parseTab: parseProviderFilterTab, counts: statusCounts,
+    ...STATUS_TABS, counts: statusCounts,
     getLabel: useCallback((key: ProviderFilterTab) => t(key === 'all' ? 'common.all' : 'status.configured'), [t]),
   })
   const [defaultsQuery, setDefaultsQuery] = usePersistedState<string>('models-defaults-query', '', { tier: 'session', scopeKey: isSplit ? 'split' : 'primary', parse: parseSearchQuery })
@@ -171,10 +169,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
           <ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} title={t('models.addCustomGatewayTitle')} label={t('models.addCustomGateway')} />
         </>
       }
-      searchValue={isProvidersTab ? filters.query : defaultsQuery} onSearchChange={isProvidersTab ? filters.setQuery : setDefaultsQuery}
-      activeCategory={isProvidersTab ? filters.activeTab : undefined} onCategoryChange={isProvidersTab ? filters.setActiveTab : undefined}
-      categories={isProvidersTab ? filters.pills : undefined} canResetFilters={isProvidersTab ? filters.canReset : defaultsQuery !== ''}
-      onResetFilters={isProvidersTab ? filters.reset : () => setDefaultsQuery('')}
+      {...(isProvidersTab ? filters.resourceProps : { searchValue: defaultsQuery, onSearchChange: setDefaultsQuery })}
       searchPlaceholder={t(isProvidersTab ? 'models.searchPlaceholder' : 'models.defaults.searchPlaceholder')}
       searchAriaLabel={t(isProvidersTab ? 'models.searchAria' : 'models.defaults.searchAria')}
       clearSearchLabel={t('common.clearSearch')} resetFiltersLabel={t('common.resetFilters')}

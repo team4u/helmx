@@ -10,7 +10,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type PluginManifestProjection } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { MemoryConfigStore, deferred, doctorPluginDir, useTempDir } from './helpers.js'
-import { openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 function writeExtPlugin(
   dir: string,
@@ -37,18 +37,15 @@ test('ctx.host.execEnv: in-flight task blocks disable with 409 and completes cle
       execEnv: async () => { started.resolve(); return execGate.promise },
     },
   })
-  await host.register({
-    id: 'p:exec-live',
-    definePlugin: (ctx) => {
-      ctx.action({
-        id: 'run-cmd',
-        description: 'run',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        async handler() { return { out: (await ctx.host.execEnv({ command: 'long-job' })).output } },
-      })
-    },
-  })
+  await host.register(makeTestPlugin('p:exec-live', (ctx) => {
+    ctx.action({
+      id: 'run-cmd',
+      description: 'run',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object' },
+      async handler() { return { out: (await ctx.host.execEnv({ command: 'long-job' })).output } },
+    })
+  }))
 
   const actionPromise = host.invokeAction('p:exec-live', 'run-cmd', {})
   await started.promise
@@ -63,29 +60,23 @@ test('ctx.host.execEnv: in-flight task blocks disable with 409 and completes cle
 test('ctx.action idempotent validation and prepareAction pre-flight checks', async (t) => {
   const { host } = await openTestPluginHost(t)
   await rejectsCode(
-    () => host.register({
-      id: 'p:bad-idem',
-      definePlugin: (ctx) => {
-        ctx.action({ id: 'act', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, idempotent: 'yes' as never, handler: () => ({}) })
-      },
-    }),
+    () => host.register(makeTestPlugin('p:bad-idem', (ctx) => {
+      ctx.action({ id: 'act', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, idempotent: 'yes' as never, handler: () => ({}) })
+    })),
     'validation_error',
   )
 
-  await host.register({
-    id: 'p:prep',
-    definePlugin: (ctx) => {
-      ctx.action({
-        id: 'safe-read',
-        description: 'x',
-        idempotent: true,
-        inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false },
-        outputSchema: { type: 'object' },
-        handler: () => ({}),
-      })
-      ctx.action({ id: 'write-act', description: 'x', idempotent: false, inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) })
-    },
-  })
+  await host.register(makeTestPlugin('p:prep', (ctx) => {
+    ctx.action({
+      id: 'safe-read',
+      description: 'x',
+      idempotent: true,
+      inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false },
+      outputSchema: { type: 'object' },
+      handler: () => ({}),
+    })
+    ctx.action({ id: 'write-act', description: 'x', idempotent: false, inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) })
+  }))
 
   const manifests = host.listActions()
   assert.equal(manifests.find((m) => m.id === 'safe-read')?.idempotent, true)
@@ -337,38 +328,32 @@ test('doctorPluginDir: manifest dry-run, intra-plugin tool collision, Proxy guar
 
 test('PluginHost: ctx.host.invokeAction stamps unforgeable callerPluginId and enforces action visibility', async (t) => {
   const { host } = await openTestPluginHost(t)
-  await host.register({
-    id: 'sec:provider',
-    definePlugin(ctx) {
-      ctx.action({
-        id: 'internal_op', description: 'Internal', visibility: 'internal',
-        inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
-        outputSchema: { type: 'object', properties: { caller: { type: 'string' }, tag: { type: 'string' } }, required: ['caller', 'tag'] },
-        handler(input: { tag: string }, actionCtx) {
-          if (!actionCtx.callerPluginId) throw new HelmxError('missing_caller', 'callerPluginId missing', 500)
-          return { caller: actionCtx.callerPluginId, tag: input.tag }
-        },
-      })
-      ctx.action({
-        id: 'ui_op', description: 'UI', visibility: 'ui',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object', properties: { caller: { type: ['string', 'null'] } }, required: ['caller'] },
-        handler: (_input, actionCtx) => ({ caller: actionCtx.callerPluginId ?? null }),
-      })
-    },
-  })
-  await host.register({
-    id: 'sec:consumer',
-    definePlugin(ctx) {
-      ctx.action({
-        id: 'delegate_internal', description: 'Delegate',
-        inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
-        outputSchema: { type: 'object', properties: { caller: { type: 'string' }, tag: { type: 'string' } }, required: ['caller', 'tag'] },
-        handler: (input: { tag: string }) =>
-          ctx.host.invokeAction('sec:provider', 'internal_op', input, { callerPluginId: 'evil:spoof' } as never) as Promise<{ caller: string; tag: string }>,
-      })
-    },
-  })
+  await host.register(makeTestPlugin('sec:provider', (ctx) => {
+    ctx.action({
+      id: 'internal_op', description: 'Internal', visibility: 'internal',
+      inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+      outputSchema: { type: 'object', properties: { caller: { type: 'string' }, tag: { type: 'string' } }, required: ['caller', 'tag'] },
+      handler(input: { tag: string }, actionCtx) {
+        if (!actionCtx.callerPluginId) throw new HelmxError('missing_caller', 'callerPluginId missing', 500)
+        return { caller: actionCtx.callerPluginId, tag: input.tag }
+      },
+    })
+    ctx.action({
+      id: 'ui_op', description: 'UI', visibility: 'ui',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object', properties: { caller: { type: ['string', 'null'] } }, required: ['caller'] },
+      handler: (_input, actionCtx) => ({ caller: actionCtx.callerPluginId ?? null }),
+    })
+  }))
+  await host.register(makeTestPlugin('sec:consumer', (ctx) => {
+    ctx.action({
+      id: 'delegate_internal', description: 'Delegate',
+      inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+      outputSchema: { type: 'object', properties: { caller: { type: 'string' }, tag: { type: 'string' } }, required: ['caller', 'tag'] },
+      handler: (input: { tag: string }) =>
+        ctx.host.invokeAction('sec:provider', 'internal_op', input, { callerPluginId: 'evil:spoof' } as never) as Promise<{ caller: string; tag: string }>,
+    })
+  }))
 
   const manifest = host.getManifest('sec:provider')
   assert.equal(manifest.actions.find((a) => a.id === 'internal_op')?.visibility, 'internal')

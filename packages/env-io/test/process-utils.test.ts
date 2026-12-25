@@ -1,3 +1,4 @@
+import { truncateUtf8 } from '../src/text-lines.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
@@ -361,3 +362,12 @@ test('withCrossProcessFileLock: dead/live break markers, onRecovering, and fresh
   assert.equal(await withCrossProcessFileLock(settlePath, async () => 'acquired', { waitMs: 5_000, pollMs: 5, settleGraceMs: 5_000, isAlive: () => true }), 'acquired');
   assert.equal(await pathExists(settlePath), false);
 });
+
+test('UTF-8 budgets preserve complete code points and original UTF-16 units', () => {
+  for (const [max, exp] of [[0, ''], [1, 'A'], [3, 'A'], [4, 'A你'], [7, 'A你'], [8, 'A你🚀'], [9, 'A你🚀B']] as const) {
+    assert.equal(truncateUtf8('A你🚀B', max), exp)
+  }
+  const emoji = truncateUtf8('🚀'.repeat(100), 15)
+  assert.ok(Buffer.byteLength(emoji, 'utf8') <= 15 && emoji === '🚀'.repeat(3))
+  assert.equal(truncateUtf8('x\ud800y', 4), 'x\ud800')
+})

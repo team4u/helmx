@@ -61,7 +61,7 @@ function captureTools(opts: {
     tool(spec: RegisteredTool) { tools.set(spec.name, spec) },
   } as unknown as HelmxPluginContext
   registerWorkflowTools(ctx, {
-    workflows: (opts.workflows ?? {}) as never,
+    workflows: { isHostClosing: () => false, isAutoRecoverOnRestart: () => false, ...opts.workflows } as never,
     assertCanSpawn: () => {},
     resolveBackground: opts.resolveBackground ?? ((_c, explicit) => ({ ok: true, background: explicit === true })),
     syncRunsDoc: () => {},
@@ -262,6 +262,28 @@ describe('buildManagedEnv 与 runGate/runShell options.env 注入', () => {
   })
 })
 
+type PresentedResult = {
+  output: Array<{ text?: string }>
+  structuredOutput: Record<string, unknown>
+  presentationMeta: Record<string, unknown>
+  isError?: boolean
+}
+
+function assertBackgroundNotice({ output, structuredOutput, presentationMeta }: PresentedResult) {
+  const text = output.map((block) => block.text ?? '').join('\n')
+  for (const phrase of ['Started, not completed', 'end your turn', 'deliver the result automatically', 'wake an idle conversation', 'Do not poll or block this turn']) {
+    assert.ok(text.includes(phrase), phrase)
+  }
+  assert.equal(JSON.parse(output[0]!.text!)['background'], true)
+  for (const payload of [structuredOutput, presentationMeta]) assert.doesNotMatch(JSON.stringify(payload), /Started, not completed|end your turn/)
+}
+
+function assertCompletedNotice({ output, presentationMeta }: PresentedResult) {
+  assert.equal(presentationMeta['status'], 'completed')
+  assert.equal(output.length, 1)
+  assert.doesNotMatch(output[0]!.text!, /Started, not completed|end your turn/)
+}
+
 describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠偏与派工指引', () => {
   it('subagent：presentationMetaSchema 剥离大 result 与内部 worktree 元字段；后台提示文本与非法 nodeId/互斥拦截', async () => {
     const largeResult = 'x'.repeat(40_000)
@@ -269,46 +291,30 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     const runRecord = { id: 'wf_sub_1', name: 'subagent', conversationId: 1, kind: 'subagent' as const, status: 'running' as const, createdAt: 1, updatedAt: 2, result: largeResult }
     let syncOutcome: { ok: true; value: string } | { ok: false; error: string } = { ok: true, value: largeResult }
     const subTool = captureTools({
-      workflows: { findRunByParentToolCall: () => undefined, startBackgroundAgent: async () => ({ run: runRecord, execution }), getRun: () => runRecord, loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }), isHostClosing: () => false, isAutoRecoverOnRestart: () => false },
+      workflows: { findRunByParentToolCall: () => undefined, startBackgroundAgent: async () => ({ run: runRecord, execution }), getRun: () => runRecord, loadRunHeaderAndDetail: () => ({ header: { ...runRecord, phase: 'running', execution }, detail: { id: runRecord.id } }) },
       host: { spawnAgent: async (req: AgentSpawnRequest) => { req.onResolved?.(execution); if (!syncOutcome.ok) throw new Error(syncOutcome.error); return syncOutcome.value } },
     }).get('subagent')!
     assert.ok(subTool.structuredOutputSchema && subTool.presentationMetaSchema)
 
-    const settled = (await subTool.execute({ prompt: '大载荷子代理', background: false }, { conversationId: 1, callId: 'call_sa_1' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.ok(settled.output.length === 1 && !settled.output[0]!.text!.includes('Started, not completed') && !settled.output[0]!.text!.includes('end your turn'))
+    const settled = (await subTool.execute({ prompt: '大载荷子代理', background: false }, { conversationId: 1, callId: 'call_sa_1' })) as PresentedResult
+    assertCompletedNotice(settled)
     assert.ok(settled.structuredOutput['result'] === largeResult && !('result' in settled.presentationMeta) && JSON.stringify(settled.presentationMeta).length < 512)
     validateOrThrow(subTool.presentationMetaSchema, settled.presentationMeta, 'subagent.presentationMeta')
     assert.deepEqual(settled.presentationMeta, { ok: true, status: 'completed', execution: { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21' } } })
 
-    const bg = (await subTool.execute({ prompt: '后台子代理', background: true }, { conversationId: 1, callId: 'call_sa_bg' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    const bg = (await subTool.execute({ prompt: '后台子代理', background: true }, { conversationId: 1, callId: 'call_sa_bg' })) as PresentedResult
     validateOrThrow(subTool.presentationMetaSchema, bg.presentationMeta, 'subagent.bg.presentationMeta')
     assert.ok(bg.presentationMeta['background'] === true && bg.presentationMeta['runId'] === 'wf_sub_1' && !('result' in bg.presentationMeta))
-    const bgText = bg.output.map((b) => b.text ?? '').join('\n')
-    assert.ok(
-      bgText.includes('Started, not completed') &&
-        bgText.includes('end your turn') &&
-        bgText.includes('deliver the result automatically') &&
-        bgText.includes('wake an idle conversation') &&
-        bgText.includes('Do not poll or block this turn') &&
-        JSON.parse(bg.output[0]!.text!)['background'] === true,
-    )
-    assert.equal(
-      JSON.stringify(bg.structuredOutput).includes('Started, not completed') ||
-        JSON.stringify(bg.structuredOutput).includes('end your turn') ||
-        JSON.stringify(bg.presentationMeta).includes('Started, not completed') ||
-        JSON.stringify(bg.presentationMeta).includes('end your turn'),
-      false,
-    )
+    assertBackgroundNotice(bg)
 
     const doneRun = { ...runRecord, id: 'wf_sub_done_1', status: 'completed' as const }
     const subReplay = (await captureTools({
-      workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_sa_replay' ? doneRun : undefined), getRun: () => doneRun, loadRunHeaderAndDetail: () => ({ header: { ...doneRun, phase: 'settled', execution }, detail: { id: doneRun.id } }), isHostClosing: () => false, isAutoRecoverOnRestart: () => false },
-    }).get('subagent')!.execute({ prompt: '终态重放', background: true }, { conversationId: 1, callId: 'call_sa_replay' })) as { output: Array<{ text?: string }>; presentationMeta: Record<string, unknown> }
-    assert.deepEqual({ len: subReplay.output.length, status: subReplay.presentationMeta['status'] }, { len: 1, status: 'completed' })
-    assert.equal(subReplay.output[0]!.text!.includes('Started, not completed') || subReplay.output[0]!.text!.includes('end your turn'), false)
+      workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_sa_replay' ? doneRun : undefined), getRun: () => doneRun, loadRunHeaderAndDetail: () => ({ header: { ...doneRun, phase: 'settled', execution }, detail: { id: doneRun.id } }) },
+    }).get('subagent')!.execute({ prompt: '终态重放', background: true }, { conversationId: 1, callId: 'call_sa_replay' })) as PresentedResult
+    assertCompletedNotice(subReplay)
 
     syncOutcome = { ok: false, error: largeResult }
-    const failed = (await subTool.execute({ prompt: '失败', background: false }, { conversationId: 1, callId: 'call_sa_fail' })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    const failed = (await subTool.execute({ prompt: '失败', background: false }, { conversationId: 1, callId: 'call_sa_fail' })) as PresentedResult
     assert.ok(failed.isError && failed.structuredOutput['result'] === largeResult && !('result' in failed.presentationMeta))
     validateOrThrow(subTool.presentationMetaSchema, failed.presentationMeta, 'subagent.failed.presentationMeta')
 
@@ -317,7 +323,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
       ...(['_bad', 'bad/node', '', 123] as const).map((n) => [`bad_node_${String(n)}`, { prompt: '坏节点', nodeId: n }, undefined] as const),
       ['conflict', { prompt: '冲突', resume: '21', nodeId: 'gpu-1' }, /nodeId 与 resume 互斥/],
     ] as Array<[string, Record<string, unknown>, RegExp | undefined]>) {
-      const r = (await subTool.execute(args, { conversationId: 1, callId })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+      const r = (await subTool.execute(args, { conversationId: 1, callId })) as PresentedResult
       assert.deepEqual({ err: r.isError, ok: r.structuredOutput['ok'], meta: r.presentationMeta }, { err: true, ok: false, meta: { ok: false } })
       if (errRe) assert.match(String(r.structuredOutput['result']), errRe)
       validateOrThrow(subTool.presentationMetaSchema, r.presentationMeta, `subagent.${callId}`)
@@ -327,45 +333,29 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
   it('SubagentWorkflow：presentationMeta 仅存轻量索引；终态重放不谎称仍在执行；异常失败路径合规', async () => {
     const hugeRun = { id: 'wf_big_1', name: '全量验收编排', conversationId: 1, status: 'completed' as const, createdAt: 1, updatedAt: 2, result: 'y'.repeat(40_000), nodes: [{ id: 'n1', kind: 'agent', status: 'done', output: 'z'.repeat(20_000) }], progress: [{ at: 1, kind: 'log', message: 'log-entry' }] }
     let currentRun = hugeRun
-    const wfTool = captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => currentRun, getRun: () => currentRun, waitForeground: async () => 'settled', isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!
+    const wfTool = captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => currentRun, getRun: () => currentRun, waitForeground: async () => 'settled' } }).get('SubagentWorkflow')!
     assert.ok(wfTool.structuredOutputSchema && wfTool.presentationMetaSchema)
     const bgDesc = (wfTool.inputSchema as { properties?: Record<string, { description?: string }> }).properties!['background']?.description ?? ''
     assert.ok(bgDesc.includes('Omit by default') && bgDesc.includes('Never pass background: true'))
 
-    const settled = (await wfTool.execute({ script: 'return 1', background: false }, { conversationId: 1, callId: 'call_wf_1' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
-    assert.ok(settled.output.length === 1 && !settled.output[0]!.text!.includes('Started, not completed') && !settled.output[0]!.text!.includes('end your turn'))
+    const settled = (await wfTool.execute({ script: 'return 1', background: false }, { conversationId: 1, callId: 'call_wf_1' })) as PresentedResult
+    assertCompletedNotice(settled)
     assert.deepEqual(settled.structuredOutput['summary'], hugeRun)
     assert.deepEqual(settled.presentationMeta, { ok: true, runId: 'wf_big_1', status: 'completed', label: '全量验收编排' })
     validateOrThrow(wfTool.presentationMetaSchema, settled.presentationMeta, 'workflow.presentationMeta')
     assert.ok(JSON.stringify(settled.presentationMeta).length < 256)
 
     currentRun = { ...hugeRun, status: 'running' as never }
-    const bg = (await wfTool.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_bg' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    const bg = (await wfTool.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_bg' })) as PresentedResult
     assert.deepEqual({ bg: bg.structuredOutput['background'], sum: bg.structuredOutput['summary'], meta: bg.presentationMeta }, { bg: true, sum: currentRun, meta: { ok: true, background: true, runId: 'wf_big_1', status: 'running', label: '全量验收编排' } })
     validateOrThrow(wfTool.presentationMetaSchema, bg.presentationMeta, 'workflow.bg.presentationMeta')
-    const bgText = bg.output.map((b) => b.text ?? '').join('\n')
-    assert.ok(
-      bgText.includes('Started, not completed') &&
-        bgText.includes('end your turn') &&
-        bgText.includes('deliver the result automatically') &&
-        bgText.includes('wake an idle conversation') &&
-        bgText.includes('Do not poll or block this turn') &&
-        JSON.parse(bg.output[0]!.text!)['background'] === true,
-    )
-    assert.equal(
-      JSON.stringify(bg.structuredOutput).includes('Started, not completed') ||
-        JSON.stringify(bg.structuredOutput).includes('end your turn') ||
-        JSON.stringify(bg.presentationMeta).includes('Started, not completed') ||
-        JSON.stringify(bg.presentationMeta).includes('end your turn'),
-      false,
-    )
+    assertBackgroundNotice(bg)
 
     const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
-    const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as { output: Array<{ text?: string }>; presentationMeta: Record<string, unknown> }
-    assert.deepEqual({ len: replay.output.length, status: replay.presentationMeta['status'] }, { len: 1, status: 'completed' })
-    assert.equal(replay.output[0]!.text!.includes('Started, not completed') || replay.output[0]!.text!.includes('end your turn'), false)
+    const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as PresentedResult
+    assertCompletedNotice(replay)
 
-    const errRes = (await captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => { throw new Error('boom') }, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'throw 1', background: false }, { conversationId: 1, callId: 'call_wf_err' })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    const errRes = (await captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => { throw new Error('boom') } } }).get('SubagentWorkflow')!.execute({ script: 'throw 1', background: false }, { conversationId: 1, callId: 'call_wf_err' })) as PresentedResult
     assert.deepEqual({ isError: errRes.isError, summary: errRes.structuredOutput['summary'], meta: errRes.presentationMeta }, { isError: true, summary: 'boom', meta: { ok: false, status: 'failed' } })
     validateOrThrow(wfTool.presentationMetaSchema, errRes.presentationMeta, 'workflow.err.presentationMeta')
   })
@@ -444,7 +434,7 @@ describe('subagent 并发重复派工护栏', () => {
   it('同步与后台路径重复派工拦截（含嵌套 schema 键序差异）、不同 label / 同 callId 重放放行、完成后解除拦截', async () => {
     const gates: Array<() => void> = []; let spawnCount = 0
     const syncSub = captureTools({
-      workflows: { findRunByParentToolCall: () => undefined, listActiveSubagentRuns: () => [], isHostClosing: () => false, isAutoRecoverOnRestart: () => false },
+      workflows: { findRunByParentToolCall: () => undefined, listActiveSubagentRuns: () => [] },
       host: { spawnAgent: async () => { spawnCount++; await new Promise<void>((r) => gates.push(r)); return `done-${spawnCount}` } },
       resolveBackground: (_c, explicit) => ({ ok: true, background: explicit !== false }),
     }).get('subagent')!
@@ -478,7 +468,6 @@ describe('subagent 并发重复派工护栏', () => {
         },
         getRun: (id: string) => activeRuns.find((r) => r.runId === id)!.header,
         loadRunHeaderAndDetail: (id: string) => ({ header: activeRuns.find((r) => r.runId === id)!.header, detail: { id } }),
-        isHostClosing: () => false, isAutoRecoverOnRestart: () => false,
       },
     }).get('subagent')!
 
@@ -525,7 +514,6 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
         getRun: (id: string) => opts.headers?.[id] ?? { id, status: 'running' },
         loadRunHeaderAndDetail: (id: string) => ({ header: opts.headers?.[id] ?? { id, kind: 'subagent' }, detail: { id } }),
         startBackgroundAgent: async (req: AgentSpawnRequest) => { bgCalls.push(req); return opts.onStartBg ? opts.onStartBg(req) : { run: { id: 'wf_new_resume', status: 'running' }, execution: { nodeId: 'local', conversationId: 505 } } },
-        isHostClosing: () => false, isAutoRecoverOnRestart: () => false,
       },
     }).get('subagent')!
     return { subagent, bgCalls }

@@ -1,7 +1,7 @@
 /**
  * dsl/types.ts — Pure deterministic DSL engine contracts (zero kernel/storage dependencies).
  */
-import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
+import type { AgentExecutionInfo, AgentGateResult, AgentSpawnRequest } from '@helmx/protocol'
 import type {
   WorkflowNodeState,
   WorkflowProgressEntry,
@@ -39,12 +39,7 @@ export interface JournalScope {
   scopeCallIndex: number
 }
 
-interface AgentExecutionBase {
-  nodeId?: string
-  conversationId?: number
-  executionId?: string
-  effectiveCwd?: string
-}
+type AgentExecutionBase = Omit<AgentExecutionInfo, 'meta'>
 
 export interface JournalAgentExecution extends AgentExecutionBase {
   worktree?: Record<string, unknown>
@@ -96,32 +91,26 @@ export interface CompiledSchema {
   check(value: unknown): true | string
 }
 
-interface AgentCallHostOptions {
-  requestId?: string
+interface AgentCallHostOptions extends Pick<AgentSpawnRequest,
+  'requestId' | 'gate' | 'gateTimeoutMs' | 'attachments'
+> {
   schema?: CompiledSchema
-  gate?: string
-  gateTimeoutMs?: number
   timeoutMs?: number
-  attachments?: string[]
   maxSubagentDepth?: number
   onResolved?: (info: AgentExecutionInfo, resolvedModel?: string, resolvedThinkingLevel?: string) => void
   onGateResult?: (gate: WorkflowGateResult) => void
 }
 
-export interface WorkflowSpawnRequest extends AgentCallHostOptions {
+export interface WorkflowSpawnRequest extends AgentCallHostOptions, Pick<AgentSpawnRequest,
+  'prompt' | 'model' | 'effort' | 'nodeId' | 'cwd' | 'reattach'
+> {
   agentId: string
   index: number
-  prompt: string
   label: string
   agentType: string
-  model?: string
-  effort?: string
   isolation?: 'worktree'
   phaseIndex?: number
   phaseTitle?: string
-  nodeId?: string
-  cwd?: string
-  reattach?: { conversationId: number; effectiveCwd?: string }
   resumeRef?: string
 }
 
@@ -186,7 +175,16 @@ export type WorkflowRuntimeEvent =
   | { type: 'phase'; index: number; title: string; at: number }
   | { type: 'log'; message: string; at: number }
 
-export interface RunWorkflowOptions {
+export interface RunRuntimeCaps {
+  concurrency: number
+  agentCap: number
+  actionCap: number
+  timelineCap: number
+  itemCap: number
+  nestedCap: number
+}
+
+export interface RunWorkflowOptions extends Partial<RunRuntimeCaps> {
   runId?: string
   script: string
   args?: unknown
@@ -197,12 +195,6 @@ export interface RunWorkflowOptions {
   isSuspended?: () => boolean
   runtimeReadyGate?: Promise<void>
   onReattachHorizon?: () => void
-  concurrency?: number
-  agentCap?: number
-  actionCap?: number
-  timelineCap?: number
-  itemCap?: number
-  nestedCap?: number
   redact?: (text: string) => string
   onEvent?: (event: WorkflowRuntimeEvent) => void
   journal?: {
@@ -232,10 +224,7 @@ interface WorkerCallMetaBase {
   scopePrefix?: string
 }
 
-interface WorkerScopedPayloadBase extends WorkerCallMetaBase {
-  scopePath: string
-  scopeCallIndex: number
-}
+type WorkerScopedPayloadBase = WorkerCallMetaBase & JournalScope
 
 export interface WorkerAgentCallPayload extends WorkerScopedPayloadBase {
   workflowRootPath: string
@@ -257,9 +246,7 @@ export interface WorkerSleepCallPayload extends WorkerScopedPayloadBase {
   opts: unknown
 }
 
-export interface WorkerWorkflowCallPayload extends WorkerCallMetaBase {
-  scopePath?: string
-  scopeCallIndex?: number
+export interface WorkerWorkflowCallPayload extends WorkerCallMetaBase, Partial<JournalScope> {
   ref: WorkflowScriptRef
   args?: unknown
   opts?: unknown

@@ -175,22 +175,6 @@ export function formatContextTokens(count: number): string {
 
 const toneForPercent = (percent: number): ContextUsageTone => (percent > 90 ? 'high' : percent > 70 ? 'warn' : 'default')
 
-function buildTokenDisplay(
-  tokens: number, knownWindow: number | undefined, windowLabel: string | undefined,
-  opts: { prefix: string; isEstimatedFallback: boolean; allowTone: boolean },
-): ContextUsageDisplay {
-  const usedLabel = `${opts.prefix}${formatContextTokens(tokens)}`
-  if (knownWindow !== undefined && windowLabel !== undefined) {
-    const percent = (tokens / knownWindow) * 100
-    return {
-      text: `${opts.prefix}${percent.toFixed(1)}%/${windowLabel}`,
-      tone: opts.allowTone ? toneForPercent(percent) : 'default',
-      isCompacting: false, isEstimatedFallback: opts.isEstimatedFallback, percent, usedLabel, windowLabel,
-    }
-  }
-  return { text: usedLabel, tone: 'default', isCompacting: false, isEstimatedFallback: opts.isEstimatedFallback, usedLabel }
-}
-
 export function resolveContextUsageDisplay(
   usage: ConversationContextUsage | undefined, latest: ContextReceiptRecord | null, compactingText: string,
 ): ContextUsageDisplay | null {
@@ -199,15 +183,19 @@ export function resolveContextUsageDisplay(
   const withWindow = windowLabel !== undefined ? { windowLabel } : {}
   if (usage?.compacting === true) return { text: compactingText, tone: 'default', isCompacting: true, isEstimatedFallback: false, ...withWindow }
   if (usage?.tokens === null) return { text: windowLabel !== undefined ? `?/${windowLabel}` : '?', tone: 'default', isCompacting: false, isEstimatedFallback: false, ...withWindow }
-  if (usage !== undefined && typeof usage.tokens === 'number' && Number.isFinite(usage.tokens) && usage.tokens > 0) {
-    return buildTokenDisplay(usage.tokens, knownWindow, windowLabel, { prefix: '', isEstimatedFallback: false, allowTone: true })
+  const live = typeof usage?.tokens === 'number' && Number.isFinite(usage.tokens) && usage.tokens > 0 ? usage.tokens : undefined
+  const measured = live ?? latest?.measuredUsage?.promptTokens
+  const tokens = measured ?? latest?.totalEstimatedTokens
+  if (tokens === undefined) return null
+  const prefix = measured === undefined ? '~' : ''
+  const usedLabel = `${prefix}${formatContextTokens(tokens)}`
+  const display = { isCompacting: false, isEstimatedFallback: measured === undefined, usedLabel }
+  if (knownWindow === undefined) return { ...display, text: usedLabel, tone: 'default' }
+  const percent = (tokens / knownWindow) * 100
+  return {
+    ...display, percent, windowLabel, text: `${prefix}${percent.toFixed(1)}%/${windowLabel}`,
+    tone: measured === undefined ? 'default' : toneForPercent(percent),
   }
-  if (latest !== null) {
-    const isMeasured = latest.measuredUsage !== undefined
-    const tokens = isMeasured ? latest.measuredUsage!.promptTokens : latest.totalEstimatedTokens
-    return buildTokenDisplay(tokens, knownWindow, windowLabel, { prefix: isMeasured ? '' : '~', isEstimatedFallback: !isMeasured, allowTone: isMeasured })
-  }
-  return null
 }
 
 /** Allocate integer bucket percentages summing cleanly to 100 via largest remainder. */

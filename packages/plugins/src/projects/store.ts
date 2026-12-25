@@ -82,6 +82,12 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     directory.set({ revision: directory.get().revision + 1, groups, byConversation })
   }
 
+  // Publish the directory from the same synchronous snapshot as the membership and main selection.
+  function flushMemberships() {
+    rebuild()
+    return Promise.all([memberships.flush(), projects.flush()])
+  }
+
   function persist(project: Project, initial = false): void {
     if (!initial) project.updatedAt = Math.max(Date.now(), project.updatedAt + 1)
     projects.set(project.id, project)
@@ -198,8 +204,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     const record = { projectId, joinedAt: Date.now() }
     memberships.set(id, record)
     if (source) clearMain(source, id)
-    rebuild()
-    await Promise.all([memberships.flush(), projects.flush()])
+    await flushMemberships()
     return record
   }
 
@@ -209,15 +214,13 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     assertMovable([id])
     memberships.delete(id)
     clearMain(project, id)
-    rebuild()
-    await Promise.all([memberships.flush(), projects.flush()])
+    await flushMemberships()
   }
 
   // A crash between dropping the project and notifying subscribers must leave a retryable deletion.
   async function finishDelete(projectId: string): Promise<void> {
     for (const id of members(projectId)) memberships.delete(id)
-    rebuild()
-    await Promise.all([memberships.flush(), projects.flush()])
+    await flushMemberships()
     await ctx.host.emitEvent(PROJECT_DELETED_EVENT, { projectId }, { broadcast: false })
     projects.delete(projectId)
     await projects.flush()
@@ -326,8 +329,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
         const id = project.mainConversationId
         if (id !== undefined && membership(id)?.projectId !== project.id) clearMain(project, id)
       }
-      rebuild()
-      await Promise.all([memberships.flush(), projects.flush()])
+      await flushMemberships()
     }),
   })
   return store

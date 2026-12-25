@@ -20,7 +20,7 @@ import {
   createMemoryDoc,
   createTestTerminalManager, isHelmxErr, withManager,
   killTestTmuxServer,
-  makeFakeTmuxProvider,
+  makeFakeTmuxProvider, type FakeTmuxProviderOptions,
   makeNodeTmuxCapabilities,
   makeProbeStdout,
   makeTerminalSession,
@@ -45,6 +45,7 @@ import {
   isPassiveTerminalInput,
   mergePresetModelItems,
   parseAgyModelsOutput,
+  type TerminalActorOptions,
   type TerminalEnvExecResult,
   type TerminalExecResult,
   type TerminalPipeProvider,
@@ -141,34 +142,15 @@ function createFakeClock(initialNow = 10_000) {
   }
 }
 
-function makeTestActor(
-  provider: TerminalPipeProvider,
-  opts?: {
-    session?: Partial<TerminalSession>
-    capabilities?: Partial<NodeTmuxCapabilities>
-    preset?: (typeof BUILTIN_TERMINAL_PRESETS)[number]
-    launch?: { command?: string; args?: string[]; env?: Record<string, string> }
-    debounceMs?: number
-    pendingIdleMs?: number
-    sendGraceMs?: number
-    resizeDebounceMs?: number
-    bgProcessWatchIntervalMs?: number
-    timers?: { now: () => number }
-  },
-): TerminalActor {
-  const id = opts?.session?.id ?? 'term_test_1'
+function makeTestActor(provider: TerminalPipeProvider, opts: Partial<Pick<TerminalActorOptions,
+  'preset' | 'launch' | 'debounceMs' | 'pendingIdleMs' | 'sendGraceMs' | 'resizeDebounceMs' | 'bgProcessWatchIntervalMs' | 'timers'
+>> & { session?: Partial<TerminalSession>; capabilities?: Partial<NodeTmuxCapabilities> } = {}): TerminalActor {
+  const { session, capabilities, ...settings } = opts
+  const id = session?.id ?? 'term_test_1'
   return new TerminalActor({
-    session: makeTerminalSession({ id, tmuxSessionName: id, ownerId: 'aabbccddeeff', createdAt: Date.now(), ...opts?.session }),
-    preset: opts?.preset ?? BUILTIN_TERMINAL_PRESETS[0],
-    launch: opts?.launch,
-    capabilities: makeNodeTmuxCapabilities(opts?.capabilities),
-    provider,
-    debounceMs: opts?.debounceMs,
-    pendingIdleMs: opts?.pendingIdleMs,
-    sendGraceMs: opts?.sendGraceMs,
-    resizeDebounceMs: opts?.resizeDebounceMs,
-    bgProcessWatchIntervalMs: opts?.bgProcessWatchIntervalMs,
-    timers: opts?.timers,
+    session: makeTerminalSession({ id, tmuxSessionName: id, ownerId: 'aabbccddeeff', createdAt: Date.now(), ...session }),
+    preset: BUILTIN_TERMINAL_PRESETS[0], ...settings,
+    capabilities: makeNodeTmuxCapabilities(capabilities), provider,
     onStateChange: () => undefined,
     onClientCountChange: () => undefined,
   })
@@ -289,6 +271,15 @@ describe('builtin:terminal tmux-protocol byte framer & parser', () => {
     let overflowed = 0
     new ByteLineFramer(16).push(enc.encode('0123456789abcdef012345\n'), () => undefined, () => { overflowed += 1 })
     assert.equal(overflowed, 1)
+
+    const lines: string[] = []
+    const framer = new ByteLineFramer(3)
+    const accept = (line: Uint8Array) => lines.push(new TextDecoder().decode(line))
+    const prefix = enc.encode('ab')
+    framer.push(prefix, accept)
+    prefix.fill(0)
+    framer.push(enc.encode('c\nlong\nok\n'), accept, (bytes) => lines.push(`overflow:${bytes}`))
+    assert.deepEqual(lines, ['abc', 'overflow:4', 'ok'])
   })
 })
 
@@ -1206,36 +1197,35 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     const fgBySession = new Map<string, string>()
     const scrBySession = new Map<string, string>()
     const psOpts: Array<Parameters<TerminalPipeProvider['exec']>[3]> = []
+    const probeClaude: FakeTmuxProviderOptions['onExec'] = (_nid, cmd, args, opts) => {
+      if (cmd !== 'ps' || !args.includes('pid=,ppid=,args=')) return undefined
+      psOpts.push(opts)
+      return { exitCode: 0, stderr: '', stdout: '  4243  4242 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n' }
+    }
     const hot = makeFakeTmuxProvider({
       probeStdout: makeProbeStdout({ subscription: true, pauseAfter: false, sendKeysHex: true, bins: { opencode: true } }),
       paneMeta: (s) => tmuxPaneMetaLine({ width: 120, height: 32, fgCmd: fgBySession.get(s) ?? 'zsh', title: fgBySession.get(s) ?? 'zsh', panePid: 4242 }),
       captureBody: (_c, s) => scrBySession.get(s) ?? '$ ',
-      onExec(_nid, cmd, args, opts) {
-        if (cmd === 'ps' && args.includes('pid=,ppid=,args=')) {
-          psOpts.push(opts)
-          return { exitCode: 0, stderr: '', stdout: '  4243  4242 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n' }
-        }
-        return undefined
-      },
+      onExec: probeClaude,
     })
     await withManager(hot.provider, { ownerId: 'hot01', debounceMs: 0, pendingIdleMs: 0, sendGraceMs: 0 }, async ({ manager }) => {
       await manager.presetSave({ id: 'opencode', name: 'OpenCode', command: 'opencode', probeBinary: 'opencode', statusStrategy: 'agent-heuristic', blockedPatterns: ['Permission required'], workingPatterns: ['ctrl+c to interrupt'] })
+      const showScreen = async (item: TerminalSession, command: string, screen: string, expected: string) => {
+        const session = item.tmuxSessionName
+        fgBySession.set(session, command)
+        scrBySession.set(session, screen)
+        hot.pipesBySession.get(session)!.pushStdout(`%subscription-changed helmx_meta $0 @0 0 %0 : ${command}\t${command}\t0\t\t\n`)
+        await waitForCondition(() => manager.list().items.find((i) => i.id === item.id)?.agentSignal.kind === expected)
+      }
       const direct = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'opencode' })
-      fgBySession.set(direct.item.tmuxSessionName, 'opencode')
-      scrBySession.set(direct.item.tmuxSessionName, 'Processing...\nagents active (2)')
-      hot.pipesBySession.get(direct.item.tmuxSessionName)!.pushStdout('%subscription-changed helmx_meta $0 @0 0 %0 : opencode\topencode\t0\t\t\n')
-      await waitForCondition(() => manager.list().items.find((i) => i.id === direct.item.id)?.agentSignal.kind === 'idle_hint')
+      await showScreen(direct.item, 'opencode', 'Processing...\nagents active (2)', 'idle_hint')
 
       await manager.presetSave({ id: 'opencode', name: 'OpenCode', probeBinary: 'opencode', statusStrategy: 'agent-heuristic', blockedPatterns: ['Permission required'], workingPatterns: ['ctrl+c to interrupt', 'agents active'] })
       await waitForCondition(() => manager.list().items.find((i) => i.id === direct.item.id)?.agentSignal.kind === 'working')
 
       const sh = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })
-      fgBySession.set(sh.item.tmuxSessionName, 'opencode'); scrBySession.set(sh.item.tmuxSessionName, 'Running...\nagents active (1)')
-      hot.pipesBySession.get(sh.item.tmuxSessionName)!.pushStdout('%subscription-changed helmx_meta $0 @0 0 %0 : opencode\topencode\t0\t\t\n')
-      await waitForCondition(() => manager.list().items.find((i) => i.id === sh.item.id)?.agentSignal.kind === 'working')
-      fgBySession.set(sh.item.tmuxSessionName, 'zsh'); scrBySession.set(sh.item.tmuxSessionName, '$ ')
-      hot.pipesBySession.get(sh.item.tmuxSessionName)!.pushStdout('%subscription-changed helmx_meta $0 @0 0 %0 : zsh\tzsh\t0\t\t\n')
-      await waitForCondition(() => manager.list().items.find((i) => i.id === sh.item.id)?.agentSignal.kind === 'idle_hint')
+      await showScreen(sh.item, 'opencode', 'Running...\nagents active (1)', 'working')
+      await showScreen(sh.item, 'zsh', '$ ', 'idle_hint')
     })
 
     // Post-send startup grace + runtime-wrapped claude ps detection
@@ -1243,13 +1233,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     const grace = makeFakeTmuxProvider({
       paneMeta: () => tmuxPaneMetaLine({ width: 120, height: 32, fgCmd: fg2, title: 'title', panePid: 4242 }),
       captureBody: () => scr2,
-      onExec(_nid, cmd, args, opts) {
-        if (cmd === 'ps' && args.includes('pid=,ppid=,args=')) {
-          psOpts.push(opts)
-          return { exitCode: 0, stderr: '', stdout: '  4243  4242 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n' }
-        }
-        return undefined
-      },
+      onExec: probeClaude,
     })
     await withManager(grace.provider, { debounceMs: 10, pendingIdleMs: 50, sendGraceMs: 400 }, async ({ manager }) => {
       const sh = (await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })).item

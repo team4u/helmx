@@ -92,43 +92,31 @@ export function buildHydrationSnapshotPayload(input: HydrationSnapshotInput): st
   const safeRows = Math.max(1, Math.floor(Number.isFinite(input.rows) ? input.rows : 1))
   const safeY = Math.max(0, Math.min(safeRows - 1, Math.floor(Number.isFinite(input.cursorY) ? input.cursorY : 0)))
   const safeX = Math.max(0, Math.floor(Number.isFinite(input.cursorX) ? input.cursorX : 0))
-  let body = ''
-  if (input.alternateOn) {
-    body = input.lines.slice(0, safeRows).join('\r\n')
-  } else {
-    const historyCount = Math.max(0, input.lines.length - safeRows)
-    let history = input.lines.slice(0, historyCount)
-    const visible = input.lines.slice(historyCount)
-    let firstNonBlank = 0
-    while (firstNonBlank < history.length && stripAnsiAndControl(history[firstNonBlank]!, false).trim() === '') firstNonBlank += 1
-    history = history.slice(firstNonBlank)
-    let out: string[]
-    if (history.length === 0) {
-      let lastNonEmpty = -1
-      for (let i = visible.length - 1; i >= 0; i -= 1) {
-        if (stripAnsiAndControl(visible[i]!, false).trim() !== '') { lastNonEmpty = i; break }
-      }
-      if (lastNonEmpty === -1 && safeY === 0) out = []
-      else {
-        const keepEnd = Math.min(visible.length - 1, Math.max(lastNonEmpty, safeY))
-        out = keepEnd >= 0 ? visible.slice(0, keepEnd + 1) : []
-      }
-    } else {
-      const exactVisible = visible.slice(0, safeRows)
-      while (exactVisible.length < safeRows) exactVisible.push('')
-      out = [...history, ...exactVisible]
+  const nonBlank = (line: string) => stripAnsiAndControl(line, false).trim() !== ''
+  let lines = input.lines.slice(0, safeRows)
+  if (!input.alternateOn) {
+    // With scrollback, retain every visible row. Otherwise stop at the last content or cursor row.
+    const visibleStart = Math.max(0, input.lines.length - safeRows)
+    const first = input.lines.slice(0, visibleStart).findIndex(nonBlank)
+    if (first >= 0) lines = input.lines.slice(first)
+    else {
+      const visible = input.lines.slice(visibleStart)
+      const last = visible.findLastIndex(nonBlank)
+      lines = last < 0 && safeY === 0 ? [] : visible.slice(0, Math.max(last, safeY) + 1)
     }
-    body = out.join('\r\n')
   }
+  const body = lines.join('\r\n')
   return `${body}\x1b[0m${input.cursorVisible ? '\x1b[?25h' : '\x1b[?25l'}\x1b[${safeY + 1};${safeX + 1}H`
 }
 
 export function boundLinesToByteBudget(lines: readonly string[], maxBytes: number): string[] {
+  let start = lines.length
   let total = 0
-  for (const l of lines) total += utf8Encoder.encode(l).length + 2
-  if (total <= maxBytes || lines.length <= 1) return [...lines]
-  let start = 0
-  while (start < lines.length - 1 && total > maxBytes) { total -= utf8Encoder.encode(lines[start]!).length + 2; start += 1 }
+  while (start > 0) {
+    total += utf8Encoder.encode(lines[start - 1]!).length + 2
+    if (start < lines.length && total > maxBytes) break
+    start -= 1
+  }
   return lines.slice(start)
 }
 
@@ -180,12 +168,4 @@ export interface TerminalChannelClient {
 export interface TerminalDocStore<T> { get(): T; set(value: T): void; flush(): Promise<void> }
 
 export { TerminalActor, type TerminalActorOptions } from './actor-session.js'
-export {
-  TerminalManager,
-  type TerminalManagerOptions,
-  type CreateTerminalInput,
-  type DuplicateTerminalInput,
-  type ReadTerminalInput,
-  type SendTerminalInput,
-  type WaitTerminalInput,
-} from './actor-manager.js'
+export * from './actor-manager.js'

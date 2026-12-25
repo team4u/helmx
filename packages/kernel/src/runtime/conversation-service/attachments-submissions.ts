@@ -18,6 +18,7 @@ import {
   type ConversationSubmissionInfo,
   type ConversationWithdrawResponse,
   type GuardedMutationExpectation,
+  type HelmxHostCoreApi,
   type ReadArtifactOptions,
 } from '@helmx/protocol'
 import { BINARY_MIME, isTextMime } from '../../services/file-mime.js'
@@ -29,6 +30,7 @@ import {
   asConversationId,
   asSubmissionId,
   getSdkConversation,
+  requireSdkConversation,
   getSdkSubmission,
   isSdkInputSubmissionFor,
   isSdkTurnSubmissionFor,
@@ -191,14 +193,21 @@ export async function getConversationSubmission(
     throw new HelmxError('validation_error', 'requestId must be a non-empty string', 400)
   }
   requireConv(ctx.store, id)
-  if (!(await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT))) {
-    throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-  }
+  await requireSdkConversation(ctx.harness, id)
   const record = await ctx.harness.commit((tx) => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
   if (!record) return undefined
   return {
     id: record.id, requestId: record.requestId ?? requestId, status: record.status,
     ...(record.status === 'unanswered' && record.entry === undefined ? { unplaced: true as const } : {}),
+  }
+}
+
+function assertQueuedSubmissionId(id: number, submissionId: number): void {
+  if (!Number.isSafeInteger(submissionId) || submissionId <= 0) {
+    throw new HelmxError('validation_error', `submissionId must be a positive safe integer (received ${String(submissionId)})`, 400, {
+      conversationId: id,
+      submissionId,
+    })
   }
 }
 
@@ -211,16 +220,9 @@ export async function readQueuedInput(
   id: number,
   submissionId: number,
 ): Promise<ConversationQueuedInput | undefined> {
-  if (!Number.isSafeInteger(submissionId) || submissionId <= 0) {
-    throw new HelmxError('validation_error', `submissionId must be a positive safe integer (received ${String(submissionId)})`, 400, {
-      conversationId: id,
-      submissionId,
-    })
-  }
+  assertQueuedSubmissionId(id, submissionId)
   requireConv(ctx.store, id)
-  if (!(await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT))) {
-    throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-  }
+  await requireSdkConversation(ctx.harness, id)
   const sub = await getSdkSubmission(ctx.harness, submissionId, BACKGROUND_CONTEXT)
   const rec = sub ? await sub.status(BACKGROUND_CONTEXT) : undefined
   if (rec === undefined) {
@@ -317,12 +319,7 @@ async function requireOwnedQueuedSubmission(
   assertBeforeCommit?: () => void,
 ) {
   if (ctx.o.isClosed()) throw new HelmxError('runtime_closed', `kernel is closing; rejecting ${actionLabel}`, 503)
-  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
-    throw new HelmxError('validation_error', `submissionId must be a positive safe integer (received ${String(raw)})`, 400, {
-      conversationId: id,
-      submissionId: raw,
-    })
-  }
+  assertQueuedSubmissionId(id, raw)
   if (guard !== undefined) ctx.assertMutationGuard(id, guard)
   assertBeforeCommit?.()
   ctx.assertNotDeleting(id)
@@ -332,9 +329,7 @@ async function requireOwnedQueuedSubmission(
   if (rec === undefined || !isSdkInputSubmissionFor(rec, id, raw)) {
     throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
   }
-  ctx.assertNotDeleting(id)
-  if (guard !== undefined) ctx.assertMutationGuard(id, guard)
-  assertBeforeCommit?.()
+  ctx.checkGuards(id, guard, assertBeforeCommit)
 }
 
 export async function withdrawQueuedInput(
@@ -363,9 +358,7 @@ export async function withdrawQueuedInput(
     const inbox = await tx.doc(InboxDoc, asConversationId(id))
     const index = inbox.items.findIndex((item) => item.id === subId)
     const draft = withdrawnDraft(ctx, inbox.items[index]?.entry?.data)
-    ctx.assertNotDeleting(id)
-    if (guard !== undefined) ctx.assertMutationGuard(id, guard)
-    assertBeforeCommit?.()
+    ctx.checkGuards(id, guard, assertBeforeCommit)
     tx.settleSubmission(subId, { status: 'unanswered', reason: 'aborted' })
     if (index >= 0) inbox.items.splice(index, 1)
     return { response: { status: 'withdrawn', ...draft }, requestId: record.requestId }
@@ -403,9 +396,7 @@ export async function promoteQueuedInput(
         ...('entry' in record && typeof record.entry === 'number' ? { entryId: record.entry } : {}),
       }
     }
-    ctx.assertNotDeleting(id)
-    if (guard !== undefined) ctx.assertMutationGuard(id, guard)
-    assertBeforeCommit?.()
+    ctx.checkGuards(id, guard, assertBeforeCommit)
     const inbox = await tx.doc(InboxDoc, asConversationId(id))
     const item = inbox.items.find((entry) => entry.id === subId)
     if (item === undefined) return { status: 'already_placed' as const }
@@ -425,10 +416,19 @@ export async function promoteQueuedInput(
   return result
 }
 
-async function finishAbort(ctx: ConversationCtx, id: number, insideMutationGate: boolean): Promise<void> {
+async function abortLiveConversation(
+  ctx: ConversationCtx, id: number, insideMutationGate: boolean, assertBeforeAbort: () => void,
+): Promise<void> {
+  const conversation = await requireSdkConversation(ctx.harness, id)
+  if (ctx.isDeleting(id)) return
+  assertBeforeAbort()
+  const wasBusy = ctx.tracker.hasLiveWork(id)
+  await conversation.abort(BACKGROUND_CONTEXT)
   if (ctx.runtimeModelOverrides.get(id)?.resetOnRunEnd === true) {
     await resetRuntimeModelOnRunEnd(ctx, id, insideMutationGate ? { insideMutationGate: true } : undefined)
   }
+  if (wasBusy) ctx.tracker.settleAborted(id)
+  else ctx.tracker.clearQueuedTracking(id)
 }
 
 export async function abortConversation(
@@ -439,15 +439,7 @@ export async function abortConversation(
   const run = async (): Promise<void> => {
     if (ctx.isDeleting(id)) return
     opts?.assertBeforeCommit?.()
-    const conversation = await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-    if (ctx.isDeleting(id)) return
-    opts?.assertBeforeCommit?.()
-    const wasBusy = ctx.tracker.hasLiveWork(id)
-    await conversation.abort(BACKGROUND_CONTEXT)
-    await finishAbort(ctx, id, opts?.assertBeforeCommit !== undefined)
-    if (wasBusy) ctx.tracker.settleAborted(id)
-    else ctx.tracker.clearQueuedTracking(id)
+    return abortLiveConversation(ctx, id, opts?.assertBeforeCommit !== undefined, () => opts?.assertBeforeCommit?.())
   }
   if (ctx.isDeleting(id)) return
   return opts?.assertBeforeCommit !== undefined ? ctx.withMutationGate(id, run) : run()
@@ -476,15 +468,7 @@ export async function abortConversationGuarded(
         return
       }
     }
-    const conversation = await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-    if (ctx.isDeleting(id)) return
-    ctx.assertMutationGuard(id, guard)
-    const wasBusy = ctx.tracker.hasLiveWork(id)
-    await conversation.abort(BACKGROUND_CONTEXT)
-    await finishAbort(ctx, id, true)
-    if (wasBusy) ctx.tracker.settleAborted(id)
-    else ctx.tracker.clearQueuedTracking(id)
+    return abortLiveConversation(ctx, id, true, () => ctx.assertMutationGuard(id, guard))
   })
 }
 
@@ -494,14 +478,7 @@ export async function abortConversationGuarded(
 
 export async function completeConversationText(
   ctx: ConversationCtx,
-  input: {
-    conversationId?: number
-    model?: string
-    systemPrompt: string
-    text: string
-    maxTokens?: number
-    signal?: AbortSignal
-  },
+  input: Parameters<HelmxHostCoreApi['completeText']>[0],
 ): Promise<string> {
   input.signal?.throwIfAborted()
   const explicitModel = input.model?.trim()

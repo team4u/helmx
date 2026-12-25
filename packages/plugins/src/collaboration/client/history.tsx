@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, useConversation, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
-import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
+import { deliveryLabel, reportSummary, useConversationLink, usePeerSummary, useText } from './model.ts'
 
 type HistoryProps = {
   targetConversationId: number; scope: DraftScope; directoryDoc: string; revision: string; jump: (target: string) => void; saved: () => void
@@ -37,7 +37,7 @@ function RequestRow({ task, outgoing, jump, close, pending, inScope }: {
 }) {
   const t = useText()
   const peer = outgoing ? task.targetConversationId : task.sourceConversationId
-  const { summary } = useConversation(peer, { includeDetail: false, includeLive: false })
+  const summary = usePeerSummary(peer)
   const available = inScope && summary?.id === peer && summary.parentConversationId === undefined
   const labels = {
     preparing: t('Preparing', '准备中'), sending: t('Sending', '投递中'), failed: t('Failed', '投递失败'),

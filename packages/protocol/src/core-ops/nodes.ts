@@ -22,26 +22,24 @@ export const NODE_CORE_OPERATIONS = [
   defineCoreOp('nodes.list', {
     description: 'List registered compute nodes, online status, platform, and health metrics',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['nodes', 'list'] },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('nodes.endpoints', {
     description: 'List Hub listener summary and reachable node enrollment endpoints',
-    cli: { command: ['nodes', 'endpoints'] },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.dirs', {
     description: 'List immediate subdirectories (and optionally regular files) of a directory on a compute node (defaults to node home directory when path is omitted)',
     inputSchema: s.object({ id: CORE_NODE_ID_SCHEMA, path: s.optional(s.string({ minLength: 1, maxLength: 4096 })), includeFiles: s.optional(s.boolean()) }),
     http: NODE_PATH,
-    cli: { command: ['nodes', 'dirs'], positional: NODE_POS },
+    cli: { positional: NODE_POS },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.issue', {
     description: 'Issue a one-time node access token and enrollment command guide',
     inputSchema: REQUEST_SCHEMAS.nodeIssue,
     http: { status: 201, responseHeaders: { 'cache-control': 'no-store' }, redactResponse: false },
-    cli: { command: ['nodes', 'issue'], positional: reqPos('nodeId', 'nodeId'), flagAliases: { hubUrl: 'hub' } },
+    cli: { positional: reqPos('nodeId', 'nodeId'), flagAliases: { hubUrl: 'hub' } },
     action: false,
   }),
   defineCoreOp('nodes.remove', {
@@ -49,7 +47,7 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: CORE_NODE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: NODE_PATH,
-    cli: { command: ['nodes', 'remove'], positional: NODE_POS },
+    cli: { positional: NODE_POS },
   }),
   defineCoreOp('nodes.upgrade_check', {
     description: 'Check available @helmx/node updates for a remote node (defaults to current conversation node when omitted)',
@@ -62,7 +60,7 @@ export const NODE_CORE_OPERATIONS = [
     description: 'Execute a self-upgrade on a registered online remote node',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.nodeUpgrade, CORE_NODE_ID_SCHEMA),
     http: NODE_PATH,
-    cli: { command: ['nodes', 'upgrade'], flagAliases: { targetVersion: 'version', registryUrl: 'registry' }, timeoutMs: 0, sharedCommand: true },
+    cli: { flagAliases: { targetVersion: 'version', registryUrl: 'registry' }, timeoutMs: 0, sharedCommand: true },
   }),
   defineCoreOp('nodes.auto_upgrade_retry', {
     description: 'Retry Hub-managed automatic version-follow upgrade immediately for an online remote node',
@@ -73,14 +71,13 @@ export const NODE_CORE_OPERATIONS = [
   defineCoreOp('nodes.forwards', {
     description: 'List active TCP port-forwarding sessions',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['nodes', 'forwards'] },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.forward_inspect', {
     description: 'Inspect a single active TCP port-forwarding session by forwardId',
     inputSchema: CORE_FORWARD_ID_INPUT_SCHEMA,
     http: FWD_PATH,
-    cli: { command: ['nodes', 'forward-inspect'], positional: FWD_POS },
+    cli: { positional: FWD_POS },
     action: { idempotent: true },
   }),
   defineCoreOp('nodes.forward_stop', {
@@ -88,7 +85,7 @@ export const NODE_CORE_OPERATIONS = [
     inputSchema: CORE_FORWARD_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: FWD_PATH,
-    cli: { command: ['nodes', 'forward-stop'], positional: FWD_POS },
+    cli: { positional: FWD_POS },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

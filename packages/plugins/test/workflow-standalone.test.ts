@@ -3,7 +3,7 @@
  * 0-agent 执行、懒创建载体会话、runs-signal 语义色与 activityItems/mark_read、
  * 互斥/校验、重放恢复、多维筛选与 meta.inputSchema + default 规则。
  */
-import { test, beforeEach, afterEach } from 'vitest'
+import { test, beforeEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -12,8 +12,8 @@ import {
   type AgentSpawnRequest, type ConversationInit, type ConversationSummary,
   type EnvExecRequest, type EnvExecResponse, type Profile,
 } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
+import type { PluginHost } from '@helmx/kernel'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import {
   WORKFLOW_RUNS_SIGNAL_DOC,
   type WorkflowRunSummary, type WorkflowRunsSignalDocState,
@@ -21,8 +21,7 @@ import {
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { extractMeta, runWorkflow, type WorkflowHost } from '../src/workflow/dsl/index.js'
 import {
-  MemoryDocStore, MemoryKvStore, MemorySessionDocStore,
-  assertRejectsCode, cleanupDir, deferred, makeConversationSummary, makeTempDir, waitFor,
+  assertRejectsCode, deferred, makeConversationSummary, waitFor,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
@@ -89,23 +88,15 @@ class StandaloneFakeBackend extends WorkflowPluginBackendStub {
   dispatchHostEvent(type: string, payload: unknown): void { this.emit(type, payload) }
 }
 
-let dataDir: string
+let fixture: ReturnType<typeof workflowPluginFixture>
 let backend: StandaloneFakeBackend
-let docs: MemoryDocStore
-let kv: MemoryKvStore
-let sessionDocs: MemorySessionDocStore
-
-beforeEach(async () => {
-  dataDir = await makeTempDir('helmx-wf-standalone-')
+beforeEach((t) => {
   backend = new StandaloneFakeBackend()
-  docs = new MemoryDocStore()
-  kv = new MemoryKvStore()
-  sessionDocs = new MemorySessionDocStore()
+  fixture = workflowPluginFixture(t, 'helmx-wf-standalone-', backend)
 })
-afterEach(async () => { await cleanupDir(dataDir) })
 
 async function withStartedHost<T>(fn: (host: PluginHost) => Promise<T>): Promise<T> {
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, kv, docs, sessionDocs })
+  const host = fixture.makeHost()
   await host.register(createWorkflowPlugin())
   await host.start()
   try { return await fn(host) } finally { await host.dispose() }
@@ -147,15 +138,15 @@ test('纯 env.exec 独立运行创建 0 个会话，继承 nodeId/cwd，并按 r
   assert.equal(backend.execRequests.length, 1)
   assert.deepEqual([backend.execRequests[0]!.nodeId, backend.execRequests[0]!.cwd, backend.execRequests[0]!.conversationId], ['gpu-1', '/srv/project', undefined])
 
-  const runsDir = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs')
+  const runsDir = join(fixture.dataDir, 'plugins', 'builtin%3Aworkflow', 'runs')
   assert.equal(existsSync(join(runsDir, `${run.id}.detail.json`)), true)
   assert.equal(existsSync(join(runsDir, `${run.id}.jsonl`)), true)
   assert.equal((JSON.parse(readFileSync(join(runsDir, `${run.id}.detail.json`), 'utf8')) as { id: string }).id, run.id)
-  assert.equal(sessionDocs.get('builtin:workflow', 'runs', 1), undefined)
+  assert.equal(fixture.sessionDocs.get('builtin:workflow', 'runs', 1), undefined)
 
   const signal = readSignal(host)
   assert.ok(signal.rev >= 1 && signal.runningCount === 0 && signal.standaloneRunningCount === 0 && signal.tone === 'neutral')
-  assert.equal(docs.writes.includes(`builtin:workflow:${WORKFLOW_RUNS_SIGNAL_DOC}`), false)
+  assert.equal(fixture.docs.writes.includes(`builtin:workflow:${WORKFLOW_RUNS_SIGNAL_DOC}`), false)
 }))
 
 test('并行 agent() 懒创建唯一 ownedBy:helmx 载体会话，并驱动 runs-signal 语义色 accent ↔ warn → neutral', () => withStartedHost(async (host) => {
@@ -209,7 +200,7 @@ test('并行 agent() 懒创建唯一 ownedBy:helmx 载体会话，并驱动 runs
     assert.equal(done.conversationId, undefined)
     assert.equal(done.carrierConversationId, carrierId)
     assert.deepEqual(done.result, ['done:task-a', 'done:task-b'])
-    assert.equal(sessionDocs.get('builtin:workflow', 'runs', 1), undefined)
+    assert.equal(fixture.sessionDocs.get('builtin:workflow', 'runs', 1), undefined)
   } finally {
     gate.resolve()
   }
@@ -281,7 +272,7 @@ test('standalone 重放、重启恢复（0-agent）、runs 多维筛选/分页�
   })
 
   // q 关键词筛选 + offset/limit/hasMore 分页
-  kv.clearNamespace('builtin:workflow', 'runs')
+  fixture.kv.clearNamespace('builtin:workflow', 'runs')
   await withStartedHost(async (host3) => {
     for (const [name, label] of [['alpha-deploy', 'deploy canary'], ['beta-audit', 'security audit'], ['gamma-deploy', 'deploy prod']] as const) {
       await wf(host3, 'run', { script: `${META(name)}return 'ok'`, label, wait: true })
@@ -339,7 +330,7 @@ test('meta.inputSchema 与 default：入口与嵌套校验、默认 {} 与递归
 
   const second = await wf<{ run: WorkflowRunSummary }>(host, 'run', { name: 'defaults-wf', args: { webhook: { url: 'https://example.com/hook' } }, wait: true })
   assert.deepEqual(second.run.result, { mode: 'fast', tags: ['alpha', 'mutated'], hasWebhook: true, webhook: { url: 'https://example.com/hook', timeoutMs: 5000 }, preset: { retries: 3 } })
-  const detail = JSON.parse(readFileSync(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${second.run.id}.detail.json`), 'utf8')) as { args?: unknown }
+  const detail = JSON.parse(readFileSync(join(fixture.dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${second.run.id}.detail.json`), 'utf8')) as { args?: unknown }
   assert.deepEqual(detail.args, { mode: 'fast', tags: ['alpha'], webhook: { url: 'https://example.com/hook', timeoutMs: 5000 }, preset: { retries: 3 } })
   assert.deepEqual((await wf<{ run: WorkflowRunSummary }>(host, 'run', { script: `${META('defaults-caller')}return await workflow("defaults-wf")`, wait: true })).run.result, expectedNoHook)
 

@@ -253,17 +253,9 @@ export interface ConversationInputResult {
 
 export type ConversationSubmissionResult = ConversationInputAdmission | ConversationInputResult
 
-export interface QueuedConversationInput {
-  id: string
+export interface QueuedConversationInput extends Omit<ConversationInput, 'whenBusy' | 'whenPendingAsk'> {
   submissionId: number
-  text: string
   mode: 'steer' | 'followUp'
-  origin: InputOrigin
-  createdAt: number
-  attachments?: ConversationAttachmentRef[]
-  references?: ContextReference[]
-  channel?: ConversationInputChannel
-  meta?: Record<string, unknown>
   /** 仅实时预览携带：整条输入超过传输预算，`text` 已裁剪且部分字段被省略；完整内容经 `conversations.queued_input` 按 `submissionId` 读取。 */
   truncated?: true
 }

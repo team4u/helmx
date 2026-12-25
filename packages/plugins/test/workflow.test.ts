@@ -10,21 +10,24 @@ import { makeFakeWorkflowHost as makeFakeHost, makeWorkflowServiceHost, readRunD
 import {
   JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, canRunWithoutArgs, extractMeta,
   inactiveWorkflowArgumentPaths, mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
-  type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry,
+  type JournalWriteInput, type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "test" }\n`
 const jEntry = (seq: number, rest: JournalWriteInput): WorkflowJournalEntry => ({ v: 1, seq, ...rest }) as WorkflowJournalEntry
 
-function makeCountingActionHost(opts?: ((id: string, input: unknown) => unknown) | { handler?: (id: string, input: unknown) => unknown; prepareAction?: WorkflowHost['prepareAction'] }) {
-  let count = 0
-  const cfg = typeof opts === 'function' ? { handler: opts } : (opts ?? {})
-  const host = makeFakeHost({
-    actionHandler: (id, input) => { count++; return cfg.handler ? cfg.handler(id, input) : { n: count } },
-    ...(cfg.prepareAction ? { prepareAction: cfg.prepareAction } : {}),
-  })
-  return { host, getCount: () => count }
+function makeCountingActionHost() {
+  const host = makeFakeHost({ actionHandler: () => ({ n: host.actionCalls }) })
+  return host
+}
+
+function actionEntries(index: number, key: string, outcome: { result: unknown } | { error: string }, idempotent = false) {
+  const base = { index, key, scopePath: 'root', scopeCallIndex: index, ...(idempotent ? { idempotent: true as const } : {}) }
+  return [
+    jEntry(2 * index, { ...base, type: 'action_started' }),
+    jEntry(2 * index + 1, { ...base, type: 'action', ok: 'result' in outcome, ...outcome }),
+  ]
 }
 
 let journalRoot = '', journalSeq = 0
@@ -285,11 +288,9 @@ describe('workflow agent schema, gate & replay', { concurrent: true }, () => {
     assert.equal(entries.length, 2)
 
     const runWithSpawns = async (script: string, jEntries: WorkflowJournalEntry[], agentResult?: () => string) => {
-      let spawns = 0
-      const h = makeFakeHost(agentResult ? { agentResult } : {}), real = h.spawnAgent.bind(h)
-      h.spawnAgent = async (req) => { spawns++; return real(req) }
-      const res = await runWorkflow({ script, host: h, journal: { entries: jEntries, append: () => {} } })
-      return { res, spawns }
+      const host = makeFakeHost({ agentResult })
+      const res = await runWorkflow({ script, host, journal: { entries: jEntries, append: () => {} } })
+      return { res, spawns: host.calls.filter((call) => call.startsWith('agent:')).length }
     }
 
     const hit = await runWithSpawns(`${META('j1')}return [await agent("one"), await agent("two")]`, [...entries])
@@ -318,54 +319,47 @@ describe('workflow agent schema, gate & replay', { concurrent: true }, () => {
 describe('workflow action primitive', { concurrent: true }, () => {
   it('replays completed actions, distinguishes idempotent vs non-idempotent mismatch, and guards suffixes', async () => {
     // 1) side-effect replay
-    const { host: h1, getCount: c1 } = makeCountingActionHost()
+    const h1 = makeCountingActionHost()
     const appends: JournalWriteInput[] = []
     const r1 = await runWorkflow({ script: `${META('a1')}return await action("p.echo", { x: 1 })`, host: h1, journal: { append: (e) => { appends.push(e) } } })
-    assert.deepEqual([r1.status, c1()], ['completed', 1])
+    assert.deepEqual([r1.status, h1.actionCalls], ['completed', 1])
     const r2 = await runWorkflow({ script: `${META('a1')}return await action("p.echo", { x: 1 })`, host: h1, journal: { entries: appends.map((e, i) => jEntry(i, e)), append: () => {} } })
-    assert.deepEqual([r2.status, c1(), r2.value], ['completed', 1, { n: 1 }])
+    assert.deepEqual([r2.status, h1.actionCalls, r2.value], ['completed', 1, { n: 1 }])
 
     // 2) changed input: idempotent runs live, non-idempotent fails uncertain
     const kEcho = actionJournalKey('p.echo', { x: 1 })
-    const idemHost = makeCountingActionHost()
-    const idemRes = await runWorkflow({
-      script: `${META('a2')}return await action("p.echo", { x: 999 }, { idempotent: true })`, host: idemHost.host,
-      journal: { entries: [jEntry(0, { type: 'action_started', index: 0, key: kEcho, scopePath: 'root', scopeCallIndex: 0, idempotent: true }), jEntry(1, { type: 'action', index: 0, key: kEcho, scopePath: 'root', scopeCallIndex: 0, ok: true, result: { n: 1 }, idempotent: true })], append: () => {} },
-    })
-    assert.deepEqual([idemRes.status, idemHost.getCount(), idemRes.value], ['completed', 1, { n: 1 }])
-
-    const nonIdemHost = makeCountingActionHost()
-    const nonIdemRes = await runWorkflow({
-      script: `${META('a2-ni')}return await action("p.echo", { x: 999 })`, host: nonIdemHost.host,
-      journal: { entries: [jEntry(0, { type: 'action_started', index: 0, key: kEcho, scopePath: 'root', scopeCallIndex: 0 }), jEntry(1, { type: 'action', index: 0, key: kEcho, scopePath: 'root', scopeCallIndex: 0, ok: true, result: { n: 1 } })], append: () => {} },
-    })
-    assert.ok(nonIdemRes.status === 'failed' && nonIdemHost.getCount() === 0 && /workflow_action_uncertain/.test(nonIdemRes.error ?? ''))
+    for (const idempotent of [true, false]) {
+      const host = makeCountingActionHost()
+      const res = await runWorkflow({
+        script: `${META('a2')}return await action("p.echo", { x: 999 }${idempotent ? ', { idempotent: true }' : ''})`, host,
+        journal: { entries: actionEntries(0, kEcho, { result: { n: 1 } }, idempotent), append: () => {} },
+      })
+      if (idempotent) assert.deepEqual([res.status, host.actionCalls, res.value], ['completed', 1, { n: 1 }])
+      else assert.ok(res.status === 'failed' && host.actionCalls === 0 && /workflow_action_uncertain/.test(res.error ?? ''))
+    }
 
     // 3) failed idempotent + non-idempotent suffix rejected; all-idempotent suffix retries live
-    const k0 = actionJournalKey('p.idem', {}), k1 = actionJournalKey('p.non_idem', {})
-    const blockHost = makeCountingActionHost()
+    const blockHost = makeFakeHost()
     const blocked = await runWorkflow({
-      script: `${META('s-blk')}return [await action("p.idem", {}, { idempotent: true }), await action("p.non_idem", {})]`, host: blockHost.host,
+      script: `${META('s-blk')}return [await action("p.idem", {}, { idempotent: true }), await action("p.non_idem", {})]`, host: blockHost,
       journal: { entries: [
-        jEntry(0, { type: 'action_started', index: 0, key: k0, scopePath: 'root', scopeCallIndex: 0, idempotent: true }),
-        jEntry(1, { type: 'action', index: 0, key: k0, scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'temp', idempotent: true }),
-        jEntry(2, { type: 'action_started', index: 1, key: k1, scopePath: 'root', scopeCallIndex: 1 }),
-        jEntry(3, { type: 'action', index: 1, key: k1, scopePath: 'root', scopeCallIndex: 1, ok: true, result: { sent: true } }),
+        ...actionEntries(0, actionJournalKey('p.idem', {}), { error: 'temp' }, true),
+        ...actionEntries(1, actionJournalKey('p.non_idem', {}), { result: { sent: true } }),
       ], append: () => {} },
     })
-    assert.ok(blocked.status === 'failed' && blockHost.getCount() === 0 && /workflow_action_uncertain/.test(blocked.error ?? ''))
+    assert.ok(blocked.status === 'failed' && blockHost.actionCalls === 0 && /workflow_action_uncertain/.test(blocked.error ?? ''))
 
     // 4) fatal replay conflict cannot be caught or bypassed
     for (const body of ['try { await action("p.read", {}) } catch {} return await action("p.write", {})', 'return await parallel([() => action("p.read", {}), () => action("p.write", {})])']) {
-      const ch = makeCountingActionHost()
+      const ch = makeFakeHost()
       const r = await runWorkflow({
-        script: META('fatal-guard') + body, host: ch.host,
+        script: META('fatal-guard') + body, host: ch,
         journal: { entries: [
           jEntry(0, { type: 'action', index: 0, key: actionJournalKey('p.read', {}), scopePath: 'root', scopeCallIndex: 0, ok: false, idempotent: true }),
           jEntry(1, { type: 'action', index: 1, key: actionJournalKey('p.write', {}), scopePath: 'root', scopeCallIndex: 1, ok: true, result: {} }),
         ], append: () => {} },
       })
-      assert.ok(r.status === 'failed' && /workflow_action_uncertain/.test(r.error ?? '') && ch.getCount() === 0)
+      assert.ok(r.status === 'failed' && /workflow_action_uncertain/.test(r.error ?? '') && ch.actionCalls === 0)
     }
 
     // 5) all-idempotent suffix retries live
@@ -374,10 +368,8 @@ describe('workflow action primitive', { concurrent: true }, () => {
       script: `${META('all-idem')}return [await action("p.i0", {}, { idempotent: true }), await action("p.i1", {}, { idempotent: true })]`,
       host: makeFakeHost({ actionHandler: (id) => { calls.push(id); return { id } } }),
       journal: { entries: [
-        jEntry(0, { type: 'action_started', index: 0, key: actionJournalKey('p.i0', {}), scopePath: 'root', scopeCallIndex: 0, idempotent: true }),
-        jEntry(1, { type: 'action', index: 0, key: actionJournalKey('p.i0', {}), scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'retry', idempotent: true }),
-        jEntry(2, { type: 'action_started', index: 1, key: actionJournalKey('p.i1', {}), scopePath: 'root', scopeCallIndex: 1, idempotent: true }),
-        jEntry(3, { type: 'action', index: 1, key: actionJournalKey('p.i1', {}), scopePath: 'root', scopeCallIndex: 1, ok: true, result: { id: 'p.i1' }, idempotent: true }),
+        ...actionEntries(0, actionJournalKey('p.i0', {}), { error: 'retry' }, true),
+        ...actionEntries(1, actionJournalKey('p.i1', {}), { result: { id: 'p.i1' } }, true),
       ], append: () => {} },
     })
     assert.deepEqual([allIdem.status, calls, allIdem.value], ['completed', ['p.i0', 'p.i1'], [{ id: 'p.i0' }, { id: 'p.i1' }]])
@@ -385,7 +377,7 @@ describe('workflow action primitive', { concurrent: true }, () => {
 
   it('action journal write failures (started, terminal, replay bookkeeping) are fatal; agent write failures surface in journalIoErrors', async () => {
     const sFail = await runWorkflow({
-      script: `${META('a3')}return await action("p.echo", { x: 1 })`, host: makeCountingActionHost().host,
+      script: `${META('a3')}return await action("p.echo", { x: 1 })`, host: makeFakeHost(),
       journal: { append: async (e) => { if (e.type === 'action_started') throw new Error('disk full') } },
     })
     assert.ok(sFail.status === 'failed' && sFail.error!.includes('workflow_action_uncertain'))
@@ -393,21 +385,21 @@ describe('workflow action primitive', { concurrent: true }, () => {
     const termHost = makeCountingActionHost()
     let started = false
     const tFail = await runWorkflow({
-      script: `${META('a4')}return await action("p.echo", { x: 1 })`, host: termHost.host,
+      script: `${META('a4')}return await action("p.echo", { x: 1 })`, host: termHost,
       journal: { append: async (e) => { if (e.type === 'action_started') { started = true; return } if (e.type === 'action' && started) throw new Error('disk full') } },
     })
-    assert.ok(tFail.status === 'failed' && tFail.error!.includes('workflow_action_uncertain') && tFail.error!.includes('side effect may have happened') && termHost.getCount() === 1)
+    assert.ok(tFail.status === 'failed' && tFail.error!.includes('workflow_action_uncertain') && tFail.error!.includes('side effect may have happened') && termHost.actionCalls === 1)
 
     const repHost = makeCountingActionHost(), k = actionJournalKey('p.echo', { x: 1 })
     const rFail = await runWorkflow({
-      script: `${META('a-rep')}return await action("p.echo", { x: 1 })`, host: repHost.host,
+      script: `${META('a-rep')}return await action("p.echo", { x: 1 })`, host: repHost,
       journal: {
-        entries: [jEntry(0, { type: 'action_started', index: 0, key: k, scopePath: 'root', scopeCallIndex: 0 }), jEntry(1, { type: 'action', index: 0, key: k, scopePath: 'root', scopeCallIndex: 0, ok: true, result: { n: 1 } })],
+        entries: actionEntries(0, k, { result: { n: 1 } }),
         append: async () => { throw new Error('disk full') },
       },
     })
     const repNode = rFail.nodes.find((n) => n.kind === 'action')
-    assert.ok(rFail.status === 'failed' && rFail.error!.includes('replay bookkeeping failed') && repHost.getCount() === 0 && repNode?.status === 'failed' && (repNode.error ?? '').includes('replay bookkeeping failed'))
+    assert.ok(rFail.status === 'failed' && rFail.error!.includes('replay bookkeeping failed') && repHost.actionCalls === 0 && repNode?.status === 'failed' && (repNode.error ?? '').includes('replay bookkeeping failed'))
 
     const agErr = await runWorkflow({
       script: `${META('j-ag-io')}return await agent("one")`, host: makeFakeHost(),
@@ -421,8 +413,8 @@ describe('workflow action primitive', { concurrent: true }, () => {
   it('action input/error/withMeta/parallel, shared index+semaphore, abort queue, preflight & opts validation', async () => {
     // undefined input -> {}
     const undef = makeCountingActionHost()
-    const rUndef = await runWorkflow({ script: `${META('a5')}return typeof (await action("p.echo", undefined))`, host: undef.host })
-    assert.deepEqual([rUndef.status, undef.getCount()], ['completed', 1])
+    const rUndef = await runWorkflow({ script: `${META('a5')}return typeof (await action("p.echo", undefined))`, host: undef })
+    assert.deepEqual([rUndef.status, undef.actionCalls], ['completed', 1])
 
     // failure: direct throws, withMeta structured, parallel absorbs
     const failHost = makeFakeHost({ actionHandler: () => { throw new Error('boom') } })
@@ -457,9 +449,9 @@ describe('workflow action primitive', { concurrent: true }, () => {
     // prepareAction pre-flight rejection
     let prepCalls = 0
     const prepAppends: JournalWriteInput[] = []
-    const prepHost = makeCountingActionHost({ prepareAction: (id) => { prepCalls++; throw new Error(`Pre-flight rejection for ${id}`) } })
-    const prepRes = await runWorkflow({ script: `${META('prep')}return await action("p.bad", { x: 1 })`, host: prepHost.host, journal: { append: (e) => { prepAppends.push(e) } } })
-    assert.ok(prepRes.status === 'failed' && prepHost.getCount() === 0 && prepCalls === 1 && /Pre-flight rejection for p\.bad/.test(prepRes.error ?? ''))
+    const prepHost = makeFakeHost({ prepareAction: (id) => { prepCalls++; throw new Error(`Pre-flight rejection for ${id}`) } })
+    const prepRes = await runWorkflow({ script: `${META('prep')}return await action("p.bad", { x: 1 })`, host: prepHost, journal: { append: (e) => { prepAppends.push(e) } } })
+    assert.ok(prepRes.status === 'failed' && prepHost.actionCalls === 0 && prepCalls === 1 && /Pre-flight rejection for p\.bad/.test(prepRes.error ?? ''))
     assert.equal(prepAppends.some((e) => e.type === 'action_started'), false)
     assert.deepEqual([prepAppends.length, prepAppends[0]?.type, (prepAppends[0] as { ok?: boolean }).ok, (prepAppends[0] as { idempotent?: boolean }).idempotent], [1, 'action', false, true])
     const pPath = tmpJournalPath('prep-fail.jsonl'), pw = new JournalWriter(pPath)
@@ -468,22 +460,17 @@ describe('workflow action primitive', { concurrent: true }, () => {
     assert.deepEqual([readJournal(pPath).actionUncertain, readJournal(pPath).failedActions], [false, 0])
 
     // opts validation & idempotent replay semantics
-    const optHost = makeCountingActionHost({ prepareAction: async (actionId) => ({ pluginId: 'p', actionId, idempotent: true }) })
-    const optAppends: JournalWriteInput[] = []
-    const optOk = await runWorkflow({
-      script: `${META('opts')}phase("init-phase")\nreturn await action("p.echo", { k: "v" }, { label: "custom-label", phase: "override-phase", idempotent: true })`,
-      host: optHost.host, journal: { append: (e) => { optAppends.push(e) } },
-    })
+    const optHost = makeFakeHost({ prepareAction: async (actionId) => ({ pluginId: 'p', actionId, idempotent: true }) })
+    const optsScript = `${META('opts')}phase("init-phase")\nreturn await action("p.echo", { k: "v" }, { label: "custom-label", phase: "override-phase", idempotent: true })`
+    const optEntries: WorkflowJournalEntry[] = []
+    const optOk = await runWorkflow({ script: optsScript, host: optHost, journal: { append: (e) => { optEntries.push(jEntry(optEntries.length, e)) } } })
     assert.deepEqual([optOk.status, optOk.nodes.find((n) => n.kind === 'action')?.label, optOk.nodes.find((n) => n.kind === 'action')?.phaseTitle], ['completed', 'custom-label', 'override-phase'])
-    const optReplay = await runWorkflow({
-      script: `${META('opts')}phase("init-phase")\nreturn await action("p.echo", { k: "v" }, { label: "custom-label", phase: "override-phase", idempotent: true })`,
-      host: optHost.host, journal: { entries: optAppends.map((e, i) => jEntry(i, e)), append: () => {} },
-    })
-    assert.deepEqual([optReplay.status, optHost.getCount(), optReplay.replayedCount], ['completed', 1, 1])
+    const optReplay = await runWorkflow({ script: optsScript, host: optHost, journal: { entries: optEntries, append: () => {} } })
+    assert.deepEqual([optReplay.status, optHost.actionCalls, optReplay.replayedCount], ['completed', 1, 1])
 
-    const badKey = await runWorkflow({ script: `${META('bk')}await action("p.echo", {}, { unknownKey: true })\nreturn 1`, host: optHost.host })
+    const badKey = await runWorkflow({ script: `${META('bk')}await action("p.echo", {}, { unknownKey: true })\nreturn 1`, host: optHost })
     assert.ok(badKey.status === 'failed' && /action\(\) unknown option 'unknownKey'/.test(badKey.error ?? ''))
-    const badIdem = await runWorkflow({ script: `${META('bi')}await action("p.echo", {}, { idempotent: "true" })\nreturn 1`, host: optHost.host })
+    const badIdem = await runWorkflow({ script: `${META('bi')}await action("p.echo", {}, { idempotent: "true" })\nreturn 1`, host: optHost })
     assert.ok(badIdem.status === 'failed' && /action\(\) opts\.idempotent must be a boolean/.test(badIdem.error ?? ''))
   })
 })

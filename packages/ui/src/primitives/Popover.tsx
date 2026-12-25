@@ -1,10 +1,8 @@
 import * as React from 'react'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { HelmxIcon } from '../icons.js'
-import { useOverlayChildStyle } from './primitive-helpers.js'
+import { usePopperProps } from './primitive-helpers.js'
 import { useFloatingPortalContainer } from './floating-portal-container.js'
-import { useWindowCollisionPadding } from './window-viewport.js'
-import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 
@@ -30,20 +28,9 @@ export interface PopoverContentProps extends React.ComponentPropsWithoutRef<type
 }
 
 export const PopoverContent = React.forwardRef<React.ComponentRef<typeof PopoverPrimitive.Content>, PopoverContentProps>(
-  ({ className = '', align = 'center', sideOffset = 6, portalled = false, children, style, collisionPadding, ...props }, ref) => {
+  ({ align = 'center', sideOffset = 6, portalled = false, ...props }, ref) => {
     const content = (
-      <PopoverPrimitive.Content
-        ref={ref}
-        align={align}
-        sideOffset={sideOffset}
-        data-plugin-id={useUiScopeId()}
-        className={joinClass('helmx-popover-content', className)}
-        style={useOverlayChildStyle(style)}
-        collisionPadding={useWindowCollisionPadding(collisionPadding)}
-        {...props}
-      >
-        {children}
-      </PopoverPrimitive.Content>
+      <PopoverPrimitive.Content ref={ref} align={align} sideOffset={sideOffset} {...usePopperProps('helmx-popover-content', props)} />
     )
     return portalled ? <PopoverPortal>{content}</PopoverPortal> : content
   },

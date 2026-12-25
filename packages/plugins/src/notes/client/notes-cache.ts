@@ -37,17 +37,15 @@ interface DocumentSeed {
   viewportSnapshot?: NoteViewportSnapshot | null
 }
 
+const emptyCatalog = (): CachedVaultsSnapshot => ({
+  vaults: null, loaded: false, metaRev: null, sourcesKey: '', stale: true,
+})
+
 interface NotesSharedCacheStore {
-  vaults: NotesVaultInfo[] | null
-  vaultsLoaded: boolean
-  vaultsMetaRev: number | null
-  vaultsSourcesKey: string
-  vaultsStale: boolean
-  vaultsInFlight: Promise<NotesVaultInfo[] | null> | null
-  vaultsReqSeq: number
+  catalog: CachedVaultsSnapshot
+  vaultsInFlight?: Promise<NotesVaultInfo[] | null>
   indexByVault: Map<string, CachedVaultIndexEntry>
-  indexInFlightByVault: Map<string, Promise<CachedVaultIndexEntry>>
-  indexReqSeqByVault: Map<string, number>
+  indexInFlightByVault: Map<string, { metaRev?: number; request: Promise<CachedVaultIndexEntry> }>
   pendingSeedByTabKey: Map<string, DocumentSeed>
   lastMetaRev: number | null
   listeners: Set<() => void>
@@ -59,9 +57,7 @@ const NOTES_SHARED_CACHE_KEY = Symbol.for('helmx:builtin:notes:shared-cache')
 function getStore(): NotesSharedCacheStore {
   const g = globalThis as Record<PropertyKey, unknown>
   return (g[NOTES_SHARED_CACHE_KEY] ??= {
-    vaults: null, vaultsLoaded: false, vaultsMetaRev: null, vaultsSourcesKey: '', vaultsStale: true,
-    vaultsInFlight: null, vaultsReqSeq: 0,
-    indexByVault: new Map(), indexInFlightByVault: new Map(), indexReqSeqByVault: new Map(),
+    catalog: emptyCatalog(), indexByVault: new Map(), indexInFlightByVault: new Map(),
     pendingSeedByTabKey: new Map(), lastMetaRev: null, listeners: new Set(), version: 0,
   } satisfies NotesSharedCacheStore) as NotesSharedCacheStore
 }
@@ -79,45 +75,39 @@ export function subscribeNotesCache(listener: () => void): () => void {
 
 export const getNotesCacheVersion = (): number => getStore().version
 export const getCachedVaultIndex = (vaultId: string): CachedVaultIndexEntry | undefined => getStore().indexByVault.get(vaultId)
-export function getCachedVaultsSnapshot(): CachedVaultsSnapshot {
-  const s = getStore()
-  return { vaults: s.vaults, loaded: s.vaultsLoaded, metaRev: s.vaultsMetaRev, sourcesKey: s.vaultsSourcesKey, stale: s.vaultsStale }
-}
+export const getCachedVaultsSnapshot = (): CachedVaultsSnapshot => ({ ...getStore().catalog })
 
 export async function ensureNotesVaults(
   ctx: PluginClientContext,
-  options: { metaRev?: number; sourcesKey?: string; force?: boolean } = {},
+  { metaRev, sourcesKey, force }: { metaRev?: number; sourcesKey?: string; force?: boolean } = {},
 ): Promise<NotesVaultInfo[] | null> {
   const store = getStore()
-  const { metaRev, sourcesKey, force = false } = options
-  const metaMatches = metaRev === undefined || store.vaultsMetaRev === metaRev
-  const sourcesMatch = sourcesKey === undefined || store.vaultsSourcesKey === sourcesKey
-  if (!force && store.vaultsLoaded && !store.vaultsStale && metaMatches && sourcesMatch) return store.vaults
-  if (!force && store.vaultsInFlight && sourcesMatch) return store.vaultsInFlight
+  const { catalog } = store
+  if (!force && (sourcesKey === undefined || catalog.sourcesKey === sourcesKey)) {
+    if (catalog.loaded && !catalog.stale && (metaRev === undefined || catalog.metaRev === metaRev)) return catalog.vaults
+    if (store.vaultsInFlight) return store.vaultsInFlight
+  }
 
-  const reqSeq = (store.vaultsReqSeq += 1)
-  let promise: Promise<NotesVaultInfo[] | null> | null = null
-  promise = (async (): Promise<NotesVaultInfo[] | null> => {
+  // The promise itself is the generation token. A superseded request can neither
+  // publish nor clear a replacement, even if that replacement has already finished.
+  const load = async () => {
     try {
-      const res = (await ctx.callAction('vaults', {})) as Partial<NotesVaultsResult> | undefined
-      if (reqSeq !== store.vaultsReqSeq) return store.vaults
-      if (Array.isArray(res?.vaults) && res.vaults.length > 0) {
-        store.vaults = res.vaults
-        store.vaultsLoaded = true
-        store.vaultsMetaRev = metaRev ?? store.vaultsMetaRev
-        if (sourcesKey !== undefined) store.vaultsSourcesKey = sourcesKey
-        store.vaultsStale = false
+      const res = await ctx.callAction('vaults', {}) as Partial<NotesVaultsResult> | undefined
+      if (store.vaultsInFlight === request && Array.isArray(res?.vaults) && res.vaults.length) {
+        store.catalog = {
+          vaults: res.vaults, loaded: true, stale: false,
+          metaRev: metaRev ?? catalog.metaRev, sourcesKey: sourcesKey ?? catalog.sourcesKey,
+        }
         emit(store)
       }
-      return store.vaults
-    } catch {
-      return store.vaults
-    } finally {
-      if (store.vaultsInFlight === promise) store.vaultsInFlight = null
-    }
-  })()
-  store.vaultsInFlight = promise
-  return promise
+    } catch { /* Retain the last catalog until the next successful refresh. */ }
+    return store.catalog.vaults
+  }
+  const request = load()
+  store.vaultsInFlight = request
+  try { return await request } finally {
+    if (store.vaultsInFlight === request) delete store.vaultsInFlight
+  }
 }
 
 export async function ensureNotesVaultIndex(
@@ -131,40 +121,36 @@ export async function ensureNotesVaultIndex(
   if (!force && existing?.data !== undefined && !existing.stale && (metaRev === undefined || existing.metaRev === metaRev)) return existing
   if (!force) {
     const inFlight = store.indexInFlightByVault.get(vaultId)
-    if (inFlight) return inFlight
+    if (inFlight && (metaRev === undefined || inFlight.metaRev === metaRev)) return inFlight.request
   }
 
-  const reqSeq = (store.indexReqSeqByVault.get(vaultId) ?? 0) + 1
-  store.indexReqSeqByVault.set(vaultId, reqSeq)
-  let promise: Promise<CachedVaultIndexEntry> | null = null
-  promise = (async (): Promise<CachedVaultIndexEntry> => {
+  const { indexByVault, indexInFlightByVault } = store
+  // A synchronous client error must also settle after the in-flight entry is registered.
+  let response: Promise<unknown>
+  try { response = ctx.callAction('index', { ...vaultActionParam(vaultId), ...(options.live ? { live: true } : {}) }) }
+  catch (err) { response = Promise.reject(err) }
+  const load = async (): Promise<CachedVaultIndexEntry> => {
+    let next: CachedVaultIndexEntry
     try {
-      const res = (await ctx.callAction('index', { ...vaultActionParam(vaultId), ...(options.live ? { live: true } : {}) })) as NotesIndexResult
-      const next: CachedVaultIndexEntry = { data: res, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
-      if (store.indexReqSeqByVault.get(vaultId) !== reqSeq) return store.indexByVault.get(vaultId) ?? next
-      store.indexByVault.set(vaultId, next)
-      emit(store)
-      return next
+      const data = await response as NotesIndexResult
+      next = { data, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
     } catch (err) {
-      const prev = store.indexByVault.get(vaultId)
-      const next: CachedVaultIndexEntry = {
+      const prev = indexByVault.get(vaultId)
+      next = {
         ...(prev?.data !== undefined ? { data: prev.data } : {}),
         error: err instanceof Error ? err.message : String(err),
-        nodeOffline: isNodeOfflineError(err),
-        metaRev: metaRev ?? prev?.metaRev ?? null,
-        stale: true,
+        nodeOffline: isNodeOfflineError(err), metaRev: metaRev ?? prev?.metaRev ?? null, stale: true,
       }
-      if (store.indexReqSeqByVault.get(vaultId) === reqSeq) {
-        store.indexByVault.set(vaultId, next)
-        emit(store)
-      }
-      return next
-    } finally {
-      if (store.indexInFlightByVault.get(vaultId) === promise) store.indexInFlightByVault.delete(vaultId)
     }
-  })()
-  store.indexInFlightByVault.set(vaultId, promise)
-  return promise
+    if (indexInFlightByVault.get(vaultId)?.request !== request) return next.stale ? next : indexByVault.get(vaultId) ?? next
+    indexInFlightByVault.delete(vaultId)
+    indexByVault.set(vaultId, next)
+    emit(store)
+    return next
+  }
+  const request = load()
+  indexInFlightByVault.set(vaultId, { metaRev, request })
+  return request
 }
 
 export function invalidateNotesCacheForMetaRev(metaRev: number): boolean {
@@ -172,10 +158,8 @@ export function invalidateNotesCacheForMetaRev(metaRev: number): boolean {
   if (store.lastMetaRev === null) { store.lastMetaRev = metaRev; return false }
   if (metaRev === store.lastMetaRev) return false
   store.lastMetaRev = metaRev
-  store.vaultsStale = true
-  for (const [id, entry] of store.indexByVault.entries()) {
-    if (!entry.stale) store.indexByVault.set(id, { ...entry, stale: true })
-  }
+  store.catalog = { ...store.catalog, stale: true }
+  invalidateNotesVaultIndex()
   return true
 }
 
@@ -209,10 +193,10 @@ export function takeNotesDocumentSeed(key: string): DocumentSeed | undefined {
 
 export function resetNotesCacheForTests(): void {
   const s = getStore()
-  s.vaults = null; s.vaultsLoaded = false; s.vaultsMetaRev = null; s.vaultsSourcesKey = ''
-  s.vaultsStale = true; s.vaultsInFlight = null; s.vaultsReqSeq += 1
-  s.indexByVault.clear(); s.indexInFlightByVault.clear()
-  for (const [id, seq] of s.indexReqSeqByVault.entries()) s.indexReqSeqByVault.set(id, seq + 1)
+  s.catalog = emptyCatalog()
+  delete s.vaultsInFlight
+  s.indexByVault.clear()
+  s.indexInFlightByVault.clear()
   s.pendingSeedByTabKey.clear(); s.lastMetaRev = null
   emit(s)
 }

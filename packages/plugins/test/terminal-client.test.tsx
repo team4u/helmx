@@ -135,6 +135,36 @@ function makeWorkspaceEl(
   return React.createElement(TerminalWorkspaceScreen, { params, inlineDialog: true, ...extra })
 }
 
+type ViewItem = ReturnType<typeof makeTerminalViewItem>
+
+async function withViewport(
+  item: Partial<ViewItem>,
+  fn: (ctx: {
+    container: HTMLDivElement; controllerRef: React.RefObject<TerminalViewportController | null>
+    harness: ReturnType<typeof createHarness>; tracker: ReturnType<typeof makeViewportFixture>['tracker']; sockets: FakeWebSocket[]; ws: FakeWebSocket
+  }) => void | Promise<void>,
+  { inlineDialog, locale, ...wsOptions }: Parameters<typeof makeWsOptions>[0] & { inlineDialog?: boolean; locale?: 'en' | 'zh-CN' } = {},
+) {
+  const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture(wsOptions)
+  const harness = createHarness({ locale })
+  const controllerRef = React.createRef<TerminalViewportController>()
+  const viewport = <TerminalViewport terminal={makeTerminalViewItem(item)} active inlineDialog={inlineDialog}
+    controllerRef={controllerRef} wsOptionsOverride={wsOptionsOverride} xtermCtors={ctors} />
+  await withMountedTerminal(viewport, harness, async ({ container }) => {
+    assert.equal(sockets.length, 1)
+    await fn({ container, controllerRef, harness, tracker, sockets, ws: sockets[0]! })
+  })
+}
+
+function withOverview(harness: ReturnType<typeof createHarness>, fn: (root: HTMLElement, sidebar: HTMLElement, toolbar: HTMLElement) => Promise<void>) {
+  return withDetachedSlots(['', ''], ([sidebar, toolbar]) => {
+    const { ctors, wsOptionsOverride } = makeViewportFixture()
+    return withMountedTerminal(makeWorkspaceEl({}, { wsOptionsOverride, xtermCtors: ctors }), harness,
+      ({ container }) => fn(container, sidebar!, toolbar!),
+      { hosted: true, multiDocHosted: true, active: true, sidebarSlot: sidebar!, toolbarSlot: toolbar! })
+  })
+}
+
 const mountCreateDrawer = (
   props: Omit<React.ComponentProps<typeof CreateTerminalDialog>, 'open' | 'inline' | 'onClose' | 'onCreated'> & {
     onClose?: () => void
@@ -408,77 +438,67 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport renders node-restarting banner, search bar, TextSelectionOverlay with Ask Helmx, and MobileControls + VirtualKeyboard', async () => {
-    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-vp' })
-    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
-    const terminal = makeTerminalViewItem({
+    await withViewport({
       title: 'agy @ app', presetId: 'agy', unreadAttention: true,
       agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', summary: 'Approve tool call?', updatedAt: 2000 },
+    }, async ({ container, ws, sockets, harness, tracker, controllerRef }) => {
+      await openWs(ws)
+      assert.ok(container.querySelector('.term-viewport-bar') === null)
+      mustQuery(byTestId(container, 'terminal-xterm-container'), '.xterm-screen')
+      assert.equal(document.querySelectorAll('body > .xterm, body > .xterm-screen').length, 0)
+      assert.equal(EMOJI_RE.test(container.textContent ?? ''), false)
+      await act(async () => { ws.emitJson({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' }) })
+      assert.ok(container.querySelector('.term-banner-wrap') === null)
+      const banner = byTestId(container, 'terminal-reconnecting-banner')
+      assert.ok(banner.classList.contains('term-status-pill') && container.querySelector('.term-canvas-host')?.contains(banner) === true)
+      assert.ok((banner.textContent ?? '').includes('节点重启中，进程保持运行'))
+      const vp = byTestId(container, 'terminal-viewport')
+      assert.equal(vp.getAttribute('data-input-locked'), 'true')
+      await actClick(mustQuery<HTMLButtonElement>(banner, 'button'))
+      assert.equal(sockets.length, 1)
+      assert.ok(ws.sent.includes(JSON.stringify({ type: 'reconnect' })))
+      await act(async () => { ws.emitJson({ type: 'status', phase: 'ready' }) })
+      assert.equal(vp.getAttribute('data-input-locked'), 'false')
+      assert.ok(controllerRef.current !== null)
+      const [wd, wc, ac] = [tracker.webglDisposals, tracker.webglCreations, tracker.atlasClears]
+      await act(async () => { controllerRef.current?.redraw() })
+      assert.ok(tracker.webglDisposals === wd + 1 && tracker.webglCreations === wc + 1 && tracker.atlasClears > ac)
+      assert.ok(ws.sent.includes(JSON.stringify({ type: 'redraw' })))
+      assert.equal(hasTestId(container, 'terminal-search-bar'), false)
+      await act(async () => { controllerRef.current?.openSearch() })
+      const searchBar = byTestId(container, 'terminal-search-bar')
+      assert.ok(searchBar.classList.contains('term-search-pill') && searchBar.querySelector('input[type="search"]') === null)
+      assert.ok(document.activeElement === mustQuery<HTMLInputElement>(searchBar, 'input[type="text"]'))
+      assert.ok(tracker.terminals.length >= 1)
+      await actKey(document.activeElement as HTMLElement, 'Escape')
+      assert.equal(hasTestId(container, 'terminal-search-bar'), false)
+      await act(async () => { controllerRef.current?.openSelectMode() })
+      const overlay = byTestId(container, 'terminal-select-overlay')
+      assert.ok((mustQuery(overlay, 'pre').textContent ?? '').includes('line-1: hello from tmux'))
+      await actClick(mustButtonByText(overlay, '问 Helmx', { includes: true }))
+      assert.equal(harness.standbyCalls.length, 1)
+      const standbyOpts = harness.standbyCalls[0]!.options as { references?: Array<{ provider: string; id: string }>; appendText?: string }
+      assert.equal(standbyOpts.references?.[0]?.provider, TERMINAL_PLUGIN_ID)
+      assert.equal(standbyOpts.references?.[0]?.id, 'term-1')
+      assert.ok((standbyOpts.appendText ?? '').includes('line-1: hello from tmux'))
+      assert.equal(hasTestId(container, 'terminal-mobile-controls'), false)
+      await act(async () => { controllerRef.current?.toggleKeybar() })
+      const mobileRoot = byTestId(container, 'terminal-mobile-controls')
+      assert.equal(mobileRoot.getAttribute('data-active-panel'), 'none')
+      await actClick(mustButtonByText(mobileRoot, 'Esc'))
+      assert.ok(ws.sent.includes(JSON.stringify({ type: 'data', data: '\x1b' })))
+      const focusFalseBefore = ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length
+      const helperTa = tracker.terminals[0]?.textarea
+      assert.ok(helperTa !== null && helperTa !== undefined)
+      await act(async () => { helperTa.dispatchEvent(new Event('focus')); helperTa.dispatchEvent(new Event('blur')) })
+      assert.equal(ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length, focusFalseBefore)
+      await clickTestId(mobileRoot, 'terminal-keybar-shortcuts-toggle')
+      await actClick(mustButtonByText(container, '裸键', { selector: '.term-deck-tabs button' }))
+      const vk = byTestId(container, 'terminal-virtual-keyboard')
+      await clickTestId(mobileRoot, 'terminal-keybar-ctrl')
+      await actClick(mustButtonByText(vk, 'c'))
+      assert.ok(ws.sent.includes(JSON.stringify({ type: 'data', data: '\x03' })))
     })
-    const controllerRef = React.createRef<TerminalViewportController>()
-    await withMountedTerminal(
-      React.createElement(TerminalViewport, { terminal, active: true, controllerRef, wsOptionsOverride, xtermCtors: ctors }),
-      harness,
-      async ({ container }) => {
-        assert.equal(sockets.length, 1)
-        const ws = sockets[0]!
-        await openWs(ws)
-        assert.ok(container.querySelector('.term-viewport-bar') === null)
-        mustQuery(byTestId(container, 'terminal-xterm-container'), '.xterm-screen')
-        assert.equal(document.querySelectorAll('body > .xterm, body > .xterm-screen').length, 0)
-        assert.equal(EMOJI_RE.test(container.textContent ?? ''), false)
-        await act(async () => { ws.emitJson({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' }) })
-        assert.ok(container.querySelector('.term-banner-wrap') === null)
-        const banner = byTestId(container, 'terminal-reconnecting-banner')
-        assert.ok(banner.classList.contains('term-status-pill') && container.querySelector('.term-canvas-host')?.contains(banner) === true)
-        assert.ok((banner.textContent ?? '').includes('节点重启中，进程保持运行'))
-        const vp = byTestId(container, 'terminal-viewport')
-        assert.equal(vp.getAttribute('data-input-locked'), 'true')
-        await actClick(mustQuery<HTMLButtonElement>(banner, 'button'))
-        assert.equal(sockets.length, 1)
-        assert.ok(ws.sent.includes(JSON.stringify({ type: 'reconnect' })))
-        await act(async () => { ws.emitJson({ type: 'status', phase: 'ready' }) })
-        assert.equal(vp.getAttribute('data-input-locked'), 'false')
-        assert.ok(controllerRef.current !== null)
-        const [wd, wc, ac] = [tracker.webglDisposals, tracker.webglCreations, tracker.atlasClears]
-        await act(async () => { controllerRef.current?.redraw() })
-        assert.ok(tracker.webglDisposals === wd + 1 && tracker.webglCreations === wc + 1 && tracker.atlasClears > ac)
-        assert.ok(ws.sent.includes(JSON.stringify({ type: 'redraw' })))
-        assert.equal(hasTestId(container, 'terminal-search-bar'), false)
-        await act(async () => { controllerRef.current?.openSearch() })
-        const searchBar = byTestId(container, 'terminal-search-bar')
-        assert.ok(searchBar.classList.contains('term-search-pill') && searchBar.querySelector('input[type="search"]') === null)
-        assert.ok(document.activeElement === mustQuery<HTMLInputElement>(searchBar, 'input[type="text"]'))
-        assert.ok(tracker.terminals.length >= 1)
-        await actKey(document.activeElement as HTMLElement, 'Escape')
-        assert.equal(hasTestId(container, 'terminal-search-bar'), false)
-        await act(async () => { controllerRef.current?.openSelectMode() })
-        const overlay = byTestId(container, 'terminal-select-overlay')
-        assert.ok((mustQuery(overlay, 'pre').textContent ?? '').includes('line-1: hello from tmux'))
-        await actClick(mustButtonByText(overlay, '问 Helmx', { includes: true }))
-        assert.equal(harness.standbyCalls.length, 1)
-        const standbyOpts = harness.standbyCalls[0]!.options as { references?: Array<{ provider: string; id: string }>; appendText?: string }
-        assert.equal(standbyOpts.references?.[0]?.provider, TERMINAL_PLUGIN_ID)
-        assert.equal(standbyOpts.references?.[0]?.id, 'term-1')
-        assert.ok((standbyOpts.appendText ?? '').includes('line-1: hello from tmux'))
-        assert.equal(hasTestId(container, 'terminal-mobile-controls'), false)
-        await act(async () => { controllerRef.current?.toggleKeybar() })
-        const mobileRoot = byTestId(container, 'terminal-mobile-controls')
-        assert.equal(mobileRoot.getAttribute('data-active-panel'), 'none')
-        await actClick(mustButtonByText(mobileRoot, 'Esc'))
-        assert.ok(ws.sent.includes(JSON.stringify({ type: 'data', data: '\x1b' })))
-        const focusFalseBefore = ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length
-        const helperTa = tracker.terminals[0]?.textarea
-        assert.ok(helperTa !== null && helperTa !== undefined)
-        await act(async () => { helperTa.dispatchEvent(new Event('focus')); helperTa.dispatchEvent(new Event('blur')) })
-        assert.equal(ws.sent.filter((m) => m === JSON.stringify({ type: 'focus', focused: false })).length, focusFalseBefore)
-        await clickTestId(mobileRoot, 'terminal-keybar-shortcuts-toggle')
-        await actClick(mustButtonByText(container, '裸键', { selector: '.term-deck-tabs button' }))
-        const vk = byTestId(container, 'terminal-virtual-keyboard')
-        await clickTestId(mobileRoot, 'terminal-keybar-ctrl')
-        await actClick(mustButtonByText(vk, 'c'))
-        assert.ok(ws.sent.includes(JSON.stringify({ type: 'data', data: '\x03' })))
-      },
-    )
   })
 
   test('TerminalViewport enforces native keyboard mutual exclusion for mobile SendBox, VirtualKeyboard, selectMode, and inactive state', async () => {
@@ -657,41 +677,36 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('resolveTerminalStatusPresentation aligns with ConversationStatusLight and TerminalViewport shows ZERO idle dot or running badge', async () => {
-    const baseIdle = {
-      processState: 'running' as const,
-      agentSignal: { kind: 'unknown' as const, source: 'none' as const, confidence: 'low' as const, updatedAt: 0 },
-      unreadAttention: false,
-    }
-    const statusCases: Array<[Record<string, unknown>, 'zh-CN' | 'en', string | null, string | undefined, string?]> = [
-      [{}, 'zh-CN', null, undefined],
-      [{ agentSignal: { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 1 } }, 'zh-CN', null, undefined],
-      [{ processState: 'exited', exitCode: 0, unreadAttention: false }, 'zh-CN', null, undefined],
-      [{ processState: 'exited', exitCode: 0, unreadAttention: true }, 'zh-CN', 'done', '已退出'],
-      [{ processState: 'exited', exitCode: 137, unreadAttention: true }, 'zh-CN', 'failed', '已退出'],
-      [{ agentSignal: { kind: 'working', source: 'hook', confidence: 'high', updatedAt: 2 } }, 'zh-CN', 'working', '工作中'],
-      [{ agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', summary: 'Approve?', updatedAt: 2 } }, 'zh-CN', 'blocked', '待确认', 'Approve?'],
-      [{ unreadAttention: true }, 'zh-CN', 'done', '已完成'],
-      [{ processState: 'offline' }, 'en', 'idle', 'Offline'],
-      [{ processState: 'error', errorMessage: 'tmux crash' }, 'en', 'failed', 'Error', 'tmux crash'],
+  test('terminal status buckets, counts and presentation align with ConversationStatusLight and TerminalViewport shows ZERO idle dot or running badge', async () => {
+    const idle = { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 0 } as const
+    const cases: Array<[Partial<ViewItem>, string, string | null, string?, string?, ('zh-CN' | 'en')?]> = [
+      [{ processState: 'error', errorMessage: 'tmux crash' }, 'attention', 'failed', 'Error', 'tmux crash', 'en'],
+      [{ processState: 'offline' }, 'attention', 'idle', 'Offline', undefined, 'en'],
+      [{ agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', summary: 'Approve?', updatedAt: 2 } }, 'attention', 'blocked', '待确认', 'Approve?'],
+      [{ processState: 'exited', exitCode: 137, unreadAttention: true }, 'attention', 'failed', '已退出'],
+      [{ processState: 'starting' }, 'running', 'working', '启动中'],
+      [{ agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'high', updatedAt: 1 } }, 'running', 'working', '工作中'],
+      [{ unreadAttention: true }, 'unread', 'done', '已完成'],
+      [{ processState: 'exited', exitCode: 0, unreadAttention: true }, 'unread', 'done', '已退出'],
+      [{}, 'idle', null], [{ agentSignal: idle }, 'idle', null],
+      [{ processState: 'exited', exitCode: 0 }, 'exited', null],
     ]
-    for (const [override, loc, tone, badgeLabel, tip] of statusCases) {
-      const res = types.resolveTerminalStatusPresentation({ ...baseIdle, ...override } as Parameters<typeof types.resolveTerminalStatusPresentation>[0], loc)
-      assert.equal(res.tone, tone)
-      assert.equal(res.badgeLabel, badgeLabel)
+    const items = cases.map(([override, bucket, tone, badgeLabel, tip, locale = 'zh-CN'], i) => {
+      const item = makeTerminalViewItem({ id: `t-${i}`, exitCode: null, ...override })
+      const res = types.resolveTerminalStatusPresentation(item, locale)
+      assert.deepEqual([listModel.resolveTerminalStatusBucket(item), res.tone, res.badgeLabel], [bucket, tone, badgeLabel])
+      if (locale === 'en') assert.equal(types.resolveTerminalStatusPresentation(item, 'zh-CN').tone, tone)
       if (tip) assert.ok(res.tooltip.includes(tip))
-    }
-    await withMountedTerminal(
-      React.createElement(TerminalViewport, {
-        terminal: makeTerminalViewItem({ id: 'term-idle-1', agentSignal: { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 0 } }),
-        active: true, inlineDialog: true, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-idle' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors,
-      }),
-      createHarness({ locale: 'zh-CN' }),
-      ({ container }) => {
-        assert.ok(container.querySelector('.term-viewport-bar') === null && container.querySelector('.helmx-status-light') === null)
-        assertTextMatches(container.textContent ?? '', [], ['运行中', '静默提示'])
-      },
-    )
+      return item
+    })
+    assert.deepEqual(listModel.computeTerminalStatusCounts(items), { all: 11, attention: 4, running: 2, unread: 2, idle: 2, exited: 1 })
+    const working = { kind: 'working', source: 'hook', confidence: 'high', updatedAt: 2 } as const
+    const hookStatus = types.resolveTerminalStatusPresentation(makeTerminalViewItem({ agentSignal: working }), 'zh-CN')
+    assert.deepEqual([hookStatus.tone, hookStatus.badgeLabel], ['working', '工作中'])
+    await withViewport({ id: 'term-idle-1', agentSignal: idle }, ({ container }) => {
+      assert.ok(container.querySelector('.term-viewport-bar') === null && container.querySelector('.helmx-status-light') === null)
+      assertTextMatches(container.textContent ?? '', [], ['运行中', '静默提示'])
+    }, { inlineDialog: true })
   })
 
   test('the create drawer offers the builtin catalog on first paint and removes a hidden selected preset when the doc loads', async () => {
@@ -1405,33 +1420,25 @@ describe('builtin:terminal client frontend', () => {
         }
       } finally { detachCopy(); copyContainer.remove() }
     }
-    const vpSetup = createFakeXtermCtors()
     mh.setLongPressMsForTest(30)
     try {
-      await withMountedTerminal(
-        React.createElement(TerminalViewport, {
-          terminal: makeTerminalViewItem({ id: 'term-touch-select-vp', title: 'tui @ mobile' }), active: true,
-          wsOptionsOverride: makeWsOptions({ ticket: 'tkt-touch-vp' }).wsOptionsOverride, xtermCtors: vpSetup.ctors,
-        }),
-        createHarness({ locale: 'zh-CN', theme: 'dark' }),
-        async ({ container: c }) => {
-          const liveTerm = vpSetup.tracker.terminals.at(-1)!
-          const helper = liveTerm.textarea!
-          const xtermHost = byTestId(c, 'terminal-xterm-container')
-          const screenEl = mustQuery(xtermHost, '.xterm-screen')
-          let lockedAtDown = false
-          screenEl.addEventListener('mousedown', () => { lockedAtDown = helper.readOnly && helper.inputMode === 'none' })
-          await advance(45, () => screenEl.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 60, clientY: 60 }])))
-          assert.ok(lockedAtDown && xtermHost.classList.contains('term-touch-selecting'))
-          assert.ok((byTestId(c, 'terminal-touch-selecting-indicator').textContent ?? '').includes('拖动划选，松手自动复制'))
-          const focusBefore = liveTerm.focusCount
-          await actClick(xtermHost)
-          assert.equal(liveTerm.focusCount, focusBefore)
-          await act(async () => { screenEl.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 120, clientY: 160 }])) })
-          assert.ok(!xtermHost.classList.contains('term-touch-selecting') && !hasTestId(c, 'terminal-touch-selecting-indicator'))
-          assertTaLocked(helper, false)
-        },
-      )
+      await withViewport({ id: 'term-touch-select-vp', title: 'tui @ mobile' }, async ({ container: c, tracker }) => {
+        const liveTerm = tracker.terminals.at(-1)!
+        const helper = liveTerm.textarea!
+        const xtermHost = byTestId(c, 'terminal-xterm-container')
+        const screenEl = mustQuery(xtermHost, '.xterm-screen')
+        let lockedAtDown = false
+        screenEl.addEventListener('mousedown', () => { lockedAtDown = helper.readOnly && helper.inputMode === 'none' })
+        await advance(45, () => screenEl.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 60, clientY: 60 }])))
+        assert.ok(lockedAtDown && xtermHost.classList.contains('term-touch-selecting'))
+        assert.ok((byTestId(c, 'terminal-touch-selecting-indicator').textContent ?? '').includes('拖动划选，松手自动复制'))
+        const focusBefore = liveTerm.focusCount
+        await actClick(xtermHost)
+        assert.equal(liveTerm.focusCount, focusBefore)
+        await act(async () => { screenEl.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 120, clientY: 160 }])) })
+        assert.ok(!xtermHost.classList.contains('term-touch-selecting') && !hasTestId(c, 'terminal-touch-selecting-indicator'))
+        assertTaLocked(helper, false)
+      })
     } finally { mh.setLongPressMsForTest(undefined) }
   })
 
@@ -1441,60 +1448,50 @@ describe('builtin:terminal client frontend', () => {
     const openedUrls: Array<{ url: string; target?: string; features?: string }> = []
     const mm = stubMatchMedia((q) => q.includes('860px') || q.includes('coarse'), { innerWidth: 390 })
     window.open = ((url?: string | URL, target?: string, features?: string) => { openedUrls.push({ url: String(url ?? ''), target, features }); return null }) as typeof window.open
-    const { ctors, tracker } = createFakeXtermCtors()
-    const harness = createHarness({ locale: 'zh-CN' })
-    const controllerRef = React.createRef<TerminalViewportController | null>()
     try {
-      await withMountedTerminal(
-        React.createElement(TerminalViewport, {
-          terminal: makeTerminalViewItem({ id: 'term-remote-mobile', nodeId: 'gpu-1', title: 'dev-server' }),
-          active: true, inlineDialog: true, controllerRef, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-mobile' }).wsOptionsOverride, xtermCtors: ctors,
-        }),
-        harness,
-        async ({ container }) => {
-          const fakeTerm = tracker.terminals.at(-1)!
-          fakeTerm.bufferLines.splice(0, fakeTerm.bufferLines.length, { text: 'Local server ready at http://localhost:5173/dashboard', isWrapped: false })
-          assert.ok(fakeTerm.linkProviders.length > 0)
-          let links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> = []
-          fakeTerm.linkProviders[0]!.provideLinks(1, (ls) => { links = ls ?? [] })
-          assert.equal(links.length, 1)
-          assert.equal(links[0]!.text, 'http://localhost:5173/dashboard')
-          await act(async () => { links[0]!.activate(new MouseEvent('click'), links[0]!.text) })
-          assert.equal(openedUrls.length, 0)
-          const pill = byTestId(container, 'terminal-mobile-link-pill')
-          assertTextMatches(pill.textContent ?? '', ['http://localhost:5173/dashboard', '复制', '端口映射', '打开'])
-          await actClick(mustButtonByText(pill, '端口映射', { includes: true }))
-          assert.deepEqual(harness.actionCalls.find((c) => c.pluginId === 'builtin:port-forward' && c.actionId === 'create')?.input, {
-            nodeId: 'gpu-1', listenPort: 5173, targetPort: 5173, name: 'dev-server :5173',
-          })
-          assert.equal(hasTestId(container, 'terminal-mobile-link-pill'), false)
-          await act(async () => { links[0]!.activate(new MouseEvent('click'), links[0]!.text) })
-          await actClick(mustButtonByText(byTestId(container, 'terminal-mobile-link-pill'), '打开', { includes: true }))
-          assert.equal(openedUrls.length, 1)
-          assert.equal(openedUrls[0]!.url, 'http://localhost:5173/dashboard')
-          assert.equal(hasTestId(container, 'terminal-mobile-link-pill'), false)
-          await act(async () => { links[0]!.activate(new MouseEvent('click'), links[0]!.text) })
-          byTestId(container, 'terminal-mobile-link-pill')
-          await actKey(window, 'Escape')
-          assert.equal(hasTestId(container, 'terminal-mobile-link-pill'), false)
-          fakeTerm.buffer.active.baseY = 20; fakeTerm.buffer.active.viewportY = 5
-          await act(async () => { fakeTerm.emitScroll() })
-          const scrollPill = byTestId<HTMLButtonElement>(container, 'terminal-scroll-bottom-pill')
-          assertTextMatches(scrollPill.textContent ?? '', ['回到底部'], ['新输出'])
-          fakeTerm.buffer.active.baseY = 27
-          await act(async () => { fakeTerm.emitWriteParsed() })
-          assert.ok((scrollPill.textContent ?? '').includes('回到底部 (7 条新输出)'))
-          await actClick(scrollPill)
-          assert.ok(fakeTerm.scrollBottomCount === 1 && !hasTestId(container, 'terminal-scroll-bottom-pill'))
-          await act(async () => { controllerRef.current?.openSelectMode() })
-          byTestId(container, 'terminal-select-overlay')
-          const extractBtn = byTestId<HTMLButtonElement>(container, 'terminal-select-extract-links-btn')
-          assert.ok((extractBtn.textContent ?? '').includes('提取链接'))
-          await actClick(extractBtn)
-          assert.equal(hasTestId(container, 'terminal-select-overlay'), false)
-          assert.ok((byTestId(container, 'terminal-url-drawer').textContent ?? '').includes('http://localhost:5173/dashboard'))
-        },
-      )
+      await withViewport({ id: 'term-remote-mobile', nodeId: 'gpu-1', title: 'dev-server' }, async ({ container, tracker, harness, controllerRef }) => {
+        const fakeTerm = tracker.terminals.at(-1)!
+        fakeTerm.bufferLines.splice(0, fakeTerm.bufferLines.length, { text: 'Local server ready at http://localhost:5173/dashboard', isWrapped: false })
+        assert.ok(fakeTerm.linkProviders.length > 0)
+        let links: Array<{ text: string; activate: (e: MouseEvent, text: string) => void }> = []
+        fakeTerm.linkProviders[0]!.provideLinks(1, (ls) => { links = ls ?? [] })
+        assert.equal(links.length, 1)
+        assert.equal(links[0]!.text, 'http://localhost:5173/dashboard')
+        await act(async () => { links[0]!.activate(new MouseEvent('click'), links[0]!.text) })
+        assert.equal(openedUrls.length, 0)
+        const pill = byTestId(container, 'terminal-mobile-link-pill')
+        assertTextMatches(pill.textContent ?? '', ['http://localhost:5173/dashboard', '复制', '端口映射', '打开'])
+        await actClick(mustButtonByText(pill, '端口映射', { includes: true }))
+        assert.deepEqual(harness.actionCalls.find((c) => c.pluginId === 'builtin:port-forward' && c.actionId === 'create')?.input, {
+          nodeId: 'gpu-1', listenPort: 5173, targetPort: 5173, name: 'dev-server :5173',
+        })
+        assert.equal(hasTestId(container, 'terminal-mobile-link-pill'), false)
+        await act(async () => { links[0]!.activate(new MouseEvent('click'), links[0]!.text) })
+        await actClick(mustButtonByText(byTestId(container, 'terminal-mobile-link-pill'), '打开', { includes: true }))
+        assert.equal(openedUrls.length, 1)
+        assert.equal(openedUrls[0]!.url, 'http://localhost:5173/dashboard')
+        assert.equal(hasTestId(container, 'terminal-mobile-link-pill'), false)
+        await act(async () => { links[0]!.activate(new MouseEvent('click'), links[0]!.text) })
+        byTestId(container, 'terminal-mobile-link-pill')
+        await actKey(window, 'Escape')
+        assert.equal(hasTestId(container, 'terminal-mobile-link-pill'), false)
+        fakeTerm.buffer.active.baseY = 20; fakeTerm.buffer.active.viewportY = 5
+        await act(async () => { fakeTerm.emitScroll() })
+        const scrollPill = byTestId<HTMLButtonElement>(container, 'terminal-scroll-bottom-pill')
+        assertTextMatches(scrollPill.textContent ?? '', ['回到底部'], ['新输出'])
+        fakeTerm.buffer.active.baseY = 27
+        await act(async () => { fakeTerm.emitWriteParsed() })
+        assert.ok((scrollPill.textContent ?? '').includes('回到底部 (7 条新输出)'))
+        await actClick(scrollPill)
+        assert.ok(fakeTerm.scrollBottomCount === 1 && !hasTestId(container, 'terminal-scroll-bottom-pill'))
+        await act(async () => { controllerRef.current?.openSelectMode() })
+        byTestId(container, 'terminal-select-overlay')
+        const extractBtn = byTestId<HTMLButtonElement>(container, 'terminal-select-extract-links-btn')
+        assert.ok((extractBtn.textContent ?? '').includes('提取链接'))
+        await actClick(extractBtn)
+        assert.equal(hasTestId(container, 'terminal-select-overlay'), false)
+        assert.ok((byTestId(container, 'terminal-url-drawer').textContent ?? '').includes('http://localhost:5173/dashboard'))
+      }, { inlineDialog: true })
     } finally { mm.restore(); window.open = origOpen }
   })
 
@@ -1521,43 +1518,36 @@ describe('builtin:terminal client frontend', () => {
         ],
       } : { ok: true },
     })
-    await withDetachedSlots(['', ''], async ([sidebarSlot, toolbarSlot]) => {
-      await withMountedTerminal(
-        makeWorkspaceEl({}, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-overview' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
-        harness,
-        async ({ container }) => {
-          assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
-          assert.equal(container.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'contained')
-          assert.ok(toolbarSlot!.querySelectorAll('input').length === 1 && sidebarSlot!.querySelectorAll('input').length === 0)
-          assertTextMatches(toolbarSlot!.textContent ?? '', ['全部', '需处理', '进行中', '空闲', '已退出', '按状态'])
-          assert.deepEqual([...container.querySelectorAll('.term-overview-section')].map((el) => el.getAttribute('data-group-key')), ['status:attention', 'status:running', 'status:idle'])
-          const cards = [...container.querySelectorAll('[data-testid="terminal-overview-card"]')]
-          assert.deepEqual(cards.map((c) => c.getAttribute('data-terminal-id')), ['term-old', 'term-active', 'term-idle-shell'])
-          assert.ok(cards[0]!.classList.contains('helmx-triage-card-attention') && (cards[0]!.textContent ?? '').includes('Waiting for approval') && cards[0]!.querySelector('.helmx-select-card-icon') === null)
-          assert.ok(cards[1]!.classList.contains('helmx-triage-card-running'))
-          assertTextMatches(cards[1]!.textContent ?? '', ['pnpm test', 'gemini-4-neon-high', '2 连接'])
-          assert.ok(cards[2]!.classList.contains('helmx-triage-card-quiet') && cards[2]!.querySelector('.helmx-status-light') === null)
-          const trigger = mustQuery<HTMLButtonElement>(cards[1]!, '.helmx-triage-card-open')
-          const actionsBtn = byTestId<HTMLButtonElement>(cards[1]!, 'terminal-overview-actions-term-active')
-          assert.ok(!trigger.contains(actionsBtn) && cards[1]!.querySelectorAll('.helmx-triage-card-actions button').length === 1)
-          assert.equal(sidebarSlot!.querySelectorAll('.helmx-working-set-row-open svg').length, 0)
-          assert.equal(sidebarSlot!.querySelectorAll('.helmx-working-set-row-quiet').length, 1)
-          assert.equal(sidebarSlot!.querySelectorAll('.helmx-working-set-row:not(.helmx-working-set-row-quiet)').length, 2)
-          await clickTestId(sidebarSlot!, 'terminal-sidebar-filter-toggle')
-          assert.equal(sidebarSlot!.querySelectorAll('input').length, 1)
-          await actKey(actionsBtn, 'Enter')
-          const renameItem = byTestId(document.body, 'terminal-overview-rename-term-active')
-          byTestId(document.body, 'terminal-overview-close-term-active')
-          await actClick(renameItem)
-          assert.equal(harness.openScreenCalls.length, 0)
-          mustQuery(container, 'input[placeholder="输入终端标题"]')
-          await actClick(mustButtonByText(container, '取消'))
-          await actClick(trigger)
-          assert.deepEqual(harness.openScreenCalls, ['screen:builtin:terminal/workspace?id=term-active'])
-          assert.ok(!EMOJI_RE.test(container.textContent ?? '') && container.querySelector('select') === null && container.querySelector('input[type="search"]') === null)
-        },
-        { hosted: true, multiDocHosted: true, active: true, sidebarSlot: sidebarSlot!, toolbarSlot: toolbarSlot! },
-      )
+    await withOverview(harness, async (container, sidebarSlot, toolbarSlot) => {
+      assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
+      assert.equal(container.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'contained')
+      assert.ok(toolbarSlot.querySelectorAll('input').length === 1 && sidebarSlot.querySelectorAll('input').length === 0)
+      assertTextMatches(toolbarSlot.textContent ?? '', ['全部', '需处理', '进行中', '空闲', '已退出', '按状态'])
+      assert.deepEqual([...container.querySelectorAll('.term-overview-section')].map((el) => el.getAttribute('data-group-key')), ['status:attention', 'status:running', 'status:idle'])
+      const cards = [...container.querySelectorAll('[data-testid="terminal-overview-card"]')]
+      assert.deepEqual(cards.map((c) => c.getAttribute('data-terminal-id')), ['term-old', 'term-active', 'term-idle-shell'])
+      assert.ok(cards[0]!.classList.contains('helmx-triage-card-attention') && (cards[0]!.textContent ?? '').includes('Waiting for approval') && cards[0]!.querySelector('.helmx-select-card-icon') === null)
+      assert.ok(cards[1]!.classList.contains('helmx-triage-card-running'))
+      assertTextMatches(cards[1]!.textContent ?? '', ['pnpm test', 'gemini-4-neon-high', '2 连接'])
+      assert.ok(cards[2]!.classList.contains('helmx-triage-card-quiet') && cards[2]!.querySelector('.helmx-status-light') === null)
+      const trigger = mustQuery<HTMLButtonElement>(cards[1]!, '.helmx-triage-card-open')
+      const actionsBtn = byTestId<HTMLButtonElement>(cards[1]!, 'terminal-overview-actions-term-active')
+      assert.ok(!trigger.contains(actionsBtn) && cards[1]!.querySelectorAll('.helmx-triage-card-actions button').length === 1)
+      assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-row-open svg').length, 0)
+      assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-row-quiet').length, 1)
+      assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-row:not(.helmx-working-set-row-quiet)').length, 2)
+      await clickTestId(sidebarSlot, 'terminal-sidebar-filter-toggle')
+      assert.equal(sidebarSlot.querySelectorAll('input').length, 1)
+      await actKey(actionsBtn, 'Enter')
+      const renameItem = byTestId(document.body, 'terminal-overview-rename-term-active')
+      byTestId(document.body, 'terminal-overview-close-term-active')
+      await actClick(renameItem)
+      assert.equal(harness.openScreenCalls.length, 0)
+      mustQuery(container, 'input[placeholder="输入终端标题"]')
+      await actClick(mustButtonByText(container, '取消'))
+      await actClick(trigger)
+      assert.deepEqual(harness.openScreenCalls, ['screen:builtin:terminal/workspace?id=term-active'])
+      assert.ok(!EMOJI_RE.test(container.textContent ?? '') && container.querySelector('select') === null && container.querySelector('input[type="search"]') === null)
     })
   })
 
@@ -1802,24 +1792,18 @@ describe('builtin:terminal client frontend', () => {
 
   test('TerminalViewport coalesces multi-click mobile touch synthetic wheel batches into ONE WebSocket data frame', async () => {
     ensureHappyDom({ react: React })
-    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-coalesce' })
-    await withMountedTerminal(
-      React.createElement(TerminalViewport, { terminal: makeTerminalViewItem({ id: 'term_coalesce_sgr', title: 'TUI Coalesce', cwd: '/repo' }), active: true, wsOptionsOverride, xtermCtors: ctors }),
-      createHarness({ locale: 'en', theme: 'dark' }),
-      async ({ container }) => {
-        const ws = sockets[0]!
-        await openWs(ws, true)
-        const xtermHost = byTestId(container, 'terminal-xterm-container')
-        const screen = mustQuery<HTMLElement>(xtermHost, '.xterm-screen')
-        xtermHost.classList.add('enable-mouse-events')
-        screen.addEventListener('wheel', (ev) => tracker.terminals[0]!.emitUserInput(`\x1b[<${(ev as WheelEvent).deltaY < 0 ? 64 : 65};10;5M`))
-        const before = readWsDataFrames(ws).length
-        xtermHost.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 100 }]))
-        xtermHost.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 300 }]))
-        xtermHost.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 300 }]))
-        assert.deepEqual(readWsDataFrames(ws).slice(before), ['\x1b[<64;10;5M'.repeat(10)])
-      },
-    )
+    await withViewport({ id: 'term_coalesce_sgr', title: 'TUI Coalesce', cwd: '/repo' }, async ({ container, tracker, ws }) => {
+      await openWs(ws, true)
+      const xtermHost = byTestId(container, 'terminal-xterm-container')
+      const screen = mustQuery<HTMLElement>(xtermHost, '.xterm-screen')
+      xtermHost.classList.add('enable-mouse-events')
+      screen.addEventListener('wheel', (ev) => tracker.terminals[0]!.emitUserInput(`\x1b[<${(ev as WheelEvent).deltaY < 0 ? 64 : 65};10;5M`))
+      const before = readWsDataFrames(ws).length
+      xtermHost.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 100 }]))
+      xtermHost.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 50, clientY: 300 }]))
+      xtermHost.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 50, clientY: 300 }]))
+      assert.deepEqual(readWsDataFrames(ws).slice(before), ['\x1b[<64;10;5M'.repeat(10)])
+    }, { locale: 'en' })
   })
 
   test('browser bootstrap and persisted presets match the public backend projection through override, hiding, and reset', async () => {
@@ -2529,21 +2513,13 @@ describe('builtin:terminal client frontend', () => {
     }
     assert.equal(undoCount, 3)
     for (const [presetId, expectedByte] of [['agy', '\x1f'], ['shell', '\x1a']] as const) {
-      const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: `tkt-${presetId}` })
-      const controllerRef = React.createRef<TerminalViewportController>()
-      await withMountedTerminal(
-        React.createElement(TerminalViewport, {
-          terminal: makeTerminalViewItem({ id: `term_ctrlz_${presetId}`, title: presetId, presetId, agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'high', updatedAt: 1000 } }),
-          active: true, controllerRef, wsOptionsOverride, xtermCtors: ctors,
-        }),
-        createHarness({ locale: 'zh-CN', theme: 'dark' }),
-        async () => {
-          const ws = sockets[0]!
-          await openWs(ws, true); ws.sent.length = 0
-          await act(async () => { controllerRef.current?.sendSequence('\x1a'); tracker.terminals[0]?.emitUserInput('\x1a') })
-          assert.deepEqual(readWsDataFrames(ws), [expectedByte, expectedByte])
-        },
-      )
+      await withViewport({
+        id: `term_ctrlz_${presetId}`, title: presetId, presetId, agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'high', updatedAt: 1000 },
+      }, async ({ ws, tracker, controllerRef }) => {
+        await openWs(ws, true); ws.sent.length = 0
+        await act(async () => { controllerRef.current?.sendSequence('\x1a'); tracker.terminals[0]?.emitUserInput('\x1a') })
+        assert.deepEqual(readWsDataFrames(ws), [expectedByte, expectedByte])
+      })
     }
   })
 
@@ -2680,34 +2656,28 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport performs atomic hydration on reset+snapshot+ready and repaints canvas on document visibilitychange hidden -> visible', async () => {
-    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-vis-restore' })
     const origGetBcr = Element.prototype.getBoundingClientRect
     Element.prototype.getBoundingClientRect = () => makeRect(800, 400)
     let visState: DocumentVisibilityState = 'visible'
     const restoreVis = patchDescriptors([[document, 'visibilityState', { configurable: true, get: () => visState }]])
     try {
-      await withMountedTerminal(
-        React.createElement(TerminalViewport, {
-          terminal: makeTerminalViewItem({ id: 'term_vis_restore', title: 'Visibility Restore', cwd: '/repo', agentSignal: { kind: 'idle_hint', confidence: 'medium', source: 'tmux_meta', updatedAt: 1000 } }),
-          active: true, wsOptionsOverride, xtermCtors: ctors,
-        }),
-        createHarness({ locale: 'zh-CN', theme: 'dark' }),
-        async () => {
-          const ws = sockets[0]!, fakeTerm = tracker.terminals[0]!
-          await act(async () => { ws.emitOpen(); ws.emitJson({ type: 'ok' }); ws.emitJson(makeResetFrame({ cursorY: 10 })) })
-          assert.equal(fakeTerm.resetCount, 0)
-          await act(async () => {
-            ws.emitBinary(new TextEncoder().encode('snapshot body'))
-            fakeTerm.buffer.active.baseY = 200; fakeTerm.buffer.active.viewportY = 200; fakeTerm.emitWriteParsed()
-            ws.emitJson({ type: 'status', phase: 'ready' })
-          })
-          assert.deepEqual([fakeTerm.resetCount, fakeTerm.buffer.active.viewportY], [1, 200])
-          const refreshBefore = fakeTerm.refreshCount
-          await act(async () => { visState = 'hidden'; document.dispatchEvent(new Event('visibilitychange')) })
-          await act(async () => { visState = 'visible'; document.dispatchEvent(new Event('visibilitychange')) })
-          assert.ok(fakeTerm.refreshCount > refreshBefore)
-        },
-      )
+      await withViewport({
+        id: 'term_vis_restore', title: 'Visibility Restore', cwd: '/repo', agentSignal: { kind: 'idle_hint', confidence: 'medium', source: 'tmux_meta', updatedAt: 1000 },
+      }, async ({ ws, tracker }) => {
+        const fakeTerm = tracker.terminals[0]!
+        await act(async () => { ws.emitOpen(); ws.emitJson({ type: 'ok' }); ws.emitJson(makeResetFrame({ cursorY: 10 })) })
+        assert.equal(fakeTerm.resetCount, 0)
+        await act(async () => {
+          ws.emitBinary(new TextEncoder().encode('snapshot body'))
+          fakeTerm.buffer.active.baseY = 200; fakeTerm.buffer.active.viewportY = 200; fakeTerm.emitWriteParsed()
+          ws.emitJson({ type: 'status', phase: 'ready' })
+        })
+        assert.deepEqual([fakeTerm.resetCount, fakeTerm.buffer.active.viewportY], [1, 200])
+        const refreshBefore = fakeTerm.refreshCount
+        await act(async () => { visState = 'hidden'; document.dispatchEvent(new Event('visibilitychange')) })
+        await act(async () => { visState = 'visible'; document.dispatchEvent(new Event('visibilitychange')) })
+        assert.ok(fakeTerm.refreshCount > refreshBefore)
+      })
     } finally { Element.prototype.getBoundingClientRect = origGetBcr; restoreVis() }
   })
 
@@ -2930,30 +2900,24 @@ describe('builtin:terminal client frontend', () => {
 
   test('TerminalViewport preserves desktop SendBox draft across toggle button, Escape close, and consumes insertToSendBox without replay', async () => {
     const advance = startTerminalClock()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-draft', reconnectDelaysMs: [50, 100] })
-    const controllerRef = React.createRef<TerminalViewportController>()
     try {
-      await withMountedTerminal(
-        React.createElement(TerminalViewport, { terminal: makeTerminalViewItem({ id: 'term_draft_persist', agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 1000 } }), active: true, controllerRef, wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
-        createHarness({ locale: 'zh-CN' }),
-        async ({ container }) => {
-          await openWs(sockets[0]!)
-          const toggle = () => act(async () => { controllerRef.current?.toggleSendBox() })
-          const getTa = () => byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
-          await toggle(); await actType(getTa(), 'git commit -m "keep my long draft"')
-          assert.equal(getTa().value, 'git commit -m "keep my long draft"')
-          await toggle(); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
-          await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft"')
-          await actKey(getTa(), 'Escape'); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
-          await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft"')
-          await act(async () => { controllerRef.current?.insertToSendBox(' --amend') })
-          assert.equal(getTa().value, 'git commit -m "keep my long draft" --amend')
-          await toggle(); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
-          await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft" --amend')
-          await actKey(getTa(), 'Enter'); await advance(60); assert.equal(getTa().value, '')
-          await toggle(); await toggle(); assert.equal(getTa().value, '')
-        },
-      )
+      await withViewport({ id: 'term_draft_persist', agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 1000 } }, async ({ container, ws, controllerRef }) => {
+        await openWs(ws)
+        const toggle = () => act(async () => { controllerRef.current?.toggleSendBox() })
+        const getTa = () => byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
+        await toggle(); await actType(getTa(), 'git commit -m "keep my long draft"')
+        assert.equal(getTa().value, 'git commit -m "keep my long draft"')
+        await toggle(); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
+        await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft"')
+        await actKey(getTa(), 'Escape'); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
+        await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft"')
+        await act(async () => { controllerRef.current?.insertToSendBox(' --amend') })
+        assert.equal(getTa().value, 'git commit -m "keep my long draft" --amend')
+        await toggle(); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
+        await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft" --amend')
+        await actKey(getTa(), 'Enter'); await advance(60); assert.equal(getTa().value, '')
+        await toggle(); await toggle(); assert.equal(getTa().value, '')
+      }, { reconnectDelaysMs: [50, 100] })
     } finally { xm.resetWebglLeaseRegistryForTest() }
   })
 })
@@ -3185,88 +3149,53 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
   })
 
   test('Terminal sidebar and overview never reorder on click, align status buckets 1:1 with StatusLight, and never emit stray trailing dot separators', async () => {
-    const makeItem = (overrides: Partial<ReturnType<typeof makeTerminalViewItem>>) =>
-      makeTerminalViewItem({ id: 't-check', processState: 'running', agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 }, unreadAttention: false, exitCode: null, ...overrides })
-    const bucketCases: Array<[Partial<ReturnType<typeof makeTerminalViewItem>>, string, string | null]> = [
-      [{ processState: 'error', errorMessage: 'boom' }, 'attention', 'failed'],
-      [{ processState: 'offline' }, 'attention', 'idle'],
-      [{ processState: 'running', agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', updatedAt: 1 } }, 'attention', 'blocked'],
-      [{ processState: 'exited', exitCode: 137, unreadAttention: true }, 'attention', 'failed'],
-      [{ processState: 'starting' }, 'running', 'working'],
-      [{ processState: 'running', agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'high', updatedAt: 1 } }, 'running', 'working'],
-      [{ processState: 'running', unreadAttention: true }, 'unread', 'done'],
-      [{ processState: 'exited', exitCode: 0, unreadAttention: true }, 'unread', 'done'],
-      [{ processState: 'running', agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 } }, 'idle', null],
-      [{ processState: 'running', agentSignal: { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 0 } }, 'idle', null],
-      [{ processState: 'exited', exitCode: 0, unreadAttention: false }, 'exited', null],
-    ]
-    for (const [override, bucket, tone] of bucketCases) {
-      const item = makeItem(override)
-      assert.equal(listModel.resolveTerminalStatusBucket(item), bucket)
-      assert.equal(types.resolveTerminalStatusPresentation(item, 'zh-CN').tone, tone)
-    }
-    const counts = listModel.computeTerminalStatusCounts(bucketCases.map(([o], i) => makeItem({ id: `t-${i}`, ...o })))
-    assert.deepEqual([counts.attention + counts.running + counts.unread + counts.idle + counts.exited, counts.running, counts.unread, counts.idle, counts.exited], [counts.all, 2, 2, 2, 1])
-    const sessions = [
-      makeTerminalSession({ id: 't-work-1', nodeId: 'code2', cwd: '/work/helm', title: 'Agy (helm)', presetId: 'agy', createdAt: 1000 }),
-      makeTerminalSession({ id: 't-work-2', nodeId: 'code2', cwd: '/work/helm', title: 'Agy #2 (helm)', presetId: 'agy', createdAt: 2000 }),
-      makeTerminalSession({ id: 't-work-3', nodeId: 'code2', cwd: '/work/helm', title: 'Agy #3 (helm)', presetId: 'agy', createdAt: 3000 }),
-      makeTerminalSession({ id: 't-idle-1', nodeId: 'local', cwd: '/root/code/helm', title: 'Shell (helm)', presetId: 'shell', createdAt: 4000 }),
-      makeTerminalSession({ id: 't-done-1', nodeId: 'local', cwd: '/root/code/helm', title: 'Codex (helm)', presetId: 'codex', createdAt: 5000 }),
-    ]
+    const workers = [1, 2, 3].map((n) => makeTerminalSession({
+      id: `t-work-${n}`, nodeId: 'code2', cwd: '/work/helm', title: n === 1 ? 'Agy (helm)' : `Agy #${n} (helm)`, presetId: 'agy', createdAt: n * 1000,
+    }))
+    const idle = makeTerminalSession({ id: 't-idle-1', cwd: '/root/code/helm', title: 'Shell (helm)', createdAt: 4000 })
+    const done = makeTerminalSession({ id: 't-done-1', cwd: '/root/code/helm', title: 'Codex (helm)', presetId: 'codex', createdAt: 5000 })
     const runtimeItems = [
-      makeTerminalViewItem({ ...sessions[0]!, lastActivityAt: 10_000, foregroundCommand: 'agy', agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: 10_000 } }),
-      makeTerminalViewItem({ ...sessions[1]!, lastActivityAt: 20_000, foregroundCommand: 'agy', agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: 20_000 } }),
-      makeTerminalViewItem({ ...sessions[2]!, lastActivityAt: 30_000, foregroundCommand: 'agy', agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: 30_000 } }),
-      makeTerminalViewItem({ ...sessions[3]!, lastActivityAt: 40_000, foregroundCommand: 'zsh', agentSignal: { kind: 'idle_hint', source: 'none', confidence: 'low', updatedAt: 0 } }),
-      makeTerminalViewItem({ ...sessions[4]!, lastActivityAt: 50_000, unreadAttention: true, agentSignal: { kind: 'idle_hint', source: 'hook', confidence: 'high', updatedAt: 50_000 } }),
+      ...workers.map((session) => makeTerminalViewItem({
+        ...session, lastActivityAt: session.createdAt * 10, foregroundCommand: 'agy',
+        agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: session.createdAt * 10 },
+      })),
+      makeTerminalViewItem({ ...idle, lastActivityAt: 40_000, foregroundCommand: 'zsh', agentSignal: { kind: 'idle_hint', source: 'none', confidence: 'low', updatedAt: 0 } }),
+      makeTerminalViewItem({ ...done, lastActivityAt: 50_000, unreadAttention: true, agentSignal: { kind: 'idle_hint', source: 'hook', confidence: 'high', updatedAt: 50_000 } }),
     ]
     const harness = createHarness({
-      locale: 'zh-CN', nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'code2', kind: 'byom', hostname: 'code2', online: true }],
-      docs: makeScreenDocs(sessions, {
+      nodes: [{ id: 'local', kind: 'local', hostname: 'local', online: true }, { id: 'code2', kind: 'byom', hostname: 'code2', online: true }],
+      docs: makeScreenDocs([...workers, idle, done], {
         attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
-        items: [
-          { id: 't-work-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
-          { id: 't-work-2', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
-          { id: 't-work-3', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
-          { id: 't-idle-1', processState: 'running', signalKind: 'idle_hint', unreadAttention: false, attachedClients: 0 },
-          { id: 't-done-1', processState: 'running', signalKind: 'idle_hint', unreadAttention: true, attachedClients: 0 },
-        ],
+        items: runtimeItems.map(({ id, processState, agentSignal, unreadAttention }) => ({ id, processState, signalKind: agentSignal.kind, unreadAttention, attachedClients: 0 })),
       }),
       onAction: async (id) => id === 'list' ? { items: runtimeItems } : { ok: true },
     })
-    await withDetachedSlots(['', ''], async ([sidebarSlot, toolbarSlot]) => {
-      await withMountedTerminal(
-        makeWorkspaceEl({}, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-no-reorder' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
-        harness,
-        async ({ container }) => {
-          assert.deepEqual([...sidebarSlot!.querySelectorAll('.helmx-working-set-section')].map((el) => el.getAttribute('data-group-key')), ['status:running', 'status:unread', 'status:idle'])
-          assert.deepEqual([...container.querySelectorAll('.term-overview-section')].map((el) => el.getAttribute('data-group-key')), ['status:running', 'status:unread', 'status:idle'])
-          const sbRun = () => [...sidebarSlot!.querySelectorAll('.helmx-working-set-section[data-group-key="status:running"] [data-terminal-row-id]')].map((el) => el.getAttribute('data-terminal-row-id'))
-          const ovRun = () => [...container.querySelectorAll('.term-overview-section[data-group-key="status:running"] [data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id'))
-          assert.deepEqual([sbRun(), ovRun()], [['t-work-3', 't-work-2', 't-work-1'], ['t-work-3', 't-work-2', 't-work-1']])
-          const idleCard = mustQuery(container, '.term-overview-section[data-group-key="status:idle"] [data-terminal-id="t-idle-1"]')
-          assert.ok(idleCard.classList.contains('helmx-triage-card-quiet') && idleCard.querySelector('.helmx-status-light') === null)
-          await actClick(mustQuery<HTMLButtonElement>(sidebarSlot!, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-open'))
-          assert.deepEqual([sbRun(), ovRun()], [['t-work-3', 't-work-2', 't-work-1'], ['t-work-3', 't-work-2', 't-work-1']])
-          assert.equal(harness.uiStore.get({ owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'recent-terminal-opened-at' }, undefined), undefined)
-          await actClick(mustQuery<HTMLButtonElement>(container, '[data-terminal-id="t-work-1"] .helmx-triage-card-open'))
-          assert.deepEqual([ovRun(), sbRun()], [['t-work-3', 't-work-2', 't-work-1'], ['t-work-3', 't-work-2', 't-work-1']])
-          assert.equal(sidebarSlot!.querySelectorAll('.term-sidebar-row-meta-sep').length, 0)
-          const remoteRowMeta = mustQuery(sidebarSlot!, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-meta-text')
-          const metaLen = remoteRowMeta.querySelectorAll('.term-sidebar-meta-item').length
-          assert.ok(metaLen >= 1 && metaLen <= 2 && !(remoteRowMeta.textContent ?? '').trim().endsWith('·'))
-          for (const [filterId, expectedIds] of [
-            ['terminal-overview-filter-running', ['t-work-3', 't-work-2', 't-work-1']],
-            ['terminal-overview-filter-unread', ['t-done-1']],
-            ['terminal-overview-filter-idle', ['t-idle-1']],
-          ] as const) {
-            await clickTestId(toolbarSlot!, filterId)
-            assert.deepEqual([...container.querySelectorAll('[data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id')), [...expectedIds])
-          }
-        },
-        { hosted: true, multiDocHosted: true, sidebarSlot: sidebarSlot!, toolbarSlot: toolbarSlot! },
-      )
+    await withOverview(harness, async (container, sidebarSlot, toolbarSlot) => {
+      assert.deepEqual([...sidebarSlot.querySelectorAll('.helmx-working-set-section')].map((el) => el.getAttribute('data-group-key')), ['status:running', 'status:unread', 'status:idle'])
+      assert.deepEqual([...container.querySelectorAll('.term-overview-section')].map((el) => el.getAttribute('data-group-key')), ['status:running', 'status:unread', 'status:idle'])
+      const expectedOrder = ['t-work-3', 't-work-2', 't-work-1']
+      const sbRun = () => [...sidebarSlot.querySelectorAll('.helmx-working-set-section[data-group-key="status:running"] [data-terminal-row-id]')].map((el) => el.getAttribute('data-terminal-row-id'))
+      const ovRun = () => [...container.querySelectorAll('.term-overview-section[data-group-key="status:running"] [data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id'))
+      assert.deepEqual([sbRun(), ovRun()], [expectedOrder, expectedOrder])
+      const idleCard = mustQuery(container, '.term-overview-section[data-group-key="status:idle"] [data-terminal-id="t-idle-1"]')
+      assert.ok(idleCard.classList.contains('helmx-triage-card-quiet') && idleCard.querySelector('.helmx-status-light') === null)
+      await actClick(mustQuery<HTMLButtonElement>(sidebarSlot, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-open'))
+      assert.deepEqual([sbRun(), ovRun()], [expectedOrder, expectedOrder])
+      assert.equal(harness.uiStore.get({ owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'recent-terminal-opened-at' }, undefined), undefined)
+      await actClick(mustQuery<HTMLButtonElement>(container, '[data-terminal-id="t-work-1"] .helmx-triage-card-open'))
+      assert.deepEqual([ovRun(), sbRun()], [expectedOrder, expectedOrder])
+      assert.equal(sidebarSlot.querySelectorAll('.term-sidebar-row-meta-sep').length, 0)
+      const remoteRowMeta = mustQuery(sidebarSlot, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-meta-text')
+      const metaLen = remoteRowMeta.querySelectorAll('.term-sidebar-meta-item').length
+      assert.ok(metaLen >= 1 && metaLen <= 2 && !(remoteRowMeta.textContent ?? '').trim().endsWith('·'))
+      for (const [filterId, expectedIds] of [
+        ['terminal-overview-filter-running', ['t-work-3', 't-work-2', 't-work-1']],
+        ['terminal-overview-filter-unread', ['t-done-1']],
+        ['terminal-overview-filter-idle', ['t-idle-1']],
+      ] as const) {
+        await clickTestId(toolbarSlot, filterId)
+        assert.deepEqual([...container.querySelectorAll('[data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id')), [...expectedIds])
+      }
     })
   })
 

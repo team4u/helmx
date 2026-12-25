@@ -26,9 +26,8 @@ import { addColumnAfter, addColumnBefore, deleteColumn, deleteRow, deleteTable a
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
 import type {
   CodeBlockLabels, CodeBlockPreviewSlot, GitHubAlertKind, GitHubAlertLabels, MarkdownControlAttributes,
-  MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownEditorFocusPoint,
-  MarkdownEditorFocusPointOptions, MarkdownEditorLinkContext, MarkdownEditorRuntime,
-  MarkdownEditorTableState, MarkdownFindMatchState, MarkdownFindQuery, MarkdownHardBreakStyle,
+  MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownEditorLinkContext, MarkdownEditorRuntime,
+  MarkdownEditorTableState, MarkdownFindMatchState, MarkdownHardBreakStyle,
   MarkdownSetLinkOptions, MarkdownSetOptions, MarkdownTableAlignment,
   MarkdownWysiwygEditorInstance, MarkdownWysiwygEditorOptions,
 } from './types.js'
@@ -730,38 +729,23 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
     props: { decorations: (state) => FIND_DECORATION_PLUGIN_KEY.getState(state)?.decorations ?? DecorationSet.empty },
   }))
 
-  const exitCodeBlockInView = (view: EditorView, stripTrailingChars = 0): boolean => {
+  const insertParagraphBesideCode = (view: EditorView, side: 'before' | 'after', stripTrailingChars = 0): boolean => {
     if (!editable) return false
     const codeDepth = findEnclosingNodeDepth(view.state, 'code_block')
     const paraType = view.state.schema.nodes.paragraph
     if (codeDepth === -1 || !paraType) return false
     const { $from } = view.state.selection
     const parent = $from.node(codeDepth - 1)
-    const insertIndex = $from.indexAfter(codeDepth - 1)
+    const insertIndex = side === 'before' ? $from.index(codeDepth - 1) : $from.indexAfter(codeDepth - 1)
     if (!parent.canReplaceWith(insertIndex, insertIndex, paraType)) return false
     let tr = view.state.tr
     if (stripTrailingChars > 0) {
       const endPos = $from.end(codeDepth)
       tr = tr.delete(Math.max($from.start(codeDepth), endPos - stripTrailingChars), endPos)
     }
-    const afterPos = tr.mapping.map($from.after(codeDepth))
-    tr = tr.insert(afterPos, paraType.create())
-    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, afterPos + 1)).scrollIntoView())
-    return true
-  }
-
-  const insertParagraphBeforeCodeBlockInView = (view: EditorView): boolean => {
-    if (!editable) return false
-    const codeDepth = findEnclosingNodeDepth(view.state, 'code_block')
-    const paraType = view.state.schema.nodes.paragraph
-    if (codeDepth === -1 || !paraType) return false
-    const { $from } = view.state.selection
-    const parent = $from.node(codeDepth - 1)
-    const insertIndex = $from.index(codeDepth - 1)
-    if (!parent.canReplaceWith(insertIndex, insertIndex, paraType)) return false
-    const beforePos = $from.before(codeDepth)
-    const tr = view.state.tr.insert(beforePos, paraType.create())
-    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, beforePos + 1)).scrollIntoView())
+    const pos = side === 'before' ? $from.before(codeDepth) : tr.mapping.map($from.after(codeDepth))
+    tr = tr.insert(pos, paraType.create())
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, pos + 1)).scrollIntoView())
     return true
   }
 
@@ -906,7 +890,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         }
         const codeDepth = editable ? findEnclosingNodeDepth(view.state, 'code_block') : -1
         if (codeDepth !== -1) {
-          if (isStrictModModifier(event) && !event.altKey && event.key === 'Enter' && exitCodeBlockInView(view)) {
+          if (isStrictModModifier(event) && !event.altKey && event.key === 'Enter' && insertParagraphBesideCode(view, 'after')) {
             return consumeKey(event)
           }
           // Milkdown's hardbreak filter drops Shift+Enter transactions inside code_block; insert a literal newline instead.
@@ -920,7 +904,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
               event.key === 'Enter' &&
               $from.parentOffset === $from.parent.content.size &&
               $from.parent.textContent.endsWith('\n\n') &&
-              exitCodeBlockInView(view, 2)
+              insertParagraphBesideCode(view, 'after', 2)
             ) {
               return consumeKey(event)
             }
@@ -928,7 +912,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
               event.key === 'ArrowDown' &&
               $from.parentOffset === $from.parent.content.size &&
               Selection.findFrom(view.state.doc.resolve($from.after(codeDepth)), 1, true) === null &&
-              exitCodeBlockInView(view)
+              insertParagraphBesideCode(view, 'after')
             ) {
               return consumeKey(event)
             }
@@ -936,7 +920,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
               event.key === 'ArrowUp' &&
               $from.parentOffset === 0 &&
               Selection.findFrom(view.state.doc.resolve($from.before(codeDepth)), -1, true) === null &&
-              insertParagraphBeforeCodeBlockInView(view)
+              insertParagraphBesideCode(view, 'before')
             ) {
               return consumeKey(event)
             }
@@ -1058,7 +1042,8 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
     hydrated = true
 
     type ActionCtx = Parameters<Parameters<Editor['action']>[0]>[0]
-    const withView = (fn: (view: EditorView) => void): void => { if (!destroyed && editor) editor.action((ctx) => fn(ctx.get(editorViewCtx))) }
+    const withView = <T>(fn: (view: EditorView) => T): T | undefined =>
+      !destroyed && editor ? editor.action((ctx) => fn(ctx.get(editorViewCtx))) : undefined
     // Warm the block cache while idle so the first keystroke only re-stringifies its own block.
     const warmBlockCache = (): void => { if (!destroyed && editor) editor.action((ctx) => serializeDoc(ctx.get(editorViewCtx).state.doc)) }
     if (typeof requestIdleCallback === 'function') requestIdleCallback(() => warmBlockCache(), { timeout: 2000 })
@@ -1088,21 +1073,47 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       view.dispatch(tr.scrollIntoView())
       return true
     })
-    const stepFindMatch = (dir: 1 | -1): MarkdownFindMatchState => {
-      if (destroyed || !editor) return EMPTY_FIND_MATCH_STATE
-      let result = EMPTY_FIND_MATCH_STATE
-      editor.action((ctx) => {
-        const view = ctx.get(editorViewCtx)
-        const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
-        if (!cur || cur.matches.length === 0) return
-        const idx = stepMatchIndex(cur.matches.length, cur.activeIndex, dir)
-        const target = cur.matches[idx]
-        if (!target) return
-        view.dispatch(view.state.tr.setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'set-active', activeIndex: idx } satisfies FindPluginMeta).setSelection(TextSelection.create(view.state.doc, target.from, target.to)).setMeta('addToHistory', false))
-        scrollActiveFindMatchIntoView(view)
-        result = toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state))
-      })
+    const findResult = (view: EditorView, reveal = false): MarkdownFindMatchState => {
+      const next = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+      const result = toPublicFindState(next)
+      if (reveal && next && next.activeIndex >= 0) revealFindMatch(view, next.matches[next.activeIndex])
       return result
+    }
+    const stepFindMatch = (dir: 1 | -1) => withView((view) => {
+      const current = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+      if (!current?.matches.length) return EMPTY_FIND_MATCH_STATE
+      const activeIndex = stepMatchIndex(current.matches.length, current.activeIndex, dir)
+      const target = current.matches[activeIndex]
+      if (!target) return EMPTY_FIND_MATCH_STATE
+      view.dispatch(view.state.tr
+        .setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'set-active', activeIndex } satisfies FindPluginMeta)
+        .setSelection(TextSelection.create(view.state.doc, target.from, target.to))
+        .setMeta('addToHistory', false))
+      scrollActiveFindMatchIntoView(view)
+      return findResult(view)
+    }) ?? EMPTY_FIND_MATCH_STATE
+
+    const replaceMatches = (replacement: string, all: boolean) => {
+      const empty = { replaced: 0, state: EMPTY_FIND_MATCH_STATE }
+      if (!editable) return empty
+      return withView((view) => {
+        const current = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+        if (!current?.matches.length || (!all && current.activeIndex < 0)) return { replaced: 0, state: toPublicFindState(current) }
+        const { matches, activeIndex } = current
+        const target = matches[all ? 0 : activeIndex]
+        if (!target) return empty
+        const first = all ? 0 : activeIndex
+        const last = all ? matches.length - 1 : activeIndex
+        let tr = view.state.tr
+        // Work backwards so each remaining range still refers to the original document.
+        for (let i = last; i >= first; i--) {
+          const { from, to } = matches[i]!
+          tr = replacement === '' ? tr.delete(from, to) : tr.insertText(replacement, from, to)
+        }
+        const anchorPos = all ? 0 : target.from + replacement.length
+        view.dispatch(tr.setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'after-replace', anchorPos } satisfies FindPluginMeta))
+        return { replaced: last - first + 1, state: findResult(view, !all) }
+      }) ?? empty
     }
     const setTaskChecked = (view: EditorView, checked: boolean | null): void => {
       const d = findEnclosingNodeDepth(view.state, 'list_item')
@@ -1184,6 +1195,23 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       emitSelectionAndCursor()
     }
 
+    const focusView = (view: EditorView, selection?: Selection) => {
+      if (selection) view.dispatch(view.state.tr.setSelection(selection).setMeta('addToHistory', false))
+      for (const controller of activeCodeBlockControllers) controller.syncSelection(view.state)
+      view.focus()
+    }
+    const focusSelection = (resolve: (view: EditorView) => Selection | null) => {
+      const focused = withView((view) => {
+        const selection = resolve(view)
+        if (!selection) return false
+        // No `scrollIntoView()`: callers restore the viewport themselves after an async focus hand-off.
+        focusView(view, selection)
+        return true
+      })
+      if (focused) emitSelectionAndCursor()
+      return focused ?? false
+    }
+
     const instance: MarkdownWysiwygEditorInstance = {
       toggleHeading: (level) => runAction((view, ctx) => {
         if (computeActiveState(view.state).headingLevel === level) setBlockType(paragraphSchema.type(ctx))(view.state, view.dispatch)
@@ -1210,7 +1238,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
           options.onRequestCodeLanguagePicker({ anchorEl, pos, language: typeof node.attrs.language === 'string' ? node.attrs.language : '' })
         }
       }),
-      exitCodeBlock: () => { let ok = false; runAction((v) => { ok = exitCodeBlockInView(v) }); return ok },
+      exitCodeBlock: () => { let ok = false; runAction((v) => { ok = insertParagraphBesideCode(v, 'after') }); return ok },
       setCodeBlockLanguage: (pos, language) => runAction((view) => {
         const { state } = view
         let targetPos: number | null = pos !== undefined && pos >= 0 && pos < state.doc.content.size && state.doc.nodeAt(pos)?.type.name === 'code_block' ? pos : null
@@ -1272,69 +1300,26 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         }
         replaceRangeWithLinkText(view, from, to, customText || trimmed, [mark])
       }),
-      getLinkContext: () => destroyed || !editor ? EMPTY_LINK_CONTEXT : editor.action((ctx) => {
-        const { state } = ctx.get(editorViewCtx)
+      getLinkContext: () => withView(({ state }) => {
         const linkType = state.schema.marks.link
         const href = getActiveLinkHref(state, linkType)
         const { from, to, empty } = state.selection
         if (!empty) return { href, text: state.doc.textBetween(from, to, ' ', ''), hasSelection: true }
         const range = linkType ? findMarkRange(state, from, linkType) : null
         return { href, text: range ? state.doc.textBetween(range.from, range.to, ' ', '') : '', hasSelection: false }
-      }),
-      getSelectedText: () => destroyed || !editor ? '' : editor.action((ctx) => {
-        const { state } = ctx.get(editorViewCtx)
+      }) ?? EMPTY_LINK_CONTEXT,
+      getSelectedText: () => withView(({ state }) => {
         return state.selection.empty ? '' : state.doc.textBetween(state.selection.from, state.selection.to, '\n', '')
-      }),
-      setFindQuery: (params: MarkdownFindQuery & { readonly reveal?: boolean }) => {
-        if (destroyed || !editor) return EMPTY_FIND_MATCH_STATE
-        let result = EMPTY_FIND_MATCH_STATE
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          view.dispatch(view.state.tr.setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'set-query', query: params.query, matchCase: params.matchCase, anchorPos: view.state.selection.from } satisfies FindPluginMeta).setMeta('addToHistory', false))
-          const next = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
-          result = toPublicFindState(next)
-          if (params.reveal !== false && next && next.activeIndex >= 0) revealFindMatch(view, next.matches[next.activeIndex])
-        })
-        return result
-      },
+      }) ?? '',
+      setFindQuery: ({ query, matchCase, reveal }) => withView((view) => {
+        const meta: FindPluginMeta = { type: 'set-query', query, matchCase, anchorPos: view.state.selection.from }
+        view.dispatch(view.state.tr.setMeta(FIND_DECORATION_PLUGIN_KEY, meta).setMeta('addToHistory', false))
+        return findResult(view, reveal !== false)
+      }) ?? EMPTY_FIND_MATCH_STATE,
       findNextMatch: () => stepFindMatch(1),
       findPrevMatch: () => stepFindMatch(-1),
-      replaceCurrentMatch: (replacement) => {
-        if (destroyed || !editor || !editable) return EMPTY_FIND_MATCH_STATE
-        let result = EMPTY_FIND_MATCH_STATE
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
-          if (!cur || cur.matches.length === 0 || cur.activeIndex < 0) { result = toPublicFindState(cur); return }
-          const target = cur.matches[cur.activeIndex]
-          if (!target) return
-          const tr = (replacement === '' ? view.state.tr.delete(target.from, target.to) : view.state.tr.insertText(replacement, target.from, target.to))
-            .setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'after-replace', anchorPos: target.from + replacement.length } satisfies FindPluginMeta)
-          view.dispatch(tr)
-          const next = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
-          result = toPublicFindState(next)
-          if (next && next.activeIndex >= 0) revealFindMatch(view, next.matches[next.activeIndex])
-        })
-        return result
-      },
-      replaceAllMatches: (replacement) => {
-        if (destroyed || !editor || !editable) return { replaced: 0, state: EMPTY_FIND_MATCH_STATE }
-        let replaced = 0, stateResult = EMPTY_FIND_MATCH_STATE
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
-          if (!cur || cur.matches.length === 0) { stateResult = toPublicFindState(cur); return }
-          let tr = view.state.tr
-          for (let i = cur.matches.length - 1; i >= 0; i -= 1) {
-            const m = cur.matches[i]!
-            tr = replacement === '' ? tr.delete(m.from, m.to) : tr.insertText(replacement, m.from, m.to)
-          }
-          replaced = cur.matches.length
-          view.dispatch(tr.setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'after-replace', anchorPos: 0 } satisfies FindPluginMeta))
-          stateResult = toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state))
-        })
-        return { replaced, state: stateResult }
-      },
+      replaceCurrentMatch: (replacement) => replaceMatches(replacement, false).state,
+      replaceAllMatches: (replacement) => replaceMatches(replacement, true),
       clearFind: () => withView((view) => {
         const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
         if (cur && cur.query !== '') view.dispatch(view.state.tr.setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'clear' } satisfies FindPluginMeta).setMeta('addToHistory', false))
@@ -1395,7 +1380,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       setControlAttributes: (nextAttrs) => { controlAttrs = { ...nextAttrs }; withView(syncViewDomAttributes) },
       setMarkdown: (nextMarkdown, setOptions?: MarkdownSetOptions) => replaceDocFromMarkdown(nextMarkdown, 'sync', setOptions?.preserveSelection === true),
       applyMarkdownEdit: (nextMarkdown) => replaceDocFromMarkdown(nextMarkdown, 'edit'),
-      getCursorContext: () => destroyed || !editor ? EMPTY_CURSOR_CONTEXT : editor.action((ctx) => computeCursorContext(ctx.get(editorViewCtx).state)),
+      getCursorContext: () => withView((view) => computeCursorContext(view.state)) ?? EMPTY_CURSOR_CONTEXT,
       replaceBeforeCursor: (deleteChars, insertFragment) => runAction((view) => {
         replaceRangeWithPlainFragment(view, resolveDeleteStartPos(view.state.doc, view.state.selection.from, Math.max(0, deleteChars)), view.state.selection.to, insertFragment, hardBreakStyle)
         view.focus()
@@ -1415,9 +1400,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         }, false)
       },
       focus: (pos) => withView((view) => {
-        if (pos === 'start' || pos === 'end') view.dispatch(view.state.tr.setSelection(resolvePreferredTextSelection(view.state.doc, pos)).setMeta('addToHistory', false))
-        for (const c of activeCodeBlockControllers) c.syncSelection(view.state)
-        view.focus()
+        focusView(view, pos === 'start' || pos === 'end' ? resolvePreferredTextSelection(view.state.doc, pos) : undefined)
       }),
       focusTrailingParagraph: () => {
         if (destroyed || !editor || !editable) return false
@@ -1436,54 +1419,33 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
         if (handled) emitSelectionAndCursor()
         return handled
       },
-      focusAtPoint: (point: MarkdownEditorFocusPoint, focusOptions?: MarkdownEditorFocusPointOptions) => {
-        if (destroyed || !editor) return false
-        let focused = false
-        const isPreview = (node: ProseNode): boolean => {
+      focusAtPoint: (point, focusOptions) => focusSelection((view) => {
+        const r = view.dom.getBoundingClientRect()
+        let { clientX: left, clientY: top } = point
+        if (r.width > 0 && r.height > 0) {
+          const ix = Math.min(8, r.width / 2), iy = Math.min(4, r.height / 2)
+          left = Math.max(r.left + ix, Math.min(r.right - ix, left))
+          top = Math.max(r.top + iy, Math.min(r.bottom - iy, top))
+        }
+        const hit = view.posAtCoords({ left, top })
+        if (!hit) return null
+        return resolvePointTextSelection(view.state.doc, hit.pos, focusOptions?.avoidCodeBlockPreview === true, (node) => {
           const lang = (typeof node.attrs.language === 'string' ? node.attrs.language : '').trim().toLowerCase().split(/\s+/)[0] ?? ''
           return lang !== '' && options.hasCodeBlockPreview?.(lang) === true
-        }
-        withView((view) => {
-          const r = view.dom.getBoundingClientRect()
-          let left = point.clientX, top = point.clientY
-          if (r.width > 0 && r.height > 0) {
-            const ix = Math.min(8, r.width / 2), iy = Math.min(4, r.height / 2)
-            left = Math.max(r.left + ix, Math.min(r.right - ix, left))
-            top = Math.max(r.top + iy, Math.min(r.bottom - iy, top))
-          }
-          const hit = view.posAtCoords({ left, top })
-          if (!hit) return
-          view.dispatch(view.state.tr.setSelection(resolvePointTextSelection(view.state.doc, hit.pos, focusOptions?.avoidCodeBlockPreview === true, isPreview)).setMeta('addToHistory', false))
-          for (const c of activeCodeBlockControllers) c.syncSelection(view.state)
-          view.focus()
-          focused = true
         })
-        if (focused) emitSelectionAndCursor()
-        return focused
-      },
-      selectDomRange: (range) => {
-        if (destroyed || !editor) return false
-        let applied = false
-        editor.action((ctx) => {
-          const view = ctx.get(editorViewCtx)
-          const { startContainer, startOffset, endContainer, endOffset } = range
-          if (!view.dom.contains(startContainer) || !view.dom.contains(endContainer)) return
-          let from: number, to: number
-          try { from = view.posAtDOM(startContainer, startOffset, 1); to = view.posAtDOM(endContainer, endOffset, -1) } catch { return }
-          if (from < 0 || to < 0) return
-          const selection = resolveDomRangeTextSelection(view.state.doc, from, to)
-          if (selection === null) return
-          // No `scrollIntoView()`: callers restore the viewport themselves after an async focus hand-off.
-          view.dispatch(view.state.tr.setSelection(selection).setMeta('addToHistory', false))
-          for (const c of activeCodeBlockControllers) c.syncSelection(view.state)
-          view.focus()
-          applied = true
-        })
-        if (applied) emitSelectionAndCursor()
-        return applied
-      },
-      getActiveState: () => destroyed || !editor ? EMPTY_ACTIVE_STATE : editor.action((ctx) => computeActiveState(ctx.get(editorViewCtx).state)),
-      getMarkdown: () => destroyed || !editor ? lastSerialized : editor.action((ctx) => serializeDoc(ctx.get(editorViewCtx).state.doc)),
+      }),
+      selectDomRange: (range) => focusSelection((view) => {
+        const { startContainer, startOffset, endContainer, endOffset } = range
+        if (!view.dom.contains(startContainer) || !view.dom.contains(endContainer)) return null
+        let from: number, to: number
+        try {
+          from = view.posAtDOM(startContainer, startOffset, 1)
+          to = view.posAtDOM(endContainer, endOffset, -1)
+        } catch { return null }
+        return from < 0 || to < 0 ? null : resolveDomRangeTextSelection(view.state.doc, from, to)
+      }),
+      getActiveState: () => withView((view) => computeActiveState(view.state)) ?? EMPTY_ACTIVE_STATE,
+      getMarkdown: () => withView((view) => serializeDoc(view.state.doc)) ?? lastSerialized,
       destroy: cleanupMountedEditor,
     }
 

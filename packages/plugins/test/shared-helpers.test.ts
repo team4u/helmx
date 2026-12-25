@@ -5,9 +5,8 @@ import {
   errorMessageOf as protocolErrorMessageOf,
   type ConversationSummary,
   type ModelCatalog,
-  type PluginKvHandle,
 } from '@helmx/protocol'
-import { makeConversationSummary } from './helpers/plugin-test-env.js'
+import { createMemoryPluginKvHandle, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
 import {
   asConversationEntryEvent,
   asDeletedConversationId,
@@ -91,53 +90,29 @@ test('getConversationOrUndefined & ignoreConversationNotFound accept both status
 })
 
 test('listAllKvEntries terminates safely when backend returns repeated or cycling cursors', () => {
-  const kvSameCursor: PluginKvHandle<string> = {
-    get: () => undefined,
-    set: () => {},
-    delete: () => false,
-    clear: () => {},
-    flush: async () => {},
-    list: () => ({
-      items: [{ key: 'a', value: 'va', updatedAt: 1 }],
-      nextCursor: 'stuck',
-    }),
-  }
-  assert.deepEqual(listAllKvEntries(kvSameCursor), [
-    { key: 'a', value: 'va' },
-    { key: 'a', value: 'va' },
-  ])
+  const stuck = createMemoryPluginKvHandle<string>()
+  stuck.list = () => ({ items: [{ key: 'a', value: 'va', updatedAt: 1 }], nextCursor: 'stuck' })
+  assert.deepEqual(listAllKvEntries(stuck), [{ key: 'a', value: 'va' }, { key: 'a', value: 'va' }])
 
+  const cycle = createMemoryPluginKvHandle<number>()
   let calls = 0
-  const kvCycleCursor: PluginKvHandle<number> = {
-    get: () => undefined,
-    set: () => {},
-    delete: () => false,
-    clear: () => {},
-    flush: async () => {},
-    list: (opts) => {
-      calls += 1
-      if (opts?.cursor === undefined) return { items: [{ key: '1', value: 1, updatedAt: 1 }], nextCursor: 'c1' }
-      if (opts.cursor === 'c1') return { items: [{ key: '2', value: 2, updatedAt: 1 }], nextCursor: 'c2' }
-      return { items: [{ key: '3', value: 3, updatedAt: 1 }], nextCursor: 'c1' }
-    },
+  cycle.list = opts => {
+    calls += 1
+    const value = opts?.cursor === undefined ? 1 : opts.cursor === 'c1' ? 2 : 3
+    return { items: [{ key: String(value), value, updatedAt: 1 }], nextCursor: value === 2 ? 'c2' : 'c1' }
   }
-  assert.deepEqual(listAllKvEntries(kvCycleCursor), [
-    { key: '1', value: 1 },
-    { key: '2', value: 2 },
-    { key: '3', value: 3 },
-  ])
+  assert.deepEqual(listAllKvEntries(cycle), [{ key: '1', value: 1 }, { key: '2', value: 2 }, { key: '3', value: 3 }])
   assert.equal(calls, 3)
 })
 
 test('createKeyedQueue serializes same key FIFO, runs distinct keys concurrently, and drains', async () => {
   const queue = createKeyedQueue<number>()
   const log: string[] = []
-  let releaseFirst!: () => void
-  const firstGate = new Promise<void>((r) => { releaseFirst = r })
+  const firstGate = deferred<void>()
 
   const p1 = queue.enqueue(1, async () => {
     log.push('1a:start')
-    await firstGate
+    await firstGate.promise
     log.push('1a:end')
     return 'a'
   })
@@ -152,7 +127,7 @@ test('createKeyedQueue serializes same key FIFO, runs distinct keys concurrently
 
   await p3
   assert.deepEqual(log, ['1a:start', '2a'])
-  releaseFirst()
+  firstGate.resolve()
   assert.equal(await p1, 'a')
   assert.equal(await p2, 'b')
   assert.deepEqual(log, ['1a:start', '2a', '1a:end', '1b'])
@@ -175,35 +150,20 @@ test('isTopLevelHumanConversation checks undefined parent and human ownership', 
 })
 
 test('reportPluginError redacts title and detail before notification emission and swallows emit errors', () => {
-  const emitted: Array<{ type: string; payload: unknown }> = []
   const redact = (s: string) => s.replace(/sk-secret/g, '[REDACTED]')
-  const msg = reportPluginError(
-    {
-      redact,
-      emitEvent: (type: string, payload: unknown) => {
-        emitted.push({ type, payload })
-      },
-    },
-    {
-      logTag: 'test-plugin',
-      title: 'job sk-secret failed',
-      detail: new Error('token sk-secret leaked'),
-      bodyPrefix: '[test]',
-      log: false,
-    },
-  )
-  assert.equal(msg, 'token [REDACTED] leaked')
-  assert.deepEqual(emitted, [
-    {
-      type: 'notification',
-      payload: {
-        type: 'notification',
-        level: 'error',
-        title: 'job [REDACTED] failed',
-        body: '[test] job [REDACTED] failed：token [REDACTED] leaked',
-      },
-    },
-  ])
+  for (const [input, level, title, detail] of [
+    [{ title: 'job sk-secret failed', detail: new Error('token sk-secret leaked') }, 'error', 'job [REDACTED] failed', 'token [REDACTED] leaked'],
+    [{ title: 'warn sk-secret', detail: 'detail sk-secret', level: 'warning' }, 'warning', 'warn [REDACTED]', 'detail [REDACTED]'],
+  ] as const) {
+    const emitted: unknown[] = []
+    const msg = reportPluginError({ redact, emitEvent(type: string, payload: unknown) { emitted.push({ type, payload }) } }, {
+      ...input, logTag: 'test-plugin', bodyPrefix: '[test]', log: false,
+    })
+    assert.equal(msg, detail)
+    assert.deepEqual(emitted, [{
+      type: 'notification', payload: { type: 'notification', level, title, body: `[test] ${title}：${detail}` },
+    }])
+  }
 
   assert.equal(errorMessageOf, protocolErrorMessageOf, 'shared-helpers must re-export canonical @helmx/protocol errorMessageOf')
   assert.equal(errorMessageOf(new Error('err-msg')), 'err-msg')
@@ -217,47 +177,16 @@ test('reportPluginError redacts title and detail before notification emission an
       { title: 't', detail: 'sk-secret', log: false },
     ),
   )
-
-  const warnEmitted: Array<{ type: string; payload: unknown }> = []
-  const warnMsg = reportPluginError(
-    {
-      redact,
-      emitEvent: (type: string, payload: unknown) => {
-        warnEmitted.push({ type, payload })
-      },
-    },
-    {
-      logTag: 'test-plugin',
-      title: 'warn sk-secret',
-      detail: 'detail sk-secret',
-      bodyPrefix: '[test]',
-      level: 'warning',
-      log: false,
-    },
-  )
-  assert.equal(warnMsg, 'detail [REDACTED]')
-  assert.deepEqual(warnEmitted, [
-    {
-      type: 'notification',
-      payload: {
-        type: 'notification',
-        level: 'warning',
-        title: 'warn [REDACTED]',
-        body: '[test] warn [REDACTED]：detail [REDACTED]',
-      },
-    },
-  ])
 })
 
 test('createSerialQueue executes FIFO, isolates rejections, and drains pending work', async () => {
   const queue = createSerialQueue()
   const log: string[] = []
-  let releaseFirst!: () => void
-  const firstGate = new Promise<void>((r) => { releaseFirst = r })
+  const firstGate = deferred<void>()
 
   const p1 = queue.enqueue(async () => {
     log.push('first:start')
-    await firstGate
+    await firstGate.promise
     log.push('first:fail')
     throw new Error('boom')
   })
@@ -266,7 +195,7 @@ test('createSerialQueue executes FIFO, isolates rejections, and drains pending w
     return 'ok'
   })
 
-  releaseFirst()
+  firstGate.resolve()
   await assert.rejects(p1, /boom/)
   assert.equal(await p2, 'ok')
   assert.deepEqual(log, ['first:start', 'first:fail', 'second'])
@@ -295,13 +224,10 @@ test('resolveCatalogExecutionMode resolves direct models, tier executionMode ove
     ],
   }
 
-  assert.equal(resolveCatalogExecutionMode(catalog, undefined), 'llm')
-  assert.equal(resolveCatalogExecutionMode(catalog, '   '), 'llm')
-  assert.equal(resolveCatalogExecutionMode(catalog, 'openai/gpt-4o'), 'llm')
-  assert.equal(resolveCatalogExecutionMode(catalog, '  acp/codex/o3  '), 'agent_turn')
-  assert.equal(resolveCatalogExecutionMode(catalog, 'unknown/model'), 'llm')
-  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/explicit-acp'), 'agent_turn')
-  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/inherited-acp'), 'agent_turn')
-  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/llm-tier'), 'llm')
-  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/missing'), 'llm')
+  for (const model of [undefined, '   ', 'openai/gpt-4o', 'unknown/model', 'tier/llm-tier', 'tier/missing']) {
+    assert.equal(resolveCatalogExecutionMode(catalog, model), 'llm', model)
+  }
+  for (const model of ['  acp/codex/o3  ', 'tier/explicit-acp', 'tier/inherited-acp']) {
+    assert.equal(resolveCatalogExecutionMode(catalog, model), 'agent_turn', model)
+  }
 })

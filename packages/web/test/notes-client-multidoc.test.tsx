@@ -7,8 +7,8 @@ import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
   clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
-  createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabItem, findTabTrigger, getWysiwygBody, makeNoteFixture,
-  expandSidebarDir, makePngResponse, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
+  askAboutParagraph, createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabItem, findTabTrigger, getWysiwygBody, makeNoteFixture,
+  expandSidebarDir, makePngResponse, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
   setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
   withNotesHost, withNotesMounted,
 } from './helpers/notes-client-harness.js'
@@ -498,17 +498,12 @@ Unsaved draft`)
     let renameGate: ReturnType<typeof createDeferred<void>> | null = null
     const mem = createNotesMemoryActions({
       shaPrefix: 'sha-md-race',
-      onAction: async (id, input, store) => {
-        if (id !== 'rename') return undefined
-        if (renameGate) { const g = renameGate; renameGate = null; await g.promise }
-        const oldPath = String(input['path'] ?? '')
-        const title = String(input['title'] ?? '').trim()
-        const dir = oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''
-        const newPath = `${dir}${title}.md`
-        const prev = store[oldPath]!
-        delete store[oldPath]
-        store[newPath] = { ...prev, path: newPath, title }
-        return { oldPath, path: newPath, title, updatedLinks: [], sha256: prev.sha256, modifiedAt: MODIFIED_OVERVIEW_MS + 2000, size: prev.content.length }
+      onAction: async (id) => {
+        if (id === 'rename' && renameGate) {
+          const gate = renameGate
+          renameGate = null
+          await gate.promise
+        }
       },
     })
 
@@ -557,15 +552,7 @@ Unsaved draft`)
       await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'rename').length === 1)
 
       await setWysiwygBody(stageHost, '# MultiDoc Ask Final\n\nHandoff line in renamed multiDoc tab.')
-      const tn = pm.querySelector('p')!.firstChild!
-      const idx = (tn.textContent ?? '').indexOf('Handoff line in renamed multiDoc tab.')
-      await act(async () => {
-        const r = document.createRange(); r.setStart(tn, idx); r.setEnd(tn, idx + 'Handoff line in renamed multiDoc tab.'.length)
-        const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
-        document.dispatchEvent(new Event('selectionchange'))
-      })
-      await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
-      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await askAboutParagraph(stageHost, pm, 'Handoff line in renamed multiDoc tab.')
 
       await act(async () => gate2.resolve())
       await waitForCondition(() => harness.logs.standbyCalls.length === 1)
@@ -574,20 +561,10 @@ Unsaved draft`)
         target: 'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md',
         options: { tabMode: 'pinned', history: 'replace', replaceTarget: 'screen:builtin:notes/library?path=topics%2FChrome%20Repro%20Note.md' },
       })
-      assert.deepEqual(harness.logs.standbyCalls[0], {
-        profileId: 'notes',
-        options: {
-          split: true,
-          references: [{
-            provider: 'builtin:notes',
-            id: 'topics/MultiDoc Ask Final.md#L3',
-            label: 'MultiDoc Ask Final (L3)',
-            hint: 'topics/MultiDoc Ask Final.md#L3',
-            icon: 'file-text',
-            target: 'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3',
-          }],
-        },
-      })
+      assert.deepEqual(harness.logs.standbyCalls[0], makeStandbyCall(
+        'topics/MultiDoc Ask Final.md#L3', 'MultiDoc Ask Final (L3)', 'topics/MultiDoc Ask Final.md#L3',
+        'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3',
+      ))
     })
 
     // Mounting the final replaced tab lands cleanly in reading mode with saved content

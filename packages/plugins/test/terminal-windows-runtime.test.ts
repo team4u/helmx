@@ -156,12 +156,9 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     await withManager(provider, { ownerId: 'winprobe01' }, async ({ manager }) => {
       // 1. Missing psmux -> not cached
       const missing = await manager.probeNode({ nodeId: 'win-1' })
-      assert.equal(missing.capabilities.platform, 'win32')
-      assert.equal(missing.capabilities.backend, 'psmux')
-      assert.equal(missing.capabilities.supported, true)
-      assert.equal(missing.capabilities.status, 'missing')
-      assert.equal(missing.capabilities.available, false)
-      assert.equal(missing.capabilities.errorCode, 'terminal_psmux_unavailable')
+      assert.partialDeepStrictEqual(missing.capabilities, {
+        platform: 'win32', backend: 'psmux', supported: true, status: 'missing', available: false, errorCode: 'terminal_psmux_unavailable',
+      })
       assert.ok(missing.capabilities.installHint?.includes('psmux.exe'))
       assert.deepEqual(execCalls[0]?.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }), isHelmxErr('terminal_psmux_unavailable', 409))
@@ -185,20 +182,12 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       // 4. Ready -> cached, no runtimeContext leak
       probePayload = makeWinProbeJson()
       const ready = await manager.probeNode({ nodeId: 'win-1' })
-      assert.equal(ready.capabilities.status, 'ready')
-      assert.equal(ready.capabilities.available, true)
-      assert.equal(ready.capabilities.version, 'psmux 3.4.0 (bfa1503 2026-12-14)')
-      assert.equal(ready.capabilities.arch, 'x64')
-      assert.equal(ready.capabilities.buildCommit, 'bfa1503')
-      assert.equal(ready.capabilities.buildDate, '2026-12-14')
-      assert.equal(ready.capabilities.defaultShell, WIN_PWSH)
-      assert.equal(ready.capabilities.managedBinDir, WIN_BIN_DIR)
-      assert.equal(ready.capabilities.supportsControlMode, true)
-      assert.equal(ready.capabilities.supportsExtendedKeys, false)
-      assert.equal(ready.capabilities.supportsAllowPassthrough, false)
-      assert.equal(ready.capabilities.supportsSubscription, false)
-      assert.equal(ready.capabilities.supportsPauseAfter, false)
-      assert.equal(ready.capabilities.supportsSendKeysHexUtf8, true)
+      assert.partialDeepStrictEqual(ready.capabilities, {
+        status: 'ready', available: true, version: 'psmux 3.4.0 (bfa1503 2026-12-14)', arch: 'x64',
+        buildCommit: 'bfa1503', buildDate: '2026-12-14', defaultShell: WIN_PWSH, managedBinDir: WIN_BIN_DIR,
+        supportsControlMode: true, supportsExtendedKeys: false, supportsAllowPassthrough: false,
+        supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: true,
+      })
       assert.equal('runtimeContext' in ready || 'runtimeContext' in ready.capabilities, false)
       assert.equal(ready.presets.find((p) => p.id === 'claude')?.available, true)
       assert.equal(ready.presets.find((p) => p.id === 'codex')?.available, false)
@@ -954,35 +943,29 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.ok(pair[1]!.at - pair[0]!.at < SETTLE_MS * 10)
     })
 
-    // 2. raw \x03 and mixed steps arm settle
-    await withActor('psmux', SETTLE_MS, async (actor, stamped) => {
-      await actor.sendInput({ text: new Uint8Array([0x03]), humanInteraction: true })
-      await actor.sendInput({ text: 'echo B\r', humanInteraction: true })
-      const sends = sendKeys(stamped)
-      assert.deepEqual(sends.map((s) => s.cmd), ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 42 0d'])
-      assert.ok(sends[1]!.at - sends[0]!.at >= SETTLE_MS - GRACE)
-    })
+    // Raw interrupt and mixed steps arm settle. tmux and an explicit zero bypass it.
+    for (const [kind, settle, input, text, hex, minGap, maxGap] of [
+      ['psmux', SETTLE_MS, 'raw', 'echo B\r', '42', SETTLE_MS - GRACE, Infinity],
+      ['tmux', 10_000, 'named', 'echo D\r', '44', 0, 10_000],
+      ['psmux', 0, 'named', 'echo E\r', '45', 0, SETTLE_MS * 10],
+    ] as const) {
+      await withActor(kind, settle, async (actor, stamped) => {
+        const t0 = performance.now()
+        const interrupt = input === 'raw' ? { text: new Uint8Array([0x03]) } : { keys: ['C-c'] }
+        await actor.sendInput({ ...interrupt, humanInteraction: true })
+        await actor.sendInput({ text, humanInteraction: true })
+        const sends = sendKeys(stamped)
+        assert.deepEqual(sends.map((s) => s.cmd), ['send-keys -t %1 C-c', `send-keys -t %1 -H 65 63 68 6f 20 ${hex} 0d`])
+        const gap = sends[1]!.at - sends[0]!.at
+        assert.ok(gap >= minGap && gap < maxGap, `${kind} settle=${settle} gap=${gap}`)
+        if (kind === 'tmux') assert.ok(performance.now() - t0 < 5_000)
+      })
+    }
     await withActor('psmux', SETTLE_MS, async (actor, stamped) => {
       await actor.sendInput({ steps: [{ key: 'Enter' }, { text: 'echo C\r' }], humanInteraction: true })
       const sends = sendKeys(stamped)
       assert.equal(sends[0]!.cmd, 'send-keys -t %1 Enter')
       assert.ok(sends[1]!.at - sends[0]!.at >= SETTLE_MS - GRACE)
-    })
-
-    // 3. tmux ignores settle; settleMs: 0 disables it
-    await withActor('tmux', 10_000, async (actor, stamped) => {
-      const t0 = performance.now()
-      await actor.sendInput({ keys: ['C-c'], humanInteraction: true })
-      await actor.sendInput({ text: 'echo D\r', humanInteraction: true })
-      const sends = sendKeys(stamped)
-      assert.deepEqual(sends.map((s) => s.cmd), ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 44 0d'])
-      assert.ok(performance.now() - t0 < 5_000 && sends[1]!.at - sends[0]!.at < 10_000)
-    })
-    await withActor('psmux', 0, async (actor, stamped) => {
-      await actor.sendInput({ keys: ['C-c'], humanInteraction: true })
-      await actor.sendInput({ text: 'echo E\r', humanInteraction: true })
-      const sends = sendKeys(stamped)
-      assert.ok(sends[1]!.at - sends[0]!.at < SETTLE_MS * 10)
     })
 
     // 4. detach / dispose / AbortSignal release active settle, while aborted waiter preserves latch for next waiter
@@ -994,25 +977,19 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.ok(performance.now() - t0 < 2_000)
       assert.deepEqual(sendKeys(stamped).map((s) => s.cmd), ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 46 0d'])
     })
-    await withActor('psmux', 5_000, async (actor) => {
-      await actor.sendInput({ keys: ['C-c'], humanInteraction: true })
-      const pending = actor.sendInput({ text: 'echo G\r', humanInteraction: true })
-      await drainQueue()
-      actor.dispose()
-      const t0 = performance.now()
-      await assert.rejects(pending, isHelmxErr('aborted', 499))
-      assert.ok(performance.now() - t0 < 2_000)
-    })
-    await withActor('psmux', 5_000, async (actor, stamped) => {
-      await actor.sendInput({ keys: ['C-c'], humanInteraction: true })
-      const ac = new AbortController()
-      const pending = actor.sendInput({ text: 'echo H\r', signal: ac.signal })
-      await drainQueue()
-      ac.abort()
-      const t0 = performance.now()
-      await assert.rejects(pending, isHelmxErr('aborted', 499))
-      assert.ok(performance.now() - t0 < 2_000 && sendKeys(stamped).length === 1)
-    })
+    for (const dispose of [true, false]) {
+      await withActor('psmux', 5_000, async (actor, stamped) => {
+        await actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+        const ac = new AbortController()
+        const pending = actor.sendInput(dispose ? { text: 'echo G\r', humanInteraction: true } : { text: 'echo H\r', signal: ac.signal })
+        await drainQueue()
+        if (dispose) actor.dispose()
+        else ac.abort()
+        const t0 = performance.now()
+        await assert.rejects(pending, isHelmxErr('aborted', 499))
+        assert.ok(performance.now() - t0 < 2_000 && sendKeys(stamped).length === 1)
+      })
+    }
     await withActor('psmux', 300, async (actor, stamped) => {
       await actor.sendInput({ keys: ['C-c'], humanInteraction: true })
       const ctrlAt = sendKeys(stamped)[0]!.at

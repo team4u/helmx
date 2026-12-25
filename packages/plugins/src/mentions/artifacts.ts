@@ -1,4 +1,5 @@
 /** Conversation artifact completion & bounded context-reference resolution for `builtin:mentions`. */
+import { truncateUtf8 } from '@helmx/env-io'
 import {
   HelmxError,
   sniffBinaryMime,
@@ -9,6 +10,8 @@ import {
   type ReadArtifactOptions,
   type ResolvedContextReferenceContent,
 } from '@helmx/protocol'
+
+import { boundMentionContent } from '../mention-reference.js'
 
 export const ARTIFACT_MENTIONS_MAX_RESULTS = 30 as const
 export const ARTIFACT_MAX_RESOLVE_READ_BYTES = 1024 * 1024 // 1 MiB
@@ -144,21 +147,6 @@ function tryDecodeStrictUtf8(bytes: Uint8Array): string | undefined {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return undefined }
 }
 
-function truncateUtf8Safe(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  let bytes = 0, cut = 0
-  for (let i = 0; i < text.length; ) {
-    const cp = text.codePointAt(i)!
-    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-    if (bytes + utf8Len > maxBytes) break
-    bytes += utf8Len
-    i += cp > 0xffff ? 2 : 1
-    cut = i
-  }
-  return text.slice(0, cut)
-}
-
 function fitSummaryToBudget(input: {
   fullText: string; compactText: string; totalBytes: number; hint: string
   maxBytes: number; redact: (text: string) => string; preserveFullAsNonTruncated: boolean
@@ -173,7 +161,7 @@ function fitSummaryToBudget(input: {
   }
   const redactedCompact = redact(compactText)
   return {
-    content: Buffer.byteLength(redactedCompact, 'utf8') <= maxBytes ? redactedCompact : truncateUtf8Safe(redactedCompact, maxBytes),
+    content: truncateUtf8(redactedCompact, maxBytes),
     totalBytes: Math.max(totalBytes, Buffer.byteLength(redactedFull, 'utf8')),
     readMoreHint: safeHint,
   }
@@ -351,13 +339,9 @@ export async function resolveArtifactContextReference(input: {
   const safeMetaName = sanitizeDisplayLabel(redact(metadata.name), metadata.id)
 
   if (fullBytes > effectiveMaxBytes) {
-    return {
-      content: truncateUtf8Safe(redactedText, effectiveMaxBytes),
-      totalBytes: fullBytes,
-      readMoreHint: redact(
-        `Truncated from ${fullBytes} bytes${lineNote ? ` (${lineNote})` : ''}; use read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }) or read_artifact({ id: "${metadata.id}", query: "<keyword>" }) to inspect the remainder.`,
-      ),
-    }
+    return boundMentionContent(redactedText, effectiveMaxBytes, redact(
+      `Truncated from ${fullBytes} bytes${lineNote ? ` (${lineNote})` : ''}; use read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }) or read_artifact({ id: "${metadata.id}", query: "<keyword>" }) to inspect the remainder.`,
+    ))
   }
   return {
     content: redactedText,

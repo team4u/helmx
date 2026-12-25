@@ -1,26 +1,14 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { DraftScope, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
-import { truncateText, useConversation, usePluginClientHost, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
+import { asRecord, isPosInt as isConversationId, truncateText, useConversation, usePluginClientHost, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, IconButton, resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import type { DispatchList } from '../dispatch-actions.ts'
 import { useDispatchQuery } from './dispatch-query.ts'
-import { questionLabel, reportSummary, useConversationLink, useText } from './model.ts'
+import { decodeActionResult, questionLabel, reportSummary, useConversationLink, useText } from './model.ts'
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-}
-
-// Wrapped calls return the action's serialized output. Only use it to locate a record in the dispatch ledger.
-function actionResult(result: unknown) {
-  if (typeof result !== 'string') return record(result)
-  try { return record(JSON.parse(result)) } catch { return {} }
-}
-
-function isConversationId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-}
+const record = (value: unknown): Record<string, unknown> => asRecord(value) ?? {}
 
 function isRecordId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
@@ -57,8 +45,9 @@ export function DispatchRow(props: ToolViewProps) {
     errorLabel={report ? t('Report failed', '回报失败') : t('Dispatch failed', '转交失败')}
     summary={typeof props.result === 'string' ? props.result.split('\n')[0] : undefined} />
   if (props.status === 'running') return <TimelineRow title={title} icon="loader" spinning detail={props.detail} />
+  // Wrapped calls return the action's serialized output. Only use it to locate a record in the dispatch ledger.
   return <WorkCard conversationId={props.conversationId} title={title} detail={props.detail} incoming={false} report={report}
-    meta={props.presentationMeta ?? actionResult(props.result)} />
+    meta={props.presentationMeta ?? record(decodeActionResult(props.result))} />
 }
 
 type RowProps = {

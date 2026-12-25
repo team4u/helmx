@@ -10,6 +10,7 @@ import {
 import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
+import { cleanPreviewText, previewLine, stripStructuredOutputContract } from '../preview.js'
 import { buildWorkflowEditRequestLines, libArgsInvalidJson } from './copy.js'
 import { parseWorkflowDateRules } from './date-rule-model.js'
 
@@ -57,36 +58,12 @@ const filterByQuery = <T>(items: ReadonlyArray<T>, query: string, fields: (item:
 // Text & formatting primitives
 const truncate = truncateText
 export const firstLineOf = (text: string, maxChars = 120): string => truncate(text.trim().split(/\r?\n/, 1)[0]?.trim() ?? '', maxChars)
-export const stripStructuredOutputContract = (text: string): string => text.replace(/<structured_output_contract>[\s\S]*?<\/structured_output_contract>/gi, '').trim()
-export const cleanInlineMarkdown = (text: string): string =>
-  text.replace(/^\s*(?:#{1,6}|[-*+>]|\d+\.)\s+/g, '').replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1').replace(/\s+/g, ' ').trim()
+export { stripStructuredOutputContract }
+export const cleanInlineMarkdown = (text: string): string => cleanPreviewText(text, true)
 
 export function extractCleanPreviewLine(text: string, maxChars = 100): string {
-  const stripped = stripStructuredOutputContract(text)
-  if (!stripped) return ''
-  let inFence = false, firstHeading: string | undefined, firstCode: string | undefined
-  for (const raw of stripped.split(/\r?\n/)) {
-    const trimmed = raw.trim()
-    if (/^(?:```|~~~)/.test(trimmed)) {
-      inFence = !inFence
-      continue
-    }
-    if (inFence) {
-      if (trimmed && !firstCode) firstCode = trimmed.replace(/\s+/g, ' ')
-      continue
-    }
-    if (!trimmed || /^[-=_*#]{2,}$/.test(trimmed)) continue
-    const heading = /^\s*#{1,6}(?:\s+(.*))?$/.exec(trimmed)
-    if (heading) {
-      const clean = cleanInlineMarkdown(heading[1] ?? '')
-      if (clean && !/^[-=_*#]{2,}$/.test(clean) && !firstHeading) firstHeading = clean
-      continue
-    }
-    const cleaned = cleanInlineMarkdown(raw)
-    if (cleaned && !/^[-=_*#]{2,}$/.test(cleaned)) return truncate(cleaned, maxChars)
-  }
-  const fallback = firstHeading ?? firstCode ?? ''
-  return fallback ? truncate(fallback, maxChars) : ''
+  const line = previewLine(text, true)
+  return line ? truncate(line, maxChars) : ''
 }
 
 export function stringifyPretty(value: unknown): string | undefined {

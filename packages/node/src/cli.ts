@@ -49,58 +49,63 @@ Environment variables: HELMX_DATA_DIR (default ~/.helmx), HELMX_HUB_URL
 `;
 
 const VALUE_FLAGS = new Set(['token', 'hub', 'data-dir', 'version', 'registry']);
-const BOOL_FLAGS = new Set(['once', 'help', 'daemon', 'check', 'force']);
-const COMMAND_SPEC: Record<string, { flags: ReadonlySet<string>; min: number; max: number }> = {
-  connect: { flags: new Set(['token', 'hub', 'data-dir', 'json', 'once']), min: 1, max: 1 },
-  start: { flags: new Set(['token', 'hub', 'data-dir', 'json', 'daemon', 'd']), min: 0, max: 0 },
-  stop: { flags: new Set(['data-dir', 'json']), min: 0, max: 0 },
-  restart: { flags: new Set(['token', 'hub', 'data-dir', 'json']), min: 0, max: 0 },
-  status: { flags: new Set(['data-dir', 'json']), min: 0, max: 0 },
-  upgrade: { flags: new Set(['version', 'registry', 'check', 'force', 'data-dir', 'json']), min: 0, max: 0 },
-  doctor: { flags: new Set(['hub', 'data-dir', 'json']), min: 0, max: 0 },
-  service: { flags: new Set(['token', 'hub', 'data-dir', 'json']), min: 1, max: 1 },
+const BOOL_FLAGS = new Set(['once', 'daemon', 'check', 'force']);
+const command = (positionals: number, ...flags: string[]) => ({ positionals, flags: new Set(['data-dir', ...flags]) });
+const COMMAND_SPEC: Record<string, ReturnType<typeof command>> = {
+  connect: command(1, 'token', 'hub', 'once'),
+  start: command(0, 'token', 'hub', 'daemon'),
+  stop: command(0),
+  restart: command(0, 'token', 'hub'),
+  status: command(0),
+  upgrade: command(0, 'version', 'registry', 'check', 'force'),
+  doctor: command(0, 'hub'),
+  service: command(1, 'token', 'hub'),
 };
 
 const writeCliMessage = (err: (t: string) => void, json: boolean, kind: 'error' | 'warning', code: string, message: string): void => {
   err(json ? `${JSON.stringify({ [kind]: { code, message } })}\n` : `${kind === 'warning' ? 'warn' : 'error'} [${code}]: ${message}\n`);
 };
 
+// Launcher probes stop at `--` and tolerate unrelated invalid options so recovery commands stay available.
+function* scanArgs(argv: readonly string[], probe = false) {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (probe && token === '--') break;
+    if (!token.startsWith('--')) {
+      yield { token };
+      continue;
+    }
+    const eq = token.indexOf('=');
+    const name = eq < 0 ? token.slice(2) : token.slice(2, eq);
+    let value = eq < 0 ? undefined : token.slice(eq + 1);
+    if (VALUE_FLAGS.has(name) && !value) {
+      const next = argv[i + 1];
+      value = next === undefined || next.startsWith('-') ? undefined : argv[++i];
+    }
+    yield { token, name, value };
+  }
+}
+
 function parseCli(argv: readonly string[]): ParsedCli {
   const flags = new Map<string, string | boolean>();
   const positional: string[] = [];
   let json = false;
   let help = false;
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i]!;
-    if (token === '--json') { json = true; continue; }
-    if (token === '--help' || token === '-h') { help = true; continue; }
-    if (token === '-d') { flags.set('daemon', true); continue; }
-    if (token.startsWith('--')) {
-      const eq = token.indexOf('=');
-      const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
-      if (VALUE_FLAGS.has(name)) {
-        let raw = eq === -1 ? undefined : token.slice(eq + 1);
-        if (!raw) {
-          const next = argv[i + 1];
-          if (next === undefined || next.startsWith('-')) throw new UsageError(`--${name} requires a value`);
-          raw = next;
-          i += 1;
-        }
-        flags.set(name, raw);
-      } else if (name === 'help') {
-        throw new UsageError('--help does not take a value');
-      } else if (BOOL_FLAGS.has(name)) {
-        const inline = eq === -1 ? undefined : token.slice(eq + 1);
-        if (inline === undefined || inline === 'true') flags.set(name, true);
-        else if (inline === 'false') flags.set(name, false);
-        else throw new UsageError(`--${name} requires true/false, got "${inline}"`);
-      } else {
-        throw new UsageError(`unknown option --${name} (run helmx-node --help for usage)`);
-      }
-      continue;
-    }
-    if (token.startsWith('-') && token !== '-') throw new UsageError(`unknown option ${token} (run helmx-node --help for usage)`);
-    positional.push(token);
+  for (const { token, name, value } of scanArgs(argv)) {
+    if (token === '--json') json = true;
+    else if (token === '--help' || token === '-h') help = true;
+    else if (token === '-d') flags.set('daemon', true);
+    else if (name !== undefined && VALUE_FLAGS.has(name)) {
+      if (value === undefined) throw new UsageError(`--${name} requires a value`);
+      flags.set(name, value);
+    } else if (name === 'help') {
+      throw new UsageError('--help does not take a value');
+    } else if (name !== undefined && BOOL_FLAGS.has(name)) {
+      if (value !== undefined && value !== 'true' && value !== 'false') throw new UsageError(`--${name} requires true/false, got "${value}"`);
+      flags.set(name, value !== 'false');
+    } else if (token.startsWith('-') && token !== '-') {
+      throw new UsageError(`unknown option ${name === undefined ? token : `--${name}`} (run helmx-node --help for usage)`);
+    } else positional.push(token);
   }
   return { command: positional[0] ?? '', positional: positional.slice(1), flags, json, help };
 }
@@ -113,9 +118,8 @@ function validateCli(parsed: ParsedCli): void {
   for (const name of parsed.flags.keys()) {
     if (!spec.flags.has(name)) throw new UsageError(`command ${parsed.command} does not support --${name} (run helmx-node --help for usage)`);
   }
-  if (parsed.positional.length < spec.min || parsed.positional.length > spec.max) {
-    const exp = spec.min === spec.max ? String(spec.min) : `${spec.min}-${spec.max}`;
-    throw new UsageError(`command ${parsed.command} expects ${exp} positional argument(s), got ${parsed.positional.length} (run helmx-node --help for usage)`);
+  if (spec.positionals !== undefined && parsed.positional.length !== spec.positionals) {
+    throw new UsageError(`command ${parsed.command} expects ${spec.positionals} positional argument(s), got ${parsed.positional.length} (run helmx-node --help for usage)`);
   }
   if (parsed.command === 'service') {
     const action = parsed.positional[0];
@@ -171,36 +175,18 @@ export async function runNodeCli(argv: readonly string[] = [], ioInput: Partial<
 
 export function extractDataDirArg(argv: readonly string[]): string | undefined {
   let dataDir: string | undefined;
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i]!;
-    if (token === '--') break;
-    if (token === '--data-dir' || token.startsWith('--data-dir=')) {
-      const eq = token.indexOf('=');
-      let raw = eq === -1 ? undefined : token.slice(eq + 1);
-      if (!raw) {
-        const next = argv[i + 1];
-        if (next === undefined || next.startsWith('-')) throw new UsageError('--data-dir requires a value');
-        raw = next;
-        i += 1;
-      }
-      dataDir = raw;
-    }
+  for (const { name, value } of scanArgs(argv, true)) {
+    if (name !== 'data-dir') continue;
+    if (value === undefined) throw new UsageError('--data-dir requires a value');
+    dataDir = value;
   }
   return dataDir;
 }
 
 export function classifyFaultIsolation(argv: readonly string[]): 'help' | 'doctor' | 'recovery' | null {
   const positionals: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i]!;
-    if (token === '--') break;
+  for (const { token } of scanArgs(argv, true)) {
     if (token === '--help' || token === '-h') return 'help';
-    if (token.startsWith('--')) {
-      const eq = token.indexOf('=');
-      const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
-      if (VALUE_FLAGS.has(name) && (eq === -1 || token.slice(eq + 1) === '') && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('-')) i += 1;
-      continue;
-    }
     if (token.startsWith('-') && token !== '-') continue;
     positionals.push(token);
   }

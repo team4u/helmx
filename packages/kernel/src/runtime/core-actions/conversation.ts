@@ -20,7 +20,7 @@ import {
   type ConversationMutationAccess,
 } from '../guards/index.js'
 import type { ConversationService } from '../conversation-service.js'
-import type { CoreOperationCaller, CoreOperationCommands } from './index.js'
+import type { CoreOperationCaller, CoreOperationCommand, CoreOperationCommands } from './index.js'
 
 export type ConversationCommandsDeps = {
   readonly conversations: Pick<
@@ -53,26 +53,6 @@ export type ConversationCommandsDeps = {
 type MutationInput = { conversationId: number; expectedStateSeq?: number }
 type SelfMutationAction = 'continue' | 'abort' | 'reset' | 'delete'
 
-function mutateConversation<TPrepared>(
-  deps: ConversationCommandsDeps,
-  caller: CoreOperationCaller,
-  input: MutationInput & Record<string, unknown>,
-  selfAction: SelfMutationAction | undefined,
-  prepare: (body: Record<string, unknown>) => TPrepared,
-  run: (conversationId: number, prepared: TPrepared, access: ConversationMutationAccess) => MaybePromise<unknown>,
-): MaybePromise<unknown> {
-  if (selfAction !== undefined) {
-    assertNotSelfConversationId(caller.conversationId, input.conversationId, `core:conversations.${selfAction}`, { actionId: selfAction })
-  }
-  const { conversationId, expectedStateSeq, ...body } = input
-  const prepared = prepare(body)
-  const access = resolveConversationMutationAccess({ conversations: deps.conversations }, conversationId, { expectedStateSeq })
-  return run(conversationId, prepared, access)
-}
-
-const commitOptions = (access: ConversationMutationAccess): { assertBeforeCommit?: () => void } =>
-  access.assertExpectedStateSeq !== undefined ? { assertBeforeCommit: access.assertExpectedStateSeq } : {}
-
 const settleSubmission = (
   deps: ConversationCommandsDeps,
   caller: CoreOperationCaller,
@@ -91,26 +71,40 @@ export function createConversationCommands(
   deps: ConversationCommandsDeps,
 ): CoreOperationCommands<typeof CONVERSATION_CORE_OPERATIONS> {
   const { conversations } = deps
+  const mutate = <T>(
+    prepare: (body: Record<string, unknown>) => T,
+    run: (id: number, value: T, access: ConversationMutationAccess, caller: CoreOperationCaller) => MaybePromise<unknown>,
+    selfAction?: SelfMutationAction,
+  ): CoreOperationCommand => (input, caller) => {
+    const mutation = input as MutationInput & Record<string, unknown>
+    if (selfAction !== undefined) {
+      assertNotSelfConversationId(caller.conversationId, mutation.conversationId, `core:conversations.${selfAction}`, { actionId: selfAction })
+    }
+    const { conversationId, expectedStateSeq, ...body } = mutation
+    const value = prepare(body)
+    const access = resolveConversationMutationAccess({ conversations: deps.conversations }, conversationId, { expectedStateSeq })
+    return run(conversationId, value, access, caller)
+  }
+  const commitOptions = ({ assertExpectedStateSeq }: ConversationMutationAccess) =>
+    assertExpectedStateSeq === undefined ? {} : { assertBeforeCommit: assertExpectedStateSeq }
+  const queued = ({ submissionId }: Record<string, unknown>) => ({ submissionId: submissionId as number })
   const submitWith = (normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>) =>
-    (input: Record<string, unknown>, caller: CoreOperationCaller) => mutateConversation(
-      deps,
-      caller,
-      input as MutationInput,
-      undefined,
-      ({ wait, ...body }) => ({ wait, parsed: normalize(body) }),
-      async (id, { wait, parsed }, access) => {
-        if (wait === true && caller.conversationId === id) {
-          throw new HelmxError('self_wait_forbidden', `conversation ${id} cannot wait for its own input to finish`, 409, { conversationId: id })
-        }
-        const { text, ...options } = parsed
-        const admission = await conversations.submitInput(id, text, {
-          ...options,
-          ...(caller.agentOrigin ? { origin: 'agent' } as const : {}),
-          ...(access.expectedStateSeq !== undefined ? { expectedStateSeq: access.expectedStateSeq } : {}),
-        })
-        return settleSubmission(deps, caller, id, admission, wait)
-      },
-    )
+    mutate(({ wait, ...body }) => ({ wait, parsed: normalize(body) }), async (id, { wait, parsed }, access, caller) => {
+      if (wait === true && caller.conversationId === id) {
+        throw new HelmxError('self_wait_forbidden', `conversation ${id} cannot wait for its own input to finish`, 409, { conversationId: id })
+      }
+      const { text, ...options } = parsed
+      const admission = await conversations.submitInput(id, text, {
+        ...options,
+        ...(caller.agentOrigin ? { origin: 'agent' } as const : {}),
+        ...(access.expectedStateSeq !== undefined ? { expectedStateSeq: access.expectedStateSeq } : {}),
+      })
+      return settleSubmission(deps, caller, id, admission, wait)
+    })
+  const acknowledge = (command: CoreOperationCommand): CoreOperationCommand => async (input, caller) => {
+    await command(input, caller)
+    return { ok: true }
+  }
   return {
     'conversations.search': (input) => {
       const { q, ...rest } = input
@@ -140,52 +134,34 @@ export function createConversationCommands(
 
     'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input as Parameters<typeof normalizeConversationInit>[0])),
 
-    'conversations.update': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, fromValidated(normalizeConversationPatch), (id, patch, access) =>
-        conversations.updateConversation(id, patch, commitOptions(access)),
-      ),
+    'conversations.update': mutate(fromValidated(normalizeConversationPatch), (id, patch, access) =>
+      conversations.updateConversation(id, patch, commitOptions(access))),
 
-    'conversations.runtime_model': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, fromValidated(normalizeConversationRuntimeModelBody), (id, target, access) =>
-        conversations.setConversationRuntimeModel(id, target, commitOptions(access)),
-      ),
+    'conversations.runtime_model': mutate(fromValidated(normalizeConversationRuntimeModelBody), (id, target, access) =>
+      conversations.setConversationRuntimeModel(id, target, commitOptions(access))),
 
     'conversations.send': submitWith(fromValidated(normalizeInputBody)),
-
     'conversations.rewrite': submitWith(fromValidated(normalizeRewriteBody)),
 
-    'conversations.continue': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, 'continue', ({ wait }) => wait === true, async (id, wait, access) => {
-        const admission = await conversations.continueConversation(id, commitOptions(access))
-        return settleSubmission(deps, caller, id, admission, wait)
-      }),
+    'conversations.continue': mutate(({ wait }) => wait === true, async (id, wait, access, caller) => {
+      const admission = await conversations.continueConversation(id, commitOptions(access))
+      return settleSubmission(deps, caller, id, admission, wait)
+    }, 'continue'),
 
-    'conversations.withdraw': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, ({ submissionId }) => ({ submissionId: submissionId as number }), (id, opts, access) =>
-        conversations.withdrawQueuedInput(id, opts, commitOptions(access)),
-      ),
+    'conversations.withdraw': mutate(queued, (id, opts, access) =>
+      conversations.withdrawQueuedInput(id, opts, commitOptions(access))),
 
-    'conversations.promote': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, ({ submissionId }) => ({ submissionId: submissionId as number }), (id, opts, access) =>
-        conversations.promoteQueuedInput(id, opts, commitOptions(access)),
-      ),
+    'conversations.promote': mutate(queued, (id, opts, access) =>
+      conversations.promoteQueuedInput(id, opts, commitOptions(access))),
 
-    'conversations.abort': async (input, caller) => {
-      await mutateConversation(deps, caller, input as MutationInput, 'abort', () => undefined, (id, _, access) =>
-        conversations.abortConversation(id, commitOptions(access)),
-      )
-      return { ok: true }
-    },
+    'conversations.abort': acknowledge(mutate(() => undefined, (id, _, access) =>
+      conversations.abortConversation(id, commitOptions(access)), 'abort')),
 
-    'conversations.reset': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, 'reset', fromValidated(normalizeConversationResetBody), (id, opts, access) =>
-        conversations.resetConversation(id, opts, commitOptions(access)),
-      ),
+    'conversations.reset': mutate(fromValidated(normalizeConversationResetBody), (id, opts, access) =>
+      conversations.resetConversation(id, opts, commitOptions(access)), 'reset'),
 
-    'conversations.compact': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, fromValidated(normalizeConversationCompactBody), (id, opts, access) =>
-        conversations.compactConversation(id, opts, commitOptions(access)),
-      ),
+    'conversations.compact': mutate(fromValidated(normalizeConversationCompactBody), (id, opts, access) =>
+      conversations.compactConversation(id, opts, commitOptions(access))),
 
     'conversations.fork': (input, caller) => {
       const { conversationId, ...body } = input
@@ -194,12 +170,11 @@ export function createConversationCommands(
       return conversations.forkConversation(conversationId as number, { ...forkOpts, ...(ownedBy !== undefined ? { ownedBy } : {}) })
     },
 
-    'conversations.delete': async (input, caller) => {
-      await mutateConversation(deps, caller, input as MutationInput, 'delete', () => undefined, (id, _, access) =>
-        conversations.deleteConversation(id, { ...commitOptions(access), ...(caller.conversationId !== undefined ? { callerId: caller.conversationId } : {}) }),
-      )
-      return { ok: true }
-    },
+    'conversations.delete': acknowledge(mutate(() => undefined, (id, _, access, caller) =>
+      conversations.deleteConversation(id, {
+        ...commitOptions(access),
+        ...(caller.conversationId !== undefined ? { callerId: caller.conversationId } : {}),
+      }), 'delete')),
 
     'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids as number[], caller.conversationId, input.expectedArchived as boolean | undefined),
 

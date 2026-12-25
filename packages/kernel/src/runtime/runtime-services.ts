@@ -1,9 +1,8 @@
 /**
  * RuntimeServices: phased dependency assembly for `KernelRuntime` (leaf -> cyclic core via `LateBound` -> consumers).
  */
-import type { Provider } from '@earendil-works/pi-ai'
 import { JsonConfigFile } from '@helmx/env-io'
-import { tokenAuthenticator, type NodeControlPort } from '@helmx/envfabric'
+import { tokenAuthenticator } from '@helmx/envfabric'
 import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
   FORK_INITIALIZER_CAPABILITY_ID,
@@ -16,24 +15,11 @@ import {
   type ForkCwdResolverCapability,
   type ForkInitializerCapability,
   type ModelsChangedEvent,
-  type PluginBuildProvider,
   type PluginContextResolver,
-  type PluginManagementProvider,
   type TurnSettledPayload,
 } from '@helmx/protocol'
 import { join } from 'node:path'
-import type {
-  AccountPort,
-  ConfigStorePort,
-  ModelSource,
-  NodeCredentialPort,
-  PluginSecretStore,
-  ProfileCatalogPort,
-  ProviderCatalogPort,
-  ProviderKeyStore,
-  SkillStorePort,
-  TemplateStorePort,
-} from '../platform-ports.js'
+import type { ConfigStorePort } from '../platform-ports.js'
 import { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
 import { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import { AskService } from './asks.js'
@@ -51,12 +37,11 @@ import { ModelRegistry } from './model-registry.js'
 import { NodeManager } from './node-manager.js'
 import { HelmxPluginConfigStore } from './plugin-config-store.js'
 import { RuntimeAgentSpawn } from './runtime-agent-spawn.js'
-import type { BootstrappedKernelContext, CliBinDirectoryPort, EnvFabricFactory } from './runtime-bootstrap.js'
+import type { BootstrappedKernelContext, KernelBootOptions } from './runtime-bootstrap.js'
 import { RuntimeOwnershipManager } from './runtime-ownership.js'
 import { RuntimeTriggerDispatcher } from './runtime-triggers.js'
 import type { RuntimeServicesHost } from './runtime-types.js'
 import { ScopedSkillService } from './scoped-skills.js'
-import type { HelmxStore } from './store.js'
 import { ModelStreamObserver } from './stream-observer.js'
 import { trustedPlatformFromEnvFabric } from './target-cwd.js'
 import type { HelmxToolDeps } from './tool-deps.js'
@@ -66,72 +51,33 @@ import { TurnContextAssembler } from './turn-context.js'
 import { consumeQueuedTurnSteers } from './turn-steer.js'
 import { UiPreferencesStore } from './ui-preferences-store.js'
 
-export interface RuntimeServicesInit extends BootstrappedKernelContext {
-  hubPlatform?: () => string | undefined
-  execution: EnvFabricFactory
-  cliBin?: CliBinDirectoryPort
+export interface RuntimeServicesInit extends BootstrappedKernelContext, Pick<KernelBootOptions,
+  'hubPlatform' | 'execution' | 'cliBin' | 'hubUrl' | 'nodeJoinGraceMs' | 'providers' | 'buildProvider' | 'pluginManagementProvider'
+> {
   defaultModel?: string
   cwd: string
-  hubUrl?: string
-  seedKeyCache: Record<string, string>
   autoResume: boolean
-  nodeJoinGraceMs?: number
   externalModels?: unknown
-  providers?: ReadonlyArray<Provider>
-  buildProvider?: PluginBuildProvider
-  pluginManagementProvider?: PluginManagementProvider
   nodeUpgradeTimeoutMs: number
 }
 
-export interface AssembledRuntimeServices {
-  profilesSvc: ProfileCatalogPort
-  templatesSvc: TemplateStorePort
-  skillsSvc: SkillStorePort
-  scopedSkillsSvc: ScopedSkillService
-  configSvc: ConfigStorePort
-  providersSvc: ProviderCatalogPort
-  providerKeysSvc: ProviderKeyStore
-  pluginSecrets: PluginSecretStore
-  accounts: AccountPort
-  modelSource: ModelSource
-  nodeCredentials: NodeCredentialPort
-  processTokens: ProcessTokenAuthority
-  pluginConfig: HelmxPluginConfigStore
-  uiPreferences: UiPreferencesStore
-  artifactsSvc: SvcArtifactService
-  models: ModelRegistry
-  envFabric: ExecutionTargetPort
-  nodeControl: NodeControlPort
-  disposeEnvFabric: () => Promise<void>
-  toolDeps: HelmxToolDeps
-  nodes: NodeManager
-  ownership: RuntimeOwnershipManager
-  agentSpawn: RuntimeAgentSpawn
-  events: EventHub
-  sessionDocStreams: SessionDocEventHub
-  sessionDocLifecycleRelease: () => void
-  asks: AskService
-  tracker: ConversationTracker
-  conversations: ConversationService
-  hookBridge: HookBridge
-  triggers: RuntimeTriggerDispatcher
-  toolRegistry: RuntimeToolRegistry
-  assetReloader: AssetReloader
-}
+export type AssembledRuntimeServices = ReturnType<typeof assembleRuntimeServices>
 
 export function assembleRuntimeServices(
   runtime: RuntimeServicesHost,
   init: RuntimeServicesInit,
   options: {
-    store: HelmxStore
     stashService: SecretStash
     assertWritable: () => void
     dispatchTurnSettled(payload: TurnSettledPayload, consumed: ConversationInput[]): Promise<void>
     onSettleInflight(run: Promise<void>): void
     safeSummary(id: number): ConversationSummary | undefined
   },
-): AssembledRuntimeServices {
-  const { store, stashService, assertWritable } = options
+) {
+  const { store, harness, registry, dataDir, emitDiagnostic } = init
+  const { stashService, assertWritable } = options
+  const isClosed = () => runtime.isClosing
+  const pluginHost = () => runtime.plugins
   const redact = (t: string) => stashService.redact(t)
 
   const nodeCredentials = init.platform.nodeCredentials
@@ -142,17 +88,17 @@ export function assembleRuntimeServices(
       501,
     )
   }
-  const configSvc: ConfigStorePort = new JsonConfigFile(join(init.dataDir, 'config.json'))
-  const processTokens = new ProcessTokenAuthority(init.dataDir)
+  const configSvc: ConfigStorePort = new JsonConfigFile(join(dataDir, 'config.json'))
+  const processTokens = new ProcessTokenAuthority(dataDir)
   const { profiles: profilesSvc, templates: templatesSvc, skills: skillsSvc, gateways: providersSvc, providerKeys: providerKeysSvc, pluginSecrets, accounts, modelSource } = init.platform
   const pluginConfig = new HelmxPluginConfigStore({ config: configSvc, secrets: pluginSecrets })
 
   const artifactsSvc = new SvcArtifactService(
-    init.dataDir,
+    dataDir,
     {
       get: (id) => store.getArtifact(id),
       list: (cId) => store.listArtifacts(cId),
-      put: (meta: never) => { store.putArtifact(meta) },
+      put: (meta) => { store.putArtifact(meta) },
       deleteByConversation: (cId) => { store.deleteArtifactsByConversation(cId) },
     },
     stashService,
@@ -186,7 +132,7 @@ export function assembleRuntimeServices(
       uiPreferences: late.uiPreferences.get().getSnapshot(),
     }),
     persistSeq: (seq) => store.setEventSeq(seq),
-    emitDiagnostic: init.emitDiagnostic,
+    emitDiagnostic,
   })
   const uiPreferences = late.uiPreferences.bind(new UiPreferencesStore({ config: configSvc, assertWritable, events }))
   events.redactFn = redact
@@ -216,16 +162,16 @@ export function assembleRuntimeServices(
       setModels: init.setModels,
       externalModels: init.externalModels !== undefined,
       events,
-      pluginHost: () => runtime.plugins,
+      pluginHost,
       alignAllConversations: () => late.conversations.get().alignAllConversations(),
-      isClosed: () => runtime.isClosing,
+      isClosed,
       assertWritable,
-      emitDiagnostic: init.emitDiagnostic,
+      emitDiagnostic,
     },
     init.modelsInstance,
     { model: init.defaultModel },
   )
-  Object.assign(models.apiKeyCache, init.seedKeyCache)
+  Object.assign(models.apiKeyCache, init.apiKeyCache)
 
   const fabric = init.execution({
     hubPlatform: () => init.hubPlatform?.(),
@@ -233,21 +179,25 @@ export function assembleRuntimeServices(
     cliBinDir: () => late.nodes.get().cliBinDir,
     envOptions: ({ conversationId, cwd, nodeId }) => buildManagedEnv(late.toolDeps.get(), cwd, conversationId, nodeId),
   })
-  const { execution: envFabric, control: nodeControl } = fabric
+  const envFabric: ExecutionTargetPort = fabric.execution
+  const nodeControl = fabric.control
 
-  const scopedSkillsSvc = new ScopedSkillService({
-    skills: skillsSvc,
+  const skillEnvironment = {
     profiles: profilesSvc,
-    getConversation: (id) => late.conversations.get().getConversation(id),
-    executionEnv: (nodeId, cwd) => envFabric.envFor(nodeId, cwd),
+    executionEnv: (nodeId: string, cwd: string) => envFabric.envFor(nodeId, cwd),
+    isNodeOnline: (nodeId: string) => envFabric.isOnline(nodeId),
     redact,
-    isNodeOnline: (nodeId) => envFabric.isOnline(nodeId),
+  }
+  const scopedSkillsSvc = new ScopedSkillService({
+    ...skillEnvironment,
+    skills: skillsSvc,
+    getConversation: (id) => late.conversations.get().getConversation(id),
     isNodeRegistered: (nodeId) => late.nodes.get().hasNode(nodeId),
     listPlugins: () => runtime.listPluginsSnapshot(),
   })
 
   const toolDeps = late.toolDeps.bind({
-    dataDir: init.dataDir,
+    dataDir,
     defaultCwd: init.cwd,
     get hubUrl(): string { return runtime.hubUrl },
     redact,
@@ -275,17 +225,14 @@ export function assembleRuntimeServices(
   })
 
   const turnContextAssembler = new TurnContextAssembler({
-    profiles: profilesSvc,
+    ...skillEnvironment,
     scopedSkills: scopedSkillsSvc,
-    executionEnv: (nodeId, cwd) => envFabric.envFor(nodeId, cwd),
-    isNodeOnline: (nodeId) => envFabric.isOnline(nodeId),
-    redact,
     notifyWarning: ({ title, body }) => { events.publish('notification', { level: 'warning', title, body }) },
   })
 
   const nodes = late.nodes.bind(
     new NodeManager({
-      dataDir: init.dataDir,
+      dataDir,
       envFabric,
       nodeControl,
       nodeCredentials,
@@ -308,21 +255,22 @@ export function assembleRuntimeServices(
     conversations: { summaryWithOwnership: (id) => late.conversations.get().summaryWithOwnership(id) },
   })
 
+  const ownershipOf = (id: number) => ownership.getOwnership(id)
   const streamObserver = new ModelStreamObserver({
     emit: (event) => events.dispatchTransientStream(event),
     onGenerationModelStarted: (id) => late.tracker.get().notifyGenerationModelStarted(id),
-    onError: (error) => init.emitDiagnostic({ level: 'warn', source: 'stream_observer', message: 'Failed while dispatching transient conversation.stream event', error }),
+    onError: (error) => emitDiagnostic({ level: 'warn', source: 'stream_observer', message: 'Failed while dispatching transient conversation.stream event', error }),
   })
   init.setStreamObserver(streamObserver)
 
   const tracker = late.tracker.bind(
     new ConversationTracker({
-      harness: init.harness,
+      harness,
       store,
       redactError: redact,
-      ownershipOf: (id) => ownership.getOwnership(id),
+      ownershipOf,
       models: () => models.models,
-      isClosed: () => runtime.isClosing,
+      isClosed,
       hasRuntimeModelOverride: (id) => late.conversations.get().hasRuntimeModelOverride(id),
       effectiveModelRefOf: (id) => late.conversations.get().effectiveModelRefOf(id),
       forkSourceOf: (id) => late.conversations.get().forkSourceOf(id),
@@ -369,8 +317,8 @@ export function assembleRuntimeServices(
   )
 
   const hookBridge = new HookBridge({
-    registry: init.registry,
-    pluginHost: () => runtime.plugins,
+    registry,
+    pluginHost,
     prepareToolResult: (id, result, guardOptions) => prepareToolResultWith(artifactsSvc, redact, id, result, guardOptions),
     safeSummary: options.safeSummary,
     currentRunInputs: (id) => tracker.currentRunInputs(id),
@@ -385,23 +333,23 @@ export function assembleRuntimeServices(
       try {
         events.dispatchTransientTurnContext(event)
       } catch (error) {
-        init.emitDiagnostic({ level: 'warn', source: 'hook_bridge.turn_context', message: 'Failed while dispatching transient conversation.turn_context event', error, conversationId: event.conversationId })
+        emitDiagnostic({ level: 'warn', source: 'hook_bridge.turn_context', message: 'Failed while dispatching transient conversation.turn_context event', error, conversationId: event.conversationId })
       }
     },
     turnContext: turnContextAssembler,
     prefixEpoch: () => pluginPrefixEpoch,
-    onHookDiagnostic: ({ source, message, error }) => init.emitDiagnostic({ level: 'warn', source, message, error }),
+    onHookDiagnostic: ({ source, message, error }) => emitDiagnostic({ level: 'warn', source, message, error }),
     steerRelay: {
       onSteerAvailable: (id, l) => tracker.onSteerAvailable(id, l),
       peekQueuedSteers: (id) => tracker.peekQueuedSteers(id),
       consumeQueuedSteers: ({ conversationId, taskId, submissionIds, signal }) =>
-        consumeQueuedTurnSteers({ harness: init.harness, conversationId, taskId, submissionIds, signal }),
+        consumeQueuedTurnSteers({ harness, conversationId, taskId, submissionIds, signal }),
     },
   })
 
   const conversations = late.conversations.bind(
     new ConversationService({
-      harness: init.harness,
+      harness,
       storage: init.database.storage,
       store,
       tracker,
@@ -440,10 +388,10 @@ export function assembleRuntimeServices(
         }
       },
       markOwnership: (id, owner) => ownership.markOwnership(id, owner),
-      ownershipOf: (id) => ownership.getOwnership(id),
+      ownershipOf,
       guardInputScopes: (id, meta) => runtime.plugins.guardInputScopes(id, meta),
       runInputHook: (payload) => hookBridge.runHookChain('input', payload),
-      isClosed: () => runtime.isClosing,
+      isClosed,
       isStarted: () => runtime.started,
       assertWritable,
       envFabric,
@@ -465,7 +413,7 @@ export function assembleRuntimeServices(
             const trimmed = resolved.trim()
             if (!trimmed) continue
             if (!isAbsoluteAgentPath(trimmed)) {
-              init.emitDiagnostic({
+              emitDiagnostic({
                 level: 'warn',
                 source: `plugin:${entry.pluginId}`,
                 message: `resolveForkCwd returned non-absolute path (${redact(trimmed)}); ignoring`,
@@ -475,7 +423,7 @@ export function assembleRuntimeServices(
             }
             return trimmed
           } catch (err) {
-            init.emitDiagnostic({
+            emitDiagnostic({
               level: 'warn',
               source: `plugin:${entry.pluginId}`,
               message: `resolveForkCwd failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -495,8 +443,8 @@ export function assembleRuntimeServices(
     new RuntimeAgentSpawn({
       store,
       toolDeps,
-      harness: init.harness,
-      registry: init.registry,
+      harness,
+      registry,
       tracker,
       conversations,
       events,
@@ -514,15 +462,15 @@ export function assembleRuntimeServices(
     assertWritable,
     redact,
     getConversation: (id) => conversations.getConversation(id),
-    getConversationOwnership: (id) => ownership.getOwnership(id),
+    getConversationOwnership: ownershipOf,
     createConversation: (cInit) => conversations.createConversation(cInit),
     submitInput: (id, text, opts) => conversations.submitInput(id, text, opts),
   })
 
   const toolRegistry = new RuntimeToolRegistry({
-    registry: init.registry,
+    registry,
     toolDeps,
-    getPluginHost: () => runtime.plugins,
+    getPluginHost: pluginHost,
     isArtifactAuthorized: (convId, artifactConvId) => conversations.isArtifactReadable(convId, artifactConvId),
     redact,
     getConversation: (id) => conversations.getConversation(id),
@@ -530,7 +478,7 @@ export function assembleRuntimeServices(
   })
 
   const assetReloader = new AssetReloader({
-    dataDir: init.dataDir,
+    dataDir,
     externalModels: init.externalModels !== undefined,
     reloadModels: () => models.reloadModels(),
     invalidateProfiles: () => profilesSvc.invalidateCache(),

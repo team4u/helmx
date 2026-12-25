@@ -2,6 +2,7 @@
  * Bounded, redacted line-level diff computation for `edit` (shared by local and remote paths).
  */
 import { diffLines, type Change } from 'diff'
+import { commonEdges, lineNumberAt, scanLineStarts } from './text-lines.js'
 import type { TextEditReplacedSpan } from './text-edit.js'
 import {
   TOOL_DIFF_MAX_ROW_CHARS,
@@ -31,7 +32,6 @@ export const SCOPED_EDIT_DIFF_MAX_BYTES = 8 * 1024
 const EDIT_CONTEXT_LINES = 3
 const EDIT_DIFF_MAX_EDIT_LENGTH = 2_000
 const LF = 10
-const CR = 13
 
 /** Line count under the edit engine's line model: an empty text is one empty line. */
 function countLines(text: string): number {
@@ -43,32 +43,9 @@ function countLines(text: string): number {
 
 function splitLineTexts(text: string): string[] {
   if (!text) return []
-  const lines: string[] = []
-  let start = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === LF) {
-      lines.push(text.slice(start, i > start && text.charCodeAt(i - 1) === CR ? i - 1 : i))
-      start = i + 1
-    }
-  }
-  if (start < text.length) lines.push(text.slice(start))
+  const lines = text.split(/\r?\n/)
+  if (lines.at(-1) === '') lines.pop()
   return lines
-}
-
-function scanLineStarts(text: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === LF && i + 1 < text.length) starts.push(i + 1)
-  return starts
-}
-
-function lineAt(lineStarts: readonly number[], offset: number): number {
-  let lo = 0, hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid]! <= offset) lo = mid
-    else hi = mid - 1
-  }
-  return lo + 1
 }
 
 type SkeletonRow =
@@ -116,10 +93,7 @@ function buildRawDiffSkeleton(rawOld: string, rawNew: string, oldStart: number, 
   }
   const oldLines = splitLineTexts(rawOld)
   const newLines = splitLineTexts(rawNew)
-  let prefix = 0
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix += 1
-  let suffix = 0
-  while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix += 1
+  const { prefix, suffix } = commonEdges(oldLines, newLines)
   return buildSkeleton(oldStart, newStart, (ops) => {
     ops.context(prefix)
     ops.remove(oldLines.length - prefix - suffix)
@@ -142,10 +116,7 @@ function trimUnchangedContext(skeleton: readonly SkeletonRow[]): SkeletonRow[] {
   return rows
 }
 
-const toToolDiffRow = (e: SkeletonRow, text: string): ToolDiffRow =>
-  e.kind === 'context' ? { kind: 'context', oldLine: e.oldLine, newLine: e.newLine, text }
-    : e.kind === 'remove' ? { kind: 'remove', oldLine: e.oldLine, text }
-      : { kind: 'add', newLine: e.newLine, text }
+const toToolDiffRow = (entry: SkeletonRow, text: string): ToolDiffRow => ({ ...entry, text })
 
 const utf8JsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), 'utf8')
 const backOffHighSurrogate = (text: string, cut: number): number =>
@@ -204,14 +175,14 @@ function buildEditDiff(
 
   const lineStarts = scanLineStarts(original)
   const totalLines = lineStarts.length
-  const firstLine = lineAt(lineStarts, spans[0]!.matchOffset)
+  const firstLine = lineNumberAt(lineStarts, spans[0]!.matchOffset)
   if (updated === original) return { rows: [], addedLines: 0, removedLines: 0, firstChangedLine: firstLine, truncated: false }
 
   const groups: Array<{ oldStartLine: number; oldEndLine: number; spans: TextEditReplacedSpan[] }> = []
   for (const span of spans) {
-    const oldStartLine = Math.max(1, lineAt(lineStarts, span.matchOffset) - EDIT_CONTEXT_LINES)
+    const oldStartLine = Math.max(1, lineNumberAt(lineStarts, span.matchOffset) - EDIT_CONTEXT_LINES)
     // A zero-width span belongs to the line that contains its insertion point (start of that line for `before`).
-    const oldEndLine = Math.min(lineAt(lineStarts, span.matchOffset + Math.max(0, span.replacedLength - 1)) + EDIT_CONTEXT_LINES, totalLines)
+    const oldEndLine = Math.min(lineNumberAt(lineStarts, span.matchOffset + Math.max(0, span.replacedLength - 1)) + EDIT_CONTEXT_LINES, totalLines)
     const prev = groups[groups.length - 1]
     if (prev && oldStartLine <= prev.oldEndLine + 1) { prev.oldEndLine = Math.max(prev.oldEndLine, oldEndLine); prev.spans.push(span) }
     else groups.push({ oldStartLine, oldEndLine, spans: [span] })
@@ -231,7 +202,7 @@ function buildEditDiff(
     addedLines += skeleton.addedLines
     removedLines += skeleton.removedLines
     if (rawFirstChanged === 0 && skeleton.firstChanged > 0) rawFirstChanged = skeleton.firstChanged
-    return { oldStartLine: g.oldStartLine, oldEndLine: g.oldEndLine, newStartLine, newLineCount: countLines(rawNew), skeleton }
+    return skeleton
   })
 
   const firstChangedLine = rawFirstChanged === 0 ? firstLine : Math.min(rawFirstChanged, Math.max(1, countLines(updated)))
@@ -257,15 +228,13 @@ function buildEditDiff(
   const rows: ToolDiffRow[] = []
   let usedChars = 0, usedRowJsonBytes = 0, truncated = false
   if (maxRowsBytes < 0) {
-    return { rows, ...counts, truncated: windows.some((w) => w.skeleton.budgetExceeded || trimUnchangedContext(w.skeleton.rows).length > 0) }
+    return { rows, ...counts, truncated: windows.some((w) => w.budgetExceeded || trimUnchangedContext(w.rows).length > 0) }
   }
-  for (const w of windows) {
-    if (w.skeleton.budgetExceeded) truncated = true
-    const oldSlice = redOldLines.slice(w.oldStartLine - 1, w.oldEndLine)
-    const newSlice = redNewLines.slice(w.newStartLine - 1, w.newStartLine - 1 + w.newLineCount)
-    for (const entry of trimUnchangedContext(w.skeleton.rows)) {
+  for (const skeleton of windows) {
+    if (skeleton.budgetExceeded) truncated = true
+    for (const entry of trimUnchangedContext(skeleton.rows)) {
       if (rows.length >= TOOL_DIFF_MAX_ROWS) return { rows, ...counts, truncated: true }
-      const rawText = entry.kind === 'add' ? newSlice[entry.newLine - w.newStartLine]! : oldSlice[entry.oldLine - w.oldStartLine]!
+      const rawText = entry.kind === 'add' ? redNewLines[entry.newLine - 1]! : redOldLines[entry.oldLine - 1]!
       const rowTruncated = rawText.length > TOOL_DIFF_MAX_ROW_CHARS
       const displayText = rowTruncated ? rawText.slice(0, backOffHighSurrogate(rawText, TOOL_DIFF_MAX_ROW_CHARS)) : rawText
       if (usedChars + displayText.length > TOOL_DIFF_MAX_TEXT_CHARS) return { rows, ...counts, truncated: true }
@@ -299,11 +268,7 @@ export function computeTextEditDiff(
   const updated = normalizeDiffText(rawUpdated)
   let spans = appliedSpans
   if (spans === undefined) {
-    let start = 0
-    const sharedLength = Math.min(original.length, updated.length)
-    while (start < sharedLength && original.charCodeAt(start) === updated.charCodeAt(start)) start++
-    let end = 0
-    while (end < sharedLength - start && original.charCodeAt(original.length - end - 1) === updated.charCodeAt(updated.length - end - 1)) end++
+    const { prefix: start, suffix: end } = commonEdges(original, updated)
     spans = [{ matchOffset: start, replacedLength: original.length - start - end, insertedLength: updated.length - start - end }]
   }
   const safeOriginal = redact(normalizeDiffText(redact(rawOriginal)))

@@ -3,6 +3,7 @@ import type {
   Profile, ProfileStarterPrompt, PromptModelScope,
 } from '@helmx/protocol/browser'
 import {
+  pickDefinedFields,
   PROFILE_STARTERS_MAX_ITEMS, PROFILE_STARTER_LABEL_MAX_LENGTH, PROFILE_STARTER_PROMPT_MAX_LENGTH,
   hasTemplateSlots, isValidCoreOwnerId,
 } from '@helmx/protocol/browser'
@@ -77,9 +78,7 @@ export const startersToDrafts = (starters: ProfileStarterPrompt[] | undefined): 
     label: s.label, prompt: s.prompt,
     ...(s.pinToEmpty !== undefined ? { pinToEmpty: s.pinToEmpty } : {}),
     ...(s.autoSend === true ? { autoSend: true } : {}),
-    ...(s.model !== undefined ? { model: s.model } : {}),
-    ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
-    ...(s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
+    ...pickDefinedFields(s, 'model', 'thinkingLevel', 'modelScope'),
   }))
 
 const displayableLevel = (level: string): string | undefined => (level !== '' && level !== 'off' ? level : undefined)

@@ -1,26 +1,16 @@
 /**
  * 受管 worktree 分配器与清理状态机共享契约类型（独立叶模块，断开双向类型依赖）。
  */
-import type { ExecutionEnv, FileError, Result } from '@earendil-works/pi-durable/env'
+import type { AcquireWorktreeResult } from '../contracts.js'
 import type { NodePathUsage } from '@helmx/protocol'
-import type { WorktreeExecOptions, WorktreeExecResult } from './worktree-git.js'
-import type { WorktreeKvHandles, WorktreeStore } from './worktree-store.js'
+import type { WorktreeNodePorts } from './worktree-git.js'
+import type { WorktreeKvHandles, WorktreeRecordSelector, WorktreeStore } from './worktree-store.js'
 
-export interface WorktreeAllocatorDeps {
-  exec: (
-    nodeId: string,
-    cwd: string,
-    args: readonly string[],
-    options?: WorktreeExecOptions,
-  ) => Promise<WorktreeExecResult>
-  nodeExists: (nodeId: string, path: string) => Promise<Result<boolean, FileError>>
-  nodeCanonicalPath: (nodeId: string, path: string) => Promise<Result<string, FileError>>
-  executionEnv?: (nodeId: string, cwd: string) => ExecutionEnv
+export interface WorktreeAllocatorDeps extends WorktreeNodePorts {
   /** 持久 KV 句柄（仅在未传 `store` 时用于构造默认 `WorktreeStore`）。 */
   kv?: WorktreeKvHandles
   /** 可选注入统一存储实例（WorktreeIsolation 共享同一存储，免循环引用）。 */
   store?: WorktreeStore
-  redact?: (text: string) => string
   isConversationWorking?: (conversationId: number) => boolean
   isPathInUse?: (nodeId: string, path: string) => boolean
   inspectPathUsage: (
@@ -60,11 +50,9 @@ export interface AllocateInput {
   }) => Promise<void>
 }
 
-export interface CleanupInput {
-  worktreeId?: string
-  conversationId?: number
-  path?: string
-  nodeId?: string
+export type WorktreeCoordinates = Omit<AcquireWorktreeResult, 'baseCommit'>
+
+export interface CleanupInput extends WorktreeRecordSelector {
   mergedInto?: string
   deleteBranch?: boolean
   force?: boolean
@@ -75,12 +63,8 @@ export interface CleanupInput {
   signal?: AbortSignal
 }
 
-export interface CleanupResult {
+export interface CleanupResult extends WorktreeCoordinates {
   removed: boolean
-  worktreeId: string
-  path: string
-  branch: string
-  nodeId: string
   branchDeleted: boolean
   /** 常规移除路径上的进程占用校验结果（幂等跳过与目录缺失恢复路径缺省）。 */
   processUsage?: 'verified' | 'unverified'

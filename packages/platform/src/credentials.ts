@@ -16,7 +16,7 @@ interface CredentialStore {
 }
 
 function assertId(kind: string, id: string): void {
-  if (typeof id !== 'string' || !id) throw new Error(`${kind} cannot be empty`)
+  assertNonEmpty(kind, id)
   if (!REQUEST_SCHEMA_PATTERNS.id.test(id)) throw new Error(`invalid ${kind}: ${id}`)
 }
 
@@ -64,7 +64,7 @@ export class CredentialService {
 
   constructor(dataDir: string, options: PlatformWriteOptions = {}) {
     this.guard = new WriteGuard(options)
-    this.store = new LockedJsonStore({ path: join(dataDir, 'credentials.json'), guard: this.guard, normalize: normalizeStore, crossProcess: true, mode: 0o600 })
+    this.store = new LockedJsonStore({ path: credentialsPath(dataDir), guard: this.guard, normalize: normalizeStore, crossProcess: true, mode: 0o600 })
   }
 
   async list(): Promise<string[]> { return Object.keys((await this.readStore()).providers).sort() }

@@ -3,9 +3,11 @@
  */
 import {
   HelmxError,
+  s,
   type ConversationPatch,
   type ConversationSummary,
   type GuardedMutationExpectation,
+  type Infer,
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts.js'
 import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
@@ -29,25 +31,29 @@ export interface SwitchModelRunPorts {
   restartActiveSubagent(runId: string, options: InPlaceSubagentRestartOptions): Promise<InPlaceSubagentRestartResult>
 }
 
-export interface SwitchModelActionInput {
-  runId: string
-  model: string
-  nodeId?: string
-  effort?: string
-  restart?: boolean
-  prompt?: string
-}
+export const switchModelPresentationMetaSchema = s.object({
+  runId: s.string(),
+  nodeId: s.string(),
+  conversationId: s.number(),
+  model: s.string(),
+  effort: s.optional(s.string()),
+  appliedMode: s.enum(['live', 'restarted', 'idle'] as const),
+  attempt: s.optional(s.number()),
+})
 
-export interface SwitchModelActionOutput {
-  switched: true
-  runId: string
-  nodeId: string
-  conversationId: number
-  model: string
-  effort?: string
-  appliedMode: 'live' | 'restarted' | 'idle'
-  attempt?: number
-}
+export const SWITCH_MODEL_INPUT_SCHEMA = s.object({
+  runId: s.string({ minLength: 1, description: 'Target subagent or workflow runId' }),
+  model: s.string({ minLength: 1, maxLength: 200, description: "Target model: semantic tier 'tier/<id>' or concrete 'provider/model'" }),
+  nodeId: s.optional(s.string({ minLength: 1, description: 'Optional target native agent nodeId inside a DSL workflow run (omit for single subagent or when only one native agent node is running)' })),
+  effort: s.optional(s.string({ minLength: 1, maxLength: 32, description: 'Optional thinking/reasoning level override applied alongside the model switch' })),
+  restart: s.optional(s.boolean({ description: 'Only for running kind=subagent runs: abort the current in-flight turn, switch model, and resume immediately under the same runId (defaults to false for live hot-switch)' })),
+  prompt: s.optional(s.string({ minLength: 1, description: 'Optional resume prompt when restart: true (rejected when restart is false; use workflow_steer for mid-run guidance)' })),
+})
+
+export const SWITCH_MODEL_OUTPUT_SCHEMA = s.extend(switchModelPresentationMetaSchema, { switched: s.literal(true) })
+
+export interface SwitchModelActionInput extends Infer<typeof SWITCH_MODEL_INPUT_SCHEMA> {}
+export interface SwitchModelActionOutput extends Infer<typeof SWITCH_MODEL_OUTPUT_SCHEMA> {}
 
 export interface SwitchModelActionContext {
   conversationId?: number

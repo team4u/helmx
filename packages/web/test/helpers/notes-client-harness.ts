@@ -232,6 +232,24 @@ export const dispatchNotesCommand = (commandId: 'new-note' | 'edit-note' | 'ask-
 export const makeStandbyCall = (id: string, label: string, hint: string, target: string) => ({
   profileId: 'notes', options: { split: true, references: [{ provider: 'builtin:notes', id, label, hint, icon: 'file-text', target }] },
 })
+export async function askAboutParagraph(stageHost: HTMLElement, pm: HTMLElement, text: string) {
+  const node = pm.querySelector('p')!.firstChild!
+  const start = (node.textContent ?? '').indexOf(text)
+  assert.ok(start >= 0, `Missing paragraph text: ${text}`)
+  await act(async () => {
+    const range = document.createRange()
+    range.setStart(node, start)
+    range.setEnd(node, start + text.length)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  const selector = '[data-helmx-selection-bar="true"] button'
+  await waitForCondition(() => !!stageHost.querySelector(selector))
+  await actClick(stageHost.querySelector(selector))
+}
+
 export async function uploadFileInput(scope: ParentNode, filename: string, mime = 'image/png', bytes = [0x89, 0x50, 0x4e, 0x47]): Promise<void> {
   const input = scope.querySelector<HTMLInputElement>('input.helmx-md-file-input')!
   Object.defineProperty(input, 'files', { value: [new File([new Uint8Array(bytes)], filename, { type: mime })], configurable: true })

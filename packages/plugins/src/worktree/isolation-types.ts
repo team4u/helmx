@@ -4,30 +4,25 @@
 import type { AgentExecutionInfo, NodePathUsage } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { WorktreeKvHandles } from './worktree-store.js'
-import type { CleanupResult } from './worktree-types.js'
+import type { AcquireWorktreeResult, ManagedWorktreeHold } from '../contracts.js'
+import type { WorktreeExecResult } from './worktree-git.js'
+import type { CleanupInput, CleanupResult, WorktreeCoordinates } from './worktree-types.js'
 
-export interface AcquireWorktreeInput {
-  conversationId?: number
-  executionId?: string
+interface SpawnTargetInput {
   parentConversationId: number
   profileId?: string
   requestNodeId?: string
   requestCwd?: string
   fork?: boolean
-  hold: {
-    pluginId: string
-    holdId: string
-    label: string
-  }
 }
 
-export interface AcquireWorktreeResult {
-  worktreeId: string
-  path: string
-  branch: string
-  baseCommit: string
-  nodeId: string
+export interface AcquireWorktreeInput extends SpawnTargetInput {
+  conversationId?: number
+  executionId?: string
+  hold: Omit<ManagedWorktreeHold, 'acquiredAt'>
 }
+
+export type { AcquireWorktreeResult }
 
 /** 当前会话 attach 结果：在分配坐标之上附带幂等复用与目录切换事实（供模型如实汇报）。 */
 export interface AttachCurrentResult extends AcquireWorktreeResult {
@@ -39,20 +34,12 @@ export interface AttachCurrentResult extends AcquireWorktreeResult {
   previous: { nodeId: string; cwd: string }
 }
 
-export interface DetachCurrentInput {
+export interface DetachCurrentInput extends Pick<CleanupInput, 'deleteBranch' | 'mergedInto' | 'force' | 'allowUnverifiedUsage'> {
   /** 解绑后按 cleanup_worktree 全部门禁清理工作树（默认保留供检视 / 合入）。 */
   cleanup?: boolean
-  deleteBranch?: boolean
-  mergedInto?: string
-  force?: boolean
-  allowUnverifiedUsage?: boolean
 }
 
-export interface DetachCurrentResult {
-  worktreeId: string
-  path: string
-  branch: string
-  nodeId: string
+export interface DetachCurrentResult extends WorktreeCoordinates {
   /** detach 后会话生效的执行目录。 */
   restoredNodeId: string
   restoredCwd: string
@@ -69,17 +56,11 @@ export interface DetachCurrentResult {
 
 export interface WorktreeIsolationDeps {
   host: {
-    resolveSpawnTarget(input: {
-      parentConversationId: number
-      profileId?: string
-      requestNodeId?: string
-      requestCwd?: string
-      fork?: boolean
-    }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }>
+    resolveSpawnTarget(input: SpawnTargetInput): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }>
     execEnv(
       req: { command: string | string[]; nodeId?: string; cwd?: string; timeoutMs?: number },
       opts?: { signal?: AbortSignal },
-    ): Promise<{ ok: boolean; exitCode: number | null; output: string; timedOut: boolean }>
+    ): Promise<WorktreeExecResult>
     executionEnv(nodeId: string, cwd: string): ExecutionEnv
     inspectNodePathUsage(input: { nodeId: string; path: string; signal?: AbortSignal }): Promise<NodePathUsage>
     listActiveSpawnExecutions(): AgentExecutionInfo[]

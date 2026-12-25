@@ -1,4 +1,6 @@
 /** Pure browser-safe DTO types and enum constants shared by builtin:swarm client and server surfaces. */
+import type { Infer } from '@helmx/protocol'
+import type { boardPostSchema, memberStateSchema, retainedWorktreeSchema, swarmIndexDocSchema, uncleanedWorktreeSchema, worktreeSnapshotSchema, CollabGroupRecord } from './contracts.js'
 import type { LocalizedText } from '@helmx/protocol/browser'
 
 export const BOARD_POST_KINDS = ['brief', 'handoff', 'review', 'comment', 'blocker', 'done', 'stall'] as const
@@ -6,42 +8,34 @@ export type BoardPostKind = (typeof BOARD_POST_KINDS)[number]
 export const MEMBER_LIVE_STATES = ['idle', 'working', 'blocked', 'done', 'error', 'missing'] as const
 export type MemberLiveState = (typeof MEMBER_LIVE_STATES)[number]
 
-export type WorkerAccess = 'readwrite' | 'readonly'
-export type WorkerIsolation = 'inherit' | 'worktree'
-export type CollabGroupStatus = 'active' | 'closed'
-export interface SwarmWorkerPointer { conversationId: number; coordinatorConversationId: number; profileId: string; groupId: string; name: string; createdAt: number }
-export interface CollabGroupSummary {
-  id: string; title: string; coordinatorConversationId: number; status: CollabGroupStatus
-  coordinatorDetached?: boolean; activeWorkerCount: number; headSeq: number; createdAt: number; updatedAt: number; closedAt?: number
+export const MAX_INDEX_CLOSED_GROUPS = 50
+export interface SwarmIndexDoc extends Infer<typeof swarmIndexDocSchema> {}
+export interface SwarmWorkerPointer extends NonNullable<SwarmIndexDoc['workers'][number]> {}
+export interface CollabGroupSummary extends NonNullable<SwarmIndexDoc['groups'][number]> {}
+export type CollabGroupStatus = CollabGroupSummary['status']
+export interface GroupMemberState extends Infer<typeof memberStateSchema> {}
+export type WorkerAccess = GroupMemberState['access']
+export type WorkerIsolation = GroupMemberState['isolation']
+export interface InflightWakeupIntent extends NonNullable<GroupMemberState['inflightWakeup']> {}
+export interface InflightNudgeIntent extends NonNullable<GroupMemberState['inflightNudge']> {}
+export interface InflightReportIntent extends NonNullable<CollabGroupRecord['inflightReport']> {}
+export interface UnansweredRecoveryState extends NonNullable<GroupMemberState['wakeupRecovery']> {}
+export interface RetainedWorktreeInfo extends Infer<typeof retainedWorktreeSchema> {}
+export interface UncleanedWorktreeInfo extends Infer<typeof uncleanedWorktreeSchema> {}
+export interface WorktreeHandoffSnapshot extends Infer<typeof worktreeSnapshotSchema> {}
+export interface BoardPost extends Infer<typeof boardPostSchema> {}
+export interface BoardReceiptPost extends Omit<BoardPost, 'groupId' | 'resolvedTargets' | 'idempotencyKey'> {
+  bodyTruncated?: boolean
 }
-export interface SwarmIndexDoc { workers: SwarmWorkerPointer[]; groups: CollabGroupSummary[] }
-export interface InflightWakeupIntent { requestId: string; fromSeq: number; toSeq: number; baseCompletionSeq: number; attempt?: number }
-export interface InflightNudgeIntent { requestId: string; taskSeq: number; baseCompletionSeq: number; attempt?: number }
-export interface InflightReportIntent { requestId: string; fromSeq: number; toSeq: number; baseCompletionSeq: number; hadActiveWorkers: boolean; attempt?: number }
-export interface UnansweredRecoveryState { toSeq: number; nextAttempt: number; exhausted?: boolean }
-export interface GroupMemberState {
-  name: string; conversationId: number; profileId: string; access: WorkerAccess; isolation: WorkerIsolation
-  nodeId: string; cwd: string; model?: string; thinkingLevel?: string; worktreeId?: string; forked?: boolean; lifecycle: 'active' | 'archived'
-  readCursorSeq: number; pendingWakeupSeq: number; lastPostSeq?: number; lastWakeTaskSeq?: number
-  silentExitNudgeSeq?: number; lastWakeCompletionSeq?: number; lastWakeRequestId?: string
-  lastOutboundEdge?: { seq: number; to: string[]; kind: BoardPostKind }
-  dispatchKey?: string; briefPostSeq?: number; inflightWakeup?: InflightWakeupIntent; inflightNudge?: InflightNudgeIntent
-  wakeupRecovery?: UnansweredRecoveryState; nudgeRecovery?: UnansweredRecoveryState
-  runDurationMs?: number; turnCount?: number; createdAt: number; archivedAt?: number
-  archivedFailureTaskId?: number
+
+export type StandbyMember = Pick<GroupMemberState,
+  'lifecycle' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'
+>
+export function hasStandbyBrief(member: StandbyMember): boolean {
+  return member.lifecycle === 'active' && member.briefPostSeq !== undefined && member.readCursorSeq < member.briefPostSeq &&
+    member.lastWakeTaskSeq === undefined && member.pendingWakeupSeq <= member.readCursorSeq && (member.turnCount ?? 0) === 0
 }
-export interface RetainedWorktreeInfo { memberName: string; nodeId: string; worktreeId: string; branch: string; path: string; commitsAhead: number }
-export interface UncleanedWorktreeInfo { memberName: string; nodeId: string; worktreeId: string; branch: string; path: string; reason: 'usage_unverifiable' }
-export interface WorktreeHandoffSnapshot { worktreeId: string; branch?: string; commitsAhead?: number; dirtyCount: number; additions?: number; deletions?: number; changedFilesPreview: string[] }
-export interface BoardPost {
-  seq: number; groupId: string; from: string; to: string[]; resolvedTargets: string[]; wake: boolean
-  kind: BoardPostKind; refs: number[]; body: string; idempotencyKey?: string; worktreeSnapshot?: WorktreeHandoffSnapshot; createdAt: number
-}
-export interface BoardReceiptPost {
-  seq: number; from: string; to: string[]; kind: BoardPostKind; wake: boolean
-  refs: number[]; body: string; bodyTruncated?: boolean
-  worktreeSnapshot?: WorktreeHandoffSnapshot; createdAt: number
-}
+
 export interface BoardBadgeEntry { groupId: string; coordinatorConversationId: number; count: number; tone: 'accent' | 'warn' | 'neutral'; footerText?: LocalizedText }
 export interface BoardBadgesDoc { byConversation: Record<string, BoardBadgeEntry> }
 export interface BoardViewHeadline { text: string; tone: 'info' | 'warn' | 'err' | 'ok'; kind: 'normal' | 'stall' | 'blocker' | 'unmerged' | 'closed'; targetMember?: string; refSeq?: number }
@@ -64,7 +58,7 @@ export interface BoardStateDoc {
   nextArchivedBefore?: number
   frontline?: BoardFrontlineSummary
 }
-export interface BoardViewDoc {
-  group: BoardGroupSummaryView
-  headline: BoardViewHeadline; members: BoardViewMember[]; posts: BoardPost[]; activeWorkingMembers: string[]; archivedMemberCount?: number; nextArchivedBefore?: number
+export interface BoardViewDoc extends Omit<BoardStateDoc, 'frontline' | 'members'> {
+  members: BoardViewMember[]
+  posts: BoardPost[]
 }

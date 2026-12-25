@@ -3,27 +3,19 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
-import { useConversations, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDialog } from '@helmx/plugin-client'
+import { useScreenDialog } from '@helmx/plugin-client'
 import {
-  encodeTriggerSelection, filterCronJobs, filterWebhooks, indexTriggerRuns, parseCronJobs, parseTriggerSelection, parseWebhooks, triggerDeleteKey,
+  encodeTriggerSelection, filterCronJobs, filterWebhooks, parseTriggerSelection, triggerDeleteKey,
   type TriggerDetailSelection, type TriggersManagerTab,
 } from './models.ts'
-import { triggersActionFailed, triggersCronDeletedNotice, triggersCronTriggeredNotice, triggersWebhookDeletedNotice } from './copy.ts'
+import { useTriggerData } from './useTriggerData.ts'
+import { triggersCronDeletedNotice, triggersCronTriggeredNotice, triggersWebhookDeletedNotice } from './copy.ts'
 
 export type TriggersManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
 
 export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const actions = usePluginAction({
-    formatError: (err, actionId) => triggersActionFailed(actionId, err instanceof Error ? err.message : String(err), locale),
-  })
-  const crons = usePluginDoc<{ jobs?: unknown }>('crons')
-  const webhooks = usePluginDoc<{ webhooks?: unknown }>('webhooks')
-  const conversations = useConversations()
-  const jobs = useMemo(() => parseCronJobs(crons), [crons])
-  const hooks = useMemo(() => parseWebhooks(webhooks), [webhooks])
-  const docsLoading = crons === undefined && webhooks === undefined
+  const { ctx, locale, actions, jobs, hooks, conversations, runs, trigger, cronsLoading, webhooksLoading } = useTriggerData()
+  const docsLoading = cronsLoading && webhooksLoading
 
   const hosted = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TriggersManagerTab>('cron')
@@ -32,7 +24,6 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
     if (hosted) props.setParams({ tab: next === 'cron' ? undefined : next })
     else setLocalTab(next)
   }
-  const runs = useMemo(() => indexTriggerRuns(conversations), [conversations])
 
   const [query, setQuery] = useState('')
   const filteredJobs = useMemo(() => filterCronJobs(jobs, query), [jobs, query])
@@ -68,12 +59,9 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
 
   const triggerNow = (jobId: string, fromDetail = false): void => {
     if (fromDetail) setTriggeredJob(undefined)
-    void actions.run('cron_trigger', { id: jobId }, {
-      key: `trigger:${jobId}`,
-      onSuccess: () => {
-        if (fromDetail && selectionRef.current?.kind === 'cron' && selectionRef.current.id === jobId) setTriggeredJob(jobId)
-        else ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info')
-      },
+    trigger(jobId, () => {
+      if (fromDetail && selectionRef.current?.kind === 'cron' && selectionRef.current.id === jobId) setTriggeredJob(jobId)
+      else ctx.notify(triggersCronTriggeredNotice(jobId, locale), 'info')
     })
   }
 
@@ -96,7 +84,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   }
 
   return {
-    actions, locale, cronsLoading: crons === undefined, webhooksLoading: webhooks === undefined,
+    actions, locale, cronsLoading, webhooksLoading,
     jobs, hooks, conversations, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
     selectedCron, selectedWebhook, dialogVisible, selectedRuns: dialog.itemId ? runs.get(dialog.itemId) : undefined,
     openTrigger: (target: TriggerDetailSelection) => dialog.openItem(encodeTriggerSelection(target)),

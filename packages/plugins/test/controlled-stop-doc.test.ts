@@ -1,66 +1,32 @@
 /**
  * 受控停止 doc 写入窗口、start 屏障回滚聚合、真实 workflow 受控关停与 flush 持久化契约测试。
  */
-import { test, beforeEach, afterEach } from 'vitest'
+import { test, beforeEach, afterEach, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { HelmxError, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
-import { PluginHost, type PluginDocStore } from '@helmx/kernel'
+import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import {
-  MemoryKvStore, MemorySessionDocStore,
+  MemoryDocStore, MemoryKvStore, MemorySessionDocStore, deferred,
   assertNoUnhandledRejection, assertRejectsCode, cleanupDir,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
-class JsonDocStore implements PluginDocStore {
-  private persisted = new Map<string, string>()
-  writes: string[] = []
-  flushCalls = 0
-  flushGate?: Promise<void>
-  flushFail?: unknown
-  get<T>(key: string, initial: T): T {
-    const raw = this.persisted.get(key)
-    return raw === undefined ? structuredClone(initial) : (JSON.parse(raw) as T)
-  }
-  set<T>(key: string, value: T): void { this.persisted.set(key, JSON.stringify(value)); this.writes.push(key) }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}:`
-    for (const k of [...this.persisted.keys()]) if (k.startsWith(prefix) && !k.slice(prefix.length).includes(':')) this.persisted.delete(k)
-  }
-  async flush(): Promise<void> {
-    this.flushCalls += 1
-    if (this.flushFail) throw this.flushFail
-    if (this.flushGate) await this.flushGate
-  }
-}
-
-class ControlledKvStore extends MemoryKvStore {
-  writes: string[] = []
-  flushCalls = 0
-  flushGate?: Promise<void>
-  flushFail?: Error
-  override put(pluginId: string, namespace: string, key: string, valueJson: string): number {
-    const rev = super.put(pluginId, namespace, key, valueJson)
-    this.writes.push(`${pluginId}:${namespace}:${key}`)
-    return rev
-  }
-  override async flush(): Promise<void> {
-    this.flushCalls += 1
-    if (this.flushGate !== undefined) await this.flushGate
-    if (this.flushFail !== undefined) throw this.flushFail
-  }
+// Stop writes must survive the same JSON round trip as the persisted document.
+class JsonDocStore extends MemoryDocStore {
+  override set<T>(key: string, value: T) { super.set(key, JSON.parse(JSON.stringify(value))) }
 }
 
 let dataDir: string
 let backend: WorkflowPluginBackendStub
 let docs: JsonDocStore
 let sessionDocs: MemorySessionDocStore
-let kv: ControlledKvStore
+let kv: MemoryKvStore
 
 const makeHost = (options: { deferServices?: boolean } = {}) =>
   new PluginHost({
@@ -90,7 +56,7 @@ beforeEach(() => {
   backend = new WorkflowPluginBackendStub({ initialConversations: [1] })
   docs = new JsonDocStore()
   sessionDocs = new MemorySessionDocStore()
-  kv = new ControlledKvStore()
+  kv = new MemoryKvStore()
 })
 afterEach(async () => { if (dataDir) await cleanupDir(dataDir) })
 
@@ -103,9 +69,9 @@ test('受控停止写入窗口：disable/dispose 放行 stop 内写与旧链写�
   await host1.disable('test:stop-writer')
   assert.deepEqual(docs.get('test:stop-writer:final-state', { phase: 'missing' }), { phase: 'stopped-final', key: 'disable-path' })
   assert.throws(() => firstHandle.current!.set({ phase: 'after-stop' }), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_context_expired')
-  const flushCalls = docs.flushCalls
+  const flushCalls = docs.flushCount
   await assertRejectsCode(() => firstHandle.current!.flush(), 'plugin_context_expired')
-  assert.equal(docs.flushCalls, flushCalls)
+  assert.equal(docs.flushCount, flushCalls)
   await host1.enable('test:stop-writer')
   assert.throws(() => firstHandle.current!.set({ phase: 'old-cycle' }), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_context_expired')
   assert.throws(() => firstHandle.current!.get(), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_context_expired')
@@ -122,16 +88,15 @@ test('受控停止写入窗口：disable/dispose 放行 stop 内写与旧链写�
   let strayWrite: Promise<void> = Promise.resolve()
   const strayErrors: unknown[] = []
   const chainErrors: unknown[] = []
-  let releaseStray = () => {}
+  const stray = deferred()
   const host3 = makeHost()
   await host3.register({
     id: 'test:stray', name: 'stray',
     definePlugin(ctx) {
       const h = ctx.doc<Record<string, unknown>>('stray', { phase: 'init' })
-      const gate = new Promise<void>((r) => { releaseStray = r })
       ctx.service({
         id: 'svc',
-        start() { strayWrite = (async () => { await gate; try { h.set({ phase: 'stray' }) } catch (e) { strayErrors.push(e) } })() },
+        start() { strayWrite = (async () => { await stray.promise; try { h.set({ phase: 'stray' }) } catch (e) { strayErrors.push(e) } })() },
         async stop() { await delay(20) },
       })
     },
@@ -140,19 +105,20 @@ test('受控停止写入窗口：disable/dispose 放行 stop 内写与旧链写�
     id: 'test:chain', name: 'chain',
     definePlugin(ctx) {
       const h = ctx.doc<Record<string, unknown>>('chain', { phase: 'init' })
-      let releaseChain = () => {}
-      const gate = new Promise<void>((r) => { releaseChain = r })
+      const gate = deferred()
       ctx.service({
         id: 'svc', start() {},
         async stop() {
-          const chain = (async () => { await gate; await delay(10); try { h.set({ phase: 'settled-by-old-chain' }) } catch (e) { chainErrors.push(e) } })()
-          releaseChain(); await chain
+          const chain = (async () => { await gate.promise; await delay(10); try { h.set({ phase: 'settled-by-old-chain' }) } catch (e) { chainErrors.push(e) } })()
+          gate.resolve()
+          await chain
         },
       })
     },
   })
   await host3.disable('test:stray')
-  releaseStray(); await strayWrite
+  stray.resolve()
+  await strayWrite
   assert.equal(strayErrors.length, 1)
   assert.ok(strayErrors[0] instanceof HelmxError && strayErrors[0].code === 'plugin_context_expired')
   await host3.disable('test:chain')
@@ -215,43 +181,53 @@ test('start 屏障回滚聚合：start 失败且先前插件 stop 失败，保�
 })
 
 test('flush 契约：flush 阻塞/失败时零 spawn 且错误上抛；受控 stop 末尾 await kv.flush 且瞬态零落盘', async () => {
+  const onFlush = vi.fn<() => Promise<void>>(async () => {})
+  kv = new MemoryKvStore({ onFlush })
+  const writes = vi.spyOn(kv, 'put')
   const host = makeHost()
-  let spawnCalls = 0
-  backend.spawnAgent = () => { spawnCalls += 1; return Promise.resolve('spawned-result') }
+  const spawn = vi.fn(async () => 'spawned-result')
+  backend.spawnAgent = spawn
   await host.register(createWorkflowPlugin())
 
   // 1) flushGate 挂起时不得 spawn
-  let releaseFlush = () => {}
-  kv.flushGate = new Promise<void>((r) => { releaseFlush = r })
+  const entered = deferred(), release = deferred()
+  onFlush.mockImplementation(async () => {
+    entered.resolve()
+    await release.promise
+  })
   const gated = host.invokeAction('builtin:workflow', 'run', {
-    script: 'export const meta = { name: "flush-gate", description: "d" }\nreturn 1',
+    script: 'export const meta = { name: "flush-gate", description: "d" }\nreturn await agent("gated task")', wait: true,
   }, { conversationId: 1 })
-  await delay(80)
-  assert.equal(spawnCalls, 0)
-  releaseFlush()
+  await entered.promise
+  try {
+    assert.equal(spawn.mock.calls.length, 0)
+  } finally {
+    release.resolve()
+  }
   await gated
-  assert.ok(kv.flushCalls >= 1)
-  delete kv.flushGate
+  assert.equal(spawn.mock.calls.length, 1)
+  spawn.mockClear()
+  assert.ok(kv.flushCount >= 1)
 
   // 2) flushFail 时 run 显式失败且零 spawn
-  kv.flushFail = new HelmxError('store_flush_failed', '持久层冲刷失败', 500)
+  onFlush.mockRejectedValue(new HelmxError('store_flush_failed', '持久层冲刷失败', 500))
   await assert.rejects(
     () => host.invokeAction('builtin:workflow', 'run', {
       script: 'export const meta = { name: "bg-flush-fail", description: "d" }\nreturn await agent("bg 任务")',
     }, { conversationId: 1 }),
-    (e: unknown) => e instanceof HelmxError,
+    (e: unknown) => e instanceof HelmxError && e.code === 'store_flush_failed',
   )
-  assert.equal(spawnCalls, 0)
-  delete kv.flushFail
+  assert.equal(spawn.mock.calls.length, 0)
+  onFlush.mockReset()
 
   // 3) 受控 stop 末尾 await kv.flush 且瞬态投影零持久写
   await host.invokeAction('builtin:workflow', 'run', {
     script: 'export const meta = { name: "final-flush", description: "d" }\nreturn 1',
   }, { conversationId: 1 })
-  const before = kv.flushCalls
+  const before = kv.flushCount
   await host.dispose()
-  assert.ok(kv.flushCalls > before)
-  assert.ok(kv.writes.some((w) => w.startsWith('builtin:workflow:runs:')))
+  assert.ok(kv.flushCount > before)
+  assert.ok(writes.mock.calls.some(([plugin, ns]) => plugin === 'builtin:workflow' && ns === 'runs'))
   assert.equal(sessionDocs.writes.includes('builtin:workflow:runs:1'), false)
   assert.equal(docs.writes.includes('builtin:workflow:run-badges'), false)
 })

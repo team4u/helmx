@@ -1,23 +1,18 @@
 import * as React from 'react'
-import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import type { HostNodesSlice, NodeDirectoryEntry, NodeDirectoryListing, PluginClientContext as PluginClientCtx } from '@helmx/protocol'
 import { createProxyMock } from '@helmx/test-kit'
-import {
-  buttonByText, createReactDomHarness, mustQuery, queryByText, typeIntoControl,
-  type MountDomOptions, type MountedDomRoot as SharedMountedDomRoot,
-} from '@helmx/test-kit/dom'
+import { createReactDomHarness, type MountedDomRoot as SharedMountedDomRoot } from '@helmx/test-kit/dom'
 import { PluginClientHostContext, type PluginClientHostPort } from '../../src/host-port.js'
 import { PluginClientContext } from '../../src/plugin-context.js'
 
 const harness = createReactDomHarness<Root, React.ReactElement>({
-  react: React, act, loadCreateRoot: async () => (await import('react-dom/client')).createRoot,
+  react: React, act: React.act, loadCreateRoot: async () => (await import('react-dom/client')).createRoot,
 })
 
 export const e = React.createElement
 export type MountedDomRoot = SharedMountedDomRoot<Root, React.ReactElement>
-export type { MountDomOptions }
-export { buttonByText, mustQuery, queryByText, typeIntoControl }
+export * from '@helmx/test-kit/dom'
 export const {
   ensureHappyDom, resetHappyDom, mountDomRoot, withMountedRoot,
   actRender, actClick, actEvent, actKey, actType, actChange,

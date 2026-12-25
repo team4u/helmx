@@ -19,6 +19,8 @@ import {
   type SniffedBinaryMime,
   type TargetPathRef,
 } from '@helmx/protocol'
+import { truncateUtf8 } from '@helmx/env-io'
+import { readBoundedUpload } from '../bounded-upload.js'
 import { hasControlChar } from '../shared-helpers.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
@@ -150,19 +152,6 @@ export function normalizeAssetRelPath(rawPath: string, options: { allowAnyVaultF
   return normalized
 }
 
-function truncateUtf8(str: string, maxBytes: number): string {
-  if (Buffer.byteLength(str, 'utf-8') <= maxBytes) return str
-  let out = ''
-  let bytes = 0
-  for (const ch of str) {
-    const chBytes = Buffer.byteLength(ch, 'utf-8')
-    if (bytes + chBytes > maxBytes) break
-    out += ch
-    bytes += chBytes
-  }
-  return out
-}
-
 function splitFilenameStemAndExt(filename: string): { stem: string; ext: string } {
   const lastDot = filename.lastIndexOf('.')
   return lastDot > 0 && lastDot < filename.length - 1
@@ -247,43 +236,8 @@ function buildBinaryResponse(
   })
 }
 
-export async function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTES_MAX_ASSET_BYTES): Promise<Uint8Array> {
-  const declaredHeader = request.headers.get('content-length')?.trim()
-  if (declaredHeader) {
-    const declared = Number(declaredHeader)
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      await request.body?.cancel().catch(() => {})
-      throw assetTooLargeError(maxBytes, { declaredBytes: declared })
-    }
-  }
-  if (request.body === null) return new Uint8Array(0)
-
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value || value.byteLength === 0) continue
-      totalBytes += value.byteLength
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {})
-        throw assetTooLargeError(maxBytes)
-      }
-      chunks.push(value)
-    }
-  } catch (err) {
-    if (!(err instanceof HelmxError && err.code === 'notes_asset_too_large')) await reader.cancel(err).catch(() => {})
-    throw err
-  } finally {
-    try { reader.releaseLock() } catch {}
-  }
-
-  const out = new Uint8Array(new ArrayBuffer(totalBytes))
-  let offset = 0
-  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
-  return out
+export function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTES_MAX_ASSET_BYTES): Promise<Uint8Array> {
+  return readBoundedUpload(request, maxBytes, assetTooLargeError)
 }
 
 function mapScopedFsAssetError(err: unknown, relPath?: string): never {

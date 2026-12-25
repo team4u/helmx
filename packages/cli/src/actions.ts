@@ -11,23 +11,19 @@ import {
   type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
 import path from 'node:path'
-import { booleanPositionalHint, parseFlags, type FlagSpec } from './args.js'
+import { booleanPositionalHint, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 import type { HubClient } from './hub-client.js'
 import type { Io } from './options.js'
 import type { CommandSpec } from './commands/index.js'
-import { expandHome, readJsonFileOrStdin, resolveConversationTarget } from './commands/shared.js'
+import { expandHome, resolveConversationTarget } from './commands/shared.js'
 import { printValue } from './output.js'
 import {
-  applyFlagProperties,
-  applyJsonFileFlags,
+  compileInputFlags,
   coercePositionalValue,
   flagsFromSchema,
   formatPositionalSynopsis,
-  jsonFileFlagSpecsOf,
   kebabCase,
-  schemaPropertiesOf,
-  schemaPropertyNames,
 } from './schema-flags.js'
 
 export { flagsFromSchema }
@@ -160,10 +156,9 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
       rejectReservedPositionalFields: true,
     },
   )
-  const { flags, skipped } = flagsFromSchema(manifest.inputSchema)
-  const propertyNames = schemaPropertyNames(manifest.inputSchema)
-  const jsonFileBindings = jsonFileFields.map(({ field, flagName }) => ({ field, inlineFlag: kebabCase(field), fileFlag: flagName }))
-  const jsonFileFlagSpecs = jsonFileFlagSpecsOf(jsonFileBindings)
+  const bindings = compileInputFlags(manifest.inputSchema, jsonFileFields.map(f => f.field))
+  const { skipped, properties, fields } = bindings
+  const inputFlags = [...bindings.flags, ...bindings.fileFlags]
   const resultOnlyFlagSpecs: FlagSpec[] = resultExtract
     ? [{
         name: 'result-only',
@@ -179,51 +174,39 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
     path: segments,
     description: `${manifest.cli?.description ?? manifest.description} (plugin action ${pluginId}.${actionId})`,
     flags: [
-      ...flags,
-      ...jsonFileFlagSpecs,
+      ...inputFlags,
       ...resultOnlyFlagSpecs,
       { name: 'input', type: 'json', help: inputHelp },
       { name: 'current', type: 'boolean', help: 'attach conversation context from HELMX_CONVERSATION_ID' },
     ],
     positional: formatPositionalSynopsis(positionals),
     async run(ctx) {
-      const parsed = parseFlags(
-        [
-          ...flags.map((f) => ({ ...f, required: false })),
-          ...jsonFileFlagSpecs,
-          ...resultOnlyFlagSpecs,
-          { name: 'input', type: 'json' as const },
-          { name: 'current', type: 'boolean' as const },
-        ],
-        ctx.args,
-      )
       let input: unknown
-      if (parsed.flags.has('input')) {
-        if (parsed.positionals.length > 0) {
+      if (ctx.flags.has('input')) {
+        if (ctx.positionals.length > 0) {
           throw new CliError(
-            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this command takes no positionals when using --input)${booleanPositionalHint(parsed.positionals)}`,
+            `unexpected positional argument(s): ${ctx.positionals.join(' ')} (this command takes no positionals when using --input)${booleanPositionalHint(ctx.positionals)}`,
             'unexpected_positional',
           )
         }
-        for (const flag of [...flags, ...jsonFileFlagSpecs]) {
-          if (parsed.flags.has(flag.name)) throw new CliError(`--input and property flag --${flag.name} are mutually exclusive`, 'conflicting_flags')
+        for (const flag of inputFlags) {
+          if (ctx.flags.has(flag.name)) throw new CliError(`--input and property flag --${flag.name} are mutually exclusive`, 'conflicting_flags')
         }
-        input = parsed.flags.get('input')
+        input = ctx.flags.get('input')
       } else {
-        if (positionals.length === 0 && parsed.positionals.length > 0) {
+        if (positionals.length === 0 && ctx.positionals.length > 0) {
           throw new CliError(
-            `unexpected positional argument(s): ${parsed.positionals.join(' ')} (this action accepts no positionals; use --flag or --input)${booleanPositionalHint(parsed.positionals)}`,
+            `unexpected positional argument(s): ${ctx.positionals.join(' ')} (this action accepts no positionals; use --flag or --input)${booleanPositionalHint(ctx.positionals)}`,
             'unexpected_positional',
           )
         }
         const obj: Record<string, unknown> = Object.create(null)
-        applyFlagProperties(parsed.flags, propertyNames, obj, DYNAMIC_META_FLAGS)
-        await applyJsonFileFlags(parsed.flags, obj, jsonFileBindings, (flagName, rawPath) => readJsonFileOrStdin(flagName, rawPath, ctx))
-        await applyPositionals(manifest, parsed.positionals, obj, schemaPropertiesOf(manifest.inputSchema) ?? {}, ctx.cwd, ctx.env)
+        await bindings.apply(ctx, obj, DYNAMIC_META_FLAGS)
+        await applyPositionals(manifest, ctx.positionals, obj, properties, ctx.cwd, ctx.env)
         if (defaultCwd !== undefined) {
           const nodeVal = defaultCwd.nodeIdField !== undefined ? obj[defaultCwd.nodeIdField] : undefined
           const suppressed =
-            parsed.flags.get('current') === true ||
+            ctx.flags.get('current') === true ||
             (defaultCwd.unlessFields?.some((u) => obj[u] !== undefined) ?? false) ||
             (nodeVal !== undefined && nodeVal !== 'local')
           if (!suppressed && obj[defaultCwd.field] === undefined) obj[defaultCwd.field] = ctx.cwd
@@ -232,14 +215,14 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         if (Array.isArray(required)) {
           for (const name of required as string[]) {
             if (obj[name] === undefined) {
-              const flagName = [...propertyNames.entries()].find(([, n]) => n === name)?.[0]
+              const flagName = [...fields.entries()].find(([, n]) => n === name)?.[0]
               throw new CliError(`missing required option --${flagName ?? name} (or positional <${name}>)`, 'missing_required_flag')
             }
           }
         }
         input = obj
       }
-      const resultOnly = resultExtract !== undefined && parsed.flags.get('result-only') === true
+      const resultOnly = resultExtract !== undefined && ctx.flags.get('result-only') === true
       if (resultOnly && resultExtract.requiresFlag !== undefined) {
         const reqVal = input && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, resultExtract.requiresFlag)
           ? (input as Record<string, unknown>)[resultExtract.requiresFlag]
@@ -247,7 +230,7 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
         if (reqVal !== true) throw new CliError(`--result-only requires --${kebabCase(resultExtract.requiresFlag)}`, 'missing_required_flag')
       }
       const body: Record<string, unknown> = { input }
-      if (parsed.flags.get('current') === true) body.conversationId = resolveConversationTarget(parsed.flags, undefined, ctx.env)
+      if (ctx.flags.get('current') === true) body.conversationId = resolveConversationTarget(ctx.flags, undefined, ctx.env)
       const result = await (await ctx.hub()).request<unknown>(
         'POST',
         `/api/actions/${encodeURIComponent(pluginId)}/${encodeURIComponent(actionId)}`,
@@ -337,7 +320,6 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
   const taken: (readonly string[])[] = [...corePaths]
   const commands: DynamicCommand[] = []
   const skipped: SkippedAction[] = []
-  const seen = new Map<string, string>()
   for (const manifest of manifests) {
     let dyn: DynamicCommand
     try {
@@ -351,12 +333,6 @@ export async function loadDynamicCommands(hub: HubClient, corePaths: readonly (r
       throw err
     }
     assertNoConflict(taken, dyn.spec.path)
-    const key = dyn.spec.path.join(' ')
-    const prev = seen.get(key)
-    if (prev) {
-      throw new CliError(`duplicate plugin action command "helmx ${key}": registered by both ${prev} and ${manifest.pluginId}.${manifest.id}`, 'command_conflict')
-    }
-    seen.set(key, `${manifest.pluginId}.${manifest.id}`)
     taken.push(dyn.spec.path)
     commands.push(dyn)
   }

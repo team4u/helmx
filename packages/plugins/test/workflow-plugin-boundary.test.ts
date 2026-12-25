@@ -8,9 +8,8 @@ import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, createExternalMcpActionToolResolver, parsePluginUiContribution,
   type DispatchToolsCapability, type ExternalAgentContextCapability, type PluginDefinition, type PluginToolContext,
 } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { pluginToolResult } from '@helmx/kernel/testing'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID, type ConversationDepthCapability, type PlanningOrchestrationToolsCapability,
@@ -23,22 +22,13 @@ import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
 import { resolveActionId } from '../src/workflow/runs/index.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import {
-  MemoryDocStore, MemoryKvStore, MemorySessionDocStore,
-  assertNoUnhandledRejection, assertRejectsCode, makeConversationSummary, useTempDir,
+  assertNoUnhandledRejection, assertRejectsCode, makeConversationSummary,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
-let dataDir: string
-let backend: WorkflowPluginBackendStub
-let docs: MemoryDocStore
-let sessionDocs: MemorySessionDocStore
-let kv: MemoryKvStore
-
-function makeHost(t: TestContext, options: { deferServices?: boolean } = {}): PluginHost {
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs, sessionDocs, kv,
-    ...(options.deferServices !== undefined ? { deferServices: options.deferServices } : {}),
-  })
+let fixture: ReturnType<typeof workflowPluginFixture>
+function makeHost(t: TestContext, options?: { deferServices?: boolean }) {
+  const host = fixture.makeHost(options)
   t.onTestFinished(() => host.dispose())
   return host
 }
@@ -63,20 +53,16 @@ const servicePlugin = (id: string, log: string[]): PluginDefinition => ({
 const toolContext = (over: Partial<PluginToolContext> = {}): PluginToolContext => ({ conversationId: 1, callId: 'call-1', ...over })
 
 beforeEach((ctx) => {
-  dataDir = useTempDir(ctx, 'helmx-plugin-barrier-')
-  backend = new WorkflowPluginBackendStub({
-    initialConversations: [1, 2], awaitListeners: true,
+  fixture = workflowPluginFixture(ctx, 'helmx-plugin-barrier-', new WorkflowPluginBackendStub({
+    awaitListeners: true,
     execEnvResult: { ok: false, exitCode: 128, output: 'fatal: not a git repository', timedOut: false },
-  })
-  docs = new MemoryDocStore()
-  sessionDocs = new MemorySessionDocStore()
-  kv = new MemoryKvStore()
+  }))
 })
 
 test('workflow 技能资产注册与服务启动屏障（defer/热启用/prepare 失败重试/非 defer）', async (t) => {
   const host0 = makeHost(t)
   await host0.register(createWorkflowPlugin())
-  const asset = backend.ensuredSkills.find((item) => item.id === 'workflow')
+  const asset = fixture.backend.ensuredSkills.find((item) => item.id === 'workflow')
   assert.ok(asset && asset.skillMd.includes('managedByPlugin: builtin:workflow'))
   assert.deepEqual(Object.keys(asset.references).sort(), ['dsl.md', 'subagents.md'])
   assert.ok(asset.references['dsl.md']?.includes('agent.withMeta') && asset.references['subagents.md']?.includes('background: false'))
@@ -136,22 +122,22 @@ test('emitEvent 可等待且错误上抛；广播失败适配器保留引擎语�
   let entered = false
   await host.register({ id: 'test:listener', name: 'l', definePlugin(ctx) { void ctx.host.onEvent('workflow.settled', async () => { entered = true; await gate }) } })
   let settled = false
-  const emitPromise = (async () => { await backend.emitEvent('workflow.settled', { id: 'wf_1' }); settled = true })()
+  const emitPromise = (async () => { await fixture.backend.emitEvent('workflow.settled', { id: 'wf_1' }); settled = true })()
   await new Promise((r) => setTimeout(r, 30))
   assert.ok(entered && !settled)
   release(); await emitPromise
   assert.ok(settled)
 
   await host.register({ id: 'test:bad-listener', name: 'b', definePlugin(ctx) { void ctx.host.onEvent('workflow.settled', async () => { throw new Error('cleanup failed') }) } })
-  await assert.rejects(backend.emitEvent('workflow.settled', { id: 'wf_2' }) as Promise<unknown>, /cleanup failed/)
+  await assert.rejects(fixture.backend.emitEvent('workflow.settled', { id: 'wf_2' }) as Promise<unknown>, /cleanup failed/)
 
   // 广播失败适配器
-  kv.put('builtin:workflow', 'runs', 'wf_a', JSON.stringify({ id: 'wf_a', kind: 'workflow', name: 'a', conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 1, journalPath: '/tmp/nonexistent-a.jsonl' }))
-  kv.put('builtin:workflow', 'runs', 'wf_c', JSON.stringify({ id: 'wf_c', kind: 'workflow', name: 'c', conversationId: 1, status: 'completed', phase: 'settled', createdAt: 2, updatedAt: 2, journalPath: '/tmp/nonexistent-c.jsonl' }))
-  t.onTestFinished(backend.onEvent('workflow.updated', async () => { throw new Error('simulated broadcast failure') }))
+  fixture.kv.put('builtin:workflow', 'runs', 'wf_a', JSON.stringify({ id: 'wf_a', kind: 'workflow', name: 'a', conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 1, journalPath: '/tmp/nonexistent-a.jsonl' }))
+  fixture.kv.put('builtin:workflow', 'runs', 'wf_c', JSON.stringify({ id: 'wf_c', kind: 'workflow', name: 'c', conversationId: 1, status: 'completed', phase: 'settled', createdAt: 2, updatedAt: 2, journalPath: '/tmp/nonexistent-c.jsonl' }))
+  t.onTestFinished(fixture.backend.onEvent('workflow.updated', async () => { throw new Error('simulated broadcast failure') }))
   await assertNoUnhandledRejection(async () => { const h2 = makeHost(t); await h2.register(createWorkflowPlugin()) })
-  assert.equal((JSON.parse(kv.get('builtin:workflow', 'runs', 'wf_a')!.valueJson) as { status?: string }).status, 'failed')
-  assert.ok(backend.emitted.some((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('工作流事件投影未同步')))
+  assert.equal((JSON.parse(fixture.kv.get('builtin:workflow', 'runs', 'wf_a')!.valueJson) as { status?: string }).status, 'failed')
+  assert.ok(fixture.backend.emitted.some((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('工作流事件投影未同步')))
 })
 
 test('pluginToolResult 信封边界：业务对象通道、结构化与 UI details 分离、非法字段拒绝与值级脱敏', () => {
@@ -199,7 +185,7 @@ test('addUi / unknown_plugin / cleanup_worktree 边界校验', async (t) => {
     ['test:ui-bad2', { id: 'v2', toolNames: [], client: { module: 'index.tsx', export: 'X' } }, 'toolNames'],
   ] as const) {
     await assert.rejects(
-      () => host.register({ id, name: id, clientRoot: dataDir, definePlugin(ctx) { ctx.ui.toolView(spec as never) } }),
+      () => host.register({ id, name: id, clientRoot: fixture.dataDir, definePlugin(ctx) { ctx.ui.toolView(spec as never) } }),
       (e: unknown) => e instanceof HelmxError && e.code === 'invalid_ui_spec' && e.message.includes(msg),
     )
   }
@@ -212,7 +198,7 @@ test('addUi / unknown_plugin / cleanup_worktree 边界校验', async (t) => {
   await assertRejectsCode(() => host.invokeAction('test:x', 'probe', {}, toolContext()), 'unknown_plugin')
 
   // cleanup_worktree: execEnv 失败真实抛错，未命中抛 404
-  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/x', {
+  fixture.kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/x', {
     id: 'local:/wt/x', nodeId: 'local', repoRoot: '/repo', path: '/wt/x', branch: 'helmx/spawn-x',
     baseCommit: 'a1b2c3', dirtySource: false, parentConversationId: 1, conversationId: 1, origin: 'native', status: 'active', createdAt: 1,
   })
@@ -368,7 +354,7 @@ test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CON
     (name) => ({ name, description: name, inputSchema: { type: 'object' }, execute: () => ({}) }),
   )
   const runBeforeTurn = async (convId: number) => {
-    const out = await host.runHook('before_turn', { conversation: backend.getConversation(convId), inputs: [], tools, sections: [], messages: [] })
+    const out = await host.runHook('before_turn', { conversation: fixture.backend.getConversation(convId), inputs: [], tools, sections: [], messages: [] })
     assert.equal(out?.action, 'transform')
     return (out!.action === 'transform' ? out!.value.tools : []).map((x) => x.name)
   }
@@ -380,8 +366,8 @@ test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CON
   const mcp = createExternalMcpActionToolResolver([], false)
   const forkedChild = makeConversationSummary({ id: 3, parentConversationId: 1 })
   const normalChild = makeConversationSummary({ id: 4, parentConversationId: 1 })
-  backend.conversations.set(3, forkedChild)
-  backend.conversations.set(4, normalChild)
+  fixture.backend.conversations.set(3, forkedChild)
+  fixture.backend.conversations.set(4, normalChild)
   for (const [child, fork, execId] of [[forkedChild, true, 'exec-forked'], [normalChild, false, 'exec-normal']] as const) {
     await host.runHookAround('agent_spawn', { parentConversationId: 1, prompt: 'task', fork, onResolved: () => {} }, async (req) => {
       req.onResolved?.({ executionId: execId, conversationId: child.id, nodeId: 'local', effectiveCwd: '/repo' }); return 'ok'
@@ -394,5 +380,5 @@ test('派工/规划能力清单、before_turn 叶子剥离与 EXTERNAL_AGENT_CON
     assert.equal(forkedBlocks[0]!.text.includes(forbidden), false)
   }
   assert.deepEqual(await cap.buildContext({ conversation: normalChild, nodeId: 'local', cwd: '/repo', isTopLevel: false, readOnly: false, mcp }), [])
-  assert.deepEqual(await cap.buildContext({ conversation: backend.getConversation(1), nodeId: 'local', cwd: '/repo', isTopLevel: true, readOnly: false, mcp }), [])
+  assert.deepEqual(await cap.buildContext({ conversation: fixture.backend.getConversation(1), nodeId: 'local', cwd: '/repo', isTopLevel: true, readOnly: false, mcp }), [])
 })

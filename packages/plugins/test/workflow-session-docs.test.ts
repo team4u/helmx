@@ -1,13 +1,13 @@
 /**
  * builtin:workflow runs 会话分片投影、角标裁剪、字节预算与清理契约测试。
  */
-import { test, vi, beforeEach, afterEach } from 'vitest'
+import { test, vi, beforeEach } from 'vitest'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary, type PluginSessionDocHandle } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
+import type { PluginHost } from '@helmx/kernel'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
@@ -37,31 +37,19 @@ import {
 } from '../src/workflow/runs/index.js'
 import { runWorkflow } from '../src/workflow/dsl/index.js'
 import { createHelmx } from '../../hub/src/app.js'
-import {
-  MemoryDocStore,
-  MemoryKvStore,
-  MemorySessionDocStore,
-  makeConversationSummary,
-  cleanupDir,
-} from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, readRunDetail, WorkflowPluginBackendStub, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { makeConversationSummary } from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost, readRunDetail, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConv = (id: number, parent?: number): ConversationSummary =>
   makeConversationSummary({ id, ...(parent !== undefined ? { parentConversationId: parent } : {}) })
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms))
 
-let dataDir: string
-let backend: WorkflowPluginBackendStub
-let docs: MemoryDocStore
-let sessionDocs: MemorySessionDocStore
-let kv: MemoryKvStore
-
-const makeHost = () =>
-  new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs, sessionDocs, kv })
+let fixture: ReturnType<typeof workflowPluginFixture>
+beforeEach((t) => { fixture = workflowPluginFixture(t, 'helmx-wf-shard-') })
 
 async function withHost<T>(fn: (host: PluginHost) => Promise<T>, extraPlugins: Array<() => ReturnType<typeof createWorktreePlugin>> = []): Promise<T> {
-  const host = makeHost()
+  const host = fixture.makeHost()
   await host.register(createWorkflowPlugin())
   for (const p of extraPlugins) await host.register(p())
   try { return await fn(host) } finally { await host.dispose() }
@@ -80,9 +68,9 @@ const readShard = (host: PluginHost, convId: number) =>
 const readBadges = (host: PluginHost) =>
   host.getPublicDoc('builtin:workflow', 'run-badges').value as { byConversation: Record<string, Record<string, unknown>> }
 const sessionDocEvents = () =>
-  backend.events.filter((e) => e.type === 'plugin.session_doc.updated').map((e) => e.payload as { doc: { conversationId: number } })
+  fixture.backend.events.filter((e) => e.type === 'plugin.session_doc.updated').map((e) => e.payload as { doc: { conversationId: number } })
 const badgeDocEvents = () =>
-  backend.events.filter((e) => e.type === 'plugin.doc.updated' && (e.payload as { doc: { name: string } }).doc.name === 'run-badges')
+  fixture.backend.events.filter((e) => e.type === 'plugin.doc.updated' && (e.payload as { doc: { name: string } }).doc.name === 'run-badges')
 
 function makeProjectionHandles() {
   let shard: WorkflowRunSessionDocState | undefined
@@ -100,17 +88,8 @@ function makeProjectionHandles() {
   return { runsDoc, badgesDoc, getShard: () => shard, getBadges: () => badges }
 }
 
-beforeEach(() => {
-  dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-shard-'))
-  backend = new WorkflowPluginBackendStub({ initialConversations: [1, 2] })
-  docs = new MemoryDocStore()
-  sessionDocs = new MemorySessionDocStore()
-  kv = new MemoryKvStore()
-})
-afterEach(async () => { if (dataDir) await cleanupDir(dataDir) })
-
 test('真实内核全局流不旁路广播 workflow.updated/settled 的完整输出，内部监听器仍收到终态', async () => {
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir })
+  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: fixture.dataDir, cwd: fixture.dataDir })
   const frames: unknown[] = []
   const settled: unknown[] = []
   const release = app.kernel.events.subscribe((f) => frames.push(f))
@@ -142,9 +121,9 @@ test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无�
     assert.equal(readShard(host, 2).runs.length, 1)
     assert.equal(readShard(host, 1).runs[0]!.conversationId, 1)
     assert.equal(readShard(host, 2).runs[0]!.conversationId, 2)
-    assert.equal(sessionDocs.writes.length, 0)
-    assert.equal(docs.store.has('builtin:workflow:runs'), false)
-    assert.equal(docs.store.has('builtin:workflow:run-badges'), false)
+    assert.equal(fixture.sessionDocs.writes.length, 0)
+    assert.equal(fixture.docs.store.has('builtin:workflow:runs'), false)
+    assert.equal(fixture.docs.store.has('builtin:workflow:run-badges'), false)
 
     await runWf(host, 'badge2', 'return 2', { conversationId: 1 })
     const badges = readBadges(host)
@@ -161,10 +140,10 @@ test('跨会话隔离、瞬态零持久写入、全局角标字段约束、无�
     await host.invokeAction('builtin:workflow', 'abort', { runId: stable.run.id })
     assert.equal(badgeDocEvents().length, badgeStable, '摘要不变不重发角标事件')
     assert.equal(sessionDocEvents().length, shardStable, '值不变不重发会话文档事件')
-    assert.equal(docs.writes.includes('builtin:workflow:run-badges'), false)
-    assert.equal(sessionDocs.writes.length, 0)
+    assert.equal(fixture.docs.writes.includes('builtin:workflow:run-badges'), false)
+    assert.equal(fixture.sessionDocs.writes.length, 0)
 
-    const globalKeys = [...docs.store.keys()].filter((k) => k.startsWith('builtin:workflow:'))
+    const globalKeys = [...fixture.docs.store.keys()].filter((k) => k.startsWith('builtin:workflow:'))
     assert.deepEqual(globalKeys.filter((k) => !k.endsWith(':records') && !k.endsWith(':subagent-conversations')), [])
     assert.ok(host.getPublicDoc('builtin:workflow', 'run-badges'))
     assert.ok(host.getPublicSessionDoc('builtin:workflow', 'runs', 1))
@@ -177,7 +156,7 @@ test('删除父会话不重建孤儿 doc、存活无 runs 清空，且重启同�
   await withHost(async (host) => {
     await runWf(host, 'orphan', 'return 1', { conversationId: 2 })
     assert.equal(readShard(host, 2).runs.length, 1)
-    backend.conversations.delete(2)
+    fixture.backend.conversations.delete(2)
     assert.throws(() => host.getPublicSessionDoc('builtin:workflow', 'runs', 2), (e: unknown) => e instanceof HelmxError && e.code === 'not_found')
     const started = await runWf(host, 'after-del', 'return 1', { conversationId: 1, wait: true })
     startedId = started.run.id
@@ -193,15 +172,15 @@ test('删除父会话不重建孤儿 doc、存活无 runs 清空，且重启同�
   })
 
   // 清空 KV 后重启：存活会话无 runs 清到空
-  kv.clearNamespace('builtin:workflow', 'runs')
+  fixture.kv.clearNamespace('builtin:workflow', 'runs')
   await withHost(async (host3) => { assert.deepEqual(readShard(host3, 1).runs, []) })
 })
 
 test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级口径、环/缺父有界完成、删除与 upsert 重投影', async () => {
-  backend.conversations.set(11, makeConv(11, 1))
-  backend.conversations.set(4, makeConv(4, 5))
-  backend.conversations.set(5, makeConv(5, 4))
-  backend.conversations.set(6, makeConv(6, 999))
+  fixture.backend.conversations.set(11, makeConv(11, 1))
+  fixture.backend.conversations.set(4, makeConv(4, 5))
+  fixture.backend.conversations.set(5, makeConv(5, 4))
+  fixture.backend.conversations.set(6, makeConv(6, 999))
   await withHost(async (host) => {
     // Every run is awaited to completion: a settle re-projects the run's ancestor shards and emits
     // their session-doc events, which the event-count windows below must never observe (CI 上偶发 3 !== 2).
@@ -229,23 +208,23 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
 
     // 树未变 upsert 不重推事件
     const eventsBefore = sessionDocEvents().filter((e) => e.doc.conversationId === 1).length
-    const conv1 = backend.conversations.get(1)!
-    backend.conversations.set(1, { ...conv1, status: 'working', stateChangeSeq: conv1.stateChangeSeq + 1 })
-    backend.emit('conversation.upsert', { conversation: backend.conversations.get(1) })
+    const conv1 = fixture.backend.conversations.get(1)!
+    fixture.backend.conversations.set(1, { ...conv1, status: 'working', stateChangeSeq: conv1.stateChangeSeq + 1 })
+    fixture.backend.emit('conversation.upsert', { conversation: fixture.backend.conversations.get(1) })
     await tick()
     assert.equal(sessionDocEvents().filter((e) => e.doc.conversationId === 1).length, eventsBefore)
 
     // 会话删除触发重投影：失去后代 run 且不重建 11
     const events11 = sessionDocEvents().filter((e) => e.doc.conversationId === 11).length
-    backend.conversations.delete(11)
-    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 11 })
+    fixture.backend.conversations.delete(11)
+    fixture.backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 11 })
     await tick()
     assert.equal(readShard(host, 1).runs.length, 1)
     assert.equal(sessionDocEvents().filter((e) => e.doc.conversationId === 11).length, events11)
 
     // 新增后代会话 upsert 后新 run 进根分片
-    backend.conversations.set(12, makeConv(12, 1))
-    backend.emit('conversation.upsert', { conversation: backend.conversations.get(12) })
+    fixture.backend.conversations.set(12, makeConv(12, 1))
+    fixture.backend.emit('conversation.upsert', { conversation: fixture.backend.conversations.get(12) })
     await tick()
     await runWf(host, 'upsert-child', 'return 2', { conversationId: 12, wait: true })
     assert.equal(readShard(host, 1).runs.length, 2)
@@ -329,6 +308,7 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
       projection.upsertRun(run)
     },
   })
+  const { dataDir } = fixture
   const service = new WorkflowService({ dataDir, kv: records, autoRecoverOnRestart: false, host })
   const projection = createRunsProjection({
     runsDoc: handles.runsDoc, badgesDoc: handles.badgesDoc,
@@ -532,37 +512,37 @@ test('runs-signal 节流心跳晚于 PluginHost dispose 触发：视为停机且
 })
 
 test('conversation.deleted 清理 depth/worktree 绑定与被删会话终态 run 文件，保留存活会话与 active worktree', async () => {
-  backend.conversations.set(21, makeConv(21, 1))
-  backend.conversations.set(31, makeConv(31))
-  sessionDocs.setParsed('builtin:workflow', 'depth', 21, { depth: 1, parentConversationId: 1, maxSubagentDepth: 2, createdAt: 1 })
-  kv.setParsed('builtin:worktree', 'agent-bindings', 'agent-21', { childId: 21, parentConversationId: 1 })
-  kv.setParsed('builtin:worktree', 'agent-bindings', 'agent-keep', { childId: 22, parentConversationId: 1 })
+  fixture.backend.conversations.set(21, makeConv(21, 1))
+  fixture.backend.conversations.set(31, makeConv(31))
+  fixture.sessionDocs.setParsed('builtin:workflow', 'depth', 21, { depth: 1, parentConversationId: 1, maxSubagentDepth: 2, createdAt: 1 })
+  fixture.kv.setParsed('builtin:worktree', 'agent-bindings', 'agent-21', { childId: 21, parentConversationId: 1 })
+  fixture.kv.setParsed('builtin:worktree', 'agent-bindings', 'agent-keep', { childId: 22, parentConversationId: 1 })
   const wtBase = { nodeId: 'local', repoRoot: '/repo', baseBranch: 'main', baseCommit: 'abc1234', conversationId: 21, createdAt: 1 }
-  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/removed-21', { ...wtBase, id: 'local:/wt/removed-21', path: '/wt/removed-21', branch: 'helmx/spawn-21', status: 'removed', removedAt: 2 })
-  kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/active-21', { ...wtBase, id: 'local:/wt/active-21', path: '/wt/active-21', branch: 'helmx/spawn-active-21', status: 'active' })
+  fixture.kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/removed-21', { ...wtBase, id: 'local:/wt/removed-21', path: '/wt/removed-21', branch: 'helmx/spawn-21', status: 'removed', removedAt: 2 })
+  fixture.kv.setParsed('builtin:worktree', 'worktrees', 'local:/wt/active-21', { ...wtBase, id: 'local:/wt/active-21', path: '/wt/active-21', branch: 'helmx/spawn-active-21', status: 'active' })
 
   await withHost(async (host) => {
     const liveDone = await runWf(host, 'keep-live', 'return "keep"', { conversationId: 1, wait: true })
     const doomedDone = await runWf(host, 'purge-del', 'await agent("step-1"); return "gone"', { conversationId: 31, wait: true })
-    const doomedHeader = kv.getParsed<{ journalPath?: string }>('builtin:workflow', 'runs', doomedDone.run.id)
-    const doomedDetailPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${doomedDone.run.id}.detail.json`)
+    const doomedHeader = fixture.kv.getParsed<{ journalPath?: string }>('builtin:workflow', 'runs', doomedDone.run.id)
+    const doomedDetailPath = join(fixture.dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${doomedDone.run.id}.detail.json`)
     assert.ok(doomedHeader?.journalPath && existsSync(doomedHeader.journalPath))
     assert.ok(existsSync(doomedDetailPath))
 
-    backend.conversations.delete(21); sessionDocs.deleteConversation(21)
-    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 21 })
-    backend.conversations.delete(31)
-    backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 31 })
+    fixture.backend.conversations.delete(21); fixture.sessionDocs.deleteConversation(21)
+    fixture.backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 21 })
+    fixture.backend.conversations.delete(31)
+    fixture.backend.emit('conversation.deleted', { type: 'conversation.deleted', conversationId: 31 })
     await tick(80)
 
-    assert.equal(sessionDocs.get('builtin:workflow', 'depth', 21), undefined)
-    assert.equal(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-21'), undefined)
-    assert.notEqual(kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-keep'), undefined)
-    assert.deepEqual(kv.listParsed<{ id: string }>('builtin:worktree', 'worktrees').map((e) => e.value.id), ['local:/wt/active-21'])
-    assert.equal(kv.get('builtin:workflow', 'runs', doomedDone.run.id), undefined)
+    assert.equal(fixture.sessionDocs.get('builtin:workflow', 'depth', 21), undefined)
+    assert.equal(fixture.kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-21'), undefined)
+    assert.notEqual(fixture.kv.getParsed('builtin:worktree', 'agent-bindings', 'agent-keep'), undefined)
+    assert.deepEqual(fixture.kv.listParsed<{ id: string }>('builtin:worktree', 'worktrees').map((e) => e.value.id), ['local:/wt/active-21'])
+    assert.equal(fixture.kv.get('builtin:workflow', 'runs', doomedDone.run.id), undefined)
     assert.equal(existsSync(doomedHeader!.journalPath!), false)
     assert.equal(existsSync(doomedDetailPath), false)
-    assert.ok(kv.get('builtin:workflow', 'runs', liveDone.run.id) !== undefined)
+    assert.ok(fixture.kv.get('builtin:workflow', 'runs', liveDone.run.id) !== undefined)
   }, [createWorktreePlugin])
 })
 
@@ -671,7 +651,7 @@ test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL
 })
 
 test('外部 helmx.conversation-depth 提供方返回非法深度事实时抛 500 subagent_record_invalid', async () => {
-  const host = makeHost()
+  const host = fixture.makeHost()
   let badFact: unknown = { depth: 0 }
   await host.register({
     id: 'test:bad-depth-provider', name: 'bad depth provider',

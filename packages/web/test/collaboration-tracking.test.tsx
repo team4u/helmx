@@ -1,34 +1,30 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
+import { collaboration as pluginId, loadCollaborationClient, trackingSession, trackingTransitions } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
 import { CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
-const pluginId = 'builtin:collaboration'
 const module = 'tracking.tsx'
 const conversations = [makeConversation(1, { status: 'working' }), makeConversation(2)]
 let client: Record<string, unknown>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  client = await importCompiledPluginClient(pluginId, fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url)), module)
+  client = await loadCollaborationClient(module)
 })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
 function setup() {
   const calls: unknown[] = []
-  const listeners = new Map<() => void, number>()
-  let snapshot = { connected: true, hasValue: false, deleted: false, value: null as string | null }
+  const { listeners, update, actions } = trackingSession()
   const store = makeTestStore({
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
     plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: { [`${pluginId}/revision`]: { revision: 1 } },
@@ -43,19 +39,10 @@ function setup() {
         if (action === 'dispatches') return { total: 0, dispatches: [] }
         return input
       },
-      subscribeSessionDoc: (key, listener) => {
-        assert.equal(key.docName, 'tracking')
-        listeners.set(listener, key.conversationId)
-        return () => { listeners.delete(listener) }
-      },
-      getSessionDocState: () => snapshot,
+      ...actions,
     },
   })
   seedPluginClientModule(pluginId, module, client)
-  const update = async (value: string | null) => {
-    snapshot = { ...snapshot, hasValue: true, value }
-    await act(async () => { for (const listener of listeners.keys()) listener() })
-  }
   const disable = () => act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
   return { store, calls, listeners, update, disable }
 }
@@ -74,7 +61,7 @@ test('the top-level menu subscribes only while open, targets its own pane and re
     await openMenu(split)
     assert.deepEqual([...h.listeners.values()], [2])
     assert.ok(menuItem('Loading follow-up…')?.hasAttribute('data-disabled'))
-    for (const [value, label] of [[null, 'Follow up'], ['open', 'Mark resolved'], ['resolved', 'Reopen'], ['open', 'Stop following']] as const) {
+    for (const [value, label] of trackingTransitions) {
       await h.update(value)
       await clickMenuItem(menuItem(label))
       assert.equal(h.listeners.size, 0)

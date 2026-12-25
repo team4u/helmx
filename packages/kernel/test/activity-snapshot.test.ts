@@ -3,9 +3,9 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { HelmxEventFrame } from '@helmx/protocol'
-import { waitFor } from './helpers.js'
+import { fauxToolMsg, waitFor } from './helpers.js'
 import { holdNextTurn } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
@@ -55,7 +55,7 @@ describe('activity snapshot', () => {
   it('a blocked run (pendingAsk with live run) stays counted; an orphaned ask does not', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-act-' })
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 2' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'sleep 2' }),
     ])
     void kernel.conversations.submitInput(1, 'prompt triggering approval').catch(() => {})
     await waitFor(() => kernel.conversations.getConversation(1).status === 'working', 5_000)

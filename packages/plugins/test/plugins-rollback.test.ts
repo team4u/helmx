@@ -13,118 +13,42 @@
  * ProfileService 临时目录验证纯文件行为。
  */
 
-import {
-  test } from 'vitest'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { existsSync,
-  writeFileSync,
-  unlinkSync,
-  } from 'node:fs'
-import { tmpdir,
-} from 'node:os'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-
-import { HelmxError, type ConversationSummary } from '@helmx/protocol'
-import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
+import { HelmxError } from '@helmx/protocol'
+import type { PluginHost, PluginHostBackend } from '@helmx/kernel'
 import { ProfileService, SkillService } from '@helmx/platform'
-import { PRE_HOOK_PROFILE_SECTION_IDS, ScopedSkillService, TurnContextAssembler, projectManagedSections, hostBackendStub, createPluginHostBackendFixture } from '@helmx/kernel/testing'
-import { createMemoryPlugin, MAX_MEMORY_CHARS as MEM_MAX, MemoryStore } from '../src/memory.js'
+import { PRE_HOOK_PROFILE_SECTION_IDS, ScopedSkillService, TurnContextAssembler, projectManagedSections } from '@helmx/kernel/testing'
+import { MAX_MEMORY_CHARS as MEM_MAX, MemoryStore } from '../src/memory.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, makeConversationSummary,
-  useTempDir,
-} from './helpers/plugin-test-env.js'
+import { makeConversationSummary, openPluginHostHarness, useTempDir } from './helpers/plugin-test-env.js'
+import { openMemoryHost } from './helpers/memory-host.js'
 
-// ---------------------------------------------------------------------------
-// 共享基建
-// ---------------------------------------------------------------------------
-
-const makeConversation = (id: number, over: Partial<ConversationSummary> = {}): ConversationSummary =>
-  makeConversationSummary({ id, ...over })
-
-interface ControlledBackend {
-  conversations: Map<number, ConversationSummary>
-  notifications: Array<{ title: string; body: string; level: string }>
-  submits: Array<{ conversationId: number; origin?: string }>
-  /** 会话级失败注入：createConversation 后首个副作用（markOwnership）抛错。 */
-  failMarkOwnershipFor: Set<number>
-  /** submitInput 拒绝规则。 */
-  submitRejector: ((conversationId: number) => Error | undefined) | undefined
+function makeAssembler(profiles: ProfileService, dataDir: string, backend: PluginHostBackend, listPlugins: PluginHost['list']) {
+  const skills = new SkillService(dataDir)
+  const scopedSkills = new ScopedSkillService({
+    skills,
+    profiles,
+    getConversation: (id) => backend.getConversation(id),
+    executionEnv: () => { throw new Error('unused') },
+    redact: (t) => t,
+    isNodeOnline: () => true,
+    isNodeRegistered: () => true,
+    listPlugins,
+  })
+  return new TurnContextAssembler({
+    profiles,
+    scopedSkills,
+    executionEnv: () => { throw new Error('unused') },
+    isNodeOnline: () => true,
+    redact: (t) => t,
+    notifyWarning: (n) => backend.emitEvent('notification', { ...n, level: 'warning' }),
+  })
 }
 
-function makeControlledBackend(dataDir: string): ControlledBackend & PluginHostBackend {
-  const conversations = new Map<number, ConversationSummary>()
-  conversations.set(1, makeConversation(1, { tags: ['root'] }))
-  const notifications: Array<{ title: string; body: string; level: string }> = []
-  const submits: Array<{ conversationId: number; origin?: string }> = []
-  // 真实 ProfileService/SkillService（临时目录）：自举资产走真实文件路径。
-  // profiles/skills 子端口复用 createProfileFileHost 的公共适配（含
-  // FileNotFoundError -> HelmxError not_found 的边界转换，插件侧据此判定
-  // 资产缺失）。
-  const fileHost = createProfileFileHost(dataDir)
-  const rawBackend: ControlledBackend & Partial<PluginHostBackend> = {
-    ...createPluginHostBackendFixture(),
-    ...createProfileFileHost(dataDir),
-    profiles: fileHost.profiles,
-    skills: fileHost.skills,
-    getConversationDetail: async (id: number) => ({ ...makeConversation(id), entries: [] }) as never,
-    listArtifacts: async () => [],
-    redact: (t: string) => t,
-    conversations,
-    notifications,
-    submits,
-    failMarkOwnershipFor: new Set(),
-    submitRejector: undefined,
-    async dispatchTrigger() {},
-    async deliverAgentReport(conversationId) {
-      submits.push({ conversationId, origin: 'agent' })
-      const rejection = this.submitRejector?.(conversationId)
-      if (rejection !== undefined) throw rejection
-    },
-    async createConversation(init) {
-      const id = Math.max(0, ...conversations.keys()) + 1
-      const summary = makeConversation(id, {
-        title: init.title ?? 'new',
-        profileId: init.profileId ?? 'assistant',
-        ...(init.tags !== undefined ? { tags: init.tags } : {}),
-        ...(init.parentConversationId !== undefined ? { parentConversationId: init.parentConversationId } : {}),
-      })
-      conversations.set(id, summary)
-      return summary
-    },
-    listConversations() { return [...conversations.values()] },
-    getConversation(id) {
-      const found = conversations.get(id)
-      if (!found) throw new HelmxError('not_found', `会话不存在：${id}`, 404, { conversationId: id })
-      return found
-    },
-    async updateConversation(id, patch) {
-      const found = conversations.get(id)
-      if (!found) throw new HelmxError('not_found', `会话不存在：${id}`, 404)
-      const { model, thinkingLevel, ...fields } = patch
-      const next = { ...found, ...fields, model: model === undefined ? found.model : model ?? '', thinkingLevel: thinkingLevel === undefined ? found.thinkingLevel : thinkingLevel ?? '' }
-      conversations.set(id, next)
-      return next
-    },
-    manageConversation() { return () => {} },
-    markConversationOwnership(id) {
-      if (this.failMarkOwnershipFor.has(id)) {
-        throw new HelmxError('document_store_failed', '测试注入：归属标记写入失败', 500)
-      }
-    },
-    async createAsk() { throw new HelmxError('unsupported', 'test', 400) },
-    async cancelAsk() {},
-    onEvent() { return () => {} },
-    getConversationOwnership: () => 'human',
-    spawnAgent: async () => ({}),
-    runGate: async () => ({ ok: true, output: '' }),
-    execEnv: async () => { throw new HelmxError('unsupported', '本 fixture 不执行节点命令', 501) },
-    emitEvent(type: string, payload: unknown) {
-      if (type === 'notification') notifications.push(payload as { title: string; body: string; level: string })
-    },
-  }
-  return Object.assign(hostBackendStub(), rawBackend) as ControlledBackend & PluginHostBackend
-}
+const emptyTurn = () => ({ conversation: makeConversationSummary({ id: 1 }), sections: [], tools: [], inputs: [], messages: [] })
 
 // ---------------------------------------------------------------------------
 // 1. MemoryStore：锁内大小防线（并发 append 不可叠加突破；无绕过上限参数）
@@ -157,13 +81,7 @@ test('memory：并发 append（跨实例、锁内合并检查）最终不超上�
 })
 
 test('memory：set 动作超限在写盘前拒绝（MEMORY.md 不半截写入）', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-mem-save-')
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  const backend = makeControlledBackend(dataDir)
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend,
-    docs: new MemoryDocStore() })
-  await host.register(createMemoryPlugin(), { enabled: true })
+  const { host, dataDir, store } = await openMemoryHost(t)
   await assert.rejects(
     () => host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: 'M'.repeat(MEM_MAX + 1) }),
     (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
@@ -171,11 +89,11 @@ test('memory：set 动作超限在写盘前拒绝（MEMORY.md 不半截写入）
   // MEMORY.md 未被创建（超限拒绝不留半截）。
   const memoryExists = existsSync(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'))
   assert.ok(!memoryExists ||
-    !(await new MemoryStore(createProfileFileHost(dataDir)).getMemory('assistant')).startsWith('M'.repeat(100)),
+    !(await store.getMemory('assistant')).startsWith('M'.repeat(100)),
       '超限 memory 不得落盘')
   // 合法大小（恰在上限）通过。
   await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: 'M'.repeat(MEM_MAX) })
-  assert.equal((await new MemoryStore(createProfileFileHost(dataDir)).getMemory('assistant')).length, MEM_MAX)
+  assert.equal((await store.getMemory('assistant')).length, MEM_MAX)
 })
 
 test('memory：写入路径无绕过上限参数（任何调用均强制 4k）', async (t) => {
@@ -194,68 +112,28 @@ test('memory：写入路径无绕过上限参数（任何调用均强制 4k）',
 // ---------------------------------------------------------------------------
 
 test('memory：同 Profile 双会话并发 update_memory append 最终不超上限', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-memory-conc-')
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  await new MemoryStore(createProfileFileHost(dataDir)).updateMemory('assistant', 'x'.repeat(MEM_MAX - 1_000),
-    'replace')
-  const backend = makeControlledBackend(dataDir)
-  backend.conversations.set(10, makeConversation(10))
-  backend.conversations.set(20, makeConversation(20))
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend,
-    docs: new MemoryDocStore() })
-  await host.register(createMemoryPlugin(), { enabled: true })
-
-  const outcomes = await Promise.allSettled([
-    host.executeTool('update_memory', { text: 'y'.repeat(800), mode: 'append' }, { conversationId: 10 }),
-    host.executeTool('update_memory', { text: 'z'.repeat(800), mode: 'append' }, { conversationId: 20 }),
-    host.executeTool('update_memory', { text: 'w'.repeat(800), mode: 'append' }, { conversationId: 1 }),
-  ])
+  const { host, store, conversations } = await openMemoryHost(t, {
+    async beforeRegister(store) { await store.updateMemory('assistant', 'x'.repeat(MEM_MAX - 1_000), 'replace') },
+  })
+  for (const id of [10, 20]) conversations.set(id, makeConversationSummary({ id }))
+  const writes = [[10, 'y'], [20, 'z'], [1, 'w']] as const
+  const outcomes = await Promise.allSettled(writes.map(([conversationId, char]) =>
+    host.executeTool('update_memory', { text: char.repeat(800), mode: 'append' }, { conversationId }),
+  ))
   const rejected = outcomes.filter((o) => o.status === 'rejected')
   assert.ok(rejected.length >= 1, '并发 append 必有超限方被锁内拒绝')
   for (const r of rejected) {
     assert.ok(r.reason instanceof HelmxError && r.reason.code === 'memory_limit_exceeded')
   }
-  const final = await new MemoryStore(createProfileFileHost(dataDir)).getMemory('assistant')
+  const final = await store.getMemory('assistant')
   assert.ok(final.length <= MEM_MAX, `最终 ${final.length} ≤ 上限`)
 })
 
 test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets-missing 节（不沉默换人格）', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-pm-missing-')
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  const skills = new SkillService(dataDir)
-  const backend = makeControlledBackend(dataDir)
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend,
-    docs: new MemoryDocStore() })
-  await host.register(createMemoryPlugin(), { enabled: true })
-
-  const scopedSkills = new ScopedSkillService({
-    skills,
-    profiles,
-    getConversation: (id) => backend.getConversation(id),
-    executionEnv: () => { throw new Error('unused') },
-    redact: (t) => t,
-    isNodeOnline: () => true,
-    isNodeRegistered: () => true,
-    listPlugins: () => host.list(),
-  })
-  const assembler = new TurnContextAssembler({
-    profiles,
-    scopedSkills,
-    executionEnv: () => { throw new Error('unused') },
-    isNodeOnline: () => true,
-    redact: (t) => t,
-    notifyWarning: (n) => backend.emitEvent('notification', { ...n, level: 'warning' }),
-  })
-
-  const runCombinedBeforeTurn = async (turn: {
-    conversation: ConversationSummary
-    sections: Array<{ id: string; text: string }>
-    tools: Array<{ name: string }>
-    inputs: unknown[]
-    messages: unknown[]
-  }) => {
+  const { host, dataDir, profiles, backend, notifications } = await openMemoryHost(t)
+  const assembler = makeAssembler(profiles, dataDir, backend, () => host.list())
+  const runCombinedBeforeTurn = async (sections: Array<{ id: string; text: string }> = []) => {
+    const turn = { ...emptyTurn(), sections }
     const prepared = await assembler.prepare(turn.conversation)
     const preSections = projectManagedSections(turn.sections, PRE_HOOK_PROFILE_SECTION_IDS, prepared.preSections)
     const res = await host.runHook('before_turn', { ...turn, sections: preSections } as never)
@@ -264,18 +142,12 @@ test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets
   }
 
   // 先跑一回合建立 memory initializedProfiles 标记（惰性初始化 MEMORY.md）。
-  await runCombinedBeforeTurn({ conversation: makeConversation(1), sections: [], tools: [], inputs: [], messages: [] })
+  await runCombinedBeforeTurn()
   unlinkSync(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'))
   unlinkSync(join(dataDir, 'profiles', 'assistant', 'SYSTEM.md'))
 
-  const turn = {
-    conversation: makeConversation(1),
-    sections: [{ id: 'base', text: 'base' }],
-    tools: [],
-    inputs: [],
-    messages: [],
-  }
-  const sections = await runCombinedBeforeTurn(turn)
+  const base = [{ id: 'base', text: 'base' }]
+  const sections = await runCombinedBeforeTurn(base)
   const sysMissing = sections.find((s) => s.id === 'profile.assets-missing')
   assert.ok(sysMissing !== undefined, '必须注入 profile.assets-missing 节')
   assert.ok(sysMissing.text.includes('SYSTEM.md'), '显式点名 SYSTEM.md 缺失')
@@ -286,101 +158,62 @@ test('kernel/memory：SYSTEM 与已初始化 MEMORY 缺失时注入显式 assets
     sysMissing.text.includes('do not pretend'), 'the model is told not to fabricate missing memory or persona')
   // 人类侧告警也发出（双通道：模型可见 + 人类通知）。
   assert.ok(
-    backend.notifications.some((n) => n.title.includes('MEMORY.md') || n.title.includes('Long-term Memory')),
+    notifications.some((n) => n.title.includes('MEMORY.md') || n.title.includes('Long-term Memory')),
     'MEMORY.md 缺失应有人类侧告警',
   )
   assert.ok(
-    backend.notifications.some((n) => n.title.includes('SYSTEM.md')),
+    notifications.some((n) => n.title.includes('SYSTEM.md')),
     'SYSTEM.md 缺失应有人类侧告警（每文件独立）',
   )
 
   // 同一缺失状态第二回合：不再重复告警（去重），但模型仍每回合可见。
-  backend.notifications.length = 0
-  const sections2 = await runCombinedBeforeTurn({ ...turn, sections: [{ id: 'base', text: 'base' }] })
-  assert.equal(backend.notifications.length, 0, '持续缺失不重复告警')
+  notifications.length = 0
+  const sections2 = await runCombinedBeforeTurn(base)
+  assert.equal(notifications.length, 0, '持续缺失不重复告警')
   assert.ok(sections2.some((s) => s.id === 'profile.assets-missing'), '模型每回合仍可见 SYSTEM 缺失说明')
   assert.ok(sections2.some((s) => s.id === 'memory.assets-missing'), '模型每回合仍可见 MEMORY 缺失说明')
 
   // 文件恢复：告警标记复位——再次缺失可重新告警。
   const memoryPath = join(dataDir, 'profiles', 'assistant', 'MEMORY.md')
   writeFileSync(memoryPath, '# Memory\n\n恢复的记忆。\n')
-  const healedSections = await runCombinedBeforeTurn({ ...turn, sections: [] })
+  const healedSections = await runCombinedBeforeTurn()
   // SYSTEM 仍缺失：profile.assets-missing 节仍在；MEMORY 恢复后 memory 段落回归。
   assert.ok(healedSections.some((s) => s.id === 'profile.assets-missing'), 'SYSTEM 仍缺失时节仍在')
   assert.ok(!healedSections.some((s) => s.id === 'memory.assets-missing'), 'MEMORY 恢复后缺失节移除')
   assert.ok(healedSections.some((s) => s.id === 'memory.content'), '恢复后正常注入 memory.content')
-  backend.notifications.length = 0
+  notifications.length = 0
   unlinkSync(memoryPath)
-  await runCombinedBeforeTurn({ ...turn, sections: [] })
+  await runCombinedBeforeTurn()
   assert.ok(
-    backend.notifications.some((n) => n.title.includes('MEMORY.md') || n.title.includes('Long-term Memory')),
+    notifications.some((n) => n.title.includes('MEMORY.md') || n.title.includes('Long-term Memory')),
     '恢复后再次缺失应重新告警（去重状态已复位）',
   )
-  await host.dispose().catch(() => {})
 })
 
 test('memory：权限/IO 错误不被吞（仅 FileNotFoundError 走缺失路径）', async (t) => {
   const dataDir = useTempDir(t, 'helmx-memory-ioerr-')
-  const profiles = new ProfileService(dataDir)
-  await profiles.ensureDefault()
-  // 先建立已初始化状态，再把 MEMORY.md 换成同名目录：readFile 得 EISDIR
-  //（真实 IO 错，非 ENOENT 缺失）。
-  await new MemoryStore(createProfileFileHost(dataDir)).ensureMemory('assistant')
-  unlinkSync(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'))
-  const { mkdirSync } = await import('node:fs')
-  mkdirSync(join(dataDir, 'profiles', 'assistant', 'MEMORY.md'))
-
-  const backend = makeControlledBackend(dataDir)
-  const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend,
-    docs: new MemoryDocStore() })
-  await host.register(createMemoryPlugin(), { enabled: true })
-  const turn = {
-    conversation: makeConversation(1),
-    sections: [],
-    tools: [],
-    inputs: [],
-    messages: [],
-  }
-  await assert.rejects(
-    () => host.runHook('before_turn', turn as never),
-    (err: unknown) => {
-      // 绝不被吞成「空记忆 + 缺失告警」：真实 IO 错误上抛（宿主包一层
-      // HelmxError 但保留 cause 与原始 EISDIR 信息），不足缺失路径。
-      const message = err instanceof Error ? err.message : String(err)
-      assert.ok(message.includes('EISDIR'), `应携带真实 EISDIR 错误（实际 ${message}）`)
-      return true
+  const { host, notifications } = await openMemoryHost(t, {
+    dataDir,
+    async beforeRegister(store) {
+      // 用同名目录触发真实 EISDIR，宿主包装后仍应保留原始错误。
+      await store.ensureMemory('assistant')
+      const path = join(dataDir, 'profiles', 'assistant', 'MEMORY.md')
+      unlinkSync(path)
+      mkdirSync(path)
     },
-  )
+  })
+  await assert.rejects(() => host.runHook('before_turn', emptyTurn() as never), { message: /EISDIR/ })
   // 也没发缺失告警（不是缺失路径）。
-  assert.equal(backend.notifications.filter((n) => n.title.includes('缺失')).length, 0)
+  assert.equal(notifications.filter((n) => n.title.includes('缺失')).length, 0)
 })
 
 test('kernel：restrictToCwd 开启时注入 workspace_boundary 边界声明（关闭时不注入）', async (t) => {
   const dataDir = useTempDir(t, 'helmx-pm-restrict-')
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
-  const skills = new SkillService(dataDir)
-  const backend = makeControlledBackend(dataDir)
-  const scopedSkills = new ScopedSkillService({
-    skills,
-    profiles,
-    getConversation: (id) => backend.getConversation(id),
-    executionEnv: () => { throw new Error('unused') },
-    redact: (t) => t,
-    isNodeOnline: () => true,
-    isNodeRegistered: () => true,
-    listPlugins: () => [],
-  })
-  const assembler = new TurnContextAssembler({
-    profiles,
-    scopedSkills,
-    executionEnv: () => { throw new Error('unused') },
-    isNodeOnline: () => true,
-    redact: (t) => t,
-    notifyWarning: (n) => backend.emitEvent('notification', { ...n, level: 'warning' }),
-  })
-
-  const conv = makeConversation(1, { cwd: '/tmp/helmx/repo' })
+  const conv = makeConversationSummary({ id: 1, cwd: '/tmp/helmx/repo' })
+  const { backend } = await openPluginHostHarness(t, { dataDir, seedConversations: [conv] })
+  const assembler = makeAssembler(profiles, dataDir, backend, () => [])
   // 默认（未开启）：不注入边界节。
   const offPrepared = await assembler.prepare(conv)
   assert.ok(!offPrepared.preSections.some((s) => s.id === 'profile.workspace-boundary'), '未开启 restrictToCwd 不注入边界节')

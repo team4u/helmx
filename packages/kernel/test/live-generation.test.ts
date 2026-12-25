@@ -7,13 +7,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationEntry, ConversationLive, HelmxSnapshot } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { deriveConversationLive, liveGenerationOf } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
-import { useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConvMeta, openTrackerHarness } from './helpers/conv-fixture.js'
+import { fauxToolMsg, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { openRawTracker } from './helpers/conv-fixture.js'
 
 describe('liveGenerationOf & deriveConversationLive: bounded projection', () => {
   const cases: Array<[string, unknown, number | undefined, Parameters<typeof liveGenerationOf>[2], unknown]> = [
@@ -197,20 +197,14 @@ describe('conversation.live generation event boundary validation', () => {
 describe('ConversationTracker real SDK: live frame generation facts', () => {
   async function openThrottled(t: CleanupRegistrar) {
     const dir = allocTempDir(t, 'helmx-live-generation-')
-    const { database: db, store, harness, faux, makeTracker } = await openTrackerHarness(dir, { fauxOptions: { tokensPerSecond: 20 } })
     const lives: ConversationLive[] = []
     const entries: ConversationEntry[] = []
-    const tracker = makeTracker({ onLiveChanged: (live) => lives.push(live), onEntryCommitted: (_id, entry) => entries.push(entry) })
-    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
-    const id = conv.id as number
-    store.upsertConv(makeConvMeta(id))
-    await tracker.observe(id)
+    const { conv, harness, tracker, store, faux } = await openRawTracker(t, dir, {
+      onLiveChanged: (live) => lives.push(live),
+      onEntryCommitted: (_id, entry) => entries.push(entry),
+    }, { fauxOptions: { tokensPerSecond: 20 } })
     t.onTestFinished(async () => {
-      for (const { id: cid } of store.listConvs()) { await tracker.ensureContextUsage(cid); tracker.stopObserving(cid) }
-      await harness.close(BACKGROUND_CONTEXT)
-      const err = await store.close()
-      await db.close()
-      if (err !== undefined) throw new HelmxError('store_flush_failed', String(err), 500)
+      for (const { id } of store.listConvs()) await tracker.ensureContextUsage(id)
     })
     return { conv, harness, lives, entries, faux }
   }
@@ -247,7 +241,7 @@ describe('ConversationTracker real SDK: live frame generation facts', () => {
 
   it('pure tool-call streaming: live frames flow as arguments grow with bounded argument projection', async (t) => {
     const { conv, harness, lives, faux } = await openThrottled(t)
-    faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'echo one two three four five six seven eight nine ten' })], { stopReason: 'toolUse' })])
+    faux.setResponses([fauxToolMsg('bash', { command: 'echo one two three four five six seven eight nine ten' })])
     await conv.submit({ type: 'input', content: 'run command' }, BACKGROUND_CONTEXT)
     await harness.waitForIdle(BACKGROUND_CONTEXT)
     await waitFor(() => lives.some((l) => l.generation?.message !== undefined))

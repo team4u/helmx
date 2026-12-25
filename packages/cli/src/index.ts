@@ -213,23 +213,30 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
     return 0
   }
 
-  const coreMatched = matchCommand(core, leading.rest)
-  if (coreMatched && coreMatched.consumed > 0) {
-    const cmdGlobals = extractCommandGlobals(leading.rest.slice(coreMatched.consumed), coreMatched.command.flags ?? [])
-    const effectiveJson = leading.json || cmdGlobals.json
-    if (leading.help || cmdGlobals.help) { printCommandDetail(io, coreMatched.command); return 0 }
-    const ctx = makeContext(effectiveJson)
-    ctx.args = cmdGlobals.rest
+  async function execute(cmd: CommandSpec, dynamic?: DynamicRegistry, corePartial?: readonly string[]): Promise<number> {
+    const specs = cmd.flags ?? []
+    const { rest, json, help } = extractCommandGlobals(leading.rest.slice(cmd.path.length), specs)
+    const effectiveJson = leading.json || json
+    const effectiveHelp = leading.help || help
+    if (dynamic && !effectiveHelp) warnSkippedActions(io, effectiveJson, dynamic.skipped)
+    if (corePartial) {
+      return emitError(
+        new CliError(`plugin action command "helmx ${cmd.path.join(' ')}" shadows core command path "helmx ${corePartial.join(' ')}": execution refused (check plugin cli.command declaration)`, 'command_conflict'),
+        effectiveJson,
+      )
+    }
+    if (effectiveHelp) { printCommandDetail(io, cmd); return 0 }
     try {
-      const parsed = parseFlags(coreMatched.command.flags ?? [], ctx.args)
-      ctx.flags = parsed.flags
-      ctx.positionals = parsed.positionals
-      ctx.doubleDashIndex = parsed.doubleDashIndex
-      return (await coreMatched.command.run(ctx)) ?? 0
+      // Plugin fields can also arrive via --input, a file or positionals. Check them after binding.
+      const parsed = parseFlags(specs, rest, !dynamic)
+      return (await cmd.run({ ...makeContext(effectiveJson), args: rest, ...parsed })) ?? 0
     } catch (err) {
       return emitError(err, effectiveJson)
     }
   }
+
+  const coreMatched = matchCommand(core, leading.rest)
+  if (coreMatched && coreMatched.consumed > 0) return execute(coreMatched.command)
 
   const fallback = extractCommandGlobals(leading.rest, [])
   const fallbackJson = leading.json || fallback.json
@@ -254,27 +261,8 @@ export async function runCli(argv: readonly string[] = [], options: RunCliOption
 
   const dynamicSpecs = registry.commands.map((d) => d.spec)
   const allCommands = [...core, ...dynamicSpecs]
-  const matched = matchCommand(allCommands, leading.rest)
-  if (matched && matched.consumed > 0) {
-    const cmdGlobals = extractCommandGlobals(leading.rest.slice(matched.consumed), matched.command.flags ?? [])
-    const effectiveJson = leading.json || cmdGlobals.json
-    const effectiveHelp = leading.help || cmdGlobals.help
-    if (!effectiveHelp) warnSkippedActions(io, effectiveJson, registry.skipped)
-    if (!core.includes(matched.command) && corePartial !== undefined) {
-      return emitError(
-        new CliError(`plugin action command "helmx ${matched.command.path.join(' ')}" shadows core command path "helmx ${corePartial.join(' ')}": execution refused (check plugin cli.command declaration)`, 'command_conflict'),
-        effectiveJson,
-      )
-    }
-    if (effectiveHelp) { printCommandDetail(io, matched.command); return 0 }
-    const ctx = makeContext(effectiveJson)
-    ctx.args = cmdGlobals.rest
-    try {
-      return (await matched.command.run(ctx)) ?? 0
-    } catch (err) {
-      return emitError(err, effectiveJson)
-    }
-  }
+  const matched = matchCommand(dynamicSpecs, leading.rest)
+  if (matched && matched.consumed > 0) return execute(matched.command, registry, corePartial)
 
   if (fallbackHelp) {
     const dynGroup = commandsUnderPrefix(dynamicSpecs, nonOptionTokens)

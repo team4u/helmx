@@ -8,7 +8,7 @@ const MAX_CONTROL_STRING_SCAN_CHARS = 2 * 1024 * 1024
 const MAX_CSI_CHARS = 256
 const MAX_ESC_INTERMEDIATE_CHARS = 16
 
-type AnsiStripMode = 'ground' | 'esc' | 'esc_intermediate' | 'csi' | 'osc' | 'osc_esc' | 'dcs_str' | 'dcs_esc'
+type AnsiStripMode = 'ground' | 'esc' | 'esc_intermediate' | 'csi' | 'osc' | 'string_esc' | 'dcs_str'
 const isCtrlStrIntro = (ch: string) => ch === 'P' || ch === '_' || ch === '^' || ch === 'X'
 const byteLengthOf = (text: string) => utf8Encoder.encode(text).length
 
@@ -44,24 +44,23 @@ class AnsiStreamStripper {
           else { this.#mode = 'ground'; if (code < 0x30 || code > 0x7e) i -= 1 }
           break
         case 'esc_intermediate':
+        case 'csi': {
+          const csi = this.#mode === 'csi'
+          const finalByte = csi ? 0x40 : 0x30
           if (code === 0x1b) this.#mode = 'esc'
-          else if (code === 0x18 || code === 0x1a || (code >= 0x30 && code <= 0x7e)) this.#mode = 'ground'
-          else if (code >= 0x20 && code <= 0x2f) { if (++this.#seqChars > MAX_ESC_INTERMEDIATE_CHARS) this.#mode = 'ground' }
-          else { this.#mode = 'ground'; i -= 1 }
+          else if (code === 0x18 || code === 0x1a || (code >= finalByte && code <= 0x7e)) this.#mode = 'ground'
+          else if (code >= 0x20 && code < finalByte) {
+            if (++this.#seqChars > (csi ? MAX_CSI_CHARS : MAX_ESC_INTERMEDIATE_CHARS)) this.#mode = 'ground'
+          } else { this.#mode = 'ground'; i -= 1 }
           break
-        case 'csi':
-          if (code === 0x1b) this.#mode = 'esc'
-          else if (code === 0x18 || code === 0x1a || (code >= 0x40 && code <= 0x7e)) this.#mode = 'ground'
-          else if (code >= 0x20 && code <= 0x3f) { if (++this.#seqChars > MAX_CSI_CHARS) this.#mode = 'ground' }
-          else { this.#mode = 'ground'; i -= 1 }
-          break
+        }
         case 'osc':
-          if (code === 0x07 || code === 0x9c || code === 0x18 || code === 0x1a) this.#mode = 'ground'
-          else if (code === 0x1b) this.#mode = 'osc_esc'
+        case 'dcs_str':
+          if ((code === 0x07 && this.#mode === 'osc') || code === 0x9c || code === 0x18 || code === 0x1a) this.#mode = 'ground'
+          else if (code === 0x1b) this.#mode = 'string_esc'
           else if (++this.#seqChars > MAX_CONTROL_STRING_SCAN_CHARS) this.#mode = 'ground'
           break
-        case 'osc_esc':
-        case 'dcs_esc':
+        case 'string_esc':
           if (ch === '\\') this.#mode = 'ground'
           else if (code === 0x1b) { /* tmux Ptmux doubled ESC */ }
           else if (ch === ']') enter('osc')
@@ -69,11 +68,6 @@ class AnsiStreamStripper {
           else if (isCtrlStrIntro(ch)) enter('dcs_str')
           else if (code >= 0x20 && code <= 0x2f) enter('esc_intermediate', 1)
           else this.#mode = 'ground'
-          break
-        case 'dcs_str':
-          if (code === 0x9c || code === 0x18 || code === 0x1a) this.#mode = 'ground'
-          else if (code === 0x1b) this.#mode = 'dcs_esc'
-          else if (++this.#seqChars > MAX_CONTROL_STRING_SCAN_CHARS) this.#mode = 'ground'
           break
       }
     }
@@ -87,8 +81,8 @@ export function stripAnsiAndControl(input: string, keepLineEditing = false): str
   return new AnsiStreamStripper(keepLineEditing).feed(input)
 }
 
-function tailLines(lines: readonly string[], limit?: number): string[] {
-  if (limit === undefined || limit >= lines.length) return lines as string[]
+function tailLines(lines: string[], limit?: number): string[] {
+  if (limit === undefined || limit >= lines.length) return lines
   return lines.slice(Math.max(0, lines.length - Math.max(0, Math.floor(limit))))
 }
 
@@ -140,17 +134,9 @@ export class TerminalRingBuffer {
     this.clear()
     const rawLines = stripAnsiAndControl(snapshotText, false).split('\n')
     while (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') rawLines.pop()
-    this.#lines = []
-    this.#lineBytes = []
-    this.#totalBytes = 0
-    for (const rawLine of rawLines) {
-      const bounded = truncateLineFrontToBytes(rawLine, this.#maxBytes)
-      const b = byteLengthOf(bounded)
-      this.#lines.push(bounded)
-      this.#lineBytes.push(b)
-      this.#totalBytes += b
-    }
-    if (this.#lines.length === 0) { this.#lines.push(''); this.#lineBytes.push(0) }
+    this.#lines = rawLines.map((line) => truncateLineFrontToBytes(line, this.#maxBytes))
+    this.#lineBytes = this.#lines.map(byteLengthOf)
+    this.#totalBytes = this.#lineBytes.reduce((sum, size) => sum + size, 0)
     this.#enforceBounds()
   }
 
@@ -185,44 +171,26 @@ export class TerminalRingBuffer {
   }
 
   #ingestCleanedText(text: string): string[] {
-    let current = this.#lines[this.#lines.length - 1]!
-    let prevBytes = this.#lineBytes[this.#lineBytes.length - 1]!
-    let dirty = false
     const completed: string[] = []
-
-    const commit = (): void => {
-      if (!dirty) return
-      const bounded = truncateLineFrontToBytes(current, this.#maxBytes)
-      const nextBytes = byteLengthOf(bounded)
-      this.#lines[this.#lines.length - 1] = bounded
-      this.#lineBytes[this.#lineBytes.length - 1] = nextBytes
-      this.#totalBytes += nextBytes - prevBytes
-      current = bounded
-      prevBytes = nextBytes
-      dirty = false
+    let current = this.#lines.pop()!
+    this.#totalBytes -= this.#lineBytes.pop()!
+    const commit = () => {
+      const line = truncateLineFrontToBytes(current, this.#maxBytes)
+      const bytes = byteLengthOf(line)
+      this.#lines.push(line)
+      this.#lineBytes.push(bytes)
+      this.#totalBytes += bytes
+      return line
     }
-    const pushNewLine = (): void => {
-      commit()
-      completed.push(current)
-      this.#lines.push('')
-      this.#lineBytes.push(0)
-      current = ''
-      prevBytes = 0
-    }
-
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i]!
-      if (ch === '\r') {
-        if (text[i + 1] === '\n') { i += 1; pushNewLine() }
-        else { current = ''; dirty = true }
-      } else if (ch === '\n') {
-        pushNewLine()
-      } else if (ch === '\b') {
-        if (current.length > 0) { current = current.slice(0, -1); dirty = true }
-      } else {
-        current += ch
-        dirty = true
-      }
+      if (ch === '\n') {
+        completed.push(commit())
+        current = ''
+      } else if (ch === '\r') {
+        if (text[i + 1] !== '\n') current = ''
+      } else if (ch === '\b') current = current.slice(0, -1)
+      else current += ch
     }
     commit()
     this.#enforceBounds()
@@ -231,20 +199,13 @@ export class TerminalRingBuffer {
 
   #enforceBounds(): void {
     const maxSlots = this.#lines.length > 1 && this.#lines[this.#lines.length - 1] === '' ? this.#maxLines + 1 : this.#maxLines
-    const dropOldest = (): void => {
-      this.#lines.shift()
-      this.#totalBytes -= this.#lineBytes.shift() ?? 0
-      this.#truncatedHistory = true
-    }
-    while (this.#lines.length > maxSlots) dropOldest()
-    while (this.#lines.length > 1 && this.#totalBytes > this.#maxBytes) dropOldest()
-    if (this.#lines.length === 1 && this.#totalBytes > this.#maxBytes) {
-      const bounded = truncateLineFrontToBytes(this.#lines[0]!, this.#maxBytes)
-      const b = byteLengthOf(bounded)
-      this.#lines[0] = bounded
-      this.#lineBytes[0] = b
-      this.#totalBytes = b
-      this.#truncatedHistory = true
-    }
+    // Each individual line is already bounded on insertion. Keep at least the live line.
+    let drop = Math.max(0, this.#lines.length - maxSlots)
+    for (let i = 0; i < drop; i += 1) this.#totalBytes -= this.#lineBytes[i]!
+    while (drop < this.#lines.length - 1 && this.#totalBytes > this.#maxBytes) this.#totalBytes -= this.#lineBytes[drop++]!
+    if (!drop) return
+    this.#lines.splice(0, drop)
+    this.#lineBytes.splice(0, drop)
+    this.#truncatedHistory = true
   }
 }

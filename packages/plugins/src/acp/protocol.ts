@@ -2,7 +2,8 @@
  * Standard ACP newline-delimited JSON-RPC 2.0 transport over `PipeProcessHandle`
  * with 16 MiB single-frame ceiling, request/response correlation, and bounded redacted stderr capture.
  */
-import { HelmxError, errorMessageOf, type PipeProcessHandle } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, isJsonObject, type PipeProcessHandle } from '@helmx/protocol'
+import { ByteLineFramer } from '../terminal/byte-lines.js'
 import { ACP_JSONRPC_MAX_LINE_BYTES } from './contracts.js'
 
 export interface JsonRpcErrorObject {
@@ -11,13 +12,30 @@ export interface JsonRpcErrorObject {
   data?: unknown
 }
 
-export interface AcpTransportOptions {
-  pipe: PipeProcessHandle
-  maxLineBytes?: number
-  redact?: (text: string) => string
+interface TransportHandlers {
   onNotification?: (method: string, params: unknown) => void
   onRequest?: (method: string, params: unknown) => Promise<unknown>
   onClose?: (err?: Error) => void
+}
+
+export interface AcpTransportOptions extends TransportHandlers {
+  pipe: PipeProcessHandle
+  maxLineBytes?: number
+  redact?: (text: string) => string
+}
+
+/** Bound process exit and cancellation drains without leaving timers on early settlement. */
+export async function drainUntil<T>(pending: Promise<T>, timeoutMs: number): Promise<T | void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs)
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([pending, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 interface PendingRpc {
@@ -33,25 +51,22 @@ export class AcpJsonRpcTransport {
   private readonly pipe: PipeProcessHandle
   private readonly maxLineBytes: number
   private readonly redact: (text: string) => string
-  private onNotification?: (method: string, params: unknown) => void
-  private onRequest?: (method: string, params: unknown) => Promise<unknown>
-  private onClose?: (err?: Error) => void
+  private onNotification: TransportHandlers['onNotification']
+  private onRequest: TransportHandlers['onRequest']
+  private onClose: TransportHandlers['onClose']
 
   private nextId = 1
   private readonly pending = new Map<number | string, PendingRpc>()
-  private lineChunks: Buffer[] = []
-  private lineBytes = 0
+  private readonly framer: ByteLineFramer
   private stderrBuf = ''
-  private closed = false
   private closeError: Error | undefined
 
   constructor(options: AcpTransportOptions) {
     this.pipe = options.pipe
     this.maxLineBytes = options.maxLineBytes ?? ACP_JSONRPC_MAX_LINE_BYTES
+    this.framer = new ByteLineFramer(this.maxLineBytes, 'stop')
     this.redact = options.redact ?? ((text) => text)
-    this.onNotification = options.onNotification
-    this.onRequest = options.onRequest
-    this.onClose = options.onClose
+    this.setHandlers(options)
 
     this.pipe.stdout.on('data', this.handleStdoutChunk)
     this.pipe.stdout.on('error', this.handleStreamError)
@@ -61,7 +76,7 @@ export class AcpJsonRpcTransport {
 
     void this.pipe.exited.then(
       (exit) => {
-        if (this.closed) return
+        if (this.isClosed) return
         const stderrTail = this.getStderrTail()
         this.failAndClose(
           new HelmxError(
@@ -74,7 +89,7 @@ export class AcpJsonRpcTransport {
         )
       },
       (err) => {
-        if (this.closed) return
+        if (this.isClosed) return
         const wrapped =
           err instanceof HelmxError
             ? err
@@ -85,21 +100,17 @@ export class AcpJsonRpcTransport {
   }
 
   get isClosed(): boolean {
-    return this.closed
+    return this.closeError !== undefined
   }
 
   get pipeHandle(): PipeProcessHandle {
     return this.pipe
   }
 
-  setHandlers(handlers: {
-    onNotification?: (method: string, params: unknown) => void
-    onRequest?: (method: string, params: unknown) => Promise<unknown>
-    onClose?: (err?: Error) => void
-  }): void {
-    this.onNotification = handlers.onNotification
-    this.onRequest = handlers.onRequest
-    this.onClose = handlers.onClose
+  setHandlers({ onNotification, onRequest, onClose }: TransportHandlers): void {
+    this.onNotification = onNotification
+    this.onRequest = onRequest
+    this.onClose = onClose
   }
 
   getStderrTail(): string {
@@ -108,9 +119,7 @@ export class AcpJsonRpcTransport {
   }
 
   request(method: string, params?: unknown, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<unknown> {
-    if (this.closed) {
-      return Promise.reject(this.closeError ?? new HelmxError('acp_transport_closed', `ACP transport is closed (cannot call ${method})`, 502))
-    }
+    if (this.closeError) return Promise.reject(this.closeError)
     if (opts?.signal?.aborted) return Promise.reject(new HelmxError('aborted', `ACP request '${method}' aborted`, 499))
 
     const id = this.nextId++
@@ -127,7 +136,7 @@ export class AcpJsonRpcTransport {
       } })
       signal?.addEventListener('abort', onAbort, { once: true })
       try {
-        this.writeFrame(params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params })
+        this.writeFrame({ id, method, params })
       } catch (err) {
         this.takePending(id)
         reject(err instanceof Error ? err : new HelmxError('acp_transport_error', this.redact(errorMessageOf(err)), 502))
@@ -142,12 +151,7 @@ export class AcpJsonRpcTransport {
   }
 
   notify(method: string, params?: unknown): void {
-    if (this.closed) return
-    try {
-      this.writeFrame(params === undefined ? { jsonrpc: '2.0', method } : { jsonrpc: '2.0', method, params })
-    } catch {
-      // Best-effort notification when stream is already closing.
-    }
+    this.safeReply({ method, params })
   }
 
   close(): void {
@@ -155,18 +159,7 @@ export class AcpJsonRpcTransport {
   }
 
   async waitForExit(timeoutMs = 2_000): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      await Promise.race([
-        this.pipe.exited.then(() => undefined, () => undefined),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs)
-          timer.unref?.()
-        }),
-      ])
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
-    }
+    await drainUntil(this.pipe.exited.catch(() => undefined), timeoutMs)
   }
 
   private safeRedact(text: string): string {
@@ -178,7 +171,7 @@ export class AcpJsonRpcTransport {
   }
 
   private writeFrame(frame: Record<string, unknown>): void {
-    const serialized = `${JSON.stringify(frame)}\n`
+    const serialized = `${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`
     if (Buffer.byteLength(serialized, 'utf8') > this.maxLineBytes) {
       throw new HelmxError('acp_frame_too_large', `Outbound ACP JSON-RPC frame exceeds ${this.maxLineBytes} bytes`, 413)
     }
@@ -195,8 +188,6 @@ export class AcpJsonRpcTransport {
   }
 
   private failFrameTooLarge(): void {
-    this.lineChunks = []
-    this.lineBytes = 0
     this.failAndClose(
       new HelmxError('acp_frame_too_large', `Inbound ACP JSON-RPC frame exceeded maximum size (${this.maxLineBytes} bytes)`, 502, { maxLineBytes: this.maxLineBytes }),
       true,
@@ -204,31 +195,11 @@ export class AcpJsonRpcTransport {
   }
 
   private readonly handleStdoutChunk = (rawChunk: Buffer | string): void => {
-    if (this.closed) return
+    if (this.isClosed) return
     const chunk = typeof rawChunk === 'string' ? Buffer.from(rawChunk, 'utf8') : rawChunk
-    let offset = 0
-    while (offset < chunk.length) {
-      const nlIndex = chunk.indexOf(0x0a, offset)
-      if (nlIndex === -1) {
-        const slice = offset === 0 ? chunk : chunk.subarray(offset)
-        this.lineBytes += slice.length
-        if (this.lineBytes > this.maxLineBytes) return this.failFrameTooLarge()
-        this.lineChunks.push(slice)
-        return
-      }
-
-      const slice = chunk.subarray(offset, nlIndex)
-      this.lineBytes += slice.length
-      if (this.lineBytes > this.maxLineBytes) return this.failFrameTooLarge()
-      if (slice.length > 0) this.lineChunks.push(slice)
-      const fullBuf = this.lineChunks.length === 1 ? this.lineChunks[0]! : Buffer.concat(this.lineChunks, this.lineBytes)
-      this.lineChunks = []
-      this.lineBytes = 0
-      offset = nlIndex + 1
-
-      const trimmedEnd = fullBuf.length > 0 && fullBuf[fullBuf.length - 1] === 0x0d ? fullBuf.subarray(0, fullBuf.length - 1) : fullBuf
-      if (trimmedEnd.length > 0) this.dispatchLine(trimmedEnd.toString('utf8'))
-    }
+    this.framer.push(chunk, (line) => {
+      if (line.length) this.dispatchLine(Buffer.from(line.buffer, line.byteOffset, line.length).toString('utf8'))
+    }, () => this.failFrameTooLarge())
   }
 
   private dispatchLine(line: string): void {
@@ -240,18 +211,17 @@ export class AcpJsonRpcTransport {
     } catch {
       return
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
-    const msg = parsed as Record<string, unknown>
-    const hasId = typeof msg['id'] === 'number' || typeof msg['id'] === 'string'
-    const hasMethod = typeof msg['method'] === 'string' && msg['method'].length > 0
+    if (!isJsonObject(parsed)) return
+    const { id, method, params, error, result } = parsed
+    const hasId = typeof id === 'number' || typeof id === 'string'
+    const hasMethod = typeof method === 'string' && method.length > 0
 
     if (hasId && !hasMethod) {
-      const id = msg['id'] as number | string
       const entry = this.takePending(id)
       if (!entry) return
 
-      if (msg['error'] && typeof msg['error'] === 'object') {
-        const rpcErr = msg['error'] as Partial<JsonRpcErrorObject>
+      if (error && typeof error === 'object') {
+        const rpcErr = error as Partial<JsonRpcErrorObject>
         const errMsg = this.redact(typeof rpcErr.message === 'string' ? rpcErr.message : 'ACP JSON-RPC error')
         entry.reject(
           new HelmxError('acp_rpc_error', `ACP '${entry.method}' failed (${String(rpcErr.code ?? -32000)}): ${errMsg}`, 502, {
@@ -262,22 +232,20 @@ export class AcpJsonRpcTransport {
         )
         return
       }
-      entry.resolve(msg['result'])
+      entry.resolve(result)
       return
     }
 
     if (hasId && hasMethod) {
-      const id = msg['id'] as number | string
-      const method = msg['method'] as string
       if (!this.onRequest) {
-        this.safeReply({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method '${method}' not handled by helmx ACP client` } })
+        this.safeReply({ id, error: { code: -32601, message: `Method '${method}' not handled by helmx ACP client` } })
         return
       }
-      void Promise.resolve(this.onRequest(method, msg['params'])).then(
-        (result) => this.safeReply({ jsonrpc: '2.0', id, result: result ?? {} }),
+      void Promise.resolve(this.onRequest(method, params)).then(
+        (result) => this.safeReply({ id, result: result ?? {} }),
         (err) => {
           const code = err instanceof HelmxError && err.code === 'aborted' ? -32800 : -32000
-          this.safeReply({ jsonrpc: '2.0', id, error: { code, message: this.redact(errorMessageOf(err)) } })
+          this.safeReply({ id, error: { code, message: this.redact(errorMessageOf(err)) } })
         },
       )
       return
@@ -285,7 +253,7 @@ export class AcpJsonRpcTransport {
 
     if (!hasId && hasMethod) {
       try {
-        this.onNotification?.(msg['method'] as string, msg['params'])
+        this.onNotification?.(method, params)
       } catch {
         // Isolate notification listener exceptions from transport loop.
       }
@@ -293,7 +261,7 @@ export class AcpJsonRpcTransport {
   }
 
   private safeReply(frame: Record<string, unknown>): void {
-    if (this.closed) return
+    if (this.isClosed) return
     try {
       this.writeFrame(frame)
     } catch {
@@ -302,8 +270,7 @@ export class AcpJsonRpcTransport {
   }
 
   private failAndClose(err: Error, closePipe: boolean): void {
-    if (this.closed) return
-    this.closed = true
+    if (this.isClosed) return
     this.closeError = err
 
     this.pipe.stdout.off('data', this.handleStdoutChunk)

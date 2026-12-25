@@ -65,23 +65,20 @@ describe('client-containment security boundaries', { concurrent: true }, () => {
     writeFakePkg(join(clientRoot, 'node_modules'), 'nested-pkg', { 'index.js': 'export const nested = "from-nested-nm"\n' })
     symlinkSync(pkgEntry, join(clientRoot, 'linked-nm.js'))
 
-    const vectors: ReadonlyArray<[string, string, RegExp]> = [
-      ['bare', "import { leaked } from 'sneaky-pkg'\nexport const v = leaked\n", /reject bare dependency/],
-      ['relative-explicit', "import { leaked } from '../node_modules/sneaky-pkg/index.js'\nexport const v = leaked\n", /out of bounds/],
-      ['relative-extensionless', "import { leaked } from '../node_modules/sneaky-pkg/index'\nexport const v = leaked\n", /out of bounds/],
-      ['nested-relative-node-modules', "import { nested } from './node_modules/nested-pkg/index.js'\nexport const v = nested\n", /out of bounds/],
-      ['symlink-explicit', "import { leaked } from './linked-nm.js'\nexport const v = leaked\n", /out of bounds/],
-      ['symlink-extensionless', "import { leaked } from './linked-nm'\nexport const v = leaked\n", /out of bounds/],
-      ['absolute-node-modules', `import { leaked } from ${JSON.stringify(pkgEntry)}\nexport const v = leaked\n`, /unauthorized absolute/i],
-    ]
-
-    await Promise.all(
-      vectors.map(async ([name, source, pat]) => {
-        const entry = `entry-${name}.tsx`
-        writeFileSync(join(clientRoot, entry), source, 'utf8')
-        await assertCompileFails(`test:empty-roots-${name}`, clientRoot, entry, join(workDir, 'cache'), pat, [], name)
-      }),
-    )
+    const vectors = [
+      ['bare', 'sneaky-pkg', /reject bare dependency/],
+      ['relative-explicit', '../node_modules/sneaky-pkg/index.js'],
+      ['relative-extensionless', '../node_modules/sneaky-pkg/index'],
+      ['nested-relative-node-modules', './node_modules/nested-pkg/index.js', /out of bounds/, 'nested'],
+      ['symlink-explicit', './linked-nm.js'],
+      ['symlink-extensionless', './linked-nm'],
+      ['absolute-node-modules', pkgEntry, /unauthorized absolute/i],
+    ] as const
+    await Promise.all(vectors.map(async ([name, spec, pat = /out of bounds/, symbol = 'leaked']) => {
+      const entry = `entry-${name}.tsx`
+      writeFileSync(join(clientRoot, entry), `import { ${symbol} } from ${JSON.stringify(spec)}\nexport const v = ${symbol}\n`)
+      await assertCompileFails(`test:empty-roots-${name}`, clientRoot, entry, join(workDir, 'cache'), pat, [], name)
+    }))
   })
 
   test('symlink boundaries: rejects escapes from clientRoot, into/inside declared npm, and via package.json main; permits valid internal & pnpm symlinks', async (t) => {
@@ -115,21 +112,17 @@ describe('client-containment security boundaries', { concurrent: true }, () => {
     const badMainDir = writeFakePkg(nmDir, 'bad-main-pkg', {})
     symlinkSync(outsideFile, join(badMainDir, 'index.js'))
 
-    writeFiles(clientRoot, {
-      'bad-file-sym.tsx': "import { secret } from './escape-file'\nexport const v = secret\n",
-      'bad-dir-sym.tsx': "import { secret } from './escape-dir/secret'\nexport const v = secret\n",
-      'bad-into-declared.tsx': "import { pkgVal } from './sym-into-declared'\nexport const v = pkgVal\n",
-      'bad-pkg-sym.tsx': "import { v } from 'escaping-pkg'\nexport const out = v\n",
-      'bad-main.tsx': "import { secret } from 'bad-main-pkg'\nexport const out = secret\n",
-    })
-    for (const [id, entry, pat, spec] of [
-      ['test:sym-file', 'bad-file-sym.tsx', /out of bounds/, undefined],
-      ['test:sym-dir', 'bad-dir-sym.tsx', /out of bounds/, undefined],
-      ['test:sym-into-declared', 'bad-into-declared.tsx', /out of bounds/, 'good-pkg'],
-      ['test:sym-pkg-escape', 'bad-pkg-sym.tsx', /out of bounds/, 'escaping-pkg'],
-      ['test:sym-bad-main', 'bad-main.tsx', /cannot parse declared frontend dependency/, 'bad-main-pkg'],
+    for (const [name, source, symbol, spec] of [
+      ['file', './escape-file', 'secret'],
+      ['dir', './escape-dir/secret', 'secret'],
+      ['into-declared', './sym-into-declared', 'pkgVal', 'good-pkg'],
+      ['pkg-escape', 'escaping-pkg', 'v', 'escaping-pkg'],
+      ['bad-main', 'bad-main-pkg', 'secret', 'bad-main-pkg'],
     ] as const) {
-      await assertCompileFails(id, clientRoot, entry, cacheDir, pat, spec ? [{ packageRoot: pluginDir, specifiers: [spec] }] : undefined)
+      const entry = `bad-${name}.tsx`
+      writeFileSync(join(clientRoot, entry), `import { ${symbol} } from '${source}'\nexport const out = ${symbol}\n`)
+      const pat = name === 'bad-main' ? /cannot parse declared frontend dependency/ : /out of bounds/
+      await assertCompileFails(`test:sym-${name}`, clientRoot, entry, cacheDir, pat, spec ? [{ packageRoot: pluginDir, specifiers: [spec] }] : undefined)
     }
 
     // Symlink-free fast-path safety: relative symlink inside authorized package still rejects out of bounds.
@@ -278,25 +271,28 @@ test('plugin-level shared contract: client may import a direct-child .ts/.js of 
   const pluginDir = join(workDir, 'plugin-contract')
   const clientRoot = join(pluginDir, 'client')
   const outsideDir = join(workDir, 'outside-contract')
-  mkdirSync(clientRoot, { recursive: true })
-  mkdirSync(outsideDir, { recursive: true })
-  writeFileSync(join(pluginDir, 'contracts.ts'), 'export const CONTRACT = "shared-contract-ok"\n', 'utf8')
-  writeFileSync(join(pluginDir, 'compiled.js'), 'export const COMPILED = "dist-contract-ok"\n', 'utf8')
-  writeFileSync(join(pluginDir, 'widget.tsx'), 'export const W = "tsx-leak"\n', 'utf8')
-  writeFileSync(join(outsideDir, 'secret.ts'), 'export const SECRET = "outside-leak"\n', 'utf8')
-  mkdirSync(join(pluginDir, 'node_modules', 'nm-pkg'), { recursive: true })
-  writeFileSync(join(pluginDir, 'node_modules', 'nm-pkg', 'idx.ts'), 'export const NM = "nm-leak"\n', 'utf8')
   const cache = join(workDir, 'cache-contract')
+  writeFiles(pluginDir, {
+    'contracts.ts': 'export const CONTRACT = "shared-contract-ok"\n',
+    'compiled.js': 'export const COMPILED = "dist-contract-ok"\n',
+    'widget.tsx': 'export const W = "tsx-leak"\n',
+    'node_modules/nm-pkg/idx.ts': 'export const NM = "nm-leak"\n',
+    'data-contract.ts': 'export const DATA = "data-contract-ok"\n',
+    'spec-contract.ts': 'import { DATA } from "./data-contract.js"\nexport const BOTH = DATA\n',
+  })
+  writeFiles(outsideDir, { 'secret.ts': 'export const SECRET = "outside-leak"\n' })
+  const entry = (file: string, symbol: string) => `import { ${symbol} } from "${file}"\nexport const out = ${symbol}\n`
+  writeFiles(clientRoot, {
+    'ok.ts': entry('../contracts.js', 'CONTRACT'),
+    'okjs.ts': entry('../compiled.js', 'COMPILED'),
+    'transitive.ts': entry('../spec-contract.js', 'BOTH'),
+  })
 
-  // 1) Direct child .ts shared contract (source layout) — allowed.
-  writeFileSync(join(clientRoot, 'ok.ts'), 'import { CONTRACT } from "../contracts.js"\nexport const out = CONTRACT\n', 'utf8')
-  const okBundle = await compilePluginClientModule('test:contract-ok', clientRoot, 'ok.ts', cache)
-  assert.equal((await evalBundle(okBundle.code)).out, 'shared-contract-ok')
-
-  // 1b) Transitive: a shared contract may import a sibling shared contract (client -> ../spec-contract.ts -> ./data-contract.ts).
-  writeFileSync(join(pluginDir, 'data-contract.ts'), 'export const DATA = "data-contract-ok"\n', 'utf8')
-  writeFileSync(join(pluginDir, 'spec-contract.ts'), 'import { DATA } from "./data-contract.js"\nexport const BOTH = DATA\n', 'utf8')
-  writeFileSync(join(clientRoot, 'transitive.ts'), 'import { BOTH } from "../spec-contract.js"\nexport const out = BOTH\n', 'utf8')
+  // Direct .ts/.js children and a transitive sibling contract all resolve via .js specifiers.
+  for (const [file, expected] of [['ok.ts', 'shared-contract-ok'], ['okjs.ts', 'dist-contract-ok']] as const) {
+    const bundle = await compilePluginClientModule(`test:contract-${file}`, clientRoot, file, cache)
+    assert.equal((await evalBundle(bundle.code)).out, expected)
+  }
   const transitive = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache)
   assert.equal((await evalBundle(transitive.code)).out, 'data-contract-ok')
 
@@ -326,28 +322,19 @@ test('plugin-level shared contract: client may import a direct-child .ts/.js of 
   writeFileSync(join(distClient, 'bad.ts'), 'import { DATA } from "../data-contract.ts"\nexport const out = DATA\n', 'utf8')
   await assertCompileFails('test:contract-dist-ts', distClient, 'bad.ts', cache, /Could not resolve/)
 
-  // 2) Direct child .js (compiled dist layout: dist/<plugin>/contracts.js) — allowed.
-  writeFileSync(join(clientRoot, 'okjs.ts'), 'import { COMPILED } from "../compiled.js"\nexport const out = COMPILED\n', 'utf8')
-  const okJs = await compilePluginClientModule('test:contract-ok-js', clientRoot, 'okjs.ts', cache)
-  assert.equal((await evalBundle(okJs.code)).out, 'dist-contract-ok')
-
-  // 3) .tsx sibling is NOT a shared contract (React leakage into server-shared contract is forbidden).
-  writeFileSync(join(clientRoot, 'tsx.ts'), 'import { W } from "../widget.js"\nexport const out = W\n', 'utf8')
-  await assertCompileFails('test:contract-tsx', clientRoot, 'tsx.ts', cache, /out of bounds relative import/)
-
-  // 4) Deeper traversal beyond <pluginDir> (../../) is rejected even when the target exists.
-  writeFileSync(join(clientRoot, 'deep.ts'), 'import { SECRET } from "../../outside-contract/secret.js"\nexport const out = SECRET\n', 'utf8')
-  await assertCompileFails('test:contract-deep', clientRoot, 'deep.ts', cache, /out of bounds relative import/)
-
-  // 5) node_modules sibling of <pluginDir> is not a shared contract.
-  writeFileSync(join(clientRoot, 'nm.ts'), 'import { NM } from "../node_modules/nm-pkg/idx.js"\nexport const out = NM\n', 'utf8')
-  await assertCompileFails('test:contract-nm', clientRoot, 'nm.ts', cache, /out of bounds relative import/)
-
-  // 6) A direct-child file that is a symlink escaping <pluginDir> resolves via realpath and is rejected.
+  // The exception excludes React files, ancestors, dependencies and escaping realpaths.
+  const forbidden = [
+    ['tsx', '../widget.js', 'W'],
+    ['deep', '../../outside-contract/secret.js', 'SECRET'],
+    ['nm', '../node_modules/nm-pkg/idx.js', 'NM'],
+  ] satisfies Array<[string, string, string]>
   if (process.platform !== 'win32') {
     symlinkSync(join(outsideDir, 'secret.ts'), join(pluginDir, 'linked.ts'))
-    writeFileSync(join(clientRoot, 'linked.ts'), 'import { SECRET } from "../linked.js"\nexport const out = SECRET\n', 'utf8')
-    await assertCompileFails('test:contract-symlink', clientRoot, 'linked.ts', cache, /out of bounds relative import/)
+    forbidden.push(['linked', '../linked.js', 'SECRET'])
+  }
+  for (const [name, source, symbol] of forbidden) {
+    writeFileSync(join(clientRoot, `${name}.ts`), entry(source, symbol))
+    await assertCompileFails(`test:contract-${name}`, clientRoot, `${name}.ts`, cache, /out of bounds relative import/)
   }
 })
 

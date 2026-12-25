@@ -19,10 +19,10 @@ import {
 } from './actions-group.js'
 import { countPausedUnreadWakeups, findMemberBrief } from './board-router.js'
 import {
-  WORKTREE_PLUGIN_ID, checkMemberWorktree, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
+  WORKTREE_PLUGIN_ID, checkMemberWorktree, hasUnmergedWork, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
 import type {
-  AbortWorkerResult, ArchiveWorkerInput, DispatchInput, InspectWorkerResult, SwitchModelInput, SwitchModelResult, WorkerIdInput,
+  AbortWorkerResult, ArchiveWorkerInput, ArchiveWorkerResult, DispatchInput, InspectWorkerResult, SwitchModelInput, SwitchModelResult, WorkerIdInput,
 } from './action-schemas.js'
 
 export type { DispatchInput, InspectWorkerResult }
@@ -468,10 +468,7 @@ export function createWorkerHandlers(
 
   const archiveWorker = async (
     input: ArchiveWorkerInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string,
-  ): Promise<{
-    archived: true; workerConversationId: number; name: string
-    activeWorkerCount: number; maxWorkersPerGroup: number; remainingWorkerSlots: number; uncleanedWorktree?: UncleanedWorktreeInfo
-  }> => {
+  ): Promise<ArchiveWorkerResult & { archived: true; name: string }> => {
     const capacityOf = (groupId: string) => buildWorkerCapacity(groups.getGroup(groupId)?.members, getConfig().maxWorkersPerGroup)
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
     assertCoordinatorAuthority(conversationId, group, callerPrincipal)
@@ -491,7 +488,7 @@ export function createWorkerHandlers(
 
       let retainedEntry: RetainedWorktreeInfo | undefined, uncleanedWorktree: UncleanedWorktreeInfo | undefined
       const wt = await checkMemberWorktree(ctx, freshMember, signal)
-      if (wt && input.keepWorktree !== true && input.force !== true && wt.inspected.exists && (wt.isDirty || wt.unmergedCommits > 0)) {
+      if (wt && input.keepWorktree !== true && input.force !== true && hasUnmergedWork(wt)) {
         const branch = wt.inspected.currentBranch ?? wt.inspected.record.branch
         throw swarmError(
           'swarm_worktree_unmerged',

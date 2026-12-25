@@ -185,16 +185,8 @@ export function extractCompletionItems(
     return { items: null, error: t('composer.completion.docNotObject') }
   }
   const raw = (docValue as Record<string, unknown>)[itemsField]
-  if (raw === undefined || raw === null) return { items: null, error: t('composer.completion.docMissingField', { field: itemsField }) }
   if (!Array.isArray(raw)) return { items: null, error: t('composer.completion.docMissingField', { field: itemsField }) }
-  const items: ComposerCompletionItem[] = []
-  let dropped = 0
-  for (const entry of raw) {
-    const item = validateCompletionItem(entry)
-    if (item !== null) items.push(item)
-    else dropped++
-  }
-  return { items, error: dropped > 0 ? t('composer.completion.droppedItems', { count: dropped }) : undefined }
+  return parseCompletionItems(raw, t)
 }
 
 /** action source result parsing: ComposerCompletionResult { items } validated
@@ -208,6 +200,10 @@ export function parseCompletionActionResult(
   }
   const items = (result as Record<string, unknown>)['items']
   if (!Array.isArray(items)) return { items: null, error: t('composer.completion.missingItemsArray') }
+  return parseCompletionItems(items, t)
+}
+
+function parseCompletionItems(items: readonly unknown[], t: WebMessageTranslator): ExtractedItems {
   const valid: ComposerCompletionItem[] = []
   let dropped = 0
   for (const entry of items) {
@@ -221,16 +217,23 @@ export function parseCompletionActionResult(
 /** Pre-call verification for action sources: a real manifest must exist and
  * declare idempotent:true (only idempotent read-only actions may serve as
  * completion sources). */
-export function verifyCompletionActionManifest(
+export function resolveCompletionActionManifest(
   actions: ReadonlyArray<ActionManifest> | undefined,
   pluginId: string,
   actionId: string,
   t: WebMessageTranslator,
-): string | null {
+): ActionManifest | string {
   const manifest = (actions ?? []).find((a) => a.pluginId === pluginId && a.id === actionId)
   if (manifest === undefined) return t('composer.completion.actionNotRegistered', { pluginId, actionId })
   if (manifest.idempotent !== true) return t('composer.completion.actionNotIdempotent', { pluginId, actionId })
-  return null
+  return manifest
+}
+
+export function verifyCompletionActionManifest(
+  actions: ReadonlyArray<ActionManifest> | undefined, pluginId: string, actionId: string, t: WebMessageTranslator,
+): string | null {
+  const result = resolveCompletionActionManifest(actions, pluginId, actionId, t)
+  return typeof result === 'string' ? result : null
 }
 
 export interface CompletionActionCallPlan {

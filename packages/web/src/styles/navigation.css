@@ -93,8 +93,6 @@
   .nav-item-row-actions:not(.helmx-working-set-row-actions):empty, .nav-item-row-actions:not(.helmx-working-set-row-actions):has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
 }
 .sidebar-client-item { padding: 0 10px 6px; }
-.sidebar-group-header-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-right: 4px; }
-.sidebar-group-header-row .sidebar-group-header { flex: 1; min-width: 0; }
 .sidebar-views-unpinned { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-pinned-views-section { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .sidebar-views-manage-btn { flex-shrink: 0; }

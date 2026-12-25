@@ -37,29 +37,30 @@ export interface GuardToolResultOptions extends ToolResultSchemaOptions {
 }
 
 const FORBIDDEN_ENVELOPE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const ALLOWED_TOOL_RESULT_KEYS = new Set(['output', 'structuredOutput', 'isError', 'details', 'diagnostics', 'usage', 'control'])
 const PLUGIN_TOOL_CONTROL_HANDOFF_MAX_BYTES = 128 * 1024
 const utf8Encoder = new TextEncoder()
 
-const TOOL_OUTPUT_VALIDATOR = compileValidator(
-  s.array(s.union([
-    s.object({ type: s.literal('text'), text: s.string(), textSignature: s.optional(s.string()) }),
-    s.object({ type: s.literal('image'), data: s.string(), mimeType: s.string() }),
-  ])),
-)
-const TOOL_DIAGNOSTICS_VALIDATOR = compileValidator(
-  s.array(s.object({ severity: s.enum(['info', 'warn', 'error'] as const), message: s.string(), code: s.optional(s.string()) })),
-)
-const TOOL_USAGE_VALIDATOR = compileValidator(
-  s.object({
-    input: s.number(), output: s.number(), cacheRead: s.number(), cacheWrite: s.number(), totalTokens: s.number(),
-    cacheWrite1h: s.optional(s.number()), reasoning: s.optional(s.number()),
-    cost: s.object({ input: s.number(), output: s.number(), cacheRead: s.number(), cacheWrite: s.number(), total: s.number(), totalFromProvider: s.optional(s.boolean()) }),
-  }),
-)
-const TOOL_CONTROL_VALIDATOR = compileValidator(
-  s.object({ addTools: s.optional(s.array(s.string())), terminate: s.optional(s.boolean()), handoff: s.optional(s.string()) }),
-)
+const RESULT_VALIDATORS = {
+  output: compileValidator(
+    s.array(s.union([
+      s.object({ type: s.literal('text'), text: s.string(), textSignature: s.optional(s.string()) }),
+      s.object({ type: s.literal('image'), data: s.string(), mimeType: s.string() }),
+    ])),
+  ),
+  diagnostics: compileValidator(
+    s.array(s.object({ severity: s.enum(['info', 'warn', 'error'] as const), message: s.string(), code: s.optional(s.string()) })),
+  ),
+  usage: compileValidator(
+    s.object({
+      input: s.number(), output: s.number(), cacheRead: s.number(), cacheWrite: s.number(), totalTokens: s.number(),
+      cacheWrite1h: s.optional(s.number()), reasoning: s.optional(s.number()),
+      cost: s.object({ input: s.number(), output: s.number(), cacheRead: s.number(), cacheWrite: s.number(), total: s.number(), totalFromProvider: s.optional(s.boolean()) }),
+    }),
+  ),
+  control: compileValidator(
+    s.object({ addTools: s.optional(s.array(s.string())), terminate: s.optional(s.boolean()), handoff: s.optional(s.string()) }),
+  ),
+}
 const PLUGIN_TOOL_CONTROL_VALIDATOR = compileValidator(
   s.object({ handoff: s.optional(s.string()), terminate: s.optional(s.boolean()) }),
 )
@@ -159,17 +160,28 @@ function envelopeProblem(raw: Record<string, unknown>): { isEnvelope: boolean; p
   return { isEnvelope: true }
 }
 
+interface ToolOutput {
+  output: PluginToolTextBlock[]
+  structuredOutput?: unknown
+  details?: Record<string, unknown>
+}
+
+interface PluginOutput extends ToolOutput {
+  isError?: boolean
+  control?: PluginToolControl
+}
+
 export function pluginToolResult(
   raw: unknown,
   redact: (text: string) => string,
   options?: ToolResultSchemaOptions,
-): { output: PluginToolTextBlock[]; structuredOutput?: unknown; details?: Record<string, unknown>; isError?: boolean; control?: PluginToolControl } {
+): PluginOutput {
   const where = formatToolWhere(options)
   if (isPlainObject(raw)) {
     const verdict = envelopeProblem(raw)
     if (verdict.isEnvelope) {
       if (verdict.problem !== undefined) failResult(`${where} result envelope has invalid field type: ${verdict.problem}`)
-      const result: { output: PluginToolTextBlock[]; structuredOutput?: unknown; details?: Record<string, unknown>; isError?: boolean; control?: PluginToolControl } = {
+      const result: PluginOutput = {
         output: normalizeTextBlocks(raw['output'], where, redact),
       }
       if (raw['structuredOutput'] !== undefined) {
@@ -194,7 +206,7 @@ export function actionToolResult(
   input: unknown,
   redact: (text: string) => string,
   options?: ActionToolResultOptions,
-): { output: PluginToolTextBlock[]; structuredOutput?: unknown; details?: Record<string, unknown> } {
+): ToolOutput {
   const where = formatToolWhere(options)
   let output: PluginToolTextBlock[]
   if (options?.formatOutput) {
@@ -204,7 +216,7 @@ export function actionToolResult(
   } else {
     output = [{ type: 'text', text: safeResultText(raw, redact) }]
   }
-  const result: { output: PluginToolTextBlock[]; structuredOutput?: unknown; details?: Record<string, unknown> } = { output }
+  const result: ToolOutput = { output }
   if (options?.structuredOutputSchema) {
     result.structuredOutput = validateStructured(raw, redact, { structuredOutputSchema: options.structuredOutputSchema, requireSchema: true, where })
   }
@@ -233,7 +245,6 @@ export function guardToolExecutionResult(
     if (!desc || !desc.enumerable) failResult(`${where} result contains a non-enumerable property "${redact(rawKey)}"`)
     if (desc.get !== undefined || desc.set !== undefined) failResult(`${where} result contains an accessor property "${redact(rawKey)}"`)
     if (FORBIDDEN_ENVELOPE_KEYS.has(rawKey)) failResult(`${where} result contains forbidden prototype key "${rawKey}"`)
-    if (!ALLOWED_TOOL_RESULT_KEYS.has(rawKey)) failResult(`${where} result contains unsupported field "${redact(rawKey)}"`)
     const val = desc.value
     switch (rawKey) {
       case 'details':
@@ -242,22 +253,18 @@ export function guardToolExecutionResult(
       case 'structuredOutput':
         out['structuredOutput'] = validateStructured(val, redact, { structuredOutputSchema: options?.structuredOutputSchema, requireSchema, where })
         break
-      case 'output':
-        out['output'] = validateSchemaField(val, TOOL_OUTPUT_VALIDATOR, redact, where, 'output')
-        break
       case 'isError':
         if (typeof val !== 'boolean') failResult(`${where} isError must be a boolean`)
         out['isError'] = val
         break
+      case 'output':
       case 'diagnostics':
-        out['diagnostics'] = validateSchemaField(val, TOOL_DIAGNOSTICS_VALIDATOR, redact, where, 'diagnostics')
-        break
       case 'usage':
-        out['usage'] = validateSchemaField(val, TOOL_USAGE_VALIDATOR, redact, where, 'usage')
-        break
       case 'control':
-        out['control'] = validateSchemaField(val, TOOL_CONTROL_VALIDATOR, redact, where, 'control')
+        out[rawKey] = validateSchemaField<unknown>(val, RESULT_VALIDATORS[rawKey], redact, where, rawKey)
         break
+      default:
+        failResult(`${where} result contains unsupported field "${redact(rawKey)}"`)
     }
   }
   return out as ToolExecutionResult

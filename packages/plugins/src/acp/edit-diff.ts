@@ -185,16 +185,13 @@ export function buildWholeFileEditDiff(
     return diff.finish()
   }
 
-  if (oldText.length + newText.length <= FULL_DIFF_TEXT_LIMIT) {
-    const patch = structuredPatch('', '', oldText, newText, undefined, undefined, {
-      context: EDIT_CONTEXT_LINES,
-      maxEditLength: FULL_DIFF_EDIT_LIMIT,
-    })
-    if (patch && patch.hunks.length > 0) {
-      pushStructuredHunks(diff, patch.hunks, 0)
-      return diff.finish()
-    }
+  const tryPatch = (before: string, after: string, maxEditLength: number, offset: number) => {
+    const patch = structuredPatch('', '', before, after, undefined, undefined, { context: EDIT_CONTEXT_LINES, maxEditLength })
+    if (!patch?.hunks.length) return false
+    pushStructuredHunks(diff, patch.hunks, offset)
+    return true
   }
+  if (oldText.length + newText.length <= FULL_DIFF_TEXT_LIMIT && tryPatch(oldText, newText, FULL_DIFF_EDIT_LIMIT, 0)) return diff.finish()
 
   // Large file or edit-budget overflow: isolate changed span with chunked prefix/suffix scan.
   const shortest = Math.min(oldText.length, newText.length)
@@ -222,16 +219,8 @@ export function buildWholeFileEditDiff(
   const oldWindow = oldText.slice(windowStart, windowEnd)
   const newWindow = newText.slice(windowStart, mapOldToNew(windowEnd))
 
-  if (oldWindow.length + newWindow.length <= SPAN_TEXT_LIMIT) {
-    const patch = structuredPatch('', '', oldWindow, newWindow, undefined, undefined, {
-      context: EDIT_CONTEXT_LINES,
-      maxEditLength: SPAN_EDIT_LIMIT,
-    })
-    if (patch && patch.hunks.length > 0) {
-      pushStructuredHunks(diff, patch.hunks, countLinesBefore(oldText, windowStart))
-      return diff.finish()
-    }
-  }
+  if (oldWindow.length + newWindow.length <= SPAN_TEXT_LIMIT &&
+      tryPatch(oldWindow, newWindow, SPAN_EDIT_LIMIT, countLinesBefore(oldText, windowStart))) return diff.finish()
 
   const startLine = countLinesBefore(oldText, changedStart) + 1
   diff.seek(startLine, startLine)
@@ -283,43 +272,32 @@ export function buildSnippetEditDiffFromPairs(
 
     const midOldLen = midOldEnd - prefix
     const midNewLen = midNewEnd - prefix
-    let usedDiff = false
-    if (midOldLen > 0 && midNewLen > 0) {
-      const cells = midOldLen * midNewLen
-      if (cells <= remainingDiffCells) {
-        remainingDiffCells -= cells
-        const changes = diffArrays(oldLines.slice(prefix, midOldEnd), newLines.slice(prefix, midNewEnd), {
-          maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,
-          timeout: MAX_PAIR_DIFF_TIMEOUT_MS,
-        })
-        if (changes) {
-          usedDiff = true
-          for (let idx = 0; idx < changes.length; idx += 1) {
-            const change = changes[idx]!
-            if (change.added || change.removed) {
-              const kind = change.added ? 'add' : 'remove'
-              for (const line of change.value) diff.push(kind, line)
-            } else if (change.value.length <= EDIT_CONTEXT_LINES * 2) {
-              for (const line of change.value) diff.push('context', line)
-            } else {
-              const vals = change.value
-              const hasPrev = idx > 0
-              const hasNext = idx < changes.length - 1
-              if (hasPrev) for (let k = 0; k < EDIT_CONTEXT_LINES; k += 1) diff.push('context', vals[k]!)
-              if (hasNext) {
-                const skip = vals.length - (hasPrev ? EDIT_CONTEXT_LINES * 2 : EDIT_CONTEXT_LINES)
-                if (skip > 0) diff.advance(skip)
-                for (let k = vals.length - EDIT_CONTEXT_LINES; k < vals.length; k += 1) diff.push('context', vals[k]!)
-              }
-            }
-          }
-        }
-      }
-      if (!usedDiff) diff.markTruncated()
-    }
-    if (!usedDiff) {
+    const cells = midOldLen * midNewLen
+    const canDiff = cells > 0 && cells <= remainingDiffCells
+    if (canDiff) remainingDiffCells -= cells
+    const changes = canDiff ? diffArrays(oldLines.slice(prefix, midOldEnd), newLines.slice(prefix, midNewEnd), {
+      maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,
+      timeout: MAX_PAIR_DIFF_TIMEOUT_MS,
+    }) : undefined
+    if (!changes) {
+      if (cells > 0) diff.markTruncated()
       for (let i = prefix; i < midOldEnd; i += 1) diff.push('remove', oldLines[i]!)
       for (let i = prefix; i < midNewEnd; i += 1) diff.push('add', newLines[i]!)
+    } else {
+      for (const [index, change] of changes.entries()) {
+        const kind = change.added ? 'add' : change.removed ? 'remove' : 'context'
+        const lines = change.value
+        if (kind !== 'context' || lines.length <= EDIT_CONTEXT_LINES * 2) {
+          for (const line of lines) diff.push(kind, line)
+          continue
+        }
+        const head = index > 0 ? EDIT_CONTEXT_LINES : 0
+        for (const line of lines.slice(0, head)) diff.push('context', line)
+        if (index < changes.length - 1) {
+          diff.advance(lines.length - head - EDIT_CONTEXT_LINES)
+          for (const line of lines.slice(-EDIT_CONTEXT_LINES)) diff.push('context', line)
+        }
+      }
     }
 
     for (let i = midOldEnd; i < keptSuffixEnd; i += 1) diff.push('context', oldLines[i]!)

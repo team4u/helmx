@@ -5,7 +5,7 @@ import {
   isNonNegInt, isPosInt, isRecord, readEnumValue, readNonEmptyString, truncateText,
 } from '@helmx/plugin-client'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
-import { BOARD_POST_KINDS, MEMBER_LIVE_STATES } from '../contracts-types.js'
+import { BOARD_POST_KINDS, MEMBER_LIVE_STATES, hasStandbyBrief, MAX_INDEX_CLOSED_GROUPS, type StandbyMember } from '../contracts-types.js'
 import type {
   BoardFrontlineSummary, BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
   BoardStateDoc, BoardStateMember, BoardViewDoc, BoardViewHeadline, BoardViewMember,
@@ -22,16 +22,18 @@ export type {
 export type BoardMemberView = BoardViewMember
 export type BoardHeadline = BoardViewHeadline
 export type BoardGroupView = BoardViewDoc['group']
-export interface BoardReportReceiptMeta {
-  renderer?: string; groupId?: string; fromSeq?: number; toSeq?: number; postCount?: number; reportCount?: number
-  posts: BoardReceiptPost[]; truncatedPostsCount?: number; activeWorkingMembers: string[]; idleCatchup?: boolean
+interface BoardReceiptMeta {
+  renderer?: string; groupId?: string; fromSeq?: number; toSeq?: number; postCount?: number
+  posts: BoardReceiptPost[]; truncatedPostsCount?: number
+}
+export interface BoardReportReceiptMeta extends BoardReceiptMeta {
+  reportCount?: number; activeWorkingMembers: string[]; idleCatchup?: boolean
 }
 export interface BoardReportHeaderSummary {
   isAggregated: boolean; speakers: string[]; kindCounts: Array<{ kind: BoardPostKind; count: number }>; seqRange?: string
 }
-export interface BoardWakeupReceiptMeta {
-  renderer?: string; groupId?: string; workerName?: string; fromSeq?: number; toSeq?: number; postCount?: number
-  posts: BoardReceiptPost[]; truncatedPostsCount?: number
+export interface BoardWakeupReceiptMeta extends BoardReceiptMeta {
+  workerName?: string
 }
 export interface SilentExitNudgeReceiptMeta {
   renderer?: string; groupId?: string; workerName?: string; taskSeq?: number; attempt?: number; rawText: string
@@ -51,6 +53,15 @@ const readNonNegInt = (r: Record<string, unknown> | undefined, k: string): numbe
 const readEnum = readEnumValue
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
+
+// Only copy the explicitly decoded fields. Keep false, zero and null in receipts and live snapshots.
+function optionalFields<T extends object>(fields: T): Partial<T> {
+  const out: Partial<T> = {}
+  for (const key in fields) {
+    if (Object.hasOwn(fields, key) && fields[key] !== undefined) out[key] = fields[key]
+  }
+  return out
+}
 
 const POST_KINDS = new Set(BOARD_POST_KINDS)
 const LIVE_STATES = new Set(MEMBER_LIVE_STATES)
@@ -90,10 +101,7 @@ function parseWorktreeSnapshot(s: unknown): WorktreeHandoffSnapshot | undefined 
   ) return 'invalid'
   return {
     worktreeId: s.worktreeId, dirtyCount: s.dirtyCount, changedFilesPreview: s.changedFilesPreview,
-    ...(s.branch !== undefined ? { branch: s.branch } : {}),
-    ...(s.commitsAhead !== undefined ? { commitsAhead: s.commitsAhead } : {}),
-    ...(s.additions !== undefined ? { additions: s.additions } : {}),
-    ...(s.deletions !== undefined ? { deletions: s.deletions } : {}),
+    ...optionalFields({ branch: s.branch, commitsAhead: s.commitsAhead, additions: s.additions, deletions: s.deletions }),
   }
 }
 
@@ -155,28 +163,18 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   const latestActivity = parseMemberActivitySummary(m.latestActivity)
   const worktree = parseWorktreeSnapshot(m.worktree)
   if (latestActivity === 'invalid' || worktree === 'invalid') return undefined
-  const runDurationMs = optNonNegFin(m.runDurationMs), runStartedAt = optNonNegFin(m.runStartedAt)
-  const pendingAskSince = optNonNegFin(m.pendingAskSince), turnCount = optNonNegInt(m.turnCount)
   return {
     name: m.name, conversationId: m.conversationId, profileId: m.profileId, access: m.access, isolation: m.isolation,
     nodeId: m.nodeId, cwd: m.cwd, lifecycle: m.lifecycle, readCursorSeq: m.readCursorSeq, pendingWakeupSeq: m.pendingWakeupSeq,
     createdAt: m.createdAt, liveState,
-    ...(isNonEmptyStr(m.worktreeId) ? { worktreeId: m.worktreeId } : {}),
-    ...(m.lastPostSeq !== undefined ? { lastPostSeq: m.lastPostSeq } : {}),
-    ...(m.lastWakeTaskSeq !== undefined ? { lastWakeTaskSeq: m.lastWakeTaskSeq } : {}),
-    ...(m.briefPostSeq !== undefined ? { briefPostSeq: m.briefPostSeq } : {}),
-    ...(m.silentExitNudgeSeq !== undefined ? { silentExitNudgeSeq: m.silentExitNudgeSeq } : {}),
-    ...(lastOutboundEdge ? { lastOutboundEdge } : {}),
-    ...(latestActivity ? { latestActivity } : {}),
-    ...(worktree ? { worktree } : {}),
-    ...(m.doing !== undefined ? { doing: m.doing } : {}),
-    ...(runDurationMs !== undefined ? { runDurationMs } : {}),
-    ...(runStartedAt !== undefined ? { runStartedAt } : {}),
-    ...(pendingAskSince !== undefined ? { pendingAskSince } : {}),
-    ...(turnCount !== undefined ? { turnCount } : {}),
-    ...(m.archivedAt !== undefined ? { archivedAt: m.archivedAt } : {}),
-    ...(isNonEmptyStr(m.model) ? { model: m.model } : {}),
-    ...(isNonEmptyStr(m.thinkingLevel) ? { thinkingLevel: m.thinkingLevel } : {}),
+    ...optionalFields({
+      worktreeId: m.worktreeId || undefined,
+      lastPostSeq: m.lastPostSeq, lastWakeTaskSeq: m.lastWakeTaskSeq, briefPostSeq: m.briefPostSeq,
+      silentExitNudgeSeq: m.silentExitNudgeSeq, lastOutboundEdge, latestActivity, worktree, doing: m.doing,
+      runDurationMs: optNonNegFin(m.runDurationMs), runStartedAt: optNonNegFin(m.runStartedAt),
+      pendingAskSince: optNonNegFin(m.pendingAskSince), turnCount: optNonNegInt(m.turnCount),
+      archivedAt: m.archivedAt, model: m.model || undefined, thinkingLevel: m.thinkingLevel || undefined,
+    }),
   }
 }
 
@@ -212,12 +210,11 @@ function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | un
     group: {
       ...identity,
       activeWorkerCount: g.activeWorkerCount, headSeq: g.headSeq, createdAt: g.createdAt, updatedAt: g.updatedAt,
-      ...(isNonEmptyStr(g.objective) ? { objective: g.objective } : {}),
-      ...(g.coordinatorDetached === true ? { coordinatorDetached: true } : {}),
-      ...(g.maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup: g.maxWorkersPerGroup } : {}),
-      ...(retainedWorktrees ? { retainedWorktrees } : {}),
-      ...(isNonEmptyStr(g.closeSummary) ? { closeSummary: g.closeSummary } : {}),
-      ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
+      ...optionalFields({
+        objective: g.objective || undefined, coordinatorDetached: g.coordinatorDetached || undefined,
+        maxWorkersPerGroup: g.maxWorkersPerGroup, retainedWorktrees,
+        closeSummary: g.closeSummary || undefined, closedAt: g.closedAt,
+      }),
     },
     headline: {
       text: h.text, tone: hTone, kind: hKind,
@@ -270,14 +267,13 @@ const readEntryMeta = (entryData: unknown) => {
 function parseReceiptBaseMetaFromData(entryData: unknown) {
   const { meta } = readEntryMeta(entryData)
   const posts = Array.isArray(meta?.['posts']) ? meta['posts'].map(parseBoardReceiptPost).filter((p): p is BoardReceiptPost => p !== undefined) : []
-  const renderer = readStr(meta, 'renderer'), groupId = readStr(meta, 'groupId')
-  const fromSeq = readPosInt(meta, 'fromSeq'), toSeq = readPosInt(meta, 'toSeq')
-  const postCount = readNonNegInt(meta, 'postCount'), truncatedPostsCount = readPosInt(meta, 'truncatedPostsCount')
   return {
     meta, posts,
-    ...(renderer !== undefined ? { renderer } : {}), ...(groupId !== undefined ? { groupId } : {}),
-    ...(fromSeq !== undefined ? { fromSeq } : {}), ...(toSeq !== undefined ? { toSeq } : {}),
-    ...(postCount !== undefined ? { postCount } : {}), ...(truncatedPostsCount !== undefined ? { truncatedPostsCount } : {}),
+    ...optionalFields({
+      renderer: readStr(meta, 'renderer'), groupId: readStr(meta, 'groupId'),
+      fromSeq: readPosInt(meta, 'fromSeq'), toSeq: readPosInt(meta, 'toSeq'),
+      postCount: readNonNegInt(meta, 'postCount'), truncatedPostsCount: readPosInt(meta, 'truncatedPostsCount'),
+    }),
   }
 }
 
@@ -310,9 +306,7 @@ export function parseBoardReportMeta(props: TimelineRendererProps): BoardReportR
   }
   const mergedPostCount = sawPostCount || posts.length > 0 ? posts.length + omittedPostCount : undefined
   return {
-    ...(renderer !== undefined ? { renderer } : {}), ...(groupId !== undefined ? { groupId } : {}),
-    ...(fromSeq !== undefined ? { fromSeq } : {}), ...(toSeq !== undefined ? { toSeq } : {}),
-    ...(mergedPostCount !== undefined ? { postCount: mergedPostCount } : {}),
+    ...optionalFields({ renderer, groupId, fromSeq, toSeq, postCount: mergedPostCount }),
     reportCount: sourceEntries.length, posts,
     ...(truncatedPostsCount > 0 ? { truncatedPostsCount } : {}),
     activeWorkingMembers, ...(allIdleCatchup ? { idleCatchup: true } : {}),
@@ -327,12 +321,12 @@ export function parseBoardWakeupMeta(props: TimelineRendererProps): BoardWakeupR
 
 export function parseSilentExitNudgeMeta(props: TimelineRendererProps): SilentExitNudgeReceiptMeta {
   const { data, meta } = readEntryMeta(props.entry.data)
-  const renderer = readStr(meta, 'renderer'), groupId = readStr(meta, 'groupId'), workerName = readStr(meta, 'workerName')
-  const taskSeq = readPosInt(meta, 'taskSeq'), attempt = readPosInt(meta, 'attempt')
   return {
-    ...(renderer !== undefined ? { renderer } : {}), ...(groupId !== undefined ? { groupId } : {}),
-    ...(workerName !== undefined ? { workerName } : {}), ...(taskSeq !== undefined ? { taskSeq } : {}),
-    ...(attempt !== undefined ? { attempt } : {}), rawText: isStr(data?.['text']) ? data['text'] : '',
+    ...optionalFields({
+      renderer: readStr(meta, 'renderer'), groupId: readStr(meta, 'groupId'), workerName: readStr(meta, 'workerName'),
+      taskSeq: readPosInt(meta, 'taskSeq'), attempt: readPosInt(meta, 'attempt'),
+    }),
+    rawText: isStr(data?.['text']) ? data['text'] : '',
   }
 }
 
@@ -352,24 +346,16 @@ export function summarizeBoardReportHeader(posts: readonly BoardReceiptPost[], f
 }
 
 export function selectReceiptLeadPost(posts: readonly BoardReceiptPost[], role: 'coordinator' | 'worker'): BoardReceiptPost | undefined {
-  if (posts.length === 0) return undefined
-  const findLast = (pred: (p: BoardReceiptPost) => boolean): BoardReceiptPost | undefined => {
-    for (let i = posts.length - 1; i >= 0; i -= 1) if (pred(posts[i]!)) return posts[i]
-    return undefined
-  }
   return role === 'coordinator'
-    ? findLast((p) => p.kind === 'blocker' || p.kind === 'stall') ?? findLast((p) => p.wake === true && p.to.includes('coordinator')) ?? posts[posts.length - 1]
-    : findLast((p) => p.wake === true) ?? posts[posts.length - 1]
+    ? posts.findLast((p) => p.kind === 'blocker' || p.kind === 'stall') ?? posts.findLast((p) => p.wake === true && p.to.includes('coordinator')) ?? posts[posts.length - 1]
+    : posts.findLast((p) => p.wake === true) ?? posts[posts.length - 1]
 }
 
 export const resolveNonDefaultWakeBadge = (post: Pick<BoardPost, 'kind' | 'wake'>): 'silent' | 'woke' | undefined =>
   post.kind === 'comment' && post.wake === true ? 'woke' : post.kind !== 'comment' && post.kind !== 'stall' && post.wake === false ? 'silent' : undefined
 
-export const SWARM_INDEX_CLOSED_GROUPS_CAP = 50
-export interface SwarmGroupOption {
-  id: string; title: string; coordinatorConversationId: number; status: CollabGroupStatus
-  headSeq: number; createdAt: number; updatedAt: number; closedAt?: number
-}
+export const SWARM_INDEX_CLOSED_GROUPS_CAP = MAX_INDEX_CLOSED_GROUPS
+export interface SwarmGroupOption extends Omit<CollabGroupSummary, 'activeWorkerCount' | 'coordinatorDetached'> {}
 
 function compareSwarmGroupOptions(a: SwarmGroupOption, b: SwarmGroupOption): number {
   if (a.status !== b.status) return a.status === 'active' ? -1 : 1
@@ -458,8 +444,8 @@ export function resolveConversationBoardLink(conversationId: number | undefined,
 }
 
 export const isMemberInFlight = (m: Pick<BoardMemberView, 'lifecycle' | 'liveState'>): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
-export const isMemberStandby = (m: Pick<BoardMemberView, 'lifecycle' | 'liveState' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'>): boolean =>
-  m.lifecycle === 'active' && m.liveState === 'idle' && m.briefPostSeq !== undefined && m.readCursorSeq < m.briefPostSeq && m.lastWakeTaskSeq === undefined && m.pendingWakeupSeq <= m.readCursorSeq && (m.turnCount ?? 0) === 0
+export const isMemberStandby = (m: StandbyMember & Pick<BoardMemberView, 'liveState'>): boolean =>
+  m.liveState === 'idle' && hasStandbyBrief(m)
 
 export function sortBoardMembersForDisplay<T extends BoardMemberView>(members: readonly T[]): T[] {
   const rank = (m: T): number => m.lifecycle !== 'active' ? 4 : m.liveState === 'blocked' ? 0 : m.liveState === 'working' ? 1 : m.liveState === 'error' ? 2 : 3

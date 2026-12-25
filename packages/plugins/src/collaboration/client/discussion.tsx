@@ -1,9 +1,9 @@
 import { useRef } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { formatErrorMessage, useConversation, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { isPosInt, formatErrorMessage, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, Card, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
-import { useComparison, useConversationLink, useEnvironmentCheck, useText } from './model.ts'
+import { useComparison, useConversationLink, useEnvironmentCheck, decodeActionResult, usePeerSummary, useText } from './model.ts'
 import './discussion.css'
 
 type Topic = DiscussionSuggestion['suggestions'][number]
@@ -15,15 +15,14 @@ function isSingleLine(value: unknown, maxLength: number) {
 function isSuggestion(value: unknown): value is DiscussionSuggestion {
   if (!value || typeof value !== 'object') return false
   const meta = value as Partial<DiscussionSuggestion>
-  return typeof meta.conversationId === 'number' && Number.isSafeInteger(meta.conversationId) && meta.conversationId > 0
+  return isPosInt(meta.conversationId)
     && Object.keys(meta).every(k => ['conversationId', 'suggestions'].includes(k))
     && Array.isArray(meta.suggestions) && meta.suggestions.length >= 1 && meta.suggestions.length <= 5
     && meta.suggestions.every(item => item && typeof item === 'object'
       && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId'].includes(k))
       && isSingleLine(item.title, 120) && (item.description === undefined || isSingleLine(item.description, 240))
       && typeof item.draft === 'string' && !!item.draft.trim() && Array.from(item.draft).length <= 2000 && !item.draft.trimStart().startsWith('/')
-      && (item.targetConversationId === undefined || (Number.isSafeInteger(item.targetConversationId)
-        && item.targetConversationId > 0 && item.targetConversationId !== meta.conversationId)))
+      && (item.targetConversationId === undefined || (isPosInt(item.targetConversationId) && item.targetConversationId !== meta.conversationId)))
 }
 
 function sameTopic(item: Topic, choice: Topic) {
@@ -33,10 +32,7 @@ function sameTopic(item: Topic, choice: Topic) {
 
 // Native tools persist metadata. MCP and run_action serialize the action result, including the original scope.
 function readProposal({ conversationId, presentationMeta, input, result }: ToolViewProps): DiscussionProposal | undefined {
-  let raw: unknown = presentationMeta ?? result
-  if (typeof raw === 'string') {
-    try { raw = JSON.parse(raw) } catch { return }
-  }
+  const raw = decodeActionResult(presentationMeta ?? result)
   if (!raw || typeof raw !== 'object') return
   const { conversationId: source, suggestions, scope } = raw as Partial<DiscussionProposal>
   const proposal = { conversationId: source, suggestions }
@@ -94,7 +90,7 @@ function DiscussionActions({ proposal, detail, group, members }: RowProps & { gr
   const split = useComparison()
   const jump = useConversationLink()
   const { conversationId, scope, suggestions } = proposal
-  const { summary: source } = useConversation(conversationId, { includeLive: false, includeDetail: false })
+  const source = usePeerSummary(conversationId)
   const check = useEnvironmentCheck()
   const profileId = group?.profileId ?? source?.profileId
   const selected = useRef<Topic | undefined>(undefined)
@@ -150,7 +146,7 @@ function TopicRow({ item, detail, showTarget, canResume, pending, pendingKey, op
 }) {
   const t = useText()
   const { title, description, targetConversationId } = item
-  const { summary: target } = useConversation(canResume && showTarget ? targetConversationId : undefined, { includeLive: false, includeDetail: false })
+  const target = usePeerSummary(canResume && showTarget ? targetConversationId : undefined)
   const targetTitle = target?.title !== title && target?.title
   const destination = targetConversationId !== undefined && (canResume
     ? `${t('Original conversation', '原会话')} · ${targetTitle || `#${targetConversationId}`}`

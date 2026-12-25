@@ -8,7 +8,7 @@ import {
   type ProviderStreamOptions, type RefreshModelsContext,
 } from '@earendil-works/pi-ai/compat'
 import { baseUrlFor, servedByRoot, toPiModels, type MagpieModelEntry, type PiMagpieModel } from './catalog.js'
-import { fetchCatalog, gatewayChangedError, isLoopbackConnectionError } from './gateway.js'
+import { fetchCatalog, gatewayGuard, isLoopbackConnectionError } from './gateway.js'
 import { MAGPIE_PROVIDER_ID, MAGPIE_ROOT_ENV, sameGateway, type MagpieGatewayRef } from './contracts.js'
 
 interface MagpieCatalogChange { gateway: MagpieGatewayRef; ok: boolean; idle?: boolean; modelCount: number; error?: string }
@@ -50,12 +50,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
   let lastIdleProbeError: { root: string; error: string } | undefined
   let prefetchedCatalog: { gateway: MagpieGatewayRef; entries: MagpieModelEntry[] } | undefined
 
-  const isSameCurrentGateway = (snapshot: MagpieGatewayRef): boolean => {
-    try { return sameGateway(snapshot, gateway()) } catch { return false }
-  }
-  const assertCurrentGateway = (snapshot: MagpieGatewayRef): void => {
-    if (!isSameCurrentGateway(snapshot)) throw gatewayChangedError()
-  }
+  const { isCurrentGateway, assertCurrentGateway } = gatewayGuard(gateway)
 
   const provider: Provider = {
     id: MAGPIE_PROVIDER_ID,
@@ -85,9 +80,9 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
         const restored = (context.stored.models as readonly PiMagpieModel[]).filter(
           (m) => m?.provider === MAGPIE_PROVIDER_ID && isModelType(m, 'chat') && servedByRoot(m, gw.root),
         )
-        if (!(await context.publish({ update: () => { if (isSameCurrentGateway(gw)) models = [...restored] } }))) return
+        if (!(await context.publish({ update: () => { if (isCurrentGateway(gw)) models = [...restored] } }))) return
       } else if (models.length > 0) {
-        if (!(await context.publish({ update: () => { if (isSameCurrentGateway(gw)) models = [] } }))) return
+        if (!(await context.publish({ update: () => { if (isCurrentGateway(gw)) models = [] } }))) return
       }
       if (!context.allowNetwork || context.signal.aborted) return
 
@@ -117,7 +112,7 @@ export function createMagpieProvider({ gateway, fetchImpl, onCatalogChange }: Ma
       const published = await context.publish({
         persist: { models: next, checkedAt: Date.now() },
         update: () => {
-          if (!isSameCurrentGateway(gw)) return
+          if (!isCurrentGateway(gw)) return
           models = next
           syncedGateway = gw
           lastIdleProbeError = undefined

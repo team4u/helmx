@@ -6,7 +6,7 @@
  */
 import { resolvePublicPresets } from './public-presets.js'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
+import { pickDefinedFields, HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
@@ -87,7 +87,6 @@ import {
   normalizeCommandName,
   projectTerminalSummary,
   sanitizeSignalSummary,
-  type StateMachineTimers,
   type TerminalPresetPolicy,
 } from './state-machine.js'
 import {
@@ -115,7 +114,7 @@ import {
   type TerminalPipeProvider,
   type TerminalRedact,
 } from './actor.js'
-import { TerminalActor } from './actor-session.js'
+import { TerminalActor, type TerminalActorTiming } from './actor-session.js'
 
 export type { CreateTerminalInput, DuplicateTerminalInput, ReadTerminalInput, SendTerminalInput, WaitTerminalInput } from './contracts.js'
 
@@ -132,28 +131,23 @@ interface AgyModelProbe {
 }
 
 class SendDedupCache {
-  readonly #ttlMs: number
-  readonly #maxEntries: number
-  readonly #now: () => number
   readonly #entries = new Map<string, number>()
 
-  constructor(ttlMs = SEND_DEDUP_TTL_MS, maxEntries = SEND_DEDUP_MAX_ENTRIES, now: () => number = () => Date.now()) {
-    this.#ttlMs = ttlMs; this.#maxEntries = maxEntries; this.#now = now
-  }
+  constructor(private readonly now: () => number) {}
 
   has(key: string): boolean {
     const ts = this.#entries.get(key)
     if (ts === undefined) return false
-    if (this.#now() - ts > this.#ttlMs) { this.#entries.delete(key); return false }
+    if (this.now() - ts > SEND_DEDUP_TTL_MS) { this.#entries.delete(key); return false }
     this.#entries.delete(key); this.#entries.set(key, ts)
     return true
   }
 
   record(key: string): void {
-    const now = this.#now()
-    for (const [k, ts] of this.#entries) if (now - ts > this.#ttlMs) this.#entries.delete(k)
+    const now = this.now()
+    for (const [k, ts] of this.#entries) if (now - ts > SEND_DEDUP_TTL_MS) this.#entries.delete(k)
     this.#entries.delete(key); this.#entries.set(key, now)
-    while (this.#entries.size > this.#maxEntries) {
+    while (this.#entries.size > SEND_DEDUP_MAX_ENTRIES) {
       const oldest = this.#entries.keys().next().value
       if (oldest === undefined) break
       this.#entries.delete(oldest)
@@ -163,29 +157,19 @@ class SendDedupCache {
   clear(): void { this.#entries.clear() }
 }
 
-export interface TerminalManagerOptions {
+export interface TerminalManagerOptions extends TerminalActorTiming {
   provider: TerminalPipeProvider
   identityDoc: TerminalDocStore<TerminalIdentityDoc>
   sessionsDoc: TerminalDocStore<TerminalSessionsDoc>
   presetsDoc: TerminalDocStore<TerminalPresetsDoc>
   launchDoc: TerminalDocStore<TerminalLaunchDoc>
   summaryDoc: TerminalDocStore<TerminalSummaryDoc>
-  debounceMs?: number
-  pendingIdleMs?: number
-  sendGraceMs?: number
-  silenceMs?: number
-  resizeDebounceMs?: number
-  bgProcessWatchIntervalMs?: number
-  controlCommandTimeoutMs?: number
-  reconnectBackoffMs?: readonly number[]
-  timers?: Partial<StateMachineTimers>
   redact?: TerminalRedact
   onRevokeChannels?: () => void
   onSessionsRemoved?: (removed: ReadonlyArray<TerminalSession>) => Promise<void> | void
 }
 
 interface ActiveWaitRecord { waitId: string; terminalId: string; nodeId: string }
-interface ActiveSendRecord { sendId: string; terminalId: string }
 interface SendResult { id: string; accepted: boolean; deduplicated: boolean; generation: number }
 interface CreatePreflightReady {
   kind: 'ready'; nodeId: string; cwd: string; preset: TerminalPreset
@@ -194,19 +178,15 @@ interface CreatePreflightReady {
   validatedCmd: { command?: string; args?: string[] }
   selectedModel: string | undefined; mergedEnv: Record<string, string> | undefined; explicitTitle: string | undefined
 }
-interface SpawnedTerminalSession { sessionName: string; ownerId: string; adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext }
+type SessionIdentity = Pick<TerminalSession, 'id' | 'ownerId' | 'tmuxSessionName' | 'nodeId'>
+interface TerminalBackend { adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext }
+interface OnlineBackend extends TerminalBackend { capabilities: NodeTmuxCapabilities; probeEpoch: number }
 type RemoteKillStatus = 'killed' | 'absent' | 'unconfirmed'
 
 function toWindowsCapabilities(r: WindowsProbeResult): NodeTmuxCapabilities {
   return {
     platform: 'win32', supported: r.errorCode !== 'terminal_platform_unsupported', backend: 'psmux', status: r.status, available: r.available,
-    ...(r.version !== undefined ? { version: r.version } : {}),
-    ...(r.arch !== undefined ? { arch: r.arch } : {}),
-    ...(r.buildCommit !== undefined ? { buildCommit: r.buildCommit } : {}),
-    ...(r.buildDate !== undefined ? { buildDate: r.buildDate } : {}),
-    ...(r.defaultShell !== undefined ? { defaultShell: r.defaultShell } : {}),
-    ...(r.managedBinDir !== undefined ? { managedBinDir: r.managedBinDir } : {}),
-    ...(r.installHint !== undefined ? { installHint: r.installHint } : {}),
+    ...pickDefinedFields(r, 'version', 'arch', 'buildCommit', 'buildDate', 'defaultShell', 'managedBinDir', 'installHint'),
     supportsControlMode: r.available, supportsExtendedKeys: false, supportsAllowPassthrough: false,
     supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: r.available,
     installedBinaries: r.installedBinaries, probedAt: r.probedAt,
@@ -280,7 +260,7 @@ export class TerminalManager {
   readonly #nodeProbes = new NodeProbeCache()
   readonly #agyModelProbes = new Map<string, AgyModelProbe>()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
-  readonly #activeSends = new Map<string, ActiveSendRecord>()
+  readonly #activeSends = new Set<string>()
   readonly #inFlightSends = new Map<string, Promise<SendResult>>()
   readonly #sendDedup: SendDedupCache
   readonly #locks = createKeyedQueue<string>()
@@ -295,7 +275,7 @@ export class TerminalManager {
     this.#opts = options
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#redact = options.redact ?? identityRedact
-    this.#sendDedup = new SendDedupCache(SEND_DEDUP_TTL_MS, SEND_DEDUP_MAX_ENTRIES, this.#now)
+    this.#sendDedup = new SendDedupCache(this.#now)
   }
 
   async start(): Promise<void> {
@@ -429,20 +409,25 @@ export class TerminalManager {
       const openCount = this.#getSessions().filter((s) => s.desiredState === 'open').length
       if (openCount + this.#provisioning >= MAX_TERMINALS) throw new HelmxError('validation_error', `Maximum of ${MAX_TERMINALS} active terminals reached`, 400)
       this.#provisioning += 1
-      let spawned: SpawnedTerminalSession | undefined
       try {
-        const { capabilities: caps, runtimeContext, adapter, probeEpoch } = await this.#requireOnlineTerminalNode(preflight.nodeId, true)
-        const { sessionCwd, spawnCwd } = await this.#resolveCreateCwd(preflight, input.cwd, runtimeContext)
-        this.#assertProbeEpochFresh(preflight.nodeId, probeEpoch, 'session creation')
+        const { nodeId, validatedCmd, mergedEnv } = preflight
+        const backend = await this.#requireOnlineTerminalNode(nodeId, true)
+        const { sessionCwd, spawnCwd } = await this.#resolveCreateCwd(preflight, input.cwd, backend.runtimeContext)
+        this.#assertProbeEpochFresh(nodeId, backend.probeEpoch, 'session creation')
         const id = `term_${randomBytes(6).toString('hex')}`
         const ownerId = assertValidOwnerId(this.ownerId)
         const tmuxSessionName = assertValidSessionName(generateTmuxSessionName(id))
-        spawned = await this.#spawnAndStampSession({ id, ownerId, tmuxSessionName, spawnCwd, cols: input.cols, rows: input.rows }, preflight, { caps, adapter, runtimeContext })
-        const committed = await this.#commitAndAttachSession({ id, ownerId, tmuxSessionName, sessionCwd, requestId, conversationId: input.conversationId }, preflight, { adapter, runtimeContext })
-        return { item: this.#toViewItem(committed), deduplicated: false }
-      } catch (err) {
-        if (spawned) await this.#rollbackSpawnedSession(preflight.nodeId, spawned)
-        throw err
+        const session = { id, nodeId, ownerId, tmuxSessionName }
+        const launch = { ...validatedCmd, env: mergedEnv }
+        await this.#launchSession(session, backend, spawnCwd, launch, input)
+        try {
+          await this.#stampSessionOptions(session, backend)
+          const committed = await this.#commitAndAttachSession({ ...session, sessionCwd, requestId, conversationId: input.conversationId }, preflight, backend)
+          return { item: this.#toViewItem(committed), deduplicated: false }
+        } catch (err) {
+          await this.#killSession(nodeId, ownerId, tmuxSessionName, backend)
+          throw err
+        }
       } finally {
         this.#provisioning -= 1
       }
@@ -471,6 +456,14 @@ export class TerminalManager {
     return { message: log !== undefined ? `${base}\nserver-startup.log:\n${log}` : base, ...(log !== undefined ? { startupLog: log } : {}) }
   }
 
+  #findCreatedSession(requestId: string, scope?: TerminalScopeGuardContext): TerminalViewItem | undefined {
+    if (!requestId) return undefined
+    const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
+    if (!existing) return undefined
+    assertTerminalAccessAllowedByScope(scope, existing)
+    return this.#toViewItem(existing)
+  }
+
   async #prepareCreatePreflight(input: CreateTerminalInput, requestId: string, scope?: TerminalScopeGuardContext): Promise<{ kind: 'deduplicated'; item: TerminalViewItem } | CreatePreflightReady> {
     const nodeId = input.nodeId.trim(), cwd = input.cwd.trim()
     if (!nodeId || !cwd) throw new HelmxError('validation_error', 'nodeId and cwd are required', 400)
@@ -489,10 +482,8 @@ export class TerminalManager {
       if (!scopeVerdict) assertAbsoluteWindowsPathInput(input.cwd)
       this.#requireWindowsCanonicalizer(nodeId, 'creation', memoizedCanonicalize)
     }
-    if (requestId) {
-      const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
-      if (existing) { assertTerminalAccessAllowedByScope(scope, existing); return { kind: 'deduplicated', item: this.#toViewItem(existing) } }
-    }
+    const existing = this.#findCreatedSession(requestId, scope)
+    if (existing) return { kind: 'deduplicated', item: existing }
     const validatedCmd = validateCommandAndArgs(input.command ?? preset.command, input.args ?? preset.args)
     let selectedModel: string | undefined
     if (input.model !== undefined) {
@@ -527,37 +518,38 @@ export class TerminalManager {
     return { sessionCwd: resolved, spawnCwd: resolved }
   }
 
-  async #spawnAndStampSession(
-    meta: { id: string; ownerId: string; tmuxSessionName: string; spawnCwd: string; cols?: number; rows?: number },
-    preflight: CreatePreflightReady,
-    backend: { caps: NodeTmuxCapabilities; adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext },
-  ): Promise<SpawnedTerminalSession> {
-    const { id, ownerId, tmuxSessionName, spawnCwd, cols, rows } = meta
-    const { nodeId, mergedEnv, validatedCmd } = preflight
-    const { caps, adapter, runtimeContext } = backend
-    const spawnRes = await this.#execAdapter(nodeId, adapter, runtimeContext, adapter.buildNewSessionArgs(runtimeContext, {
-      ownerId, sessionName: tmuxSessionName, cwd: spawnCwd, cols: clampCols(cols), rows: clampRows(rows),
-      env: this.#buildLaunchEnv(id, ownerId, mergedEnv), command: validatedCmd.command, args: validatedCmd.args,
-    }), { cwd: spawnCwd, env: mergedEnv, detached: true, timeoutMs: 15_000 })
-    if (spawnRes.exitCode !== 0) {
-      const { message, startupLog } = await this.#formatWithStartupLog(`Failed to start ${adapter.kind} session on node '${nodeId}': ${spawnRes.stderr.trim() || `exit ${spawnRes.exitCode}`}`, nodeId, runtimeContext)
-      throw new HelmxError('terminal_create_failed', message, 500, { nodeId, stderr: spawnRes.stderr, ...(startupLog ? { startupLog } : {}) })
+  async #launchSession(
+    session: SessionIdentity, backend: OnlineBackend, cwd: string,
+    launch: TerminalLaunchConfig | undefined, create?: Pick<CreateTerminalInput, 'cols' | 'rows'>,
+  ): Promise<void> {
+    const { id, nodeId, ownerId, tmuxSessionName } = session
+    const { adapter, runtimeContext } = backend
+    const { command, args, env } = launch ?? {}
+    const params = { ownerId, cwd, command, args, env: this.#buildLaunchEnv(id, ownerId, env) }
+    const exec = (argv: string[]) => this.#execAdapter(nodeId, adapter, runtimeContext, argv, { cwd, env, detached: true, timeoutMs: 15_000 })
+    if (!create) {
+      const respawn = await exec(adapter.buildRespawnPaneArgs(runtimeContext, { ...params, target: tmuxSessionName }))
+      if (respawn.exitCode === 0) return
+      this.#assertProbeEpochFresh(nodeId, backend.probeEpoch, 'terminal restart fallback')
     }
-    const spawned: SpawnedTerminalSession = { sessionName: tmuxSessionName, ownerId, adapter, runtimeContext }
-    try { await this.#stampSessionOptions(nodeId, tmuxSessionName, id, ownerId, caps, adapter, runtimeContext) } catch (err) {
-      await this.#rollbackSpawnedSession(nodeId, spawned); throw err
+    const result = await exec(adapter.buildNewSessionArgs(runtimeContext, {
+      ...params, sessionName: tmuxSessionName,
+      ...(create ? { cols: clampCols(create.cols), rows: clampRows(create.rows) } : {}),
+    }))
+    if (result.exitCode !== 0) {
+      const operation = create ? `start ${adapter.kind} session on node '${nodeId}'` : `restart terminal '${id}'`
+      const reason = result.stderr.trim() || `exit ${result.exitCode}`
+      const { message, startupLog } = await this.#formatWithStartupLog(`Failed to ${operation}: ${reason}`, nodeId, runtimeContext)
+      if (!create) throw new HelmxError('terminal_restart_failed', message, 500)
+      throw new HelmxError('terminal_create_failed', message, 500, { nodeId, stderr: result.stderr, ...(startupLog ? { startupLog } : {}) })
     }
-    return spawned
-  }
-
-  async #rollbackSpawnedSession(nodeId: string, s: SpawnedTerminalSession): Promise<void> {
-    await this.#execAdapter(nodeId, s.adapter, s.runtimeContext, s.adapter.buildKillSessionArgs(s.runtimeContext, s.ownerId, s.sessionName), { timeoutMs: 10_000 }).catch(() => undefined)
+    if (!create) await this.#stampSessionOptions(session, backend)
   }
 
   async #commitAndAttachSession(
     meta: { id: string; ownerId: string; tmuxSessionName: string; sessionCwd: string; requestId: string; conversationId?: number },
     preflight: CreatePreflightReady,
-    backend: { adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext },
+    backend: TerminalBackend,
   ): Promise<TerminalSession> {
     const { id, ownerId, tmuxSessionName, sessionCwd, requestId, conversationId } = meta
     const { nodeId, preset, explicitTitle, selectedModel, validatedCmd, mergedEnv } = preflight
@@ -592,10 +584,8 @@ export class TerminalManager {
 
   async duplicate(input: DuplicateTerminalInput, scope?: TerminalScopeGuardContext, conversationIdOverride?: number): Promise<{ item: TerminalViewItem; deduplicated: boolean }> {
     const requestId = input.requestId?.trim() ?? ''
-    if (requestId) {
-      const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
-      if (existing) { assertTerminalAccessAllowedByScope(scope, existing); return { item: this.#toViewItem(existing), deduplicated: true } }
-    }
+    const existing = this.#findCreatedSession(requestId, scope)
+    if (existing) return { item: existing, deduplicated: true }
     if (input.title !== undefined) validateTerminalTitle(input.title)
     const src = this.#resolveOpenSession(input.id, scope)
     const launch = this.#getLaunch().sessions[src.id]
@@ -634,8 +624,8 @@ export class TerminalManager {
       const inFlight = this.#inFlightSends.get(dedupKey)
       if (inFlight) { try { return { ...(await inFlight), deduplicated: true } } catch { /* retry on failure */ } }
     }
-    const sendId = randomUUID()
-    this.#activeSends.set(sendId, { sendId, terminalId: trimmedId })
+    const sendId = `terminal-send:${trimmedId}:${randomUUID()}`
+    this.#activeSends.add(sendId)
     const run = this.#locks.enqueue(`term:${trimmedId}`, async () => {
       const session = this.#resolveOpenSession(input.id, scope)
       this.#assertGeneration(session, input.expectedGeneration)
@@ -724,21 +714,19 @@ export class TerminalManager {
       const onAbort = () => finish('cancelled')
       const unsubState = actor.subscribeState(() => { const hit = checkMatch(); if (hit) finish('matched', hit) })
       const unsubOutput = matchText !== undefined ? actor.subscribeOutput((lines) => { const h = matchLines(lines); if (h !== undefined) finish('matched', 'match_text', h) }) : undefined
-      const metaTimer = setInterval(() => {
+      const metaTimer = setInterval(async () => {
         if (settled || refreshInFlight || !actor.isPipeAttached) return
         refreshInFlight = true
-        void (async () => {
-          try {
-            await actor.refreshMetadata().catch(() => undefined)
-            if (!settled && matchText !== undefined && actor.isPipeAttached) {
-              const h = matchLines(await actor.captureVisibleScreenLines().catch(() => []))
-              if (h !== undefined) { finish('matched', 'match_text', h); return }
-            }
-          } finally {
-            refreshInFlight = false
-            if (!settled) { const hit = checkMatch(); if (hit) finish('matched', hit) }
+        try {
+          await actor.refreshMetadata().catch(() => undefined)
+          if (!settled && matchText !== undefined && actor.isPipeAttached) {
+            const h = matchLines(await actor.captureVisibleScreenLines().catch(() => []))
+            if (h !== undefined) { finish('matched', 'match_text', h); return }
           }
-        })()
+        } finally {
+          refreshInFlight = false
+          if (!settled) { const hit = checkMatch(); if (hit) finish('matched', hit) }
+        }
       }, 250)
       metaTimer.unref?.()
       const timer = setTimeout(() => finish('timeout'), timeoutMs)
@@ -757,27 +745,11 @@ export class TerminalManager {
     return this.#locks.enqueue(`term:${input.id}`, async () => {
       const session = this.#resolveOpenSession(input.id, scope)
       this.#assertGeneration(session, input.expectedGeneration)
-      const { capabilities: caps, runtimeContext, adapter, probeEpoch } = await this.#requireOnlineTerminalNode(session.nodeId, false)
+      const backend = await this.#requireOnlineTerminalNode(session.nodeId, false)
       const launch = this.#getLaunch().sessions[session.id]
-      const launchEnv = this.#buildLaunchEnv(session.id, session.ownerId, launch?.env)
-      const restartCwd = await this.#resolveRestartCwd(session, runtimeContext, scope)
-      this.#assertProbeEpochFresh(session.nodeId, probeEpoch, 'terminal restart')
-
-      const execOpts = { cwd: restartCwd, env: launch?.env, detached: true, timeoutMs: 15_000 }
-      const respawnRes = await this.#execAdapter(session.nodeId, adapter, runtimeContext, adapter.buildRespawnPaneArgs(runtimeContext, {
-        ownerId: session.ownerId, target: session.tmuxSessionName, cwd: restartCwd, env: launchEnv, command: launch?.command, args: launch?.args,
-      }), execOpts)
-      if (respawnRes.exitCode !== 0) {
-        this.#assertProbeEpochFresh(session.nodeId, probeEpoch, 'terminal restart fallback')
-        const recreateRes = await this.#execAdapter(session.nodeId, adapter, runtimeContext, adapter.buildNewSessionArgs(runtimeContext, {
-          ownerId: session.ownerId, sessionName: session.tmuxSessionName, cwd: restartCwd, env: launchEnv, command: launch?.command, args: launch?.args,
-        }), execOpts)
-        if (recreateRes.exitCode !== 0) {
-          const { message } = await this.#formatWithStartupLog(`Failed to restart terminal '${session.id}': ${recreateRes.stderr.trim() || `exit ${recreateRes.exitCode}`}`, session.nodeId, runtimeContext)
-          throw new HelmxError('terminal_restart_failed', message, 500)
-        }
-        await this.#stampSessionOptions(session.nodeId, session.tmuxSessionName, session.id, session.ownerId, caps, adapter, runtimeContext)
-      }
+      const cwd = await this.#resolveRestartCwd(session, backend.runtimeContext, scope)
+      this.#assertProbeEpochFresh(session.nodeId, backend.probeEpoch, 'terminal restart')
+      await this.#launchSession(session, backend, cwd, launch)
 
       const updated: TerminalSession = { ...session, generation: session.generation + 1 }
       await this.#mutateSessions((cur) => cur.map((s) => (s.id === session.id ? updated : s)))
@@ -822,14 +794,12 @@ export class TerminalManager {
       const actor = this.#actors.get(session.id)
       if (actor) { actor.dispose(1000, 'terminal_closed'); this.#actors.delete(session.id) }
       const status: RemoteKillStatus = this.#opts.provider.getNodeInfo(session.nodeId)?.online ? await this.#killOwnedRemoteSession(session) : 'unconfirmed'
-      if (status === 'unconfirmed') {
+      const tombstoned = status === 'unconfirmed'
+      if (tombstoned) {
         await this.#mutateSessions((cur) => cur.map((s) => (s.id === session.id ? { ...s, desiredState: 'closing' } : s)))
-        this.#publishSummary()
-        return { id: session.id, closed: true, tombstoned: true }
-      }
-      await this.#removeSessions(new Set([session.id]))
+      } else await this.#removeSessions(new Set([session.id]))
       this.#publishSummary()
-      return { id: session.id, closed: true, tombstoned: false }
+      return { id: session.id, closed: true, tombstoned }
     })
   }
 
@@ -1006,8 +976,8 @@ export class TerminalManager {
         const remote = owned.get(session.id)
         if (session.desiredState === 'closing') {
           if (remote && remote.ownerId === this.ownerId) {
-            const killRes = await this.#execAdapter(nodeId, adapter, runtimeContext, adapter.buildKillSessionArgs(runtimeContext, this.ownerId, remote.sessionName), { timeoutMs: 10_000 }).catch(() => ({ stdout: '', stderr: '', exitCode: 1 as number | null }))
-            if (killRes.exitCode !== 0) continue
+            const killed = await this.#killSession(nodeId, this.ownerId, remote.sessionName, { adapter, runtimeContext })
+            if (!killed) continue
           }
           removedTombstones.add(session.id)
           continue
@@ -1033,7 +1003,7 @@ export class TerminalManager {
     return undefined
   }
 
-  liveTasks(): string[] { return [...this.#activeSends.values()].map((e) => `terminal-send:${e.terminalId}:${e.sendId}`) }
+  liveTasks(): string[] { return [...this.#activeSends] }
 
   inUse(): PluginInUseItem[] {
     const items: PluginInUseItem[] = []
@@ -1090,7 +1060,7 @@ export class TerminalManager {
     for (const a of this.#actors.values()) if (a.session.nodeId === nodeId) { a.updateCapabilities(caps); a.updateRuntimeContext(ctx, adapter) }
   }
 
-  async #requireOnlineTerminalNode(nodeId: string, checkExists: boolean) {
+  async #requireOnlineTerminalNode(nodeId: string, checkExists: boolean): Promise<OnlineBackend> {
     const node = this.#opts.provider.getNodeInfo(nodeId)
     if (checkExists && !node) throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
     if (!node?.online) throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
@@ -1128,7 +1098,7 @@ export class TerminalManager {
     return raw?.trim() ? this.#redactText(raw.trim()) : undefined
   }
 
-  async #resolveNodeBackend(nodeId: string): Promise<{ adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext } | undefined> {
+  async #resolveNodeBackend(nodeId: string): Promise<TerminalBackend | undefined> {
     const cached = this.#nodeProbes.getRuntimeContext(nodeId)
     if (cached) return { adapter: getAdapter(cached.platform), runtimeContext: cached }
     const node = this.#opts.provider.getNodeInfo(nodeId)
@@ -1228,10 +1198,7 @@ export class TerminalManager {
       debounceMs: this.#opts.debounceMs, pendingIdleMs: this.#opts.pendingIdleMs, sendGraceMs: this.#opts.sendGraceMs,
       silenceMs: this.#opts.silenceMs, resizeDebounceMs: this.#opts.resizeDebounceMs, bgProcessWatchIntervalMs: this.#opts.bgProcessWatchIntervalMs,
       controlCommandTimeoutMs: this.#opts.controlCommandTimeoutMs, reconnectBackoffMs: this.#opts.reconnectBackoffMs, timers: this.#opts.timers,
-      ensureRuntimeContext: async () => {
-        const { capabilities, runtimeContext: fresh, adapter: freshAdapter } = await this.#requireOnlineTerminalNode(session.nodeId, false)
-        return { capabilities, runtimeContext: fresh, adapter: freshAdapter }
-      },
+      ensureRuntimeContext: () => this.#requireOnlineTerminalNode(session.nodeId, false),
       resolveForegroundPresetPolicy: (cmd) => this.#resolvePresetPolicyForCommand(cmd),
       onStateChange: (_a, discreteChanged) => { if (discreteChanged) this.#publishSummary() },
       onClientCountChange: () => this.#publishSummary(),
@@ -1296,7 +1263,9 @@ export class TerminalManager {
     if (force || !areTerminalSummariesEqual(this.#opts.summaryDoc.get(), next)) this.#opts.summaryDoc.set(next)
   }
 
-  async #stampSessionOptions(nodeId: string, sessionName: string, terminalId: string, ownerId: string, caps: NodeTmuxCapabilities, adapter: MultiplexerAdapter, ctx: NodeTerminalRuntimeContext): Promise<void> {
+  async #stampSessionOptions(session: SessionIdentity, backend: OnlineBackend): Promise<void> {
+    const { nodeId, ownerId, tmuxSessionName: sessionName, id: terminalId } = session
+    const { adapter, runtimeContext: ctx, capabilities: caps } = backend
     const required = [
       adapter.buildSetOptionArgs(ctx, ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
       adapter.buildSetOptionArgs(ctx, ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
@@ -1323,8 +1292,12 @@ export class TerminalManager {
     if (listed.kind === 'error') return 'unconfirmed'
     const match = listed.entries.find((e) => e.sessionName === session.tmuxSessionName && e.ownerId === session.ownerId)
     if (!match) return 'absent'
-    const res = await this.#execAdapter(session.nodeId, adapter, runtimeContext, adapter.buildKillSessionArgs(runtimeContext, session.ownerId, match.sessionName), { timeoutMs: 10_000 })
-      .catch(() => ({ stdout: '', stderr: '', exitCode: 1 as number | null }))
-    return res.exitCode === 0 ? 'killed' : 'unconfirmed'
+    return await this.#killSession(session.nodeId, session.ownerId, match.sessionName, resolved) ? 'killed' : 'unconfirmed'
+  }
+
+  async #killSession(nodeId: string, ownerId: string, name: string, { adapter, runtimeContext }: TerminalBackend): Promise<boolean> {
+    const args = adapter.buildKillSessionArgs(runtimeContext, ownerId, name)
+    const result = await this.#execAdapter(nodeId, adapter, runtimeContext, args).catch(() => undefined)
+    return result?.exitCode === 0
   }
 }

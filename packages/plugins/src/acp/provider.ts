@@ -165,30 +165,20 @@ export function projectAcpModels(agents: readonly AcpAgentConfig[]): PiAcpModel[
       ...(agent.defaultCwd !== undefined ? { helmxDefaultCwd: agent.defaultCwd } : {}),
     }
 
-    if (agent.selectedModels.length > 0) {
-      for (const opt of agent.selectedModels) {
-        const hasKnownWindow = typeof opt.contextWindow === 'number' && Number.isSafeInteger(opt.contextWindow) && opt.contextWindow > 0
-        const thinking = isLockedInlineEffortModel(opt) ? { reasoning: false } : buildThinkingLevelMap(opt.supportedThinkingValues)
-        out.push({
-          ...shared,
-          id: `${agent.id}/${opt.id}`,
-          name: opt.displayName?.trim() || `${agent.name} · ${opt.id}`,
-          input: [...input],
-          reasoning: thinking.reasoning,
-          ...(thinking.thinkingLevelMap !== undefined ? { thinkingLevelMap: thinking.thinkingLevelMap } : {}),
-          contextWindow: hasKnownWindow ? opt.contextWindow! : ACP_COMPAT_DEFAULT_CONTEXT_WINDOW,
-          helmxContextWindowKnown: hasKnownWindow,
-        })
-      }
-    } else if (isAgentDefaultModelAllowed(agent)) {
+    const synthetic = isAgentDefaultModelAllowed(agent)
+    const options: AcpAgentConfig['selectedModels'] = synthetic
+      ? [{ id: ACP_DEFAULT_MODEL_SEGMENT }]
+      : agent.selectedModels
+    for (const opt of options) {
+      const hasKnownWindow = typeof opt.contextWindow === 'number' && Number.isSafeInteger(opt.contextWindow) && opt.contextWindow > 0
       out.push({
         ...shared,
-        id: `${agent.id}/${ACP_DEFAULT_MODEL_SEGMENT}`,
-        name: `${agent.name} (Default)`,
+        id: `${agent.id}/${opt.id}`,
+        name: synthetic ? `${agent.name} (Default)` : opt.displayName?.trim() || `${agent.name} · ${opt.id}`,
         input: [...input],
-        reasoning: false,
-        contextWindow: ACP_COMPAT_DEFAULT_CONTEXT_WINDOW,
-        helmxContextWindowKnown: false,
+        ...buildThinkingLevelMap(isLockedInlineEffortModel(opt) ? undefined : opt.supportedThinkingValues),
+        contextWindow: hasKnownWindow ? opt.contextWindow! : ACP_COMPAT_DEFAULT_CONTEXT_WINDOW,
+        helmxContextWindowKnown: hasKnownWindow,
       })
     }
   }
@@ -214,20 +204,15 @@ function mapAcpUsageToPiUsage(usage: AcpUsage | undefined): Usage {
 
 function addAcpUsage(a: AcpUsage | undefined, b: AcpUsage | undefined): AcpUsage | undefined {
   if (!a || !b) return a ?? b
-  return {
+  const combined: AcpUsage = {
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
-    ...(a.cacheReadTokens !== undefined || b.cacheReadTokens !== undefined
-      ? { cacheReadTokens: (a.cacheReadTokens ?? 0) + (b.cacheReadTokens ?? 0) }
-      : {}),
-    ...(a.cacheWriteTokens !== undefined || b.cacheWriteTokens !== undefined
-      ? { cacheWriteTokens: (a.cacheWriteTokens ?? 0) + (b.cacheWriteTokens ?? 0) }
-      : {}),
-    ...(a.thoughtTokens !== undefined || b.thoughtTokens !== undefined
-      ? { thoughtTokens: (a.thoughtTokens ?? 0) + (b.thoughtTokens ?? 0) }
-      : {}),
     totalTokens: a.totalTokens + b.totalTokens,
   }
+  for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thoughtTokens'] as const) {
+    if (a[key] !== undefined || b[key] !== undefined) combined[key] = (a[key] ?? 0) + (b[key] ?? 0)
+  }
+  return combined
 }
 
 function consumedSteerToUserMessage(steer: ConsumedTurnSteer): UserMessage {
@@ -404,57 +389,38 @@ function createTurnStreamEmitter(
   partial: AssistantMessage,
   redact: (s: string) => string,
 ) {
-  let thinkingBlockIdx: number | undefined
-  let textBlockIdx: number | undefined
   const toolAnchorById = new Map<string, number>()
+  let block: ThinkingContent | TextContent | undefined
+  let contentIndex = 0
 
-  const closeThinking = (): void => {
-    if (thinkingBlockIdx === undefined) return
-    const block = partial.content[thinkingBlockIdx] as ThinkingContent
-    stream.push({ type: 'thinking_end', contentIndex: thinkingBlockIdx, content: block.thinking, partial })
-    thinkingBlockIdx = undefined
+  const closeAll = (): void => {
+    if (!block) return
+    const content = block.type === 'thinking' ? block.thinking : block.text
+    stream.push({ type: `${block.type}_end`, contentIndex, content, partial })
+    block = undefined
   }
-  const closeText = (): void => {
-    if (textBlockIdx === undefined) return
-    const block = partial.content[textBlockIdx] as TextContent
-    stream.push({ type: 'text_end', contentIndex: textBlockIdx, content: block.text, partial })
-    textBlockIdx = undefined
+  const push = (type: 'thinking' | 'text', raw: string) => {
+    const delta = redact(raw)
+    if (!delta) return
+    if (block?.type !== type) {
+      closeAll()
+      contentIndex = partial.content.length
+      block = type === 'thinking' ? { type, thinking: '' } : { type, text: '' }
+      partial.content.push(block)
+      stream.push({ type: `${type}_start`, contentIndex, partial })
+    }
+    if (block.type === 'thinking') block.thinking += delta
+    else block.text += delta
+    stream.push({ type: `${type}_delta`, contentIndex, delta, partial })
   }
-
   return {
-    closeAll(): void {
-      closeThinking()
-      closeText()
-    },
-    pushThinking(rawDelta: string): void {
-      const delta = redact(rawDelta)
-      if (delta === '') return
-      closeText()
-      if (thinkingBlockIdx === undefined) {
-        thinkingBlockIdx = partial.content.length
-        partial.content.push({ type: 'thinking', thinking: '' })
-        stream.push({ type: 'thinking_start', contentIndex: thinkingBlockIdx, partial })
-      }
-      ;(partial.content[thinkingBlockIdx] as ThinkingContent).thinking += delta
-      stream.push({ type: 'thinking_delta', contentIndex: thinkingBlockIdx, delta, partial })
-    },
-    pushText(rawDelta: string): void {
-      const delta = redact(rawDelta)
-      if (delta === '') return
-      closeThinking()
-      if (textBlockIdx === undefined) {
-        textBlockIdx = partial.content.length
-        partial.content.push({ type: 'text', text: '' })
-        stream.push({ type: 'text_start', contentIndex: textBlockIdx, partial })
-      }
-      ;(partial.content[textBlockIdx] as TextContent).text += delta
-      stream.push({ type: 'text_delta', contentIndex: textBlockIdx, delta, partial })
-    },
+    closeAll,
+    pushThinking: (delta: string) => push('thinking', delta),
+    pushText: (delta: string) => push('text', delta),
     anchorToolCall(scopedToolCallId: string): number {
       const existing = toolAnchorById.get(scopedToolCallId)
       if (existing !== undefined) return existing
-      closeThinking()
-      closeText()
+      closeAll()
       const idx = partial.content.length
       toolAnchorById.set(scopedToolCallId, idx)
       return idx
@@ -767,7 +733,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     options?: SimpleStreamOptions,
   ): Promise<void> => {
     const startedAt = Date.now()
-    const conversationId = turnCtx.conversationId
+    const { conversationId, nodeId, cwd } = turnCtx
     const turnId = `acp_turn_${conversationId}_${turnCtx.taskId}_${turnCtx.attempt}`
     const canonicalModelRef = `${ACP_PROVIDER_ID}/${model.id}`
     const supportsEffort = model.reasoning || model.id.endsWith(`/${ACP_DEFAULT_MODEL_SEGMENT}`)
@@ -802,7 +768,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     let activeTrace: AcpTurnTrace | undefined
     let bindingBeforePrompt: AcpConversationBinding | null = null
     let bindingWrittenInFlight = false
-    let resolvedAgent: AcpAgentConfig | undefined
+    let location: Pick<AcpBindingSummary, 'agentId' | 'agentName' | 'nodeId' | 'cwd'> | undefined
     let resolvedMcpStatus: AcpMcpStatus = 'unsupported'
     let mcpAllowKey = ''
     let openedFreshSession = false
@@ -820,7 +786,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     const buildSegmentToolSteps = (
       segIndex: number,
       rawCalls: readonly AcpRawToolCallState[],
-      nodeId: string,
       markRunningAsError = false,
     ): ExternalTurnToolStep[] => {
       const now = Date.now()
@@ -844,6 +809,40 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         .slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
     }
 
+    // Only successful turns replace live usage with the accumulated segment total.
+    // A failed warm resume without an occupancy sample keeps the previous binding.
+    const settleTurn = async (
+      finishedAt: number,
+      outcome: { status: 'completed'; slotClosed: boolean } | { status: 'failed' | 'aborted'; error: string; preserveInFlight: boolean },
+    ) => {
+      if (!location) return
+      const occupancy = activeSlot?.contextOccupancy ?? latestObservedOccupancy
+      const summary = { ...location, mcpStatus: resolvedMcpStatus, ...occupancyFields(occupancy) }
+      const completed = outcome.status === 'completed'
+      if (activeTrace && (completed || !outcome.preserveInFlight)) {
+        const toolSteps = completed ? priorSegmentToolSteps : [
+          ...priorSegmentToolSteps,
+          ...buildSegmentToolSteps(currentSegmentIndex, latestSegmentRawToolCalls, true),
+        ].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
+        const trace: AcpTurnTrace = {
+          ...activeTrace,
+          status: outcome.status,
+          toolSteps,
+          ...(steeredInputs.length ? { steeredInputs: [...steeredInputs] } : {}),
+          ...(completed && accumulatedUsage ? { usage: accumulatedUsage } : {}),
+          ...occupancyFields(occupancy),
+          ...(!completed ? { lastError: outcome.error } : {}),
+          updatedAt: finishedAt,
+          finishedAt,
+        }
+        if (occupancy && occupancy.size === undefined) delete trace.contextSize
+        const binding = completed || occupancy || openedFreshSession ? { ...summary, updatedAt: finishedAt } : undefined
+        await docs.archiveTurnDoc(conversationId, trace, binding)
+      }
+      const closed = completed ? outcome.slotClosed : !activeSlot || activeSlot.transport.isClosed
+      docs.setRuntimeState(conversationId, { ...summary, processState: closed ? 'standby' : 'warm', activeTurn: null })
+    }
+
     try {
       // === Phase 1: Resolve agent/model, route session, open/claim slot & build initial prompt ===
       const parsedModel = parseAcpModelId(model.id)
@@ -853,7 +852,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const agent = getAgent(parsedModel.agentId)
       if (!agent) throw new HelmxError('acp_agent_not_found', `ACP agent '${parsedModel.agentId}' is not configured`, 404, { agentId: parsedModel.agentId })
       if (!agent.enabled) throw new HelmxError('acp_agent_disabled', `ACP agent '${parsedModel.agentId}' is disabled`, 409, { agentId: parsedModel.agentId })
-      resolvedAgent = agent
+      const identity = { agentId: agent.id, agentName: agent.name, nodeId, cwd }
+      location = identity
 
       const { modelOption, thinkingLevel: initialThinkingLevel, isSyntheticDefault } = resolveAgentModelAndThinking(
         agent,
@@ -873,7 +873,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       }
 
       // Strict location rule: existing conversations ALWAYS execute on `(turnCtx.nodeId, turnCtx.cwd)`.
-      const { nodeId, cwd } = turnCtx
       const isTopLevel = turnCtx.parentConversationId === undefined
       const enableFormElicitation = isTopLevel && (readLatestConv()?.ownedBy ?? 'human') === 'human'
       const slotExecId = conversationSlotExecutionId(conversationId)
@@ -949,10 +948,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       })
 
       const observeSlotOccupancy = (getSlot: () => AcpSessionSlot | undefined) => docs.makeSlotOccupancyObserver(conversationId, {
-        agentId: agent.id,
-        agentName: agent.name,
-        nodeId,
-        cwd,
+        ...identity,
         getSlot,
         fallbackMcpStatus,
         onObserve: (occupancy) => { latestObservedOccupancy = occupancy },
@@ -966,7 +962,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
         const currentSlot = pool.getConversationSlot(conversationId)
         if (currentSlot) pool.destroySlot(currentSlot)
-        const slotRef: { current?: AcpSessionSlot } = {}
+        let opened: AcpSessionSlot | undefined
         const minted = pool.mintConversationMcpSpec(conversationId, nodeId, mcpPlan)
         const baseOpts = {
           agent,
@@ -985,15 +981,14 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           allowActionsKey: mcpAllowKey,
           hadExtraMcpActions: mcpPlan.hadExtraMcpActions,
           enableFormElicitation,
-          onContextOccupancyUpdate: observeSlotOccupancy(() => slotRef.current),
+          onContextOccupancyUpdate: observeSlotOccupancy(() => opened),
           signal: options?.signal,
         }
-        const opened = resumeBinding
+        opened = resumeBinding
           ? await pool.openColdResumedSlot({
               ...baseOpts, acpSessionId: resumeBinding.acpSessionId, expectedMcpConnected: resumeBinding.mcpStatus === 'mounted',
             })
           : await pool.openFreshSlot(baseOpts)
-        slotRef.current = opened
         return opened
       }
 
@@ -1128,10 +1123,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         if (activeTrace && patch) activeTrace = { ...activeTrace, ...patch, updatedAt: Date.now() }
         if (activeTrace && occupancy && occupancy.size === undefined) delete activeTrace.contextSize
         docs.setRuntimeState(conversationId, {
-          agentId: agent.id,
-          agentName: agent.name,
-          nodeId,
-          cwd,
+          ...identity,
           processState,
           mcpStatus: resolvedMcpStatus,
           ...occupancyFields(occupancy),
@@ -1187,7 +1179,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           onPermissionToolCall: (toolCallId) => emitter.anchorToolCall(scopeSegmentToolCallId(segIndex, toolCallId)),
           onToolCallUpdate: (rawToolCalls) => {
             latestSegmentRawToolCalls = rawToolCalls
-            const toolSteps = [...priorSegmentToolSteps, ...buildSegmentToolSteps(segIndex, rawToolCalls, nodeId)].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
+            const toolSteps = [...priorSegmentToolSteps, ...buildSegmentToolSteps(segIndex, rawToolCalls)].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
             publishLiveRuntime({ toolSteps })
           },
           onUsageUpdate: (usage) => {
@@ -1212,7 +1204,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         accumulatedUsage = addAcpUsage(accumulatedUsage, result.usage)
 
         const finishSegment = (interrupted: boolean) => {
-          const steps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, interrupted)
+          const steps = buildSegmentToolSteps(segIndex, result.rawToolCalls, interrupted)
           priorSegmentToolSteps = [...priorSegmentToolSteps, ...steps].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
           latestSegmentRawToolCalls = []
           return steps
@@ -1362,38 +1354,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       await sessionDoc.flush()
       bindingWrittenInFlight = false
 
-      const finalOccupancy = slot.contextOccupancy ?? latestObservedOccupancy
-      const archivedTrace: AcpTurnTrace = {
-        ...activeTrace,
-        status: 'completed',
-        toolSteps: priorSegmentToolSteps,
-        ...(steeredInputs.length > 0 ? { steeredInputs: [...steeredInputs] } : {}),
-        ...(accumulatedUsage !== undefined ? { usage: accumulatedUsage } : {}),
-        ...occupancyFields(finalOccupancy),
-        updatedAt: finishedAt,
-        finishedAt,
-      }
-      if (finalOccupancy && finalOccupancy.size === undefined) delete archivedTrace.contextSize
-
-      await docs.archiveTurnDoc(conversationId, archivedTrace, {
-        agentId: agent.id,
-        agentName: agent.name,
-        nodeId,
-        cwd,
-        mcpStatus: resolvedMcpStatus,
-        ...occupancyFields(finalOccupancy),
-        updatedAt: finishedAt,
-      })
-      docs.setRuntimeState(conversationId, {
-        agentId: agent.id,
-        agentName: agent.name,
-        nodeId,
-        cwd,
-        processState: slotClosedAtEnd ? 'standby' : 'warm',
-        mcpStatus: resolvedMcpStatus,
-        ...occupancyFields(finalOccupancy),
-        activeTurn: null,
-      })
+      await settleTurn(finishedAt, { status: 'completed', slotClosed: slotClosedAtEnd })
 
       stream.push({ type: 'done', reason: 'stop', message: partial })
       stream.end(partial)
@@ -1428,50 +1389,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           ? formatNonRetryablePostDispatchError(err, redact)
           : redact(errorMessageOf(err))
 
-      const finalOccupancy = activeSlot?.contextOccupancy ?? latestObservedOccupancy
-      if (activeTrace && !preserveInFlightForRestart) {
-        const finalToolSteps = [
-          ...priorSegmentToolSteps,
-          ...buildSegmentToolSteps(currentSegmentIndex, latestSegmentRawToolCalls, turnCtx.nodeId, true),
-        ].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
-        const archivedTrace: AcpTurnTrace = {
-          ...activeTrace,
-          status: isAbort ? 'aborted' : 'failed',
-          toolSteps: finalToolSteps,
-          ...(steeredInputs.length > 0 ? { steeredInputs: [...steeredInputs] } : {}),
-          ...occupancyFields(finalOccupancy),
-          lastError: errorMessage,
-          updatedAt: finishedAt,
-          finishedAt,
-        }
-        if (finalOccupancy && finalOccupancy.size === undefined) delete archivedTrace.contextSize
-        const failureSummary: AcpBindingSummary | undefined =
-          resolvedAgent && (finalOccupancy !== undefined || openedFreshSession)
-            ? {
-                agentId: resolvedAgent.id,
-                agentName: resolvedAgent.name,
-                nodeId: turnCtx.nodeId,
-                cwd: turnCtx.cwd,
-                mcpStatus: resolvedMcpStatus,
-                ...occupancyFields(finalOccupancy),
-                updatedAt: finishedAt,
-              }
-            : undefined
-        await docs.archiveTurnDoc(conversationId, archivedTrace, failureSummary)
-      }
-
-      if (resolvedAgent) {
-        docs.setRuntimeState(conversationId, {
-          agentId: resolvedAgent.id,
-          agentName: resolvedAgent.name,
-          nodeId: turnCtx.nodeId,
-          cwd: turnCtx.cwd,
-          processState: activeSlot && !activeSlot.transport.isClosed ? 'warm' : 'standby',
-          mcpStatus: resolvedMcpStatus,
-          ...occupancyFields(finalOccupancy),
-          activeTurn: null,
-        })
-      }
+      await settleTurn(finishedAt, {
+        status: isAbort ? 'aborted' : 'failed',
+        error: errorMessage,
+        preserveInFlight: preserveInFlightForRestart,
+      })
 
       partial.stopReason = isAbort ? 'aborted' : 'error'
       if (!isAbort) partial.errorMessage = errorMessage

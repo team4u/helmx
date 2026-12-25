@@ -36,8 +36,8 @@ import { buildManagedEnv } from '../src/runtime/tools/managed-env.js'
 import type { ExecutionTargetPort } from '../src/runtime/execution-ports.js'
 import { acquireNodeFileEnv } from '../src/runtime/tools/tool-target.js'
 import type { HelmxToolDeps } from '../src/runtime/tool-deps.js'
-import { cleanupDir, makeTempDir } from './helpers.js'
-import { makeMockToolApi, openRuntime } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, cleanupDir, makeTempDir } from './helpers.js'
+import { submitAndWait, makeMockToolApi, openRuntime } from './helpers/runtime-fixture.js'
 
 const textOf = (res: { output?: unknown }) => ((res.output as Array<{ text?: string }>)?.[0]?.text ?? '')
 
@@ -604,12 +604,12 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
         fauxAssistantMessage([fauxToolCall('bash', { command: `python3 -c "print('B'*60000)"` }), fauxToolCall('edit', { path: 'code.ts', oldText: 'beta', newText: 'BETA' })], { stopReason: 'toolUse' }),
         fauxAssistantMessage('complete'),
       ])
-      await k.conversations.submitInput(1, 'bash and edit')
-      await k.conversations.waitForIdle(1)
+      await submitAndWait(k.conversations, 1, 'bash and edit')
       assert.equal(await k.conversations.getLastAssistantText(1), 'complete')
       assert.equal(readFileSync(join(dir, 'code.ts'), 'utf8'), 'alpha\nBETA\n')
       const spill = (await k.services.artifacts.list(1)).find((a) => a.name.startsWith('tool-spill-'))
-      assert.ok(spill && (await k.services.artifacts.readContent(spill.id)).includes('BBBBB'))
+      assert.ok(spill && spill.kind === 'spill')
+      assert.ok((await k.services.artifacts.readContent(spill.id)).includes('BBBBB'))
       const d1 = await k.conversations.getConversationDetail(1)
       const editMsg = d1.entries.filter((e) => e.kind === 'pi.tool-result').flatMap((e) => (e.model ?? []) as Array<Record<string, unknown>>).find((m) => m.toolName === 'edit')
       assert.ok(editMsg && !('structuredOutput' in editMsg))
@@ -618,7 +618,7 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
 
       // 2. register_artifact + read_artifact details persisted across restart
       const artConv = await k.conversations.createConversation({ title: 'art-meta' })
-      k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('register_artifact', { path: fileName }, { id: 'tc-art-reg' })], { stopReason: 'toolUse' }), fauxAssistantMessage('reg')])
+      k.__faux.setResponses([fauxToolMsg('register_artifact', { path: fileName }, { id: 'tc-art-reg' }), fauxAssistantMessage('reg')])
       await k.conversations.submitInput(artConv.id, 'reg'); await k.conversations.waitForIdle(artConv.id)
       const arts = await k.services.artifacts.list(artConv.id)
       artifactId = arts[0]!.id; artifactSize = arts[0]!.size; assert.ok(artifactSize > 4096)
@@ -660,7 +660,7 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
         ['mixed', `python3 -c "import sys; [print(f'line-{i:04d}-' + 'X'*24) for i in range(2100)]; sys.stdout.flush(); print('TAIL_END_MARKER', file=sys.stderr); sys.exit(2)"`, false],
       ] as const) {
         const c = await k.conversations.createConversation({ title: name })
-        k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: cmd })], { stopReason: 'toolUse' }), fauxAssistantMessage('done')])
+        k.__faux.setResponses([fauxToolMsg('bash', { command: cmd }), fauxAssistantMessage('done')])
         await k.conversations.submitInput(c.id, name); await k.conversations.waitForIdle(c.id)
         const entry = (await k.conversations.getConversationDetail(c.id)).entries.find((e) => e.kind === 'pi.tool-result')!
         const orig = await k.conversations.getConversationEntry(c.id, Number(entry.id))
@@ -676,7 +676,7 @@ describe('bash tool, abort spill protection, and SDK real harness round-trips', 
 
       // 4. abortConversation interrupts sleeping bash quickly
       const abConv = await k.conversations.createConversation({ title: 'abort-bash' })
-      k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 120' })], { stopReason: 'toolUse' })])
+      k.__faux.setResponses([fauxToolMsg('bash', { command: 'sleep 120' })])
       const t0 = Date.now()
       void k.conversations.submitInput(abConv.id, 'sleep').catch(() => {})
       await new Promise((r) => setTimeout(r, 150))

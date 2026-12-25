@@ -1,5 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { collaboration, loadCollaborationClient, trackingSession, trackingTransitions } from './collaboration-fixture.js'
 import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
@@ -10,7 +11,6 @@ import { useHelmxStore } from '../src/lib/store-context.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
 import { SidebarConversationBrowser, SidebarScopeTabs } from '../src/shell/SidebarConversationGroups.js'
 import { useSidebarNavigation } from '../src/shell/use-sidebar-navigation.js'
-import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actEvent, actKey, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, getByRole, queryByRole } from './helpers/dom-interactions.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -19,16 +19,14 @@ import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
 const projects = 'builtin:projects'
-const collaboration = 'builtin:collaboration'
 const directory = { revision: 1, groups: [{ id: 'a', label: 'Alpha', mainConversationId: 1 }, { id: 'b', label: 'Beta' }], byConversation: { 1: 'a', 2: 'a' } }
 const contributions = [
   [projects, 'composer.tsx', 'ProjectHeader'], [collaboration, 'tracking.tsx', 'TrackingHeader'], ['test:titles', 'title.tsx', 'Title'],
 ] as const
 let projectClient: Record<string, unknown>, trackingClient: Record<string, unknown>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
+  trackingClient = await loadCollaborationClient('tracking.tsx')
   projectClient = await importCompiledPluginClient(projects, fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url)), 'composer.tsx')
-  trackingClient = await importCompiledPluginClient(collaboration, fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url)), 'tracking.tsx')
 })
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
@@ -41,8 +39,7 @@ function SidebarRows() {
 
 function setup(pending?: Promise<void>) {
   const calls: unknown[] = [], targets: unknown[] = []
-  const listeners = new Map<() => void, number>()
-  let snapshot = { connected: true, hasValue: false, deleted: false, value: null as string | null }
+  const { listeners, update, actions } = trackingSession()
   let titleRenders = 0, navigations = 0
   seedPluginClientModule(projects, 'composer.tsx', projectClient)
   seedPluginClientModule(collaboration, 'tracking.tsx', trackingClient)
@@ -56,12 +53,7 @@ function setup(pending?: Promise<void>) {
     } })),
     pluginDocs: { [`${projects}/directory`]: directory, [`${collaboration}/revision`]: { revision: 1 } },
     actionOverrides: {
-      subscribeSessionDoc: (key, listener) => {
-        assert.equal(key.docName, 'tracking')
-        listeners.set(listener, key.conversationId)
-        return () => { listeners.delete(listener) }
-      },
-      getSessionDocState: () => snapshot,
+      ...actions,
       openTarget: (target, options) => { targets.push([target, options]) },
       invokePluginAction: async (plugin, action, input, id) => {
         calls.push([plugin, action, input, id])
@@ -71,10 +63,6 @@ function setup(pending?: Promise<void>) {
       },
     },
   })
-  const update = async (value: string | null) => {
-    snapshot = { ...snapshot, hasValue: true, value }
-    await act(async () => { for (const listener of listeners.keys()) listener() })
-  }
   const disable = (id: string) => act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== id),
     uiContributions: s.uiContributions.filter(c => c.pluginId !== id) })))
   const view = <ScreenSidebarSlotProvider closeMobileSidebar={() => { navigations++ }}><SidebarRows /></ScreenSidebarSlotProvider>
@@ -99,7 +87,7 @@ test('sidebar root menus share scoped actions, keep host items, skip header-only
     assert.deepEqual([...h.listeners.values()], [2])
     for (const label of ['Pin conversation', 'Rename', 'Archive conversation', 'Delete conversation', 'Request history', 'Set as main conversation']) assert.ok(item(label), label)
     assert.ok(item('Loading follow-up…')?.hasAttribute('data-disabled'))
-    for (const [value, label] of [[null, 'Follow up'], ['open', 'Mark resolved'], ['resolved', 'Reopen'], ['open', 'Stop following']] as const) {
+    for (const [value, label] of trackingTransitions) {
       await h.update(value)
       await choose(label)
       assert.equal(h.listeners.size, 0)

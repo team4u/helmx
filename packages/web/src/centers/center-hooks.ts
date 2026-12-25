@@ -1,33 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
 import { usePersistedState } from '@helmx/ui'
-import { useStore } from 'zustand'
-import { createStore, type StoreApi } from 'zustand/vanilla'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import type { ModelCatalogDefaults } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import type { HelmxStoreActions, HelmxZustandState } from '../lib/helmx-store.js'
+import type { HelmxStoreActions } from '../lib/helmx-store.js'
 import { isImeComposing } from '../lib/ime.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
-import { useHelmxExternalStore, useOptionalLocale } from '../lib/store-context.js'
+import { useHelmxSelector, useOptionalLocale } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
-import { buildCategoryPills, type ResourceCategoryPill } from '../ui/resource-center-model.js'
-
-const UNSET_STORE = Symbol('helmx-center-unset')
-const INERT_CENTER_STORE = createStore<typeof UNSET_STORE>(() => UNSET_STORE)
-
-function useOptionalStoreSlice<T>(selector: (state: HelmxZustandState) => T): T | undefined {
-  const external = useHelmxExternalStore()
-  const store = (external !== null ? external.zustand : INERT_CENTER_STORE) as StoreApi<HelmxZustandState | typeof UNSET_STORE>
-  const value = useStore(store, (s) => (s === UNSET_STORE ? UNSET_STORE : selector(s)))
-  return value === UNSET_STORE ? undefined : value
-}
+import { buildCategoryPills, createCategoryTabParser, type ResourceCategoryPill } from '../ui/resource-center-model.js'
 
 export const useOptionalModelDefaults = (): ModelCatalogDefaults | undefined =>
-  useOptionalStoreSlice((s) => s.catalog.modelDefaults)
+  useHelmxSelector((s) => s.catalog.modelDefaults, () => undefined)
 
 export const useOptionalProfiles = (): Profile[] | undefined =>
-  useOptionalStoreSlice((s) => s.profilesSlice.profiles)
+  useHelmxSelector((s) => s.profilesSlice.profiles, () => undefined)
 
 export function useOptionalWebLocale(): { locale: HelmxLocale; t: WebMessageTranslator } {
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
@@ -44,6 +32,10 @@ export interface UseCenterFiltersOptions<TCategory extends string> {
   parseTab: (raw: unknown) => TCategory | undefined
   counts: Readonly<Record<TCategory, number>>
   getLabel: (key: TCategory) => string
+}
+
+export function centerTabs<T extends string>(tabs: readonly T[]) {
+  return { tabs, parseTab: createCategoryTabParser(tabs) }
 }
 
 export interface CenterFiltersState<TCategory extends string> {

@@ -9,7 +9,7 @@ import {
   loadSharedPluginClientDeps,
   syncSharedPluginClientGlobals,
 } from './plugin-client-runtime.js'
-import { getCurrentTest } from 'vitest/suite'
+import type { TestContext } from 'vitest'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
@@ -26,11 +26,9 @@ import {
  * 忘记 `stopAndClear()` 的运行时会让 `useTempDir` 清理在重试 ≈11s 后以 EPERM 失败（POSIX 无感）。
  * 因此测试用运行时一律绑定到当前用例，在临时目录移除之前关闭（`onTestFinished` 逆序执行，晚于 `useTempDir` 注册）。
  */
-export function createTestCollabRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
+export function createTestCollabRuntime(t: TestContext, ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
   const runtime = createCollabGroupRuntime(ctx, getCoordinator)
-  const current = getCurrentTest()
-  if (!current) throw new Error('createTestCollabRuntime 必须在运行中的用例内调用，以便把 SQLite 句柄绑定到用例生命周期')
-  current.context.onTestFinished(() => runtime.stopAndClear())
+  t.onTestFinished(() => runtime.stopAndClear())
   return runtime
 }
 
@@ -55,7 +53,7 @@ export const makeGroup = (over: Partial<CollabGroupRecord> = {}): CollabGroupRec
 })
 
 export const makePost = (seq: number, over: Partial<BoardPost> = {}): BoardPost => ({
-  seq, groupId: 'grp_test_1', from: 'coordinator', to: ['author'], resolvedTargets: ['author'],
+  seq, groupId: 'grp_test_1', from: 'coordinator', to: ['author'], resolvedTargets: over.to?.slice() ?? ['author'],
   wake: true, kind: 'brief', refs: [], body: `Task #${seq}`, createdAt: 1_000 + seq, ...over,
 })
 
@@ -258,18 +256,19 @@ export function makeFakeHealingPair(
     if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()
     return applyMemberUpdate(...args)
   }
+  const shared = { ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true }
+  const store = { getGroup: (id: string) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember }
   const dispatcher = createWakeDispatcher({
-    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
+    ...shared, ...store,
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
     ...(opts.onWakeupRecoveryFailed ? { onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed } : {}),
   })
   const healing = createMemberHealing({
-    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
+    ...shared,
     store: {
-      getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
+      ...store,
       appendPost: async (_id, draft) => {
         const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
         posts.push(p)
@@ -284,8 +283,9 @@ export function makeFakeHealingPair(
 }
 
 export function makeMockCollabRuntime(
-  dataDir: string,
+  t: TestContext, dataDir: string,
   opts: {
+    settlingWorkers?: Map<string, number>
     isActive?: () => boolean; locks?: Map<string, Promise<unknown>>; host?: Record<string, unknown>
     reportError?: (title: string, detail: unknown) => void; readConv?: (id: number) => unknown; onBoardViewSet?: (cid: number, val: unknown) => void
   } = {},
@@ -297,12 +297,12 @@ export function makeMockCollabRuntime(
   const fakeCoordinator = {
     isActive: opts.isActive ?? (() => true), isShutdown: () => false, getConfig: () => resolveSwarmConfig({}), writeIndex: () => {},
     getDocs: () => ({ boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} }, boardState: boardViewDoc }),
-    settlingWorkers: new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
+    settlingWorkers: opts.settlingWorkers ?? new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
   } as never
   const fakeCtx = rawCtx as unknown as HelmxPluginContext
-  return { runtime: createTestCollabRuntime(fakeCtx, () => fakeCoordinator), fakeCtx }
+  return { runtime: createTestCollabRuntime(t, fakeCtx, () => fakeCoordinator), fakeCtx }
 }
 
 export function mountSwarmPluginDefinition(

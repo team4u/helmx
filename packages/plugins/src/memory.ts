@@ -5,7 +5,7 @@
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError, PROFILE_DETAIL_SECTION_SLOT, s,
   type ExternalAgentContextCapability, type ExternalAgentContextContribution, type ExternalAgentContextMcpInfo,
-  type ExternalAgentMcpActionTool, type HelmxHostProfilesPort, type Infer, type PluginActionContext, type PluginDefinition,
+  type ExternalAgentMcpActionTool, type HelmxHostProfilesPort, type Infer, type PluginActionContext, type PluginDefinition, type Schema,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SLOT, PROJECTS_PLUGIN_ID } from './contracts.js'
@@ -13,7 +13,7 @@ import { ProjectMemory, PROJECT_ID_PATTERN, disabledError, projectKey, projectId
 import { reportPluginError } from './shared-helpers.js'
 import {
   assertTopicId, collapseTopicDescription, isMemoryNotFoundError, isMemorySessionEligible,
-  MEMORY_PLUGIN_ID, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS_PER_PROFILE, MemoryStore, type MemoryTopicSummary,
+  MEMORY_PLUGIN_ID, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS_PER_PROFILE, MemoryStore, type MemoryTopicSummary, type MemorySearchMatch,
 } from './memory/store.js'
 import {
   createDreamEngine, defaultDreamTimezone, type DreamDoc, type DreamEngineOptions,
@@ -212,26 +212,21 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         if (id) return projects.update(id, { initialized: true })
         stateDoc.update((c) => (c.initializedProfiles.includes(profileId) ? c : { ...c, initializedProfiles: [...c.initializedProfiles, profileId] }))
       }
-      const pruneDeletedProfile = (profileId: string): void => {
-        missingNotified.delete(profileId)
-        stateDoc.update((c) =>
-          !c.disabledProfiles.includes(profileId) && !c.initializedProfiles.includes(profileId)
+      const retainProfiles = (keep: (id: string) => boolean): void => {
+        for (const key of missingNotified) if (!keep(key)) missingNotified.delete(key)
+        stateDoc.update((c) => {
+          const disabledProfiles = c.disabledProfiles.filter(keep)
+          const initializedProfiles = c.initializedProfiles.filter(keep)
+          return disabledProfiles.length === c.disabledProfiles.length && initializedProfiles.length === c.initializedProfiles.length
             ? c
-            : { ...c, disabledProfiles: c.disabledProfiles.filter((id) => id !== profileId), initializedProfiles: c.initializedProfiles.filter((id) => id !== profileId) },
-        )
+            : { ...c, disabledProfiles, initializedProfiles }
+        })
       }
       const reconcileDeletedProfiles = async (): Promise<void> => {
         const snap = stateDoc.get()
         if (!snap.disabledProfiles.length && !snap.initializedProfiles.length && !missingNotified.size) return
         const existingIds = new Set((await profiles.list()).map((p) => p.id))
-        for (const id of [...missingNotified]) if (!existingIds.has(id)) missingNotified.delete(id)
-        stateDoc.update((c) => {
-          const disabledProfiles = c.disabledProfiles.filter((id) => existingIds.has(id))
-          const initializedProfiles = c.initializedProfiles.filter((id) => existingIds.has(id))
-          return disabledProfiles.length === c.disabledProfiles.length && initializedProfiles.length === c.initializedProfiles.length
-            ? c
-            : { ...c, disabledProfiles, initializedProfiles }
-        })
+        retainProfiles(id => existingIds.has(id))
       }
       const resolveAndRequire = async (input: Infer<typeof SELECTOR_INPUT>, context: PluginActionContext): Promise<string> => {
         if (input.projectId !== undefined) {
@@ -247,12 +242,27 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         return profileId
       }
 
-      ctx.action<Infer<typeof MEMORY_GET_INPUT_SCHEMA>, Infer<typeof MEMORY_GET_OUTPUT_SCHEMA>>({
-        id: 'get', exposeToPrompt: false, idempotent: true,
-        description: 'Read Profile or project L0 MEMORY.md plus its L1 topic index, or read one L1 topic body when topic is provided',
-        inputSchema: MEMORY_GET_INPUT_SCHEMA, outputSchema: MEMORY_GET_OUTPUT_SCHEMA,
-        async handler(input, context) {
-          const key = await resolveAndRequire(input, context)
+      // Only single-scope actions share this path. Search and status can span all Profiles.
+      function scopedAction<I extends Infer<typeof SELECTOR_INPUT>, O>(
+        id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
+        run: (key: string, input: I) => Promise<O>, options?: { idempotent?: true; cli?: { timeoutMs: number } },
+      ) {
+        ctx.action<I, O>({
+          id, description, inputSchema, outputSchema, exposeToPrompt: false, ...options,
+          handler: async (input, context) => run(await resolveAndRequire(input, context), input),
+        })
+      }
+
+      const writeCore = async (key: string, text: string, mode: 'replace' | 'append', purpose?: 'enable' | 'edit') => {
+        const content = await store.updateMemory(key, text, mode, purpose)
+        markInitialized(key)
+        return { updated: true as const, length: content.length }
+      }
+
+      scopedAction('get',
+        'Read Profile or project L0 MEMORY.md plus its L1 topic index, or read one L1 topic body when topic is provided',
+        MEMORY_GET_INPUT_SCHEMA, MEMORY_GET_OUTPUT_SCHEMA,
+        async (key, input) => {
           const topics = await store.listTopics(key)
           const base = { ...memoryTarget(key), enabled: isEnabled(key), initialized: isInitialized(key), topics }
           if (input.topic !== undefined) {
@@ -261,38 +271,33 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           }
           const content = await store.getMemory(key).catch((err: unknown) => { if (isMemoryNotFoundError(err)) return ''; throw err })
           return { ...base, content }
-        },
-      })
+        }, { idempotent: true },
+      )
 
-      ctx.action<Infer<typeof MEMORY_SET_INPUT_SCHEMA>, Infer<typeof MEMORY_SET_OUTPUT_SCHEMA>>({
-        id: 'set', exposeToPrompt: false,
-        description: 'Write Profile or project L0 MEMORY.md or an L1 topic memory; store only durable cross-session preferences, corrections, or non-derivable pitfalls (never task progress/status, workspace-documented or live-queryable facts, one-off task topics, or memory meta-rules)',
-        inputSchema: MEMORY_SET_INPUT_SCHEMA, outputSchema: MEMORY_SET_OUTPUT_SCHEMA,
-        async handler(input, context) {
-          const key = await resolveAndRequire(input, context)
+      scopedAction('set',
+        'Write Profile or project L0 MEMORY.md or an L1 topic memory; store only durable cross-session preferences, corrections, or non-derivable pitfalls (never task progress/status, workspace-documented or live-queryable facts, one-off task topics, or memory meta-rules)',
+        MEMORY_SET_INPUT_SCHEMA, MEMORY_SET_OUTPUT_SCHEMA,
+        async (key, input) => {
           if (!isEnabled(key)) throw disabledError(key, 'writing memory')
           if (input.topic !== undefined) {
             const saved = await store.updateTopic(key, input.topic, { text: input.text, mode: input.mode ?? 'replace', description: input.description })
             return { ...memoryTarget(key), updated: true, length: saved.chars, topic: saved.topic, description: saved.description }
           }
           if (input.description !== undefined) throw new HelmxError('validation_error', 'description is only supported when writing a topic (--topic)', 400, {})
-          const written = await store.updateMemory(key, input.text, input.mode ?? 'replace')
-          markInitialized(key)
-          return { ...memoryTarget(key), updated: true, length: written.length }
+          const written = await writeCore(key, input.text, input.mode ?? 'replace')
+          return { ...memoryTarget(key), ...written }
         },
-      })
+      )
 
-      ctx.action<Infer<typeof MEMORY_DELETE_INPUT_SCHEMA>, Infer<typeof MEMORY_DELETE_OUTPUT_SCHEMA>>({
-        id: 'delete', exposeToPrompt: false,
-        description: 'Delete an obsolete or empty L1 topic memory file (memory/<topic>.md); cannot delete core MEMORY.md',
-        inputSchema: MEMORY_DELETE_INPUT_SCHEMA, outputSchema: MEMORY_DELETE_OUTPUT_SCHEMA,
-        async handler(input, context) {
-          const key = await resolveAndRequire(input, context)
+      scopedAction('delete',
+        'Delete an obsolete or empty L1 topic memory file (memory/<topic>.md); cannot delete core MEMORY.md',
+        MEMORY_DELETE_INPUT_SCHEMA, MEMORY_DELETE_OUTPUT_SCHEMA,
+        async (key, input) => {
           if (!isEnabled(key)) throw disabledError(key, 'deleting topic memory')
           const res = await store.deleteTopic(key, input.topic)
           return { ...memoryTarget(key), deleted: res.deleted, topic: res.topic }
         },
-      })
+      )
 
       ctx.action<Infer<typeof MEMORY_SEARCH_INPUT_SCHEMA>, Infer<typeof MEMORY_SEARCH_OUTPUT_SCHEMA>>({
         id: 'search', exposeToPrompt: false, idempotent: true,
@@ -302,19 +307,14 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           if (input.allProfiles === true && (input.profileId !== undefined || input.projectId !== undefined || input.scope === 'project')) throw new HelmxError('validation_error', 'allProfiles cannot target a specific Profile or project', 400)
           const maxResults = input.limit ?? 30
           if (input.allProfiles === true) {
-            const results: Array<{ profileId: string; target: string; description?: string; matches: Array<{ line: number; preview: string }> }> = []
-            let hasMore = false
-            for (const profile of (await ctx.host.profiles.list()).slice().sort((a, b) => a.id.localeCompare(b.id))) {
+            const results: MemorySearchMatch[] = []
+            for (const profile of (await profiles.list()).slice().sort((a, b) => a.id.localeCompare(b.id))) {
               const remaining = maxResults - results.length
-              if (remaining <= 0) {
-                if ((await store.searchMemoryPage(profile.id, input.query, { limit: 1 })).results.length > 0) { hasMore = true; break }
-                continue
-              }
-              const page = await store.searchMemoryPage(profile.id, input.query, { limit: remaining })
-              for (const item of page.results) results.push({ ...item, profileId: profile.id })
-              if (page.hasMore) { hasMore = true; break }
+              const page = await store.searchMemoryPage(profile.id, input.query, { limit: Math.max(1, remaining) })
+              if (remaining > 0) for (const item of page.results) results.push({ ...item, profileId: profile.id })
+              if (page.hasMore || (remaining <= 0 && page.results.length)) return { query: input.query.trim(), results, hasMore: true }
             }
-            return { query: input.query.trim(), results, hasMore }
+            return { query: input.query.trim(), results, hasMore: false }
           }
           const key = await resolveAndRequire(input, context)
           const page = await store.searchMemoryPage(key, input.query, { limit: maxResults })
@@ -322,16 +322,13 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<Infer<typeof MEMORY_CONFIGURE_INPUT_SCHEMA>, Infer<typeof MEMORY_CONFIGURE_OUTPUT_SCHEMA>>({
-        id: 'configure', exposeToPrompt: false,
-        description: 'Enable or disable long-term memory for a Profile or project (disabling suppresses injection/writes while keeping files on disk; optionally replaces MEMORY.md atomically)',
-        inputSchema: MEMORY_CONFIGURE_INPUT_SCHEMA, outputSchema: MEMORY_CONFIGURE_OUTPUT_SCHEMA,
-        async handler(input, context) {
-          const key = await resolveAndRequire(input, context)
+      scopedAction('configure',
+        'Enable or disable long-term memory for a Profile or project (disabling suppresses injection/writes while keeping files on disk; optionally replaces MEMORY.md atomically)',
+        MEMORY_CONFIGURE_INPUT_SCHEMA, MEMORY_CONFIGURE_OUTPUT_SCHEMA,
+        async (key, input) => {
           if (input.text !== undefined) {
             if (!isEnabled(key) && !input.enabled) throw disabledError(key, 'writing MEMORY.md')
-            await store.updateMemory(key, input.text, 'replace', input.enabled ? 'enable' : 'edit')
-            markInitialized(key)
+            await writeCore(key, input.text, 'replace', input.enabled ? 'enable' : 'edit')
           }
           if (input.enabled && !isInitialized(key)) {
             await store.ensureMemory(key, 'enable')
@@ -347,7 +344,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           }))
           return { ...memoryTarget(key), enabled: input.enabled }
         },
-      })
+      )
 
       const loadMemoryForPrompt = async (key: string): Promise<{ rawMemory: string; missingAfterInit: boolean }> => {
         try {
@@ -374,29 +371,6 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         }
       }
 
-      const buildMemorySections = async (
-        key: string,
-        opts: { missingHint: string; truncationNote: string; guideText: string; wrapEmptyGuide?: boolean; topicsHeader: string },
-      ): Promise<Array<{ id: string; text: string }>> => {
-        const out: Array<{ id: string; text: string }> = []
-        const { rawMemory, missingAfterInit } = await loadMemoryForPrompt(key)
-        if (missingAfterInit) {
-          out.push({
-            id: 'memory.assets-missing',
-            text: `<memory_assets_missing>\n[Warning] Long-term memory asset missing (${key}/MEMORY.md existed but was deleted).\nPlease remind the user to check the memory directory or ${opts.missingHint}; until then this scope has no core memory.\n</memory_assets_missing>`,
-          })
-        }
-        if (rawMemory.trim()) {
-          const memory = rawMemory.length > MAX_MEMORY_CHARS ? `${rawMemory.slice(0, MAX_MEMORY_CHARS)}${opts.truncationNote}` : rawMemory
-          out.push({ id: 'memory.content', text: opts.guideText ? `<memory>\n${memory}\n</memory>\n${opts.guideText}` : `<memory>\n${memory}\n</memory>` })
-        } else if (opts.guideText) {
-          out.push({ id: 'memory.guide', text: opts.wrapEmptyGuide ? `<memory_guide>\n${opts.guideText}\n</memory_guide>` : opts.guideText })
-        }
-        const topics = await store.listTopics(key)
-        if (topics.length > 0) out.push({ id: 'memory.topics', text: formatTopicsXml(opts.topicsHeader, topics.slice(0, MAX_TOPICS_PER_PROFILE)) })
-        return out
-      }
-
       const sectionsFor = async (conv: { id: number; profileId: string; parentConversationId?: number }, mcp?: ExternalAgentContextMcpInfo) => {
         if (!isMemorySessionEligible(conv)) return []
         const projectId = projects.resolve(conv.id)
@@ -412,17 +386,28 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           } else if (scopedGuide && projectId === null) {
             scopedGuide += ' Project context is unavailable. Only use scope="profile" for explicit general preferences.'
           }
-          const added = await buildMemorySections(key, {
-            missingHint: mcp ? `restore ${key}/MEMORY.md` : 'rebuild via update_memory',
-            truncationNote: mcp ? EXTERNAL_MEMORY_TRUNCATION_NOTE : MEMORY_TRUNCATION_NOTE,
-            guideText: scopedGuide, wrapEmptyGuide: !!mcp,
-            topicsHeader: mcp ? 'Read an L1 topic body on demand only when the task actually touches that domain:'
-              : `Read relevant L1 topics via builtin:memory.get with scope="${scope}" and topic="<slug>" before use:`,
+          const add = (kind: string, text: string) => sections.push({
+            id: `memory.${project ? 'project.' : ''}${kind}`,
+            text: projectId ? `[${scope} memory: ${project ? projectId : conv.profileId}]\n${text}` : text,
           })
-          for (const section of added) sections.push({
-            id: project ? section.id.replace('memory.', 'memory.project.') : section.id,
-            text: projectId ? `[${scope} memory: ${project ? projectId : conv.profileId}]\n${section.text}` : section.text,
-          })
+          const { rawMemory, missingAfterInit } = await loadMemoryForPrompt(key)
+          if (missingAfterInit) {
+            const hint = mcp ? `restore ${key}/MEMORY.md` : 'rebuild via update_memory'
+            add('assets-missing', `<memory_assets_missing>\n[Warning] Long-term memory asset missing (${key}/MEMORY.md existed but was deleted).\nPlease remind the user to check the memory directory or ${hint}; until then this scope has no core memory.\n</memory_assets_missing>`)
+          }
+          if (rawMemory.trim()) {
+            const suffix = mcp ? EXTERNAL_MEMORY_TRUNCATION_NOTE : MEMORY_TRUNCATION_NOTE
+            const memory = rawMemory.length > MAX_MEMORY_CHARS ? rawMemory.slice(0, MAX_MEMORY_CHARS) + suffix : rawMemory
+            add('content', `<memory>\n${memory}\n</memory>${scopedGuide ? `\n${scopedGuide}` : ''}`)
+          } else if (scopedGuide) {
+            add('guide', mcp ? `<memory_guide>\n${scopedGuide}\n</memory_guide>` : scopedGuide)
+          }
+          const topics = await store.listTopics(key)
+          if (topics.length) {
+            const header = mcp ? 'Read an L1 topic body on demand only when the task actually touches that domain:'
+              : `Read relevant L1 topics via builtin:memory.get with scope="${scope}" and topic="<slug>" before use:`
+            add('topics', formatTopicsXml(header, topics.slice(0, MAX_TOPICS_PER_PROFILE)))
+          }
         }
         return sections
       }
@@ -466,9 +451,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
             if (input.mode === 'delete') throw new HelmxError('validation_error', 'cannot delete core MEMORY.md; pass a topic slug as target to delete a topic', 400, {})
             if (input.description !== undefined) throw new HelmxError('validation_error', 'description is only valid when updating a topic target', 400, {})
             if (typeof input.text !== 'string') throw new HelmxError('validation_error', 'text is required when updating MEMORY.md', 400, {})
-            const content = await store.updateMemory(key, input.text, input.mode)
-            markInitialized(key)
-            return result('MEMORY.md', { updated: true, length: content.length })
+            return result('MEMORY.md', await writeCore(key, input.text, input.mode))
           }
 
           const slug = assertTopicId(input.target)
@@ -499,10 +482,9 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
       }, options.dream)
 
       ctx.host.onEvent('profile.changed', (event) => {
-        if (event && typeof event === 'object' && (event as { type?: unknown }).type === 'profile.changed' && (event as { removed?: unknown }).removed === true) {
-          const profileId = (event as { profile?: { id?: unknown } }).profile?.id
-          if (typeof profileId === 'string' && profileId !== '') pruneDeletedProfile(profileId)
-        }
+        if (event?.type !== 'profile.changed' || event.removed !== true) return
+        const id = event.profile?.id
+        if (typeof id === 'string' && id) retainProfiles(key => key !== id)
       })
       const forget = (key: string) => {
         missingNotified.delete(key)
@@ -531,17 +513,15 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
-      ctx.action<Infer<typeof SELECTOR_INPUT>, Infer<typeof DREAM_RUN_OUTPUT_SCHEMA>>({
-        id: 'dream', exposeToPrompt: false, cli: { timeoutMs: 0 },
-        description: 'Run Dream memory consolidation immediately for a Profile or project to filter settled-turn candidates into L0/L1 memory',
-        inputSchema: SELECTOR_INPUT, outputSchema: DREAM_RUN_OUTPUT_SCHEMA,
-        async handler(input, context) {
-          const key = await resolveAndRequire(input, context)
+      scopedAction('dream',
+        'Run Dream memory consolidation immediately for a Profile or project to filter settled-turn candidates into L0/L1 memory',
+        SELECTOR_INPUT, DREAM_RUN_OUTPUT_SCHEMA,
+        async key => {
           if (!isEnabled(key)) throw disabledError(key, 'dreaming (which writes MEMORY.md)')
           const { profileId: _key, ...result } = await dream.dreamFor(key, 'manual')
           return { ...memoryTarget(key), ...result }
-        },
-      })
+        }, { cli: { timeoutMs: 0 } },
+      )
 
       ctx.action<Infer<typeof SELECTOR_INPUT>, Infer<typeof DREAM_STATUS_OUTPUT_SCHEMA>>({
         id: 'dream_status', exposeToPrompt: false, idempotent: true,

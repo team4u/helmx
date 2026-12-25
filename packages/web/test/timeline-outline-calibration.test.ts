@@ -1,55 +1,20 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import * as React from 'react'
 import { act } from 'react'
-import type { ConversationEntry } from '@helmx/protocol'
-import { makeTestStore } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
-import { makeRect, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
-import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
+import { stubScrollIntoView, makeRect, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import type { OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
-import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
-
-const e = React.createElement
-
-interface RenderOpts {
-  entries: ConversationEntry[]
-  convId?: number
-  outlineScrollRequest?: OutlineScrollRequest | null
-  highlightedEntry?: { conversationId: number; entryId: number } | null
-}
+import { aEntry, buildTimeline, hEntry, installManualRaf, makeConv } from './helpers/timeline-scroll.js'
 
 describe('timeline-outline-calibration', () => {
   let mounted: MountedDomRoot | undefined
-  let origScrollIntoView: ((...args: unknown[]) => void) | undefined
   let origGBCR: (() => DOMRect) | undefined
-  let manualRaf: { flush(n: number): void; restore(): void } | undefined
 
   afterEach(() => {
     resetMount()
     resetHappyDom()
-    manualRaf?.restore(); manualRaf = undefined
-    if (origScrollIntoView !== undefined) { HTMLElement.prototype.scrollIntoView = origScrollIntoView as never; origScrollIntoView = undefined }
-    if (origGBCR !== undefined) { Element.prototype.getBoundingClientRect = origGBCR as never; origGBCR = undefined }
+    if (origGBCR !== undefined) { Element.prototype.getBoundingClientRect = origGBCR; origGBCR = undefined }
   })
-
-  function installManualRaf() {
-    const origRaf = globalThis.requestAnimationFrame, origCancel = globalThis.cancelAnimationFrame
-    const queue = new Map<number, FrameRequestCallback>()
-    let nextId = 1
-    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { const id = nextId++; queue.set(id, cb); return id }) as typeof requestAnimationFrame
-    globalThis.cancelAnimationFrame = ((id: number) => { queue.delete(id) }) as typeof cancelAnimationFrame
-    return (manualRaf = {
-      flush(cycles: number) {
-        for (let i = 0; i < cycles && queue.size > 0; i += 1) {
-          const cbs = [...queue.values()]; queue.clear()
-          for (const cb of cbs) cb(performance.now())
-        }
-      },
-      restore() { globalThis.requestAnimationFrame = origRaf; globalThis.cancelAnimationFrame = origCancel; queue.clear() },
-    })
-  }
 
   function interceptScrollTop(el: HTMLElement): number[] {
     const writes: number[] = []
@@ -61,7 +26,7 @@ describe('timeline-outline-calibration', () => {
   function installDynamicRects(scroller: HTMLElement, heights?: Map<Element, number>): Map<Element, () => number> {
     const map = new Map<Element, () => number>()
     const orig = Element.prototype.getBoundingClientRect
-    origGBCR = orig as never
+    origGBCR ??= orig
     Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
       const getBase = map.get(this)
       if (getBase !== undefined) return makeRect({ top: getBase() - scroller.scrollTop, height: heights?.get(this) ?? 0 })
@@ -71,37 +36,21 @@ describe('timeline-outline-calibration', () => {
     return map
   }
 
-  function stubScrollIntoView(): () => number {
-    let calls = 0
-    origScrollIntoView = HTMLElement.prototype.scrollIntoView as never
-    HTMLElement.prototype.scrollIntoView = () => { calls += 1 }
-    return () => calls
-  }
-
-  async function renderTimeline(opts: RenderOpts): Promise<HTMLElement> {
-    const conv = makeConversation(opts.convId ?? 10, { title: '校准会话', cwd: '/tmp', model: 'faux/model', completionSeq: 2 })
-    const store = makeTestStore({
-      conversations: [conv],
-      conversationDetails: { [conv.id]: { ...conv, entries: opts.entries } },
-      ...(opts.highlightedEntry !== undefined ? { highlightedEntry: opts.highlightedEntry } : {}),
-    })
-    const el = e(HostStoreProviders, { value: store }, e(ConversationTimeline, {
-      conversation: conv, detailEntries: opts.entries, onRequestEdit: () => {},
-      ...(opts.outlineScrollRequest !== undefined ? { outlineScrollRequest: opts.outlineScrollRequest } : {}),
-    }))
+  async function renderTimeline(opts: Parameters<typeof buildTimeline>[0]): Promise<HTMLElement> {
+    const el = buildTimeline(opts)
     if (mounted === undefined) mounted = await mountDomRoot(el)
     else await mounted.rerender(el)
     return mounted.host
   }
 
   const resetMount = () => { mounted?.unmount(); mounted = undefined }
-  const HEADING_ENTRIES = [makeUserEntry('问', { id: 1, createdAt: 1000 }), makeAssistantEntry('# 一级\n正文A\n## 二级目标\n正文B', { id: 2 })]
+  const HEADING_ENTRIES = [hEntry(1, '问'), aEntry(2, '# 一级\n正文A\n## 二级目标\n正文B')]
   const REQUEST: OutlineScrollRequest = { entryId: '2', headingIndex: 1, tick: 1 }
   const nonZero = (writes: number[]) => writes.filter((w) => w !== 0)
 
   test('大纲滚动校准：静态偏差一次校正、晚发位移二次校正、滚轮取消、新请求作废在途、未加载保留 tick', async () => {
     const raf = installManualRaf()
-    stubScrollIntoView()
+    const calls = stubScrollIntoView()
 
     // 1. 静态残余偏差 (-49.625px)
     const h1 = await renderTimeline({ entries: HEADING_ENTRIES })
@@ -149,13 +98,13 @@ describe('timeline-outline-calibration', () => {
 
     // 5. 未加载目标不消费 tick，加载后消费一次
     resetMount()
-    const calls = stubScrollIntoView()
+    const previousCalls = calls.length
     const h5 = await renderTimeline({ entries: [HEADING_ENTRIES[0]!], outlineScrollRequest: REQUEST })
-    assert.ok(calls() === 0 && h5.querySelector('.entry-highlighted') === null)
+    assert.ok(calls.length === previousCalls && h5.querySelector('.entry-highlighted') === null)
     await renderTimeline({ entries: HEADING_ENTRIES, outlineScrollRequest: REQUEST })
-    assert.ok(calls() === 1 && /entry-highlighted/.test(h5.querySelector<HTMLElement>('[data-entry-id="2"]')!.className))
+    assert.ok(calls.length === previousCalls + 1 && /entry-highlighted/.test(h5.querySelector<HTMLElement>('[data-entry-id="2"]')!.className))
     await renderTimeline({ entries: HEADING_ENTRIES, outlineScrollRequest: REQUEST })
-    assert.equal(calls(), 1)
+    assert.equal(calls.length, previousCalls + 1)
   })
 
   test('搜索高亮校准：目标中心对齐容器中心、初始挂载晚发位移、换会话取消旧校准不误杀新会话', async () => {
@@ -193,7 +142,7 @@ describe('timeline-outline-calibration', () => {
     const r3 = installDynamicRects(sc3)
     r3.set(h3.querySelector<HTMLElement>('[data-entry-id="2"]')!, () => -30)
     raf.flush(2); assert.deepEqual(nonZero(w3), [])
-    await renderTimeline({ convId: 11, entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 11, entryId: 2 } })
+    await renderTimeline({ conv: makeConv(11), entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 11, entryId: 2 } })
     r3.set(h3.querySelector<HTMLElement>('[data-entry-id="2"]')!, () => -49.625)
     raf.flush(8); assert.deepEqual(nonZero(w3), [-49.625])
     const s3 = w3.length; raf.flush(80); assert.equal(w3.length, s3)

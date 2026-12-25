@@ -27,7 +27,7 @@ import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.
 import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
-import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -84,9 +84,8 @@ describe('composer experience upgrades', () => {
     })
 
     await withStoreRoot(store, e(Composer, { conversation: convChild, prefill: null }), async ({ host }) => {
-      await waitForComposerEditor(host)
+      const ta = await waitForComposerEditor(host)
       const box = host.querySelector<HTMLElement>('.composer-box')!
-      const ta = findVisibleComposerEditor(host)!
 
       // Plain drag ignored; supported MIME shows quiet drop overlay
       for (const [mime, expected] of [['text/plain', null], [HELMX_CONTEXT_REF_MIME, 'true']] as const) {
@@ -134,14 +133,14 @@ describe('composer experience upgrades', () => {
       assert.ok(plusTrigger.classList.contains('btn-icon-sm') && plusTrigger.getAttribute('data-state') === 'closed' && host.querySelector('.composer-model-button') !== null)
       await openMenuAndClick(plusTrigger, 'Expand editor')
       assert.deepEqual([box.getAttribute('data-expanded'), host.querySelector('.composer-expand-btn')], ['true', null])
-      await act(async () => setComposerText(ta, 'line one\nline two'))
+      await typeComposerText(ta, 'line one\nline two')
       assert.ok(box.querySelector('.composer-expanded-stats')?.textContent?.includes('17 chars · 2 lines'))
       await actKey(ta, 'Escape')
       assert.deepEqual([box.getAttribute('data-expanded'), host.querySelector('.composer-expand-btn')], [null, null])
       await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })
       assert.deepEqual([box.getAttribute('data-expanded'), host.querySelector('.composer-expand-btn')], ['true', null])
       await actKey(ta, 'Escape')
-      await act(async () => setComposerText(ta, 'long draft '.repeat(12)))
+      await typeComposerText(ta, 'long draft '.repeat(12))
       assert.ok(host.querySelector<HTMLButtonElement>('.composer-expand-btn')!.title.includes('Shift+E'))
       await actClick(host.querySelector('.composer-expand-btn'))
       assert.equal(box.getAttribute('data-expanded'), 'true')
@@ -209,16 +208,15 @@ describe('composer experience upgrades', () => {
     store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeB }, { text: 'saved draft for B', references: [], updatedAt: 10 }, { tier: 'session' })
 
     await withStoreRoot(store, e(Composer, { conversation: convA, prefill: null }), async ({ host }) => {
-      await waitForComposerEditor(host)
-      const ta = findVisibleComposerEditor(host)!
-      await act(async () => setComposerText(ta, 'unsent draft after reload')); await flushAct()
+      const ta = await waitForComposerEditor(host)
+      await typeComposerText(ta, 'unsent draft after reload'); await flushAct()
       assert.deepEqual([localStorage.length, readDraft(scopeA)?.text], [0, 'unsent draft after reload'])
       // Credential clears persisted draft immediately, then restore normal draft
-      await act(async () => setComposerText(ta, 'token=sk-live-abcdef1234567890abcdef')); await flushAct()
+      await typeComposerText(ta, 'token=sk-live-abcdef1234567890abcdef'); await flushAct()
       assert.equal(readDraft(scopeA), null)
-      await act(async () => setComposerText(ta, `${'x'.repeat(15_985)} password=abcdef123456`)); await flushAct()
+      await typeComposerText(ta, `${'x'.repeat(15_985)} password=abcdef123456`); await flushAct()
       assert.equal(readDraft(scopeA), null)
-      await act(async () => setComposerText(ta, 'unsent draft after reload')); await flushAct()
+      await typeComposerText(ta, 'unsent draft after reload'); await flushAct()
     })
 
     // Remount -> recovery banner -> Restore -> History popover -> Switch A->B->C
@@ -350,7 +348,7 @@ describe('composer experience upgrades', () => {
       })
 
       await withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host, rerender }) => {
-        await waitForComposerEditor(host)
+        const ta = await waitForComposerEditor(host)
         // Telemetry only reports what the top bar subtitle cannot: a non-default (remote, offline) node and its full directory.
         const tel = host.querySelector<HTMLElement>('.composer-env-telemetry-row')!
         assert.ok(tel.textContent?.includes('gpu-box') && !tel.textContent?.includes('gpu-worker-01') && tel.getAttribute('title')?.includes('gpu-box (gpu-worker-01)') && tel.textContent?.includes('offline') && tel.textContent?.includes('/srv/project'))
@@ -360,8 +358,7 @@ describe('composer experience upgrades', () => {
         assert.ok(host.querySelector('.composer-model-temp-badge') !== null)
 
         // ArrowUp withdraws & recalls latest queued input
-        const ta = findVisibleComposerEditor(host)!
-        ta.focus(); await actKey(ta, 'ArrowUp'); await flushAct()
+        act(() => ta.focus()); await actKey(ta, 'ArrowUp'); await flushAct()
         assert.deepEqual([withdrawn, readComposerText(findVisibleComposerEditor(host)!)], [[{ id: 30, sub: 502 }], 'second steer note'])
         assert.ok(host.querySelector('.composer-split-main') !== null)
 
@@ -401,12 +398,11 @@ describe('composer experience upgrades', () => {
       const readSbHist = () => sbStore.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope }, [], { tier: 'session' })
 
       await withStoreRoot(sbStore, e(AgentStandbyPane, { profileId: 'coder' }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        const ta = findVisibleComposerEditor(host)!
-        await act(async () => setComposerText(ta, '/clear')); await flushAct(); await actKey(ta, 'Enter'); await flushAct()
+        const ta = await waitForComposerEditor(host)
+        await typeComposerText(ta, '/clear'); await flushAct(); await actKey(ta, 'Enter'); await flushAct()
         assert.deepEqual(readSbHist(), [])
 
-        await act(async () => setComposerText(ta, 'first standby prompt')); await flushAct()
+        await typeComposerText(ta, 'first standby prompt'); await flushAct()
         await actKey(ta, 'Enter')
         await waitForCondition(() => host.textContent?.includes('submit network down') === true)
         assert.deepEqual([readSbDraft()?.text, readSbHist()], ['first standby prompt', []])
@@ -449,8 +445,7 @@ describe('composer experience upgrades', () => {
         primaryTarget: { kind: 'conversation', conversationId: 50 },
       })
       await withStoreRoot(mobStore, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        const ta = findVisibleComposerEditor(host)!
+        const ta = await waitForComposerEditor(host)
         const shell = host.querySelector<HTMLElement>('.composer-shell')!
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         assert.deepEqual([host.querySelectorAll('.composer-quick-trigger-btn').length, host.querySelector('.composer-history-trigger'), host.querySelector('.composer-expand-btn'), plusBtn.title], [0, null, null, 'Attachments and modes'])
@@ -496,7 +491,7 @@ describe('composer experience upgrades', () => {
           await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
           return document.body.querySelector<HTMLElement>('.composer-template-popover')!
         }
-        await act(async () => setComposerText(ta, '')); await flushAct()
+        await typeComposerText(ta, ''); await flushAct()
         const tplLayer = await openTemplates()
         const tplSearch = tplLayer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
         assert.ok(readComposerText(ta) === '' && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
@@ -532,13 +527,12 @@ describe('composer experience upgrades', () => {
         models: [{ id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', thinkingLevels: ['off', 'medium'], available: true }],
       })
       await withStoreRoot(sbStore, e(AgentStandbyPane, { profileId: 'coder' }), async ({ host, rerender }) => {
-        await waitForComposerEditor(host)
+        const ta = await waitForComposerEditor(host)
         const box = host.querySelector<HTMLElement>('.composer-box')!
-        const ta = findVisibleComposerEditor(host)!
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         assert.deepEqual([plusBtn.title, ta.placeholder, host.querySelector('.agent-standby-shortcuts')], ['附件与模式', '输入消息开始新话题…', null])
 
-        await act(async () => setComposerText(ta, 'line 1\nline 2\nline 3\nline 4')); await flushAct()
+        await typeComposerText(ta, 'line 1\nline 2\nline 3\nline 4'); await flushAct()
         const autoExp = host.querySelector<HTMLButtonElement>('.composer-expand-btn')!
         assert.equal(autoExp.title, '展开大编辑器')
         const longMenu = await openPlusMenu(plusBtn)
@@ -548,7 +542,7 @@ describe('composer experience upgrades', () => {
         await actClick(autoExp)
         assert.deepEqual([box.getAttribute('data-expanded'), host.querySelector('.composer-expand-btn')], ['true', null])
         await actClick(box.querySelector('.composer-expanded-header button'))
-        await act(async () => setComposerText(ta, 'short')); await flushAct()
+        await typeComposerText(ta, 'short'); await flushAct()
         assert.ok(host.querySelector('.composer-expand-btn') === null)
 
         await openMenuAndClick(plusBtn, '展开大编辑器'); await flushAct()
@@ -561,7 +555,7 @@ describe('composer experience upgrades', () => {
         const desktopMenu = await openPlusMenu(host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!)
         assert.ok(desktopMenu.querySelector('.composer-plus-menu-expand-item')?.textContent?.includes('Shift+E'))
         await actKey(desktopMenu, 'Escape'); await flushAct()
-        await act(async () => setComposerText(ta, 'short '.repeat(20))); await flushAct()
+        await typeComposerText(ta, 'short '.repeat(20)); await flushAct()
         assert.ok(host.querySelector<HTMLButtonElement>('.composer-expand-btn')!.title.includes('Shift+E'))
       })
 
@@ -594,8 +588,7 @@ describe('composer experience upgrades', () => {
         primaryTarget: { kind: 'conversation', conversationId: 77 },
       })
       await withStoreRoot(tplStore, e(Composer, { conversation: tplConv, prefill: null }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        const ta = findVisibleComposerEditor(host)!
+        const ta = await waitForComposerEditor(host)
         const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
         const menu = await openPlusMenu(plusBtn)
         const labels = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((x) => x.textContent ?? '')
@@ -648,7 +641,7 @@ describe('composer experience upgrades', () => {
         // Pinned template chip runs the same template path: slotted template opens the slot editor on a clean draft
         const chip = host.querySelector<HTMLButtonElement>('.composer-pinned-bar .composer-pinned-trigger')!
         assert.ok(chip.textContent === 'Code Review' && host.querySelector('.composer-quick-triggers') === null)
-        await act(async () => setComposerText(ta, '')); await flushAct()
+        await typeComposerText(ta, ''); await flushAct()
         await actClick(chip)
         assert.ok(host.querySelector('[data-template-slot-composer]') !== null && host.querySelector('input[data-slot-name="path"]') !== null)
       })
@@ -656,10 +649,9 @@ describe('composer experience upgrades', () => {
       // 5. zh-CN <=860px narrow busy queue dropdown omits kbd & uses unified queue terminology
       mediaMatcher = (q) => q === '(max-width: 860px)'
       await withStoreRoot(splitStore, e(Composer, { conversation: splitConv, prefill: null }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        const ta = findVisibleComposerEditor(host)!
+        const ta = await waitForComposerEditor(host)
         assert.equal(ta.placeholder, '插话或排队指令…')
-        await act(async () => setComposerText(ta, '测试'))
+        await typeComposerText(ta, '测试')
         assert.equal(host.querySelector('.composer-split-main')?.getAttribute('title'), '当前步骤结束后发送')
         await actPointerDown(host.querySelector('.composer-split-trigger'))
         const dd = document.body.querySelector<HTMLElement>('.composer-busy-dropdown-content')!

@@ -7,8 +7,9 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, test } from 'vitest'
-import type { CommandSpec, HelmxPluginContext, PluginDefinition } from '@helmx/protocol'
-import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
+import type { PluginDefinition } from '@helmx/protocol'
+import { recordPlugin } from './helpers/plugin-registration.js'
+import { makeConversationSummary } from '@helmx/test-kit'
 import { ensureHappyDom, resetHappyDom, setNativeControlValue } from '@helmx/test-kit/dom'
 import {
   DropdownMenu,
@@ -187,24 +188,23 @@ const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => 
 }
 
 async function collectRegisteredCommands(pluginFactory: () => PluginDefinition) {
-  const commands: CommandSpec[] = []
-  await pluginFactory().definePlugin(createProxyMock<HelmxPluginContext>({
-    dataDir: '/tmp/fake-plugin-data',
-    doc: () => ({ get: () => ({}), set: noop, update: noop }),
-    sessionDoc: () => ({ get: () => ({}), set: noop, delete: noop }),
-    kv: { get: async () => undefined, set: async () => {}, delete: async () => {} },
-    action: noop, tool: noop,
-    hook: { onInput: noop, onBeforeTurn: noop, onAgentSpawn: noop, onTurnSettled: noop },
-    channel: noop, route: noop, provide: noop, service: noop, managedSkill: noop,
-    configSchema: noop, getConfig: () => ({}), on: noop,
-    ui: {
-      sidebarItem: noop, screen: noop, workbenchPanel: noop, slot: noop, settingsPanel: noop,
-      composerCompleter: noop, toolView: noop, timelineRenderer: noop, markdownCodeBlock: noop,
-      command: (spec: CommandSpec) => commands.push(spec),
-    },
-    host: { redact: (s: string) => s, scopedFs: () => ({}), nodeIpc: {}, profiles: {}, conversations: {} },
-  }))
-  return commands
+  const { ui } = await recordPlugin(pluginFactory())
+  return ui.filter(item => item.surface === 'command').map(item => item.spec)
+}
+
+function assertRowFocus(main: HTMLElement, more: HTMLElement) {
+  act(() => main.focus())
+  dispatchKey(main, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === more)
+  dispatchKey(more, { key: 'ArrowLeft' })
+  assert.ok(document.activeElement === main)
+}
+
+function assertImeSubmit(input: HTMLElement, count: () => number) {
+  dispatchKey(input, { key: 'Enter', ctrlKey: true, isComposing: true })
+  assert.equal(count(), 0)
+  dispatchKey(input, { key: 'Enter', ctrlKey: true })
+  assert.equal(count(), 1)
 }
 
 describe('builtin:terminal keyboard standard', () => {
@@ -272,11 +272,7 @@ describe('builtin:terminal keyboard standard', () => {
     if (menuBtn) {
       const mainBtn = menuBtn.closest('.helmx-working-set-row')?.querySelector<HTMLButtonElement>('.helmx-working-set-row-open')
       assert.ok(mainBtn !== null && mainBtn !== undefined)
-      act(() => { mainBtn.focus() })
-      dispatchKey(mainBtn, { key: 'ArrowRight' })
-      assert.ok(document.activeElement === menuBtn)
-      dispatchKey(menuBtn, { key: 'ArrowLeft' })
-      assert.ok(document.activeElement === mainBtn)
+      assertRowFocus(mainBtn, menuBtn)
     }
 
     // TextSelectionOverlay / ViewportSearchPill / TerminalShortcutsDialog
@@ -387,21 +383,13 @@ describe('builtin:notes keyboard standard', () => {
     sb.rerender(makeSidebar(true))
     const expDir = sb.host.querySelector<HTMLButtonElement>('.notes-tree-dir-btn')!
     const dirMore = sb.host.querySelector<HTMLButtonElement>('.notes-tree-dir-row .notes-tree-more-btn')!
-    act(() => { expDir.focus() })
-    dispatchKey(expDir, { key: 'ArrowRight' })
-    assert.ok(document.activeElement === dirMore)
-    dispatchKey(dirMore, { key: 'ArrowLeft' })
-    assert.ok(document.activeElement === expDir)
+    assertRowFocus(expDir, dirMore)
     dispatchKey(expDir, { key: 'ArrowLeft' })
     assert.deepEqual(toggled, ['inbox', 'inbox'])
 
     const fileBtn = sb.host.querySelector<HTMLButtonElement>('.notes-tree-file')!
     const fileMore = sb.host.querySelector<HTMLButtonElement>('.notes-tree-file-row .notes-tree-more-btn')!
-    act(() => { fileBtn.focus() })
-    dispatchKey(fileBtn, { key: 'ArrowRight' })
-    assert.ok(document.activeElement === fileMore)
-    dispatchKey(fileMore, { key: 'ArrowLeft' })
-    assert.ok(document.activeElement === fileBtn)
+    assertRowFocus(fileBtn, fileMore)
     dispatchKey(fileBtn, { key: 'Enter', ctrlKey: true })
     assert.deepEqual(splitOpened, ['inbox/hello.md'])
     assert.deepEqual(primaryOpened, [])
@@ -549,10 +537,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     assert.equal(patches.length, 0)
     dispatchKey(manualIn, { key: 'Enter' })
     assert.ok(patches.some((p) => Array.isArray(p['selectedModelIds']) && (p['selectedModelIds'] as string[]).includes('custom/model-1')))
-    dispatchKey(manualIn, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(acpSubmitted, 0)
-    dispatchKey(manualIn, { key: 'Enter', ctrlKey: true })
-    assert.equal(acpSubmitted, 1)
+    assertImeSubmit(manualIn, () => acpSubmitted)
     acpMount.unmount()
 
     let tierSaves = 0
@@ -566,10 +551,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
       { pluginId: 'builtin:tiers' },
     )
     const tierIn = tierMount.host.querySelector<HTMLInputElement>('input')!
-    dispatchKey(tierIn, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(tierSaves, 0)
-    dispatchKey(tierIn, { key: 'Enter', ctrlKey: true })
-    assert.equal(tierSaves, 1)
+    assertImeSubmit(tierIn, () => tierSaves)
     tierMount.unmount()
 
     let pfSaves = 0
@@ -584,10 +566,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
       { pluginId: 'builtin:port-forward' },
     )
     const pfIn = pfMount.host.querySelector<HTMLInputElement>('input')!
-    dispatchKey(pfIn, { key: 'Enter', ctrlKey: true, isComposing: true })
-    assert.equal(pfSaves, 0)
-    dispatchKey(pfIn, { key: 'Enter', ctrlKey: true })
-    assert.equal(pfSaves, 1)
+    assertImeSubmit(pfIn, () => pfSaves)
     pfMount.unmount()
 
     const wfMount = mountWithHarness(

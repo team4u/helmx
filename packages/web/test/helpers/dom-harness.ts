@@ -4,30 +4,10 @@
  *   的测试可在调用 ensureHappyDom() 后再动态 import 相关模块；
  * - 复用 `@helmx/test-kit/dom` 统一原语，仅保留 Web 专有时钟/计时器重置与同步卸载适配。
  */
+import { onTestFinished } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
 import type { Root } from 'react-dom/client'
-import {
-  buttonByText,
-  createMemoryStorage,
-  createReactDomHarness,
-  getBaselineFetch,
-  makeRect,
-  mockMatchMedia,
-  mustQuery,
-  queryByText,
-  setNativeControlValue,
-  stubResizeObserver,
-  typeIntoControl,
-  withMockClipboard,
-  type ActKeyOptions,
-  type ActTypeOptions,
-  type MemoryStorage,
-  type MockClipboard,
-  type MockMatchMediaHandle,
-  type StubResizeObserverHandle,
-  type TextMatcher,
-} from '@helmx/test-kit/dom'
+import { createReactDomHarness } from '@helmx/test-kit/dom'
 import { resetServerClock } from '../../src/lib/server-clock.js'
 import { resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
@@ -36,7 +16,7 @@ import { testResetCallbacks } from './store-reset-registry.js'
 
 const harness = createReactDomHarness<Root, React.ReactElement>({
   react: React,
-  act,
+  act: React.act,
   loadCreateRoot: async () => (await import('react-dom/client')).createRoot,
   syncUnmount: true,
 })
@@ -52,39 +32,13 @@ testResetCallbacks.add(resetSharedTimings)
   resetSharedTimings,
 )
 
-export {
-  buttonByText,
-  createMemoryStorage,
-  getBaselineFetch,
-  makeRect,
-  mockMatchMedia,
-  mustQuery,
-  queryByText,
-  setNativeControlValue,
-  stubResizeObserver,
-  typeIntoControl,
-  withMockClipboard,
-  type ActKeyOptions,
-  type ActTypeOptions,
-  type MemoryStorage,
-  type MockClipboard,
-  type MockMatchMediaHandle,
-  type StubResizeObserverHandle,
-  type TextMatcher,
-}
+export * from '@helmx/test-kit/dom'
 export const {
-  ensureHappyDom,
-  actEvent,
-  actClick,
-  actKey,
-  actType,
-  actChange,
-  flushAct,
-  flushMicrotasks,
-  flushMacrotask,
-  settle,
-  waitForCondition,
+  ensureHappyDom, mountDomRoot, withMountedRoot,
+  actEvent, actClick, actKey, actType, actChange,
+  flushAct, flushMicrotasks, flushMacrotask, settle, waitForCondition,
 } = harness
+export type MountedDomRoot = Awaited<ReturnType<typeof mountDomRoot>>
 
 /** 复位共享 happy-dom、Web 计时器回调与服务端时钟偏置（安全支持 `--test-isolation=none`）。 */
 export function resetHappyDom(): void {
@@ -95,46 +49,17 @@ export function resetHappyDom(): void {
   resetServerClock()
 }
 
-export interface MountedDomRoot {
-  host: HTMLDivElement
-  container: HTMLDivElement
-  readonly root: Root | undefined
-  rerender: (element: React.ReactElement) => Promise<void>
-  unmount: () => void
-}
-
-/** 创建挂载节点并用动态导入的 createRoot 渲染 React 元素，返回重渲染与同步清理句柄。 */
-export async function mountDomRoot(element: React.ReactElement): Promise<MountedDomRoot> {
-  const mounted = await harness.mountDomRoot(element)
-  return {
-    host: mounted.host,
-    container: mounted.container,
-    get root() {
-      return mounted.root
-    },
-    rerender: mounted.rerender,
-    unmount: () => {
-      void mounted.unmount()
-    },
-  }
-}
-
-/** 挂载元素、执行断言回调并在 `finally` 中自动卸载清理容器。 */
-export async function withMountedRoot<T>(
-  element: React.ReactElement,
-  fn: (mounted: MountedDomRoot) => T | Promise<T>,
-): Promise<T> {
-  const mounted = await mountDomRoot(element)
-  try {
-    return await fn(mounted)
-  } finally {
-    mounted.unmount()
-  }
-}
-
 /** 在 React act 作用域内调用 `root.render(element)`。 */
 export async function actRender(root: Root, element: React.ReactElement): Promise<void> {
   await harness.actRender(() => {
     root.render(element)
   })
+}
+
+export function stubScrollIntoView() {
+  const original = HTMLElement.prototype.scrollIntoView
+  const calls: HTMLElement[] = []
+  HTMLElement.prototype.scrollIntoView = function () { calls.push(this) }
+  onTestFinished(() => { HTMLElement.prototype.scrollIntoView = original })
+  return calls
 }

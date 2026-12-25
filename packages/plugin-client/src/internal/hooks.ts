@@ -67,12 +67,10 @@ export function useKeyedHostSubscription<P extends object, K, T>(
 
 export function useAsyncRequest() {
   const [loading, setLoading] = useState(false)
-  const genRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
 
   const abort = useCallback((): void => {
-    genRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
   }, [])
@@ -87,25 +85,21 @@ export function useAsyncRequest() {
 
   const start = useCallback(() => {
     abortRef.current?.abort()
-    const gen = ++genRef.current
     const controller = new AbortController()
     abortRef.current = controller
     if (mountedRef.current) setLoading(true)
     return {
-      gen,
       signal: controller.signal,
-      isCurrent: () => mountedRef.current && genRef.current === gen && !controller.signal.aborted,
+      isCurrent: () => mountedRef.current && abortRef.current === controller && !controller.signal.aborted,
+      finish: () => {
+        if (abortRef.current !== controller) return
+        abortRef.current = null
+        if (mountedRef.current) setLoading(false)
+      },
     }
   }, [])
 
-  const finish = useCallback((gen: number): void => {
-    if (genRef.current === gen) {
-      abortRef.current = null
-      if (mountedRef.current) setLoading(false)
-    }
-  }, [])
-
-  return { loading, start, finish, abort, setLoading, isAbort: isAbortError }
+  return { loading, start, abort, setLoading, isAbort: isAbortError }
 }
 
 export function useResolvedCopy<T extends object, TOverride = Partial<T>>(

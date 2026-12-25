@@ -4,16 +4,18 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginSummary, PluginUiContribution } from '@helmx/protocol'
+import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { conversationsApi } from '../src/lib/api.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { CommandPopover } from '../src/conversation/ComposerPopover.js'
-import { CompletionPopover } from '../src/conversation/ComposerPopover.js'
-import type { CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
+import type { ComposerProps } from '../src/conversation/Composer.js'
+import type { TestStoreOverrides } from './helpers/store.js'
+import { CommandPopover, CompletionPopover } from '../src/conversation/ComposerPopover.js'
+import { KeepAliveBoundary } from '@helmx/ui'
+import { useComposerCompletionSources, type CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
   buildCompletionActionCall,
@@ -34,9 +36,10 @@ import {
   typeComposerText,
   waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
-import { actClick, actKey, ensureHappyDom, flushAct, flushMacrotask, mountDomRoot, withMountedRoot } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { actClick, actKey, ensureHappyDom, flushAct, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
+import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
+import { withApiStubs } from './helpers/fetch-stub.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
 ensureHappyDom()
@@ -127,17 +130,6 @@ test('pure model: token detection, replacement, trigger/scope sorting, validatio
 const conv = (id: number, tags: string[] = []): ConversationSummary =>
   makeConversation(id, { title: `会话 ${id}`, profileId: 'coder', tags, cwd: '/w', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0 })
 
-type PrefillArg = { text: string; tick: number; onlyIfEmpty?: boolean; entryId?: number; references?: Array<{ provider: string; id: string; label: string; hint?: string; icon?: string; target?: string }> } | null
-
-interface LocalMountOptions {
-  plugins?: PluginSummary[]
-  ui?: PluginUiContribution[]
-  actions?: ActionManifest[]
-  artifacts?: ArtifactMetadata[]
-  docs?: Record<string, unknown>
-  invokePluginAction?: (pluginId: string, actionId: string, input: unknown, conversationId?: number) => Promise<unknown>
-}
-
 const artFixture = (id: string, name: string, mimeType: string, size: number): ArtifactMetadata => ({
   id, conversationId: 0, kind: 'upload', name, path: `artifacts/0/${name}`, mimeType, size, createdAt: 1,
 })
@@ -153,74 +145,57 @@ const manifest = (pluginId: string, id: string, idempotent = true): ActionManife
   pluginId, id, description: '', inputSchema: {}, outputSchema: {}, idempotent,
 })
 
-async function withComposerApp(
-  conversation: ConversationSummary,
-  opts: LocalMountOptions,
-  fn: (app: {
-    store: ReturnType<typeof makeTestStore>
-    readonly notices: ReturnType<ReturnType<typeof makeTestStore>['getNotices']>
-    actionCalls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }>
-    host: HTMLElement
-    type: (text: string) => Promise<void>
-    key: (k: string, init?: KeyboardEventInit) => Promise<KeyboardEvent>
-    ta: () => HTMLTextAreaElement
-    completionPopover: () => HTMLElement | null
-    completionItems: () => HTMLElement[]
-    rerenderPrefill: (p: PrefillArg) => Promise<void>
-  }) => Promise<void>,
-): Promise<void> {
-  const actionCalls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
-  const store = makeTestStore({
-    conversations: [conversation],
-    conversationArtifacts: { [conversation.id]: opts.artifacts ?? [] },
-    plugins: opts.plugins ?? [],
-    uiContributions: opts.ui ?? [],
-    pluginDocs: opts.docs ?? {},
-    actions: opts.actions ?? [],
-    primaryTarget: { kind: 'conversation', conversationId: conversation.id },
-  })
-  stubStoreActions(store, {
-    invokePluginAction: (opts.invokePluginAction ?? (async (pluginId, actionId, input, conversationId) => {
-      actionCalls.push({ pluginId, actionId, input, conversationId })
-      return { items: [] }
-    })) as ReturnType<typeof makeTestStore>['actions']['invokePluginAction'],
-  })
-
-  const renderEl = (p: PrefillArg) => e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: p }))
-  const mounted = await mountDomRoot(renderEl(null))
-  try {
-    await waitForComposerEditor(mounted.host)
-    const ta = () => {
-      const el = findVisibleComposerEditor(mounted.host)
-      if (!el) throw new Error('the composer editor must exist')
-      return el
-    }
-    await fn({
-      store,
-      get notices() { return store.getNotices() },
-      actionCalls,
-      host: mounted.host,
-      type: async (text) => { await typeComposerText(ta(), text); await flushAct(1) },
-      key: (k, init) => actKey(ta(), k, init),
-      ta,
-      completionPopover: () => mounted.host.querySelector('.composer-completion-popover'),
-      completionItems: () => [...mounted.host.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')],
-      rerenderPrefill: (p) => mounted.rerender(renderEl(p)),
-    })
-  } finally {
-    mounted.unmount()
+function completionControls(host: HTMLElement) {
+  const ta = () => {
+    const el = findVisibleComposerEditor(host)
+    if (!el) throw new Error('the composer editor must exist')
+    return el
+  }
+  return {
+    ta,
+    type: async (text: string) => { await typeComposerText(ta(), text); await flushAct(1) },
+    key: (k: string, init?: KeyboardEventInit) => actKey(ta(), k, init),
+    completionPopover: () => host.querySelector<HTMLElement>('.composer-completion-popover'),
+    completionItems: () => [...host.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')],
   }
 }
 
+async function withComposerApp(
+  conversation: ConversationSummary,
+  { artifacts, invokePluginAction, ...options }: TestStoreOverrides & {
+    artifacts?: ArtifactMetadata[]
+    invokePluginAction?: ReturnType<typeof makeTestStore>['actions']['invokePluginAction']
+  },
+  fn: (app: ReturnType<typeof completionControls> & {
+    host: HTMLElement
+    store: ReturnType<typeof makeTestStore>
+    rerenderPrefill: (p: ComposerProps['prefill']) => Promise<void>
+  }) => Promise<void>,
+) {
+  const store = makeTestStore({
+    conversations: [conversation], conversationArtifacts: { [conversation.id]: artifacts ?? [] },
+    primaryTarget: { kind: 'conversation', conversationId: conversation.id }, ...options,
+    actionOverrides: { invokePluginAction: invokePluginAction ?? (async () => ({ items: [] })) },
+  })
+  const render = (prefill: ComposerProps['prefill']) => e(Composer, { conversation, prefill })
+  await withStoreRoot(store, render(null), async ({ host, rerender }) => {
+    await waitForComposerEditor(host)
+    await fn({ host, store, ...completionControls(host), rerenderPrefill: p => rerender(render(p)) })
+  })
+}
+
+function withSubmissions(run: (submit: ReturnType<typeof submissionSpy>) => Promise<void>) {
+  const submit = submissionSpy()
+  return withApiStubs(conversationsApi, { submitInput: submit }, () => run(submit))
+}
+const submissionSpy = () => vi.fn<typeof conversationsApi.submitInput>().mockResolvedValue({ status: 'accepted', submissionId: 1 })
+
 test('interaction: @ doc source (no artifacts), Enter picks without sending, no-source regression, #/: scope, IME, mid-caret, prefill, slash', async () => {
-  const origSubmit = conversationsApi.submitInput
-  let submitCalls = 0
-  conversationsApi.submitInput = (async () => { submitCalls++; return { id: 1, text: '', role: 'user', createdAt: Date.now() } as never }) as never
-  try {
+  await withSubmissions(async submit => {
     // @ shows plugin doc-source only, never artifacts; Enter picks without sending; subsequent Enter sends
     await withComposerApp(conv(1), {
-      ui: [docCompleter('p1', '@', 'catalog')],
-      docs: { 'p1/catalog': { items: [{ id: 'memory', label: '@记忆库', insertText: '@记忆库 ' }] } },
+      uiContributions: [docCompleter('p1', '@', 'catalog')],
+      pluginDocs: { 'p1/catalog': { items: [{ id: 'memory', label: '@记忆库', insertText: '@记忆库 ' }] } },
       artifacts: [artFixture('art-1', '报告.pdf', 'application/pdf', 1024)],
     }, async (app) => {
       await app.type('请看 @')
@@ -232,7 +207,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       ev.stopPropagation = () => { stopped = true }
       await act(async () => { app.ta().dispatchEvent(ev) })
       await flushAct(1)
-      assert.deepEqual([ev.defaultPrevented, stopped, submitCalls], [true, true, 0])
+      assert.deepEqual([ev.defaultPrevented, stopped, submit.mock.calls.length], [true, true, 0])
       assert.equal(readComposerText(app.ta()), '请看 @记忆库 ')
       await act(async () => { appendComposerText(app.ta(), '!') })
       assert.equal(readComposerText(app.ta()), '请看 @记忆库 !')
@@ -242,7 +217,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       assert.ok(app.completionPopover() === null)
       await app.key('Enter')
       await flushAct(1)
-      assert.equal(submitCalls, 1)
+      assert.equal(submit.mock.calls.length, 1)
     })
 
     // No registered @ sources with artifacts: no popover, Enter submits normally
@@ -258,12 +233,12 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
 
     // # and : scope gating + IME guard + mid-caret replacement + slash popover + prefill.onlyIfEmpty
     await withComposerApp(conv(2, ['worker']), {
-      ui: [
+      uiContributions: [
         docCompleter('p1', '#', 'tags', { scope: { tags: ['worker'] } }),
         docCompleter('p2', ':', 'cmds', { scope: { tags: ['other'] } }),
         docCompleter('p3', '@', 'd'),
       ],
-      docs: {
+      pluginDocs: {
         'p1/tags': { items: [{ id: 'bug', label: '#缺陷', insertText: '#缺陷 ' }, { id: 'x', label: '#词语', insertText: '#词语 ' }] },
         'p2/cmds': { items: [{ id: 'run', label: ':运行', insertText: ':运行 ' }] },
         'p3/d': { items: [{ id: 'zh', label: '@中文', insertText: '@中文 ' }] },
@@ -311,23 +286,21 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       await app.type('正在编辑的草稿')
       await app.rerenderPrefill({ text: '引导词', tick: 1, onlyIfEmpty: true })
       assert.equal(readComposerText(app.ta()), '正在编辑的草稿')
-      assert.ok(app.notices.some((n) => String(n.title).includes('Handle the current draft before picking a starter')))
+      assert.ok(app.store.getNotices().some((n) => String(n.title).includes('Handle the current draft before picking a starter')))
       await app.type('')
       await app.rerenderPrefill({ text: '引导词', tick: 2, onlyIfEmpty: true })
       assert.equal(readComposerText(app.ta()), '引导词')
       await app.rerenderPrefill({ text: 'Edit and resend', tick: 3 })
       assert.equal(readComposerText(app.ta()), 'Edit and resend')
     })
-  } finally {
-    conversationsApi.submitInput = origSubmit
-  }
+  })
 })
 
 test('interaction: action source manifest check, late-response race, >50 cap cycling, multi-source category directory & cross-group drill-down', async () => {
   // Action source + non-idempotent manifest rejection
   const calls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
   await withComposerApp(conv(3), {
-    ui: [actionCompleter('p1', '@', 'search'), actionCompleter('p2', '#', 'mutate')],
+    uiContributions: [actionCompleter('p1', '@', 'search'), actionCompleter('p2', '#', 'mutate')],
     actions: [manifest('p1', 'search', true), manifest('p2', 'mutate', false)],
     invokePluginAction: async (pluginId, actionId, input, conversationId) => {
       calls.push({ pluginId, actionId, input, conversationId })
@@ -347,24 +320,24 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
   })
 
   // Late response after Escape never restores popover
-  let release: ((v: unknown) => void) | undefined
+  const late = deferred<unknown>()
   await withComposerApp(conv(4), {
-    ui: [actionCompleter('p1', '@', 'search')],
+    uiContributions: [actionCompleter('p1', '@', 'search')],
     actions: [manifest('p1', 'search')],
-    invokePluginAction: () => new Promise((r) => { release = r }),
+    invokePluginAction: () => late.promise,
   }, async (app) => {
     await app.type('@')
     await flushMacrotask(200)
     assert.ok(app.completionPopover() !== null)
     await app.key('Escape')
-    release?.({ items: [{ id: 'late', label: '@晚到', insertText: '@晚到 ' }] })
+    late.resolve({ items: [{ id: 'late', label: '@晚到', insertText: '@晚到 ' }] })
     await flushMacrotask(30)
     assert.ok(app.completionPopover() === null && readComposerText(app.ta()) === '@')
   })
 
   // >50 cap cycling
   const items60 = Array.from({ length: 60 }, (_, i) => ({ id: `i${i}`, label: `@候选${i}`, insertText: `@候选${i} ` }))
-  await withComposerApp(conv(5), { ui: [docCompleter('p1', '@', 'big')], docs: { 'p1/big': { items: items60 } } }, async (app) => {
+  await withComposerApp(conv(5), { uiContributions: [docCompleter('p1', '@', 'big')], pluginDocs: { 'p1/big': { items: items60 } } }, async (app) => {
     await app.type('@')
     assert.equal(app.completionItems().length, COMPLETION_VISIBLE_LIMIT)
     assert.match(app.completionPopover()!.textContent!, /showing the first 50/)
@@ -397,7 +370,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
   // Multi-source @ category directory -> lock -> Backspace unlock -> query pick
   const catCalls: Array<{ pluginId: string; actionId: string; query: string }> = []
   await withComposerApp(conv(11), {
-    ui: [
+    uiContributions: [
       actionCompleter('p-roles', '@', 'list_roles', { id: 'roles', label: { en: 'Role Mentions', 'zh-CN': '点名角色' }, icon: 'bot', priority: 100 }),
       actionCompleter('p-notes', '@', 'list_notes', { id: 'notes', label: { en: 'Notes', 'zh-CN': '笔记库' }, icon: 'book-open', priority: 80 }),
       actionCompleter('p-files', '@', 'list_files', { id: 'files', label: { en: 'Workspace Files', 'zh-CN': '工作区文件' }, icon: 'file-code', priority: 60 }),
@@ -416,10 +389,11 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     assert.deepEqual(app.completionItems().map((el) => el.getAttribute('data-completion-category')), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
     assert.ok(app.completionItems()[0]!.querySelector('svg') !== null)
 
-    await app.key('ArrowDown')
-    await app.key('ArrowDown')
-    await app.key('Enter')
-    await flushMacrotask(220)
+    const openFiles = async () => {
+      for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await app.key(key)
+      await flushMacrotask(220)
+    }
+    await openFiles()
     assert.deepEqual(catCalls, [{ pluginId: 'p-files', actionId: 'list_files', query: '' }])
     assert.match(app.completionPopover()!.querySelector('.composer-completion-locked-title')?.textContent ?? '', /Workspace Files/)
     assert.equal(app.completionItems().length, 20)
@@ -430,10 +404,7 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     assert.deepEqual(app.completionItems().map((el) => el.getAttribute('data-completion-category')), ['p-roles/roles', 'p-notes/notes', 'p-files/files'])
     assert.equal((await app.key('Backspace')).defaultPrevented, false)
 
-    await app.key('ArrowDown')
-    await app.key('ArrowDown')
-    await app.key('Enter')
-    await flushMacrotask(220)
+    await openFiles()
     await app.type('@file')
     await flushMacrotask(220)
     assert.equal((await app.key('Backspace')).defaultPrevented, false)
@@ -445,12 +416,12 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
   // Cross-group search capping, View all drill-down, Back to All, category-name jump
   const makeItems = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => ({ id: `${prefix}-${i}`, label: `common-${prefix}-${i}`, insertText: `@common-${prefix}-${i} `, icon: 'file-code' }))
   await withComposerApp(conv(13), {
-    ui: [
+    uiContributions: [
       docCompleter('p-notes', '@', 'notes', { id: 'notes', label: { en: 'Notes', 'zh-CN': '笔记库' }, icon: 'book-open', priority: 80 }),
       docCompleter('p-files', '@', 'files', { id: 'files', label: { en: 'Workspace Files', 'zh-CN': '工作区文件' }, icon: 'file-code', priority: 60 }),
       docCompleter('p-convs', '@', 'convs', { id: 'convs', label: { en: 'Conversations', 'zh-CN': '引用会话' }, icon: 'message-square', priority: 40 }),
     ],
-    docs: { 'p-notes/notes': { items: makeItems('note', 18) }, 'p-files/files': { items: makeItems('file', 12) }, 'p-convs/convs': { items: makeItems('conv', 2) } },
+    pluginDocs: { 'p-notes/notes': { items: makeItems('note', 18) }, 'p-files/files': { items: makeItems('file', 12) }, 'p-convs/convs': { items: makeItems('conv', 2) } },
   }, async (app) => {
     await app.type('@common')
     assert.deepEqual([...app.completionPopover()!.querySelectorAll('.composer-completion-group-title')].map((el) => el.textContent?.trim()), ['Notes', 'Workspace Files', 'Conversations'])
@@ -481,19 +452,13 @@ test('interaction: workflow candidates insert two structured references and pres
   const refs = ['deploy', 'audit'].map((name) => ({
     provider: pluginId, id: name, label: name, icon: 'workflow', target: `screen:${pluginId}/library?wf=${name}`,
   }))
-  const submitted: unknown[] = []
-  const origSubmit = conversationsApi.submitInput
-  conversationsApi.submitInput = (async (_id: number, body: unknown) => {
-    submitted.push(body)
-    return { status: 'accepted', submissionId: 1 }
-  }) as typeof origSubmit
-  try {
+  await withSubmissions(async submit => {
     await withComposerApp(conv(18), {
-      ui: [
+      uiContributions: [
         actionCompleter(pluginId, '@', 'complete_workflows', { label: 'Workflows' }),
         docCompleter('other', '@', 'catalog'),
       ],
-      docs: { 'other/catalog': { items: [] } },
+      pluginDocs: { 'other/catalog': { items: [] } },
       actions: [{ ...manifest(pluginId, 'complete_workflows'), inputSchema: { type: 'object', properties: { query: { type: 'string' } }, additionalProperties: false } }],
       invokePluginAction: async (_plugin, _action, input) => {
         assert.deepEqual(Object.keys(input as object), ['query'])
@@ -517,7 +482,7 @@ test('interaction: workflow candidates insert two structured references and pres
       await app.key('Enter')
       assert.equal(readComposerText(app.ta()), 'Compare with')
       assert.equal(app.ta().selectionStart, 'Compare '.length)
-      assert.deepEqual(submitted, [])
+      assert.equal(submit.mock.calls.length, 0)
 
       await app.type('Compare with @audit')
       await flushMacrotask(220)
@@ -526,35 +491,24 @@ test('interaction: workflow candidates insert two structured references and pres
       assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 2)
       await app.key('Enter')
       await flushAct(1)
-      assert.equal(submitted.length, 1)
-      const [body] = submitted as Array<{ text: string; references: unknown[] }>
-      assert.deepEqual([body!.text, body!.references], ['Compare with', refs])
+      assert.equal(submit.mock.calls.length, 1)
+      const [, body] = submit.mock.calls[0]!
+      assert.deepEqual([body.text, body.references], ['Compare with', refs])
     })
-  } finally {
-    conversationsApi.submitInput = origSubmit
-  }
+  })
 })
 
 test('interaction: @ references capsules (dedupe, preview, empty-body submit, error restore, prefill/withdraw restore)', async () => {
   const wsRef = { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts', hint: 'src/app.ts', icon: 'file-code' }
   const pluginRef = { provider: 'plugin:docs', id: 'guides/intro.md', label: 'Intro Guide', hint: 'Docs · guides/intro.md', icon: 'book-open', target: 'screen:plugin:docs/view?path=guides%2Fintro.md' }
-  const origSubmit = conversationsApi.submitInput
-  const submittedBodies: Array<{ text: string; references?: unknown[] }> = []
-  let failNext = false
-  conversationsApi.submitInput = (async (_id: number, body: { text: string; references?: unknown[] }) => {
-    submittedBodies.push(body)
-    if (failNext) { failNext = false; throw new Error('network_boom') }
-    return { status: 'accepted', submissionId: 1 } as never
-  }) as never
-
-  try {
+  await withSubmissions(async submit => {
     await withComposerApp(conv(12), {
       plugins: [makePlugin({ id: 'plugin:docs' })],
-      ui: [
+      uiContributions: [
         docCompleter('p-refs', '@', 'refs', { id: 'refs', label: 'References', priority: 90 }),
         { pluginId: 'plugin:docs', surface: 'screen', spec: { id: 'view', label: 'Docs', client: { module: 'index.tsx', export: 'View' } } },
       ],
-      docs: {
+      pluginDocs: {
         'p-refs/refs': {
           items: [
             { id: 'app', label: 'app.ts', insertText: '', hint: 'src/app.ts', icon: 'file-code', reference: wsRef },
@@ -570,21 +524,20 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
         openTarget: ((target: unknown, opts?: unknown) => { openTargetCalls.push({ target, opts }) }) as typeof app.store.actions.openTarget,
       })
 
-      await app.type('检查 @app')
-      await app.key('Enter')
-      await flushAct(1)
+      const pick = async (text: string) => {
+        await app.type(text)
+        await app.key('Enter')
+        await flushAct(1)
+      }
+      await pick('检查 @app')
       assert.equal(readComposerText(app.ta()), '检查 ')
       let chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
       assert.deepEqual([chips.length, chips[0]?.querySelector('.composer-file-ref-label')?.textContent, chips[0]?.getAttribute('title')], [1, 'app.ts', 'app.ts — src/app.ts'])
 
-      await app.type('检查 @app')
-      await app.key('Enter')
-      await flushAct(1)
+      await pick('检查 @app')
       assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 1)
 
-      await app.type('@intro')
-      await app.key('Enter')
-      await flushAct(1)
+      await pick('@intro')
       assert.equal(readComposerText(app.ta()), ' ')
       chips = [...app.host.querySelectorAll('.composer-attachments .composer-file-ref-chip')]
       assert.equal(chips.length, 2)
@@ -597,16 +550,16 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       await actClick(chips[1]!.querySelector<HTMLButtonElement>('button.composer-file-ref-preview'))
       assert.deepEqual(openTargetCalls[0], { target: 'screen:plugin:docs/view?path=guides%2Fintro.md', opts: { split: true } })
 
-      failNext = true
+      submit.mockRejectedValueOnce(new Error('network_boom'))
       const sendBtn = app.host.querySelector<HTMLButtonElement>('button.btn-send')!
       assert.equal(sendBtn.disabled, false)
       await actClick(sendBtn)
       await flushAct(1)
-      assert.deepEqual([submittedBodies.length, submittedBodies[0]?.text, submittedBodies[0]?.references, app.host.querySelectorAll('.composer-file-ref-chip').length], [1, '', [wsRef, pluginRef], 2])
+      assert.deepEqual([submit.mock.calls.length, submit.mock.calls[0]?.[1].text, submit.mock.calls[0]?.[1].references, app.host.querySelectorAll('.composer-file-ref-chip').length], [1, '', [wsRef, pluginRef], 2])
 
       await actClick(sendBtn)
       await flushAct(1)
-      assert.deepEqual([submittedBodies.length, app.host.querySelectorAll('.composer-file-ref-chip').length], [2, 0])
+      assert.deepEqual([submit.mock.calls.length, app.host.querySelectorAll('.composer-file-ref-chip').length], [2, 0])
 
       await app.rerenderPrefill({ text: '编辑正文', entryId: 55, references: [wsRef], tick: 1 })
       assert.equal(readComposerText(app.ta()), '编辑正文')
@@ -614,26 +567,18 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       await actClick(app.host.querySelector<HTMLButtonElement>('.composer-edit-cancel'))
       assert.equal(app.host.querySelectorAll('.composer-file-ref-chip').length, 0)
 
-      const origWithdraw = conversationsApi.withdraw
-      const origGetLive = app.store.getConversationLive
-      conversationsApi.withdraw = (async () => ({ status: 'withdrawn' as const })) as typeof conversationsApi.withdraw
-      app.store.getConversationLive = ((id: number) =>
-        id === 12
-          ? { queuedInputs: [{ id: 'q-1', submissionId: 31, text: '排队消息', origin: 'human' as const, mode: 'followUp' as const, createdAt: 2000, references: [pluginRef] }], tools: [] }
-          : origGetLive(id)) as typeof app.store.getConversationLive
-      try {
-        await app.key('ArrowUp')
-        await flushAct(1)
-        assert.equal(readComposerText(app.ta()), '排队消息')
-        assert.equal(app.host.querySelector('.composer-file-ref-chip .composer-file-ref-label')?.textContent, 'Intro Guide')
-      } finally {
-        conversationsApi.withdraw = origWithdraw
-        app.store.getConversationLive = origGetLive
-      }
+      conversationsApi.withdraw = async () => ({ status: 'withdrawn', input: { text: '排队消息' } })
+      act(() => app.store.updateLive(live => ({ ...live, conversationLives: {
+        12: { conversationId: 12, updatedAt: 2000, text: '', tools: [], queuedInputs: [
+          { id: 'q-1', submissionId: 31, text: '排队消息', origin: 'human', mode: 'followUp', createdAt: 2000, references: [pluginRef] },
+        ] },
+      } })))
+      await app.key('ArrowUp')
+      await flushAct(1)
+      assert.equal(readComposerText(app.ta()), '排队消息')
+      assert.equal(app.host.querySelector('.composer-file-ref-chip .composer-file-ref-label')?.textContent, 'Intro Guide')
     })
-  } finally {
-    conversationsApi.submitInput = origSubmit
-  }
+  })
 })
 
 test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anchor guard, Tab/modifier pass-through & combobox ARIA', async () => {
@@ -757,8 +702,8 @@ test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anch
 
   // Tab confirmation, modifier-key pass-through & combobox ARIA on Composer textarea
   await withComposerApp(conv(2), {
-    ui: [docCompleter('p1', '@', 'catalog')],
-    docs: { 'p1/catalog': { items: [{ id: 'alpha', label: '@alpha', insertText: '@alpha ' }, { id: 'beta', label: '@beta', insertText: '@beta ' }] } },
+    uiContributions: [docCompleter('p1', '@', 'catalog')],
+    pluginDocs: { 'p1/catalog': { items: [{ id: 'alpha', label: '@alpha', insertText: '@alpha ' }, { id: 'beta', label: '@beta', insertText: '@beta ' }] } },
   }, async (app) => {
     const ta = app.ta()
     assert.deepEqual([ta.getAttribute('role'), ta.getAttribute('aria-expanded')], [null, null])
@@ -787,4 +732,44 @@ test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anch
     assert.equal((await app.key('Enter', { shiftKey: true })).defaultPrevented, false)
     assert.equal(ta.getAttribute('aria-activedescendant'), slashOpts[0]!.id)
   })
+})
+
+test('sessionDoc completion keeps diagnostics and subscriptions scoped across Activity hides and conversation changes', async () => {
+  const store = makeTestStore()
+  const { composerCompleters } = groupUiContributions([docCompleter('notes', '@', 'files', {
+    source: { kind: 'sessionDoc', name: 'files', itemsField: 'items' },
+  })])
+  const retained: number[] = []
+  const released: number[] = []
+  const ready = { connected: true, deleted: false, hasValue: true, value: { items: [{ id: 'a', label: 'Alpha', insertText: 'a' }] } }
+  const failed = { ...ready, error: 'unavailable' }
+  stubStoreActions(store, {
+    getSessionDocState: key => key.conversationId === 1 ? ready : failed,
+    subscribeSessionDoc: () => () => {},
+    retainSessionDoc: ({ conversationId }) => {
+      retained.push(conversationId)
+      return () => { released.push(conversationId) }
+    },
+  })
+  function Probe({ id }: { id: number }) {
+    const { items, errors } = useComposerCompletionSources({
+      token: detectCompletionToken('@a'), completers: composerCompleters, conversation: conv(id),
+    })
+    return e('span', null, errors[0] ? `${errors[0].source} ${errors[0].message}` : items[0]?.item.label)
+  }
+  const tree = (active: boolean, id: number) => e(HostStoreProviders, { value: store },
+    e(KeepAliveBoundary, { active, children: e(Probe, { id }) }))
+  await withMountedRoot(tree(true, 1), async ({ host, rerender }) => {
+    assert.equal(host.textContent, 'Alpha')
+    await rerender(tree(false, 1))
+    await rerender(tree(true, 1))
+    assert.deepEqual(retained, [1])
+    assert.deepEqual(released, [])
+    await rerender(tree(true, 2))
+    assert.equal(host.textContent, 'notes/files unavailable')
+    assert.deepEqual(retained, [1, 2])
+    assert.deepEqual(released, [1])
+    await rerender(tree(false, 2))
+  })
+  assert.deepEqual(released, [1, 2])
 })

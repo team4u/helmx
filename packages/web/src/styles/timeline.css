@@ -236,7 +236,6 @@
 .msg-time-meta { font-size: 11px; line-height: 1.35; color: var(--fg-muted); transition: color var(--dur-fast) ease; font-variant-numeric: tabular-nums; cursor: default; user-select: none; display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .msg-human-row:focus-within .msg-time-meta, .msg-ai-block:focus-within .msg-time-meta { color: var(--fg-secondary); }
 @media (hover: hover) { .msg-human-row:hover .msg-time-meta, .msg-ai-block:hover .msg-time-meta { color: var(--fg-secondary); } }
-.msg-time-sep { color: var(--fg-subtle); }
 .msg-meta-trigger { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; min-width: 0; padding: 2px 4px; margin: -2px -4px; border: none; border-radius: var(--radius-xs); background: transparent; cursor: pointer; text-align: left; }
 @media (hover: hover) { .msg-meta-trigger:hover { background: var(--bg-hover); } }
 .msg-meta-trigger:focus-visible { outline: none; background: var(--bg-hover); box-shadow: 0 0 0 1px var(--border-focus); }

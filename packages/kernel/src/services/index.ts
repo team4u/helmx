@@ -6,35 +6,10 @@
  * templates, skills, model gateways, credentials), the single-user account and node credentials live in
  * `@helmx/platform` and reach the kernel through its consumer-side platform ports (`platform-ports.ts`).
  */
-export {
-  resolveDataDir,
-  ensureDataDir,
-} from './paths.js'
-
-export {
-  SecretStash,
-  REDACTED_MARKER,
-} from './secret-stash.js'
-
-export {
-  AssetWatcher,
-} from './watcher.js'
-
-export {
-  BINARY_MIME,
-  isTextMime,
-  detectMimeByExtension,
-  detectWorkspaceFileMime,
-} from './file-mime.js'
-
-export {
-  ArtifactService,
-  InMemoryArtifactRepository,
-  MAX_ARTIFACT_BYTES,
-  formatArtifactSpillMarker,
-  sanitizeUploadFilename,
-  type ArtifactKind,
-  type ArtifactMetadata,
-} from './artifacts.js'
+export * from './paths.js'
+export * from './secret-stash.js'
+export { AssetWatcher } from './watcher.js'
+export * from './file-mime.js'
+export * from './artifacts.js'
 // Binary artifact reads go through ArtifactService.readBuffer (used by the HTTP layer to transfer raw bytes),
 // sharing the same source and validation as readContent (resolveStoredPath prevents arbitrary reads via forged metadata).

@@ -3,7 +3,7 @@ import { useCallback, useMemo } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState, useModelDisplay } from '@helmx/ui'
 import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
-import { notify, useCenterFilters } from '../centers/center-hooks.js'
+import { notify, centerTabs, useCenterFilters } from '../centers/center-hooks.js'
 import { formatTemplateModelBadge, templateActionIcon } from '../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../conversation/template-slots-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -12,7 +12,6 @@ import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } from '../lib/store-context.js'
 import type { ProfilesCenterTab } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
-import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDialog } from './ProfileDetailDialog.js'
@@ -20,8 +19,7 @@ import { TemplateDetailDialog } from './TemplateDetailDialog.js'
 import { buildProfileCategoryCounts, filterProfiles, type Profile, type ProfileCategoryTab } from './profile-center-model.js'
 import { filterTemplates, templatesAtLimit } from './template-form-model.js'
 
-const PROFILE_TABS: ReadonlyArray<ProfileCategoryTab> = ['all', 'system', 'custom']
-const parseProfileCategoryTab = createCategoryTabParser(PROFILE_TABS)
+const PROFILE_TABS = centerTabs<ProfileCategoryTab>(['all', 'system', 'custom'])
 
 export interface ProfileCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
@@ -49,7 +47,7 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
   const getCategoryLabel = useCallback((k: ProfileCategoryTab) => t(k === 'all' ? 'common.all' : k === 'system' ? 'common.builtIn' : 'profiles.tab.custom'), [t])
   const filters = useCenterFilters({
     isSplit, queryKey: 'profiles-query', tabKey: 'profiles-category-tab', defaultTab: 'all',
-    tabs: PROFILE_TABS, parseTab: parseProfileCategoryTab, counts: categoryCounts, getLabel: getCategoryLabel,
+    ...PROFILE_TABS, counts: categoryCounts, getLabel: getCategoryLabel,
   })
   const [templateQuery, setTemplateQuery] = usePersistedState<string>('profiles-template-query', '', {
     tier: 'session', scopeKey: isSplit ? 'split' : 'primary', parse: parseSearchQuery,
@@ -121,18 +119,14 @@ export function ProfileCenter({ isSplit = false, inlineDialog = false }: Profile
       actions={isTemplatesTab
         ? <ToolbarAction variant="primary" icon="plus" disabled={templatesAtLimit(templates)} onClick={templateNav.openCreate} label={t('profiles.templates.newTemplate')} />
         : <ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} label={t('profiles.center.newProfile')} />}
-      searchValue={isTemplatesTab ? templateQuery : filters.query}
-      onSearchChange={isTemplatesTab ? setTemplateQuery : filters.setQuery}
+      {...(isTemplatesTab ? { searchValue: templateQuery, onSearchChange: setTemplateQuery } : filters.resourceProps)}
       searchPlaceholder={t(isTemplatesTab ? 'profiles.templates.searchPlaceholder' : 'profiles.center.searchPlaceholder')}
       searchAriaLabel={t(isTemplatesTab ? 'profiles.templates.searchLabel' : 'profiles.center.searchLabel')}
       clearSearchLabel={t('common.clearSearch')}
-      activeCategory={isTemplatesTab ? undefined : filters.activeTab}
-      onCategoryChange={isTemplatesTab ? undefined : filters.setActiveTab}
-      categories={isTemplatesTab ? undefined : filters.pills}
       customBody={templatesBody} items={filteredProfiles} getItemKey={(p) => p.id}
       renderItem={(p) => <ProfileCard profile={p} selected={nav.selectedId === p.id} defaultModelInfo={effectiveDefaultModelInfo} onSelect={() => nav.select(p.id)} />}
       emptyTitle={t('profiles.center.emptyTitle')} emptyHint={t('profiles.center.emptyHint')}
-      canResetFilters={filters.canReset} resetFiltersLabel={t('common.resetFilters')} onResetFilters={filters.reset}
+      resetFiltersLabel={t('common.resetFilters')}
       overlays={
         <>
           <ProfileDetailDialog

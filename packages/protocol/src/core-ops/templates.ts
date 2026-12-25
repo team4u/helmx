@@ -18,21 +18,20 @@ export const TEMPLATE_CORE_OPERATIONS = [
     description: 'List all saved global prompt templates',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
-    cli: { command: ['templates', 'list'] },
     action: { idempotent: true },
   }),
   defineCoreOp('templates.save', {
     description: 'Create or replace a global reusable prompt template (supports interactive {{slot}} controls and optional model override)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.templateSave, TEMPLATE_ID_SCHEMA),
     http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.templateSave, methodNotAllowed: true },
-    cli: { command: ['templates', 'save'], description: 'Create or replace a global prompt template (PUT /api/templates/:id)', positional: reqPos('id'), flagAliases: { thinkingLevel: 'thinking' } },
+    cli: { description: 'Create or replace a global prompt template (PUT /api/templates/:id)', positional: reqPos('id'), flagAliases: { thinkingLevel: 'thinking' } },
   }),
   defineCoreOp('templates.delete', {
     description: 'Delete a saved global prompt template by ID',
     inputSchema: s.object({ id: TEMPLATE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { id: 'id' }, methodNotAllowed: true },
-    cli: { command: ['templates', 'delete'], positional: reqPos('id') },
+    cli: { positional: reqPos('id') },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

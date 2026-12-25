@@ -12,7 +12,7 @@ import {
 } from '@helmx/protocol'
 import { readFileBounded } from '@helmx/env-io'
 import { checkJsonBudget, encodeBoundedJson, MAX_RUN_NODES_BYTES, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
-import { assertBoundarySafe, redactPlainValue } from '../dsl/index.js'
+import { assertBoundarySafe, redactPlainValue, type WorkflowNodeScriptCallRequest } from '../dsl/index.js'
 import { compactObj } from './run-repository.js'
 import type { WorkflowServiceHost } from './types.js'
 
@@ -22,17 +22,10 @@ const MAX_RESULT_JSON_BYTES = MAX_WORKER_MESSAGE_BYTES
 const MAX_SCRIPT_OUTPUT_BYTES = MAX_RUN_NODES_BYTES
 const STREAM_THROTTLE_MS = 250
 
-export interface RunNodeScriptInput {
-  name: string
-  script: string
-  args: unknown
+export interface RunNodeScriptInput extends WorkflowNodeScriptCallRequest {
   nodeId: string
-  cwd?: string
-  timeoutMs?: number
-  signal?: AbortSignal
   host: WorkflowServiceHost
   redact: (text: string) => string
-  onOutput?: (snapshot: string) => void
 }
 
 export interface RunNodeScriptOutput {

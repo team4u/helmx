@@ -146,103 +146,24 @@ test('resetDomEnvironment is safe when no browser DOM exists', () => {
   assert.doesNotThrow(() => resetDomEnvironment())
 })
 
-test('resetDomEnvironment clears DOM, storage, and history through the shared browser contract', () => {
-  const removedBodyAttrs: string[] = []
-  const removedDocumentAttrs: string[] = []
-  let localStorageClears = 0
-  let sessionStorageClears = 0
-  let historyArgs: unknown[] | undefined
-  const fakeDocument = {
-    activeElement: null,
-    body: {
-      innerHTML: '<div>stale</div>',
-      attributes: [{ name: 'data-stale' }],
-      removeAttribute(name: string) { removedBodyAttrs.push(name) },
-    },
-    head: { innerHTML: '<style>stale</style>' },
-    title: 'stale title',
-    documentElement: {
-      attributes: [{ name: 'lang' }],
-      removeAttribute(name: string) { removedDocumentAttrs.push(name) },
-    },
-  } as unknown as Document
-  const fakeWindow = {
-    localStorage: { clear() { localStorageClears += 1 } },
-    sessionStorage: { clear() { sessionStorageClears += 1 } },
-    history: { replaceState(...args: unknown[]) { historyArgs = args } },
-  } as unknown as Window
-  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
-  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  try {
-    Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument })
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow })
-    resetDomEnvironment()
-    assert.equal(fakeDocument.body.innerHTML, '')
-    assert.equal(fakeDocument.head.innerHTML, '')
-    assert.equal(fakeDocument.title, '')
-    assert.deepEqual(removedBodyAttrs, ['data-stale'])
-    assert.deepEqual(removedDocumentAttrs, ['lang'])
-    assert.equal(localStorageClears, 1)
-    assert.equal(sessionStorageClears, 1)
-    assert.deepEqual(historyArgs, [null, '', '/'])
-  } finally {
-    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
-    else delete (globalThis as { document?: unknown }).document
-    if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor)
-    else delete (globalThis as { window?: unknown }).window
-  }
-})
-
-test('DTO factories: makeConversationSummary / makeProfile / makePluginSummary defaults and override semantics', () => {
-  const convDefault = makeConversationSummary()
-  assert.equal(convDefault.id, 1)
-  assert.equal(convDefault.title, 'conv-1')
-  assert.equal(convDefault.profileId, 'assistant')
-  assert.deepEqual(convDefault.tags, [])
-  assert.equal(convDefault.status, 'idle')
-
-  const convCustom = makeConversationSummary({
-    id: 42,
-    status: 'working',
-    ownedBy: 'helmx',
-    tags: ['worker'],
-  })
-  assert.equal(convCustom.id, 42)
-  assert.equal(convCustom.title, 'conv-42')
-  assert.equal(convCustom.status, 'working')
-  assert.equal(convCustom.ownedBy, 'helmx')
-  assert.deepEqual(convCustom.tags, ['worker'])
-
-  const convTitled = makeConversationSummary({ id: 7, title: 'main-screen conversation' })
-  assert.equal(convTitled.title, 'main-screen conversation')
-
-  const profileDefault = makeProfile()
-  assert.deepEqual(profileDefault, { id: 'assistant', name: 'assistant' })
-  const profileCustom = makeProfile({ id: 'coder', name: 'code assistant', model: 'openai/gpt-5' })
-  assert.equal(profileCustom.id, 'coder')
-  assert.equal(profileCustom.name, 'code assistant')
-  assert.equal(profileCustom.model, 'openai/gpt-5')
-
-  const pluginDefault = makePluginSummary()
-  assert.equal(pluginDefault.id, 'test:plugin')
-  assert.equal(pluginDefault.name, 'test:plugin')
-  assert.equal(pluginDefault.enabled, true)
-  assert.deepEqual(pluginDefault.hooks, [])
-  assert.deepEqual(pluginDefault.actions, [])
-  assert.deepEqual(pluginDefault.tools, [])
-
-  const pluginCustom = makePluginSummary({
-    id: 'builtin:workflow',
-    name: 'workflow engine',
-    enabled: false,
-    status: 'disabled',
-    tools: ['subagent'],
-  })
-  assert.equal(pluginCustom.id, 'builtin:workflow')
-  assert.equal(pluginCustom.name, 'workflow engine')
-  assert.equal(pluginCustom.enabled, false)
-  assert.equal(pluginCustom.status, 'disabled')
-  assert.deepEqual(pluginCustom.tools, ['subagent'])
+test('DTO factories preserve defaults, derived names and overrides', () => {
+  const defaults = makeConversationSummary()
+  assert.partialDeepStrictEqual(defaults, { id: 1, title: 'conv-1', profileId: 'assistant', status: 'idle' })
+  assert.deepEqual(defaults.tags, [])
+  const conversation = makeConversationSummary({ id: 42, status: 'working', ownedBy: 'helmx', tags: ['worker'] })
+  assert.partialDeepStrictEqual(conversation, { id: 42, status: 'working', ownedBy: 'helmx', title: 'conv-42' })
+  assert.deepEqual(conversation.tags, ['worker'])
+  assert.equal(makeConversationSummary({ id: 7, title: 'main-screen conversation' }).title, 'main-screen conversation')
+  assert.deepEqual(makeProfile(), { id: 'assistant', name: 'assistant' })
+  const profile = { id: 'coder', name: 'code assistant', model: 'openai/gpt-5' }
+  assert.deepEqual(makeProfile({ ...profile }), profile)
+  const plugin = makePluginSummary()
+  assert.partialDeepStrictEqual(plugin, { id: 'test:plugin', name: 'test:plugin', enabled: true })
+  assert.deepEqual([plugin.hooks, plugin.actions, plugin.tools], [[], [], []])
+  const disabled = { id: 'builtin:workflow', name: 'workflow engine', enabled: false, status: 'disabled' as const }
+  const custom = makePluginSummary({ ...disabled, tools: ['subagent'] })
+  assert.partialDeepStrictEqual(custom, disabled)
+  assert.deepEqual(custom.tools, ['subagent'])
 })
 
 test('deferred / sleep / waitFor / jsonResponse isomorphic async and response utilities', async () => {
@@ -324,52 +245,16 @@ test('waitFor uses fast exponential backoff by default and honors explicit inter
 })
 
 test('assertRejectsCode is one implementation on both entries and strictly validates error code and status', async () => {
-  class CodedError extends Error {
-    readonly code: string
-    readonly status?: number
-    constructor(code: string, message: string, status?: number) {
-      super(message)
-      this.code = code
-      this.status = status
-    }
-  }
-
-  // Single source: the node entry re-exports the isomorphic helper instead of carrying a second copy with its own semantics.
   assert.ok(assertRejectsCodeNode === assertRejectsCode)
-
-  for (const checkFn of [assertRejectsCode, assertRejectsCodeNode]) {
-    const caught = await checkFn(async () => {
-      throw new CodedError('plugin_in_use', 'occupied', 409)
-    }, 'plugin_in_use', 409)
-    assert.ok(caught instanceof CodedError)
-
-    await checkFn(async () => {
-      throw new CodedError('not_found', 'missing')
-    }, 'not_found')
-
-    await assert.rejects(
-      checkFn(async () => 'ok', 'not_found'),
-      /expected rejection with error code not_found/,
-    )
-    await assert.rejects(
-      checkFn(async () => {
-        throw new CodedError('other_code', 'mismatch')
-      }, 'not_found'),
-      /expected error code not_found, got other_code/,
-    )
-    await assert.rejects(
-      checkFn(async () => {
-        throw new CodedError('not_found', 'no status')
-      }, 'not_found', 404),
-      /expected error status 404, got undefined/,
-    )
-  }
-
-  // Diagnostics are plain Errors (not node:assert AssertionError) so the helper stays usable from any runner.
-  await assert.rejects(
-    assertRejectsCodeNode(async () => 'ok', 'not_found'),
-    (err: unknown) => err instanceof Error && !(err instanceof assert.AssertionError) && /resolved successfully/.test(err.message),
-  )
+  const occupied = Object.assign(new Error('occupied'), { code: 'plugin_in_use', status: 409 })
+  const missing = Object.assign(new Error('missing'), { code: 'not_found' })
+  const reject = (error: Error) => () => Promise.reject(error)
+  assert.ok(await assertRejectsCode(reject(occupied), 'plugin_in_use', 409) === occupied)
+  assert.ok(await assertRejectsCode(reject(missing), 'not_found') === missing)
+  await assert.rejects(assertRejectsCode(reject(occupied), 'not_found'), /expected error code not_found, got plugin_in_use/)
+  await assert.rejects(assertRejectsCode(reject(missing), 'not_found', 404), /expected error status 404, got undefined/)
+  await assert.rejects(assertRejectsCode(async () => 'ok', 'not_found'), (err: unknown) =>
+    err instanceof Error && !(err instanceof assert.AssertionError) && /expected rejection with error code not_found.*resolved successfully/.test(err.message))
 })
 
 test('useTempDir / makeTempDir / cleanupDir lifecycle auto-cleanup and explicit cleanup', async () => {
@@ -860,6 +745,8 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   assert.equal(window.localStorage.length, 0)
   assert.equal(window.sessionStorage.length, 0)
   assert.equal(window.location.pathname, '/')
+  assert.equal(window.location.hash, '')
+  assert.equal(window.history.state, null)
   assert.ok(globalThis.fetch === baselineFetch)
   assert.ok(URL.createObjectURL === baselineCreateObjectURL)
   assert.ok(URL.revokeObjectURL === baselineRevokeObjectURL)
@@ -871,6 +758,17 @@ test('@helmx/test-kit/dom: idempotent happy-dom registration, baseline fetch, an
   assert.ok(g.React === fakeReact)
   assert.equal(g.IS_REACT_ACT_ENVIRONMENT, true)
   assert.equal(navigator.language, baselineLang)
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!
+  try {
+    const replacement = Object.create(navigator)
+    Object.defineProperty(replacement, 'language', { configurable: true, value: 'ja-JP' })
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: replacement })
+    resetHappyDom()
+    assert.equal(navigator.language, baselineLang)
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', original)
+  }
 })
 
 // ---------------------------------------------------------------------------

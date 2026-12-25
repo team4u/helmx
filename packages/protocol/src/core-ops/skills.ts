@@ -57,7 +57,6 @@ export const SKILL_KITS_RECORD_OPERATION = defineCoreOp('skills.kits_record', {
   outputSchema: s.object({ ok: s.boolean(), skillId: s.string(), removed: s.optional(s.boolean()), state: s.optional(s.anyObject()) }),
   http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.skillKitRecord, methodNotAllowed: true },
   cli: {
-    command: ['skills', 'kits-record'],
     description: 'Record synchronized companion skill kit baseline into kits-state.json (POST /api/skills/kits/:id/record; pass --remove to clear)',
     positional: reqPos('id', 'id'),
   },
@@ -79,7 +78,7 @@ export const SKILL_CORE_OPERATIONS = [
     description: 'List installed skills (supports optional keyword filter q; in-session agents can also use load_skill)',
     inputSchema: s.object({ q: SKILL_Q_FILTER }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['skills', 'list'], sharedCommand: true },
+    cli: { sharedCommand: true },
     action: { idempotent: true },
   }),
   defineCoreOp('skills.catalog', {
@@ -102,7 +101,7 @@ export const SKILL_CORE_OPERATIONS = [
     inputSchema: s.object({ id: CORE_ID_SCHEMA, path: s.optional(NON_EMPTY), nodeId: s.optional(NON_EMPTY), cwd: s.optional(NON_EMPTY), conversationId: CONVERSATION_ID }),
     outputSchema: s.object({ text: s.string() }, { additionalProperties: true }),
     http: { pathValidators: { id: 'id' } },
-    cli: { command: ['skills', 'read'], positional: reqPos('id', 'id') },
+    cli: { positional: reqPos('id', 'id') },
     action: { idempotent: true },
   }),
   defineCoreOp('skills.save', {
@@ -114,7 +113,6 @@ export const SKILL_CORE_OPERATIONS = [
     outputSchema: SKILL_SUMMARY_SCHEMA,
     http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.skillSave, methodNotAllowed: true },
     cli: {
-      command: ['skills', 'save'],
       description: 'Create or update a Hub custom skill bundle (PUT /api/skills/:id; pass --skill-md/--skill-md-file and optional --references/--reference-file)',
       positional: reqPos('id', 'id'),
     },
@@ -125,7 +123,6 @@ export const SKILL_CORE_OPERATIONS = [
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { id: 'id' }, methodNotAllowed: true },
     cli: {
-      command: ['skills', 'delete'],
       description: 'Delete a Hub custom skill directory (DELETE /api/skills/:id; rejects managed and read-only external skills)',
       positional: reqPos('id', 'id'),
     },

@@ -9,17 +9,16 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { UiStateStore } from '@helmx/ui'
-import { actClick, flushMicrotasks, mountDomRoot } from './helpers/dom-harness.js'
-import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { actClick, flushMicrotasks, settle as flushSettle } from './helpers/dom-harness.js'
+import { withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeConversationDetail, makeSnapshotFrame, makeUserEntry } from './helpers/fixtures.js'
+import { withLiveStore } from './helpers/live-store-harness.js'
 import { withStoreRoot } from './helpers/host-store.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 import { createMemoryUiStateStorage, disposeTestStores, makeTestStore } from './helpers/store.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
-const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
-const { useHelmxStore } = await import('../src/lib/store-context.js')
 const { HelmxExternalStore } = await import('../src/lib/helmx-store.js')
 const { EMPTY_RIGHT_STAGE, isSameRightStageFrame, openRightStageTab, rightStageFrameAsResolvedTarget, setRememberedTabRightStage, withoutRightStageEntryAnchors } = await import('../src/lib/right-stage-model.js')
 const { resolveTargetString } = await import('../src/lib/types.js')
@@ -29,13 +28,6 @@ const e = React.createElement
 
 const plain = (conversationId: number) => ({ kind: 'conversation' as const, conversationId })
 const anchored = (conversationId: number, entryId: number) => ({ kind: 'conversation' as const, conversationId, entryId })
-const flushSettle = async (): Promise<void> => {
-  await act(async () => {
-    await Promise.resolve()
-    await new Promise<void>((r) => setTimeout(r, 0))
-    await new Promise<void>((r) => setTimeout(r, 0))
-  })
-}
 const makeUiState = (): UiStateStore => new UiStateStore({ sessionStorage: createMemoryUiStateStorage(), localStorage: createMemoryUiStateStorage(), autoBindUnload: false })
 
 describe('conversation entry anchor: hash codec, location equality and tab identity', () => {
@@ -206,52 +198,39 @@ describe('conversation entry anchor: provider refresh restoration and MarkdownVi
   test('refresh with ?entry= restores the highlight and keeps the hash; hashchange re-anchors; malformed anchors are corrected', async () => {
     const conversations = [makeConversation(1, { title: 'anchor-c1' }), makeConversation(2)]
     const details: Record<number, unknown[]> = { 1: [makeUserEntry('a', { id: 3 }), makeUserEntry('b', { id: 4 }), makeUserEntry('c', { id: 5 })] }
-    let storeRef: ReturnType<typeof useHelmxStore> | undefined
-    const Probe = () => { storeRef = useHelmxStore(); return null }
-    const restoreFetch = stubFetch(async (input, init) => {
-      const url = String(input)
-      if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-      if (url === '/api/events') {
-        return new Response(
-          hangingEventStream((send) => { send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations }))) }, { signal: init?.signal }),
-          { status: 200, headers: { 'content-type': 'text/event-stream' } },
-        )
-      }
-      const dm = /^\/api\/conversations\/(\d+)/.exec(url)
-      if (dm) return jsonOk({ ...conversations.find((c) => c.id === Number(dm[1])), entries: details[Number(dm[1])] ?? [], nextCursor: null })
-      return jsonOk([])
-    })
-    try {
+    await withFetchJson({
+      '/api/auth/status': { configured: true, authenticated: true },
+      '/api/events': ({ signal }: RecordedFetchCall) => eventStreamResponse(hangingEventStream(send => {
+        send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations })))
+      }, { signal })),
+      ...Object.fromEntries(conversations.map(c => [`/api/conversations/${c.id}`, { ...c, entries: details[c.id] ?? [], nextCursor: null }])),
+    }, async () => {
       window.history.replaceState(null, '', '#/c/1?entry=5')
-      let mounted = await mountDomRoot(e(HelmxStoreProvider, null, e(Probe)))
-      try {
+      await withLiveStore(async ({ store }) => {
         await flushSettle()
         await flushMicrotasks()
-        assert.deepEqual(storeRef!.highlightedEntry, { conversationId: 1, entryId: 5 })
+        assert.deepEqual(store().highlightedEntry, { conversationId: 1, entryId: 5 })
         assert.equal(window.location.hash, '#/c/1?entry=5')
-        assert.deepEqual(storeRef!.workspaceTabs.targetByKey['c/1'], plain(1))
+        assert.deepEqual(store().workspaceTabs.targetByKey['c/1'], plain(1))
 
         await act(async () => { window.location.hash = '#/c/1?entry=4'; window.dispatchEvent(new Event('hashchange')) })
         await flushSettle()
-        assert.deepEqual(storeRef!.highlightedEntry, { conversationId: 1, entryId: 4 })
+        assert.deepEqual(store().highlightedEntry, { conversationId: 1, entryId: 4 })
         assert.equal(window.location.hash, '#/c/1?entry=4')
 
-        await act(async () => { storeRef!.openTarget('conversation:2') })
+        await act(async () => { store().openTarget('conversation:2') })
         await flushSettle()
         assert.equal(window.location.hash, '#/c/2')
-      } finally { mounted.unmount() }
+      })
 
       window.history.replaceState(null, '', '#/c/1?entry=abc')
-      mounted = await mountDomRoot(e(HelmxStoreProvider, null, e(Probe)))
-      try {
+      await withLiveStore(async ({ store }) => {
         await flushSettle()
-        assert.deepEqual(storeRef!.primaryTarget, plain(1))
-        assert.equal(storeRef!.highlightedEntry, null)
+        assert.deepEqual(store().primaryTarget, plain(1))
+        assert.equal(store().highlightedEntry, null)
         assert.equal(window.location.hash, '#/c/1')
-      } finally { mounted.unmount() }
-    } finally {
-      restoreFetch()
-    }
+      })
+    }, { fallback: [] })
   })
 
   test('[text](conversation:<id>?entry=<id>) renders a shareable hash link: click opens the split frame with the anchor, Mod+click pins the primary', async () => {

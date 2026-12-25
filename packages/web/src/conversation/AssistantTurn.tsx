@@ -1,8 +1,8 @@
-import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
-  TimelineRow, useContextMenuTrigger, useModelDisplay,
+  TimelineRow, useModelDisplay,
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -11,9 +11,8 @@ import { useConversationTreeWorkspaces } from '../lib/store-context.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { isInheritedTimelineItem } from './fork-context-model.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
-import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
-import { useTouchContextMenu } from './use-touch-context-menu.js'
+import { useMessageMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, SubtaskBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
@@ -85,16 +84,11 @@ function AssistantTurnContent({
   const { t } = useWebLocale()
   const activeToolCallIds = useContext(ToolActivityContext)?.activeToolCallIds
   const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
-  const [forking, setForking] = useState(false)
-  const forkingRef = useRef(false)
   const [regenerating, setRegenerating] = useState(false)
   const copyWithNotice = useMessageCopyNotice()
   const touchedFiles = useMemo(() => extractTurnTouchedFiles(turn, { conversationId: conversation.id, conversationCwd: conversation.cwd, treeWorkspaces }), [turn, conversation.id, conversation.cwd, treeWorkspaces])
 
-  const lastTextSegIndex = useMemo(() => {
-    for (let i = turn.segments.length - 1; i >= 0; i--) if (turn.segments[i]!.kind === 'text') return i
-    return -1
-  }, [turn.segments])
+  const lastTextSegIndex = useMemo(() => turn.segments.findLastIndex(segment => segment.kind === 'text'), [turn.segments])
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
@@ -193,16 +187,7 @@ function AssistantTurnContent({
     } else if (hasToolMs) metaPopoverItems.push({ key: t('conv.turn.metaToolsTime'), value: formatDurationMs(turn.toolDurationMs) })
   }
 
-  const forkFromTail = async () => {
-    const entryId = turn.entryIds.at(-1)
-    if (!entryId || forkingRef.current) return
-    forkingRef.current = true
-    setForking(true)
-    try { await onForkFromHere(entryId) } finally { forkingRef.current = false; setForking(false) }
-  }
-
-  const contextMenu = useContextMenuTrigger({ disabled: !historyMenuActive, returnFocusSelector: '.msg-more-trigger', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
-  const touchMenu = useTouchContextMenu({ enabled: historyMenuActive, isMenuOpen: contextMenu.open, onContextMenu: contextMenu.triggerProps.onContextMenu })
+  const { triggerProps, menuProps, forking, fork: forkFromTail } = useMessageMenu(historyMenuActive, turn.entryIds.at(-1) || undefined, onForkFromHere)
 
   const historyMenuItems = historyMenuActive ? (
     <>
@@ -229,7 +214,7 @@ function AssistantTurnContent({
 
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
-      <div className="msg-ai-block" {...contextMenu.triggerProps} onContextMenu={touchMenu.onContextMenu} {...touchMenu.pointerProps}>
+      <div className="msg-ai-block" {...triggerProps}>
         {showProcessShell ? (
           <div className="msg-ai-process">
             <TimelineRow
@@ -282,7 +267,7 @@ function AssistantTurnContent({
             {showHoverBar ? (
               <span className="msg-hover-bar">
                 {historyMenuActive ? (
-                  <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={contextMenu.menuProps} />
+                  <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={menuProps} />
                 ) : (
                   <>
                     {lastText ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}

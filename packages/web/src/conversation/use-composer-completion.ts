@@ -12,8 +12,8 @@
  * This module exports only hooks and pure types (no components), honoring the
  * .ts Fast Refresh rule.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from '@helmx/ui'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSessionDocSnapshots, type DocState } from './use-session-doc-snapshots.js'
 import {
   resolveLocalizedText,
   type ComposerCompleterSpec,
@@ -41,7 +41,7 @@ import {
   mergeCompletionItems,
   parseCompletionActionResult,
   selectVisibleCompletionGroups,
-  verifyCompletionActionManifest,
+  resolveCompletionActionManifest,
   type CompletionCategoryOption,
   type CompletionGroup,
   type CompletionSourceGroupInput,
@@ -114,16 +114,7 @@ interface ActionSourceState {
 
 const ACTION_IDLE: ActionSourceState = { loading: false, contextKey: '', query: '', results: {}, errors: {} }
 
-interface SessionDocTuple {
-  pluginId: string
-  docName: string
-}
-
-const EMPTY_SESSION_STATES: Array<{ tuple: SessionDocTuple; state: unknown }> = []
-const sessionSnapshotCache = new WeakMap<(listener: () => void) => () => void, { keys: string; states: unknown[]; result: typeof EMPTY_SESSION_STATES }>()
-
-type SessionDocSource = QualifiedUiSpec<ComposerCompleterSpec> & { spec: ComposerCompleterSpec & { source: { kind: 'sessionDoc'; name: string; itemsField: string } } }
-type ActionSource = QualifiedUiSpec<ComposerCompleterSpec> & { spec: ComposerCompleterSpec & { source: { kind: 'action'; actionId: string; actionPluginId?: string } } }
+const selectState = (state: DocState) => state
 
 export interface UseComposerCompletionSourcesInput {
   /** Current trigger token (null = popover closed: all sources unsubscribed,
@@ -144,14 +135,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const { token, completers, lockedSourceKey = null, conversation, scopeTarget, profileId } = input
   const conversationId = conversation?.id
   const contextKey = `${conversationId ?? ''}:${profileId ?? ''}`
-  const boundary = useKeepAliveBoundary()
-  const {
-    ensurePluginDoc,
-    subscribeSessionDoc,
-    retainSessionDoc,
-    getSessionDocState,
-    invokePluginAction,
-  } = useStoreActions()
+  const { ensurePluginDoc, invokePluginAction } = useStoreActions()
   const { locale, t } = useWebLocale()
   const trigger = token === null ? null : token.trigger
   const query = token?.query ?? ''
@@ -161,31 +145,10 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     () => trigger !== null && trigger !== '/' ? completersForTrigger(completers, trigger, conversation, scopeTarget) : [],
     [trigger, completers, conversation, scopeTarget],
   )
-  const hasSources = sources.length > 0
-  const categories = useMemo(
-    () => buildCompletionCategories(sources, locale),
-    [sources, locale],
-  )
-  const lockedSource = useMemo(
-    () =>
-      lockedSourceKey !== null && lockedSourceKey !== ''
-        ? sources.find((src) => completionSourceKey(src.pluginId, src.spec.id) === lockedSourceKey)
-        : undefined,
-    [sources, lockedSourceKey],
-  )
-  const lockedCategory = useMemo(
-    () =>
-      lockedSource !== undefined
-        ? categories.find((cat) => cat.key === completionSourceKey(lockedSource.pluginId, lockedSource.spec.id))
-        : undefined,
-    [categories, lockedSource],
-  )
-  const mode: CompletionPopoverMode =
-    lockedSource !== undefined
-      ? 'locked'
-      : sources.length >= 2 && query.trim() === ''
-        ? 'categories'
-        : 'results'
+  const categories = useMemo(() => buildCompletionCategories(sources, locale), [sources, locale])
+  const lockedSource = lockedSourceKey ? sources.find(src => completionSourceKey(src.pluginId, src.spec.id) === lockedSourceKey) : undefined
+  const lockedCategory = lockedSource && categories.find(cat => cat.key === lockedSourceKey)
+  const mode = lockedSource ? 'locked' : sources.length >= 2 && query.trim() === '' ? 'categories' : 'results'
   // Only query/subscribe activeSources: category directory mode makes zero backend requests,
   // and locked mode queries only the chosen category.
   const activeSources = useMemo(() => {
@@ -193,129 +156,42 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     if (mode === 'locked' && lockedSource !== undefined) return [lockedSource]
     return sources
   }, [mode, lockedSource, sources])
-  const sourceKey = useMemo(
-    () => activeSources.map((s) => `${s.pluginId}/${s.spec.id}:${JSON.stringify(s.spec.source)}`).join('|'),
-    [activeSources],
-  )
-  const docSources = useMemo(() => activeSources.filter((s) => s.spec.source.kind === 'doc'), [activeSources])
-  const sessionDocSources = useMemo(
-    () => activeSources.filter((s) => s.spec.source.kind === 'sessionDoc') as SessionDocSource[],
-    [activeSources],
-  )
-  const actionSources = useMemo(
-    () => activeSources.filter((s) => s.spec.source.kind === 'action') as ActionSource[],
-    [activeSources],
-  )
-  const docKeys = useMemo(
-    () => docSources.map((s) => `${s.pluginId}/${(s.spec.source as { name: string }).name}`),
-    [docSources],
-  )
-  const docErrorKeys = useMemo(
-    () => docKeys.map((key) => `doc:${key}`),
-    [docKeys],
-  )
+  const { docs, docKeys, docErrorKeys, sessionTuples, actionSources } = useMemo(() => {
+    const docs = []
+    const sessionTuples = []
+    const actionSources = []
+    for (const { pluginId, spec } of activeSources) {
+      const { source } = spec
+      if (source.kind === 'doc') docs.push({ pluginId, name: source.name, key: `${pluginId}/${source.name}` })
+      else if (source.kind === 'sessionDoc') sessionTuples.push({ pluginId, docName: source.name })
+      else if (source.kind === 'action') actionSources.push({
+        key: `${pluginId}/${spec.id}`,
+        target: source.actionPluginId ?? pluginId,
+        actionId: source.actionId,
+      })
+    }
+    const docKeys = docs.map(doc => doc.key)
+    return { docs, docKeys, docErrorKeys: docKeys.map(key => `doc:${key}`), sessionTuples, actionSources }
+  }, [activeSources])
   const pluginDocs = usePluginDocsSubset(docKeys)
   const loadErrors = useLoadErrorsSubset(docErrorKeys)
   const actions = useCatalogActions(actionSources.length > 0)
 
-  // ---- doc sources: trigger ensurePluginDoc on demand (values are read at
-  // render time from pluginDocs) ----
-  const pluginDocsRef = useRef(pluginDocs)
+  // Only request missing docs when the source selection changes, not on every doc update.
   useEffect(() => {
-    pluginDocsRef.current = pluginDocs
-  }, [pluginDocs])
-  useEffect(() => {
-    if (docSources.length === 0) return
-    for (const src of docSources) {
-      const name = (src.spec.source as { name: string }).name
-      if (!Object.hasOwn(pluginDocsRef.current, `${src.pluginId}/${name}`)) void ensurePluginDoc(src.pluginId, name)
+    for (const { pluginId, name, key } of docs) {
+      if (!Object.hasOwn(pluginDocs, key)) void ensurePluginDoc(pluginId, name)
     }
-  }, [docSources, ensurePluginDoc])
+  }, [docs, ensurePluginDoc])
 
-  // ---- sessionDoc sources: dedicated SSE channel merged subscription
-  // (stable snapshot identity; never subscribed without a conversation) ----
-  const sessionTuples = useMemo<SessionDocTuple[]>(
-    () => sessionDocSources.map((s) => ({ pluginId: s.pluginId, docName: s.spec.source.name })),
-    [sessionDocSources],
-  )
-  const tuplesKey = useMemo(
-    () => sessionTuples.map((t) => `${t.pluginId.length}:${t.pluginId}/${t.docName}`).join('|'),
-    [sessionTuples],
-  )
-  const retainedTuplesRef = useRef<{
-    boundary: KeepAliveBoundaryHandle
-    retainFn: typeof retainSessionDoc
-    identity: string
-    release: () => void
-    reg: { unregister: () => void; touch: () => void }
-  } | null>(null)
-  useEffect(() => {
-    const releaseCurrent = (): void => {
-      const current = retainedTuplesRef.current
-      if (current === null) return
-      retainedTuplesRef.current = null
-      current.reg.unregister()
-      current.release()
-    }
-    if (boundary === null || conversationId === undefined || sessionTuples.length === 0) {
-      releaseCurrent()
-      return
-    }
-    const identity = `${conversationId}:${tuplesKey}`
-    const existing = retainedTuplesRef.current
-    if (
-      existing !== null &&
-      existing.boundary === boundary &&
-      existing.retainFn === retainSessionDoc &&
-      existing.identity === identity
-    ) {
-      existing.reg.touch()
-    } else {
-      releaseCurrent()
-      const offs = sessionTuples.map((t) => retainSessionDoc({ ...t, conversationId }))
-      const release = (): void => {
-        for (const off of offs) off()
-      }
-      const reg = boundary.registerCleanup(() => {
-        if (retainedTuplesRef.current?.release === release) {
-          retainedTuplesRef.current = null
-        }
-        release()
-      })
-      retainedTuplesRef.current = { boundary, retainFn: retainSessionDoc, identity, release, reg }
-    }
-    return () => {
-      if (boundary.isHidden()) return
-      releaseCurrent()
-    }
-  }, [boundary, retainSessionDoc, conversationId, tuplesKey, sessionTuples])
-  const subscribeSession = useCallback(
-    (listener: () => void) => {
-      if (sessionTuples.length === 0 || conversationId === undefined) return () => {}
-      const offs = sessionTuples.map((t) => subscribeSessionDoc({ ...t, conversationId }, listener))
-      return () => { for (const off of offs) off() }
-    },
-    [sessionTuples, conversationId, subscribeSessionDoc],
-  )
-  const getSnapshot = useCallback(() => {
-    if (sessionTuples.length === 0 || conversationId === undefined) return EMPTY_SESSION_STATES
-    const states = sessionTuples.map((t) => getSessionDocState({ ...t, conversationId }))
-    const cached = sessionSnapshotCache.get(subscribeSession)
-    if (cached !== undefined && cached.keys === tuplesKey && states.every((s, i) => s === cached.states[i])) {
-      return cached.result
-    }
-    const result = sessionTuples.map((t, i) => ({ tuple: t, state: states[i] }))
-    sessionSnapshotCache.set(subscribeSession, { keys: tuplesKey, states, result })
-    return result
-  }, [sessionTuples, tuplesKey, conversationId, getSessionDocState, subscribeSession])
-  const sessionStates = useSyncExternalStore(subscribeSession, getSnapshot, () => EMPTY_SESSION_STATES)
+  const sessionStates = useSessionDocSnapshots(conversationId, sessionTuples, selectState, true)
 
   // ---- action sources: debounce + generation race guard ----
   const [actionState, setActionState] = useState<ActionSourceState>(ACTION_IDLE)
   const actionGeneration = useRef(0)
   useEffect(() => {
     const generation = ++actionGeneration.current
-    if (sourceKey === '' || actionSources.length === 0) {
+    if (actionSources.length === 0) {
       setActionState(ACTION_IDLE)
       return
     }
@@ -323,34 +199,16 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     // / non-idempotent / conversation-required without one are all rejected
     // explicitly).
     const manifestErrors: Record<string, string> = {}
-    const runnable: Array<{
-      src: ActionSource
-      target: string
-      key: string
-      input: Record<string, unknown>
-      conversationId?: number
-    }> = []
-    for (const src of actionSources) {
-      const target = src.spec.source.actionPluginId ?? src.pluginId
-      const key = `${src.pluginId}/${src.spec.id}`
-      const invalid = verifyCompletionActionManifest(actions, target, src.spec.source.actionId, t)
-      if (invalid !== null) {
-        manifestErrors[key] = invalid
+    const runnable: Array<typeof actionSources[number] & { input: Record<string, unknown>; conversationId?: number }> = []
+    for (const { key, target, actionId } of actionSources) {
+      const manifest = resolveCompletionActionManifest(actions, target, actionId, t)
+      if (typeof manifest === 'string') {
+        manifestErrors[key] = manifest
         continue
       }
-      const manifest = actions.find((a) => a.pluginId === target && a.id === src.spec.source.actionId)!
       const plan = buildCompletionActionCall(manifest, query, { conversationId, profileId }, t)
-      if (plan.input === null) {
-        manifestErrors[key] = plan.error ?? t('composer.completion.fallbackUnsupported')
-        continue
-      }
-      runnable.push({
-        src,
-        target,
-        key,
-        input: plan.input,
-        ...(plan.conversationId !== undefined ? { conversationId: plan.conversationId } : {}),
-      })
+      if (plan.input === null) manifestErrors[key] = plan.error ?? t('composer.completion.fallbackUnsupported')
+      else runnable.push({ key, target, actionId, input: plan.input, conversationId: plan.conversationId })
     }
     if (runnable.length === 0) {
       setActionState({ loading: false, contextKey, query, results: {}, errors: manifestErrors })
@@ -366,7 +224,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     const timer = setTimeout(() => {
       void Promise.allSettled(
         runnable.map((entry) =>
-          invokePluginAction(entry.target, entry.src.spec.source.actionId, entry.input, entry.conversationId),
+          invokePluginAction(entry.target, entry.actionId, entry.input, entry.conversationId),
         ),
       ).then((settled) => {
         if (generation !== actionGeneration.current) return
@@ -390,128 +248,69 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       // The generation has already been advanced by the next effect run; this
       // cleanup only stops this timer.
     }
-  }, [sourceKey, query, contextKey, conversationId, profileId, invokePluginAction, actions, actionSources, t])
+  }, [query, contextKey, conversationId, profileId, invokePluginAction, actions, actionSources, t])
 
   // ---- Merge (pure render-time computation): preserve priority order across active sources ----
   return useMemo(() => {
     if (token === null || sources.length === 0) return EMPTY_SNAPSHOT
-    if (mode === 'categories') {
-      return {
-        hasSources,
-        sourceCount: sources.length,
-        mode,
-        categories,
-        matchedCategories: [],
-        query,
-        items: [],
-        groups: [],
-        total: 0,
-        truncated: false,
-        loading: false,
-        errors: [],
-      }
-    }
+    const base = { hasSources: true, sourceCount: sources.length, mode, categories, query } as const
+    if (mode === 'categories') return { ...EMPTY_SNAPSHOT, ...base }
 
     const groups: CompletionSourceGroupInput[] = []
     const errors: CompletionSourceError[] = []
     let loading = false
-
-    const sessionStateByKey = new Map<string, { value?: unknown; hasValue: boolean; error?: string }>()
-    for (const entry of sessionStates) {
-      sessionStateByKey.set(
-        `${entry.tuple.pluginId}\u0000${entry.tuple.docName}`,
-        entry.state as { value?: unknown; hasValue: boolean; error?: string },
-      )
-    }
-
-    for (const src of activeSources) {
-      const source = src.spec.source
-      const sourceId = completionSourceKey(src.pluginId, src.spec.id)
-      const groupLabel = resolveLocalizedText(src.spec.label, locale).trim()
-      const groupIcon = src.spec.icon
-
-      if (source.kind === 'doc') {
-        const key = `${src.pluginId}/${source.name}`
-        if (Object.hasOwn(pluginDocs, key)) {
-          const extracted = extractCompletionItems(pluginDocs[key], source.itemsField, t)
-          if (extracted.error !== undefined) errors.push({ source: sourceId, message: extracted.error })
-          if (extracted.items !== null) {
-            groups.push({
-              pluginId: src.pluginId,
-              specId: src.spec.id,
-              groupLabel,
-              ...(groupIcon !== undefined ? { icon: groupIcon } : {}),
-              items: filterByQuery(extracted.items, query),
-            })
-          }
-        } else {
-          const loadError = loadErrors[`doc:${key}`]
-          if (loadError !== undefined) {
-            errors.push({ source: sourceId, message: t('composer.completion.docLoadFailed', { error: loadError }) })
-          } else {
-            loading = true
-          }
-        }
-        continue
-      }
-
-      if (source.kind === 'sessionDoc') {
-        if (conversationId === undefined) {
-          errors.push({
-            source: sourceId,
-            message: t('composer.completion.sessionDocNeedsConversation'),
-          })
-          continue
-        }
-        const label = `${src.pluginId}/${source.name}`
-        const state = sessionStateByKey.get(`${src.pluginId}\u0000${source.name}`)
-        if (state === undefined) {
-          loading = true
-          continue
-        }
-        if (state.error !== undefined) {
-          errors.push({ source: label, message: state.error })
-          continue
-        }
-        if (!state.hasValue) {
-          loading = true
-          continue
-        }
-        const extracted = extractCompletionItems(state.value, source.itemsField, t)
-        if (extracted.error !== undefined) errors.push({ source: label, message: extracted.error })
-        if (extracted.items !== null) {
-          groups.push({
-            pluginId: src.pluginId,
-            specId: src.spec.id,
-            groupLabel,
-            ...(groupIcon !== undefined ? { icon: groupIcon } : {}),
-            items: filterByQuery(extracted.items, query),
-          })
-        }
-        continue
-      }
-
+    const sessions = new Map(sessionTuples.map(({ pluginId, docName }, i) => [`${pluginId}\0${docName}`, sessionStates[i]]))
+    for (const { pluginId, spec } of activeSources) {
+      const { source } = spec
+      const sourceId = completionSourceKey(pluginId, spec.id)
+      let items: ComposerCompletionItem[] | null | undefined
       if (source.kind === 'action') {
-        const error = actionState.errors[sourceId]
-        if (error !== undefined) {
-          errors.push({ source: sourceId, message: error })
+        const message = actionState.errors[sourceId]
+        if (message !== undefined) {
+          errors.push({ source: sourceId, message })
           continue
         }
-        const items = actionState.contextKey === contextKey && actionState.query === query ? actionState.results[sourceId] : undefined
-        if (items !== undefined) {
-          // The server already filtered by query; the client does not filter
-          // again (preserving server-side fuzzy / pinyin matching semantics).
-          groups.push({
-            pluginId: src.pluginId,
-            specId: src.spec.id,
-            groupLabel,
-            ...(groupIcon !== undefined ? { icon: groupIcon } : {}),
-            items,
-          })
-        } else if (actionState.loading) {
-          loading = true
+        // Keep server-side fuzzy / pinyin matching intact.
+        if (actionState.contextKey === contextKey && actionState.query === query) items = actionState.results[sourceId]
+        if (items === undefined) loading ||= actionState.loading
+      } else {
+        const key = `${pluginId}/${source.name}`
+        let value: unknown
+        if (source.kind === 'doc') {
+          if (!Object.hasOwn(pluginDocs, key)) {
+            const error = loadErrors[`doc:${key}`]
+            if (error === undefined) loading = true
+            else errors.push({ source: sourceId, message: t('composer.completion.docLoadFailed', { error }) })
+            continue
+          }
+          value = pluginDocs[key]
+        } else {
+          if (conversationId === undefined) {
+            errors.push({ source: sourceId, message: t('composer.completion.sessionDocNeedsConversation') })
+            continue
+          }
+          const state = sessions.get(`${pluginId}\0${source.name}`)
+          if (state?.error !== undefined) {
+            errors.push({ source: key, message: state.error })
+            continue
+          }
+          if (!state?.hasValue) {
+            loading = true
+            continue
+          }
+          value = state.value
         }
+        const extracted = extractCompletionItems(value, source.itemsField, t)
+        if (extracted.error !== undefined) errors.push({ source: source.kind === 'doc' ? sourceId : key, message: extracted.error })
+        if (extracted.items !== null) items = filterByQuery(extracted.items, query)
       }
+      if (items) groups.push({
+        pluginId,
+        specId: spec.id,
+        groupLabel: resolveLocalizedText(spec.label, locale).trim(),
+        ...(spec.icon !== undefined ? { icon: spec.icon } : {}),
+        items,
+      })
     }
 
     const merged = mergeCompletionItems(groups)
@@ -521,13 +320,9 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
         ? matchCompletionCategories(categories, query)
         : []
     return {
-      hasSources,
-      sourceCount: sources.length,
-      mode,
-      categories,
+      ...base,
       ...(lockedCategory !== undefined ? { lockedCategory } : {}),
       matchedCategories,
-      query,
       items: visible.items,
       groups: visible.groups,
       total: merged.total,
@@ -535,5 +330,5 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
       loading,
       errors,
     }
-  }, [token, mode, query, conversationId, contextKey, hasSources, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
+  }, [token, mode, query, conversationId, contextKey, sessionTuples, sources.length, activeSources, categories, lockedCategory, pluginDocs, loadErrors, sessionStates, actionState, locale, t])
 }

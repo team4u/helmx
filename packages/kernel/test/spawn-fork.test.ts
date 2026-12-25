@@ -18,9 +18,9 @@ import { startHub } from '@helmx/hub-http'
 import { createNodeDaemon } from '@helmx/node'
 import type { HelmxHostApi } from '@helmx/protocol'
 import { selectCleanForkAnchorEntryId } from '../src/runtime/spawn-fork.js'
-import { assertRejectsCode } from './helpers.js'
-import { rejectsCode } from './helpers/plugin-fixture.js'
-import { openRuntime, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, assertRejectsCode } from './helpers.js'
+import { makeTestPlugin, rejectsCode } from './helpers/plugin-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 import { assertNoDanglingToolCalls, createChildPicker, userMessageTexts } from './helpers/spawn-fixture.js'
 
 let savedHelmxModel: string | undefined
@@ -103,24 +103,19 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       fauxOptions: reasoningModels('faux-1'),
     })
     faux.setResponses(Array.from({ length: 16 }, () => step))
-    await kernel.plugins.register({
-      id: 'test:fork-spawner',
-      definePlugin(ctx) {
-        ctx.tool({
-          name: 'fork_spawn', description: 'trigger host spawnAgent',
-          inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, fork: { type: 'boolean' } }, required: ['prompt'] },
-          execute: async (a: { prompt: string; fork?: boolean }, c) => ({
-            result: await ctx.host.spawnAgent({ parentConversationId: c.conversationId!, prompt: a.prompt, ...(a.fork !== undefined ? { fork: a.fork } : {}) }),
-          }),
-        })
-        ctx.tool({ name: 'sibling_noop', description: 'noop', inputSchema: { type: 'object' }, execute: () => ({ ok: true }) })
-      },
-    }, { enabled: true })
+    await kernel.plugins.register(makeTestPlugin('test:fork-spawner', (ctx) => {
+      ctx.tool({
+        name: 'fork_spawn', description: 'trigger host spawnAgent',
+        inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, fork: { type: 'boolean' } }, required: ['prompt'] },
+        execute: async (a: { prompt: string; fork?: boolean }, c) => ({
+          result: await ctx.host.spawnAgent({ parentConversationId: c.conversationId!, prompt: a.prompt, ...(a.fork !== undefined ? { fork: a.fork } : {}) }),
+        }),
+      })
+      ctx.tool({ name: 'sibling_noop', description: 'noop', inputSchema: { type: 'object' }, execute: () => ({ ok: true }) })
+    }), { enabled: true })
 
-    await kernel.conversations.submitInput(1, 'turn 1: ALPHA_SEED')
-    await kernel.conversations.waitForIdle(1)
-    await kernel.conversations.submitInput(1, 'turn 2: BETA_SEED')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'turn 1: ALPHA_SEED')
+    await submitAndWait(kernel.conversations, 1, 'turn 2: BETA_SEED')
 
     assert.deepEqual(childSnapshots.map((s) => s.tag).sort(), ['subagent A verify', 'subagent B verify'])
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'parent conversation synthesis complete')
@@ -144,8 +139,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
 
     const parent = await kernel.conversations.createConversation({ profileId: 'custom-same', cwd: parentDir, model: 'faux/faux-parent' })
     await kernel.conversations.updateConversation(parent.id, { thinkingLevel: 'high' })
-    await kernel.conversations.submitInput(parent.id, 'establish parent history')
-    await kernel.conversations.waitForIdle(parent.id)
+    await submitAndWait(kernel.conversations, parent.id, 'establish parent history')
     const pick = createChildPicker(kernel, parent.id)
 
     const cases = [
@@ -181,8 +175,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     await kernel.models.setModelThinkingDefault('faux/faux-other', 'high')
 
     const parent = await kernel.conversations.createConversation({ profileId: 'custom-same', cwd: parentDir, model: 'faux/faux-parent' })
-    await kernel.conversations.submitInput(parent.id, 'seed')
-    await kernel.conversations.waitForIdle(parent.id)
+    await submitAndWait(kernel.conversations, parent.id, 'seed')
     assert.equal(kernel.conversations.getConversation(parent.id).thinkingLevel, 'medium')
     assert.equal(kernel.conversations.getConversation(parent.id).thinkingLevelOverride, undefined)
     const pick = createChildPicker(kernel, parent.id)
@@ -233,7 +226,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       if (last?.role === 'user' && lastUser.includes('schema-less subagent')) {
         plainDeclared = hasStruct
         plainMsgs = msgs
-        return fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { leak: true } })], { stopReason: 'toolUse' })
+        return fauxToolMsg('register_structured_output', { output: { leak: true } })
       }
       if (last?.role === 'toolResult' && last.toolName === 'register_structured_output' && lastUser.includes('schema-less subagent')) {
         plainRejected = last.isError === true
@@ -241,7 +234,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       }
       if (last?.role === 'user' && lastUser.includes('schema-enabled subagent')) {
         schemaDeclared = hasStruct
-        return fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { tag: 'FORK_OK' } })], { stopReason: 'toolUse' })
+        return fauxToolMsg('register_structured_output', { output: { tag: 'FORK_OK' } })
       }
       if (last?.role === 'user' && lastUser.includes('parent agent with schema test')) {
         assert.equal(hasStruct, true)
@@ -252,7 +245,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
       }
       if (last?.role === 'toolResult' && last.toolName === 'register_structured_output') return fauxAssistantMessage('structured wrap-up')
       if (last?.role === 'toolResult' && last.toolName === 'fork_spawn') {
-        return fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { ok: true } })], { stopReason: 'toolUse' })
+        return fauxToolMsg('register_structured_output', { output: { ok: true } })
       }
       if (last?.role === 'user' && lastUser.includes('check whether secret leaks')) {
         secretMsgs = msgs
@@ -268,18 +261,15 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     faux.setResponses(Array.from({ length: 24 }, () => step))
 
     let hookHits = 0
-    await kernel.plugins.register({
-      id: 'test:fork-gate',
-      definePlugin(ctx) {
-        ctx.hook.onAgentSpawn(() => { hookHits += 1; return { action: 'continue' } })
-        ctx.tool({
-          name: 'fork_spawn', description: 'fork spawn',
-          inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, schema: { type: 'object' } }, required: ['prompt'] },
-          execute: async (a: { prompt: string; schema?: Record<string, unknown> }, c) =>
-            ctx.host.spawnAgent({ parentConversationId: c.conversationId!, prompt: a.prompt, fork: true, ...(a.schema ? { schema: a.schema } : {}) }),
-        })
-      },
-    }, { enabled: true })
+    await kernel.plugins.register(makeTestPlugin('test:fork-gate', (ctx) => {
+      ctx.hook.onAgentSpawn(() => { hookHits += 1; return { action: 'continue' } })
+      ctx.tool({
+        name: 'fork_spawn', description: 'fork spawn',
+        inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, schema: { type: 'object' } }, required: ['prompt'] },
+        execute: async (a: { prompt: string; schema?: Record<string, unknown> }, c) =>
+          ctx.host.spawnAgent({ parentConversationId: c.conversationId!, prompt: a.prompt, fork: true, ...(a.schema ? { schema: a.schema } : {}) }),
+      })
+    }), { enabled: true })
 
     // 1. Structured output isolation.
     const parentRes = await kernel.agentSpawn.spawnAgent({
@@ -293,8 +283,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     // 2. SecretStash zero-leakage.
     const secretParent = await kernel.conversations.createConversation({ cwd: dir })
     kernel.stash.addRedaction('sk-fork-secret-998877')
-    await kernel.conversations.submitInput(secretParent.id, 'record secret sk-fork-secret-998877')
-    await kernel.conversations.waitForIdle(secretParent.id)
+    await submitAndWait(kernel.conversations, secretParent.id, 'record secret sk-fork-secret-998877')
     await kernel.agentSpawn.spawnAgent({ parentConversationId: secretParent.id, fork: true, prompt: 'check whether secret leaks' })
     const serialized = JSON.stringify(secretMsgs)
     assert.ok(!serialized.includes('sk-fork-secret-998877'))
@@ -359,8 +348,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     await kernel.services.profiles.save({ id: 'cross-remote', name: 'cross', nodeId: 'node-profile', cwd: crossCwd })
 
     const parent = await kernel.conversations.createConversation({ profileId: 'same-remote', nodeId: 'node-parent', cwd: parentCwd })
-    await kernel.conversations.submitInput(parent.id, 'seed remote')
-    await kernel.conversations.waitForIdle(parent.id)
+    await submitAndWait(kernel.conversations, parent.id, 'seed remote')
     const pick = createChildPicker(kernel, parent.id)
 
     assert.deepEqual(await hostApi.resolveSpawnTarget({ parentConversationId: parent.id, fork: true }), { nodeId: 'node-parent', sourceCwd: parentCwd, parentCwd })
@@ -393,14 +381,11 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     const { runtime: kernel, faux } = await openTestRuntimeCtx(t, { dir: join(tmpRoot, 'rewind-then-fork'), fauxOptions: reasoningModels('faux-1') })
     faux.setResponses(Array.from({ length: 8 }, () => step))
 
-    await kernel.conversations.submitInput(1, 'turn 1 KEEP_ME_111')
-    await kernel.conversations.waitForIdle(1)
-    await kernel.conversations.submitInput(1, 'turn 2 ERASE_ME_222')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'turn 1 KEEP_ME_111')
+    await submitAndWait(kernel.conversations, 1, 'turn 2 ERASE_ME_222')
     const detail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
     const eraseEntry = detail.entries.find((e) => e.kind === 'helmx.input' && JSON.stringify(e.data).includes('ERASE_ME_222'))!
-    await kernel.conversations.submitInput(1, 'turn 2 REWRITTEN_333', { replaceFromEntryId: Number(eraseEntry.id) })
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'turn 2 REWRITTEN_333', { replaceFromEntryId: Number(eraseEntry.id) })
 
     await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, fork: true, prompt: 'verify post-rewind', title: '  Post-rewind fork check  ' })
     assert.equal(kernel.conversations.listConversations({ parentConversationId: 1 }).at(-1)?.title, 'Post-rewind fork check')
@@ -411,8 +396,7 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
   it('agent_spawn hook transform validation rejects invalid/retargeted transforms before model call', async (t) => {
     const { runtime: kernel, dir, faux } = await openTestRuntimeCtx(t, { dir: join(tmpRoot, 'hook-transform-guard'), fauxOptions: reasoningModels('faux-1') })
     faux.setResponses([fauxAssistantMessage('seed')])
-    await kernel.conversations.submitInput(1, 'seed')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'seed')
     const emptyConv = await kernel.conversations.createConversation({ cwd: dir })
 
     const transforms: Record<string, (req: Record<string, unknown>) => Record<string, unknown>> = {
@@ -426,13 +410,10 @@ describe('KernelRuntime.spawnAgent({ fork: true }) integration contracts', () =>
     }
     let mode = 'bad-type'
     let downstreamHits = 0
-    await kernel.plugins.register({
-      id: 'test:transform-upstream',
-      definePlugin(ctx) {
-        ctx.hook.onAgentSpawn((req) => ({ action: 'transform', value: transforms[mode]!(req as unknown as Record<string, unknown>) as never }), { priority: 250 })
-        ctx.hook.onAgentSpawn(() => { downstreamHits += 1; return { action: 'continue' } }, { priority: 100 })
-      },
-    }, { enabled: true })
+    await kernel.plugins.register(makeTestPlugin('test:transform-upstream', (ctx) => {
+      ctx.hook.onAgentSpawn((req) => ({ action: 'transform', value: transforms[mode]!(req as unknown as Record<string, unknown>) as never }), { priority: 250 })
+      ctx.hook.onAgentSpawn(() => { downstreamHits += 1; return { action: 'continue' } }, { priority: 100 })
+    }), { enabled: true })
 
     const callsBefore = faux.state.callCount
     for (const m of ['bad-type', 'bad-node-type']) {
@@ -486,27 +467,23 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
     faux.setResponses(Array.from({ length: 16 }, () => step))
     let captured: { defaultId: number; workerId: number } | undefined
     let pluginHost!: HelmxHostApi
-    await kernel.plugins.register({
-      id: 'test:conv-forker',
-      definePlugin(ctx) {
-        pluginHost = ctx.host
-        ctx.tool({
-          name: 'mid_turn_conv_fork', description: 'mid-turn fork',
-          inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
-          execute: async (a: { title?: string }, c) => {
-            const dFork = await kernel.conversations.forkConversation(c.conversationId!)
-            const wFork = await ctx.host.forkConversation(c.conversationId!, a.title ? { title: a.title } : undefined)
-            for (const [id, msg] of [[dFork.id, 'continue on default fork'], [wFork.id, 'continue on worker fork']] as const) {
-              await kernel.conversations.submitInput(id, msg)
-              await kernel.conversations.waitForIdle(id)
-            }
-            captured = { defaultId: dFork.id, workerId: wFork.id }
-            return captured
-          },
-        })
-        ctx.tool({ name: 'sibling_noop', description: 'noop', inputSchema: { type: 'object' }, execute: () => ({ ok: true }) })
-      },
-    }, { enabled: true })
+    await kernel.plugins.register(makeTestPlugin('test:conv-forker', (ctx) => {
+      pluginHost = ctx.host
+      ctx.tool({
+        name: 'mid_turn_conv_fork', description: 'mid-turn fork',
+        inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+        execute: async (a: { title?: string }, c) => {
+          const dFork = await kernel.conversations.forkConversation(c.conversationId!)
+          const wFork = await ctx.host.forkConversation(c.conversationId!, a.title ? { title: a.title } : undefined)
+          for (const [id, msg] of [[dFork.id, 'continue on default fork'], [wFork.id, 'continue on worker fork']] as const) {
+            await submitAndWait(kernel.conversations, id, msg)
+          }
+          captured = { defaultId: dFork.id, workerId: wFork.id }
+          return captured
+        },
+      })
+      ctx.tool({ name: 'sibling_noop', description: 'noop', inputSchema: { type: 'object' }, execute: () => ({ ok: true }) })
+    }), { enabled: true })
 
     await assertRejectsCode(() => kernel.conversations.forkConversation(999999), 'not_found', 404)
     await assertRejectsCode(() => pluginHost.forkConversation(999999), 'not_found', 404)
@@ -514,10 +491,8 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
     await assertRejectsCode(() => kernel.conversations.forkConversation(emptyConv.id), 'fork_empty_history', 409)
     await assertRejectsCode(() => pluginHost.forkConversation(emptyConv.id), 'fork_empty_history', 409)
 
-    await kernel.conversations.submitInput(1, 'turn 1: SEED_ONE')
-    await kernel.conversations.waitForIdle(1)
-    await kernel.conversations.submitInput(1, 'turn 2: SEED_TWO')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'turn 1: SEED_ONE')
+    await submitAndWait(kernel.conversations, 1, 'turn 2: SEED_TWO')
 
     assert.ok(captured && forkedContexts.length === 2)
     assert.equal(await kernel.conversations.getLastAssistantText(captured.defaultId), 'forked ok: continue on default fork')
@@ -571,8 +546,7 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
       })
 
       first.__faux.setResponses([fauxAssistantMessage('root 1'), fauxAssistantMessage('spawn fork'), fauxAssistantMessage('plain'), fauxAssistantMessage('hop B')])
-      await first.conversations.submitInput(1, 'seed root')
-      await first.conversations.waitForIdle(1)
+      await submitAndWait(first.conversations, 1, 'seed root')
       const anchorEntryId = Number((await first.conversations.getConversationDetail(1, { limit: 20 })).entries.at(-1)?.id)
       assert.ok(Number.isSafeInteger(anchorEntryId) && anchorEntryId > 0)
 
@@ -607,8 +581,7 @@ describe('KernelRuntime.forkConversation clean anchor, ownership conflict, and f
 
       const hopB = await first.conversations.forkConversation(1, { title: 'Hop B' })
       hopBId = hopB.id
-      await first.conversations.submitInput(hopB.id, 'hop B input')
-      await first.conversations.waitForIdle(hopB.id)
+      await submitAndWait(first.conversations, hopB.id, 'hop B input')
       const hopC = await first.conversations.forkConversation(hopB.id, { title: 'Hop C' })
       hopCId = hopC.id
       assert.equal(hopC.forkedFrom?.conversationId, hopB.id)

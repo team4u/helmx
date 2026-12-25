@@ -5,7 +5,7 @@
 import { HelmxError } from '@helmx/protocol'
 import {
   DEFAULT_MAGPIE_ROOT, DEFAULT_MAGPIE_TOKEN, MAGPIE_ADDR_ENV, MAGPIE_ROOT_ENV,
-  type MagpieGatewayRef, type MagpiePluginConfig,
+  sameGateway, type MagpieGatewayRef, type MagpiePluginConfig,
 } from './contracts.js'
 import type { MagpieModelEntry } from './catalog.js'
 import type { QuotaEntry } from './quota.js'
@@ -15,6 +15,16 @@ const LOOPBACK_CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH',
 
 export const gatewayChangedError = (): HelmxError =>
   new HelmxError('magpie_gateway_changed', '网关配置已变化，刷新结果未采用，请重新刷新目录', 409)
+
+export function gatewayGuard(read: () => MagpieGatewayRef) {
+  const isCurrentGateway = (snapshot: MagpieGatewayRef): boolean => {
+    try { return sameGateway(snapshot, read()) } catch { return false }
+  }
+  const assertCurrentGateway = (snapshot: MagpieGatewayRef): void => {
+    if (!isCurrentGateway(snapshot)) throw gatewayChangedError()
+  }
+  return { isCurrentGateway, assertCurrentGateway }
+}
 
 export function normalizeRoot(input: string | undefined): string | undefined {
   const raw = (input ?? '').trim()

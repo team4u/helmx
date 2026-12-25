@@ -3,7 +3,7 @@
  * restoration, env-blocker gating, uploads, slash/plugin commands, optimistic
  * send with rollback, queued withdrawal, and dirty reporting.
  */
-import { MODEL_THINKING_LEVELS } from '@helmx/protocol/browser'
+import { pickDefinedFields, MODEL_THINKING_LEVELS } from '@helmx/protocol/browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_HELMX_LOCALE,
@@ -379,9 +379,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     const target: EditRequestTarget = {
       text: prefill.text,
-      ...(prefill.entryId !== undefined ? { entryId: prefill.entryId } : {}),
-      ...(prefill.attachments !== undefined ? { attachments: prefill.attachments } : {}),
-      ...(prefill.references !== undefined ? { references: prefill.references } : {}),
+      ...pickDefinedFields(prefill, 'entryId', 'attachments', 'references'),
     }
     replaceFullDraft({ text: prefill.text, editingEntryId: target.entryId ?? null, attachments: attachmentsOfEditTarget(target), references: referencesOfEditTarget(target) })
     focusComposerInput(textareaRef, 'end')

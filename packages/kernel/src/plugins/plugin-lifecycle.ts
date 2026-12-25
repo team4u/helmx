@@ -11,6 +11,7 @@ import {
   isBuiltinNamespace,
   isPlainObject,
   parseNonEmptyLocalizedText,
+  pickDefinedFields,
   redactJsonValue,
   type HelmxPluginContext,
   type HookName,
@@ -283,41 +284,29 @@ async function rollbackStartedPlugins(started: PluginState[], err: unknown): Pro
   throw err;
 }
 
-export async function runServicePrepareBarrier(
-  plugins: ReadonlyMap<string, PluginState>, enabledInOrder: PluginState[],
+export async function runServiceBarrier(
+  stage: 'prepare' | 'start' | 'reconcile',
+  plugins: ReadonlyMap<string, PluginState>,
+  ordered: PluginState[],
   onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
 ): Promise<PluginState[]> {
-  const prepared: PluginState[] = [];
-  for (const state of enabledInOrder) {
-    if (!state.enabled) continue;
-    try { assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies); await runServiceHook(state, 'prepare'); prepared.push(state); }
-    catch (err) { if (state.isolateFailure !== true) await rollbackStartedPlugins(prepared, err); await onIsolatedFailure(state, err); }
+  // Start must prepare the entire set before the first service starts, even without an explicit prepare().
+  const states = stage === 'start' ? await runServiceBarrier('prepare', plugins, ordered, onIsolatedFailure) : ordered;
+  const completed: PluginState[] = [];
+  for (const state of states) {
+    if (!state.enabled || (stage === 'reconcile' && state.lastError !== undefined)) continue;
+    try {
+      assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies);
+      if (stage === 'start') await startServices(state);
+      else await runServiceHook(state, stage);
+      completed.push(state);
+    } catch (err) {
+      if (state.isolateFailure === true) await onIsolatedFailure(state, err);
+      else if (stage === 'reconcile') throw err;
+      else await rollbackStartedPlugins(completed, err);
+    }
   }
-  return prepared;
-}
-
-export async function runServiceStartBarrier(
-  plugins: ReadonlyMap<string, PluginState>, enabledInOrder: PluginState[],
-  onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
-): Promise<void> {
-  const prepared = await runServicePrepareBarrier(plugins, enabledInOrder, onIsolatedFailure);
-  const started: PluginState[] = [];
-  for (const state of prepared) {
-    if (!state.enabled) continue;
-    try { assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies); await startServices(state); started.push(state); }
-    catch (err) { if (state.isolateFailure !== true) await rollbackStartedPlugins(started, err); await onIsolatedFailure(state, err); }
-  }
-}
-
-export async function runServiceReconcileBarrier(
-  plugins: ReadonlyMap<string, PluginState>, enabledInReconcileOrder: PluginState[],
-  onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
-): Promise<void> {
-  for (const state of enabledInReconcileOrder) {
-    if (!state.enabled || state.lastError !== undefined) continue;
-    try { assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies); await runServiceHook(state, 'reconcile'); }
-    catch (err) { if (state.isolateFailure !== true) throw err; await onIsolatedFailure(state, err); }
-  }
+  return completed;
 }
 
 export async function stopEnabledPluginServices(enabledInOrder: PluginState[]): Promise<void> {
@@ -810,15 +799,9 @@ export function buildPluginManifestProjection(options: {
     ...(state.humanChannel !== null ? { humanChannel: jsonClone(state.humanChannel) } : {}),
     hooks: inc ? PLUGIN_HOOK_NAMES.filter((h) => state.hooks.has(h)) : [],
     actions: inc ? capabilityRegistry.listActions([pluginId]).map(jsonClone).sort((a, b) => compareCodeUnit(a.id, b.id)) : [],
-    tools: inc ? capabilityRegistry.listTools([pluginId]).map((s) => ({
-      name: s.name, description: s.description, inputSchema: jsonClone(s.inputSchema), sourceKind: s.sourceKind,
-      ...(s.structuredOutputSchema !== undefined ? { structuredOutputSchema: jsonClone(s.structuredOutputSchema) } : {}),
-      ...(s.presentationMetaSchema !== undefined ? { presentationMetaSchema: jsonClone(s.presentationMetaSchema) } : {}),
-      ...(s.replay !== undefined ? { replay: s.replay } : {}),
-      ...(s.scope !== undefined ? { scope: jsonClone(s.scope) } : {}),
-      ...(s.promptSnippet !== undefined ? { promptSnippet: s.promptSnippet } : {}),
-      ...(s.promptGuidelines !== undefined ? { promptGuidelines: [...s.promptGuidelines] } : {}),
-      ...(s.qualifiedId !== undefined ? { qualifiedId: s.qualifiedId } : {}),
+    tools: inc ? capabilityRegistry.listTools([pluginId]).map((s) => jsonClone({
+      name: s.name, description: s.description, inputSchema: s.inputSchema, sourceKind: s.sourceKind,
+      ...pickDefinedFields(s, 'structuredOutputSchema', 'presentationMetaSchema', 'replay', 'scope', 'promptSnippet', 'promptGuidelines', 'qualifiedId'),
     })).sort((a, b) => compareCodeUnit(a.name, b.name)) : [],
     ui: inc ? uiRegistry.getUiByPlugin(pluginId).map((c) => { const spec = jsonClone(c.spec) as Record<string, unknown>; return { surface: c.surface, id: String(spec['id']), spec }; }).sort((a, b) => compareCodeUnit(a.surface, b.surface) || compareCodeUnit(a.id, b.id)) : [],
     routes: inc ? capabilityRegistry.listRoutes([pluginId]).map((r) => ({ method: r.method as PluginManifestRouteMethod, path: r.path, public: r.public === true })).sort((a, b) => compareCodeUnit(a.path, b.path) || compareCodeUnit(a.method, b.method)) : [],

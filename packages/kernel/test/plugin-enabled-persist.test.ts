@@ -8,9 +8,11 @@ import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
 import type { PluginSecretStore } from '../src/platform-ports.js'
 import type { PluginDefinition } from '@helmx/protocol'
-import type { PluginConfigStore } from '../src/plugins/index.js'
 import { useTempDir } from './helpers.js'
 import {
+  makeTestPlugin,
+  MemoryToggleStore,
+  servicePlugin,
   changedPayloadsOf,
   createTestPluginHost,
   makeInput,
@@ -18,38 +20,6 @@ import {
   rejectsCode,
   throwsCode,
 } from './helpers/plugin-fixture.js'
-
-class MemoryToggleStore implements PluginConfigStore {
-  enabled = new Map<string, boolean>()
-  configs = new Map<string, Record<string, unknown>>()
-  failSetEnabled: Error | undefined
-  get(pluginId: string): Record<string, unknown> { return { ...(this.configs.get(pluginId) ?? {}) } }
-  set(pluginId: string, value: Record<string, unknown>): void { this.configs.set(pluginId, { ...value }) }
-  getEnabled(pluginId: string): boolean | undefined { return this.enabled.get(pluginId) }
-  async setEnabled(pluginId: string, on: boolean): Promise<void> {
-    if (this.failSetEnabled) throw this.failSetEnabled
-    this.enabled.set(pluginId, on)
-  }
-}
-
-function servicePlugin(id: string, opts: { onStart?: () => void; onStop?: () => void; liveTasks?: () => string[] } = {}): PluginDefinition {
-  return {
-    id,
-    definePlugin: (ctx) => {
-      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
-      ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
-      ctx.hook.onInput(() => ({ action: 'continue' as const }))
-      ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
-      void ctx.host.manageConversation(7)
-      ctx.service({
-        id: 'daemon',
-        start: () => opts.onStart?.(),
-        stop: () => opts.onStop?.(),
-        ...(opts.liveTasks ? { liveTasks: opts.liveTasks } : {}),
-      })
-    },
-  }
-}
 
 test('enabled:false registration keeps configSchema without starting services, exposing UI, or keeping old ctx', async (t) => {
   const { host, events, eventPayloads } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: new MemoryToggleStore() })
@@ -87,15 +57,12 @@ test('setConfig while disabled takes effect on enable; disable clears capabiliti
   const started: string[] = []
   let configSeenInDefine: Record<string, unknown> | undefined
 
-  await host.register({
-    id: 'builtin:herdr',
-    definePlugin: (ctx) => {
-      ctx.configSchema({ type: 'object', additionalProperties: false, required: ['endpoint'], properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
-      ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
-      configSeenInDefine = ctx.getConfig()
-      ctx.service({ id: 'daemon', start: () => { started.push('start') }, stop: () => { started.push('stop') } })
-    },
-  }, { enabled: false })
+  await host.register(makeTestPlugin('builtin:herdr', (ctx) => {
+    ctx.configSchema({ type: 'object', additionalProperties: false, required: ['endpoint'], properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
+    ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
+    configSeenInDefine = ctx.getConfig()
+    ctx.service({ id: 'daemon', start: () => { started.push('start') }, stop: () => { started.push('stop') } })
+  }), { enabled: false })
 
   assert.equal((host.getConfigSchema('builtin:herdr')['properties'] as Record<string, { type: string }>).endpoint?.type, 'string')
   await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/herdr.sock' })
@@ -315,10 +282,7 @@ test('liveTasks gate: blocks disable/unregister until drained, rejects throws/in
 
   // Non-function liveTasks rejects at registration; disabled registration skips liveTasks gate
   await rejectsCode(
-    hBadRet.register({
-      id: 'p:bad',
-      definePlugin: (ctx) => { ctx.service({ id: 'svc', start: () => {}, stop: () => {}, liveTasks: 'not-a-fn' as unknown as () => string[] }) },
-    }),
+    hBadRet.register(makeTestPlugin('p:bad', (ctx) => { ctx.service({ id: 'svc', start: () => {}, stop: () => {}, liveTasks: 'not-a-fn' as unknown as () => string[] }) })),
     'invalid_service_spec',
   )
   assert.equal(hBadRet.get('p:bad'), undefined)

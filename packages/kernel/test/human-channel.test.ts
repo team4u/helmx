@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHubHandler } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -21,10 +21,10 @@ import {
 } from '@helmx/protocol'
 import type { PluginHostBackend } from '../src/plugins/index.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { deferred, doctorPluginDir, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { fauxToolMsg, deferred, doctorPluginDir, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { makeConversation, makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 import { apiCall } from './helpers/http-api.js'
-import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const CONFIRM_SCHEMA = { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } }
 const openHcRuntime = (t: CleanupRegistrar, prefix: string) => openTestRuntimeCtx(t, { prefix, buildProvider: createPluginBuildProvider() })
@@ -194,7 +194,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   await foreignAsk
 
   // Busy queue (preserves channel), withdraw, abort (omits assistantText), failed + /retry continueConversation
-  faux.setResponses([() => fauxAssistantMessage([fauxToolCall('hold_turn', {})], { stopReason: 'toolUse' }), () => fauxAssistantMessage('should abort before here')])
+  faux.setResponses([() => fauxToolMsg('hold_turn', {}), () => fauxAssistantMessage('should abort before here')])
   await channel.submitInput(conv.id, 'start paused tool turn')
   await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'working', 5_000)
 
@@ -306,8 +306,7 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
   assert.equal((await builtinHost.createConversation({ title: 'Builtin Explicit', ownedBy: 'helmx' })).ownedBy, 'helmx')
 
   faux.setResponses([() => fauxAssistantMessage('fork seed')])
-  await kernel.conversations.submitInput(humanConv.id, 'seed turn for fork')
-  await kernel.conversations.waitForIdle(humanConv.id)
+  await submitAndWait(kernel.conversations, humanConv.id, 'seed turn for fork')
 
   const extFork = await extHost.forkConversation(humanConv.id, { title: 'Ext Fork Human' })
   assert.deepEqual({ o: extFork.ownedBy, p: extFork.parentConversationId, f: extFork.forkedFrom?.conversationId }, { o: 'human', p: undefined, f: humanConv.id })

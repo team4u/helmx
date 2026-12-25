@@ -4,26 +4,24 @@ import {
   isJsonObject,
   s,
   type ConversationScope,
-  type ConversationSummary,
   type Infer,
 } from '@helmx/protocol/browser'
 import type { PluginDefinition } from '@helmx/protocol'
 
-export const STEPS_PLUGIN_ID = 'builtin:steps' as const
-export const STEPS_RECORD_DOC = 'steps-record' as const
-export const STEPS_SESSION_DOC = 'steps' as const
-export const STEPS_TOOL_UPDATE = 'update_steps' as const
-export const STEPS_MAX_ITEMS = 12 as const
-export const STEPS_TITLE_MAX_CHARS = 120 as const
-export const STEP_STATUSES = ['pending', 'in_progress', 'done', 'skipped', 'failed'] as const
+import {
+  CONTROL_CHAR_RE, STEPS_MAX_ITEMS, STEPS_SETTLED_OUTCOMES, STEPS_TITLE_MAX_CHARS, STEP_STATUSES,
+  buildStepsPresentationMeta, isSettledOutcome, isStepStatus, isStepsAllTerminal, parseStepItems,
+} from './checklist.js'
+export {
+  STEPS_MAX_ITEMS, STEPS_PLUGIN_ID, STEPS_RECORD_DOC, STEPS_SESSION_DOC, STEPS_TITLE_MAX_CHARS, STEPS_TOOL_UPDATE,
+  STEP_STATUSES, buildStepsPresentationMeta, isStepTerminalStatus, isStepsAllTerminal, isStepsConversationEligible,
+} from './checklist.js'
+
 export type StepStatus = (typeof STEP_STATUSES)[number]
 
-const STEPS_SETTLED_OUTCOMES = ['completed', 'failed', 'aborted'] as const
 export type StepsSettledOutcome = (typeof STEPS_SETTLED_OUTCOMES)[number]
 export const STEPS_ELIGIBLE_SCOPE = { topLevelOnly: true } as const satisfies ConversationScope
 
-const VALID_STEP_STATUSES: ReadonlySet<string> = new Set(STEP_STATUSES)
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1
 
 export const STEP_ITEM_SCHEMA = s.object({
@@ -82,15 +80,6 @@ export interface StepsConversationRecord {
 export type StepsPluginClientAssets = Pick<PluginDefinition, 'clientRoot' | 'prebuiltClientDir'>
 export interface StepsPluginOptions { clientAssets?: StepsPluginClientAssets; now?: () => number }
 
-export const isStepsConversationEligible = (conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined): boolean =>
-  conv !== undefined && conv.parentConversationId === undefined
-
-export const isStepTerminalStatus = (status: StepStatus): boolean =>
-  status === 'done' || status === 'skipped' || status === 'failed'
-
-export const isStepsAllTerminal = (steps: ReadonlyArray<Pick<StepItem, 'status'>>): boolean =>
-  steps.length > 0 && steps.every((step) => isStepTerminalStatus(step.status))
-
 /** True when at least one step exists and every step settled cleanly (`done` or `skipped`, zero `failed`). */
 export const isStepsAllCompleted = (steps: ReadonlyArray<Pick<StepItem, 'status'>>): boolean =>
   steps.length > 0 && steps.every((step) => step.status === 'done' || step.status === 'skipped')
@@ -130,10 +119,10 @@ function normalizeOneStepItem(raw: unknown, index: number, redact?: (text: strin
     throw new HelmxError('validation_error', `steps[${index}].title must be 1-${STEPS_TITLE_MAX_CHARS} non-whitespace characters`, 400, { index, length: trimmed.length })
   }
   const status = raw['status']
-  if (typeof status !== 'string' || !VALID_STEP_STATUSES.has(status)) {
+  if (!isStepStatus(status)) {
     throw new HelmxError('validation_error', `steps[${index}].status must be one of: ${STEP_STATUSES.join(', ')}`, 400, { index, status: String(status) })
   }
-  return { title: trimmed, status: status as StepStatus }
+  return { title: trimmed, status }
 }
 
 /** Validate and normalize a full-list replacement array of step items (0..12 items). */
@@ -145,26 +134,6 @@ export function normalizeStepItems(raw: unknown, redact?: (text: string) => stri
   return raw.map((item, idx) => normalizeOneStepItem(item, idx, redact))
 }
 
-export function buildStepsPresentationMeta(steps: ReadonlyArray<StepItem>, version: number): StepsToolPresentationMeta {
-  let done = 0
-  let inProgressCount = 0
-  let failedCount = 0
-  let skippedCount = 0
-  let inProgressTitle: string | undefined
-  for (const step of steps) {
-    if (step.status === 'done') done += 1
-    else if (step.status === 'in_progress') { inProgressCount += 1; inProgressTitle ??= step.title }
-    else if (step.status === 'failed') failedCount += 1
-    else if (step.status === 'skipped') skippedCount += 1
-  }
-  return {
-    version, total: steps.length, done, inProgressCount, failedCount, skippedCount,
-    allTerminal: isStepsAllTerminal(steps), cleared: steps.length === 0,
-    ...(inProgressTitle !== undefined ? { inProgressTitle } : {}),
-    steps: steps.map((s) => ({ title: s.title, status: s.status })),
-  }
-}
-
 /** Compact one-line English confirmation returned to the model (avoids echoing JSON back into context). */
 export function formatStepsToolOutput(meta: StepsToolPresentationMeta): string {
   if (meta.cleared) return 'Cleared steps.'
@@ -174,24 +143,9 @@ export function formatStepsToolOutput(meta: StepsToolPresentationMeta): string {
   return `Updated steps: ${meta.done}/${meta.total} done.`
 }
 
-function parseStepItemArraySafe(raw: unknown): StepItem[] | undefined {
-  if (!Array.isArray(raw) || raw.length > STEPS_MAX_ITEMS) return undefined
-  const out: StepItem[] = []
-  for (const item of raw) {
-    if (!isJsonObject(item)) return undefined
-    const title = typeof item['title'] === 'string' ? item['title'].trim() : ''
-    const status = item['status']
-    if (!title || title.length > STEPS_TITLE_MAX_CHARS || CONTROL_CHAR_RE.test(title) || typeof status !== 'string' || !VALID_STEP_STATUSES.has(status)) {
-      return undefined
-    }
-    out.push({ title, status: status as StepStatus })
-  }
-  return out
-}
-
 export function parseStepsConversationRecord(raw: unknown): StepsConversationRecord | undefined {
   if (!isJsonObject(raw)) return undefined
-  const steps = parseStepItemArraySafe(raw['steps'])
+  const steps = parseStepItems(raw['steps'], 'durable')
   const version = raw['version']
   const updatedAt = raw['updatedAt']
   if (!steps?.length || !isPosInt(version) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) {
@@ -200,7 +154,7 @@ export function parseStepsConversationRecord(raw: unknown): StepsConversationRec
   const dismissedAtVersion = raw['dismissedAtVersion']
   if (dismissedAtVersion !== undefined && !isPosInt(dismissedAtVersion)) return undefined
   const settledOutcome = raw['settledOutcome']
-  if (settledOutcome !== undefined && settledOutcome !== 'completed' && settledOutcome !== 'failed' && settledOutcome !== 'aborted') {
+  if (settledOutcome !== undefined && !isSettledOutcome(settledOutcome)) {
     return undefined
   }
   return {
@@ -212,6 +166,6 @@ export function parseStepsConversationRecord(raw: unknown): StepsConversationRec
 
 export function parseStepsToolPresentationMeta(raw: unknown): StepsToolPresentationMeta | undefined {
   if (!isJsonObject(raw)) return undefined
-  const steps = parseStepItemArraySafe(raw['steps'])
+  const steps = parseStepItems(raw['steps'], 'durable')
   return steps && isPosInt(raw['version']) ? buildStepsPresentationMeta(steps, raw['version']) : undefined
 }

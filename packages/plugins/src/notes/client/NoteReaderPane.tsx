@@ -2,79 +2,25 @@
  * Unified Note Reader & Editor pane (`NoteReaderPane`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
-import { HelmxIcon, useReadingPosition, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
-import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
-import type { HelmxLocale } from '@helmx/protocol/browser'
+import { useCallback, useEffect, useRef, type ReactNode } from 'react'
+import { HelmxIcon, useIsomorphicLayoutEffect, useReadingPosition, type MarkdownEditorHandle } from '@helmx/ui'
+import { usePluginTranslator } from '@helmx/plugin-client'
 import {
-  NOTES_DEFAULT_VAULT_ID, type NoteLinkTarget, formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
-  splitFolderSegments, type NoteReadResult,
+  NOTES_DEFAULT_VAULT_ID, formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
+  splitFolderSegments,
 } from './models.ts'
-import type { UploadedVaultAsset } from './asset-cache.ts'
-import type { NotePreviewResources } from './NoteInternalLinkPreview.tsx'
-import { NoteBodySurface } from './NoteBodySurface.tsx'
-import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
+import { NoteBodySurface, type NoteBodySurfaceProps } from './NoteBodySurface.tsx'
 import { NOTES_COPY } from './copy.ts'
 import { captureNoteViewportSnapshot, computeEditorFocusTarget, parseStoredNoteViewport, recordNoteReadingCaret, resolveNoteEditorSelection, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
 
-const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
-
-export interface NoteReaderPaneProps {
-  locale: HelmxLocale
-  vaultId?: string
-  vaultLabels?: Readonly<Record<string, string>>
-  notePath: string
-  anchor?: string
-  revision?: string
-  anchorRequest?: number
-  sessionKey?: string
-  mountId?: string
-  activeNote: NoteReadResult | undefined
+export interface NoteReaderPaneProps extends Omit<NoteBodySurfaceProps, 'note' | 'loading' | 'error' | 'onSave' | 'onBodyEditorReady'> {
+  activeNote: NoteBodySurfaceProps['note']
   noteLoading: boolean
   noteError: string | undefined
-  editing: boolean
-  isActiveTab?: boolean
-  draftContent: string
-  draftTitle?: string
-  titleError?: string
-  renamingTitle?: boolean
-  isDirty: boolean
-  saving: boolean
-  completing?: boolean
-  saveConflict: boolean
-  previousDiskContent?: string
-  showExternalChanges?: boolean
-  onCloseExternalChanges?: () => void
-  saveError: string | undefined
-  reloadSeq?: number
-  initialFocus?: 'title' | 'body' | null
-  portalContainer?: HTMLElement | null
+  onSaveEdit: () => void
   onReaderBodyRef?: (el: HTMLDivElement | null) => void
-  onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   consumePendingViewportSnapshot?: () => NoteViewportSnapshot | null
   onSelectFolder: (dirPath: string) => void
-  onAskSelection?: (selectionText: string) => void
-  onOpenNoteTarget?: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
-  previewResources?: NotePreviewResources
-  readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
-  onCopySection?: (anchor: string) => void
-  onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
-  onTitleDraftChange?: (nextTitle: string) => void
-  onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
-  onDraftChange: (value: string) => void
-  onComposingChange?: (composing: boolean) => void
-  onSaveEdit: () => void
-  onOverwriteSave?: (comparedSha256: string) => void
-  onCompleteEdit?: () => void
-  onRetryRead: () => void
-  onCloseTab?: () => void
-  onReloadFromDisk: () => void
-  onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']>
-  resolveImage?: MarkdownViewProps['resolveImage']
-  onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
-  onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
-  onStageRemoveAsset?: (assetPath: string) => void
-  editorLoader?: MarkdownEditorLoader
 }
 
 export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {

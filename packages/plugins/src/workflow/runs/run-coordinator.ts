@@ -14,6 +14,7 @@ import {
   type ConversationSummary,
   type ContextReference,
 } from '@helmx/protocol'
+import type { RunRuntimeCaps } from '../dsl/types.js'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -95,14 +96,7 @@ export function isAutoRecoverEnvDisabled(): boolean {
   return raw === '0' || raw === 'false'
 }
 
-export interface RunRuntimeCaps {
-  concurrency: number
-  agentCap: number
-  actionCap: number
-  timelineCap: number
-  itemCap: number
-  nestedCap: number
-}
+export type { RunRuntimeCaps }
 
 export type RunOutcome =
   | { kind: 'suspended' }
@@ -600,17 +594,11 @@ export class RunCoordinatorCore {
   }
 }
 
-export interface WorkflowServiceOptions {
+export interface WorkflowServiceOptions extends Partial<RunRuntimeCaps> {
   dataDir: string
   kv?: AnyWorkflowKvStore
   presetsKv?: WorkflowKvStore<WorkflowPreset>
   host: WorkflowServiceHost
-  concurrency?: number
-  agentCap?: number
-  actionCap?: number
-  timelineCap?: number
-  itemCap?: number
-  nestedCap?: number
   redact?: (text: string) => string
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
@@ -763,14 +751,16 @@ export class WorkflowService {
     this.presets.init()
   }
 
-  async suspend(): Promise<void> {
-    await this.core.drainActiveRuns('suspend')
-    await this.recovery.discardPreparedRecovery()
-    await this.presets.flush()
+  suspend(): Promise<void> {
+    return this.drain('suspend')
   }
 
-  async close(): Promise<void> {
-    await this.core.drainActiveRuns('close')
+  close(): Promise<void> {
+    return this.drain('close')
+  }
+
+  private async drain(mode: 'suspend' | 'close'): Promise<void> {
+    await this.core.drainActiveRuns(mode)
     await this.recovery.discardPreparedRecovery()
     await this.presets.flush()
   }

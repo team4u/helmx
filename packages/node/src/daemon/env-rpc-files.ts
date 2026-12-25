@@ -43,18 +43,9 @@ const unwrap = async <T, R = T extends void ? null : T>(
   return result.ok ? { ok: true, value: (result.value ?? null) as R } : rpcFail(result.error);
 };
 
-export type FileAndReaderRpcMethods = Required<
-  Pick<
-    NodeEnvRpcFunctions,
-    | 'envAbsolutePath' | 'envJoinPath' | 'envReadTextFile' | 'envReadScopedFile' | 'envReadTextLines' | 'envReadBinaryFile'
-    | 'envWriteFile' | 'envWriteFileCas' | 'envAppendFile' | 'envFlushFile' | 'envFlushDir' | 'envTruncateFile' | 'envRenameFile'
-    | 'envFileInfo' | 'envListDir' | 'envListFiles' | 'envScanTree' | 'envCanonicalPath' | 'envExists'
-    | 'envPathUsage' | 'envCreateDir' | 'envRemove' | 'envCreateTempDir' | 'envCreateTempFile'
-    | 'envOpenTextLineReader' | 'envTextReaderRead' | 'envTextReaderClose'
-    | 'envOpenBinaryReader' | 'envBinaryReaderInfo' | 'envBinaryReaderRead' | 'envBinaryReaderScanLines' | 'envBinaryReaderClose'
-    | 'envOpenDirReader' | 'envDirReaderNext' | 'envDirReaderClose'
-  >
->;
+type FileMethod = Exclude<Extract<keyof NodeEnvRpcFunctions, `env${string}`>,
+  'envExec' | 'envAbortExec' | 'envCleanup' | 'envWatchOpen' | 'envWatchStop'>;
+export type FileAndReaderRpcMethods = Required<Pick<NodeEnvRpcFunctions, FileMethod>>;
 
 export interface FileRpcDeps {
   envFor: (cwd?: string) => LocalExecutionEnv;

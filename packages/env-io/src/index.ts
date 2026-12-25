@@ -31,6 +31,7 @@ export {
 export * from './path-containment.js'
 export * from './pipe-framing.js'
 export * from './ws-keepalive.js'
+export { truncateUtf8 } from './text-lines.js'
 export * from './text-edit.js'
 export * from './edit-revision.js'
 export * from './update/index.js'

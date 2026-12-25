@@ -43,14 +43,18 @@ export function assertConversationExpectedStateSeq(
   }
 }
 
+export function assertValidExpectedStateSeq(expectedStateSeq: number | undefined): void {
+  if (expectedStateSeq !== undefined && (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)) {
+    throw new HelmxError('validation_error', `expectedStateSeq must be a non-negative safe integer: got ${String(expectedStateSeq)}`, 400, { expectedStateSeq })
+  }
+}
+
 export function resolveConversationMutationAccess(
   deps: Pick<ConversationGuardDeps, 'conversations'>, targetConversationId: number,
   options?: { expectedStateSeq?: number },
 ): ConversationMutationAccess {
   const expectedStateSeq = options?.expectedStateSeq
-  if (expectedStateSeq !== undefined && (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)) {
-    throw new HelmxError('validation_error', `expectedStateSeq must be a non-negative safe integer: got ${String(expectedStateSeq)}`, 400, { expectedStateSeq })
-  }
+  assertValidExpectedStateSeq(expectedStateSeq)
   if (expectedStateSeq === undefined) return {}
   const assertExpectedStateSeq = (): void => assertConversationExpectedStateSeq((id) => deps.conversations.getConversation(id), targetConversationId, expectedStateSeq)
   assertExpectedStateSeq()

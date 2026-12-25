@@ -8,19 +8,17 @@ import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
 import type { NodeDetailSlotProps } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, Card, HelperText, HelmxIcon, IconButton, KvGrid, List, ListRow, LoadingState,
-  ScreenSection, SegmentedControl, Stack, Switch, usePersistedState,
+  ScreenSection, SegmentedControl, Stack, Switch,
 } from '@helmx/ui'
 import { useHostNodes, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { isProbeBlocked, isProbeInstallable } from './backend-guide.ts'
 import {
-  TERMINAL_COPY, TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_MAX_FONT_SIZE,
-  TERMINAL_MIN_FONT_SIZE, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, TERMINAL_MOBILE_FONT_SIZE_KEY, buildTerminalScreenTarget,
-  parsePersistedBoolean, parsePersistedFontSize, parsePersistedKeybarVisibility, parsePersistedTerminalThemeMode,
-  parseProbeNodeResult, resolveDefaultTerminalFontSize, resolvePresetIcon, resolveTerminalStatusPresentation,
+  TERMINAL_COPY, TERMINAL_MAX_FONT_SIZE, TERMINAL_MIN_FONT_SIZE, buildTerminalScreenTarget,
+  parseProbeNodeResult, resolvePresetIcon, resolveTerminalStatusPresentation,
   synthesizeTerminalList, type KeybarVisibilityOverride, type TerminalProbeNodeResult, type TerminalRuntimeDetail,
   type TerminalThemeMode,
 } from './types.ts'
-import { useAsyncRequest, useIsMobileLayout, useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
+import { useAsyncRequest, useTerminalAppearance, useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
 import { TerminalBackendBadges, TerminalBackendInstallActions } from './TerminalDialogs.tsx'
 import { TerminalStatusLight } from './terminal-actions.tsx'
 
@@ -139,17 +137,10 @@ export function TerminalSettingsPanel(): ReactNode {
   const t = usePluginTranslator()
   const nodes = useHostNodes()
   const { rawSessions, summaryAttentionCount, presets, ...liveDocs } = useTerminalLiveDocs()
-  const isMobileLayout = useIsMobileLayout()
-
-  const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
-  const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(TERMINAL_MOBILE_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
-  const defaultFontSize = resolveDefaultTerminalFontSize(isMobileLayout)
-  const fontSize = isMobileLayout ? mobileFontSize : desktopFontSize
-  const setFontSize = isMobileLayout ? setMobileFontSize : setDesktopFontSize
-
-  const [copyOnSelect, setCopyOnSelect] = usePersistedState<boolean>('copy-on-select', true, { tier: 'local', parse: parsePersistedBoolean })
-  const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>('terminal-keybar-visibility', 'auto', { tier: 'local', parse: parsePersistedKeybarVisibility })
-  const [themeMode, setThemeMode] = usePersistedState<TerminalThemeMode>('terminal-theme-mode', 'follow', { tier: 'local', parse: parsePersistedTerminalThemeMode })
+  const {
+    fontSize, setFontSize, defaultFontSize, copyOnSelect, setCopyOnSelect,
+    keybarVisibility, setKeybarVisibility, themeMode, setThemeMode,
+  } = useTerminalAppearance()
 
   const terminals = useTerminalList(liveDocs, nodes, NO_RUNTIME_DETAILS)
   const workingCount = terminals.filter((item) => item.agentSignal.kind === 'working').length

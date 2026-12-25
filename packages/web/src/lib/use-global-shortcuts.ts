@@ -290,18 +290,15 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       const altTabStep = isAltTabStepKey(event)
       if (altTabStep !== null) {
         if (scope) return
-        if (panel === 'split' && rightOpen) {
-          if (rightStage.tabs.length <= 1) return
-          const idx = rightStage.tabs.findIndex((f) => rightStageFrameKey(f) === rightStage.activeKey)
-          const next = rightStage.tabs[idx === -1 ? 0 : (idx + altTabStep + rightStage.tabs.length) % rightStage.tabs.length]
-          if (next) { consume(); store.actions.activateRightTab(rightStageFrameKey(next)) }
-          return
-        }
-        const { tabs, activeKey } = store.getWorkspaceTabs().strip
-        if (tabs.length <= 1) return
-        const idx = tabs.findIndex((t) => t.key === activeKey)
-        const next = tabs[idx === -1 ? 0 : (idx + altTabStep + tabs.length) % tabs.length]
-        if (next) { consume(); store.actions.activateWorkspaceTab(next.key) }
+        const split = panel === 'split' && rightOpen
+        const strip = split ? rightStage : store.getWorkspaceTabs().strip
+        if (strip.tabs.length <= 1) return
+        const keys = strip.tabs.map((tab) => 'kind' in tab ? rightStageFrameKey(tab) : tab.key)
+        const index = keys.indexOf(strip.activeKey)
+        const nextKey = keys[index === -1 ? 0 : (index + altTabStep + keys.length) % keys.length]!
+        consume()
+        if (split) store.actions.activateRightTab(nextKey)
+        else store.actions.activateWorkspaceTab(nextKey)
         return
       }
 

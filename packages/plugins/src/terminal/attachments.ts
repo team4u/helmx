@@ -2,10 +2,13 @@
  * Cross-node attachment storage, shell-safe UTF-8 filename sanitization, streaming upload limit,
  * `Profile.restrictToCwd` boundary enforcement, and session-scoped cleanup for `builtin:terminal`.
  */
+import { truncateUtf8 } from '@helmx/env-io'
+import { readBoundedUpload } from '../bounded-upload.js'
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/protocol'
+import { createKeyedQueue } from '../shared-helpers.js'
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor.js'
 import type { TerminalSession } from './contracts.js'
 
@@ -53,48 +56,10 @@ export async function readAttachmentUploadStreamWithLimit(
   maxBytes: number = MAX_TERMINAL_ATTACHMENT_BYTES,
   options?: ReadAttachmentUploadOptions,
 ): Promise<Uint8Array> {
-  const allowEmpty = options?.allowEmpty === true
-  if (request.signal?.aborted) throw new HelmxError('aborted', 'Attachment upload aborted', 499)
-  const declaredHeader = request.headers.get('content-length')
-  if (declaredHeader?.trim()) {
-    const declared = Number(declaredHeader)
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      await request.body?.cancel().catch(() => undefined)
-      throw attachmentTooLargeError(maxBytes, { declaredBytes: declared })
-    }
-  }
-  if (request.body === null) {
-    if (allowEmpty) return new Uint8Array(0)
-    throw new HelmxError('validation_error', 'Attachment upload body must not be empty', 400)
-  }
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
-  try {
-    for (;;) {
-      if (request.signal?.aborted) { await reader.cancel().catch(() => undefined); throw new HelmxError('aborted', 'Attachment upload aborted', 499) }
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value || value.byteLength === 0) continue
-      totalBytes += value.byteLength
-      if (totalBytes > maxBytes) { await reader.cancel().catch(() => undefined); throw attachmentTooLargeError(maxBytes) }
-      chunks.push(value)
-    }
-  } catch (err) {
-    if (!(err instanceof HelmxError && (err.code === 'terminal_attachment_too_large' || err.code === 'aborted'))) await reader.cancel(err).catch(() => undefined)
-    if (request.signal?.aborted && !(err instanceof HelmxError && err.code === 'aborted')) throw new HelmxError('aborted', 'Attachment upload aborted', 499)
-    throw err
-  } finally {
-    try { reader.releaseLock() } catch { /* already released */ }
-  }
-  if (totalBytes === 0) {
-    if (allowEmpty) return new Uint8Array(0)
-    throw new HelmxError('validation_error', 'Attachment upload body must not be empty', 400)
-  }
-  const out = new Uint8Array(new ArrayBuffer(totalBytes))
-  let offset = 0
-  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
-  return out
+  const bytes = await readBoundedUpload(request, maxBytes, attachmentTooLargeError, () =>
+    new HelmxError('aborted', 'Attachment upload aborted', 499))
+  if (!bytes.length && options?.allowEmpty !== true) throw new HelmxError('validation_error', 'Attachment upload body must not be empty', 400)
+  return bytes
 }
 
 export function sanitizeTerminalDirSegment(terminalId: string): string {
@@ -131,17 +96,6 @@ function splitAttachmentStemAndExt(filename: string): { stem: string; ext: strin
   return { stem: filename, ext: '' }
 }
 
-function truncateUtf8ByCodePoints(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  let out = '', used = 0
-  for (const ch of text) {
-    const b = Buffer.byteLength(ch, 'utf8')
-    if (used + b > maxBytes) break
-    out += ch; used += b
-  }
-  return out
-}
-
 export interface GenerateAttachmentFilenameOptions {
   readonly rawName?: string | null; readonly fallbackExt?: string; readonly nowMs?: number
   readonly randHex?: string; readonly maxBytes?: number
@@ -161,7 +115,7 @@ export function generateAttachmentFilename(options: GenerateAttachmentFilenameOp
   const nameBudget = Math.max(16, (options.maxBytes ?? MAX_STORED_ATTACHMENT_FILENAME_BYTES) - Buffer.byteLength(prefix, 'utf8'))
   if (Buffer.byteLength(safeName, 'utf8') <= nameBudget) return `${prefix}${safeName}`
   const { stem, ext } = splitAttachmentStemAndExt(safeName)
-  const truncatedStem = truncateUtf8ByCodePoints(stem, Math.max(1, nameBudget - Buffer.byteLength(ext, 'utf8'))).replace(/[._-]+$/g, '')
+  const truncatedStem = truncateUtf8(stem, Math.max(1, nameBudget - Buffer.byteLength(ext, 'utf8'))).replace(/[._-]+$/g, '')
   return `${prefix}${truncatedStem || 'file'}${ext}`
 }
 
@@ -193,7 +147,7 @@ export class TerminalAttachmentStore {
   readonly #maxBytes: number
   readonly #remoteCacheRoots = new Map<string, string>()
   readonly #trackedLocations = new Map<string, TrackedAttachmentLocation[]>()
-  readonly #sessionLocks = new Map<string, Promise<void>>()
+  readonly #sessionLocks = createKeyedQueue()
 
   constructor(deps: TerminalAttachmentStoreDeps) {
     this.#deps = deps
@@ -213,7 +167,7 @@ export class TerminalAttachmentStore {
     }
     if (bytes.byteLength > this.#maxBytes) throw attachmentTooLargeError(this.#maxBytes, { size: bytes.byteLength })
 
-    return this.#withSessionLock(session.id, async () => {
+    return this.#sessionLocks.enqueue(session.id, async () => {
       if (signal?.aborted) throw new HelmxError('aborted', 'Attachment upload aborted', 499)
       assertSessionStillOpen?.()
       const nodeInfo = this.#deps.getNodeInfo(session.nodeId)
@@ -250,7 +204,7 @@ export class TerminalAttachmentStore {
 
   async cleanupSessions(sessions: ReadonlyArray<TerminalSession>): Promise<void> {
     for (const session of sessions) {
-      await this.#withSessionLock(session.id, async () => {
+      await this.#sessionLocks.enqueue(session.id, async () => {
         let safeId: string
         try { safeId = sanitizeTerminalDirSegment(session.id) } catch { return }
         if (session.nodeId === 'local') await rm(join(this.localCacheRoot, safeId), { recursive: true, force: true }).catch(() => undefined)
@@ -270,18 +224,6 @@ export class TerminalAttachmentStore {
       if (entry.isDirectory() && SAFE_DIR_SEGMENT_RE.test(entry.name) && !activeSessionIds.has(entry.name)) {
         await rm(join(this.localCacheRoot, entry.name), { recursive: true, force: true }).catch(() => undefined)
       }
-    }
-  }
-
-  async #withSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.#sessionLocks.get(sessionId) ?? Promise.resolve()
-    let release!: () => void
-    const gate = new Promise<void>((r) => { release = r })
-    const tail = prev.then(() => gate)
-    this.#sessionLocks.set(sessionId, tail)
-    try { await prev; return await fn() } finally {
-      release()
-      if (this.#sessionLocks.get(sessionId) === tail) this.#sessionLocks.delete(sessionId)
     }
   }
 

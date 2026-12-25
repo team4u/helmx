@@ -11,20 +11,13 @@ import { resolveConversationFlag } from './shared.js'
 
 export function asksCommands(): CommandSpec[] {
   return commandsFromOperations(ASK_CORE_OPERATIONS, {
-    extraFlags: {
-      'asks.list': [{ name: 'current', type: 'boolean', help: 'filter by HELMX_CONVERSATION_ID from environment' }],
-    },
-    flagHelp: {
-      'asks.answer': { answers: 'JSON object with the answer values', decision: 'stable decision value when the request declares decisions' },
-    },
-    validateInput: {
-      'asks.list': (input, ctx) => {
+    'asks.list': {
+      extraFlags: [{ name: 'current', type: 'boolean', help: 'filter by HELMX_CONVERSATION_ID from environment' }],
+      validateInput: (input, ctx) => {
         const conversationId = resolveConversationFlag(ctx.flags, ctx.env, false)
         return conversationId !== undefined ? { ...input, conversationId } : input
       },
-    },
-    formatHuman: {
-      'asks.list': formatTableHuman<AskSpec>(() => {
+      formatHuman: formatTableHuman<AskSpec>(() => {
         const nowMs = Date.now()
         return [
           { label: 'id', value: (a) => a.id ?? '' },
@@ -34,6 +27,9 @@ export function asksCommands(): CommandSpec[] {
           { label: 'title', value: (a) => resolveDisplayString(a.title ?? '') },
         ]
       }),
+    },
+    'asks.answer': {
+      flagHelp: { answers: 'JSON object with the answer values', decision: 'stable decision value when the request declares decisions' },
     },
   })
 }

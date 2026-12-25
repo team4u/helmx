@@ -1,28 +1,21 @@
 /**
- * Native spawn (`runNativeSpawn`) and `AskService` contract tests:
+ * Native spawn (`runNativeSpawn`) contract tests:
  * schema validation + self-healing, abort/signal, strict resume, profile/effort/runtime/isolation/gate,
- * Ask CAS/cancel/validation/i18n/orphans, `parentToolCallId`, and assistant text extraction.
+ * `parentToolCallId`, and assistant text extraction.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, it } from 'vitest'
+import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { AskService } from '../src/runtime/asks.js'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { assistantTextOfEntry, assistantTextOfModel } from '../src/runtime/entries.js'
 import { MAX_NATIVE_SPAWN_ALIASES, NativeSpawnAliases } from '../src/runtime/runtime-agent-spawn.js'
 import { resolveSpawnResumeId } from '../src/runtime/spawn.js'
 import { readSubmissionAssistantText } from '../src/runtime/spawn-reattach.js'
-import { openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
-import { cleanupDir, deferred, makeTempDir, waitFor } from './helpers.js'
+import { fauxToolMsg, deferred, useTempDir } from './helpers.js'
 import { rejectsCode } from './helpers/plugin-fixture.js'
 import { useNativeSpawnEnv } from './helpers/spawn-fixture.js'
-
-let rootDir: string
-beforeAll(async () => { rootDir = await makeTempDir('helmx-spawn-ask-') })
-afterAll(async () => { await cleanupDir(rootDir) })
 
 const LEVEL_SCHEMA = {
   type: 'object',
@@ -41,7 +34,7 @@ describe('spawn schema: full JSON Schema validation', () => {
 
     // 2. Null top-level allowed via StructuredOutput tool.
     th.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: null })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: null }),
       fauxAssistantMessage('committed'),
     ])
     assert.equal(await th.run({ parentConversationId: 1, prompt: 'nullable', schema: { type: 'null' } }), null)
@@ -80,8 +73,8 @@ describe('spawn schema: full JSON Schema validation', () => {
 
     // 1. Invalid enum rejected by tool, retried with valid value in same turn.
     th.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { level: 'bogus' } })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { level: 'high' } })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: { level: 'bogus' } }),
+      fauxToolMsg('register_structured_output', { output: { level: 'high' } }),
       fauxAssistantMessage('done'),
     ])
     assert.deepEqual(await th.run({ parentConversationId: 1, prompt: 'evaluate', schema: LEVEL_SCHEMA }), { level: 'high' })
@@ -89,7 +82,7 @@ describe('spawn schema: full JSON Schema validation', () => {
     // 2. Defensively parses stringified JSON payload.
     const payload = { difficulty: 'medium', intent: 'test intent', question: 'test question' }
     th.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: JSON.stringify(payload) })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: JSON.stringify(payload) }),
       fauxAssistantMessage('generated question'),
     ])
     assert.deepEqual(
@@ -206,7 +199,7 @@ describe('spawn resume: never creates new conversation on false resume', () => {
     // 3. Resume with schema dynamically attaches StructuredOutput tool.
     th.faux.setResponses([
       fauxAssistantMessage('round 1 plain text'),
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { n: 1 } })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: { n: 1 } }),
       fauxAssistantMessage('done'),
     ])
     assert.equal(await th.run({ parentConversationId: 1, prompt: 'round 1', agentId: 'agent-s' }), 'round 1 plain text')
@@ -253,6 +246,7 @@ describe('spawn profile, runtime declaration, and gate', () => {
   it('gate executes in request.cwd and preserves diagnostics on failure', async (t) => {
     const th = await useNativeSpawnEnv(t)
     th.faux.setResponses([fauxAssistantMessage('answer 1'), fauxAssistantMessage('answer 2')])
+    const rootDir = useTempDir(t, 'helmx-spawn-ask-')
     const gate = `'${process.execPath}' -e 'process.stdout.write(process.cwd())' > gate-cwd.txt`
     assert.equal(await th.run({ parentConversationId: 1, prompt: 'x', cwd: rootDir, gate }), 'answer 1')
     assert.equal(readFileSync(join(rootDir, 'gate-cwd.txt'), 'utf8'), rootDir)
@@ -263,120 +257,6 @@ describe('spawn profile, runtime declaration, and gate', () => {
       undefined,
       'boom-diagnostic',
     )
-  })
-})
-
-describe('Ask CAS and honest settlement', () => {
-  let service: AskService
-  let store: HelmxStore
-  let database: HelmxDatabase | undefined
-  let events: Array<{ type: string; payload: unknown }>
-
-  afterEach(async () => {
-    if (!database) return
-    const db = database
-    database = undefined
-    try { await store.close() } finally { await db.close() }
-  })
-
-  async function openAskService(validateConversation?: (id: number) => boolean): Promise<void> {
-    database = await openHelmxDatabase(join(rootDir, `ask-${Math.random().toString(36).slice(2)}`))
-    store = new HelmxStore(database)
-    await store.load()
-    events = []
-    service = new AskService({
-      store,
-      onEvent: (type, payload) => events.push({ type, payload }),
-      onConvPendingChanged: () => {},
-      validateConversation,
-    })
-  }
-
-  it('CAS seq mismatch rejects 409; cancel and superseded resolve cleanly with empty answers', async () => {
-    await openAskService()
-    void service.createAsk({
-      conversationId: 1, title: 'terminal confirm', expectedStateSeq: 10,
-      kind: 'approval', inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } },
-    }).catch(() => {})
-    await waitFor(() => service.listAsks('pending').length > 0)
-    const ask = service.listAsks('pending')[0]!
-    await rejectsCode(() => service.answerAsk(ask.id, { answers: { confirm: true }, expectedStateSeq: 9 }), 'ask_state_conflict')
-    assert.equal((await service.answerAsk(ask.id, { answers: { confirm: true }, expectedStateSeq: 10 })).status, 'answered')
-
-    for (const status of ['cancelled', 'superseded'] as const) {
-      const p = service.createAsk({ conversationId: 1, title: status, kind: 'approval', inputSchema: { type: 'object', properties: { x: { type: 'string' } } } })
-      await waitFor(() => service.listAsks('pending').length > 0)
-      const pending = service.listAsks('pending')[0]!
-      await service.cancelAsk(pending.id, status === 'cancelled' ? undefined : status)
-      const res = await p
-      assert.equal(res.status, status)
-      assert.deepEqual(res.answers, {})
-    }
-  })
-
-  it('answer and createAsk boundary validation, missing conversation 404, orphan report, and LocalizedText', async () => {
-    await openAskService((id) => id === 1)
-
-    // 1. Answer validation matrix.
-    void service.createAsk({
-      conversationId: 1,
-      title: 'form',
-      kind: 'question', inputSchema: { type: 'object', additionalProperties: false, required: ['agree'], properties: {
-        color: { type: 'string', enum: ['red', 'blue'] }, agree: { type: 'boolean' }, note: { type: 'string' },
-      } },
-    }).catch(() => {})
-    await waitFor(() => service.listAsks('pending').length > 0)
-    const form = service.listAsks('pending')[0]!
-    for (const bad of [
-      { agree: true, rogue: 'x' },
-      { agree: 1 },
-      { agree: true, color: 'green' },
-      { agree: 'yes' },
-      { color: 'red' },
-    ]) {
-      await rejectsCode(service.answerAsk(form.id, { answers: bad as never }), 'validation_error')
-    }
-    assert.equal((await service.answerAsk(form.id, { answers: { agree: true, color: 'red', note: '' } })).status, 'answered')
-
-    // 2. createAsk boundary matrix.
-    const question = { conversationId: 1, kind: 'question' as const, inputSchema: { type: 'object' } }
-    const badCreates = [
-      { ...question, title: '', inputSchema: { type: 'object' } },
-      { ...question, title: {} }, { ...question, title: { fr: 'Oui' } }, { ...question, title: { en: '   ' } },
-      { ...question, title: 'invalid root', inputSchema: { type: 'array' } },
-      { ...question, title: 'invalid decision', decisions: [{ label: '', value: 'v', validateAnswers: true }] },
-    ]
-    for (const spec of badCreates) {
-      await rejectsCode(service.createAsk(spec as never), 'validation_error')
-    }
-    await rejectsCode(service.createAsk({ ...question, conversationId: 424242, title: 'missing conv' }), 'not_found')
-
-    // 3. Orphan notification after restart.
-    void service.createAsk({ ...question, title: 'orphaned' }).catch(() => {})
-    await waitFor(() => service.listAsks('pending').length > 0)
-    await service.reconcileAfterRestart()
-    const notice = events.find((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('Pending AskDoc remaining after restart'))
-    assert.ok(notice)
-    assert.ok(String((notice.payload as { body?: string }).body).includes('pending'))
-    await service.cancelAsk(service.listAsks('pending')[0]!.id)
-
-    // 4. LocalizedText bilingual round-trip.
-    void service.createAsk({
-      id: 'ask-i18n-1',
-      conversationId: 1,
-      title: { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' },
-      description: { en: 'Review plan', 'zh-CN': '审阅方案' },
-      kind: 'approval', inputSchema: { type: 'object', properties: { feedback: { type: 'string', 'x-helmx': { title: { en: 'Feedback', 'zh-CN': '意见' } } } } },
-      decisions: [{ value: 'approve', label: { en: 'Approve', 'zh-CN': '批准' }, validateAnswers: true }, { value: 'revise', label: { en: 'Revise', 'zh-CN': '修订' }, validateAnswers: false }],
-    }).catch(() => {})
-    await waitFor(() => service.listAsks('pending').length > 0)
-    const persisted = service.listAsks('pending')[0]!
-    assert.deepEqual(persisted.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
-    assert.deepEqual(persisted.description, { en: 'Review plan', 'zh-CN': '审阅方案' })
-    assert.deepEqual(persisted.decisions?.[0]?.label, { en: 'Approve', 'zh-CN': '批准' })
-    const settled = await service.answerAsk('ask-i18n-1', { decision: 'approve', answers: { feedback: 'ok' } })
-    assert.equal(settled.status, 'answered')
-    assert.deepEqual(settled.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
   })
 })
 

@@ -33,6 +33,12 @@ export function asSdkThinkingLevel(level: string | undefined): ModelThinkingLeve
 export const getSdkConversation = (harness: Pick<Harness, 'conversation'>, id: number, ctx: Context = BACKGROUND_CONTEXT): Promise<Conversation | undefined> =>
   harness.conversation(asConversationId(id), ctx)
 
+export async function requireSdkConversation(harness: Pick<Harness, 'conversation'>, id: number, ctx = BACKGROUND_CONTEXT): Promise<Conversation> {
+  const conversation = await getSdkConversation(harness, id, ctx)
+  if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+  return conversation
+}
+
 export const getSdkSubmission = (harness: Pick<Harness, 'submission'>, id: number, ctx: Context = BACKGROUND_CONTEXT): Promise<Submission | undefined> =>
   harness.submission(asSubmissionId(id), ctx)
 

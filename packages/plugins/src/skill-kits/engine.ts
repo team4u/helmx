@@ -17,7 +17,7 @@ import {
   validateProfileInput, validatePromptTemplate,
   type HelmxHostKitSyncApi, type HelmxHostProfilesPort,
   type KitsStateFile, type KitSyncScope, type ModelTierSpec, type PluginPackageRecord, type PluginSummary,
-  type PortableProfileModelPreset, type PortableProfileSnapshot,
+  type PortableProfileSnapshot,
   type PortableTemplateModelPreset, type PortableTemplateSnapshot,
   type Profile, type ProfileStarterPrompt, type PromptTemplate,
   type SkillKitAssetStatus, type SkillKitExportInput, type SkillKitExportPluginInput, type SkillKitExportResult,
@@ -107,38 +107,33 @@ export const canonicalKitJson = (value: unknown): string => JSON.stringify(canon
 export const computeKitDigest = (value: unknown): string =>
   createHash('sha256').update(canonicalKitJson(value), 'utf8').digest('hex')
 
-type PortableModelPreset = PortableProfileModelPreset | PortableTemplateModelPreset
-
-function extractModelPreset<P extends PortableModelPreset>(
-  src: { model?: string; thinkingLevel?: string; modelScope?: PortableTemplateModelPreset['modelScope'] },
-  includeScope: boolean,
-): P | undefined {
-  const model = src.model || undefined
-  const thinkingLevel = src.thinkingLevel || undefined
-  const modelScope = includeScope && (model || thinkingLevel) ? src.modelScope : undefined
-  const preset = compact({ model, thinkingLevel, modelScope })
-  return Object.keys(preset).length > 0 ? (preset as P) : undefined
+function extractModelPreset({ model, thinkingLevel, modelScope }: PortableTemplateModelPreset, includeScope: boolean) {
+  if (!model && !thinkingLevel) return undefined
+  return compact({ model: model || undefined, thinkingLevel: thinkingLevel || undefined, modelScope: includeScope ? modelScope : undefined })
 }
 
-const normalizePortableStarter = (starter: ProfileStarterPrompt): ProfileStarterPrompt =>
-  compact({
-    label: starter.label.trim(),
-    prompt: normalizeKitText(starter.prompt),
-    // pinToEmpty defaults to true; omit explicit true so UI save round-trips keep identical digests.
-    pinToEmpty: starter.pinToEmpty === false ? false : undefined,
-    autoSend: starter.autoSend === true ? true : undefined,
-    ...extractModelPreset<PortableTemplateModelPreset>(starter, true),
-  })
+// Export and baseline comparison must agree on every field except model portability.
+const starterFields = (starter: ProfileStarterPrompt) => compact({
+  label: starter.label.trim(),
+  prompt: normalizeKitText(starter.prompt),
+  // pinToEmpty defaults to true; omit explicit true so UI save round-trips keep identical digests.
+  pinToEmpty: starter.pinToEmpty === false ? false : undefined,
+  autoSend: starter.autoSend === true ? true : undefined,
+})
+
+const profileFields = (profile: Profile) => compact({
+  name: profile.name?.trim() ? profile.name : undefined,
+  tags: profile.tags?.length ? [...profile.tags] : undefined,
+  // Preserve `skills` tri-state strictly: `undefined` (all enabled) !== `[]` (all disabled).
+  skills: profile.skills !== undefined ? [...profile.skills] : undefined,
+})
 
 const toPortableProfileSnapshot = (profile: Profile, system: string): PortableProfileSnapshot =>
   compact({
-    id: profile.id,
-    system: normalizeKitText(system),
-    name: profile.name?.trim() ? profile.name : undefined,
-    tags: profile.tags?.length ? [...profile.tags] : undefined,
-    // Preserve `skills` tri-state strictly: `undefined` (all enabled) !== `[]` (all disabled).
-    skills: profile.skills !== undefined ? [...profile.skills] : undefined,
-    starters: profile.starters?.length ? profile.starters.map(normalizePortableStarter) : undefined,
+    id: profile.id, system: normalizeKitText(system), ...profileFields(profile),
+    starters: profile.starters?.length ? profile.starters.map(starter => ({
+      ...starterFields(starter), ...extractModelPreset(starter, true),
+    })) : undefined,
     restrictToCwd: profile.restrictToCwd === true ? true : undefined,
   })
 
@@ -150,7 +145,7 @@ const toPortableTemplateSnapshot = (template: PromptTemplate): PortableTemplateS
     autoSend: template.autoSend === true ? true : undefined,
   })
 
-const presetsEqual = (a?: PortableModelPreset, b?: PortableModelPreset): boolean =>
+const presetsEqual = (a?: PortableTemplateModelPreset, b?: PortableTemplateModelPreset): boolean =>
   canonicalKitJson(a ?? {}) === canonicalKitJson(b ?? {})
 
 // --- Local filesystem containment & safe readers ---
@@ -384,17 +379,14 @@ function parseKitsStateFile(raw: unknown): KitsStateFile {
   return { schemaVersion: SKILL_KIT_SCHEMA_VERSION, kits }
 }
 
-interface LoadedPortableAsset<TSnapshot, TPreset extends PortableModelPreset> {
+type Baseline = SyncedKitProfileRecord | SyncedKitTemplateRecord
+interface LoadedPortableAsset<T extends Baseline> {
   readonly id: string
-  readonly snapshot: TSnapshot
-  readonly digest: string
-  readonly modelPreset?: TPreset
+  readonly record: T
   readonly modelHint?: string
 }
-interface LoadedUpstreamProfile extends LoadedPortableAsset<PortableProfileSnapshot, PortableProfileModelPreset> {
-  readonly path: string
-}
-type LoadedUpstreamTemplate = LoadedPortableAsset<PortableTemplateSnapshot, PortableTemplateModelPreset>
+type LoadedUpstreamProfile = LoadedPortableAsset<SyncedKitProfileRecord>
+type LoadedUpstreamTemplate = LoadedPortableAsset<SyncedKitTemplateRecord>
 interface LoadedUpstreamPlugin {
   readonly id: string
   readonly source?: string
@@ -435,41 +427,20 @@ function parseValidatedJson<T>(
   return parsed
 }
 
-function buildLoadedPortableAsset<TSnapshot, TPreset extends PortableModelPreset>(input: {
-  skillId: string
-  kind: 'profile' | 'template'
-  id: string
-  snapshot: TSnapshot
-  model?: string
-  thinkingLevel?: string
-  modelScope?: PortableTemplateModelPreset['modelScope']
-  initialHint?: string
-}): LoadedPortableAsset<TSnapshot, TPreset> {
-  const preset: Record<string, unknown> = {}
-  let modelHint = input.initialHint
-  if (input.model) {
-    const tierId = parseModelTierRef(input.model)
-    if (tierId !== undefined) {
-      if (!isValidModelTierId(tierId)) {
-        throw kitErr('kit_manifest_invalid', `companion ${input.kind} '${input.id}' has invalid tier model reference '${input.model}'`, 400, { skillId: input.skillId, [`${input.kind}Id`]: input.id, model: input.model })
-      }
-      preset['model'] = input.model
-    } else if (modelHint === undefined) {
-      // Concrete provider/model refs are host-specific (L2); downgrade to read-only hint instead of auto-syncing.
-      modelHint = input.model
-    }
+function buildLoadedPortableAsset<S extends PortableProfileSnapshot | PortableTemplateSnapshot>(
+  skillId: string, kind: 'profile' | 'template', base: S, source: PortableTemplateModelPreset, initialHint?: string,
+) {
+  const { id } = base
+  const { model } = source
+  const tier = model ? parseModelTierRef(model) : undefined
+  if (tier !== undefined && !isValidModelTierId(tier)) {
+    throw kitErr('kit_manifest_invalid', `companion ${kind} '${id}' has invalid tier model reference '${model}'`, 400, { skillId, [`${kind}Id`]: id, model })
   }
-  if (input.thinkingLevel) preset['thinkingLevel'] = input.thinkingLevel
-  if (input.modelScope !== undefined && (preset['model'] !== undefined || preset['thinkingLevel'] !== undefined)) {
-    preset['modelScope'] = input.modelScope
-  }
-  return compact({
-    id: input.id,
-    snapshot: input.snapshot,
-    digest: computeKitDigest(input.snapshot),
-    modelPreset: Object.keys(preset).length > 0 ? (preset as TPreset) : undefined,
-    modelHint,
-  })
+  // Concrete provider/model refs are host-specific (L2); downgrade to read-only hint instead of auto-syncing.
+  const modelHint = initialHint ?? (tier === undefined ? model || undefined : undefined)
+  const baseModelPreset = extractModelPreset({ ...source, model: tier === undefined ? undefined : model }, kind === 'template')
+  const record = compact({ baseDigest: computeKitDigest(base), base, baseModelPreset })
+  return compact({ id, record, modelHint })
 }
 
 function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifest {
@@ -547,13 +518,7 @@ function parseUpstreamProfileBundle(
   } catch (err) {
     throw kitErr('kit_manifest_invalid', `companion profile '${entry.id}' validation failed: ${errorMessageOf(err)}`, 400, { skillId, profileId: entry.id })
   }
-  return {
-    path: entry.path,
-    ...buildLoadedPortableAsset<PortableProfileSnapshot, PortableProfileModelPreset>({
-      skillId, kind: 'profile', id: entry.id, snapshot: toPortableProfileSnapshot(validated, systemMdText),
-      model: validated.model, thinkingLevel: validated.thinkingLevel, initialHint,
-    }),
-  }
+  return buildLoadedPortableAsset(skillId, 'profile', toPortableProfileSnapshot(validated, systemMdText), validated, initialHint)
 }
 
 function parseUpstreamTemplatesBundle(skillId: string, templatesPath: string, templatesJsonText: string): LoadedUpstreamTemplate[] {
@@ -570,10 +535,7 @@ function parseUpstreamTemplatesBundle(skillId: string, templatesPath: string, te
       throw kitErr('kit_duplicate_asset_id', `'${templatesPath}' declares duplicate template id '${validated.id}'`, 400, { skillId, kind: 'template', id: validated.id })
     }
     seenIds.add(validated.id)
-    return buildLoadedPortableAsset<PortableTemplateSnapshot, PortableTemplateModelPreset>({
-      skillId, kind: 'template', id: validated.id, snapshot: toPortableTemplateSnapshot(validated),
-      model: validated.model, thinkingLevel: validated.thinkingLevel, modelScope: validated.modelScope, initialHint,
-    })
+    return buildLoadedPortableAsset(skillId, 'template', toPortableTemplateSnapshot(validated), validated, initialHint)
   })
 }
 
@@ -590,55 +552,34 @@ function indexKitAssetOwners(kits: Readonly<Record<string, SyncedKitState>>, exc
   return { profiles, templates }
 }
 
-function reconcilePortableAsset<TSnapshot, TPreset extends PortableModelPreset>(input: {
-  skillId: string
-  upstream: LoadedPortableAsset<TSnapshot, TPreset>
-  otherOwner?: string
-  baseRec?: { baseDigest: string; base: TSnapshot; baseModelPreset?: TPreset }
-  localPresent: boolean
-  localSnapshot?: TSnapshot
-  localModelPreset?: TPreset
-  managedByPlugin?: string
-  missingTier?: string
-}) {
-  const { upstream, otherOwner, baseRec, missingTier, localPresent, localSnapshot, localModelPreset } = input
-  if (otherOwner !== undefined && otherOwner !== input.skillId) {
-    return compact({
-      id: upstream.id, status: 'owned_by_other_kit' as const, ownerSkillId: otherOwner,
-      upstream: upstream.snapshot, upstreamModelPreset: upstream.modelPreset, modelHint: upstream.modelHint, missingTier,
-    })
-  }
+function reconcilePortableAsset<T extends Baseline>(
+  { id, record, modelHint }: LoadedPortableAsset<T>, baseRec: T | undefined,
+  ownerSkillId: string | undefined, missingTier: string | undefined,
+  local: T['base'] | undefined, localModelPreset?: PortableTemplateModelPreset, managedByPlugin?: string,
+) {
+  const upstream: T['base'] = record.base
+  const upstreamModelPreset = record.baseModelPreset
+  const base: T['base'] | undefined = baseRec?.base
+  if (ownerSkillId !== undefined) return compact({
+    id, status: 'owned_by_other_kit' as const, ownerSkillId, upstream, upstreamModelPreset, modelHint, missingTier,
+  })
 
+  const baseModelPreset = baseRec?.baseModelPreset
+  const syncable = upstreamModelPreset !== undefined && missingTier === undefined &&
+    (baseRec ? !!local && presetsEqual(localModelPreset, baseModelPreset) : !local)
   let status: SkillKitAssetStatus
-  let modelPresetSyncable: boolean
-  if (!baseRec) {
-    status = localPresent ? 'unmanaged_collision' : 'uninstalled'
-    modelPresetSyncable = !localPresent && upstream.modelPreset !== undefined && missingTier === undefined
-  } else if (!localPresent) {
-    status = 'deleted_locally'
-    modelPresetSyncable = false
-  } else {
-    const localDigest = localSnapshot !== undefined ? computeKitDigest(localSnapshot) : undefined
-    const localChanged = localDigest !== baseRec.baseDigest
-    const upstreamChanged = upstream.digest !== baseRec.baseDigest
-    const presetChanged = !presetsEqual(upstream.modelPreset, baseRec.baseModelPreset)
-    modelPresetSyncable =
-      upstream.modelPreset !== undefined && missingTier === undefined && presetsEqual(localModelPreset, baseRec.baseModelPreset)
-    status =
-      !localChanged && !upstreamChanged
-        ? presetChanged && modelPresetSyncable ? 'clean_update' : 'up_to_date'
-        : localChanged && !upstreamChanged ? 'local_ahead'
-        : !localChanged && upstreamChanged ? 'clean_update' : 'conflict'
+  if (!baseRec) status = local ? 'unmanaged_collision' : 'uninstalled'
+  else if (!local) status = 'deleted_locally'
+  else {
+    const upstreamChanged = record.baseDigest !== baseRec.baseDigest
+    if (computeKitDigest(local) !== baseRec.baseDigest) status = upstreamChanged ? 'conflict' : 'local_ahead'
+    else status = upstreamChanged || (syncable && !presetsEqual(upstreamModelPreset, baseModelPreset)) ? 'clean_update' : 'up_to_date'
   }
-
   const showLocal = status === 'conflict' || status === 'unmanaged_collision' || status === 'local_ahead'
   return compact({
-    id: upstream.id, status, managedByPlugin: input.managedByPlugin, upstream: upstream.snapshot,
-    base: status === 'conflict' ? baseRec?.base : undefined,
-    local: showLocal ? localSnapshot : undefined,
-    upstreamModelPreset: upstream.modelPreset, baseModelPreset: baseRec?.baseModelPreset, localModelPreset,
-    modelPresetSyncable: modelPresetSyncable ? (true as const) : undefined,
-    modelHint: upstream.modelHint, missingTier,
+    id, status, managedByPlugin, upstream, base: status === 'conflict' ? base : undefined,
+    local: showLocal ? local : undefined, upstreamModelPreset, baseModelPreset, localModelPreset,
+    modelPresetSyncable: syncable ? true : undefined, modelHint, missingTier,
   })
 }
 
@@ -703,16 +644,13 @@ function buildRecordedAssetMap<TUpstream extends { id: string }, TRecord>(opts: 
   return out
 }
 
-function recordPortableAssets<
-  TSnapshot, TPreset extends PortableModelPreset, TLocal,
-  TRecord extends { baseDigest: string; base: TSnapshot; baseModelPreset?: TPreset },
->(opts: {
-  skillId: string; kind: 'profile' | 'template'; createVerb: 'create' | 'save'
-  upstreams: readonly LoadedPortableAsset<TSnapshot, TPreset>[]
+function recordPortableAssets<T extends Baseline, L>(opts: {
+  skillId: string; kind: 'profile' | 'template'
+  upstreams: readonly LoadedPortableAsset<T>[]
   explicit?: ReadonlySet<string>; owners: ReadonlyMap<string, string>
-  locals: ReadonlyMap<string, TLocal>; prev?: Readonly<Record<string, TRecord>>
-  getManagedBy?: (local: TLocal) => string | undefined
-}): Record<string, TRecord> {
+  locals: ReadonlyMap<string, L>; prev?: Readonly<Record<string, T>>
+  getManagedBy?: (local: L) => string | undefined
+}): Record<string, T> {
   const idField = `${opts.kind}Id`
   return buildRecordedAssetMap({
     upstreams: opts.upstreams, explicit: opts.explicit, prev: opts.prev,
@@ -724,7 +662,7 @@ function recordPortableAssets<
       }
       const local = opts.locals.get(upstream.id)
       if (local === undefined) {
-        if (isExplicit) throw kitErr('kit_asset_not_installed', `${opts.kind} '${upstream.id}' does not exist locally yet; ${opts.createVerb} it before recording baseline`, 409, { skillId: opts.skillId, [idField]: upstream.id })
+        if (isExplicit) throw kitErr('kit_asset_not_installed', `${opts.kind} '${upstream.id}' does not exist locally yet; ${opts.kind === 'profile' ? 'create' : 'save'} it before recording baseline`, 409, { skillId: opts.skillId, [idField]: upstream.id })
         return prevRec // Preserve deleted_locally baseline so future updates never resurrect a user-deleted asset.
       }
       const managedBy = opts.getManagedBy?.(local)
@@ -732,7 +670,7 @@ function recordPortableAssets<
         if (isExplicit) throw kitErr('profile_managed_by_plugin', `profile '${upstream.id}' is managed by '${managedBy}' and cannot be claimed by a kit`, 403, { skillId: opts.skillId, profileId: upstream.id, managedByPlugin: managedBy })
         return undefined
       }
-      return compact({ baseDigest: upstream.digest, base: upstream.snapshot, baseModelPreset: upstream.modelPreset }) as TRecord
+      return upstream.record
     },
   })
 }
@@ -927,39 +865,25 @@ export class KitSyncEngine {
       }
 
       const prevKitState = stateFile.kits[skill.id]
-      const reconcileList = async <TSnapshot, TPreset extends PortableModelPreset, TLocal extends { model?: string; thinkingLevel?: string }>(
-        upstreams: readonly LoadedPortableAsset<TSnapshot, TPreset>[],
-        locals: ReadonlyMap<string, TLocal>,
-        ownerMap: ReadonlyMap<string, string>,
-        baseMap: Readonly<Record<string, { baseDigest: string; base: TSnapshot; baseModelPreset?: TPreset }>> | undefined,
-        includeScope: boolean,
-        toSnapshot: (local: TLocal) => Promise<TSnapshot> | TSnapshot,
-        getManagedBy?: (local: TLocal) => string | undefined,
-      ) => {
-        const items = []
-        for (const upstream of upstreams) {
-          const local = locals.get(upstream.id)
-          items.push(reconcilePortableAsset({
-            skillId: skill.id, upstream, otherOwner: ownerMap.get(upstream.id), baseRec: baseMap?.[upstream.id],
-            localPresent: local !== undefined,
-            localSnapshot: local ? await toSnapshot(local) : undefined,
-            localModelPreset: local ? extractModelPreset<TPreset>(local, includeScope) : undefined,
-            managedByPlugin: local ? getManagedBy?.(local) : undefined,
-            missingTier: this.resolveMissingTier(upstream.modelPreset?.model, registeredTiers),
-          }))
-        }
-        return items
+      const otherOwner = (owner?: string) => owner === skill.id ? undefined : owner
+      const missingTier = (asset: LoadedPortableAsset<Baseline>) =>
+        this.resolveMissingTier(asset.record.baseModelPreset?.model, registeredTiers)
+      const profileItems: SkillKitProfileStatusItem[] = []
+      for (const asset of bundle.profiles) {
+        const local = catalogs.profiles.get(asset.id)
+        const snapshot = local && toPortableProfileSnapshot(local, await this.readProfileSystemSafe(local.id))
+        profileItems.push(reconcilePortableAsset(
+          asset, prevKitState?.profiles[asset.id], otherOwner(owners.profiles.get(asset.id)), missingTier(asset),
+          snapshot, local && extractModelPreset(local, false), local?.managedByPlugin,
+        ))
       }
-
-      const profileItems: SkillKitProfileStatusItem[] = await reconcileList(
-        bundle.profiles, catalogs.profiles, owners.profiles, prevKitState?.profiles, false,
-        async (p) => toPortableProfileSnapshot(p, await this.readProfileSystemSafe(p.id)),
-        (p) => p.managedByPlugin,
-      )
-      const templateItems: SkillKitTemplateStatusItem[] = await reconcileList(
-        bundle.templates, catalogs.templates, owners.templates, prevKitState?.templates, true,
-        (t) => toPortableTemplateSnapshot(t),
-      )
+      const templateItems: SkillKitTemplateStatusItem[] = bundle.templates.map(asset => {
+        const local = catalogs.templates.get(asset.id)
+        return reconcilePortableAsset(
+          asset, prevKitState?.templates[asset.id], otherOwner(owners.templates.get(asset.id)), missingTier(asset),
+          local && toPortableTemplateSnapshot(local), local && extractModelPreset(local, true),
+        )
+      })
       const pluginItems: SkillKitPluginStatusItem[] = bundle.plugins.map((upstream) =>
         reconcilePluginStatusItem({
           skillId: skill.id, nodeId: scope.nodeId, upstream,
@@ -1025,12 +949,12 @@ export class KitSyncEngine {
         skillId: input.id,
         syncedAt: (this.deps.now ?? Date.now)(),
         profiles: recordPortableAssets({
-          skillId: input.id, kind: 'profile', createVerb: 'create', upstreams: bundle.profiles,
+          skillId: input.id, kind: 'profile', upstreams: bundle.profiles,
           explicit: toSet(input.profiles), owners: owners.profiles, locals: catalogs.profiles, prev: prevKit?.profiles,
           getManagedBy: (p) => p.managedByPlugin,
         }),
         templates: recordPortableAssets({
-          skillId: input.id, kind: 'template', createVerb: 'save', upstreams: bundle.templates,
+          skillId: input.id, kind: 'template', upstreams: bundle.templates,
           explicit: toSet(input.templates), owners: owners.templates, locals: catalogs.templates, prev: prevKit?.templates,
         }),
         plugins: buildRecordedAssetMap<LoadedUpstreamPlugin, SyncedKitPluginRecord>({
@@ -1107,22 +1031,14 @@ export class KitSyncEngine {
       if (!profile) throw kitErr('not_found', `profile not found: ${profileId}`, 404, { profileId })
       const system = await this.readProfileSystemSafe(profileId)
 
-      const exported: Record<string, unknown> = compact({
-        id: profile.id, name: profile.name?.trim() ? profile.name : undefined,
-        tags: profile.tags?.length ? [...profile.tags] : undefined,
-        skills: profile.skills !== undefined ? [...profile.skills] : undefined,
-        restrictToCwd: profile.restrictToCwd === true ? true : undefined,
-      })
+      const exported: Record<string, unknown> = { id: profile.id, ...profileFields(profile) }
+      if (profile.restrictToCwd === true) exported['restrictToCwd'] = true
       if (includeReferencedSkills && profile.skills) {
         for (const refId of profile.skills) if (refId !== skillId) referencedSkillIds.add(refId)
       }
       if (profile.starters?.length) {
         exported['starters'] = profile.starters.map((starter) => {
-          const out: Record<string, unknown> = compact({
-            label: starter.label.trim(), prompt: normalizeKitText(starter.prompt),
-            pinToEmpty: starter.pinToEmpty === false ? false : undefined,
-            autoSend: starter.autoSend === true ? true : undefined,
-          })
+          const out = starterFields(starter)
           applyExportedModelFields(out, starter, `profile '${profileId}' starter '${starter.label}'`, 'strip', warnings)
           return out
         })
@@ -1143,10 +1059,7 @@ export class KitSyncEngine {
     const exportedTemplates = templateIds.map((templateId) => {
       const tpl = templateById.get(templateId)
       if (!tpl) throw kitErr('not_found', `template not found: ${templateId}`, 404, { templateId })
-      const out: Record<string, unknown> = compact({
-        id: tpl.id, label: tpl.label.trim(), prompt: normalizeKitText(tpl.prompt),
-        autoSend: tpl.autoSend === true ? true : undefined,
-      })
+      const out = { ...toPortableTemplateSnapshot(tpl) }
       applyExportedModelFields(out, tpl, `template '${templateId}'`, 'downgrade', warnings)
       return out
     })

@@ -11,7 +11,7 @@ import { formatChartValue, formatGroupedNumber } from './data-format.ts'
 import {
   applyChartLimit, estimateTextWidth, isChartTone, linearScale, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_HEATMAP_COLS, MAX_HEATMAP_ROWS,
   niceTicks, readChartRows, readChartSeries, thinLabelIndices, toChartNumber as num, valueDomain,
-  type ChartRecord, type ChartSeries, type ChartTone, type ChartTruncation, type ValueDomain,
+  type ChartRecord, type ChartTone, type ChartTruncation, type ValueDomain,
 } from './chart-model.ts'
 import {
   arcPath, areaPath, chartAriaLabel, chartColorVariable, chartSummary, heatScale, linePath, monotonePath,
@@ -72,154 +72,68 @@ function useSeriesChart({ node, ctx, resolved }: SpecImplProps, kind: 'line' | '
   if (emptyCount > 0) diagnostics.push(chartText(locale, 'emptyValues', { count: emptyCount }))
 
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
-  const visible = series.items.filter((s) => !hidden.has(s.field))
   const palette = seriesPalette(series.items)
   const legend = series.items.map((s, i) => ({ key: s.field, label: s.label, color: palette[i]!.variable, hidden: hidden.has(s.field) }))
+  const visible = legend.filter(s => !s.hidden)
+  const values = visible.flatMap(s => rows.items.map(r => num(r[s.key])))
   const toggle = legendToggleEnabled(ctx) ? (key: string) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined
-  const summary = chartSummary(visible.flatMap((s) => rows.items.map((r) => num(r[s.field]))), format, locale, visible.map((s) => s.label))
+  const summary = chartSummary(values, format, locale, visible.map((s) => s.label))
   const ariaLabel = chartAriaLabel(kind, title, summary, locale)
   const selection = useChartSelection(node, ctx)
   // One hit area spans the category. Only a single visible series identifies a specific value.
-  const field = visible.length === 1 ? visible[0]!.field : null
+  const field = visible.length === 1 ? visible[0]!.key : null
   const selectAt = (index: number): ChartSelection => {
     const item = rows.items[index]!
     return { category: item[xField], series: field, value: field === null ? null : num(item[field]), item, index }
   }
   const keys = useChartItemKeys(rows.items.length, (i) => selection.onSelect(selectAt(i)))
-  const plotWidth = usePlotWidth(keys.containerRef, 640)
+  const width = usePlotWidth(keys.containerRef, 640)
   const [hover, setHover] = useState<number | null>(null)
-  return { locale, rows, series, visible, palette, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics, selection, selectAt, keys, plotWidth, hover, setHover }
+  const count = rows.items.length
+  const line = kind === 'line'
+  const height = readLimit(resolved, 'height', line ? 180 : 200, 320)
+  const layout = propField(resolved, 'layout')
+  const horizontal = !line && (layout === 'horizontal' || (layout !== 'vertical' && count > 12))
+  const stacked = !line && propBool(resolved, 'stacked', false)
+  const labels = rows.items.map(row => row[xField])
+  const bars = line ? [] : rows.items.map(row => {
+    let positive = 0, negative = 0, total = 0
+    const segments = visible.map(({ key, color }) => {
+      const value = num(row[key])
+      if (value === null) return null
+      total += value
+      const start = stacked ? (value >= 0 ? positive : negative) : 0
+      const end = start + value
+      if (value >= 0) positive = end
+      else negative = end
+      return { key, color, lo: Math.min(start, end), hi: Math.max(start, end) }
+    })
+    return { segments, positive, negative, total }
+  })
+  const domainValues = stacked ? bars.flatMap(b => [b.positive, b.negative]) : values
+  const domain = withDomain(line ? num(resolved['yMin']) : null, num(resolved['yMax']), valueDomain(domainValues, true))
+  const ticks = niceTicks(domain, 4)
+  const gutter = (texts: string[], min: number, max: number) =>
+    Math.min(max, Math.max(min, ...texts.map(text => estimateTextWidth(text) + 10)))
+  const padLeft = horizontal ? gutter(labels.map(l => truncateLabel(l, 16)), 44, 116) : gutter(ticks.map(axisFmt), 36, 92)
+  const padRight = horizontal ? gutter(bars.map(b => b.total === 0 ? '' : axisFmt(b.total)), 36, 68) + 8
+    : line ? Math.min(32, Math.max(14, Math.ceil(estimateTextWidth(truncateLabel(labels.at(-1))) / 2) + 4)) : 14
+  const innerW = Math.max(40, width - padLeft - padRight)
+  const innerH = Math.max(20, height - PAD_TOP - PAD_BOTTOM)
+  const scale = horizontal ? linearScale(domain, padLeft, padLeft + innerW) : linearScale(domain, PAD_TOP + innerH, PAD_TOP)
+  const band = (horizontal ? innerH : innerW) / Math.max(1, count)
+  const center = (i: number) => (horizontal ? PAD_TOP : padLeft) + i * band + band / 2
+  const categoryCenter = line ? (i: number) => padLeft + (count <= 1 ? innerW / 2 : (i / (count - 1)) * innerW) : center
+  return {
+    locale, rows, series, visible, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics,
+    selection, selectAt, keys, hover, setHover, count, line, horizontal, stacked, labels, bars, domain,
+    ticks, padLeft, padRight, width, height, innerW, innerH, scale, band, categoryCenter,
+  }
 }
 
-/* ====================================================================================== LineChart */
+type SeriesModel = ReturnType<typeof useSeriesChart>
 
-export function LineChartImpl(props: SpecImplProps): ReactNode {
-  const { resolved } = props
-  const { locale, rows, series, visible, palette, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics, selection, selectAt, keys, plotWidth, hover, setHover } = useSeriesChart(props, 'line')
-  const height = readLimit(resolved, 'height', 180, 320)
-  const showDots = propBool(resolved, 'showDots', rows.items.length <= 60)
-  const showArea = propBool(resolved, 'showArea', false)
-  const yMin = num(resolved['yMin'])
-  const yMax = num(resolved['yMax'])
-
-  const model = useMemo(() => {
-    const labels = rows.items.map((r) => r[xField])
-    const d = withDomain(yMin, yMax, valueDomain(visible.flatMap((s) => rows.items.map((r) => num(r[s.field]))), true))
-    const ticks = niceTicks(d, 4)
-    const maxTickW = Math.max(0, ...ticks.map((t) => estimateTextWidth(axisFmt(t), 10)))
-    const padLeft = Math.min(92, Math.max(36, maxTickW + 10))
-    const lastLabelW = labels.length > 0 ? estimateTextWidth(truncateLabel(labels.at(-1)), 10) : 0
-    const padRight = Math.min(32, Math.max(14, Math.ceil(lastLabelW / 2) + 4))
-    const width = plotWidth
-    const innerW = Math.max(40, width - padLeft - padRight)
-    const innerH = Math.max(20, height - PAD_TOP - PAD_BOTTOM)
-    const x = (i: number) => padLeft + (rows.items.length <= 1 ? innerW / 2 : (i / (rows.items.length - 1)) * innerW)
-    const y = linearScale(d, PAD_TOP + innerH, PAD_TOP)
-    const xLabelIndices = thinLabelIndices(labels.length, Math.max(2, Math.floor(innerW / 68)))
-    return { labels, d, x, y, ticks, width, padLeft, padRight, innerW, innerH, xLabelIndices }
-  }, [rows.items, visible, xField, height, yMin, yMax, plotWidth, axisFmt])
-
-  if (rows.items.length === 0 || visible.length === 0) {
-    return (
-      <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--line">
-        <ChartEmpty locale={locale} />
-        {truncationNotices(locale, rows, series)}
-        <ChartDiagnostics locale={locale} messages={diagnostics} />
-      </ChartFrame>
-    )
-  }
-
-  const tip: TipPoint | null = hover === null ? null : {
-    x: model.x(hover), y: PAD_TOP, title: truncateLabel(model.labels[hover], 24),
-    lines: visible.map((s) => ({ label: s.label, value: dash(num(rows.items[hover]?.[s.field]), fmt), color: palette[series.items.indexOf(s)]!.variable })),
-  }
-  const areaBaseY = model.y(Math.max(model.d.min, Math.min(model.d.max, 0)))
-  const showZeroAxis = model.d.min < 0 && model.d.max > 0
-
-  const hitBounds = (i: number): { left: number; width: number } => {
-    if (rows.items.length <= 1) return { left: model.padLeft, width: model.innerW }
-    const step = model.innerW / (rows.items.length - 1)
-    const lo = Math.max(model.padLeft, model.x(i) - step / 2)
-    const hi = Math.min(model.width - model.padRight, model.x(i) + step / 2)
-    return { left: lo, width: Math.max(1, hi - lo) }
-  }
-
-  return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--line" footer={
-      <>
-        <ChartLegend items={legend} locale={locale} onToggle={toggle} />
-        {truncationNotices(locale, rows, series)}
-        <ChartDiagnostics locale={locale} messages={diagnostics} />
-      </>
-    }>
-      <div
-        className="openui-chart-plot" ref={keys.containerRef} onKeyDown={selection.enabled ? keys.onKeyDown : undefined}
-        onFocus={selection.enabled ? keys.onFocus : undefined}
-        tabIndex={selection.enabled ? 0 : -1} role={selection.enabled ? 'group' : undefined}
-        aria-label={selection.enabled ? `${ariaLabel}. ${chartText(locale, 'selectHint')}` : undefined}
-        onMouseLeave={() => setHover(null)}
-        onMouseMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect()
-          const sx = model.width / Math.max(1, rect.width)
-          const px = (e.clientX - rect.left) * sx
-          const i = rows.items.length <= 1 ? 0 : Math.round(((px - model.padLeft) / model.innerW) * (rows.items.length - 1))
-          setHover(Math.max(0, Math.min(rows.items.length - 1, i)))
-        }}
-      >
-        <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
-          {model.ticks.map((t, i) => (
-            <g key={i}>
-              <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(t)} y2={model.y(t)} className="openui-chart-grid" />
-              <text x={model.padLeft - 6} y={model.y(t) + 3} className="openui-chart-axis" textAnchor="end">{axisFmt(t)}</text>
-            </g>
-          ))}
-          {showZeroAxis && <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(0)} y2={model.y(0)} className="openui-chart-axis-line" />}
-          {model.labels.map((label, i) => model.xLabelIndices.has(i) && (
-            <text key={`x${i}`} x={model.x(i)} y={height - 6} className="openui-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
-          ))}
-          {hover !== null && <line x1={model.x(hover)} x2={model.x(hover)} y1={PAD_TOP} y2={PAD_TOP + model.innerH} className="openui-chart-cursor" />}
-          {visible.map((s) => {
-            const idx = series.items.indexOf(s)
-            const color = palette[idx]!.variable
-            const { points, breaks } = pointsFor(rows.items, s.field, model.x, model.y, rows.items.length - 1)
-            const line = linePath(points, breaks)
-            const hoveredVal = hover !== null ? num(rows.items[hover]?.[s.field]) : null
-            return (
-              <g key={s.field}>
-                {showArea && <path d={areaPath(line, areaBaseY, points, breaks)} fill={color} opacity={0.12} stroke="none" />}
-                <path d={monotonePath(points, breaks)} fill="none" stroke={color} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
-                {(showDots || points.length === 1) && points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.4} fill={color} />)}
-                {hover !== null && hoveredVal !== null && (
-                  <circle cx={model.x(hover)} cy={model.y(hoveredVal)} r={3.6} fill={color} className="openui-chart-active-dot" />
-                )}
-              </g>
-            )
-          })}
-        </svg>
-        {selection.enabled && rows.items.map((r, i) => {
-          const b = hitBounds(i)
-          return (
-            <button
-              key={i} type="button" className="openui-chart-hit" data-openui-index={i} tabIndex={keys.active === i ? 0 : -1}
-              data-pending={selection.isPending(i) ? 'true' : undefined}
-              style={{ left: `${(b.left / model.width) * 100}%`, top: 0, width: `${(b.width / model.width) * 100}%`, height: '100%' }}
-              aria-label={`${truncateLabel(model.labels[i], 24)}: ${visible.map((s) => `${s.label} ${dash(num(r[s.field]), fmt)}`).join(', ')}`}
-              onMouseEnter={() => setHover(i)}
-              onFocus={() => setHover(i)}
-              onBlur={() => setHover(null)}
-              onClick={() => selection.onSelect(selectAt(i))}
-            />
-          )
-        })}
-        <ChartHoverTip point={tip} width={model.width} />
-      </div>
-      <ChartDataTable caption={chartText(locale, 'dataTable')} headers={[xField || 'x', ...visible.map((s) => s.label)]}
-        rows={rows.items.map((r) => [String(r[xField] ?? ''), ...visible.map((s) => dash(num(r[s.field]), fmt))])} />
-    </ChartFrame>
-  )
-}
-
-function pointsFor(items: ChartRecord[], field: string, x: (i: number) => number, y: (v: number) => number, lastIndex: number) {
+function pointsFor(items: ChartRecord[], field: string, x: (i: number) => number, y: (v: number) => number) {
   const points: Array<{ x: number; y: number }> = []
   const breaks = new Set<number>()
   let prevNull = true
@@ -230,7 +144,7 @@ function pointsFor(items: ChartRecord[], field: string, x: (i: number) => number
     points.push({ x: x(i), y: y(v) })
     prevNull = false
   })
-  return { points, breaks, lastIndex }
+  return { points, breaks }
 }
 
 function withDomain(yMin: number | null, yMax: number | null, domain: ValueDomain | null): ValueDomain {
@@ -241,208 +155,153 @@ function withDomain(yMin: number | null, yMax: number | null, domain: ValueDomai
   return d
 }
 
-/* ====================================================================================== BarChart */
-
-export function BarChartImpl(props: SpecImplProps): ReactNode {
-  const { resolved } = props
-  const { locale, rows, series, visible, palette, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics, selection, selectAt, keys, plotWidth, hover, setHover } = useSeriesChart(props, 'bar')
-  const layoutRaw = propField(resolved, 'layout')
-  const stacked = propBool(resolved, 'stacked', false)
-  const height = readLimit(resolved, 'height', 200, 320)
-  const yMax = num(resolved['yMax'])
-  const horizontal = layoutRaw === 'horizontal' || (layoutRaw !== 'vertical' && rows.items.length > 12)
-
-  const model = useMemo(() => {
-    const labels = rows.items.map((r) => r[xField])
-    const posTotals = stacked ? rows.items.map((r) => visible.reduce((acc, s) => { const v = num(r[s.field]); return v !== null && v > 0 ? acc + v : acc }, 0)) : []
-    const negTotals = stacked ? rows.items.map((r) => visible.reduce((acc, s) => { const v = num(r[s.field]); return v !== null && v < 0 ? acc + v : acc }, 0)) : []
-    const present = stacked ? [...posTotals, ...negTotals] : visible.flatMap((s) => rows.items.map((r) => num(r[s.field])))
-    const d = withDomain(null, yMax, valueDomain(present, true))
-    const ticks = niceTicks(d, 4)
-    const maxTickW = Math.max(0, ...ticks.map((t) => estimateTextWidth(axisFmt(t), 10)))
-    const padLeft = Math.min(92, Math.max(36, maxTickW + 10))
-    const padRight = 14
-    const width = plotWidth
-    const innerW = Math.max(40, width - padLeft - padRight)
-    const innerH = Math.max(20, height - PAD_TOP - PAD_BOTTOM)
-    const y = linearScale(d, PAD_TOP + innerH, PAD_TOP)
-    const band = innerW / Math.max(1, rows.items.length)
-    const groupW = Math.min(48, band * 0.72)
-    const xLabelIndices = thinLabelIndices(labels.length, Math.max(2, Math.floor(innerW / 68)))
-    // Horizontal bar layout geometry (shared between render and hover tooltip).
-    const maxLabelW = Math.max(0, ...labels.map((l) => estimateTextWidth(truncateLabel(l, 16), 10)))
-    const hLabelW = Math.min(116, Math.max(44, maxLabelW + 10))
-    const rowTotals = rows.items.map((r) => visible.reduce((acc, s) => acc + (num(r[s.field]) ?? 0), 0))
-    const maxValW = Math.max(0, ...rowTotals.map((t) => estimateTextWidth(t === 0 ? '' : axisFmt(t), 10)))
-    const hValueW = Math.min(68, Math.max(36, maxValW + 10))
-    const hTrackX = hLabelW
-    const hTrackW = Math.max(40, width - hTrackX - hValueW - 8)
-    const hScaleX = linearScale(d, hTrackX, hTrackX + hTrackW)
-    return {
-      labels, d, y, ticks, width, padLeft, padRight, innerW, innerH, band, groupW,
-      barW: stacked ? groupW : groupW / Math.max(1, visible.length),
-      xLabelIndices, hLabelW, hValueW, hTrackX, hTrackW, hScaleX, rowTotals,
-    }
-  }, [rows.items, visible, xField, height, yMax, stacked, plotWidth, axisFmt])
-
-  if (rows.items.length === 0 || visible.length === 0) {
-    return (
-      <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--bar">
-        <ChartEmpty locale={locale} />
-        {truncationNotices(locale, rows, series)}
-        <ChartDiagnostics locale={locale} messages={diagnostics} />
-      </ChartFrame>
-    )
-  }
-
-  const rowText = (i: number) => `${truncateLabel(model.labels[i], 24)}: ${visible.map((s) => `${s.label} ${dash(num(rows.items[i]?.[s.field]), fmt)}`).join(', ')}`
-
-  const bars: ReactNode = horizontal ? (
-    <HorizontalBars model={model} rows={rows.items} visible={visible} palette={palette} seriesItems={series.items} height={height} hover={hover} stacked={stacked} axisFmt={axisFmt} />
-  ) : (
-    <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
-      {model.ticks.map((t, i) => (
-        <g key={i}>
-          <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(t)} y2={model.y(t)} className="openui-chart-grid" />
-          <text x={model.padLeft - 6} y={model.y(t) + 3} className="openui-chart-axis" textAnchor="end">{axisFmt(t)}</text>
+function Lines({ model, resolved }: { model: SeriesModel; resolved: SpecImplProps['resolved'] }) {
+  const { count, rows, visible, domain, categoryCenter: x, scale: y, hover, innerH } = model
+  const showDots = propBool(resolved, 'showDots', count <= 60)
+  const showArea = propBool(resolved, 'showArea', false)
+  const areaBaseY = y(Math.max(domain.min, Math.min(domain.max, 0)))
+  return <>
+    {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={PAD_TOP} y2={PAD_TOP + innerH} className="openui-chart-cursor" />}
+    {visible.map(({ key, color }) => {
+      const { points, breaks } = pointsFor(rows.items, key, x, y)
+      const hoveredVal = hover !== null ? num(rows.items[hover]?.[key]) : null
+      return (
+        <g key={key}>
+          {showArea && <path d={areaPath(linePath(points, breaks), areaBaseY, points, breaks)} fill={color} opacity={0.12} stroke="none" />}
+          <path d={monotonePath(points, breaks)} fill="none" stroke={color} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
+          {(showDots || points.length === 1) && points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.4} fill={color} />)}
+          {hover !== null && hoveredVal !== null && <circle cx={x(hover)} cy={y(hoveredVal)} r={3.6} fill={color} className="openui-chart-active-dot" />}
         </g>
-      ))}
-      <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(0)} y2={model.y(0)} className="openui-chart-axis-line" />
-      {model.labels.map((label, i) => model.xLabelIndices.has(i) && (
-        <text key={`x${i}`} x={model.padLeft + i * model.band + model.band / 2} y={height - 6} className="openui-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
-      ))}
-      {rows.items.map((r, i) => {
-        const cx = model.padLeft + i * model.band + model.band / 2
-        let posBase = 0
-        let negBase = 0
-        const dim = hover !== null && hover !== i
-        return (
-          <g key={i} opacity={dim ? 0.45 : 1}>
-            {visible.map((s, j) => {
-              const v = num(r[s.field])
-              if (v === null) return null
-              const color = palette[series.items.indexOf(s)]!.variable
-              let lo: number
-              let hi: number
-              if (stacked) {
-                if (v >= 0) { lo = posBase; hi = posBase + v; posBase = hi } else { hi = negBase; lo = negBase + v; negBase = lo }
-              } else { lo = Math.min(0, v); hi = Math.max(0, v) }
-              const top = model.y(hi)
-              const bottom = model.y(lo)
-              const bx = stacked ? cx - model.groupW / 2 : cx - model.groupW / 2 + j * model.barW
-              return <rect key={s.field} x={bx} y={top} width={Math.max(1, model.barW - (stacked ? 0 : 1))} height={Math.max(1, bottom - top)} fill={color} rx={2} />
-            })}
-          </g>
-        )
-      })}
-    </svg>
-  )
+      )
+    })}
+  </>
+}
 
-  const hitStyle = (i: number): React.CSSProperties => horizontal
-    ? { top: `${((PAD_TOP + (i * model.innerH) / rows.items.length) / height) * 100}%`, left: 0, width: '100%', height: `${(model.innerH / rows.items.length / height) * 100}%` }
-    : { left: `${((model.padLeft + i * model.band) / model.width) * 100}%`, top: 0, width: `${(model.band / model.width) * 100}%`, height: '100%' }
+function Bars({ model }: { model: SeriesModel }) {
+  const { bars, horizontal, band, stacked, visible, hover, categoryCenter, scale, padLeft, width, labels, axisFmt, innerH } = model
+  const group = horizontal ? Math.max(3, Math.min(16, band * 0.62)) : Math.min(48, band * 0.72)
+  const step = stacked ? group : group / visible.length
+  const thickness = Math.max(1, step - (stacked ? 0 : 1))
+  return <>
+    {bars.map(({ segments, total }, i) => {
+      const center = categoryCenter(i)
+      return (
+        <g key={i} opacity={hover !== null && hover !== i ? 0.45 : 1}>
+          {horizontal && <text x={padLeft - 6} y={center + 3} className="openui-chart-axis" textAnchor="end">{truncateLabel(labels[i], 16)}</text>}
+          {segments.map((segment, j) => {
+            if (!segment) return null
+            const lo = scale(segment.lo), hi = scale(segment.hi)
+            const offset = center - group / 2 + (stacked ? 0 : j * step)
+            const length = Math.max(1, Math.abs(hi - lo))
+            return horizontal
+              ? <rect key={segment.key} x={Math.min(lo, hi)} y={offset} width={length} height={thickness} fill={segment.color} rx={1.5} />
+              : <rect key={segment.key} x={offset} y={hi} width={thickness} height={length} fill={segment.color} rx={2} />
+          })}
+          {horizontal && <text x={width - 4} y={center + 3} className="openui-chart-axis" textAnchor="end">{total === 0 ? '' : axisFmt(total)}</text>}
+        </g>
+      )
+    })}
+    {horizontal && <line x1={scale(0)} x2={scale(0)} y1={PAD_TOP} y2={PAD_TOP + innerH} className="openui-chart-axis-line" />}
+  </>
+}
 
-  const hoverTip: TipPoint | null = hover === null ? null : {
-    x: horizontal
-      ? model.hScaleX(model.rowTotals[hover] ?? 0)
-      : model.padLeft + hover * model.band + model.band / 2,
-    y: horizontal
-      ? PAD_TOP + ((hover + 0.5) * model.innerH) / rows.items.length
-      : PAD_TOP,
-    title: truncateLabel(model.labels[hover], 24),
-    lines: visible.map((s) => ({ label: s.label, value: dash(num(rows.items[hover]?.[s.field]), fmt), color: palette[series.items.indexOf(s)]!.variable })),
+function SeriesAxes({ model }: { model: SeriesModel }) {
+  const { padLeft, width, padRight, height, innerW, line, domain, ticks, labels, axisFmt, categoryCenter: x, scale: y } = model
+  const indices = thinLabelIndices(labels.length, Math.max(2, Math.floor(innerW / 68)))
+  return <>
+    {ticks.map((t, i) => (
+      <g key={i}>
+        <line x1={padLeft} x2={width - padRight} y1={y(t)} y2={y(t)} className="openui-chart-grid" />
+        <text x={padLeft - 6} y={y(t) + 3} className="openui-chart-axis" textAnchor="end">{axisFmt(t)}</text>
+      </g>
+    ))}
+    {(!line || (domain.min < 0 && domain.max > 0)) && <line x1={padLeft} x2={width - padRight} y1={y(0)} y2={y(0)} className="openui-chart-axis-line" />}
+    {labels.map((label, i) => indices.has(i) && (
+      <text key={`x${i}`} x={x(i)} y={height - 6} className="openui-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
+    ))}
+  </>
+}
+
+function hitStyle(model: SeriesModel, i: number): React.CSSProperties {
+  const { horizontal, line, innerH, height, width, count, padLeft, padRight, categoryCenter: x, band, innerW } = model
+  if (horizontal) return {
+    top: `${((PAD_TOP + (i * innerH) / count) / height) * 100}%`, left: 0, width: '100%', height: `${(band / height) * 100}%`,
   }
+  let left = padLeft + i * band, size = band
+  if (line && count > 1) {
+    const half = innerW / (count - 1) / 2
+    left = Math.max(padLeft, x(i) - half)
+    size = Math.max(1, Math.min(width - padRight, x(i) + half) - left)
+  }
+  return { left: `${(left / width) * 100}%`, top: 0, width: `${(size / width) * 100}%`, height: '100%' }
+}
 
+function SeriesChart({ kind, ...props }: SpecImplProps & { kind: 'line' | 'bar' }): ReactNode {
+  const model = useSeriesChart(props, kind)
+  const { locale, rows, series, visible, legend, toggle, xField, title, ariaLabel, fmt, diagnostics, selection, selectAt,
+    keys, hover, setHover, count, line, horizontal, labels, bars, padLeft, width, height, innerW, innerH, scale, band, categoryCenter } = model
+  const notices = <>
+    {truncationNotices(locale, rows, series)}
+    <ChartDiagnostics locale={locale} messages={diagnostics} />
+  </>
+  const frame = { title, ariaLabel, className: `openui-chart--${kind}` }
+  if (!count || !visible.length) return <ChartFrame {...frame}><ChartEmpty locale={locale} />{notices}</ChartFrame>
+
+  const hint = chartText(locale, 'selectHint')
+  const linesAt = (i: number) => visible.map(({ label, key, color }) => ({ label, value: dash(num(rows.items[i]?.[key]), fmt), color }))
+  const tip: TipPoint | null = hover === null ? null : {
+    x: horizontal ? scale(bars[hover]?.total ?? 0) : categoryCenter(hover),
+    y: horizontal ? PAD_TOP + ((hover + 0.5) * innerH) / count : PAD_TOP,
+    title: truncateLabel(labels[hover], 24), lines: linesAt(hover),
+  }
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--bar" footer={
-      <>
-        <ChartLegend items={legend} locale={locale} onToggle={toggle} />
-        {truncationNotices(locale, rows, series)}
-        <ChartDiagnostics locale={locale} messages={diagnostics} />
-      </>
-    }>
+    <ChartFrame {...frame} footer={<><ChartLegend items={legend} locale={locale} onToggle={toggle} />{notices}</>}>
       <div
         className="openui-chart-plot" ref={keys.containerRef}
         onKeyDown={selection.enabled ? keys.onKeyDown : undefined}
         onFocus={selection.enabled ? keys.onFocus : undefined}
-        tabIndex={selection.enabled ? 0 : -1}
-        role={selection.enabled ? 'group' : undefined}
-        aria-label={selection.enabled ? `${ariaLabel}. ${chartText(locale, 'selectHint')}` : undefined}
+        tabIndex={selection.enabled ? 0 : -1} role={selection.enabled ? 'group' : undefined}
+        aria-label={selection.enabled ? `${ariaLabel}. ${hint}` : undefined}
         onMouseLeave={() => setHover(null)}
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect()
-          if (horizontal) {
-            const sy = height / Math.max(1, rect.height)
-            const py = (e.clientY - rect.top) * sy
-            const idx = Math.floor(((py - PAD_TOP) / model.innerH) * rows.items.length)
-            setHover(Math.max(0, Math.min(rows.items.length - 1, idx)))
-          } else {
-            const sx = model.width / Math.max(1, rect.width)
-            const px = (e.clientX - rect.left) * sx
-            const idx = Math.floor((px - model.padLeft) / model.band)
-            setHover(Math.max(0, Math.min(rows.items.length - 1, idx)))
-          }
+          const px = (e.clientX - rect.left) * (width / Math.max(1, rect.width)) - padLeft
+          const py = (e.clientY - rect.top) * (height / Math.max(1, rect.height)) - PAD_TOP
+          const index = horizontal ? Math.floor((py / innerH) * count)
+            : line ? Math.round((px / innerW) * (count - 1)) : Math.floor(px / band)
+          setHover(Math.max(0, Math.min(count - 1, index)))
         }}
       >
-        {bars}
-        {selection.enabled && rows.items.map((_, i) => (
-          <button
-            key={i} type="button" className="openui-chart-hit" data-openui-index={i} tabIndex={keys.active === i ? 0 : -1} style={hitStyle(i)}
-            aria-label={`${rowText(i)}. ${chartText(locale, 'selectHint')}`}
-            data-pending={selection.isPending(i) ? 'true' : undefined}
-            onMouseEnter={() => setHover(i)}
-            onFocus={() => setHover(i)}
-            onBlur={() => setHover(null)}
-            onClick={() => selection.onSelect(selectAt(i))}
-          />
-        ))}
-        <ChartHoverTip point={hoverTip} width={model.width} height={height} followY={horizontal} />
+        <svg viewBox={`0 0 ${width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
+          {!horizontal && <SeriesAxes model={model} />}
+          {line ? <Lines model={model} resolved={props.resolved} /> : <Bars model={model} />}
+        </svg>
+        {selection.enabled && rows.items.map((_, i) => {
+          const text = linesAt(i).map(s => `${s.label} ${s.value}`).join(', ')
+          return (
+            <button
+              key={i} type="button" className="openui-chart-hit" data-openui-index={i} tabIndex={keys.active === i ? 0 : -1}
+              data-pending={selection.isPending(i) ? 'true' : undefined} style={hitStyle(model, i)}
+              aria-label={`${truncateLabel(labels[i], 24)}: ${text}${line ? '' : `. ${hint}`}`}
+              onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)}
+              onClick={() => selection.onSelect(selectAt(i))}
+            />
+          )
+        })}
+        <ChartHoverTip point={tip} width={width} height={height} followY={horizontal} />
       </div>
-      <ChartDataTable caption={chartText(locale, 'dataTable')} headers={[xField || 'x', ...visible.map((s) => s.label)]} rows={rows.items.map((r) => [String(r[xField] ?? ''), ...visible.map((s) => dash(num(r[s.field]), fmt))])} />
+      <ChartDataTable caption={chartText(locale, 'dataTable')} headers={[xField || 'x', ...visible.map(s => s.label)]}
+        rows={rows.items.map(r => [String(r[xField] ?? ''), ...visible.map(s => dash(num(r[s.key]), fmt))])} />
     </ChartFrame>
   )
 }
 
-function HorizontalBars({ model, rows, visible, palette, seriesItems, height, hover, stacked, axisFmt }: {
-  model: { width: number; innerH: number; d: ValueDomain; labels: unknown[]; hTrackX: number; hTrackW: number; hScaleX: (v: number) => number; rowTotals: number[] }
-  rows: ChartRecord[]; visible: ChartSeries[]; palette: ReturnType<typeof seriesPalette>; seriesItems: ChartSeries[]
-  height: number; hover: number | null; stacked: boolean; axisFmt: (n: number) => string
-}): ReactNode {
-  const zeroX = model.hScaleX(0)
-  const rowH = model.innerH / Math.max(1, rows.length)
-  const barH = Math.max(3, Math.min(16, rowH * 0.62))
-  const segH = stacked ? barH : barH / Math.max(1, visible.length)
-  return (
-    <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
-      {rows.map((r, i) => {
-        const cy = PAD_TOP + i * rowH + rowH / 2
-        const total = model.rowTotals[i] ?? 0
-        let posBase = 0
-        let negBase = 0
-        return (
-          <g key={i} opacity={hover !== null && hover !== i ? 0.45 : 1}>
-            <text x={model.hTrackX - 6} y={cy + 3} className="openui-chart-axis" textAnchor="end">{truncateLabel(model.labels[i], 16)}</text>
-            {visible.map((s, j) => {
-              const v = num(r[s.field])
-              if (v === null) return null
-              let lo: number
-              let hi: number
-              if (stacked) {
-                if (v >= 0) { lo = posBase; hi = posBase + v; posBase = hi } else { hi = negBase; lo = negBase + v; negBase = lo }
-              } else { lo = Math.min(0, v); hi = Math.max(0, v) }
-              const x0 = model.hScaleX(lo)
-              const x1 = model.hScaleX(hi)
-              const bw = Math.max(1, Math.abs(x1 - x0))
-              const by = stacked ? cy - barH / 2 : cy - barH / 2 + j * segH
-              return <rect key={s.field} x={Math.min(x0, x1)} y={by} width={bw} height={Math.max(1, segH - (stacked ? 0 : 1))} fill={palette[seriesItems.indexOf(s)]!.variable} rx={1.5} />
-            })}
-            <text x={model.width - 4} y={cy + 3} className="openui-chart-axis" textAnchor="end">{total === 0 ? '' : axisFmt(total)}</text>
-          </g>
-        )
-      })}
-      <line x1={zeroX} x2={zeroX} y1={PAD_TOP} y2={PAD_TOP + model.innerH} className="openui-chart-axis-line" />
-    </svg>
-  )
+export function LineChartImpl(props: SpecImplProps): ReactNode {
+  return <SeriesChart {...props} kind="line" />
+}
+
+export function BarChartImpl(props: SpecImplProps): ReactNode {
+  return <SeriesChart {...props} kind="bar" />
 }
 
 /* ====================================================================================== DonutChart */
@@ -477,11 +336,10 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
   }, [rows.items, labelField, valueField])
 
   const total = slices.items.reduce((a, s) => a + s.value, 0)
-  const withShare = slices.items.map((s) => ({ ...s, share: total > 0 ? s.value / total : 0 }))
-  const colors = slices.items.map((_, i) => chartColorVariable(i))
+  const withShare = slices.items.map((s, i) => ({ ...s, share: total > 0 ? s.value / total : 0, color: chartColorVariable(i) }))
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
-  const visibleSlices = slices.items.filter((s) => !hidden.has(String(s.index)))
+  const visibleSlices = withShare.filter((s) => !hidden.has(String(s.index)))
   const visibleTotal = visibleSlices.reduce((a, s) => a + s.value, 0)
   const dominant = visibleSlices.length <= 1 || visibleSlices.some((s) => s.value / (visibleTotal || 1) >= 0.995)
   const summary = chartSummary(slices.items.map((s) => s.value), format, locale, slices.items.map((s) => s.label))
@@ -495,10 +353,9 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
   let angle = 0
   const arcs = visibleSlices.map((s) => {
     const drawShare = visibleTotal > 0 ? s.value / visibleTotal : 0
-    const datasetShare = total > 0 ? s.value / total : 0
     const start = angle
     angle += drawShare * Math.PI * 2
-    return { ...s, share: datasetShare, drawShare, arc: arcPath(cx, cy, r, innerR, start, angle), color: colors[slices.items.indexOf(s)]! }
+    return { ...s, drawShare, arc: arcPath(cx, cy, r, innerR, start, angle) }
   })
   const tip = (s: { label: string; value: number; share: number }): string => `${s.label}: ${fmt(s.value)} (${(s.share * 100).toFixed(1)}%)`
   const hoveredArc = hoverIndex === null ? null : arcs.find((a) => a.index === hoverIndex) ?? null
@@ -562,7 +419,7 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
           <div className="openui-chart-donut-legend">
             <ChartLegend
               vertical
-              items={withShare.map((s, i) => ({ key: String(s.index), label: s.label, color: colors[i]!, hidden: hidden.has(String(s.index)), value: `${fmt(s.value)} (${(s.share * 100).toFixed(1)}%)` }))}
+              items={withShare.map(s => ({ key: String(s.index), label: s.label, color: s.color, hidden: hidden.has(String(s.index)), value: `${fmt(s.value)} (${(s.share * 100).toFixed(1)}%)` }))}
               locale={locale}
               onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visibleSlices.length)) : undefined}
             />
@@ -601,7 +458,7 @@ export function SparklineImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const summary = chartSummary(values, format, locale)
   const ariaLabel = chartAriaLabel('sparkline', undefined, summary, locale)
   const last = present.at(-1)
-  const lastIndex = last === undefined ? -1 : values.length - 1 - [...values].reverse().indexOf(last)
+  const lastIndex = last === undefined ? -1 : values.lastIndexOf(last)
   const color = toneVariable(tone)
 
   return (
@@ -696,6 +553,7 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
 
+  const topAxisH = 22
   const grid = useMemo(() => {
     const cellMap = new Map<string, { x: string; y: string; value: number }>()
     let duplicates = 0
@@ -714,30 +572,29 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       else { if (!xLabels.includes(x)) xLabels.push(x); if (!yLabels.includes(y)) yLabels.push(y) }
       cellMap.set(key, { x, y, value: v })
     }
-    const xs = xLabels.slice(0, MAX_HEATMAP_COLS)
-    const ys = yLabels.slice(0, MAX_HEATMAP_ROWS)
+    const xLimit = applyChartLimit(xLabels, MAX_HEATMAP_COLS, 'cells')
+    const yLimit = applyChartLimit(yLabels, MAX_HEATMAP_ROWS, 'cells')
+    const xs = xLimit.items, ys = yLimit.items
     const cells = [...cellMap.values()].filter((c) => xs.includes(c.x) && ys.includes(c.y)).sort((a, b) => ys.indexOf(a.y) - ys.indexOf(b.y) || xs.indexOf(a.x) - xs.indexOf(b.x))
     const values = cells.map((c) => c.value)
     const domain = valueDomain(values, false) ?? { min: 0, max: 1 }
     const heat = heatScale(domain, scaleKind, propTone(resolved, 'accent'))
     const maxYW = Math.max(0, ...ys.map((y) => estimateTextWidth(truncateLabel(y, 12), 10)))
     const yAxisW = Math.min(96, Math.max(32, maxYW + 10))
-    return { xs, ys, cells, domain, heat, yAxisW, duplicates, skippedNeg, empty, truncated: { x: xLabels.length, y: yLabels.length } }
-  }, [rows, xField, yField, valueField, scaleKind, resolved])
+    const tiles = cells.map(cell => ({
+      cell, left: yAxisW + xs.indexOf(cell.x) * cellSize, top: topAxisH + ys.indexOf(cell.y) * cellSize,
+      color: heat.color(domain.max === domain.min ? 1 : (cell.value - domain.min) / (domain.max - domain.min)),
+    }))
+    return { xs, ys, cells, tiles, domain, heat, yAxisW, duplicates, skippedNeg, empty, xLimit, yLimit }
+  }, [rows, xField, yField, valueField, scaleKind, resolved, cellSize])
 
   const summary = chartSummary(grid.cells.map((c) => c.value), propFormat(resolved), locale, grid.xs.slice(0, 3))
   const ariaLabel = chartAriaLabel('heatmap', title, summary, locale)
   const selection = useChartSelection(node, ctx)
   const [hover, setHover] = useState<number | null>(null)
-  const topAxisH = 22
   const width = grid.xs.length * cellSize + grid.yAxisW + 4
   const height = grid.ys.length * cellSize + topAxisH + 2
   const gap = 1
-  const truncation: Array<{ truncated: ChartTruncation | null; max?: number }> = [
-    grid.truncated.x > MAX_HEATMAP_COLS ? { truncated: { kind: 'cells', shown: MAX_HEATMAP_COLS, total: grid.truncated.x }, max: MAX_HEATMAP_COLS } : { truncated: null, max: MAX_HEATMAP_COLS },
-    grid.truncated.y > MAX_HEATMAP_ROWS ? { truncated: { kind: 'cells', shown: MAX_HEATMAP_ROWS, total: grid.truncated.y }, max: MAX_HEATMAP_ROWS } : { truncated: null, max: MAX_HEATMAP_ROWS },
-  ]
-
   const cellText = (c: { x: string; y: string; value: number }): string => `${c.x} / ${c.y}: ${fmt(c.value)}`
   const midStop = scaleKind === 'diverging' && grid.domain.min < 0 && grid.domain.max > 0
     ? Math.round((-grid.domain.min / (grid.domain.max - grid.domain.min)) * 100)
@@ -746,23 +603,17 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     ? `linear-gradient(to right, ${grid.heat.color(0)} 0%, var(--bg-muted) ${midStop}%, ${grid.heat.color(1)} 100%)`
     : `linear-gradient(to right, ${grid.heat.color(0)}, ${grid.heat.color(0.5)}, ${grid.heat.color(1)})`
 
-  const hoveredCell = hover !== null ? grid.cells[hover] ?? null : null
-  const heatTip: TipPoint | null = hoveredCell === null ? null : (() => {
-    const i = grid.xs.indexOf(hoveredCell.x)
-    const j = grid.ys.indexOf(hoveredCell.y)
-    const t = grid.domain.max === grid.domain.min ? 1 : (hoveredCell.value - grid.domain.min) / (grid.domain.max - grid.domain.min)
-    return {
-      x: grid.yAxisW + i * cellSize + cellSize / 2,
-      y: topAxisH + j * cellSize + cellSize / 2,
-      title: `${hoveredCell.x} / ${hoveredCell.y}`,
-      lines: [{ label: valueField || 'value', value: fmt(hoveredCell.value), color: grid.heat.color(t) }],
-    }
-  })()
+  const tile = hover === null ? undefined : grid.tiles[hover]
+  const heatTip: TipPoint | null = tile ? {
+    x: tile.left + cellSize / 2, y: tile.top + cellSize / 2,
+    title: `${tile.cell.x} / ${tile.cell.y}`,
+    lines: [{ label: valueField || 'value', value: fmt(tile.cell.value), color: tile.color }],
+  } : null
 
   return (
     <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--heatmap" footer={
       <>
-        {truncation.map((t, i) => t.truncated && <Callout key={i} tone="warn"><span>{chartText(locale, 'truncatedCells', { shown: t.truncated.shown, total: t.truncated.total, max: t.max ?? t.truncated.shown })}</span></Callout>)}
+        {truncationNotices(locale, grid.xLimit, grid.yLimit)}
         {grid.duplicates > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'duplicateCells', { count: grid.duplicates })]} />}
         {grid.skippedNeg > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'negativeIgnored', { count: grid.skippedNeg })]} />}
         {grid.empty > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'emptyValues', { count: grid.empty })]} />}
@@ -784,10 +635,7 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
               {grid.ys.map((y, j) => (
                 <text key={`y${j}`} x={grid.yAxisW - 6} y={topAxisH + j * cellSize + cellSize / 2 + 3} className="openui-chart-axis" textAnchor="end">{truncateLabel(y, 12)}</text>
               ))}
-              {grid.cells.map((c, k) => {
-                const t = grid.domain.max === grid.domain.min ? 1 : (c.value - grid.domain.min) / (grid.domain.max - grid.domain.min)
-                const i = grid.xs.indexOf(c.x)
-                const j = grid.ys.indexOf(c.y)
+              {grid.tiles.map(({ cell: c, left, top, color }, k) => {
                 const active = hover === k
                 const cls = [
                   'openui-chart-cell',
@@ -795,8 +643,8 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   active ? 'openui-chart-cell--active' : '',
                 ].filter(Boolean).join(' ')
                 return (
-                  <rect key={k} x={grid.yAxisW + i * cellSize + gap} y={topAxisH + j * cellSize + gap} width={cellSize - gap * 2} height={cellSize - gap * 2} rx={2}
-                    fill={grid.heat.color(t)} className={cls}
+                  <rect key={k} x={left + gap} y={top + gap} width={cellSize - gap * 2} height={cellSize - gap * 2} rx={2}
+                    fill={color} className={cls}
                     tabIndex={selection.enabled ? 0 : undefined} role={selection.enabled ? 'button' : undefined}
                     aria-label={selection.enabled ? `${cellText(c)}. ${chartText(locale, 'selectHint')}` : cellText(c)}
                     onMouseEnter={() => setHover(k)} onMouseLeave={() => setHover(null)}

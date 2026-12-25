@@ -1,3 +1,4 @@
+import { downloadText } from './code-block-model.js'
 import { previewIntent, PreviewModeContext } from '../lib/preview-model.js'
 import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown'
@@ -310,15 +311,6 @@ function ResolvedMarkdownImage({ src, alt, title, resolveImageRef }: {
   return <AttachmentChipSpan label={label} />
 }
 
-function downloadCsv(filename: string, csv: string): void {
-  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-  const a = Object.assign(document.createElement('a'), { href: url, download: filename, rel: 'noopener' })
-  a.style.display = 'none'
-  document.body.appendChild(a); a.click(); a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 const isMarkdownHostHidden = (el: HTMLElement): boolean => el.closest('[hidden], [inert], [data-conversation-staged="false"]') !== null
 
 function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown; children: ReactNode; conversationId?: number }): ReactNode {
@@ -435,7 +427,7 @@ function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown;
                     ]}
                   />
                   {metrics.csv !== '' ? (
-                    <Button variant="secondary" size="sm" icon="download" aria-label={t('conv.markdown.downloadCsv')} title={t('conv.markdown.downloadCsv')} onClick={() => downloadCsv('table.csv', metrics.csv)}>
+                    <Button variant="secondary" size="sm" icon="download" aria-label={t('conv.markdown.downloadCsv')} title={t('conv.markdown.downloadCsv')} onClick={() => downloadText('table.csv', metrics.csv, 'text/csv')}>
                       <span className="pane-action-label">{t('conv.markdown.downloadCsv')}</span>
                     </Button>
                   ) : null}

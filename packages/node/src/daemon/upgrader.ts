@@ -7,25 +7,11 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { isStrictSemver, type NodeInstallMode, type NodeUpgradeCheckResult, type NodeUpgradeResult } from '@helmx/protocol';
 import {
-  UpgradeCommitUnconfirmedError,
-  UpgradeCooldownError,
-  UpgradeRejectedError,
   checkForUpdate,
-  clearBlockedRelease,
-  compareSemver,
-  deleteCurrentRelease,
-  filterRpcRegistryUrl,
-  normalizeTargetVersion,
   performUpdate,
-  readBlockedRelease,
   readCurrentRelease,
-  runNpm,
   stageRelease,
-  writeBlockedRelease,
-  writeCurrentRelease,
-  type BlockedReleaseRecord,
   type CheckForUpdateOptions,
-  type CurrentReleaseRecord,
   type PerformUpdateOptions,
   type PreparedReplacement,
   type ReleaseLayout,
@@ -49,8 +35,12 @@ export {
   readBlockedRelease,
   writeBlockedRelease,
   clearBlockedRelease,
-};
-export type { BlockedReleaseRecord, CheckForUpdateOptions, CurrentReleaseRecord, PreparedReplacement, StageReleaseOptions };
+  type BlockedReleaseRecord,
+  type CheckForUpdateOptions,
+  type CurrentReleaseRecord,
+  type PreparedReplacement,
+  type StageReleaseOptions,
+} from '@helmx/env-io';
 export type StagedNodeRelease = StagedRelease;
 export type PreparedNodeReplacement = PreparedReplacement;
 export type PerformNodeUpgradeOptions = PerformUpdateOptions;

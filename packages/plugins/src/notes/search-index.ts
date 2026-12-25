@@ -7,9 +7,9 @@ import { mkdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import {
+  pickDefinedFields,
   HelmxError,
   splitSearchTerms,
-  type ComposerCompletionItem,
   type ContextReference,
   type HelmxHostApi,
   type PluginSearchItem,
@@ -22,6 +22,8 @@ import {
   NOTES_MAX_FILE_BYTES,
   NOTES_PLUGIN_ID,
   type NoteSummary,
+  type NoteCompletionItem,
+  type NoteBacklink,
   type NotesVaultInfo,
   type SearchNoteHit,
 } from './contracts.js'
@@ -87,9 +89,7 @@ export interface NotesSearchHit {
 }
 export interface NotesSearchPageResult { hits: NotesSearchHit[]; hasMore: boolean }
 /** One referencing link occurrence: the actual reference excerpt with its raw Markdown line range and owning heading. */
-export interface NoteBacklinkItem {
-  vault: string; path: string; title: string; line: number; endLine?: number; excerpt: string; heading?: string; revision?: string
-}
+export interface NoteBacklinkItem extends NoteBacklink {}
 export interface NotesIndexStats { fileCount: number; linkCount: number; vaultCount: number }
 
 export const resolveNotesIndexDbPath = (dataDir: string): string => path.join(dataDir, NOTES_SEARCH_INDEX_FILENAME)
@@ -479,9 +479,7 @@ export class NotesSearchIndex {
         } else if (candidate.body !== undefined || candidate.searchBody !== undefined || candidate.excerpt !== undefined || candidate.title !== undefined) {
           toUpsert.push(prepareNoteRow(normVault, relPath, {
             body: candidate.body ?? candidate.searchBody ?? '',
-            ...(candidate.title !== undefined ? { title: candidate.title } : {}),
-            ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
-            ...(candidate.preview !== undefined ? { preview: candidate.preview } : {}),
+            ...pickDefinedFields(candidate, 'title', 'excerpt', 'preview'),
             modifiedAt: candidate.modifiedAt, mtimeMs, size,
           }))
         } else {
@@ -550,12 +548,7 @@ export class NotesSearchIndex {
   upsertSingleNote(vaultId: string, note: UpsertSingleNoteInput): void {
     this.assertOpen()
     const prepared = prepareNoteRow(normalizeVaultIdParam(vaultId), normalizeNoteRelPath(note.path), {
-      ...(note.content !== undefined ? { content: note.content } : {}),
-      ...(note.body !== undefined ? { body: note.body } : {}),
-      ...(note.title !== undefined ? { title: note.title } : {}),
-      ...(note.excerpt !== undefined ? { excerpt: note.excerpt } : {}),
-      ...(note.preview !== undefined ? { preview: note.preview } : {}),
-      ...(note.sha256 !== undefined ? { sha256: note.sha256 } : {}),
+      ...pickDefinedFields(note, 'content', 'body', 'title', 'excerpt', 'preview', 'sha256'),
       modifiedAt: note.modifiedAt, mtimeMs: note.mtimeMs ?? note.modifiedAt, size: note.size,
     })
     this.runInTransaction(() => this.writePreparedRow(prepared))
@@ -708,9 +701,7 @@ export function redactSearchHit(hit: NotesSearchHit, redact: (text: string) => s
   return {
     vault: hit.vault, nodeId, path: hit.path, target: hitTarget(hit),
     title: compactOneLine(redact(hit.title)) ?? redact(hit.path), excerpt: redact(hit.excerpt), snippet: redact(hit.snippet),
-    ...(hit.line !== undefined ? { line: hit.line } : {}),
-    ...(hit.endLine !== undefined ? { endLine: hit.endLine } : {}),
-    ...(hit.revision !== undefined ? { revision: hit.revision } : {}),
+    ...pickDefinedFields(hit, 'line', 'endLine', 'revision'),
     modifiedAt: hit.modifiedAt, score: hit.score,
   }
 }
@@ -895,7 +886,7 @@ export function toCompletionItemFromHit(
   hit: NotesSearchHit,
   vaultMap: ReadonlyMap<string, NotesVaultInfo>,
   redact: (text: string) => string,
-): ComposerCompletionItem {
+): NoteCompletionItem {
   const v = vaultMap.get(hit.vault)
   const isDefault = v?.isDefault ?? hit.vault === NOTES_DEFAULT_VAULT_ID
   const id = formatNoteReferenceId(hit.vault, hit.path)
@@ -921,19 +912,19 @@ export function toSectionCompletionItems(
   redact: (text: string) => string,
   limit: number,
   revision?: string,
-): ComposerCompletionItem[] {
+): NoteCompletionItem[] {
   const v = vaultMap.get(hit.vault)
   const isDefault = v?.isDefault ?? hit.vault === NOTES_DEFAULT_VAULT_ID
   const baseRefId = formatNoteReferenceId(hit.vault, hit.path)
   const noteTitle = compactOneLine(redact(hit.title), 256) ?? redact(hit.path)
   const pathHint = compactOneLine(redact(isDefault ? hit.path : `${v?.label ?? hit.vault} · ${hit.path}`), 256) ?? hit.path
-  const out: ComposerCompletionItem[] = []
+  const out: NoteCompletionItem[] = []
   for (const section of sections) {
     if (out.length >= limit) break
     const rangeTag = section.endLine === section.line ? `L${section.line}` : `L${section.line}-L${section.endLine}`
     const heading = compactOneLine(redact(section.text), 256) ?? `L${section.line}`
     const reference: ContextReference = {
-      provider: NOTES_PLUGIN_ID, id: `${baseRefId}#L${section.line}${section.endLine === section.line ? '' : `-L${section.endLine}`}`,
+      provider: NOTES_PLUGIN_ID, id: `${baseRefId}#${rangeTag}`,
       label: compactOneLine(`${noteTitle}#${heading}`, SECTION_COMPLETION_LABEL_MAX_CHARS) ?? heading,
       hint: compactOneLine(`${pathHint}#${rangeTag}`, SECTION_COMPLETION_HINT_MAX_CHARS),
       icon: 'file-text',

@@ -11,13 +11,13 @@ import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowDateRule, WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
 import { WorkflowLaunchForm } from './WorkflowArgsForm.js'
 import { WorkflowRunListSection } from './WorkflowRunDetail.js'
-import { COPY, dateRuleIssueMessage, presetDeleteConfirmDesc, presetDeletedNotice, presetSavedNotice } from './copy.js'
+import { COPY, presetDeleteConfirmDesc, presetDeletedNotice, presetSavedNotice } from './copy.js'
 import {
-  buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, pruneDateRuleDrafts, toDateRuleDrafts,
+  collectWorkflowDateFields, pruneDateRuleDrafts, toDateRuleDrafts,
   type WorkflowDateRuleDraft,
 } from './date-rule-model.js'
 import { extractSchemaFormFields } from './models.js'
-import { PROFILE_DEFAULT_OPTION, buildTargetPayload, useConversationsById, useT, useWorkflowAction, useWorkflowArgsState, useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
+import { PROFILE_DEFAULT_OPTION, resolveLaunchPayload, useConversationsById, useT, useWorkflowAction, useWorkflowArgsState, useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
 import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers.js'
 
 export interface PresetDraftSeed {
@@ -33,9 +33,9 @@ const buildPresetDraft = (preset: WorkflowPresetView | undefined, seed: PresetDr
   name: preset?.name ?? seed?.name ?? '',
   description: preset?.description ?? seed?.description ?? '',
   workflowName: preset?.workflowName ?? seed?.workflowName ?? workflows.find((w) => w.metadataError === undefined)?.name ?? '',
-  targetNodeId: preset?.nodeId ?? seed?.nodeId ?? 'local',
-  targetCwd: preset?.cwd ?? seed?.cwd ?? '',
-  targetProfileId: preset?.profileId ?? seed?.profileId ?? PROFILE_DEFAULT_OPTION,
+  nodeId: preset?.nodeId ?? seed?.nodeId ?? 'local',
+  cwd: preset?.cwd ?? seed?.cwd ?? '',
+  profileId: preset?.profileId ?? seed?.profileId ?? PROFILE_DEFAULT_OPTION,
   confirmBeforeRun: preset?.confirmBeforeRun ?? seed?.confirmBeforeRun ?? false,
   pinned: preset?.pinned ?? seed?.pinned ?? false,
   dateRules: toDateRuleDrafts(preset?.dateRules ?? seed?.dateRules),
@@ -82,24 +82,18 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
     return opts
   }, [savedWorkflows, draft.workflowName, locale])
 
-  const governedDateFields = useMemo(() => dateRuleDraftPointers(draft.dateRules), [draft.dateRules])
-  const dateFields = useMemo(() => collectWorkflowDateFields(argsState.fields), [argsState.fields])
-
   const handleSave = useCallback(() => {
     setSaveFeedback(undefined)
     const trimmedName = draft.name.trim()
     if (!trimmedName) return argsState.setError(t(COPY.presetsNameRequired))
     if (!draft.workflowName.trim()) return argsState.setError(t(COPY.presetsWorkflowRequired))
-    const built = buildWorkflowDateRules(draft.dateRules, dateFields)
-    if (!built.ok) return argsState.setError(dateRuleIssueMessage(built.reason, built.index + 1, locale))
-    const resolved = argsState.resolveArgs({ objectOnly: true, omitPaths: [...governedDateFields] })
-    if (!resolved.ok) return
+    const payload = resolveLaunchPayload(draft, argsState, draft.dateRules, locale, true)
+    if (!payload) return
     const desc = draft.description.trim()
     void saveCtl.run('preset_save', {
       name: trimmedName, workflowName: draft.workflowName.trim(), confirmBeforeRun: draft.confirmBeforeRun, pinned: draft.pinned,
       ...(preset ? { id: preset.id, overwrite: true } : {}), ...(desc ? { description: desc } : {}),
-      ...buildTargetPayload({ nodeId: draft.targetNodeId, cwd: draft.targetCwd, profileId: draft.targetProfileId, args: resolved.args }),
-      ...(built.rules.length > 0 ? { dateRules: built.rules } : {}),
+      ...payload,
     }, {
       onSuccess: (raw) => {
         const parsed = parseWorkflowPresetSaveResult(raw)
@@ -109,7 +103,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
       },
       onError: argsState.applyServerError,
     })
-  }, [draft, argsState, preset, saveCtl, locale, onSaved, governedDateFields, dateFields])
+  }, [draft, argsState, preset, saveCtl, locale, onSaved])
 
   const unhealthy = preset !== undefined && preset.health.status !== 'ok'
   const renderConfigForm = () => (
@@ -134,9 +128,9 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           />
         </Field>
         <WorkflowLaunchForm
-          nodeId={draft.targetNodeId} onNodeIdChange={(targetNodeId) => patchDraft({ targetNodeId })}
-          profileId={draft.targetProfileId} onProfileIdChange={(targetProfileId) => patchDraft({ targetProfileId })}
-          cwd={draft.targetCwd} onCwdChange={(targetCwd) => patchDraft({ targetCwd })}
+          nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
+          profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
+          cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
           showUnknownNode resetKey={resetIdentity} selectSize="md" inline={inline} argsState={argsState}
           dateRules={draft.dateRules} onDateRulesChange={(dateRules: WorkflowDateRuleDraft[]) => patchDraft({ dateRules })}
         />

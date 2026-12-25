@@ -5,10 +5,12 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxToolMsg } from './helpers.js'
 import type { ConversationSummary } from '@helmx/protocol'
-import { openTestRuntime, waitForConversationStatus } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime, waitForConversationStatus } from './helpers/runtime-fixture.js'
 import { collectSettled } from './helpers/conv-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const stateOf = (c: ConversationSummary) => ({ ownedBy: (c as ConversationSummary & { ownedBy?: string }).ownedBy, unread: c.unread, status: c.status, completionSeq: c.completionSeq })
 
@@ -32,29 +34,25 @@ describe('turn settlement unread governance', () => {
     assert.ok(k.conversations.listConversations({ level: 'top' }).every((c) => c.parentConversationId === undefined))
     assert.deepEqual(k.conversations.listConversations({ parentConversationId: 1 }).map((c) => c.id), [child.id])
 
-    await k.conversations.submitInput(1, 'top-level question')
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, 'top-level question')
     assert.deepEqual(stateOf(k.conversations.getConversation(1)), { ownedBy: 'human', unread: true, status: 'done', completionSeq: 1 })
   })
 
   it('human peer fork and human-owned child conversation still mark unread=true / done', async (t) => {
     const k = await openTestRuntime(t)
     k.__faux.setResponses([fauxAssistantMessage('original'), fauxAssistantMessage('post-fork'), fauxAssistantMessage('human child')])
-    await k.conversations.submitInput(1, 'original question')
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, 'original question')
     const entryId = Number((await k.conversations.getConversationDetail(1)).entries[0]!.id)
 
     const forked = await k.conversations.forkConversation(1, { entryId })
     assert.equal(forked.parentConversationId, undefined)
-    await k.conversations.submitInput(forked.id, 'post-fork question')
-    await k.conversations.waitForIdle(forked.id)
+    await submitAndWait(k.conversations, forked.id, 'post-fork question')
     const fState = stateOf(k.conversations.getConversation(forked.id))
     assert.ok(fState.ownedBy !== 'helmx' && String(fState.ownedBy) !== 'bot' && fState.unread === true && fState.status === 'done')
 
     const humanChild = await k.conversations.forkConversation(1, { entryId, parentConversationId: 1 })
     assert.equal(humanChild.parentConversationId, 1)
-    await k.conversations.submitInput(humanChild.id, 'human child question')
-    await k.conversations.waitForIdle(humanChild.id)
+    await submitAndWait(k.conversations, humanChild.id, 'human child question')
     assert.deepEqual(stateOf(k.conversations.getConversation(humanChild.id)), { ownedBy: 'human', unread: true, status: 'done', completionSeq: 1 })
   })
 
@@ -66,7 +64,7 @@ describe('turn settlement unread governance', () => {
     assert.deepEqual([k.conversations.getConversation(1).status, k.conversations.getConversation(1).unread], ['error', false])
 
     const c2 = await k.conversations.createConversation({ title: 'abort' })
-    k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], { stopReason: 'toolUse' }), fauxAssistantMessage('unneeded')])
+    k.__faux.setResponses([fauxToolMsg('bash', { command: 'sleep 5 && echo done' }), fauxAssistantMessage('unneeded')])
     void k.conversations.submitInput(c2.id, 'question to be aborted').catch(() => {})
     await waitForConversationStatus(k, c2.id, 'working')
     await k.conversations.abortConversation(c2.id)
@@ -78,12 +76,9 @@ describe('turn settlement unread governance', () => {
     const k = await openTestRuntime(t)
     const settled = await collectSettled(k)
     const inputHookCalls: Array<{ conversationId: number; text: string }> = []
-    await k.plugins.register({
-      id: 'test:input-hook-sentinel',
-      definePlugin(ctx) {
-        ctx.hook.onInput((p) => { inputHookCalls.push({ conversationId: p.conversationId, text: p.input.text }); return { action: 'block', reason: 'must never intercept spawn' } })
-      },
-    })
+    await k.plugins.register(makeTestPlugin('test:input-hook-sentinel', (ctx) => {
+      ctx.hook.onInput((p) => { inputHookCalls.push({ conversationId: p.conversationId, text: p.input.text }); return { action: 'block', reason: 'must never intercept spawn' } })
+    }))
 
     const secretVal = 'sk-spawn-secret-value-42'
     k.stash.addRedaction(secretVal)

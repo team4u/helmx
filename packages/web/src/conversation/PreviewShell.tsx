@@ -145,14 +145,7 @@ export function PreviewShell({
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = presentation.kind
-  const showCodeWrapToggle = loaded && isCodePreviewActive({
-    mime: preview.mime,
-    isTextLike: preview.isTextLike,
-    textState: preview.textState,
-    markdown: preview.markdown,
-    view: preview.view,
-    text: preview.text,
-  })
+  const showCodeWrapToggle = loaded && isCodePreviewActive(preview)
   const wrapToggleLabel = codeWrapped ? t('conv.codeblock.disableWrap') : t('conv.codeblock.enableWrap')
 
   const extractSelection = useCallback((container: HTMLElement) => {

@@ -90,24 +90,20 @@ function appendTailBytes(buf: { chunks: Buffer[]; total: number; truncated: bool
   }
 }
 
-function appendTailChars(buf: { text: string; truncated: boolean }, chunk: string, cap: number): void {
-  if (cap <= 0) {
-    if (chunk.length > 0) buf.truncated = true
-    buf.text = ''
-    return
-  }
-  if (chunk.length >= cap) {
-    buf.truncated = buf.truncated || buf.text.length > 0 || chunk.length > cap
-    buf.text = chunk.slice(chunk.length - cap)
-    return
-  }
-  const combined = buf.text + chunk
-  if (combined.length > cap) {
-    buf.text = combined.slice(combined.length - cap)
-    buf.truncated = true
+function captureOutput(stream: ChildProcess['stdout'], mode: 'bytes' | 'utf8', cap: number) {
+  const output = { chunks: [] as Buffer[], total: 0, text: '', truncated: false }
+  if (mode === 'bytes') {
+    stream?.on('data', (chunk: Buffer | string) => appendTailBytes(output, typeof chunk === 'string' ? Buffer.from(chunk) : chunk, cap))
   } else {
-    buf.text = combined
+    stream?.setEncoding('utf8')
+    stream?.on('data', (chunk: string) => {
+      if (!chunk.length) return
+      if (output.text.length + chunk.length > cap) output.truncated = true
+      const combined = chunk.length >= cap ? chunk : output.text + chunk
+      output.text = combined.length > cap ? combined.slice(combined.length - cap) : combined
+    })
   }
+  return output
 }
 
 /**
@@ -163,35 +159,24 @@ export function execBounded(
       resolve(emptyResult(error instanceof Error ? error : new Error(String(error))))
       return
     }
-    const outB = { chunks: [] as Buffer[], total: 0, truncated: false }
-    const errB = { chunks: [] as Buffer[], total: 0, truncated: false }
-    const outS = { text: '', truncated: false }
-    const errS = { text: '', truncated: false }
-    if (mode === 'utf8') {
-      child.stdout?.setEncoding('utf8')
-      child.stderr?.setEncoding('utf8')
-      child.stdout?.on('data', (c: string) => appendTailChars(outS, c, cap))
-      child.stderr?.on('data', (c: string) => appendTailChars(errS, c, cap))
-    } else {
-      child.stdout?.on('data', (c: Buffer | string) => appendTailBytes(outB, typeof c === 'string' ? Buffer.from(c, 'utf8') : c, cap))
-      child.stderr?.on('data', (c: Buffer | string) => appendTailBytes(errB, typeof c === 'string' ? Buffer.from(c, 'utf8') : c, cap))
-    }
+    const stdout = captureOutput(child.stdout, mode, cap)
+    const stderr = captureOutput(child.stderr, mode, cap)
     let settled = false
     let killing = false
     const finish = (code: number | null, timedOut: boolean, spawnError?: Error): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      const concat = (b: typeof outB) => (b.total === 0 ? Buffer.alloc(0) : b.chunks.length === 1 ? b.chunks[0]! : Buffer.concat(b.chunks, b.total))
+      const concat = (b: typeof stdout) => (b.total === 0 ? Buffer.alloc(0) : b.chunks.length === 1 ? b.chunks[0]! : Buffer.concat(b.chunks, b.total))
       resolve({
         code,
-        stdoutBytes: mode === 'bytes' ? concat(outB) : Buffer.alloc(0),
-        stderrBytes: mode === 'bytes' ? concat(errB) : Buffer.alloc(0),
-        stdout: mode === 'utf8' ? outS.text : '',
-        stderr: mode === 'utf8' ? errS.text : '',
+        stdoutBytes: concat(stdout),
+        stderrBytes: concat(stderr),
+        stdout: stdout.text,
+        stderr: stderr.text,
         timedOut,
-        stdoutTruncated: mode === 'bytes' ? outB.truncated : outS.truncated,
-        stderrTruncated: mode === 'bytes' ? errB.truncated : errS.truncated,
+        stdoutTruncated: stdout.truncated,
+        stderrTruncated: stderr.truncated,
         ...(spawnError !== undefined ? { spawnError } : {}),
       })
     }

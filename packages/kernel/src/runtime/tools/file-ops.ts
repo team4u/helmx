@@ -2,15 +2,16 @@
  * Kernel built-in writable file tools (`write` / `edit`) over EnvFabric with per-node canonical
  * mutation locking, `Profile.restrictToCwd`, multi-hunk diffing, and optional artifact registration.
  */
+import type { Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
-import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
+import { defineTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, int, obj, opt, str, type Static } from '@earendil-works/pi-schema'
 import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, TOOL_PRESENTATION_META_MAX_BYTES, type EditToolResult } from '@helmx/protocol'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { applyTextEdits, editableRevision, extractEditOperations, formatRevisionLine, prepareEditArguments } from '@helmx/env-io'
 import { computeTextEditDiff, editFidelityHints, formatCompactEditDiff } from '@helmx/env-io/text-edit-diff'
 import { checkEditRevision, editFailure, editStructuredOutput } from './edit-feedback.js'
-import { basenameForShape, createWritableFileEnv, dirnameForShape, resolveWritableTarget } from './file-env.js'
+import { basenameForShape, createWritableFileEnv, dirnameForShape, resolveWritableTarget, type WritableFileEnv } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
 import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget, toolTextError } from './tool-target.js'
 
@@ -27,6 +28,42 @@ const WRITE_STRUCTURED_OUTPUT_SCHEMA = s.object({
   artifactId: s.optional(s.string()),
 })
 
+async function mutateFile(
+  deps: HelmxToolDeps,
+  api: ToolExecutionApi,
+  context: Context,
+  action: 'write' | 'edit',
+  path: string,
+  run: (env: WritableFileEnv, path: string, nodeId: string) => Promise<ToolExecutionResult>,
+): Promise<ToolExecutionResult> {
+  const resolved = await resolveToolTarget(deps, api, context)
+  if ('error' in resolved) return toolTextError(`${action}_failed: ${resolved.error}`)
+  const { nodeId, base, platform } = resolved
+  const violation = await checkCwdScope(deps, api.conversationId, path, base, platform)
+  if (violation !== undefined) return toolTextError(violation)
+  const acquired = acquireNodeFileEnv(deps, api, nodeId, base, action)
+  if ('error' in acquired) return toolTextError(acquired.error)
+  try {
+    const env = createWritableFileEnv(acquired.env)
+    const initial = resolveTargetPath(path, base, platform)
+    if (!initial.ok) return toolTextError(`invalid_path: ${initial.reason}`)
+    return await env.withMutationQueue(initial.abs, async () => {
+      const target = await resolveWritableTarget(env.canonicalProbe, path, base, platform, context)
+      return target.ok ? run(env, target.abs, nodeId) : toolTextError(target.message)
+    }, context)
+  } catch (error) {
+    return toolTextError(`${action}_failed: ${deps.redact(String(error))}`)
+  }
+}
+
+function fileResult(text: string, data: JsonValue, artifact?: { id: string; name: string }): ToolExecutionResult {
+  return {
+    output: [{ type: 'text', text: artifact ? `${text}\n[Artifact] id=${artifact.id} name=${artifact.name}` : text }],
+    structuredOutput: data,
+    details: data,
+  }
+}
+
 export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof writeParameters> {
   return defineTool({
     name: 'write',
@@ -34,52 +71,25 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
     parameters: writeParameters,
     structuredOutputSchema: WRITE_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {
-      const target0 = await resolveToolTarget(deps, api, context)
-      if ('error' in target0) return toolTextError(`write_failed: ${target0.error}`)
-      const { nodeId, base, platform } = target0
-      const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
-      if (violation !== undefined) return toolTextError(violation)
-      const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'write')
-      if ('error' in acquired) return toolTextError(acquired.error)
-      try {
-        const writableEnv = createWritableFileEnv(acquired.env)
-        const initialResolved = resolveTargetPath(args.path, base, platform)
-        if (!initialResolved.ok) return toolTextError(`invalid_path: ${initialResolved.reason}`)
-        const bytes = Buffer.byteLength(args.content, 'utf8')
-        return await writableEnv.withMutationQueue(
-          initialResolved.abs,
-          async () => {
-            const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
-            if (!target.ok) return toolTextError(target.message)
-            assertBoundedPresentationMeta(
-              { path: target.abs, nodeId, bytesWritten: bytes, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
-              { label: 'write', redact: deps.redact, schema: WRITE_TOOL_META_SCHEMA },
-            )
-            await writableEnv.ensureDir(dirnameForShape(target.abs), context)
-            await writableEnv.writeFile(target.abs, args.content, context)
-            if (args.artifact === true) {
-              if (!deps.artifacts.writeUploaded) {
-                return toolTextError('write_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
-              }
-              const meta = await deps.artifacts.writeUploaded(api.conversationId as number, {
-                name: basenameForShape(target.abs),
-                bytes: Buffer.from(args.content, 'utf8'),
-              })
-              const data = { path: target.abs, nodeId, bytesWritten: bytes, artifactId: meta.id } as JsonValue
-              return {
-                output: [{ type: 'text' as const, text: `write_ok: ${target.abs} (node ${nodeId}, ${bytes} bytes)\n[Artifact] id=${meta.id} name=${meta.name}` }],
-                structuredOutput: data,
-                details: data,
-              }
-            }
-            const data = { path: target.abs, nodeId, bytesWritten: bytes } as JsonValue
-            return { output: [{ type: 'text' as const, text: `write_ok: ${target.abs} (node ${nodeId}, ${bytes} bytes)` }], structuredOutput: data, details: data }
-          },
-          context,
+      return mutateFile(deps, api, context, 'write', args.path, async (env, path, nodeId) => {
+        const result = { path, nodeId, bytesWritten: Buffer.byteLength(args.content, 'utf8') }
+        assertBoundedPresentationMeta(
+          { ...result, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
+          { label: 'write', redact: deps.redact, schema: WRITE_TOOL_META_SCHEMA },
         )
-      } catch (error) {
-        return toolTextError(`write_failed: ${deps.redact(String(error))}`)
-      }
+        await env.ensureDir(dirnameForShape(path), context)
+        await env.writeFile(path, args.content, context)
+        const text = `write_ok: ${path} (node ${nodeId}, ${result.bytesWritten} bytes)`
+        if (args.artifact !== true) return fileResult(text, result)
+        if (!deps.artifacts.writeUploaded) {
+          return toolTextError('write_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
+        }
+        const meta = await deps.artifacts.writeUploaded(api.conversationId, {
+          name: basenameForShape(path),
+          bytes: Buffer.from(args.content, 'utf8'),
+        })
+        return fileResult(text, { ...result, artifactId: meta.id }, meta)
+      })
     },
   })
 }
@@ -119,80 +129,56 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
       if (args.artifact === true && !deps.artifacts.writeUploaded) {
         return toolTextError('edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
       }
-      const target0 = await resolveToolTarget(deps, api, context)
-      if ('error' in target0) return toolTextError(`edit_failed: ${target0.error}`)
-      const { nodeId, base, platform } = target0
-      const violation = await checkCwdScope(deps, api.conversationId as number, args.path, base, platform)
-      if (violation !== undefined) return toolTextError(violation)
-      const acquired = acquireNodeFileEnv(deps, api, nodeId, base, 'edit')
-      if ('error' in acquired) return toolTextError(acquired.error)
-      try {
-        const writableEnv = createWritableFileEnv(acquired.env)
-        const initialResolved = resolveTargetPath(args.path, base, platform)
-        if (!initialResolved.ok) return toolTextError(`invalid_path: ${initialResolved.reason}`)
-        return await writableEnv.withMutationQueue(
-          initialResolved.abs,
-          async () => {
-            const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
-            if (!target.ok) return toolTextError(target.message)
-            const snapshot = await writableEnv.readFileSnapshot(target.abs, context)
-            if (opsR.revision !== undefined) {
-              const failure = checkEditRevision(snapshot.text, nodeId, target.abs, opsR.revision, opsR.operations, deps.redact)
-              if (failure) return failure
-            }
-            const applied = applyTextEdits(snapshot.text, opsR.operations, {
-              displayPath: target.abs, redact: deps.redact, allowLineOperations: opsR.revision !== undefined,
-            })
-            if (!applied.ok) return editFailure(applied.error, deps.redact)
-            const revision = editableRevision(nodeId, target.abs, applied.updatedContent, deps.redact)
-            const version = revision === undefined ? {} : { revision }
-            const diff = computeTextEditDiff(snapshot.text, applied.updatedContent, deps.redact, {
-              maxDetailsBytes: TOOL_PRESENTATION_META_MAX_BYTES - Buffer.byteLength(JSON.stringify(version)),
-              detailsEnvelope: { path: target.abs, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
-            }, applied.appliedSpans)
-            const replaced = applied.changed
-            const result = { path: target.abs, nodeId, replaced, diff, ...version }
-            assertBoundedPresentationMeta(
-              { ...result, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
-              { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
-            )
-            if (replaced) {
-              const changed = await writableEnv.changedSinceSnapshot(target.abs, snapshot, context)
-              if (changed !== undefined) {
-                return checkEditRevision(changed, nodeId, target.abs, undefined, opsR.operations, deps.redact)!
-              }
-              await writableEnv.writeFile(target.abs, applied.updatedContent, context)
-            }
-            let artifactMeta: { id: string; name: string } | undefined
-            if (args.artifact === true) {
-              try {
-                const meta = await deps.artifacts.writeUploaded!(api.conversationId as number, {
-                  name: basenameForShape(target.abs),
-                  bytes: Buffer.from(applied.updatedContent, 'utf8'),
-                })
-                artifactMeta = { id: meta.id, name: meta.name }
-              } catch (artifactError) {
-                return toolTextError(replaced
-                  ? `edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`
-                  : `edit_failed: artifact registration failed: ${deps.redact(String(artifactError))}`)
-              }
-            }
-            const structured: EditToolResult = { ...result, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
-            const head = replaced
-              ? `edit_ok: ${target.abs} (node ${nodeId}, +${diff.addedLines} -${diff.removedLines} lines)`
-              : `edit_noop: ${target.abs} (node ${nodeId}, identical content, file untouched)`
-            const text = [head, version.revision && formatRevisionLine(version.revision), formatCompactEditDiff(diff), ...editFidelityHints(diff)].filter(Boolean).join('\n')
-            return {
-              output: [{ type: 'text', text: artifactMeta ? `${text}\n[Artifact] id=${artifactMeta.id} name=${artifactMeta.name}` : text }],
-              structuredOutput: structured as unknown as JsonValue,
-              details: structured as unknown as JsonValue,
-            }
-          },
-          context,
+      return mutateFile(deps, api, context, 'edit', args.path, async (env, path, nodeId) => {
+        const snapshot = await env.readFileSnapshot(path, context)
+        if (opsR.revision !== undefined) {
+          const failure = checkEditRevision(snapshot.text, nodeId, path, opsR.revision, opsR.operations, deps.redact)
+          if (failure) return failure
+        }
+        const applied = applyTextEdits(snapshot.text, opsR.operations, {
+          displayPath: path, redact: deps.redact, allowLineOperations: opsR.revision !== undefined,
+        })
+        if (!applied.ok) return editFailure(applied.error, deps.redact)
+        const revision = editableRevision(nodeId, path, applied.updatedContent, deps.redact)
+        const version = revision === undefined ? {} : { revision }
+        const diff = computeTextEditDiff(snapshot.text, applied.updatedContent, deps.redact, {
+          maxDetailsBytes: TOOL_PRESENTATION_META_MAX_BYTES - Buffer.byteLength(JSON.stringify(version)),
+          detailsEnvelope: { path, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
+        }, applied.appliedSpans)
+        const replaced = applied.changed
+        const result = { path, nodeId, replaced, diff, ...version }
+        assertBoundedPresentationMeta(
+          { ...result, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
+          { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
         )
-      } catch (error) {
-        return toolTextError(`edit_failed: ${deps.redact(String(error))}`)
-      }
+        if (replaced) {
+          const changed = await env.changedSinceSnapshot(path, snapshot, context)
+          if (changed !== undefined) {
+            return checkEditRevision(changed, nodeId, path, undefined, opsR.operations, deps.redact)!
+          }
+          await env.writeFile(path, applied.updatedContent, context)
+        }
+        let artifactMeta: { id: string; name: string } | undefined
+        if (args.artifact === true) {
+          try {
+            const meta = await deps.artifacts.writeUploaded!(api.conversationId, {
+              name: basenameForShape(path),
+              bytes: Buffer.from(applied.updatedContent, 'utf8'),
+            })
+            artifactMeta = { id: meta.id, name: meta.name }
+          } catch (artifactError) {
+            return toolTextError(replaced
+              ? `edit_failed: file was updated at ${path}, but artifact registration failed: ${deps.redact(String(artifactError))}`
+              : `edit_failed: artifact registration failed: ${deps.redact(String(artifactError))}`)
+          }
+        }
+        const structured: EditToolResult = { ...result, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
+        const head = replaced
+          ? `edit_ok: ${path} (node ${nodeId}, +${diff.addedLines} -${diff.removedLines} lines)`
+          : `edit_noop: ${path} (node ${nodeId}, identical content, file untouched)`
+        const text = [head, version.revision && formatRevisionLine(version.revision), formatCompactEditDiff(diff), ...editFidelityHints(diff)].filter(Boolean).join('\n')
+        return fileResult(text, structured as unknown as JsonValue, artifactMeta)
+      })
     },
   })
 }

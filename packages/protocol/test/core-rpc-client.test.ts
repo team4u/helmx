@@ -8,52 +8,36 @@ import {
   type CoreRpcFetch,
 } from '../src/browser.js'
 
-interface RecordedRequest {
-  url: string
-  method: string
-  headers: Record<string, string>
-  body?: string
-  signal?: AbortSignal | null
-}
-
-function makeMockFetch(
-  handler: (req: RecordedRequest) => { status?: number; body?: unknown; raw?: Response },
-): { fetch: CoreRpcFetch; requests: RecordedRequest[] } {
-  const requests: RecordedRequest[] = []
-  const fetchFn: CoreRpcFetch = async (input, init) => {
-    const headers: Record<string, string> = {}
-    if (init?.headers) new Headers(init.headers).forEach((v, k) => { headers[k.toLowerCase()] = v })
-    const rec: RecordedRequest = {
-      url: typeof input === 'string' ? input : input.toString(),
-      method: init?.method ?? 'GET',
-      headers,
-      ...(typeof init?.body === 'string' ? { body: init.body } : {}),
-      ...(init?.signal !== undefined ? { signal: init.signal } : {}),
-    }
-    requests.push(rec)
-    const reply = handler(rec)
-    return reply.raw ?? new Response(JSON.stringify(reply.body ?? { ok: true }), { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } })
+function makeMockFetch(reply: (url: string) => Response) {
+  const requests: Array<{ url: string; method: string; headers: Headers; body?: string; signal?: AbortSignal | null }> = []
+  const fetch: CoreRpcFetch = async (input, init) => {
+    const url = String(input)
+    requests.push({
+      url, method: init?.method ?? 'GET', headers: new Headers(init?.headers), signal: init?.signal,
+      body: typeof init?.body === 'string' ? init.body : undefined,
+    })
+    return reply(url)
   }
-  return { fetch: fetchFn, requests }
+  return { fetch, requests }
 }
 
 describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
   test('interpolates :params, maps queryParams, strips body fields, forwards AbortSignal, and handles optional bodyMode', async () => {
-    const mock = makeMockFetch(() => ({ body: [] }))
+    const mock = makeMockFetch(() => Response.json([]))
     const rpc = createCoreRpcClient({ fetch: mock.fetch, getToken: () => 'tok-1' })
 
     await rpc.call('conversations.list', { parentConversationId: 42, ownedBy: 'human', level: 'all' })
-    assert.deepEqual([mock.requests[0]?.method, mock.requests[0]?.url, mock.requests[0]?.headers['authorization'], mock.requests[0]?.body], ['GET', '/api/conversations?ownedBy=human&parentConversationId=42&level=all', 'Bearer tok-1', undefined])
+    assert.deepEqual([mock.requests[0]!.method, mock.requests[0]!.url, mock.requests[0]!.headers.get('authorization'), mock.requests[0]!.body], ['GET', '/api/conversations?ownedBy=human&parentConversationId=42&level=all', 'Bearer tok-1', undefined])
 
     await rpc.call('conversations.send', { conversationId: 7, wait: true, text: 'hello' })
-    assert.deepEqual([mock.requests[1]?.method, mock.requests[1]?.url, JSON.parse(mock.requests[1]!.body!)], ['POST', '/api/conversations/7/input?wait=true', { text: 'hello' }])
+    assert.deepEqual([mock.requests[1]!.method, mock.requests[1]!.url, JSON.parse(mock.requests[1]!.body!)], ['POST', '/api/conversations/7/input?wait=true', { text: 'hello' }])
 
     await rpc.call('plugins.doc', { pluginId: 'builtin:notes', name: 'meta', conversationId: 9 })
-    assert.equal(mock.requests[2]?.url, '/api/plugins/builtin%3Anotes/docs/meta?conversationId=9')
+    assert.equal(mock.requests[2]!.url, '/api/plugins/builtin%3Anotes/docs/meta?conversationId=9')
 
     const ac = new AbortController()
     await rpc.call('conversations.reset', { conversationId: 5 }, { signal: ac.signal })
-    assert.deepEqual([mock.requests[3]?.url, mock.requests[3]?.body, mock.requests[3]?.signal], ['/api/conversations/5/reset', undefined, ac.signal])
+    assert.deepEqual([mock.requests[3]!.url, mock.requests[3]!.body, mock.requests[3]!.signal], ['/api/conversations/5/reset', undefined, ac.signal])
 
     await rpc.call('conversations.reset', { conversationId: 5, handoff: 'summary' })
     assert.deepEqual(JSON.parse(mock.requests[4]!.body!), { handoff: 'summary' })
@@ -71,10 +55,9 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
 
   test('fires onUnauthorized on 401 and supports invokeAction, requestRaw, and all 84 routes', async () => {
     const unauthorized: Array<{ path: string; snapshot: unknown }> = []
-    const authMock = makeMockFetch(() => ({
-      status: 401,
-      body: { error: { code: 'unauthorized', message: 'token expired', details: { reason: 'expired' } } },
-    }))
+    const authMock = makeMockFetch(() => Response.json({
+      error: { code: 'unauthorized', message: 'token expired', details: { reason: 'expired' } },
+    }, { status: 401 }))
     const authRpc = createCoreRpcClient({
       fetch: authMock.fetch,
       captureAuthSnapshot: () => ({ token: 'stale', epoch: 3 }),
@@ -86,10 +69,10 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     )
     assert.deepEqual(unauthorized, [{ path: '/api/nodes', snapshot: { token: 'stale', epoch: 3 } }])
 
-    const mock = makeMockFetch((req) => (req.url.endsWith('/raw') ? { raw: new Response(new Uint8Array([1, 2, 3]), { status: 200 }) } : { body: { ok: true } }))
+    const mock = makeMockFetch((url) => url.endsWith('/raw') ? new Response(new Uint8Array([1, 2, 3])) : Response.json({ ok: true }))
     const rpc = createCoreRpcClient({ baseUrl: 'http://127.0.0.1:3202/', fetch: mock.fetch })
     await rpc.invokeAction('builtin:notes', 'list', { vault: 'default' }, 12)
-    assert.equal(mock.requests[0]?.url, 'http://127.0.0.1:3202/api/actions/builtin%3Anotes/list')
+    assert.equal(mock.requests[0]!.url, 'http://127.0.0.1:3202/api/actions/builtin%3Anotes/list')
     assert.deepEqual(JSON.parse(mock.requests[0]!.body!), { input: { vault: 'default' }, conversationId: 12 })
 
     // intent:'query' is a transport control parameter (?intent=query), never part of the action input body;

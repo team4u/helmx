@@ -4,7 +4,7 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import { PLUGIN_CLIENT_SHARED_EXPORTS, type HostNodesSlice, type NodeDirectoryListing, type NodeInfo } from '@helmx/protocol'
-import { createReactivePort } from '@helmx/test-kit'
+import { createReactivePort, deferred } from '@helmx/test-kit'
 import { Field } from '@helmx/ui'
 import * as SDK from '../src/index.js'
 import {
@@ -264,5 +264,39 @@ test('DirectoryPickerModal supports Backspace/ArrowLeft up nav, ignores modifier
     assert.ok(pathField.value === '/srv' && document.activeElement === pathField)
     await flushMacrotask(20)
     assert.ok(document.activeElement === pathField)
+  })
+})
+
+test('DirectoryPickerModal ignores a late node response and reports a missing manual jump without probing ancestors', async () => {
+  const previous = deferred<NodeDirectoryListing>()
+  const current = deferred<NodeDirectoryListing>()
+  let previousSignal: AbortSignal | undefined
+  const paths: string[] = []
+  const port = makeStubHostPort({
+    listNodeDirs: async (node, opts) => {
+      paths.push(`${node}:${opts?.path}`)
+      if (node === 'old') {
+        previousSignal = opts?.signal
+        return previous.promise
+      }
+      if (opts?.path === '/missing/file') throw Object.assign(new Error('Missing file'), { code: 'not_found' })
+      return current.promise
+    },
+  })
+  const render = (nodeId: string) => withHost(port, e(DirectoryPickerModal, {
+    open: true, inline: true, mode: 'file', initialPath: '/work', nodeId, onSelect: () => {}, onClose: () => {},
+  }))
+  await withMountedRoot(render('old'), async ({ host, rerender }) => {
+    await rerender(render('new'))
+    assert.ok(previousSignal?.aborted)
+    await actRender(async () => { previous.resolve(makeDirListing('/stale', [])) })
+    const input = mustQuery<HTMLInputElement>(host, '.dir-picker-path-input')
+    assert.ok(input.disabled && input.value === '/work')
+    await actRender(async () => { current.resolve(makeDirListing('/new', [])) })
+    assert.equal(input.value, '/new')
+    await actType(input, '/missing/file')
+    await actKey(input, 'Enter')
+    assert.match(mustQuery(host, '.callout-text[role="alert"]').textContent ?? '', /Missing file/)
+    assert.deepEqual(paths, ['old:/work', 'new:/work', 'new:/missing/file'])
   })
 })

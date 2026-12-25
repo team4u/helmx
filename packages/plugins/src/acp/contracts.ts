@@ -12,6 +12,10 @@ import {
   type Infer,
 } from '@helmx/protocol'
 
+import type { AcpTurnUsage } from './session-doc-types.js'
+import { ACP_AGENT_ID_PATTERN, hasEffortModelIds, isLockedInlineEffortModel, normalizeModels, readModels, readProbeSnapshot } from './model-options.js'
+export { ACP_AGENT_ID_PATTERN, extractInlineModelEffort, hasEffortModelIds, isLockedInlineEffortModel } from './model-options.js'
+
 export const ACP_PLUGIN_ID = 'builtin:acp' as const
 export const ACP_PROVIDER_ID = 'acp' as const
 export const ACP_DEFAULT_MODEL_SEGMENT = 'default' as const
@@ -29,7 +33,6 @@ export type AcpApprovalMode = (typeof ACP_APPROVAL_MODES)[number]
 export const ACP_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type AcpEffortLevel = (typeof ACP_EFFORT_ORDER)[number]
 
-export const ACP_AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const ACP_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 
 export const ACP_DEFAULT_IDLE_TIMEOUT_SEC = 600
@@ -175,14 +178,7 @@ export interface AcpAgentStatusCounts {
 export interface AcpStatusDoc {
   byAgent: Record<string, AcpAgentStatusCounts>
 }
-export interface AcpUsage {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens?: number
-  cacheWriteTokens?: number
-  thoughtTokens?: number
-  totalTokens: number
-}
+export interface AcpUsage extends AcpTurnUsage {}
 export interface AcpContextOccupancy {
   readonly used: number
   readonly size?: number
@@ -270,14 +266,6 @@ export function assertNoSecretEnvFromConversation(conversationId: number | undef
   }
 }
 
-const INLINE_MODEL_EFFORT_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i
-
-export function extractInlineModelEffort(modelId: string): { baseId: string; effort: string } | undefined {
-  const match = INLINE_MODEL_EFFORT_RE.exec(modelId.trim())
-  const baseId = match?.[1]?.trim()
-  return baseId ? { baseId, effort: match![2]!.toLowerCase() } : undefined
-}
-
 export const effortOrderIndex = (effort: string): number => (ACP_EFFORT_ORDER as readonly string[]).indexOf(effort.trim().toLowerCase())
 
 /** Pick the closest effort value in `supported` to `requested`, breaking ties toward higher effort. */
@@ -305,48 +293,8 @@ export function closestEffort(requested: string, supported: readonly string[]): 
   return best
 }
 
-export const hasEffortModelIds = (model: Pick<AcpModelOption, 'effortModelIds'>): boolean =>
-  Boolean(model.effortModelIds && Object.entries(model.effortModelIds).some(([k, v]) => k.trim() !== '' && typeof v === 'string' && v.trim() !== ''))
-
-export const isLockedInlineEffortModel = (model: Pick<AcpModelOption, 'id' | 'effortModelIds'>): boolean =>
-  extractInlineModelEffort(model.id) !== undefined && !hasEffortModelIds(model)
-
 export function sanitizeModelOptions(models: readonly AcpModelOption[]): AcpModelOption[] {
-  const seen = new Set<string>()
-  const out: AcpModelOption[] = []
-  for (const m of models) {
-    const id = m.id.trim()
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    const option: AcpModelOption = { id }
-    if (typeof m.displayName === 'string' && m.displayName.trim() !== '') option.displayName = m.displayName.trim()
-    if (m.effortModelIds && typeof m.effortModelIds === 'object' && !Array.isArray(m.effortModelIds)) {
-      const sanitizedMap: Record<string, string> = {}
-      for (const [k, v] of Object.entries(m.effortModelIds)) {
-        const key = k.trim().toLowerCase()
-        const val = typeof v === 'string' ? v.trim() : ''
-        if (key && val) sanitizedMap[key] = val
-      }
-      if (Object.keys(sanitizedMap).length > 0) option.effortModelIds = sanitizedMap
-    }
-    if (!isLockedInlineEffortModel(option)) {
-      if (typeof m.thinkingOptionId === 'string' && m.thinkingOptionId.trim() !== '') option.thinkingOptionId = m.thinkingOptionId.trim()
-      if (Array.isArray(m.supportedThinkingValues)) {
-        const vals = [...new Set(m.supportedThinkingValues.map((v) => v.trim()).filter(Boolean))]
-        if (vals.length > 0) option.supportedThinkingValues = vals
-      }
-      if (typeof m.defaultEffort === 'string' && m.defaultEffort.trim() !== '') {
-        const norm = m.defaultEffort.trim().toLowerCase()
-        const valid = option.supportedThinkingValues ?? (option.effortModelIds ? Object.keys(option.effortModelIds) : undefined)
-        if (valid?.some((v) => v.toLowerCase() === norm)) option.defaultEffort = norm
-      }
-    }
-    if (typeof m.contextWindow === 'number' && Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0) {
-      option.contextWindow = m.contextWindow
-    }
-    out.push(option)
-  }
-  return out
+  return normalizeModels(models, 'catalog')
 }
 
 export function parseAcpModelId(modelId: string): { agentId: string; upstreamModelId: string } | undefined {
@@ -453,11 +401,6 @@ export function resolveAgentModelAndThinking(
   return { modelOption, thinkingLevel: matched, isSyntheticDefault: false }
 }
 
-const sanitizeRawModels = (raw: unknown): AcpModelOption[] =>
-  Array.isArray(raw)
-    ? sanitizeModelOptions(raw.filter((m): m is AcpModelOption => typeof m === 'object' && m !== null && typeof (m as { id?: unknown }).id === 'string'))
-    : []
-
 export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
   if (typeof raw !== 'object' || raw === null || !Array.isArray((raw as { agents?: unknown }).agents)) {
     return { version: 1, agents: [] }
@@ -484,10 +427,10 @@ export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
     const clampInt = (v: unknown, min: number, max: number, def: number) =>
       typeof v === 'number' && Number.isSafeInteger(v) ? Math.min(max, Math.max(min, v)) : def
 
-    const selectedModels = sanitizeRawModels(rec['selectedModels'])
+    const selectedModels = readModels(rec['selectedModels'], 'catalog')
     const defaultModelId = typeof rec['defaultModelId'] === 'string' && selectedModels.some((m) => m.id === rec['defaultModelId']) ? rec['defaultModelId'] : undefined
     const defaultThinkingLevel = typeof rec['defaultThinkingLevel'] === 'string' && rec['defaultThinkingLevel'].trim() !== '' ? rec['defaultThinkingLevel'].trim() : undefined
-    const lastProbe = sanitizeProbeSnapshot(rec['lastProbe'])
+    const lastProbe = readProbeSnapshot(rec['lastProbe'], 'catalog')
 
     agents.push({
       id,
@@ -512,22 +455,4 @@ export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
   }
   agents.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   return { version: 1, agents }
-}
-
-function sanitizeProbeSnapshot(raw: unknown): AcpProbeSnapshot | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-  const rec = raw as Record<string, unknown>
-  if (typeof rec['at'] !== 'number' || typeof rec['nodeId'] !== 'string' || typeof rec['ok'] !== 'boolean') return undefined
-  return {
-    at: rec['at'],
-    nodeId: rec['nodeId'],
-    ok: rec['ok'],
-    ...(typeof rec['agentVersion'] === 'string' ? { agentVersion: rec['agentVersion'] } : {}),
-    ...(typeof rec['resumable'] === 'boolean' ? { resumable: rec['resumable'] } : {}),
-    ...(typeof rec['loadable'] === 'boolean' ? { loadable: rec['loadable'] } : {}),
-    ...(typeof rec['supportsImages'] === 'boolean' ? { supportsImages: rec['supportsImages'] } : {}),
-    ...(typeof rec['supportsMcpHttp'] === 'boolean' ? { supportsMcpHttp: rec['supportsMcpHttp'] } : {}),
-    ...(Array.isArray(rec['availableModels']) ? { availableModels: sanitizeRawModels(rec['availableModels']) } : {}),
-    ...(typeof rec['error'] === 'string' ? { error: rec['error'] } : {}),
-  }
 }

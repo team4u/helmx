@@ -10,6 +10,7 @@ import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import { assertRejectsCode, deferred, sleep, useTempDir } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 function assertSqliteClosedCleanly(dir: string): void {
   assert.equal(existsSync(join(dir, 'state.sqlite')), true)
@@ -24,17 +25,14 @@ describe('diagnostics.collect external aggregation', () => {
     await kernel.emitHostEvent('diagnostics.collect', empty, { broadcast: false })
     assert.equal(empty.probes.length, 0)
 
-    await kernel.plugins.register({
-      id: 'test:collector',
-      definePlugin(ctx) {
-        ctx.host.onEvent('diagnostics.collect', (raw) => {
-          ;(raw as { probes: unknown[] }).probes.push({
-            targetId: 'ext:p1', targetKind: 'external', nodeId: 'local', ownedBy: 'helmx',
-            status: 'working', stalledMs: 0, facts: { kind: 'test-collector' },
-          })
+    await kernel.plugins.register(makeTestPlugin('test:collector', (ctx) => {
+      ctx.host.onEvent('diagnostics.collect', (raw) => {
+        ;(raw as { probes: unknown[] }).probes.push({
+          targetId: 'ext:p1', targetKind: 'external', nodeId: 'local', ownedBy: 'helmx',
+          status: 'working', stalledMs: 0, facts: { kind: 'test-collector' },
         })
-      },
-    })
+      })
+    }))
     const collected: { probes: unknown[] } = { probes: [] }
     await kernel.emitHostEvent('diagnostics.collect', collected, { broadcast: false })
     assert.equal(collected.probes.length, 1)
@@ -125,21 +123,18 @@ describe('KernelRuntime.close single-flight semantics (B3)', () => {
       const stopEntered = deferred<void>()
       const releaseStop = deferred<void>()
       let stopCalls = 0
-      await kernel.plugins.register({
-        id: shouldFail ? 'test:fail-close' : 'test:slow-close',
-        definePlugin(ctx) {
-          ctx.service({
-            id: 'svc',
-            start() {},
-            async stop() {
-              stopCalls += 1
-              stopEntered.resolve()
-              await releaseStop.promise
-              if (shouldFail) throw new Error('simulated teardown stop failure')
-            },
-          })
-        },
-      })
+      await kernel.plugins.register(makeTestPlugin(shouldFail ? 'test:fail-close' : 'test:slow-close', (ctx) => {
+        ctx.service({
+          id: 'svc',
+          start() {},
+          async stop() {
+            stopCalls += 1
+            stopEntered.resolve()
+            await releaseStop.promise
+            if (shouldFail) throw new Error('simulated teardown stop failure')
+          },
+        })
+      }))
       await kernel.start()
 
       const first = kernel.close()

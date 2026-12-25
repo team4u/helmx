@@ -17,7 +17,7 @@ import { ProfileService, SkillService } from '@helmx/platform'
 import { DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, decodeSegment, handleSkillsDomain } from '@helmx/hub-http'
 import { assertRejectsCode, makeConversationSummary, useTempDir, type CleanupRegistrar } from './helpers.js'
 import { createTempDir, makeSkillFixtureDir, openTestRuntime } from './helpers/runtime-fixture.js'
-import { createTestPluginHost } from './helpers/plugins-fixture.js'
+import { makeTestPlugin, createTestPluginHost } from './helpers/plugin-fixture.js'
 import {
   MAX_NODE_SKILLS,
   MAX_NODE_SKILL_FILE_BYTES,
@@ -311,14 +311,11 @@ test('core:skills.{catalog,read}, HTTP routes, remote root precedence, and TOCTO
   const probeEnv = await createSkillEnv(t)
   assert.equal(probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills').length, 5)
   assert.throws(() => probeEnv.host.prepareAction('core:skills', 'kits_status', {}, {}), (e: unknown) => e instanceof HelmxError && e.code === 'unknown_plugin' && e.status === 404)
-  await probeEnv.host.register({
-    id: 'builtin:skill-kits',
-    definePlugin(ctx) {
-      for (const id of ['status', 'record', 'export']) {
-        ctx.action({ id, description: id, visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ by: 'plugin' }) })
-      }
-    },
-  }, { enabled: true })
+  await probeEnv.host.register(makeTestPlugin('builtin:skill-kits', (ctx) => {
+    for (const id of ['status', 'record', 'export']) {
+      ctx.action({ id, description: id, visibility: 'internal', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ by: 'plugin' }) })
+    }
+  }), { enabled: true })
   const manifests = probeEnv.host.listActions().filter((m) => m.pluginId === 'core:skills')
   assert.equal(manifests.length, 8)
   assert.equal(probeEnv.host.listActions().some((m) => m.pluginId === 'builtin:skill-kits' && m.visibility !== 'internal'), false)

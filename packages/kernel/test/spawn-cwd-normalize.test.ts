@@ -116,56 +116,30 @@ test('resolveSpawnTarget: normalizes per node platform and rejects unmappable PO
 test('resolveSpawnTargetNodeId & resolveSpawnTargetChain: requestNodeId precedence and cross-node cwd isolation', () => {
   const identity = (cwd: string) => cwd
 
-  // 1. Explicit requestNodeId always wins (including explicit 'local' under forkSameProfile).
-  for (const [fork, req, exp] of [
-    [false, 'node-req', 'node-req'],
-    [true, 'node-req', 'node-req'],
-    [false, 'local', 'local'],
-    [true, 'local', 'local'],
-  ] as const) {
-    assert.equal(resolveSpawnTargetNodeId('node-prof', 'node-parent', fork, req), exp)
+  for (const fork of [false, true]) {
+    for (const node of ['node-req', 'local']) {
+      assert.equal(resolveSpawnTargetNodeId('node-prof', 'node-parent', fork, node), node)
+    }
   }
 
-  // 2. Local parent -> remote target without compatible cwd rejects 400 with nodeId detail.
-  const missingErr = throwsCode(
-    () => resolveSpawnTargetChain({ requestNodeId: 'gpu-1', parentNodeId: 'local', parentCwd: '/local/repo', defaultCwd: '/hub/default', normalize: identity }),
-    'validation_error',
-    400,
-  )
-  assert.equal((missingErr.details as { nodeId?: string })?.nodeId, 'gpu-1')
-
-  // 3. Mismatched profile.nodeId & parentNodeId suppress foreign cwds -> 400.
-  throwsCode(
-    () => resolveSpawnTargetChain({
-      requestNodeId: 'gpu-2', profileNodeId: 'gpu-1', profileCwd: '/gpu1/prof',
-      parentNodeId: 'gpu-1', parentCwd: '/gpu1/parent', defaultCwd: '/hub/default',
-      forkSameProfile: true, normalize: identity,
-    }),
-    'validation_error',
-    400,
-  )
-
-  // 4-6. Compatible profileCwd, explicit 'local' fallback to defaultCwd, and explicit requestCwd cross-node.
-  const okCases = [
-    [
-      { requestNodeId: 'gpu-2', profileNodeId: undefined, profileCwd: '/portable/ws', parentNodeId: 'local', parentCwd: '/local/parent', defaultCwd: '/hub/default', normalize: identity },
-      { nodeId: 'gpu-2', sourceCwd: '/portable/ws' },
-    ],
-    [
-      { requestNodeId: 'gpu-2', profileNodeId: 'gpu-2', profileCwd: '/gpu2/ws', parentNodeId: 'gpu-1', parentCwd: '/gpu1/parent', defaultCwd: '/hub/default', forkSameProfile: true, normalize: identity },
-      { nodeId: 'gpu-2', sourceCwd: '/gpu2/ws' },
-    ],
-    [
-      { requestNodeId: 'local', profileNodeId: 'gpu-1', profileCwd: '/gpu1/prof', parentNodeId: 'gpu-1', parentCwd: '/gpu1/parent', defaultCwd: '/hub/default', forkSameProfile: true, normalize: identity },
-      { nodeId: 'local', sourceCwd: '/hub/default' },
-    ],
-    [
-      { requestNodeId: 'gpu-2', profileNodeId: 'gpu-1', profileCwd: '/gpu1/prof', parentNodeId: 'gpu-1', parentCwd: '/gpu1/parent', requestCwd: '/gpu2/explicit', defaultCwd: '/hub/default', forkSameProfile: true, normalize: identity },
-      { nodeId: 'gpu-2', sourceCwd: '/gpu2/explicit' },
-    ],
-  ] as const
-  for (const [input, expected] of okCases) {
-    assert.deepEqual(resolveSpawnTargetChain(input), expected)
+  const base = { defaultCwd: '/hub/default', normalize: identity }
+  const localParent = { ...base, parentNodeId: 'local', parentCwd: '/local/parent' }
+  const remoteFork = {
+    ...base, profileNodeId: 'gpu-1', profileCwd: '/gpu1/prof', forkSameProfile: true,
+    parentNodeId: 'gpu-1', parentCwd: '/gpu1/parent',
+  }
+  // Neither the parent nor a profile pinned to another node supplies a usable cwd.
+  for (const [parent, requestNodeId] of [[localParent, 'gpu-1'], [remoteFork, 'gpu-2']] as const) {
+    const err = throwsCode(() => resolveSpawnTargetChain({ ...parent, requestNodeId }), 'validation_error', 400)
+    assert.equal((err.details as { nodeId?: string })?.nodeId, requestNodeId)
+  }
+  for (const [input, nodeId, sourceCwd] of [
+    [{ ...localParent, profileNodeId: undefined, profileCwd: '/portable/ws' }, 'gpu-2', '/portable/ws'],
+    [{ ...remoteFork, profileNodeId: 'gpu-2', profileCwd: '/gpu2/ws' }, 'gpu-2', '/gpu2/ws'],
+    [remoteFork, 'local', '/hub/default'],
+    [{ ...remoteFork, requestCwd: '/gpu2/explicit' }, 'gpu-2', '/gpu2/explicit'],
+  ] as const) {
+    assert.deepEqual(resolveSpawnTargetChain({ ...input, requestNodeId: nodeId }), { nodeId, sourceCwd })
   }
 })
 
@@ -220,55 +194,32 @@ test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote m
 })
 
 test('spawnAgent entry guard: cwd scope, invalid nodeId, resume+nodeId, cross-node and profile cwd enforcement', async () => {
-  const restrictedLocal = createSpawnTargetStub({
-    parent: { id: 1, cwd: '/tmp/helmx/repo', profileId: 'worker' },
-    restricted: true,
-    hookSentinel: true,
-  })
-  // Explicit outside cwd -> 403.
-  await rejectsCode(restrictedLocal.spawnAgent({ parentConversationId: 1, prompt: 'x', cwd: '/etc' }), 'path_outside_workspace', 403, '/etc')
-  await rejectsCode(restrictedLocal.spawnAgent({ parentConversationId: 1, prompt: 'x', cwd: '../outside' }), 'path_outside_workspace', 403)
-  // Invalid nodeId & resume+nodeId -> 400 before hooks.
-  await rejectsCode(restrictedLocal.spawnAgent({ parentConversationId: 1, prompt: 'x', nodeId: '../bad' }), 'validation_error', 400)
-  await rejectsCode(restrictedLocal.spawnAgent({ parentConversationId: 1, prompt: 'x', resume: '2', nodeId: 'local' }), 'validation_error', 400, 'mutually exclusive')
-  // Cross-node local -> remote -> 403 with node details.
-  const crossLocal = await rejectsCode(restrictedLocal.spawnAgent({ parentConversationId: 1, prompt: 'x', nodeId: 'gpu-1' }), 'path_outside_workspace', 403)
-  assert.deepEqual(
-    { requestedNodeId: (crossLocal.details as Record<string, unknown>)?.requestedNodeId, parentNodeId: (crossLocal.details as Record<string, unknown>)?.parentNodeId },
-    { requestedNodeId: 'gpu-1', parentNodeId: 'local' },
-  )
-  // Allowed inside / absent / same-node pass through to past-guard.
-  for (const req of [
-    { parentConversationId: 1, prompt: 'x', cwd: '/tmp/helmx/repo/sub' },
-    { parentConversationId: 1, prompt: 'x', cwd: '/tmp/helmx/repo' },
-    { parentConversationId: 1, prompt: 'x', cwd: '.' },
-    { parentConversationId: 1, prompt: 'x' },
-    { parentConversationId: 1, prompt: 'x', nodeId: 'local' },
-  ]) {
-    await assert.rejects(restrictedLocal.spawnAgent(req), /past-guard/)
+  const local = { id: 1, cwd: '/tmp/helmx/repo', profileId: 'worker' }
+  const remote = { id: 1, cwd: '/srv/repo', nodeId: 'gpu-1', profileId: 'worker' }
+  const request = { parentConversationId: 1, prompt: 'x' }
+  const restrictedLocal = createSpawnTargetStub({ parent: local, restricted: true, hookSentinel: true })
+  const restrictedRemote = createSpawnTargetStub({ parent: remote, restricted: true, hookSentinel: true })
+  for (const [env, parentNodeId, requestedNodeId] of [
+    [restrictedLocal, 'local', 'gpu-1'], [restrictedRemote, 'gpu-1', 'local'],
+  ] as const) {
+    const err = await rejectsCode(env.spawnAgent({ ...request, nodeId: requestedNodeId }), 'path_outside_workspace', 403)
+    const details = err.details as Record<string, unknown>
+    assert.deepEqual([details.requestedNodeId, details.parentNodeId], [requestedNodeId, parentNodeId])
+    await assert.rejects(env.spawnAgent({ ...request, nodeId: parentNodeId }), /past-guard/)
   }
-
-  // Unrestricted parent allows outside cwd and cross-node.
-  const unrestricted = createSpawnTargetStub({
-    parent: { id: 1, cwd: '/tmp/helmx/repo', profileId: 'worker' },
-    restricted: false,
-    hookSentinel: true,
-  })
-  await assert.rejects(unrestricted.spawnAgent({ parentConversationId: 1, prompt: 'x', cwd: '/etc' }), /past-guard/)
-  await assert.rejects(unrestricted.spawnAgent({ parentConversationId: 1, prompt: 'x', nodeId: 'gpu-1' }), /past-guard/)
-
-  // Remote restricted parent rejects remote -> local escape, allows same-node.
-  const restrictedRemote = createSpawnTargetStub({
-    parent: { id: 1, cwd: '/srv/repo', nodeId: 'gpu-1', profileId: 'worker' },
-    restricted: true,
-    hookSentinel: true,
-  })
-  const crossRemote = await rejectsCode(restrictedRemote.spawnAgent({ parentConversationId: 1, prompt: 'x', nodeId: 'local' }), 'path_outside_workspace', 403)
-  assert.deepEqual(
-    { requestedNodeId: (crossRemote.details as Record<string, unknown>)?.requestedNodeId, parentNodeId: (crossRemote.details as Record<string, unknown>)?.parentNodeId },
-    { requestedNodeId: 'local', parentNodeId: 'gpu-1' },
-  )
-  await assert.rejects(restrictedRemote.spawnAgent({ parentConversationId: 1, prompt: 'x', nodeId: 'gpu-1' }), /past-guard/)
+  for (const [fields, code, status, hint] of [
+    [{ cwd: '/etc' }, 'path_outside_workspace', 403, '/etc'],
+    [{ cwd: '../outside' }, 'path_outside_workspace', 403],
+    [{ nodeId: '../bad' }, 'validation_error', 400],
+    [{ resume: '2', nodeId: 'local' }, 'validation_error', 400, 'mutually exclusive'],
+  ] as const) await rejectsCode(restrictedLocal.spawnAgent({ ...request, ...fields }), code, status, hint)
+  for (const fields of [{ cwd: '/tmp/helmx/repo/sub' }, { cwd: '/tmp/helmx/repo' }, { cwd: '.' }, {}]) {
+    await assert.rejects(restrictedLocal.spawnAgent({ ...request, ...fields }), /past-guard/)
+  }
+  const unrestricted = createSpawnTargetStub({ parent: local, restricted: false, hookSentinel: true })
+  for (const fields of [{ cwd: '/etc' }, { nodeId: 'gpu-1' }]) {
+    await assert.rejects(unrestricted.spawnAgent({ ...request, ...fields }), /past-guard/)
+  }
 
   // Profile nodeId and same-node out-of-cwd profile.cwd enforcement at spawnAgent entry.
   const restrictedProfiles = createSpawnTargetStub({
@@ -283,24 +234,24 @@ test('spawnAgent entry guard: cwd scope, invalid nodeId, resume+nodeId, cross-no
       'local-outside': { nodeId: 'local', cwd: '/tmp/helmx/outside' },
     },
   })
-  await rejectsCode(restrictedProfiles.spawnAgent({ parentConversationId: 1, prompt: 'x', agentType: 'remote-gpu' }), 'path_outside_workspace', 403)
+  await rejectsCode(restrictedProfiles.spawnAgent({ ...request, agentType: 'remote-gpu' }), 'path_outside_workspace', 403)
   for (const req of [
-    { parentConversationId: 1, prompt: 'x', agentType: 'local-outside' },
-    { parentConversationId: 1, prompt: 'x', agentType: 'local-outside', nodeId: 'local' },
+    { ...request, agentType: 'local-outside' },
+    { ...request, agentType: 'local-outside', nodeId: 'local' },
   ]) {
     const err = await rejectsCode(restrictedProfiles.spawnAgent(req), 'path_outside_workspace', 403)
     assert.equal((err.details as { profileCwd?: string })?.profileCwd, '/tmp/helmx/outside')
   }
   for (const req of [
-    { parentConversationId: 1, prompt: 'x', agentType: 'local-prof' },
-    { parentConversationId: 1, prompt: 'x', agentType: 'local-sub' },
-    { parentConversationId: 1, prompt: 'x', agentType: 'remote-gpu', nodeId: 'local' },
+    { ...request, agentType: 'local-prof' },
+    { ...request, agentType: 'local-sub' },
+    { ...request, agentType: 'remote-gpu', nodeId: 'local' },
   ]) {
     await assert.rejects(restrictedProfiles.spawnAgent(req), /past-guard/)
   }
   // Same-profile fork inherits parent.cwd rather than profile.cwd (never throws path_outside_workspace).
   await assert.rejects(
-    restrictedProfiles.spawnAgent({ parentConversationId: 1, prompt: 'x', fork: true }),
+    restrictedProfiles.spawnAgent({ ...request, fork: true }),
     (e: unknown) => !(e instanceof Error && 'code' in e && (e as { code?: string }).code === 'path_outside_workspace'),
   )
 })
@@ -332,22 +283,15 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd acr
   assert.equal((profOutErr.details as { profileCwd?: string })?.profileCwd, '/tmp/helmx/outside')
 
   // ignoreParentCwdScope, same-profile fork, and inside subdir all succeed.
-  assert.deepEqual(
-    await restricted.resolve({ parentConversationId: 1, profileId: 'outside-local', ignoreParentCwdScope: true }),
-    { nodeId: 'local', sourceCwd: '/tmp/helmx/outside', parentCwd: '/tmp/helmx/repo' },
-  )
-  assert.deepEqual(
-    await restricted.resolve({ parentConversationId: 1, profileId: 'remote-prof', ignoreParentCwdScope: true }),
-    { nodeId: 'gpu-1', sourceCwd: '/srv/work', parentCwd: '/tmp/helmx/repo' },
-  )
-  assert.deepEqual(
-    await restricted.resolve({ parentConversationId: 1, fork: true }),
-    { nodeId: 'local', sourceCwd: '/tmp/helmx/repo', parentCwd: '/tmp/helmx/repo' },
-  )
-  assert.deepEqual(
-    await restricted.resolve({ parentConversationId: 1, requestNodeId: 'local', requestCwd: '/tmp/helmx/repo/sub' }),
-    { nodeId: 'local', sourceCwd: '/tmp/helmx/repo/sub', parentCwd: '/tmp/helmx/repo' },
-  )
+  for (const [fields, nodeId, sourceCwd] of [
+    [{ profileId: 'outside-local', ignoreParentCwdScope: true }, 'local', '/tmp/helmx/outside'],
+    [{ profileId: 'remote-prof', ignoreParentCwdScope: true }, 'gpu-1', '/srv/work'],
+    [{ fork: true }, 'local', '/tmp/helmx/repo'],
+    [{ requestNodeId: 'local', requestCwd: '/tmp/helmx/repo/sub' }, 'local', '/tmp/helmx/repo/sub'],
+  ] as const) {
+    const target = await restricted.resolve({ parentConversationId: 1, ...fields })
+    assert.deepEqual(target, { nodeId, sourceCwd, parentCwd: '/tmp/helmx/repo' })
+  }
 
   // Win32 WSL escape rejects 403; inside normalizes.
   const restrictedWin = createSpawnTargetStub({

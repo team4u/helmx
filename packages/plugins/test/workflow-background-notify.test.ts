@@ -60,28 +60,39 @@ describe('后台 workflow run 通知与恢复', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-bgnotify-'))
   afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('notifyParentOnSettle：结算后恰一次通知（kind=workflow、无 agentType/execution），notifiedAt 持久，重开不补发', async () => {
+  it.each([
+    { scenario: '后台结算恰一次', notify: true, fail: false },
+    { scenario: '同步不通知', notify: false, fail: false },
+    { scenario: '通知失败重启补发恰一次', notify: true, fail: true },
+  ])('$scenario，终态和通知确认跨重启持久', async ({ notify, fail }) => {
     const host = makeHost()
+    host.notifyFailTimes = Number(fail)
     const kv = createMemoryKvStore<RunHeader>()
     const service = new WorkflowService({ dataDir, host, kv })
-    const started = await service.run({ conversationId: 1, script: AGENT_SCRIPT }, { notifyParentOnSettle: true })
-    assert.equal(started.status, 'running')
-    assert.equal(await service.wait(started.id), '后台节点结果')
-    assert.equal(host.settledCalls.length, 1)
-    const call = host.settledCalls[0]!
-    assert.deepEqual({ id: call.summary.id, kind: call.summary.kind, status: call.summary.status, parent: call.parentConversationId, agentType: call.agentType, execution: call.execution }, {
-      id: started.id, kind: 'workflow', status: 'completed', parent: 1, agentType: undefined, execution: undefined,
-    })
-    const header = readHeader(kv, started.id)
+    const { id, status } = await service.run({ conversationId: 1, script: AGENT_SCRIPT }, notify ? { notifyParentOnSettle: true } : undefined)
+    assert.equal(status, 'running')
+    assert.equal(await service.wait(id), '后台节点结果')
+    assert.equal(service.getRun(id).status, 'completed')
+    const header = readHeader(kv, id)
     assert.equal(header.kind, 'workflow')
-    assert.equal(header.notifyParentOnSettle, true)
-    assert.equal(typeof header.notifiedAt, 'number')
-
+    assert.equal(header.notifyParentOnSettle, notify || undefined)
+    const checkDelivery = (delivered: boolean) => {
+      assert.equal(host.settledCalls.length, Number(delivered))
+      assert.equal(typeof readHeader(kv, id).notifiedAt, delivered ? 'number' : 'undefined')
+      if (!delivered) return
+      const { summary, parentConversationId, agentType, execution } = host.settledCalls[0]!
+      assert.deepEqual([summary.id, summary.kind, summary.status, parentConversationId, agentType, execution],
+        [id, 'workflow', 'completed', 1, undefined, undefined])
+    }
+    checkDelivery(notify && !fail)
     await service.close()
-    const reopened = new WorkflowService({ dataDir, host, kv })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 1)
-    await reopened.close()
+    for (let restart = 0; restart < (fail ? 2 : 1); restart++) {
+      const reopened = new WorkflowService({ dataDir, host, kv })
+      try {
+        await reopened.init()
+        checkDelivery(notify)
+      } finally { await reopened.close() }
+    }
   })
 
   it('父通知只确认已保存的检查点，inspect 保留完整节点形状', async (t) => {
@@ -151,45 +162,6 @@ describe('后台 workflow run 通知与恢复', () => {
     assert.equal(host.settledCalls.length, 1)
     assert.equal(readHeader(kv, id).notifiedAt, header.notifiedAt)
     assert.deepEqual({ spawns, guardedAborts: host.guardedAborts }, { spawns: 1, guardedAborts: [] })
-  })
-
-  it('同步 run（无 notify）：不创建通知义务，onBackgroundAgentSettled 绝不触发', async () => {
-    const host = makeHost()
-    const kv = createMemoryKvStore<RunHeader>()
-    const service = new WorkflowService({ dataDir, host, kv })
-    const started = await service.run({ conversationId: 1, script: AGENT_SCRIPT })
-    await service.wait(started.id)
-    assert.equal(service.getRun(started.id).status, 'completed')
-    assert.equal(host.settledCalls.length, 0)
-    assert.equal(readHeader(kv, started.id).notifyParentOnSettle, undefined)
-    await service.close()
-    await new WorkflowService({ dataDir, host, kv }).init()
-    assert.equal(host.settledCalls.length, 0)
-  })
-
-  it('通知失败不推翻终态：notifiedAt 不置位，重启 init 按 outbox 补发恰一次', async () => {
-    const host = makeHost()
-    host.notifyFailTimes = 1
-    const kv = createMemoryKvStore<RunHeader>()
-    const service = new WorkflowService({ dataDir, host, kv })
-    const started = await service.run({ conversationId: 1, script: AGENT_SCRIPT }, { notifyParentOnSettle: true })
-    await service.wait(started.id)
-    assert.equal(service.getRun(started.id).status, 'completed')
-    assert.equal(host.settledCalls.length, 0)
-    assert.equal(readHeader(kv, started.id).notifiedAt, undefined)
-    await service.close()
-
-    const reopened = new WorkflowService({ dataDir, host, kv })
-    await reopened.init()
-    assert.equal(host.settledCalls.length, 1)
-    assert.equal(host.settledCalls[0]!.summary.status, 'completed')
-    assert.equal(typeof readHeader(kv, started.id).notifiedAt, 'number')
-    await reopened.close()
-
-    const again = new WorkflowService({ dataDir, host, kv })
-    await again.init()
-    assert.equal(host.settledCalls.length, 1)
-    await again.close()
   })
 
   it.each([

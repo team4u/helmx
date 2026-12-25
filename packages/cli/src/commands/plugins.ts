@@ -6,11 +6,6 @@ import {
   stripBuiltinNamespace,
   type ActionManifest,
   type PluginConfigCatalogEntry,
-  type PluginDoctorReport,
-  type PluginInstallResult,
-  type PluginReloadResult,
-  type PluginRemoveResult,
-  type PluginRescanResult,
   type PluginSummary,
   type PluginUpdateResult,
 } from '@helmx/protocol'
@@ -166,10 +161,9 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
 
 export function pluginsCommands(): CommandSpec[] {
   return commandsFromOperations(PLUGIN_CORE_OPERATIONS, {
-    positional: { 'plugins.doctor': '[<id> | <dir>]' },
-    extraFlags: { 'plugins.remove': [{ name: 'yes', type: 'boolean', help: 'skip confirmation prompt (non-interactive)' }] },
-    parsePositionals: {
-      'plugins.doctor': (input, ctx) => {
+    'plugins.doctor': {
+      positional: '[<id> | <dir>]',
+      parsePositionals: (input, ctx) => {
         const positional = ctx.positionals[0]
         const posIsPath = positional !== undefined && isAbsoluteTargetPath(positional)
         const pathDir = typeof input['path'] === 'string' && input['path'] ? input['path'] : posIsPath ? positional : undefined
@@ -182,72 +176,8 @@ export function pluginsCommands(): CommandSpec[] {
         if (pathDir) input['path'] = pathDir
         else input['id'] = id
       },
-    },
-    skipSchemaValidation: new Set(['plugins.disable', 'plugins.install', 'plugins.remove', 'plugins.doctor']),
-    validateInput: {
-      'plugins.disable': ({ id, force }) => force === true ? { id, force } : { id },
-      'plugins.install': (input) => {
-        if (typeof input['source'] !== 'string' || input['source'].trim() === '') {
-          throw new CliError('<source> cannot be empty (npm:<spec> / git:<repo>@<ref> / HTTPS Git URL / local path; parsed by Hub)', 'invalid_flag_value')
-        }
-        return input['enable'] === true ? { source: input['source'], enable: true } : { source: input['source'] }
-      },
-      'plugins.remove': async (input, ctx) => {
-        await confirmRemove(ctx, ctx.flags.get('yes') === true, String(input['id']))
-        return { id: input['id'] }
-      },
-    },
-    onError: { 'plugins.disable': (err, input) => (input['force'] === true ? err : enrichPluginInUseError(err)) },
-    formatHuman: {
-      'plugins.list': formatTableHuman<PluginSummary>((rows) => [
-        { label: 'id', value: (p) => p.id },
-        { label: 'status', value: (p) => p.status ?? (p.enabled ? 'active' : 'disabled') },
-        { label: 'name', value: (p) => resolveDisplayString(p.name) },
-        ...(rows.some((p) => p.humanChannel !== undefined) ? [{ label: 'channel', value: (p: PluginSummary) => (p.humanChannel ? resolveDisplayString(p.humanChannel.label) : '') }] : []),
-        { label: 'description', value: (p) => (p.description !== undefined ? resolveDisplayString(p.description) : '') },
-        { label: 'error', value: (p) => (p.error ? `${p.error.code} (${p.error.stage}): ${p.error.message}` : '') },
-      ]),
-      'plugins.config_catalog': formatTableHuman<PluginConfigCatalogEntry>([
-        { label: 'pluginId', value: (e) => e.pluginId },
-        { label: 'name', value: (e) => resolveDisplayString(e.pluginName) },
-        { label: 'enabled', value: (e) => (e.enabled ? 'enabled' : 'disabled') },
-        { label: 'fields', value: (e) => e.fields.map((f) => f.key).join(', ') },
-      ]),
-      'plugins.reload': (ctx, result) => {
-        const r = result as PluginReloadResult
-        ctx.io.out(`Reloaded ${r.pluginId} (generation ${r.generation}, enabled state preserved: ${r.wasEnabled ? 'enabled' : 'disabled'})\n`)
-        printResult(ctx, r.summary)
-      },
-      'plugins.rescan': (ctx, result) => {
-        const r = result as PluginRescanResult
-        if (r.registered.length === 0) ctx.io.out('No new plugins found (already registered plugins and data-only directories are unchanged)\n')
-        else {
-          ctx.io.out(`Registered ${r.registered.length} new plugin(s) (disabled by default):\n`)
-          for (const id of r.registered) ctx.io.out(`  - ${id}\n`)
-          ctx.io.out('Enable with: helmx plugins enable <id>\n')
-        }
-        ctx.io.out(`(skipped ${r.skipped} directory(ies); ${r.plugins.length} plugin(s) total)\n`)
-      },
-      'plugins.remove': (ctx, result) => {
-        const r = result as PluginRemoveResult
-        ctx.io.out(`Removed ${r.pluginId} (install record ${r.installId}; was ${r.wasEnabled ? 'enabled' : 'disabled'})\nRemoved directory (Hub host): ${r.installPath}\n`)
-      },
-    },
-    formatResult: {
-      'plugins.install': (ctx, raw, input) => {
-        const r = raw as PluginInstallResult
-        if (ctx.json) { printResult(ctx, r); return r.enableError !== undefined ? 1 : 0 }
-        const pluginId = r.summary?.id ?? '(unknown)'
-        ctx.io.out(`Installed ${pluginId}${r.record?.version ? ` ${r.record.version}` : ''} (source: ${r.record?.source?.raw ?? String(input['source'])})\n`)
-        if (r.record?.installPath !== undefined) ctx.io.out(`Install directory (Hub host): ${r.record.installPath}\n`)
-        if (r.enableError !== undefined) {
-          ctx.io.err(`Status: installed, but --enable failed [${r.enableError.code}]: ${r.enableError.message}\n`)
-          throw new CliError(`installed ${pluginId}, but enable failed (${r.enableError.code}): ${r.enableError.message}`, r.enableError.code, 1, r.enableError)
-        }
-        ctx.io.out(r.summary?.enabled === true ? 'Status: enabled\n' : `Status: disabled (enable with: helmx plugins enable ${pluginId})\n`)
-      },
-      'plugins.doctor': (ctx, raw) => {
-        const report = raw as PluginDoctorReport
+      skipSchemaValidation: true,
+      formatResult: (ctx, report) => {
         if (ctx.json) printResult(ctx, report)
         else {
           ctx.io.out(`Plugin doctor: ${report.dir}${report.pluginId ? ` (id: ${report.pluginId})` : ''}${report.requestedId ? ` (target id: ${report.requestedId})` : ''}\n`)
@@ -259,6 +189,77 @@ export function pluginsCommands(): CommandSpec[] {
         if (!report.ok) {
           throw new CliError(`plugin doctor found failures (${report.checks.filter((c) => c.error !== undefined).length} check(s))`, 'doctor_failed')
         }
+      },
+    },
+    'plugins.remove': {
+      extraFlags: [{ name: 'yes', type: 'boolean', help: 'skip confirmation prompt (non-interactive)' }],
+      skipSchemaValidation: true,
+      validateInput: async (input, ctx) => {
+        await confirmRemove(ctx, ctx.flags.get('yes') === true, String(input['id']))
+        return { id: input['id'] }
+      },
+      formatHuman: (ctx, r) => {
+        ctx.io.out(`Removed ${r.pluginId} (install record ${r.installId}; was ${r.wasEnabled ? 'enabled' : 'disabled'})\nRemoved directory (Hub host): ${r.installPath}\n`)
+      },
+    },
+    'plugins.disable': {
+      skipSchemaValidation: true,
+      validateInput: ({ id, force }) => force === true ? { id, force } : { id },
+      onError: (err, input) => (input['force'] === true ? err : enrichPluginInUseError(err)),
+    },
+    'plugins.install': {
+      skipSchemaValidation: true,
+      validateInput: (input) => {
+        if (typeof input['source'] !== 'string' || input['source'].trim() === '') {
+          throw new CliError('<source> cannot be empty (npm:<spec> / git:<repo>@<ref> / HTTPS Git URL / local path; parsed by Hub)', 'invalid_flag_value')
+        }
+        return input['enable'] === true ? { source: input['source'], enable: true } : { source: input['source'] }
+      },
+      formatResult: (ctx, r, input) => {
+        if (ctx.json) { printResult(ctx, r); return r.enableError !== undefined ? 1 : 0 }
+        const pluginId = r.summary?.id ?? '(unknown)'
+        ctx.io.out(`Installed ${pluginId}${r.record?.version ? ` ${r.record.version}` : ''} (source: ${r.record?.source?.raw ?? String(input['source'])})\n`)
+        if (r.record?.installPath !== undefined) ctx.io.out(`Install directory (Hub host): ${r.record.installPath}\n`)
+        if (r.enableError !== undefined) {
+          ctx.io.err(`Status: installed, but --enable failed [${r.enableError.code}]: ${r.enableError.message}\n`)
+          throw new CliError(`installed ${pluginId}, but enable failed (${r.enableError.code}): ${r.enableError.message}`, r.enableError.code, 1, r.enableError)
+        }
+        ctx.io.out(r.summary?.enabled === true ? 'Status: enabled\n' : `Status: disabled (enable with: helmx plugins enable ${pluginId})\n`)
+      },
+    },
+    'plugins.list': {
+      formatHuman: formatTableHuman<PluginSummary>((rows) => [
+        { label: 'id', value: (p) => p.id },
+        { label: 'status', value: (p) => p.status ?? (p.enabled ? 'active' : 'disabled') },
+        { label: 'name', value: (p) => resolveDisplayString(p.name) },
+        ...(rows.some((p) => p.humanChannel !== undefined) ? [{ label: 'channel', value: (p: PluginSummary) => (p.humanChannel ? resolveDisplayString(p.humanChannel.label) : '') }] : []),
+        { label: 'description', value: (p) => (p.description !== undefined ? resolveDisplayString(p.description) : '') },
+        { label: 'error', value: (p) => (p.error ? `${p.error.code} (${p.error.stage}): ${p.error.message}` : '') },
+      ]),
+    },
+    'plugins.config_catalog': {
+      formatHuman: formatTableHuman<PluginConfigCatalogEntry>([
+        { label: 'pluginId', value: (e) => e.pluginId },
+        { label: 'name', value: (e) => resolveDisplayString(e.pluginName) },
+        { label: 'enabled', value: (e) => (e.enabled ? 'enabled' : 'disabled') },
+        { label: 'fields', value: (e) => e.fields.map((f) => f.key).join(', ') },
+      ]),
+    },
+    'plugins.reload': {
+      formatHuman: (ctx, r) => {
+        ctx.io.out(`Reloaded ${r.pluginId} (generation ${r.generation}, enabled state preserved: ${r.wasEnabled ? 'enabled' : 'disabled'})\n`)
+        printResult(ctx, r.summary)
+      },
+    },
+    'plugins.rescan': {
+      formatHuman: (ctx, r) => {
+        if (r.registered.length === 0) ctx.io.out('No new plugins found (already registered plugins and data-only directories are unchanged)\n')
+        else {
+          ctx.io.out(`Registered ${r.registered.length} new plugin(s) (disabled by default):\n`)
+          for (const id of r.registered) ctx.io.out(`  - ${id}\n`)
+          ctx.io.out('Enable with: helmx plugins enable <id>\n')
+        }
+        ctx.io.out(`(skipped ${r.skipped} directory(ies); ${r.plugins.length} plugin(s) total)\n`)
       },
     },
     customHandlers: {

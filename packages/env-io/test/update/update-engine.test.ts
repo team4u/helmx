@@ -166,6 +166,7 @@ test('record read/write/delete and corruption validation: atomic 0600, ENOENT=nu
   const dir = useTempDir(t, 'helmx-update-');
   assert.deepEqual([await readCurrentRelease(dir), await readBlockedRelease(dir)], [null, null]);
 
+  await assert.rejects(() => writeCurrentRelease(dir, { version: '', updatedAt: 't', entries: { entryPath: 'x' } }), /version/);
   await seedCurrent(dir, '1.0.0', { entryPath: '/a/dist/cli.js', cliBinDir: '/a/node_modules/.bin' });
   const current = await readCurrentRelease(dir);
   assert.deepEqual([current?.version, current?.entries['entryPath'], current?.entries['cliBinDir']], ['1.0.0', '/a/dist/cli.js', '/a/node_modules/.bin']);

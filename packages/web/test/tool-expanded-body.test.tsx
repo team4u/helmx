@@ -1011,13 +1011,7 @@ const touchedFileWorkbench = (workbenchCalls: Array<{ tab?: string; conversation
   actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
 })
 
-test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情/返回、上一项下一项与安全左右键、完整文件固定意图、焦点归还）', async () => {
-  const { isSafeArrowPagingTarget, resolveAdjacentDiffFileKey } = await import('../src/conversation/turn-touched-viewer-model.js')
-  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
-  const fileCalls: Array<Parameters<ReturnType<typeof makeTestStore>['actions']['openFilePreview']>[0]> = []
-  const store = touchedFileWorkbench(workbenchCalls)
-  stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
-  const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
+function multiFileTurn(conv: ReturnType<typeof makeConversation>) {
   const paths = [
     '/repo/packages/ui/src/primitives/roving-nav.ts',
     '/repo/packages/ui/src/index.ts',
@@ -1044,12 +1038,33 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       { kind: 'text', key: 't-multi', text: 'Done.' },
     ],
   }
+  return e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} })
+}
+
+async function openSecondDiff(dialog: HTMLElement) {
+  const rows = [...dialog.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
+  assert.equal(rows.length, 8)
+  assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-name')?.textContent, 'index.ts')
+  assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-dir')?.textContent, 'packages/ui/src')
+  assert.ok(dialog.querySelector('.turn-touched-viewer-pos') === null)
+  await actClick(rows[1]!)
+  assert.ok(dialog.querySelector('.turn-touched-viewer-detail') !== null)
+  assert.match(dialog.textContent ?? '', /change-1/)
+}
+
+test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情/返回、上一项下一项与安全左右键、完整文件固定意图、焦点归还）', async () => {
+  const { isSafeArrowPagingTarget, resolveAdjacentDiffFileKey } = await import('../src/conversation/turn-touched-viewer-model.js')
+  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
+  const fileCalls: Array<Parameters<ReturnType<typeof makeTestStore>['actions']['openFilePreview']>[0]> = []
+  const store = touchedFileWorkbench(workbenchCalls)
+  stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
+  const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
   const viewerEl = () => document.querySelector<HTMLElement>('.turn-touched-viewer-modal[role="dialog"]')
   const viewerPos = () => viewerEl()?.querySelector('.turn-touched-viewer-pos')?.textContent ?? null
   const fileBtn = (label: string) => viewerEl()!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
 
   await withFetchStub(async () => new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 }), async () => {
-    await withStoreRoot(store, e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
+    await withStoreRoot(store, multiFileTurn(conv), async ({ host }) => {
       const wrap = host.querySelector<HTMLDivElement>('.turn-touched-files-wrap')!
       assert.equal(wrap.hasAttribute('data-single'), false)
 
@@ -1067,15 +1082,7 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       const viewer = viewerEl()
       assert.ok(viewer !== null && host.querySelector('.turn-touched-diff-panel') === null)
       assert.equal(allBtn.getAttribute('aria-expanded'), 'true')
-      const rows = [...viewer.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
-      assert.equal(rows.length, 8)
-      assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-name')?.textContent, 'index.ts')
-      assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-dir')?.textContent, 'packages/ui/src')
-      assert.ok(viewer.querySelector('.turn-touched-viewer-pos') === null)
-
-      // 列表钻入详情：完整路径 meta、位置 2/8，前后项均可用
-      await actClick(rows[1]!)
-      assert.match(viewer.textContent ?? '', /change-1/)
+      await openSecondDiff(viewer)
       assert.equal(viewer.querySelector('.turn-touched-viewer-detail-path')?.textContent, 'packages/ui/src/index.ts')
       assert.deepEqual([viewerPos(), fileBtn('Previous file').getAttribute('aria-disabled'), fileBtn('Next file').getAttribute('aria-disabled')], ['2/8', 'false', 'false'])
 
@@ -1212,35 +1219,9 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
   const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
   const store = touchedFileWorkbench(workbenchCalls)
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
-  const paths = [
-    '/repo/packages/ui/src/primitives/roving-nav.ts',
-    '/repo/packages/ui/src/index.ts',
-    '/repo/packages/web/src/index.ts',
-    '/repo/packages/ui/src/primitives/use-disclosure.ts',
-    '/repo/packages/ui/src/primitives/TimelineRow.tsx',
-    '/repo/packages/ui/src/primitives/ExecutionCard.tsx',
-    '/repo/packages/web/src/conversation/AssistantTurn.tsx',
-    '/repo/packages/web/src/styles/timeline.css',
-  ]
-  const multiTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
-    kind: 'assistant', key: 'turn:multi-compact', entryIds: [1201], live: false,
-    segments: [
-      {
-        kind: 'step-group', key: 'g-multi', stepCount: paths.length,
-        steps: paths.map((p, idx) => ({
-          kind: 'tool',
-          tool: trace({
-            key: `tool:e${idx}`, toolName: 'edit', input: { path: p },
-            presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
-          }),
-        })),
-      },
-      { kind: 'text', key: 't-multi', text: 'Done.' },
-    ],
-  }
   const sheetEl = () => document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')
 
-  await withStoreRoot(store, e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
+  await withStoreRoot(store, multiFileTurn(conv), async ({ host }) => {
     const wrap = host.querySelector<HTMLDivElement>('.turn-touched-files-wrap')!
     const chips = [...host.querySelectorAll<HTMLButtonElement>('button.turn-touched-file-chip')]
     const allBtn = host.querySelector<HTMLButtonElement>('.turn-touched-head-all-btn')!
@@ -1248,17 +1229,9 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
 
     // 窄容器：点击「全部」打开 MobileSheet（而非居中 ModalDialog），列出全部 8 个文件（主文件名 + 目录副行）
     await actClick(allBtn)
-    let sheet = sheetEl()
+    const sheet = sheetEl()
     assert.ok(sheet !== null)
-    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')]
-    assert.equal(rows.length, 8)
-    assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-name')?.textContent, 'index.ts')
-    assert.equal(rows[1]!.querySelector('.turn-touched-viewer-row-dir')?.textContent, 'packages/ui/src')
-
-    // 点击文件行原地切入单文件 diff 详情（带翻页控件），返回按钮回到列表
-    await actClick(rows[1]!)
-    assert.ok(sheet.querySelector('.turn-touched-viewer-detail') !== null)
-    assert.match(sheet.textContent ?? '', /change-1/)
+    await openSecondDiff(sheet)
     assert.equal(sheet.querySelector('.turn-touched-viewer-pos')?.textContent, '2/8')
     await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next file"]')!)
     assert.equal(sheet.querySelector('.turn-touched-viewer-pos')?.textContent, '3/8')
@@ -1313,6 +1286,15 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
       }
     }
     const activeWatchers = () => watchers.filter((w) => !w.destroyed)
+    const fireBack = async () => {
+      assert.equal(activeWatchers().length, 1)
+      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+    }
+    const closeSheet = async () => {
+      await fireBack()
+      assert.ok(sheetEl() === null)
+      assert.equal(activeWatchers().length, 0)
+    }
     Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: FakeCloseWatcher })
     const mm = mockMatchMedia((query) => query.includes('max-width'))
     try {
@@ -1322,35 +1304,24 @@ test('TurnTouchedFilesBar：紧凑容器 MobileSheet 列表/详情往返与 Clos
       const sheetA = sheetEl()!
       await actClick(sheetA.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[1]!)
       assert.ok(sheetA.querySelector('.turn-touched-viewer-detail') !== null)
-      assert.equal(activeWatchers().length, 1)
-      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      await fireBack()
       assert.ok(sheetEl() !== null)
       assert.ok(sheetA.querySelector('.turn-touched-viewer-list') !== null)
-      assert.equal(activeWatchers().length, 1)
-      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(sheetEl() === null)
-      assert.equal(activeWatchers().length, 0)
+      await closeSheet()
 
       // Path B: 时间线文件 chip 直达 diff -> 一次返回直接关抽屉
       await actClick(chips[0]!)
       assert.ok(document.querySelector('.turn-touched-viewer-detail') !== null)
-      assert.equal(activeWatchers().length, 1)
-      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(sheetEl() === null)
-      assert.equal(activeWatchers().length, 0)
+      await closeSheet()
 
       // Path C: 直达 diff -> 点 ‹ 回列表 -> 再选文件 -> 恢复先回列表再关抽屉
       await actClick(chips[0]!)
       const sheetC = sheetEl()!
       await actClick(sheetC.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!)
       await actClick(sheetC.querySelectorAll<HTMLButtonElement>('.turn-touched-viewer-row')[2]!)
-      assert.equal(activeWatchers().length, 1)
-      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      await fireBack()
       assert.ok(sheetC.querySelector('.turn-touched-viewer-list') !== null)
-      assert.equal(activeWatchers().length, 1)
-      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
-      assert.ok(sheetEl() === null)
-      assert.equal(activeWatchers().length, 0)
+      await closeSheet()
     } finally {
       if (origCloseWatcher === undefined) delete (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
       else Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: origCloseWatcher })

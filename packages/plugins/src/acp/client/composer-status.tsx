@@ -52,7 +52,6 @@ import {
   resolveAcpContextPillDisplay,
   resolveEffectiveAcpModel,
   type AcpMcpStatus,
-  type AcpProcessState,
 } from './turn-models.ts'
 
 export interface AcpComposerStatusProps extends ComposerStatusSlotProps {
@@ -92,27 +91,18 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
   const matchingRuntime = runtime?.agentId === resolved.agentId ? runtime : null
   const matchingActiveTurn = matchingRuntime?.activeTurn?.agentId === resolved.agentId ? matchingRuntime.activeTurn : null
   const matchingBinding = turnsDoc?.lastBinding?.agentId === resolved.agentId ? turnsDoc.lastBinding : null
-  const latestArchivedTurn = turnsDoc?.turns ? [...turnsDoc.turns].reverse().find((x) => x.agentId === resolved.agentId) ?? null : null
+  const latestArchivedTurn = turnsDoc?.turns.findLast((x) => x.agentId === resolved.agentId)
   const matchedAgent = agents.find((a) => a.id === resolved.agentId)
-
-  const processState: AcpProcessState = matchingRuntime
-    ? matchingRuntime.processState
-    : matchingActiveTurn
-      ? matchingActiveTurn.status === 'awaiting_ask' ? 'awaiting_ask' : 'running'
-      : 'standby'
-
-  const mcpStatus: AcpMcpStatus | undefined =
-    matchingRuntime?.mcpStatus ??
-    matchingActiveTurn?.mcpStatus ??
-    matchingBinding?.mcpStatus ??
-    (matchedAgent?.lastProbe?.supportsMcpHttp === false ? 'unsupported' : undefined)
+  const binding = matchingRuntime ?? matchingBinding
+  const processState = matchingRuntime?.processState ?? 'standby'
+  const mcpStatus: AcpMcpStatus | undefined = binding?.mcpStatus ?? (matchedAgent?.lastProbe?.supportsMcpHttp === false ? 'unsupported' : undefined)
 
   const occupancy = resolveAcpContextOccupancy(matchingRuntime, matchingActiveTurn, matchingBinding)
   const display = resolveAcpContextPillDisplay(occupancy, mcpStatus, t(ACP_CONTEXT_MCP_MISSING_PILL))
   if (display === null) return null
 
-  const agentName = matchingRuntime?.agentName ?? matchingActiveTurn?.agentName ?? matchingBinding?.agentName ?? matchedAgent?.name ?? resolved.agentId
-  const nodeId = matchingRuntime?.nodeId ?? matchingActiveTurn?.nodeId ?? matchingBinding?.nodeId
+  const agentName = binding?.agentName ?? matchedAgent?.name ?? resolved.agentId
+  const nodeId = binding?.nodeId
   const cwd = matchingRuntime?.cwd || matchingActiveTurn?.cwd || matchingBinding?.cwd || undefined
   const latestUsage = matchingActiveTurn?.usage ?? latestArchivedTurn?.usage
 

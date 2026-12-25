@@ -13,15 +13,21 @@ const PROVIDER_AND_CREDENTIAL_OPERATIONS = [...PROVIDER_CORE_OPERATIONS, ...CRED
 
 export function providersCommands(): CommandSpec[] {
   return commandsFromOperations(PROVIDER_AND_CREDENTIAL_OPERATIONS, {
-    description: {
-      'providers.set':
-        'Replace the full model provider list (PUT /api/providers; complete array, must not contain secrets)',
-      'credentials.set':
-        'Set a server-side credential (PUT /api/credentials/:id; write-only, plaintext cannot be read back)',
+    'providers.set': {
+      description: 'Replace the full model provider list (PUT /api/providers; complete array, must not contain secrets)',
+      extraFlags: [{ name: 'input', type: 'json', required: true, help: 'ProviderConfig[] JSON array' }],
+      skipSchemaValidation: true,
+      validateInput: (_input, ctx) => {
+        const input = requireJsonInput(ctx.flags)
+        if (!Array.isArray(input)) {
+          throw new CliError('--input must be a complete JSON array (ProviderConfig[])', 'invalid_flag_value')
+        }
+        return { providers: input }
+      },
     },
-    extraFlags: {
-      'providers.set': [{ name: 'input', type: 'json', required: true, help: 'ProviderConfig[] JSON array' }],
-      'credentials.set': [
+    'credentials.set': {
+      description: 'Set a server-side credential (PUT /api/credentials/:id; write-only, plaintext cannot be read back)',
+      extraFlags: [
         {
           name: 'value',
           type: 'string',
@@ -29,17 +35,8 @@ export function providersCommands(): CommandSpec[] {
           help: 'secret value (prompts masked in a TTY or reads from stdin when omitted)',
         },
       ],
-    },
-    skipSchemaValidation: new Set(['providers.set', 'credentials.set']),
-    validateInput: {
-      'providers.set': (_input, ctx) => {
-        const input = requireJsonInput(ctx.flags)
-        if (!Array.isArray(input)) {
-          throw new CliError('--input must be a complete JSON array (ProviderConfig[])', 'invalid_flag_value')
-        }
-        return { providers: input }
-      },
-      'credentials.set': async (input, ctx) => ({
+      skipSchemaValidation: true,
+      validateInput: async (input, ctx) => ({
         id: input['id'],
         value: await resolveSecretValue(ctx, flagValue<string>(ctx.flags, 'value'), {
           flagName: 'value',

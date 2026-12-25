@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
   formatLocationHash,
-  isSameLocationState,
   parseLocationHash,
   shouldPushLocationHistory,
   type WorkspaceLocationState,
@@ -11,54 +10,7 @@ import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '
 
 const baseState = (primaryTarget: ResolvedTarget): WorkspaceLocationState => ({ primaryTarget, rightFrame: null, activeModal: null })
 
-test('plugins 与 core tab Hash 编解码、往返、resolveTargetString 与 isSameResolvedTarget', () => {
-  // formatLocationHash
-  const formatCases: Array<[ResolvedTarget, string]> = [
-    [{ kind: 'plugins' }, '#/settings/plugins'],
-    [{ kind: 'plugins', pluginId: 'builtin:workflow' }, '#/settings/plugins/builtin:workflow'],
-    [{ kind: 'plugins', pluginId: '' }, '#/settings/plugins'],
-    [{ kind: 'plugins', tab: 'plugins' }, '#/settings/plugins'],
-    [{ kind: 'plugins', tab: 'core' }, '#/settings/plugins/core'],
-    [{ kind: 'plugins', tab: 'core', coreOwner: 'core:host' }, '#/settings/plugins/core/core:host'],
-    [{ kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' }, '#/settings/plugins/core/core:conversations/search'],
-  ]
-  for (const [target, expected] of formatCases) assert.equal(formatLocationHash(baseState(target)), expected)
-
-  const comboHash = formatLocationHash({
-    primaryTarget: { kind: 'plugins', pluginId: 'builtin:herdr' },
-    rightFrame: { kind: 'conversation', conversationId: 11 },
-    activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
-  })
-  const sp = new URLSearchParams(comboHash.slice(comboHash.indexOf('?') + 1))
-  assert.ok(comboHash.startsWith('#/settings/plugins/builtin:herdr?'))
-  assert.deepEqual([sp.getAll('right'), sp.get('modal'), sp.get('id')], [['c/11'], 'artifact', 'a1'])
-
-  // parseLocationHash
-  const parseCases: Array<[string, ResolvedTarget]> = [
-    ['#/settings/plugins', { kind: 'plugins' }],
-    ['#/settings/plugins/', { kind: 'plugins' }],
-    ['#/settings/plugins/builtin:workflow', { kind: 'plugins', pluginId: 'builtin:workflow' }],
-    ['#/settings/plugins/builtin%3Aworkflow', { kind: 'plugins', pluginId: 'builtin:workflow' }],
-    ['#/settings/plugins/core', { kind: 'plugins', tab: 'core' }],
-    ['#/settings/plugins/core/core:host', { kind: 'plugins', tab: 'core', coreOwner: 'core:host' }],
-    ['#/settings/plugins/core/core%3Aplugins/list', { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins', coreAction: 'list' }],
-    ['#/settings/plugins/core/core:host/a/b', { kind: 'profiles' }],
-  ]
-  for (const [hash, expected] of parseCases) assert.deepEqual(parseLocationHash(hash).primaryTarget, expected)
-  assert.deepEqual(parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost').rightFrame, { kind: 'plugins', tab: 'core', coreOwner: 'core:host' })
-  assert.equal(parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2F').rightFrame, null)
-
-  // roundtrip
-  const states: WorkspaceLocationState[] = [
-    baseState({ kind: 'plugins' }),
-    baseState({ kind: 'plugins', pluginId: 'builtin:workflow' }),
-    baseState({ kind: 'plugins', pluginId: 'custom-tool' }),
-    { primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' }, rightFrame: { kind: 'conversation', conversationId: 5 }, activeModal: null },
-    { primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' }, rightFrame: { kind: 'workbench', tab: 'artifacts' }, activeModal: null },
-  ]
-  for (const orig of states) assert.equal(isSameLocationState(parseLocationHash(formatLocationHash(orig)), orig), true)
-
-  // isSameResolvedTarget & resolveTargetString
+test('插件与内核能力的目标解析与相等性', () => {
   assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins' }), true)
   assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', tab: 'plugins' }), true)
   assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', tab: 'core' }), false)

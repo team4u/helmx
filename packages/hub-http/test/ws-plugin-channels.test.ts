@@ -6,91 +6,61 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { on } from 'node:events'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { WebSocket, type RawData } from 'ws'
 import { HelmxError, type PluginChannelConnection, type PluginDefinition } from '@helmx/protocol'
-import { PluginHost, ProcessTokenAuthority, SecretStash } from '@helmx/kernel'
-import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
+import { SecretStash } from '@helmx/kernel'
+import { deferred, waitFor, withTimeout } from '@helmx/test-kit'
+import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { isWsOriginAllowed, startHub, type NodeServerKernelTarget } from '../src/index.js'
 import { attachPluginChannelGateway } from '../src/ws-plugin-gateway.js'
-import { createHttpTestKernel } from './helpers/mock-kernel.js'
+import { createPluginHostHarness } from './helpers/mock-kernel.js'
 
-interface WsFrame { data: string | Uint8Array; isBinary: boolean }
-interface WsTestClient {
-  readonly ws: WebSocket
-  nextFrame(timeoutMs?: number): Promise<WsFrame>
-  waitClose(timeoutMs?: number): Promise<{ code: number; reason: string }>
-}
-
-function connectWs(url: string, headers?: Record<string, string>): Promise<WsTestClient> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, headers ? { headers } : undefined)
-    const queued: WsFrame[] = []
-    const waiters: Array<(f: WsFrame) => void> = []
-    let closedInfo: { code: number; reason: string } | undefined
-    const closeWaiters: Array<(i: { code: number; reason: string }) => void> = []
-
-    ws.on('message', (raw: RawData, isBinary: boolean) => {
-      const buf = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw)
-      const frame: WsFrame = isBinary
-        ? { data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice(), isBinary: true }
-        : { data: buf.toString('utf8'), isBinary: false }
-      const w = waiters.shift()
-      if (w) w(frame); else queued.push(frame)
-    })
-    ws.once('close', (code, reasonBuf) => {
-      closedInfo = { code, reason: reasonBuf.toString('utf8') }
-      for (const fn of closeWaiters.splice(0)) fn(closedInfo)
-    })
-
-    const waitWith = <T>(list: Array<(v: T) => void>, ms: number, msg: string) =>
-      new Promise<T>((res, rej) => {
-        const timer = setTimeout(() => { const i = list.indexOf(cb); if (i >= 0) list.splice(i, 1); rej(new Error(msg)) }, ms)
-        const cb = (v: T) => { clearTimeout(timer); res(v) }
-        list.push(cb)
-      })
-
-    const cleanup = () => { ws.off('open', onOpen); ws.off('error', onErr); ws.off('unexpected-response', onUnexp) }
-    const onOpen = () => {
-      cleanup()
-      resolve({
-        ws,
-        nextFrame: (ms = 5_000) => (queued.length > 0 ? Promise.resolve(queued.shift()!) : waitWith(waiters, ms, 'WS frame timeout')),
-        waitClose: (ms = 5_000) => (closedInfo ? Promise.resolve(closedInfo) : waitWith(closeWaiters, ms, 'WS close timeout')),
-      })
-    }
-    const onErr = (err: Error) => { cleanup(); reject(err) }
-    const onUnexp = (_req: unknown, res: { statusCode?: number }) => {
-      cleanup()
-      reject(Object.assign(new Error(`Unexpected response: ${res.statusCode ?? 0}`), { statusCode: res.statusCode }))
-    }
-    ws.once('open', onOpen).once('error', onErr).once('unexpected-response', onUnexp)
+async function connectWs(url: string, headers?: Record<string, string>) {
+  const ws = new WebSocket(url, headers ? { headers } : undefined)
+  const opened = deferred()
+  ws.once('open', () => opened.resolve())
+  ws.once('error', opened.reject)
+  ws.once('unexpected-response', (_req, res) => {
+    opened.reject(Object.assign(new Error(`Unexpected response: ${res.statusCode ?? 0}`), { statusCode: res.statusCode }))
+    res.resume()
+    ws.terminate()
   })
+  await opened.promise
+  // Auth can emit multiple frames before the caller starts reading.
+  const frames = on(ws, 'message', { close: ['close'] })
+  const closed = deferred<{ code: number; reason: string }>()
+  ws.once('close', (code, reason) => closed.resolve({ code, reason: reason.toString('utf8') }))
+  return {
+    ws,
+    async nextFrame() {
+      const next = await withTimeout(frames.next(), 5_000, 'WS frame timeout')
+      assert.ok(!next.done, 'WS closed before the next frame')
+      const [raw, isBinary] = next.value as [RawData, boolean]
+      const buf = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw)
+      return { data: isBinary ? new Uint8Array(buf) : buf.toString('utf8'), isBinary }
+    },
+    waitClose: () => withTimeout(closed.promise, 5_000, 'WS close timeout'),
+  }
 }
 
 async function createChannelHubHarness(
-  t: { onTestFinished: (fn: () => void | Promise<void>) => void },
+  t: CleanupRegistrar,
   options: { plugins: PluginDefinition[]; allowedWsOrigins?: readonly string[]; firstFrameTimeoutMs?: number },
 ) {
-  const dataDir = await makeTempDir('helmx-hub-channel-')
   const stash = new SecretStash()
-  const processTokens = new ProcessTokenAuthority(dataDir)
-  const host = new PluginHost({
-    dataDir, docs: new MemoryDocStore(), redactText: (s) => stash.redact(s),
-    host: { ...createPluginHostBackendFixture(), emitEvent: () => {}, redact: (s) => stash.redact(s) },
+  const { kernel, host, processTokens } = await createPluginHostHarness(t, options.plugins, {
+    prefix: 'helmx-hub-channel-', token: 'user-bearer-token', stash, redactText: (text) => stash.redact(text),
   })
-  for (const def of options.plugins) await host.register(def, { enabled: true })
   const hub = await startHub({
-    kernel: createHttpTestKernel({
-      dataDir, auth: { verifyToken: async (tok: string) => tok === 'user-bearer-token' }, processTokens, plugins: host, stash,
-    }) as unknown as NodeServerKernelTarget,
+    kernel: kernel as NodeServerKernelTarget,
     port: 0,
     ...(options.allowedWsOrigins ? { allowedWsOrigins: options.allowedWsOrigins } : {}),
     ...(options.firstFrameTimeoutMs !== undefined ? { pluginChannelFirstFrameTimeoutMs: options.firstFrameTimeoutMs } : {}),
   })
-  t.onTestFinished(async () => { await hub.close().catch(() => {}); await host.dispose().catch(() => {}); await cleanupDir(dataDir) })
+  t.onTestFinished(() => hub.close())
   return {
     hub, host, processTokens, wsBaseUrl: hub.url.replace(/^http:/, 'ws:'),
     requestTicket(pluginId: string, channelId: string, body: unknown, token: string | null = 'user-bearer-token', contentType = 'application/json') {
@@ -202,20 +172,16 @@ test('WS /ws/plugins gateway: Origin/query/auth/timeout/tamper/size guards, bidi
   }
 
   // First-frame timeout (4008), target tamper (4000), oversized frame (4000)
-  const tClient = await connectWs(wsPath, { Origin: 'http://localhost:3201' })
-  assert.equal(JSON.parse((await tClient.nextFrame()).data as string).code, 'auth_timeout')
-  assert.equal((await tClient.waitClose()).code, 4008)
-
-  const tamperClient = await connectWs(wsPath, { Origin: 'https://allowed.example.com' })
-  tamperClient.ws.send(JSON.stringify({ type: 'auth', ticket: await mint('term-A'), terminalId: 'term-EVIL' }))
-  assert.equal(JSON.parse((await tamperClient.nextFrame()).data as string).code, 'invalid_auth_frame')
-  assert.equal((await tamperClient.waitClose()).code, 4000)
+  async function expectDenied(code: string, closeCode: number, auth?: Record<string, unknown>, origin?: string) {
+    const client = await connectWs(wsPath, origin ? { Origin: origin } : undefined)
+    if (auth) client.ws.send(JSON.stringify({ type: 'auth', ...auth }))
+    assert.equal(JSON.parse((await client.nextFrame()).data as string).code, code)
+    assert.equal((await client.waitClose()).code, closeCode)
+  }
+  await expectDenied('auth_timeout', 4008, undefined, 'http://localhost:3201')
+  await expectDenied('invalid_auth_frame', 4000, { ticket: await mint('term-A'), terminalId: 'term-EVIL' }, 'https://allowed.example.com')
+  await expectDenied('auth_frame_too_large', 4000, { ticket: 'x'.repeat(5000) })
   assert.equal(connectedScopes.length, 0)
-
-  const bigClient = await connectWs(wsPath)
-  bigClient.ws.send(JSON.stringify({ type: 'auth', ticket: 'x'.repeat(5000) }))
-  assert.equal(JSON.parse((await bigClient.nextFrame()).data as string).code, 'auth_frame_too_large')
-  assert.equal((await bigClient.waitClose()).code, 4000)
 
   // Valid auth + bidirectional text & binary + single-use replay rejection + disable 4009 & ticket revocation
   const validTicket = await mint('term-42')
@@ -234,19 +200,13 @@ test('WS /ws/plugins gateway: Origin/query/auth/timeout/tamper/size guards, bidi
   assert.deepEqual(Array.from(binReply.data as Uint8Array), [4, 3, 2, 1])
 
   const pendingTicket = await mint('term-99')
-  const replay = await connectWs(wsPath)
-  replay.ws.send(JSON.stringify({ type: 'auth', ticket: validTicket }))
-  assert.equal(JSON.parse((await replay.nextFrame()).data as string).code, 'invalid_channel_ticket')
-  assert.equal((await replay.waitClose()).code, 4001)
+  await expectDenied('invalid_channel_ticket', 4001, { ticket: validTicket })
 
   const closeP = client.waitClose()
   await env.host.disable('ext:term')
   assert.deepEqual(await closeP, { code: 4009, reason: 'plugin_stopped' })
 
-  const stale = await connectWs(wsPath)
-  stale.ws.send(JSON.stringify({ type: 'auth', ticket: pendingTicket }))
-  assert.equal(JSON.parse((await stale.nextFrame()).data as string).code, 'invalid_channel_ticket')
-  assert.equal((await stale.waitClose()).code, 4001)
+  await expectDenied('invalid_channel_ticket', 4001, { ticket: pendingTicket })
 })
 
 test('WS /ws/plugins gateway emits RFC 6455 ping keepalive strictly after { type: ok } auth while idle', async () => {

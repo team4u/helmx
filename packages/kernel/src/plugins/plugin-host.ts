@@ -85,9 +85,7 @@ import {
   runDisableTransaction,
   runEnableTransaction,
   runRegisterTransaction,
-  runServicePrepareBarrier,
-  runServiceReconcileBarrier,
-  runServiceStartBarrier,
+  runServiceBarrier,
   runUnregisterTransaction,
   stopEnabledPluginServices,
   summaryWithManagedPackage,
@@ -216,54 +214,39 @@ export class PluginHost {
     });
   }
 
-  async prepare(): Promise<void> {
-    this.assertNotDisposed();
-    if (this.servicesStarted || this.servicesPrepared) return;
-    if (this.preparePromise) return this.preparePromise;
-    const run = this.gate.withWriteLock(async () => {
-      if (this.servicesStarted || this.servicesPrepared) return;
-      for (const state of this.plugins.values()) state.servicesStopped = false;
-      await runServicePrepareBarrier(this.plugins, enabledStatesInDependencyOrder(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
-      this.servicesPrepared = true;
-    });
-    this.preparePromise = run;
-    try { await run; } finally { this.preparePromise = undefined; }
-  }
+  prepare(): Promise<void> { return this.runBarrier('prepare'); }
+  start(): Promise<void> { return this.runBarrier('start'); }
+  reconcile(): Promise<void> { return this.runBarrier('reconcile'); }
 
-  async start(): Promise<void> {
+  private async runBarrier(stage: 'prepare' | 'start' | 'reconcile'): Promise<void> {
     this.assertNotDisposed();
-    if (this.servicesStarted) return;
-    if (this.startPromise) return this.startPromise;
+    const done = () => stage === 'prepare' ? this.servicesStarted || this.servicesPrepared
+      : stage === 'start' ? this.servicesStarted : this.servicesReconciled;
+    const pending = `${stage}Promise` as const;
+    if (done()) return;
+    if (this[pending]) return this[pending];
     const run = this.gate.withWriteLock(async () => {
-      if (this.servicesStarted) return;
-      for (const state of this.plugins.values()) state.servicesStopped = false;
+      if (done()) return;
+      if (stage === 'reconcile') {
+        if (!this.servicesStarted) {
+          throw new HelmxError('plugin_host_not_started', 'Cannot run PluginHost.reconcile() before PluginHost.start() has started services', 409);
+        }
+      } else {
+        for (const state of this.plugins.values()) state.servicesStopped = false;
+      }
       try {
-        await runServiceStartBarrier(this.plugins, enabledStatesInDependencyOrder(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
+        const order = stage === 'reconcile' ? enabledStatesInReconcileOrder : enabledStatesInDependencyOrder;
+        await runServiceBarrier(stage, this.plugins, order(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
       } catch (err) {
-        this.servicesPrepared = false;
+        if (stage === 'start') this.servicesPrepared = false;
         throw err;
       }
-      this.servicesPrepared = true;
-      this.servicesStarted = true;
+      if (stage === 'reconcile') this.servicesReconciled = true;
+      else this.servicesPrepared = true;
+      if (stage === 'start') this.servicesStarted = true;
     });
-    this.startPromise = run;
-    try { await run; } finally { this.startPromise = undefined; }
-  }
-
-  async reconcile(): Promise<void> {
-    this.assertNotDisposed();
-    if (this.servicesReconciled) return;
-    if (this.reconcilePromise) return this.reconcilePromise;
-    const run = this.gate.withWriteLock(async () => {
-      if (this.servicesReconciled) return;
-      if (!this.servicesStarted) {
-        throw new HelmxError('plugin_host_not_started', 'Cannot run PluginHost.reconcile() before PluginHost.start() has started services', 409);
-      }
-      await runServiceReconcileBarrier(this.plugins, enabledStatesInReconcileOrder(this.plugins), (s, err) => rollbackIsolatedPlugin(s, err, 'enable', this.lifecycleContext()));
-      this.servicesReconciled = true;
-    });
-    this.reconcilePromise = run;
-    try { await run; } finally { this.reconcilePromise = undefined; }
+    this[pending] = run;
+    try { await run; } finally { this[pending] = undefined; }
   }
 
   async stop(): Promise<void> {
@@ -570,8 +553,7 @@ export class PluginHost {
   }
 
   assertConversationActionGuard(input: { conversationId: number; pluginId: string; actionId: string; idempotent: boolean; surface: 'run_action' | 'plugin' }): void {
-    this.assertNotDisposed();
-    for (const p of this.capabilityServiceRegistry.consume<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, new Set(getActiveEnabledPluginIds(this.plugins)))) {
+    for (const p of this.consumeCapability<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)) {
       if (p.impl && typeof p.impl.assertActionAllowed === 'function') p.impl.assertActionAllowed(input);
     }
   }
@@ -718,9 +700,7 @@ export class PluginHost {
 
   private createContext(state: PluginState, epoch: number) {
     return createPluginContext({
-      state, epoch, pipelines: this.pipelines, capabilityRegistry: this.capabilityRegistry,
-      capabilityServiceRegistry: this.capabilityServiceRegistry, uiRegistry: this.uiRegistry,
-      docRegistry: this.docRegistry, kvRegistry: this.kvRegistry, channelRegistry: this.channelRegistry,
+      ...this.registries(), state, epoch, kvRegistry: this.kvRegistry,
       configStore: this.configStore, getActivePluginIds: () => new Set(getActiveEnabledPluginIds(this.plugins)),
       hostDeps: {
         acceptsEvents: () => !this.disposed && isCurrentContext(state, epoch, this.plugins.get(state.definition.id)),
@@ -731,7 +711,6 @@ export class PluginHost {
         assertContextUsable: (s, ep, what) => assertContextUsable(s, ep, what, this.plugins.get(s.definition.id), this.disposed),
       },
       assertNotDisposed: () => this.assertNotDisposed(),
-      assertContextUsable: (s, ep, what) => assertContextUsable(s, ep, what, this.plugins.get(s.definition.id), this.disposed),
       isRegisteredState: (s) => this.plugins.get(s.definition.id) === s,
     });
   }

@@ -336,6 +336,7 @@ export interface HelmxStoreValue {
   getSessionDocState(key: SessionDocKey): { value?: unknown; hasValue: boolean; deleted: boolean; error?: string; connected: boolean }
   getPluginSessionDoc(pluginId: string, docName: string, conversationId: number): Promise<unknown>
   retrySessionDoc(key: SessionDocKey): void
+  /** `highlightEntryId` is sugar for a conversation `entryId` anchor: the highlight jump also lands in the shareable `?entry=` hash. */
   openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
   createSplitGroup(targets: readonly RightStageFrame[], title?: string): void
   groupWorkspaceTabs(keys: readonly string[], mode: WorkspaceGroup['mode'], groupId?: string, extra?: readonly RightStageFrame[]): void

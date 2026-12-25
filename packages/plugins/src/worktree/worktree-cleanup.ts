@@ -20,7 +20,7 @@ import {
 } from './worktree-git.js'
 import { validateWorktreeSelector, type ManagedWorktreeRecord, type WorktreeStore } from './worktree-store.js'
 import { ownerMismatchError } from './worktree-inspect.js'
-import type { CleanupInput, CleanupResult, WorktreeAllocatorDeps } from './worktree-types.js'
+import type { CleanupInput, CleanupResult, WorktreeAllocatorDeps, WorktreeCoordinates } from './worktree-types.js'
 
 const MANAGED_BRANCH_PREFIX = 'helmx/spawn-'
 type RepoLockFn = <T>(nodeId: string, canonicalCommonDir: string, fn: () => Promise<T>) => Promise<T>
@@ -28,7 +28,7 @@ type ProcessUsageCheckResult = { processUsage: 'verified' } | { processUsage: 'u
 
 const cleanupResult = (
   record: ManagedWorktreeRecord,
-  extra: Omit<CleanupResult, 'worktreeId' | 'path' | 'branch' | 'nodeId'>,
+  extra: Omit<CleanupResult, keyof WorktreeCoordinates>,
 ): CleanupResult => ({ worktreeId: record.id, path: record.path, branch: record.branch, nodeId: record.nodeId, ...extra })
 
 function assertWorktreeUnoccupied(

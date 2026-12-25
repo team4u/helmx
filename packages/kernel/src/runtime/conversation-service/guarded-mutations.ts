@@ -10,6 +10,7 @@
 
 import type { ConversationOwnership, GuardedMutationExpectation } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
+import { assertValidExpectedStateSeq } from '../guards/conversation-guards.js'
 import type { HelmxStore } from '../store.js'
 
 export interface GuardedMutationHost {
@@ -38,17 +39,7 @@ export function assertGuardShape(guard: GuardedMutationExpectation): void {
       { expectedOwnership: guard.expectedOwnership },
     )
   }
-  if (
-    guard.expectedStateSeq !== undefined &&
-    (!Number.isSafeInteger(guard.expectedStateSeq) || guard.expectedStateSeq < 0)
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      `expectedStateSeq must be a non-negative safe integer: got ${String(guard.expectedStateSeq)}`,
-      400,
-      { expectedStateSeq: guard.expectedStateSeq },
-    )
-  }
+  assertValidExpectedStateSeq(guard.expectedStateSeq)
   if (guard.rejectIfPendingAsk !== undefined && typeof guard.rejectIfPendingAsk !== 'boolean') {
     throw new HelmxError(
       'validation_error',

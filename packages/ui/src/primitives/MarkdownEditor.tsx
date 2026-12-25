@@ -42,7 +42,7 @@ import {
 } from './markdown-editor/config.js'
 import {
   extractFindSeedFromSelection, findClosestMatchIndex, findLiteralRangesInText,
-  replaceAllInPlainText, stepMatchIndex,
+  replaceAllInPlainText, stepMatchIndex, type TextMatchRange,
 } from './markdown-editor/find-replace.js'
 import { applyInlineMarkToSource, applyLinkToSource, resolveEditorKeyIntent } from './markdown-editor/keymap.js'
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
@@ -373,13 +373,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         : findClosestMatchIndex(sourceFindMatches, rtRef.current.sourceSelection.start, 1)
     }, [sourceFindMatches, sourceFindActiveIndex])
 
-    const latestRef = useRef({
-      variant, value, effectiveMode, editorLoading, canEdit, showToolbar, linkOpen,
+    const latest = {
+      value, effectiveMode, editorLoading, canEdit, showToolbar, linkOpen,
       findReplaceEnabled, findOpen, editorHost, supportsFrontmatter, allowSourceMode, forceSourceFallback, controlledMode,
       enableTemplateSlotInserter, slashCommandsEnabled, slashOptions, visibleSlotPresets, visibleSlashItems,
       effectiveSourceActiveIndex, replaceDraft,
       onChange, onModeChange, onSave, onLinkClick, resolveImageSrc, onUploadFiles, onAskSelection,
       onEditorKeyDown, onCursorContextChange, onReady,
+    }
+    const latestRef = useRef({
+      ...latest,
       openFindBar: (_opts?: { replace?: boolean }): boolean => false,
       closeFindBar: () => {},
       toggleLinkPopover: (): boolean => false,
@@ -389,14 +392,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       interceptSlashMenuKey: (_e: KeyboardEvent, _ctx: MarkdownEditorCursorContext): boolean => false,
       syncMenusFromCursor: undefined as (() => void) | undefined,
     })
-    Object.assign(latestRef.current, {
-      variant, value, effectiveMode, editorLoading, canEdit, showToolbar, linkOpen,
-      findReplaceEnabled, findOpen, editorHost, supportsFrontmatter, allowSourceMode, forceSourceFallback, controlledMode,
-      enableTemplateSlotInserter, slashCommandsEnabled, slashOptions, visibleSlotPresets, visibleSlashItems,
-      effectiveSourceActiveIndex, replaceDraft,
-      onChange, onModeChange, onSave, onLinkClick, resolveImageSrc, onUploadFiles, onAskSelection,
-      onEditorKeyDown, onCursorContextChange, onReady,
-    })
+    Object.assign(latestRef.current, latest)
 
     const syncFrontmatterState = useCallback((nextFm: FrontmatterEditorState): void => {
       rtRef.current.frontmatter = nextFm
@@ -621,13 +617,16 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const handlePickQuickPreset = (token: string): void => { closeQuickPick(null); replaceBeforeCursorImpl(2, token) }
     const handleOpenCustomFromQuickPick = (): void => { closeQuickPick(null); replaceBeforeCursorImpl(2, ''); setBuilderOpen(true) }
 
+    const pickQuickItem = (index: number): boolean => {
+      const presets = latestRef.current.visibleSlotPresets
+      if (index === presets.length) handleOpenCustomFromQuickPick()
+      else if (presets[index]) handlePickQuickPreset(buildPresetQuickToken(presets[index]))
+      else return false
+      return true
+    }
     const quickPickNav = useListKeyboardNav({
-      count: visibleSlotPresets.length + 1, initialIndex: 0, loop: true, enabled: quickPickOpen && enableTemplateSlotInserter,
-      onSelect: (index) => {
-        const presets = latestRef.current.visibleSlotPresets
-        if (index >= 0 && index < presets.length) handlePickQuickPreset(buildPresetQuickToken(presets[index]!))
-        else if (index === presets.length) handleOpenCustomFromQuickPick()
-      },
+      count: visibleSlotPresets.length + 1, initialIndex: 0, enabled: quickPickOpen && enableTemplateSlotInserter,
+      onSelect: pickQuickItem,
     })
 
     latestRef.current.syncQuickPick = (ctx, opts): void => {
@@ -645,12 +644,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     latestRef.current.interceptQuickPickKey = (event, ctx): boolean =>
       !rtRef.current.quickPickOpen || !latestRef.current.enableTemplateSlotInserter ? false : interceptListMenuKey(event, quickPickNav, {
-        onTab: () => {
-          const idx = quickPickNav.activeIndex, presets = latestRef.current.visibleSlotPresets
-          if (idx >= 0 && idx < presets.length) { handlePickQuickPreset(buildPresetQuickToken(presets[idx]!)); return true }
-          if (idx === presets.length) { handleOpenCustomFromQuickPick(); return true }
-          return false
-        },
+        onTab: () => pickQuickItem(quickPickNav.activeIndex),
         onEscape: () => closeQuickPick(ctx.textBeforeCursor),
       })
 
@@ -908,9 +902,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const run = () => { const el = target === 'replace' ? replaceInputRef.current : findInputRef.current; if (el) { el.focus(); try { el.select() } catch { /* ignore */ } } }
       if (typeof queueMicrotask === 'function') queueMicrotask(run); else setTimeout(run, 0)
     }
-    const revealSourceMatch = (from: number, to: number): void => {
-      rtRef.current.sourceSelection = { start: from, end: to }
-      try { sourceTextareaRef.current?.setSelectionRange(from, to) } catch { /* ignore */ }
+    const selectSourceMatch = (ranges: readonly TextMatchRange[], index: number): void => {
+      setSourceFindActiveIndex(index)
+      const match = ranges[index]
+      if (!match) return
+      rtRef.current.sourceSelection = { start: match.from, end: match.to }
+      try { sourceTextareaRef.current?.setSelectionRange(match.from, match.to) } catch { /* ignore */ }
     }
     const syncFindQuery = (query: string, matchCase: boolean, clearWhenEmpty: boolean): void => {
       if (latestRef.current.effectiveMode === 'wysiwyg' && editorRef.current) {
@@ -918,11 +915,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         else setWysiwygFindMatch(editorRef.current.setFindQuery({ query, matchCase, reveal: true }))
         return
       }
-      if (query === '') { setSourceFindActiveIndex(-1); return }
       const ranges = findLiteralRangesInText(latestRef.current.value, query, matchCase)
       const idx = findClosestMatchIndex(ranges, rtRef.current.sourceSelection.start, 1)
-      setSourceFindActiveIndex(idx)
-      if (idx >= 0 && ranges[idx]) revealSourceMatch(ranges[idx]!.from, ranges[idx]!.to)
+      selectSourceMatch(ranges, idx)
     }
     const openFindBar = (opts?: { replace?: boolean }): boolean => {
       if (!latestRef.current.findReplaceEnabled) return false
@@ -952,10 +947,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         return
       }
       const ranges = findLiteralRangesInText(latestRef.current.value, rtRef.current.findQuery, rtRef.current.findMatchCase)
-      if (ranges.length === 0) { setSourceFindActiveIndex(-1); return }
       const idx = stepMatchIndex(ranges.length, latestRef.current.effectiveSourceActiveIndex, dir)
-      setSourceFindActiveIndex(idx)
-      if (idx >= 0 && ranges[idx]) revealSourceMatch(ranges[idx]!.from, ranges[idx]!.to)
+      selectSourceMatch(ranges, idx)
     }
     const handleReplaceCurrent = (): void => {
       const { findQuery: q, findMatchCase: mc } = rtRef.current, repl = latestRef.current.replaceDraft
@@ -968,8 +961,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       emitValueChange(nextVal)
       const nextRanges = findLiteralRangesInText(nextVal, q, mc)
       const idx = findClosestMatchIndex(nextRanges, target.from + repl.length, 1)
-      setSourceFindActiveIndex(idx)
-      if (idx >= 0 && nextRanges[idx]) revealSourceMatch(nextRanges[idx]!.from, nextRanges[idx]!.to)
+      selectSourceMatch(nextRanges, idx)
     }
     const handleReplaceAll = (): void => {
       const { findQuery: q, findMatchCase: mc } = rtRef.current, repl = latestRef.current.replaceDraft
@@ -979,8 +971,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       if (res.count === 0) return
       emitValueChange(res.nextText)
       const rem = findLiteralRangesInText(res.nextText, q, mc)
-      setSourceFindActiveIndex(rem.length > 0 ? 0 : -1)
-      if (rem[0]) revealSourceMatch(rem[0].from, rem[0].to)
+      selectSourceMatch(rem, rem.length ? 0 : -1)
     }
 
     // ---- Source, Frontmatter, Root, Link Popover & File Upload handlers ----
@@ -1002,6 +993,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const start = ta.selectionStart ?? ta.value.length, end = ta.selectionEnd ?? start
       rtRef.current.sourceSelection = { start, end }
       return computeSourceCursorContext(ta.value, start, end)
+    }
+
+    const syncSourceSelection = (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
+      const ctx = recordSourceSelection(event.currentTarget)
+      latestRef.current.syncQuickPick(ctx, { allowOpen: false })
+      onCursorContextChange?.(ctx)
     }
 
     useEffect(() => {
@@ -1390,9 +1387,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 if (canEdit && applySourceMarkdownShortcut(event.currentTarget, resolveEditorKeyIntent(native))) { event.preventDefault(); event.stopPropagation(); return }
                 handleSharedShortcuts(event, true)
               }}
-              onKeyUp={(e) => { const ctx = recordSourceSelection(e.currentTarget); latestRef.current.syncQuickPick(ctx, { allowOpen: false }); onCursorContextChange?.(ctx) }}
-              onClick={(e) => { const ctx = recordSourceSelection(e.currentTarget); latestRef.current.syncQuickPick(ctx, { allowOpen: false }); onCursorContextChange?.(ctx) }}
-              onSelect={(e) => { const ctx = recordSourceSelection(e.currentTarget); latestRef.current.syncQuickPick(ctx, { allowOpen: false }); onCursorContextChange?.(ctx) }}
+              onKeyUp={syncSourceSelection}
+              onClick={syncSourceSelection}
+              onSelect={syncSourceSelection}
             />
           )}
 

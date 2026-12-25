@@ -25,43 +25,6 @@ function parseSseBlock(block: string): { event: string; data: string } | undefin
   return dataLines.length > 0 ? { event, data: dataLines.join('\n') } : undefined
 }
 
-class SseFrameAssembler {
-  private buffer = ''
-  private pendingCr = false
-  constructor(private readonly onFrame: (frame: { event: string; data: string }) => void, private readonly callerAborted: () => boolean) {}
-
-  push(text: string): void {
-    if (!text) return
-    const joined = this.pendingCr ? `\r${text}` : text
-    this.pendingCr = joined.endsWith('\r')
-    this.append(this.pendingCr ? joined.slice(0, -1) : joined)
-  }
-
-  flush(tail: string): void {
-    const text = this.pendingCr ? `\r${tail}` : tail
-    this.pendingCr = false
-    this.append(text)
-  }
-
-  private append(text: string): void {
-    if (!text) return
-    this.buffer += text.includes('\r') ? text.replaceAll('\r\n', '\n').replaceAll('\r', '\n') : text
-    let cursor = 0
-    for (let boundary = this.buffer.indexOf('\n\n', cursor); boundary !== -1; boundary = this.buffer.indexOf('\n\n', cursor)) {
-      const block = this.buffer.slice(cursor, boundary)
-      cursor = boundary + 2
-      if (exceedsStreamFrameLimit(block)) throw new CliError('Hub SSE frame exceeded maximum size limit', 'invalid_response')
-      const frame = parseSseBlock(block)
-      if (frame) {
-        this.onFrame(frame)
-        if (this.callerAborted()) throw new CliError('cancelled', 'aborted')
-      }
-    }
-    if (cursor > 0) this.buffer = cursor < this.buffer.length ? this.buffer.slice(cursor) : ''
-    if (exceedsStreamFrameLimit(this.buffer)) throw new CliError('Hub SSE frame exceeded maximum size limit', 'invalid_response')
-  }
-}
-
 export interface HubEndpoint {
   baseUrl: string
   token?: string
@@ -261,63 +224,91 @@ export class HubClient {
     return this.parseEntity<ArtifactMetadata>(response, `POST ${path}`)
   }
 
-  async streamNdjson(method: string, path: string, opts: { body?: unknown; onLine: (value: unknown) => void; signal?: AbortSignal } = { onLine: () => {} }): Promise<void> {
-    const where = `${method} ${path}`
-    const reader = await this.openStream(method, path, 'application/x-ndjson', opts)
+  private async readFrames(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    signal: AbortSignal | undefined,
+    format: 'SSE' | 'NDJSON',
+    consume: (frame: string) => void,
+  ): Promise<void> {
     const decoder = new TextDecoder('utf-8', { fatal: true })
-    let buffer = ''
-    const consume = (line: string): void => {
-      if (!line.trim()) return
-      if (exceedsStreamFrameLimit(line)) throw new CliError('Hub NDJSON frame exceeded maximum size limit', 'invalid_response')
-      try { opts.onLine(JSON.parse(line)) } catch (err) {
-        if (err instanceof SyntaxError) throw new CliError(`Hub NDJSON stream contained a non-JSON line (${where})`, 'invalid_response')
-        throw err
-      }
+    const separator = format === 'SSE' ? '\n\n' : '\n'
+    const checkSize = (value: string) => {
+      if (exceedsStreamFrameLimit(value)) throw new CliError(`Hub ${format} frame exceeded maximum size limit`, 'invalid_response')
     }
+    const emit = (raw: string) => {
+      const frame = format === 'NDJSON' && raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (format === 'NDJSON' && !frame.trim()) return
+      checkSize(frame)
+      consume(frame)
+    }
+    let buffer = ''
+    let pendingCr = false
     try {
       for (;;) {
-        opts.signal?.throwIfAborted()
-        const { done, value } = await this.readChunkWithAbort(reader, opts.signal)
-        if (done) break
-        const decoded = decoder.decode(value, { stream: true })
-        if (!decoded) continue
-        buffer += decoded
-        let cursor = 0
-        for (let nl = buffer.indexOf('\n', cursor); nl !== -1; nl = buffer.indexOf('\n', cursor)) {
-          consume(nl > cursor && buffer.charCodeAt(nl - 1) === 13 ? buffer.slice(cursor, nl - 1) : buffer.slice(cursor, nl))
-          cursor = nl + 1
+        const { done, value } = await this.readChunkWithAbort(reader, signal)
+        let chunk = decoder.decode(value, { stream: !done })
+        if (!chunk && !done) continue
+        if (format === 'SSE') {
+          // A CR at the end of a chunk could still be the first half of CRLF.
+          if (pendingCr) chunk = `\r${chunk}`
+          pendingCr = !done && chunk.endsWith('\r')
+          if (pendingCr) chunk = chunk.slice(0, -1)
+          chunk = chunk.replace(/\r\n?/g, '\n')
         }
-        if (cursor > 0) buffer = cursor < buffer.length ? buffer.slice(cursor) : ''
-        if (exceedsStreamFrameLimit(buffer)) throw new CliError('Hub NDJSON frame exceeded maximum size limit', 'invalid_response')
+        // A delimiter can straddle the last scanned byte and the new chunk.
+        const from = Math.max(0, buffer.length - separator.length + 1)
+        buffer += chunk
+        let start = 0
+        for (let end = buffer.indexOf(separator, from); end >= 0; end = buffer.indexOf(separator, start)) {
+          emit(buffer.slice(start, end))
+          start = end + separator.length
+        }
+        buffer = buffer.slice(start)
+        if (done) {
+          // Only NDJSON accepts a final record without a delimiter.
+          if (format === 'NDJSON') {
+            signal?.throwIfAborted()
+            emit(buffer)
+          } else checkSize(buffer)
+          return
+        }
+        checkSize(buffer)
       }
-      opts.signal?.throwIfAborted()
-      buffer += decoder.decode()
-      consume(buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer)
-    } catch (err) {
-      if (opts.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw new CliError(`stream cancelled: ${where}`, 'aborted')
-      throw err
     } finally {
       await this.cancelReaderBounded(reader)
     }
   }
 
-  async streamSse(path: string, listeners: { onFrame: (frame: { event: string; data: string }) => void; signal?: AbortSignal }): Promise<void> {
-    const callerAborted = (): boolean => listeners.signal?.aborted === true
-    const reader = await this.openStream('GET', path, 'text/event-stream', { signal: listeners.signal })
-    const decoder = new TextDecoder('utf-8', { fatal: true })
-    const frames = new SseFrameAssembler(listeners.onFrame, callerAborted)
+  async streamNdjson(method: string, path: string, opts: { body?: unknown; onLine: (value: unknown) => void; signal?: AbortSignal } = { onLine: () => {} }): Promise<void> {
+    const where = `${method} ${path}`
+    const reader = await this.openStream(method, path, 'application/x-ndjson', opts)
     try {
-      for (;;) {
-        const { done, value } = await this.readChunkWithAbort(reader, listeners.signal)
-        if (done) { frames.flush(decoder.decode()); break }
-        frames.push(decoder.decode(value, { stream: true }))
-      }
+      await this.readFrames(reader, opts.signal, 'NDJSON', line => {
+        try { opts.onLine(JSON.parse(line)) } catch (err) {
+          if (err instanceof SyntaxError) throw new CliError(`Hub NDJSON stream contained a non-JSON line (${where})`, 'invalid_response')
+          throw err
+        }
+      })
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw new CliError(callerAborted() ? 'cancelled' : `stream interrupted: GET ${path}`, 'aborted')
+      if (opts.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw new CliError(`stream cancelled: ${where}`, 'aborted')
+      throw err
+    }
+  }
+
+  async streamSse(path: string, listeners: { onFrame: (frame: { event: string; data: string }) => void; signal?: AbortSignal }): Promise<void> {
+    const { signal, onFrame } = listeners
+    const reader = await this.openStream('GET', path, 'text/event-stream', { signal })
+    try {
+      await this.readFrames(reader, signal, 'SSE', block => {
+        const frame = parseSseBlock(block)
+        if (!frame) return
+        onFrame(frame)
+        if (signal?.aborted) throw streamAbortError()
+      })
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw new CliError(signal?.aborted ? 'cancelled' : `stream interrupted: GET ${path}`, 'aborted')
       if (err instanceof TypeError) throw new CliError(`Hub SSE stream contained invalid UTF-8 bytes (GET ${path})`, 'invalid_response')
       throw err
-    } finally {
-      await this.cancelReaderBounded(reader)
     }
   }
 }

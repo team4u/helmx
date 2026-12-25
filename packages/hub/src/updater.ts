@@ -2,6 +2,7 @@
  * Hub self-update subsystem: background check/stage loop, offline shipped `CHANGELOG.md`
  * parser/slicer, and `/api/hub-update/*` product routes.
  */
+import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -204,16 +205,11 @@ async function defaultSpawnHandoff(
       HELMX_HANDOFF_LAUNCH_ID: randomUUID(),
     },
   })
-  const pid = await new Promise<number>((resolve, reject) => {
-    const onError = (err: Error) => { child.removeListener('spawn', onSpawn); reject(err) }
-    const onSpawn = () => {
-      child.removeListener('error', onError); child.on('error', () => {}); child.unref()
-      if (child.pid === undefined) reject(new Error('update handoff process pid unavailable after spawn (internal error)'))
-      else resolve(child.pid)
-    }
-    child.once('error', onError); child.once('spawn', onSpawn)
-  })
-  return { pid }
+  child.on('error', () => {})
+  await once(child, 'spawn')
+  child.unref()
+  if (child.pid === undefined) throw new Error('update handoff process pid unavailable after spawn (internal error)')
+  return { pid: child.pid }
 }
 
 export function createHubUpdateRoutes(deps: HubUpdateRoutesDeps): ProductRouteHandler {

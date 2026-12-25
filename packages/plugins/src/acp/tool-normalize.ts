@@ -411,6 +411,7 @@ function resolveEditFilesForCall(
   envelope: ExtractedOutputEnvelope,
   fallbackPath: string | undefined,
   fallbackStartLine: number | undefined,
+  inputPairs: readonly EditPair[],
   redact: (s: string) => string,
 ): ResolvedFileEditDiff[] {
   if (inputObj && Array.isArray(inputObj['changes'])) {
@@ -450,7 +451,6 @@ function resolveEditFilesForCall(
     if (resolved.length > 0) return resolved
   }
 
-  const inputPairs = extractInputEditPairs(inputObj)
   if (inputPairs.length > 0) {
     const built = buildSnippetEditDiffFromPairs(inputPairs, fallbackStartLine, redact)
     if (built) return [{ ...(fallbackPath !== undefined ? { path: fallbackPath } : {}), diff: built }]
@@ -606,58 +606,52 @@ export function normalizeAcpToolCallSteps(
     return [makeStep('bash', normalizedInput, clampResult(resultText), presentationMeta)]
   }
 
-  if (category === 'read') {
-    const rawPath = extractPathFromInput(inputObj, loc.path)
-    const path = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
+  const fileInput = (path: string | undefined): Record<string, unknown> => {
+    if (path !== undefined) return { path }
+    return redactedTitle === undefined ? {} : { title: redactedTitle }
+  }
+  const cleanPath = (path: string | undefined) => path === undefined ? undefined : clampString(redact(path), 1024)
+  if (category === 'write' || category === 'read') {
+    const path = cleanPath(extractPathFromInput(inputObj, loc.path))
+    const normalizedInput = fileInput(path)
+    const meta = path !== undefined && nodeId !== undefined ? { path, nodeId } : undefined
+    if (category === 'write') {
+      const content = readProp(inputObj, CONTENT_KEYS, isStr)
+      if (content !== undefined) normalizedInput['content'] = clampString(redact(content), MAX_INPUT_STRING_CHARS)
+      const written = status === 'done' && !isError && meta && content !== undefined
+        ? { ...meta, bytesWritten: Buffer.byteLength(content, 'utf8') }
+        : undefined
+      return [makeStep('write', normalizedInput, clampResult(envelope.text), written)]
+    }
     const offset = readPositiveInt(inputObj, 'offset', ...START_LINE_KEYS) ?? loc.line
     const endLine = readPositiveInt(inputObj, 'EndLine', 'endLine', 'end_line')
     const explicitLimit = readPositiveInt(inputObj, 'limit', 'Limit', 'maxLines', 'max_lines')
     const limit =
       explicitLimit ?? (offset !== undefined && endLine !== undefined && endLine >= offset ? endLine - offset + 1 : undefined)
 
-    const normalizedInput: Record<string, unknown> = {}
-    if (path !== undefined) normalizedInput['path'] = path
-    else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
     if (offset !== undefined) normalizedInput['offset'] = offset
     if (limit !== undefined) normalizedInput['limit'] = limit
 
-    const meta = path !== undefined && nodeId !== undefined ? { path, nodeId } : undefined
     return [makeStep('read', normalizedInput, clampResult(envelope.text), meta)]
-  }
-
-  if (category === 'write') {
-    const rawPath = extractPathFromInput(inputObj, loc.path)
-    const path = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
-    const rawContent = readProp(inputObj, CONTENT_KEYS, isStr)
-    const normalizedInput: Record<string, unknown> = {}
-    if (path !== undefined) normalizedInput['path'] = path
-    else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
-    if (rawContent !== undefined) normalizedInput['content'] = clampString(redact(rawContent), MAX_INPUT_STRING_CHARS)
-
-    const meta =
-      status === 'done' && !isError && path !== undefined && nodeId !== undefined && rawContent !== undefined
-        ? { path, nodeId, bytesWritten: Buffer.byteLength(rawContent, 'utf8') }
-        : undefined
-    return [makeStep('write', normalizedInput, clampResult(envelope.text), meta)]
   }
 
   if (category === 'edit') {
     const diffPath = envelope.diffs.find((d) => d.path !== undefined)?.path
     const rawPath = extractPathFromInput(inputObj, diffPath ?? loc.path)
-    const defaultPath = rawPath !== undefined ? clampString(redact(rawPath), 1024) : undefined
+    const defaultPath = cleanPath(rawPath)
     const inputPairs = extractInputEditPairs(inputObj)
     const cleanResult = clampResult(envelope.text)
 
     const resolvedFiles =
       status === 'done' && !isError && nodeId !== undefined
-        ? resolveEditFilesForCall(inputObj, envelope, rawPath, loc.line, redact)
+        ? resolveEditFilesForCall(inputObj, envelope, rawPath, loc.line, inputPairs, redact)
         : []
 
     if (resolvedFiles.length > 1 && nodeId !== undefined) {
       const steps: AcpNormalizedToolStep[] = []
       for (let i = 0; i < resolvedFiles.length; i += 1) {
         const entry = resolvedFiles[i]!
-        const stepPath = entry.path !== undefined ? clampString(redact(entry.path), 1024) : defaultPath
+        const stepPath = cleanPath(entry.path) ?? defaultPath
         if (stepPath === undefined) continue
         steps.push(
           makeStep(
@@ -673,29 +667,22 @@ export function normalizeAcpToolCallSteps(
     }
 
     const singleFile = resolvedFiles[0]
-    const resolvedPath = singleFile?.path !== undefined ? clampString(redact(singleFile.path), 1024) : defaultPath
+    const resolvedPath = cleanPath(singleFile?.path) ?? defaultPath
     const presentationMeta =
       status === 'done' && !isError && resolvedPath !== undefined && nodeId !== undefined && singleFile !== undefined
         ? buildValidatedEditMeta(resolvedPath, nodeId, singleFile.diff)
         : undefined
 
-    const normalizedInput: Record<string, unknown> = {}
-    if (resolvedPath !== undefined) normalizedInput['path'] = resolvedPath
-    else if (redactedTitle !== undefined) normalizedInput['title'] = redactedTitle
-
+    const normalizedInput = fileInput(resolvedPath)
     // Keep compact snippet pairs in `input` for pending/error previews; avoid bloating once `presentationMeta.diff` exists.
-    if (inputPairs.length === 1) {
-      normalizedInput['oldText'] = clampString(redact(inputPairs[0]!.oldText), MAX_INPUT_STRING_CHARS)
-      normalizedInput['newText'] = clampString(redact(inputPairs[0]!.newText), MAX_INPUT_STRING_CHARS)
-    } else if (inputPairs.length > 1) {
-      normalizedInput['edits'] = inputPairs.slice(0, 20).map((p) => ({
-        oldText: clampString(redact(p.oldText), MAX_INPUT_STRING_CHARS),
-        newText: clampString(redact(p.newText), MAX_INPUT_STRING_CHARS),
-      }))
-    } else if (presentationMeta === undefined && envelope.diffs.length === 1) {
-      normalizedInput['oldText'] = clampString(redact(envelope.diffs[0]!.oldText), MAX_INPUT_STRING_CHARS)
-      normalizedInput['newText'] = clampString(redact(envelope.diffs[0]!.newText), MAX_INPUT_STRING_CHARS)
-    } else if (presentationMeta === undefined && inputObj !== undefined) {
+    const pairs = inputPairs.length === 0 && !presentationMeta && envelope.diffs.length === 1 ? envelope.diffs : inputPairs
+    const preview = ({ oldText, newText }: EditPair) => ({
+      oldText: clampString(redact(oldText), MAX_INPUT_STRING_CHARS),
+      newText: clampString(redact(newText), MAX_INPUT_STRING_CHARS),
+    })
+    if (pairs.length === 1) Object.assign(normalizedInput, preview(pairs[0]!))
+    else if (pairs.length > 1) normalizedInput['edits'] = pairs.slice(0, 20).map(preview)
+    else if (!presentationMeta && inputObj) {
       for (const [k, v] of Object.entries(inputObj).slice(0, 12)) {
         if (!SKIP_EDIT_INPUT_KEYS.has(k) && v !== undefined) normalizedInput[k] = redactAndBoundValue(v, redact)
       }

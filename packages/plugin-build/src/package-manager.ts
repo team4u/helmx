@@ -10,7 +10,6 @@ import {
   isCoreNamespace,
   isReservedPluginNamespace,
   type PluginBuildProvider,
-  type PluginDoctorReport,
   type PluginInstallResult,
   type PluginManagementHost,
   type PluginPackageRecord,
@@ -57,6 +56,13 @@ export interface PluginPackageManagerOptions {
 const errorDetail = (err: unknown) => (err instanceof Error ? { message: err.message, stack: err.stack } : undefined);
 const removeDirOrMsg = (target: string) => rm(target, { recursive: true, force: true }).then(() => undefined, errorMessageOf);
 
+interface StagedPackage {
+  staging: string;
+  payloadDir: string;
+  pluginId: string;
+  backupPreserved: boolean;
+}
+
 export class PluginPackageManager {
   private readonly dataDir: string;
   private readonly cwd: string;
@@ -92,15 +98,41 @@ export class PluginPackageManager {
     return task;
   }
 
-  private async withStaging<T>(fn: (staging: string, backupState: { backupPreserved: boolean }) => Promise<T>): Promise<T> {
+  private async withStaging<T>(source: PluginPackageSource, expectedId: string | undefined, commit: (stage: StagedPackage) => Promise<T>): Promise<T> {
+    const operation = expectedId === undefined ? 'install' : 'update';
     const root = join(this.pluginsDir(), '.staging');
     await mkdir(root, { recursive: true });
     const staging = await mkdtemp(join(root, 'pkg-'));
-    const backupState = { backupPreserved: false };
+    let stage: StagedPackage | undefined;
     try {
-      return await fn(staging, backupState);
+      const payloadDir = await fetchIntoStaging(source, staging, this.pluginsDir(), this.run, operation);
+      await installRuntimeDeps(payloadDir, this.run, operation);
+      const report = await doctorPluginDir(payloadDir, {
+        buildProvider: this.buildProvider,
+        createDoctorHost: this.host.createDoctorHost,
+      });
+      const pluginId = report.ok && report.pluginId ? report.pluginId : await readDeclaredPluginId(payloadDir);
+      if (!pluginId) {
+        throw new HelmxError('plugin_package_doctor_failed', `cannot determine plugin id (doctor failed and manifest declares no id): ${source.raw}`, 422, { source, report });
+      }
+      if (expectedId !== undefined && expectedId !== pluginId) {
+        throw new HelmxError('plugin_package_id_changed', `plugin id changed during update (expected ${expectedId}, actual ${pluginId}); rejecting replacement`, 409, {
+          pluginId: expectedId,
+          actualId: pluginId,
+        });
+      }
+      if (!report.ok) {
+        const first = report.checks.find((c) => c.error !== undefined);
+        const failure = first ? `${first.label}: ${first.error!.message}` : 'unknown check failed';
+        const detail = operation === 'install' ? 'aborting install' : 'keeping existing installation';
+        throw new HelmxError('plugin_package_doctor_failed', `plugin package ${operation} preflight failed (${failure}); ${detail}`, 422, {
+          source, staging: payloadDir, report,
+        });
+      }
+      stage = { staging, payloadDir, pluginId, backupPreserved: false };
+      return await commit(stage);
     } finally {
-      if (!backupState.backupPreserved) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      if (!stage?.backupPreserved) await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
@@ -112,31 +144,6 @@ export class PluginPackageManager {
     if (result.code !== 0 && !(cmd === 'npm' && args[0] === 'pack')) throw commandError(stage, cmd, args, result);
     return result;
   };
-
-  private async stageAndInspect(source: PluginPackageSource, staging: string, stage: PackageStage) {
-    const payloadDir = await fetchIntoStaging(source, staging, this.pluginsDir(), this.run, stage);
-    await installRuntimeDeps(payloadDir, this.run, stage);
-    const report = await doctorPluginDir(payloadDir, {
-      ...(this.buildProvider !== undefined ? { buildProvider: this.buildProvider } : {}),
-      createDoctorHost: this.host.createDoctorHost,
-    });
-    const pluginId = report.ok && report.pluginId ? report.pluginId : await readDeclaredPluginId(payloadDir);
-    if (!pluginId) {
-      throw new HelmxError('plugin_package_doctor_failed', `cannot determine plugin id (doctor failed and manifest declares no id): ${source.raw}`, 422, { source, report });
-    }
-    return { payloadDir, pluginId, report };
-  }
-
-  private assertDoctorPassed(report: PluginDoctorReport, source: PluginPackageSource, payloadDir: string, stage: PackageStage): void {
-    if (report.ok) return;
-    const first = report.checks.find((c) => c.error !== undefined);
-    throw new HelmxError(
-      'plugin_package_doctor_failed',
-      `plugin package ${stage} preflight failed (${first ? `${first.label}: ${first.error!.message}` : 'unknown check failed'}); ${stage === 'install' ? 'aborting install' : 'keeping existing installation'}`,
-      422,
-      { source, staging: payloadDir, report },
-    );
-  }
 
   private attachManaged = (summary: PluginSummary, record: PluginPackageRecord): PluginSummary => ({
     ...summary,
@@ -191,35 +198,31 @@ export class PluginPackageManager {
     }
   }
 
-  private async restoreBackup(backup: string, target: string, backupState: { backupPreserved: boolean }): Promise<void> {
-    if (backupState.backupPreserved || (await pathExists(backup))) {
-      await this.renameDir(backup, target);
-      backupState.backupPreserved = false;
-    }
-  }
-
-  private async atomicSwapAndCommit<T>(params: {
-    pluginId: string;
-    target: string;
-    payloadDir: string;
-    staging: string;
-    restoreOldInstance: boolean;
-    operationLabel: string;
-    backupState: { backupPreserved: boolean };
-    commitTransaction: () => Promise<T>;
-  }): Promise<T> {
-    const { pluginId, target, payloadDir, staging, restoreOldInstance, operationLabel, backupState, commitTransaction } = params;
+  private async atomicSwapAndCommit<T>(
+    stage: StagedPackage,
+    target: string,
+    options: { operationLabel: 'reinstall reload' | 'update reload'; restoreOldInstance: boolean },
+    commitTransaction: () => Promise<T>,
+  ): Promise<T> {
+    const { pluginId, payloadDir, staging } = stage;
+    const { operationLabel, restoreOldInstance } = options;
     assertInsideDataDir(this.pluginsDir(), target);
     const backup = join(staging, 'backup');
+    const restoreBackup = async () => {
+      if (stage.backupPreserved || (await pathExists(backup))) {
+        await this.renameDir(backup, target);
+        stage.backupPreserved = false;
+      }
+    };
     if (await pathExists(target)) {
       await this.renameDir(target, backup);
-      backupState.backupPreserved = true;
+      stage.backupPreserved = true;
     }
     try {
       await this.renameDir(payloadDir, target);
     } catch (swapErr) {
       try {
-        await this.restoreBackup(backup, target, backupState);
+        await restoreBackup();
       } catch (err) {
         const restoreError = { message: errorMessageOf(err) };
         throw new HelmxError(
@@ -234,13 +237,13 @@ export class PluginPackageManager {
 
     try {
       const result = await commitTransaction();
-      backupState.backupPreserved = false;
+      stage.backupPreserved = false;
       return result;
     } catch (commitErr) {
       let rollbackError: { message: string } | undefined;
       try {
         await this.renameDir(target, join(staging, 'failed-new'));
-        await this.restoreBackup(backup, target, backupState);
+        await restoreBackup();
       } catch (e) {
         rollbackError = { message: `directory restore failed: ${errorMessageOf(e)}; manual inspection of managed directory required` };
       }
@@ -253,7 +256,7 @@ export class PluginPackageManager {
           };
         }
       }
-      const suffix = backupState.backupPreserved ? `; previous directory preserved at ${backup}` : '';
+      const suffix = stage.backupPreserved ? `; previous directory preserved at ${backup}` : '';
       throw new HelmxError(
         'plugin_package_update_failed',
         `plugin ${pluginId} ${operationLabel} failed (${!rollbackError ? 'rolled back to previous directory and instance' : `incomplete rollback: ${rollbackError.message}`}${suffix}): ${errorMessageOf(commitErr)}`,
@@ -261,7 +264,7 @@ export class PluginPackageManager {
         {
           pluginId,
           installPath: target,
-          ...(backupState.backupPreserved ? { backupPath: backup } : {}),
+          ...(stage.backupPreserved ? { backupPath: backup } : {}),
           rolledBack: !rollbackError,
           ...(rollbackError ? { rollbackError } : {}),
           cause: errorDetail(commitErr),
@@ -273,29 +276,18 @@ export class PluginPackageManager {
   async install(source: string, options: { enable?: boolean } = {}): Promise<PluginInstallResult> {
     const parsed = parsePluginSource(source, this.cwd);
     return this.enqueue(() =>
-      this.withStaging(async (staging, backupState) => {
-        const { payloadDir, pluginId, report } = await this.stageAndInspect(parsed, staging, 'install');
-        this.assertDoctorPassed(report, parsed, payloadDir, 'install');
-
+      this.withStaging(parsed, undefined, async (stage) => {
+        const { payloadDir, pluginId } = stage;
         const existing = this.store.getRecord(pluginId);
         if (existing) {
           if (parsed.kind === 'local' && existing.source.kind === 'local' && (await canonicalLocalPath(parsed.path)) === (await canonicalLocalPath(existing.source.path))) {
             const isRegistered = this.host.list().some((s) => s.id === pluginId);
             if (isRegistered) await this.host.assertPluginUpdateIdle(pluginId);
-            return await this.atomicSwapAndCommit({
-              pluginId,
-              target: existing.installPath,
-              payloadDir,
-              staging,
-              restoreOldInstance: isRegistered,
-              operationLabel: 'reinstall reload',
-              backupState,
-              commitTransaction: async () => {
-                let { summary } = isRegistered ? { summary: await this.reloadInstalledPlugin(pluginId) } : await this.registerDirectoryDisabled(existing.installPath);
-                let enableError: { message: string; code: string } | undefined;
-                if (options.enable !== false && !summary.enabled) ({ summary, enableError } = await this.tryEnablePlugin(pluginId, summary));
-                return { ...(await this.saveAndNotify(pluginId, parsed, existing.installPath, summary, existing.installedAt)), ...(enableError ? { enableError } : {}) };
-              },
+            return this.atomicSwapAndCommit(stage, existing.installPath, { operationLabel: 'reinstall reload', restoreOldInstance: isRegistered }, async () => {
+              let { summary } = isRegistered ? { summary: await this.reloadInstalledPlugin(pluginId) } : await this.registerDirectoryDisabled(existing.installPath);
+              let enableError: { message: string; code: string } | undefined;
+              if (options.enable !== false && !summary.enabled) ({ summary, enableError } = await this.tryEnablePlugin(pluginId, summary));
+              return { ...(await this.saveAndNotify(pluginId, parsed, existing.installPath, summary, existing.installedAt)), ...(enableError ? { enableError } : {}) };
             });
           }
           throw new HelmxError('plugin_package_already_installed', `plugin ${pluginId} is already installed via package manager (run update or remove before reinstalling)`, 409, { pluginId });
@@ -383,16 +375,8 @@ export class PluginPackageManager {
       if (!record) throw new HelmxError('unknown_plugin_package', `plugin ${pluginId} has no managed install record (only managed packages can be updated)`, 404, { pluginId });
       const targetSource = overrideSource ?? record.source;
       await this.host.assertPluginUpdateIdle(pluginId);
-      return await this.withStaging(async (staging, backupState) => {
-        const { payloadDir, pluginId: identifiedId, report } = await this.stageAndInspect(targetSource, staging, 'update');
-        if (identifiedId !== pluginId) {
-          throw new HelmxError('plugin_package_id_changed', `plugin id changed during update (expected ${pluginId}, actual ${identifiedId}); rejecting replacement`, 409, {
-            pluginId,
-            actualId: identifiedId,
-          });
-        }
-        this.assertDoctorPassed(report, targetSource, payloadDir, 'update');
-
+      return this.withStaging(targetSource, pluginId, async (stage) => {
+        const { payloadDir } = stage;
         const target = record.installPath;
         assertInsideDataDir(this.pluginsDir(), target);
         const currentSummary = this.host.list().find((s) => s.id === pluginId);
@@ -406,20 +390,11 @@ export class PluginPackageManager {
           }
         }
 
-        return await this.atomicSwapAndCommit({
-          pluginId,
-          target,
-          payloadDir,
-          staging,
-          restoreOldInstance: true,
-          operationLabel: 'update reload',
-          backupState,
-          commitTransaction: async () => ({
-            ...(await this.saveAndNotify(pluginId, targetSource, target, await this.reloadInstalledPlugin(pluginId), record.installedAt)),
-            changed: true,
-            previousVersion: record.version,
-          }),
-        });
+        return this.atomicSwapAndCommit(stage, target, { operationLabel: 'update reload', restoreOldInstance: true }, async () => ({
+          ...(await this.saveAndNotify(pluginId, targetSource, target, await this.reloadInstalledPlugin(pluginId), record.installedAt)),
+          changed: true,
+          previousVersion: record.version,
+        }));
       });
     });
   }

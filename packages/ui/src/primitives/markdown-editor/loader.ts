@@ -6,34 +6,7 @@
 import { loadMarkdownEditorRuntime } from './runtime-bridge.mjs'
 import type { MarkdownEditorImporter, MarkdownEditorLoader, MarkdownEditorRuntime } from './types.js'
 
-export type {
-  CodeBlockLabels,
-  CodeBlockPreviewSlot,
-  CodeHighlightSpan,
-  CodeLanguagePickerRequest,
-  GitHubAlertKind,
-  GitHubAlertLabels,
-  HljsTokenKind,
-  MarkdownControlAttributes,
-  MarkdownEditorActiveState,
-  MarkdownEditorCursorContext,
-  MarkdownEditorFocusPoint,
-  MarkdownEditorFocusPointOptions,
-  MarkdownEditorImporter,
-  MarkdownEditorLinkContext,
-  MarkdownEditorLoader,
-  MarkdownEditorResolvedImage,
-  MarkdownEditorRuntime,
-  MarkdownEditorTableState,
-  MarkdownFindMatchState,
-  MarkdownFindQuery,
-  MarkdownHardBreakStyle,
-  MarkdownSerializationOptions,
-  MarkdownSetLinkOptions,
-  MarkdownTableAlignment,
-  MarkdownWysiwygEditorInstance,
-  MarkdownWysiwygEditorOptions,
-} from './types.js'
+export type * from './types.js'
 
 export function createMarkdownEditorLoader(
   importer: MarkdownEditorImporter = loadMarkdownEditorRuntime,

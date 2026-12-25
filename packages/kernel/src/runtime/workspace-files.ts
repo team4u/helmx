@@ -5,7 +5,7 @@ import { open, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../services/index.js'
-import { targetPlatformForNode } from './target-platform.js'
+import { isTildePath, targetPlatformForNode } from './target-platform.js'
 import { artifactOpenFlags, readArtifactBytesFromHandle } from './tools/artifact-tools.js'
 import { basenameForShape } from './tools/file-env.js'
 import { resolveTargetPath, isStrictlyInsideRoot, nodePathForShape } from './tools/target-path.js'
@@ -34,7 +34,6 @@ type WorkspaceFileAccess = {
   resolvedPath: string; insideCwd: boolean; workspacePath?: string
 } & ({ requestedPath: string } | { rawBytes: Uint8Array })
 
-const isTildePath = (p: string): boolean => p === '~' || p.startsWith('~/') || p.startsWith('~\\')
 const assertNotAborted = (signal?: AbortSignal): void => { if (signal?.aborted) throw new HelmxError('aborted', 'workspace file read cancelled', 499) }
 const pathsEqual = (a: string, b: string, shape: 'posix' | 'win32' | undefined): boolean => (shape === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
 
@@ -87,6 +86,15 @@ function mapRemoteFileError(error: FileError, rawPath: string): HelmxError {
   return new HelmxError('file_read_failed', error.message, 502)
 }
 
+function assertLexicalContainment(target: WorkspaceReadTarget, lexicalAbs: string, cwdReal: string | undefined): void {
+  const { scope, cwdNorm, lexicalShape } = target
+  if (scope === 'workspace' && cwdReal !== undefined) {
+    if (!isStrictlyInsideRoot(lexicalAbs, cwdNorm, lexicalShape) && !isStrictlyInsideRoot(lexicalAbs, cwdReal, targetPathShape(cwdReal) ?? lexicalShape)) {
+      throw new HelmxError('path_outside_workspace', 'requested path is outside conversation workspace', 403)
+    }
+  }
+}
+
 async function readLocalWorkspaceFile(target: WorkspaceReadTarget, inspectOnly: boolean): Promise<WorkspaceFileAccess> {
   const { rawPath, scope, cwdNorm, lexicalShape, signal } = target
   const lexicalAbs = target.lexicalAbs!
@@ -95,11 +103,7 @@ async function readLocalWorkspaceFile(target: WorkspaceReadTarget, inspectOnly: 
   try { cwdReal = await realpath(cwdNorm) } catch (error) {
     if (scope === 'workspace') throw mapLocalFsError(error, cwdNorm)
   }
-  if (scope === 'workspace' && cwdReal !== undefined) {
-    if (!isStrictlyInsideRoot(lexicalAbs, cwdNorm, lexicalShape) && !isStrictlyInsideRoot(lexicalAbs, cwdReal, targetPathShape(cwdReal) ?? lexicalShape)) {
-      throw new HelmxError('path_outside_workspace', 'requested path is outside conversation workspace', 403)
-    }
-  }
+  assertLexicalContainment(target, lexicalAbs, cwdReal)
   assertNotAborted(signal)
   let targetReal: string
   try { targetReal = await realpath(lexicalAbs) } catch (error) { throw mapLocalFsError(error, rawPath) }
@@ -149,11 +153,7 @@ async function readRemoteWorkspaceFile(envFabric: ExecutionTargetPort, target: W
   const cwdRealR = await env.canonicalPath(cwdNorm, ctx)
   if (!cwdRealR.ok && scope === 'workspace') throw mapRemoteFileError(cwdRealR.error, cwdNorm)
   const cwdReal = cwdRealR.ok ? cwdRealR.value : undefined
-  if (scope === 'workspace' && cwdReal !== undefined) {
-    if (!isStrictlyInsideRoot(lexicalAbs, cwdNorm, lexicalShape) && !isStrictlyInsideRoot(lexicalAbs, cwdReal, targetPathShape(cwdReal) ?? lexicalShape)) {
-      throw new HelmxError('path_outside_workspace', 'requested path is outside conversation workspace', 403)
-    }
-  }
+  assertLexicalContainment(target, lexicalAbs, cwdReal)
   const targetRealR = await env.canonicalPath(lexicalAbs, ctx)
   if (!targetRealR.ok) throw mapRemoteFileError(targetRealR.error, rawPath)
   const targetReal = targetRealR.value

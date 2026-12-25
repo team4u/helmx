@@ -1,3 +1,4 @@
+import { pickDefinedFields } from '@helmx/protocol/browser'
 import { conversationOmniboxModule } from '../conversation/omnibox-contributor.js'
 import { modelsOmniboxModule } from '../models/omnibox-contributor.js'
 import { nodesOmniboxModule } from '../nodes/omnibox-contributor.js'
@@ -71,9 +72,7 @@ function annotateOpenWorkspaceTabBadge(
         ...(openTab.workspaceTabClosable === true ? { workspaceTabClosable: true } : {}),
         ...(openTab.workspaceTabPreview === true ? { workspaceTabPreview: true } : {}),
         ...(openTab.workspaceTabDirty === true ? { workspaceTabDirty: true } : {}),
-        ...(openTab.workspaceTabStatusTone !== undefined ? { workspaceTabStatusTone: openTab.workspaceTabStatusTone } : {}),
-        ...(openTab.workspaceTabStatusLabel !== undefined ? { workspaceTabStatusLabel: openTab.workspaceTabStatusLabel } : {}),
-        ...(openTab.workspaceTabMruRank !== undefined ? { workspaceTabMruRank: openTab.workspaceTabMruRank } : {}),
+        ...pickDefinedFields(openTab, 'workspaceTabStatusTone', 'workspaceTabStatusLabel', 'workspaceTabMruRank'),
       }
     }
     if (!openKeys?.has(tabKey)) return item

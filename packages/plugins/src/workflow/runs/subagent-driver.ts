@@ -59,10 +59,25 @@ export type SubagentSpawnMode =
   | { isReattach: false; originalRequest: AgentSpawnRequest }
   | { isReattach: true }
 
+function subagentNode(label: string, startedAt: number, spec: Pick<PersistedSubagentSpec, 'agentType' | 'model' | 'gate'>): WorkflowNodeState {
+  return compactObj<WorkflowNodeState>({
+    id: 'subagent-0',
+    kind: 'agent',
+    label,
+    status: 'running',
+    startedAt,
+    agentType: spec.agentType,
+    model: spec.model,
+    gateCommand: spec.gate,
+  })
+}
+
+type SpawnOutcome = { ok: true; raw: unknown } | { ok: false; error: unknown }
+
 export interface SettleSubagentOptions {
   run: ActiveRun
   node: WorkflowNodeState
-  outcome: { ok: true; raw: unknown } | { ok: false; error: unknown }
+  outcome: SpawnOutcome
   executionInfo: AgentExecutionInfo | undefined
   gateResult: AgentGateResult | undefined
   agentId: string
@@ -134,15 +149,10 @@ export class SubagentRunDriver {
     })
 
     const requestedModel = request.model?.trim()
-    const node: WorkflowNodeState = compactObj({
-      id: 'subagent-0',
-      kind: 'agent' as const,
-      label: name,
-      status: 'running' as const,
-      startedAt: createdAt,
+    const node = subagentNode(name, createdAt, {
       agentType: request.agentType || undefined,
       model: requestedModel ? redact(requestedModel) : undefined,
-      gateCommand: request.gate !== undefined ? redact(request.gate) : undefined,
+      gate: request.gate !== undefined ? redact(request.gate) : undefined,
     })
 
     const header: SubagentRunHeader = compactObj({
@@ -244,16 +254,7 @@ export class SubagentRunDriver {
     const specModel = spec.model?.trim()
     const node: WorkflowNodeState = existingNode
       ? compactObj({ ...existingNode, status: 'running' as const, model: existingNode.model ?? (specModel || undefined) })
-      : compactObj({
-          id: 'subagent-0',
-          kind: 'agent' as const,
-          label: header.name,
-          status: 'running' as const,
-          startedAt: header.createdAt,
-          agentType: spec.agentType,
-          model: specModel || undefined,
-          gateCommand: spec.gate,
-        })
+      : subagentNode(header.name, header.createdAt, { ...spec, model: specModel || undefined })
     run.progress.setNode(0, node, true)
     this.core.active.set(header.id, run)
 
@@ -292,7 +293,7 @@ export class SubagentRunDriver {
       for (const childId of run.childConversations) abortChildConversation(host, run, childId)
     }, RUN_SETUP_TIMEOUT_MS)
     setupTimer.unref?.()
-    const settleOnce = (outcome: { ok: true; raw: unknown } | { ok: false; error: unknown }): Promise<void> => {
+    const settleOnce = (outcome: SpawnOutcome): Promise<void> => {
       if (settledOnce) return Promise.resolve()
       settledOnce = true
       clearTimeout(setupTimer)
@@ -456,14 +457,14 @@ export class SubagentRunDriver {
     void (async () => {
       let currentProto = buildInitialProto(currentTurnAbort.signal)
       let firstAttempt = true
-      const finish = async (outcome: { ok: true; raw: unknown } | { ok: false; error: unknown }): Promise<void> => {
+      const finish = async (outcome: SpawnOutcome): Promise<void> => {
         detachParentSignal()
         resolveHorizon()
         await settleOnce(outcome)
       }
       try {
         while (true) {
-          let outcome: { ok: true; raw: unknown } | { ok: false; error: unknown }
+          let outcome: SpawnOutcome
           try {
             if (firstAttempt && mode.isReattach && convId === undefined) await this.runtimeReadyGate
             if (run.abort.signal.aborted) throw new HelmxError('aborted', '后台子代理已取消', 409)

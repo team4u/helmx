@@ -27,6 +27,7 @@ import {
   type ScopedNodeFs,
   type TargetPathRef,
 } from '@helmx/protocol'
+import { once } from 'node:events'
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { Server as HttpServer } from 'node:http'
@@ -34,7 +35,7 @@ import type { EnvOptionsComposer } from './env-types.js'
 import { createLocalExecutionEnv } from './local-host-env.js'
 import { normalizeOpenPipeProcessInput, openLocalPipeProcess } from './local-pipe.js'
 import { createReadOnlyGitHistory } from './readonly-git.js'
-import { NodeRegistry, normalizeTunnelTarget, projectNodeMetadata, type NodeConnection, type NodeMetadata, type UpgradeWaiterHandle } from './registry.js'
+import { NodeRegistry, normalizeTunnelTarget, projectNodeMetadata, type NodeMetadata } from './registry.js'
 import { createWatchPool } from './watch-pool.js'
 import { RemoteExecutionEnv } from './remote-env.js'
 import { scanNodeTree } from './scan-tree.js'
@@ -87,18 +88,12 @@ export type NodeUpgradeCallOutcome =
   | { readonly kind: 'reply'; readonly value: RpcResult<NodeUpgradeResult> | undefined }
   | { readonly kind: 'transportClosed' }
 
-export interface NodeControlPort {
+export interface NodeControlPort extends Pick<NodeRegistry,
+  | 'disconnect' | 'onNodeChanged' | 'onNodeHealthUpdated' | 'heartbeatTimeoutMs'
+  | 'hasUpgradeWaiter' | 'beginUpgrade' | 'hasActiveTunnels' | 'hasBlockingPipes' | 'hasActiveOutputSinks'
+> {
   get(nodeId: string): NodeMetadata | undefined
   list(): NodeMetadata[]
-  disconnect(nodeId: string): void
-  onNodeChanged(listener: (nodeId: string, online: boolean) => void): () => void
-  onNodeHealthUpdated(listener: (nodeId: string) => void): () => void
-  readonly heartbeatTimeoutMs: number
-  hasUpgradeWaiter(nodeId: string): boolean
-  beginUpgrade(nodeId: string, params: { attemptId: string; targetVersion: string; previousVersion: string; timeoutMs: number }): UpgradeWaiterHandle
-  hasActiveTunnels(nodeId: string): boolean
-  hasBlockingPipes(nodeId: string): boolean
-  hasActiveOutputSinks(nodeId: string): boolean
   checkUpgrade(nodeId: string, input: NodeUpgradeCheckInput): Promise<RpcResult<NodeUpgradeCheckResult> | undefined>
   requestUpgrade(nodeId: string, input: NodeUpgradeRpcInput): Promise<NodeUpgradeCallOutcome>
   attach(server: HttpServer): NodeGatewayHandle
@@ -171,32 +166,20 @@ function validatePathUsageArgument(path: string): { ok: true; shape: 'posix' | '
   return normalized.ok ? { ok: true, shape: 'posix', value: normalized.value } : normalized
 }
 
-function connectLocalTunnel(host: string, port: number, signal?: AbortSignal): Promise<Duplex> {
-  if (signal?.aborted) return Promise.reject(new HelmxError('aborted', 'local tunnel cancelled', 499, { nodeId: 'local', host, port }))
-  return new Promise<Duplex>((resolve, reject) => {
-    const socket = net.connect({ host, port })
-    let settled = false
-    const done = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      socket.removeListener('connect', onConnect)
-      socket.removeListener('error', onError)
-      signal?.removeEventListener('abort', onAbort)
-      fn()
-    }
-    const onConnect = () => done(() => resolve(socket))
-    const onError = (err: Error) => done(() => {
-      socket.destroy()
-      reject(new HelmxError('node_tunnel_connect_failed', `local TCP connect to ${host}:${port} failed: ${err.message}`, 502, { nodeId: 'local', host, port }))
-    })
-    const onAbort = () => done(() => {
-      socket.destroy()
-      reject(new HelmxError('aborted', 'local tunnel cancelled', 499, { nodeId: 'local', host, port }))
-    })
-    socket.once('connect', onConnect)
-    socket.once('error', onError)
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
+async function connectLocalTunnel(host: string, port: number, signal?: AbortSignal): Promise<Duplex> {
+  const details = { nodeId: 'local', host, port }
+  const cancelled = () => new HelmxError('aborted', 'local tunnel cancelled', 499, details)
+  if (signal?.aborted) throw cancelled()
+  const socket = net.connect({ host, port })
+  try {
+    await once(socket, 'connect', { signal })
+    return socket
+  } catch (error) {
+    socket.destroy()
+    if (error instanceof Error && error.name === 'AbortError' && signal?.aborted) throw cancelled()
+    const message = error instanceof Error ? error.message : String(error)
+    throw new HelmxError('node_tunnel_connect_failed', `local TCP connect to ${host}:${port} failed: ${message}`, 502, details)
+  }
 }
 
 const isBirpcMethodNotFound = (error: unknown): error is Error =>
@@ -368,12 +351,14 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const notSupported = (nodeId: string, op: 'nodeCheckUpgrade' | 'nodeUpgrade', cause?: string) =>
     new HelmxError('node_upgrade_not_supported', `node ${nodeId} daemon does not expose ${op} (outdated @helmx/node); upgrade is not supported`, 501, { nodeId, ...(cause !== undefined ? { cause } : {}) })
 
-  const requireUpgradeRpc = (nodeId: string, op: 'nodeCheckUpgrade' | 'nodeUpgrade'): { conn: NodeConnection; call: (input: never) => Promise<unknown> } => {
+  const requireUpgradeRpc = <K extends 'nodeCheckUpgrade' | 'nodeUpgrade'>(nodeId: string, op: K) => {
     if (nodeId === 'local') throw new HelmxError('cannot_upgrade_local', 'local runs in-process with Hub; upgrade Hub to upgrade local', 400, { nodeId })
     const conn = registry.get(nodeId)
     if (!conn) throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot issue node upgrade operation`, 409, { nodeId })
-    if (conn.capabilities?.upgrades !== true || conn.rpc[op] === undefined) throw notSupported(nodeId, op)
-    return { conn, call: conn.rpc[op] as (input: never) => Promise<unknown> }
+    if (conn.capabilities?.upgrades !== true) throw notSupported(nodeId, op)
+    const call = conn.rpc[op]
+    if (call === undefined) throw notSupported(nodeId, op)
+    return { transport: conn.rpc, call }
   }
 
   let attached: NodeGatewayHandle | undefined
@@ -392,18 +377,17 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     async checkUpgrade(nodeId, input) {
       const { call } = requireUpgradeRpc(nodeId, 'nodeCheckUpgrade')
       try {
-        return (await call(input as never)) as RpcResult<NodeUpgradeCheckResult> | undefined
+        return await call(input)
       } catch (error) {
         if (isBirpcMethodNotFound(error)) throw notSupported(nodeId, 'nodeCheckUpgrade', error.message)
         throw error
       }
     },
     async requestUpgrade(nodeId, input) {
-      const { conn, call } = requireUpgradeRpc(nodeId, 'nodeUpgrade')
-      const transport = conn.rpc as NodeEnvRpcFunctions & { readonly $closed?: boolean }
+      const { transport, call } = requireUpgradeRpc(nodeId, 'nodeUpgrade')
       let value: RpcResult<NodeUpgradeResult> | undefined
       try {
-        value = (await call(input as never)) as RpcResult<NodeUpgradeResult> | undefined
+        value = await call(input)
       } catch (error) {
         if (isBirpcMethodNotFound(error)) throw notSupported(nodeId, 'nodeUpgrade', error.message)
         if (transport.$closed === true || error instanceof NodeTransportClosedError) return { kind: 'transportClosed' }

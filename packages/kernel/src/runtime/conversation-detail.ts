@@ -21,7 +21,7 @@ import { assistantTextOfModel, entryModelText, toConversationEntry } from './ent
 import { projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
 import { classifyDescendingEntry, pageNewerEntries, pageVisibleEntries, pageVisibleTurns, TURN_HARD_ENTRY_CAP, type DetailCursor, type RawDetailEntry } from './conversation-pagination.js'
-import { getSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
+import { getSdkConversation, requireSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
 import type { HelmxStore } from './store.js'
 
 export const COMPACT_DETAIL_MAX_BYTES = 256 * 1024
@@ -89,8 +89,7 @@ export class ConversationDetailService {
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_CONVERSATION_DETAIL_LIMIT)) {
       throw new HelmxError('validation_error', `limit must be an integer between 1 and ${MAX_CONVERSATION_DETAIL_LIMIT} (received ${limit})`, 400, { limit })
     }
-    const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    const conversation = await requireSdkConversation(this.host.harness, id)
 
     const anchorId = options?.aroundEntryId
     if (anchorId !== undefined && (!Number.isSafeInteger(anchorId) || anchorId < 1 || options?.cursor !== undefined)) {
@@ -174,8 +173,7 @@ export class ConversationDetailService {
       throw new HelmxError('validation_error', `entryId must be a positive safe integer (received ${String(entryId)})`, 400, { conversationId: id, entryId })
     }
     const summary = this.host.getConversation(id)
-    const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    const conversation = await requireSdkConversation(this.host.harness, id)
     const raw = (await readSdkEntryPage(conversation, entryId, BACKGROUND_CONTEXT)).items[0]
     if (!raw || raw.id !== entryId) {
       throw new HelmxError('not_found', `entry ${entryId} does not exist in conversation ${id}`, 404, { conversationId: id, entryId })
@@ -193,9 +191,7 @@ export class ConversationDetailService {
   grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> {
     return grepConversationEntries(options, async (id, context) => {
       this.host.getConversation(id)
-      const conversation = await getSdkConversation(this.host.harness, id, context)
-      if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-      return conversation
+      return requireSdkConversation(this.host.harness, id, context)
     }, (text) => this.host.stash.redact(text), signal)
   }
 

@@ -57,38 +57,20 @@ export interface UseComposerCompletionsResult extends UseComposerPopoversResult 
 export type PlusMenuFileHandlers = Pick<UseComposerAttachmentsResult, 'fileInputRef' | 'openFilePicker' | 'onFileInputChange'>
 export type PlusMenuContent = Omit<ComposerPlusMenuGroupProps, 'fileInputRef' | 'onOpenFilePicker' | 'onFileInputChange'>
 
-export interface ComposerDraftGroupOptions {
-  textareaRef: React.RefObject<HTMLTextAreaElement | null>
-  ariaLabel: string
-  value: string
-  placeholder: string
-  readOnly?: boolean
+export interface ComposerDraftGroupOptions extends Pick<ComposerDraftGroupProps, 'textareaRef' | 'ariaLabel' | 'value' | 'placeholder' | 'readOnly' | 'onKeyDown'> {
   onDraftTextChange: (nextValue: string) => void
-  onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   completions: UseComposerCompletionsResult
   fileHandlers: Pick<UseComposerAttachmentsResult, 'onPaste'>
 }
 
 export const buildComposerDraftGroup = ({
-  textareaRef,
-  ariaLabel,
-  value,
-  placeholder,
-  readOnly,
-  onDraftTextChange,
-  onKeyDown,
-  completions,
-  fileHandlers,
+  onDraftTextChange, completions, fileHandlers, readOnly, ...draft
 }: ComposerDraftGroupOptions): ComposerDraftGroupProps => ({
-  textareaRef,
-  ariaLabel,
-  value,
+  ...draft,
   ...(readOnly !== undefined ? { readOnly } : {}),
-  placeholder,
   onTextChange: (nextValue, caret) => { onDraftTextChange(nextValue); completions.detectPopover(nextValue, caret) },
   onKeyUp: completions.handleTextareaKeyUp,
   onClick: completions.handleTextareaClick,
-  onKeyDown,
   onPaste: fileHandlers.onPaste,
 })
 
@@ -366,7 +348,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
         const onPreview =
           action.kind === 'workspace' && conversationId !== undefined
-            ? (event: PreviewModifiers) => openFilePreview({ ...previewIntent(event), conversationId, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}) })
+            ? (event: PreviewModifiers) => openFilePreview({ ...previewIntent(event), conversationId, ...action.file })
             : action.kind === 'artifact'
               ? (event: PreviewModifiers) => openArtifactPreview({ ...previewIntent(event), artifactId: action.artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
               : action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined

@@ -325,24 +325,16 @@ export function reorderRightStageTab(stage: RightStageState, fromKey: string, to
   return { ...stage, tabs: updated.tabs.map((tab) => framesByKey.get(tab.key)!) }
 }
 
-function pickSurvivingActiveKey(
-  prevTabs: readonly RightStageFrame[],
-  nextTabs: readonly RightStageFrame[],
-  prevActiveKey: string,
-  prevMru: readonly string[],
-  surviving: ReadonlySet<string>,
-  fallbackActiveKey?: string,
-): string {
-  if (surviving.has(prevActiveKey)) return prevActiveKey
-  if (fallbackActiveKey !== undefined && surviving.has(fallbackActiveKey)) return fallbackActiveKey
-  const mruHit = prevMru.find((k) => k !== prevActiveKey && surviving.has(k))
-  if (mruHit !== undefined) return mruHit
-  const idx = prevTabs.findIndex((t) => rightStageFrameKey(t) === prevActiveKey)
-  if (idx !== -1) {
-    for (let i = idx - 1; i >= 0; i -= 1) { const k = rightStageFrameKey(prevTabs[i]!); if (surviving.has(k)) return k }
-    for (let i = idx + 1; i < prevTabs.length; i += 1) { const k = rightStageFrameKey(prevTabs[i]!); if (surviving.has(k)) return k }
-  }
-  return rightStageFrameKey(nextTabs[0]!)
+function pickSurvivingActiveKey(stage: RightStageState, surviving: ReadonlySet<string>, fallback?: string): string {
+  if (surviving.has(stage.activeKey)) return stage.activeKey
+  if (fallback !== undefined && surviving.has(fallback)) return fallback
+  const recent = stage.mru.find((key) => surviving.has(key))
+  if (recent !== undefined) return recent
+  // Incomplete history prefers the nearest left neighbour, then the first remaining tab.
+  const keys = stage.tabs.map(rightStageFrameKey)
+  const index = keys.indexOf(stage.activeKey)
+  const left = index > 0 ? keys.slice(0, index).reverse().find((key) => surviving.has(key)) : undefined
+  return left ?? surviving.values().next().value!
 }
 
 export function pruneRightStageFrames(
@@ -354,7 +346,7 @@ export function pruneRightStageFrames(
   if (tabs.length === stage.tabs.length) return stage
   if (tabs.length === 0) return EMPTY_RIGHT_STAGE
   const surviving = new Set(tabs.map(rightStageFrameKey))
-  const activeKey = pickSurvivingActiveKey(stage.tabs, tabs, stage.activeKey, stage.mru, surviving, fallbackActiveKey)
+  const activeKey = pickSurvivingActiveKey(stage, surviving, fallbackActiveKey)
   const previewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
   return makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey !== stage.activeKey ? activeKey : undefined), previewKey)
 }
@@ -376,22 +368,15 @@ export function replaceRightStageTab(
   const nextKey = rightStageFrameKey(normalized)
   const fromIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === fromKey)
   if (fromIdx === -1) return openRightStageTab(stage, normalized, opts)
-  if (fromKey === nextKey) {
-    const nextPreview = stage.previewKey === fromKey && opts?.mode === 'pinned' ? undefined : stage.previewKey
-    const nextTabs = stage.tabs.slice()
-    nextTabs[fromIdx] = normalized
-    const next = makeState(nextTabs, nextKey, touchMru(stage.mru, nextTabs, nextKey), nextPreview)
-    return isSameRightStageState(stage, next) ? stage : next
+  const preview = stage.previewKey === fromKey && opts?.mode !== 'pinned'
+  if (nextKey !== fromKey && stage.tabs.some((tab) => rightStageFrameKey(tab) === nextKey)) {
+    return openRightStageTab(closeRightStageTab(stage, fromKey), normalized, { mode: preview ? 'preview' : 'pinned' })
   }
-  const existingNextIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === nextKey)
-  if (existingNextIdx === -1) {
-    const nextTabs = stage.tabs.slice()
-    nextTabs[fromIdx] = normalized
-    const nextPreview = stage.previewKey === fromKey ? (opts?.mode === 'pinned' ? undefined : nextKey) : stage.previewKey
-    return makeState(nextTabs, nextKey, touchMru(stage.mru, nextTabs, nextKey), nextPreview)
-  }
-  const effectiveMode: RightStageTabMode = opts?.mode === 'pinned' || stage.previewKey !== fromKey ? 'pinned' : 'preview'
-  return openRightStageTab(closeRightStageTab(stage, fromKey), normalized, { mode: effectiveMode })
+  const tabs = stage.tabs.slice()
+  tabs[fromIdx] = normalized
+  const previewKey = stage.previewKey !== fromKey ? stage.previewKey : preview ? nextKey : undefined
+  const next = makeState(tabs, nextKey, touchMru(stage.mru, tabs, nextKey), previewKey)
+  return fromKey === nextKey && isSameRightStageState(stage, next) ? stage : next
 }
 
 export function replaceActiveRightWorkbenchTab(stage: RightStageState, tab: string): RightStageState {
@@ -424,7 +409,7 @@ export function replaceRightFrameParams(
     existing.kind === 'screen' && annotated.kind === 'screen' && screens === undefined && existing.rightStageKey !== undefined
       ? { ...annotated, rightStageKey: existing.rightStageKey }
       : annotated
-  if (isSameRightStageFrame(existing, normalized) && rightStageFrameKey(existing) === rightStageFrameKey(normalized)) return stage
+  if (isSameRightStageFrame(existing, normalized)) return stage
   const nextTabs = stage.tabs.slice()
   nextTabs[idx] = normalized
   const nextKey = rightStageFrameKey(normalized)

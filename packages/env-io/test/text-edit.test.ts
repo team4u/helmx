@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { applyTextEdits, extractEditOperations, prepareEditArguments, type TextEditError } from '../src/text-edit.js'
+import { applyTextEdits, extractEditOperations, prepareEditArguments, type TextEditError, type TextEditOperation } from '../src/text-edit.js'
 
 const LINE_OPS = { allowLineOperations: true } as const
 const REV = 'a'.repeat(64)
@@ -146,6 +146,12 @@ describe('text-edit: BOM, mixed EOLs, and snapshot-based batching', () => {
 })
 
 describe('text-edit: exact-only writes (normalization is diagnostic only)', () => {
+  function closestMiss(source: string, oldText: string) {
+    const { error } = expectErr(applyTextEdits(source, [{ oldText, newText: 'x' }]), 'not_found')
+    assert.ok(error.closestMatch, error.message)
+    return error.closestMatch
+  }
+
   it('never writes through normalized matches: smart quotes, trailing whitespace and look-alikes are rejected with retryable real text', () => {
     const raw = 'const a = “hi”  \nconst b = 1\nconst c = 2  \n'
     const miss = expectErr(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'const a = "bye"' }], { displayPath: 'notes/a.md' }), 'not_found')
@@ -166,7 +172,7 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
     assert.deepEqual([trailing.line, trailing.endLine, trailing.fileText], [1, 2, 'line1  \nline2   '])
     assert.deepEqual(trailing.hints.map((h) => [h.kind, h.line]), [['trailing_whitespace', 1], ['trailing_whitespace', 2]])
     assert.ok(trailing.hints[0]!.message.includes('2 spaces that oldText lacks'))
-    const extraNeedleWs = expectErr(applyTextEdits('line1\nline2\n', [{ oldText: 'line1  \nline2', newText: 'x' }]), 'not_found').error.closestMatch!
+    const extraNeedleWs = closestMiss('line1\nline2\n', 'line1  \nline2')
     assert.equal(extraNeedleWs.hints[0]!.kind, 'trailing_whitespace')
     assert.ok(extraNeedleWs.hints[0]!.message.includes('oldText ends with 2 spaces that the file line lacks'))
 
@@ -212,22 +218,22 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
     assert.ok(!zeroWidth.error.message.includes(secret))
     // Without a secret in range the proposed real text is directly retryable.
     const plain = `header\nconst key = "k"\nconst\u200Bval = 42\nprice\u00A0=\u00A01\nrange: 1\u20132\nwidth: \uFF01\n`
-    const plainCm = expectErr(applyTextEdits(plain, [{ oldText: 'const key = "k"\nconstval = 42', newText: 'x' }]), 'not_found').error.closestMatch!
+    const plainCm = closestMiss(plain, 'const key = "k"\nconstval = 42')
     const retry = expectOk(applyTextEdits(plain, [{ oldText: plainCm.fileText!, newText: 'x' }]))
     assert.ok(retry.updatedContent.startsWith('header\nx\n'))
 
-    const nbsp = expectErr(applyTextEdits(plain, [{ oldText: 'price = 1', newText: 'x' }]), 'not_found').error.closestMatch!
+    const nbsp = closestMiss(plain, 'price = 1')
     assert.equal(nbsp.hints[0]!.kind, 'unicode_space')
     assert.ok(nbsp.hints[0]!.message.includes('U+00A0 NO-BREAK SPACE vs \" \" at col 6'), nbsp.hints[0]!.message)
-    assert.equal(expectErr(applyTextEdits(plain, [{ oldText: 'range: 1-2', newText: 'x' }]), 'not_found').error.closestMatch!.hints[0]!.kind, 'dash')
-    assert.equal(expectErr(applyTextEdits(plain, [{ oldText: 'width: !', newText: 'x' }]), 'not_found').error.closestMatch!.hints[0]!.kind, 'fullwidth')
-    const ligature = expectErr(applyTextEdits('ﬁle ㎡\n', [{ oldText: 'file m2', newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(closestMiss(plain, 'range: 1-2').hints[0]!.kind, 'dash')
+    assert.equal(closestMiss(plain, 'width: !').hints[0]!.kind, 'fullwidth')
+    const ligature = closestMiss('ﬁle ㎡\n', 'file m2')
     assert.equal(ligature.hints[0]!.kind, 'nfkc')
   })
 
   it('reports indentation differences, caps hints at three, and stays quiet about noise', () => {
     const raw = 'a\n\tif (x) {\n\t\treturn 1\n\t}\nb\n'
-    const indent = expectErr(applyTextEdits(raw, [{ oldText: '  if (x) {\n    return 1\n  }', newText: 'x' }]), 'not_found').error.closestMatch!
+    const indent = closestMiss(raw, '  if (x) {\n    return 1\n  }')
     assert.equal(indent.normalizedMatch, false)
     assert.deepEqual(indent.hints.map((h) => h.kind), ['indentation', 'indentation', 'indentation'])
     assert.equal(indent.hints.length, 3)
@@ -236,7 +242,7 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
 
     // More than three differing lines are summarized, not enumerated.
     const many = Array.from({ length: 6 }, (_, i) => `line ${i + 1}  `).join('\n')
-    const capped = expectErr(applyTextEdits(`${many}\n`, [{ oldText: many.replace(/  $/gm, ''), newText: 'x' }]), 'not_found').error.closestMatch!
+    const capped = closestMiss(`${many}\n`, many.replace(/  $/gm, ''))
     assert.equal(capped.hints.length, 3)
     assert.equal(capped.endLine, 6)
   })
@@ -262,12 +268,11 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
   })
 
   it('locates a fragment inside its file line, retains terminal newlines, and diagnoses large files', () => {
-    const miss = (source: string, oldText: string) => expectErr(applyTextEdits(source, [{ oldText, newText: 'x' }]), 'not_found').error.closestMatch!
-    const quote = miss('const name = “hi”\n', '"hi"')
+    const quote = closestMiss('const name = “hi”\n', '"hi"')
     assert.equal(quote.column, 14)
-    const ending = miss('a\nb\nc\n', 'a\nb  \n')
+    const ending = closestMiss('a\nb\nc\n', 'a\nb  \n')
     assert.deepEqual([ending.line, ending.endLine, ending.fileText], [2, 2, 'a\nb\n'])
-    assert.equal(miss('keep\n'.repeat(5010) + 'const num = 213\n', 'const num = 211').line, 5011)
+    assert.equal(closestMiss('keep\n'.repeat(5010) + 'const num = 213\n', 'const num = 211').line, 5011)
   })
 
   it('redacts the entire snapshot before deriving any hint or excerpt, including multi-line differences', () => {
@@ -288,7 +293,7 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
     assert.ok(cm.fileText!.endsWith('... (+20 more lines)'))
     assert.ok(!cm.fileText!.includes(secret) && cm.fileText!.includes('[REDACTED]'))
     const longCore = `x ${'y'.repeat(2_000)}`
-    const cmLong = expectErr(applyTextEdits(`${longCore}  \nnext\n`, [{ oldText: `${longCore}\nnext`, newText: 'x' }]), 'not_found').error.closestMatch!
+    const cmLong = closestMiss(`${longCore}  \nnext\n`, `${longCore}\nnext`)
     assert.equal(cmLong.normalizedMatch, true)
     assert.ok(cmLong.fileText!.endsWith('...') && cmLong.fileText!.length <= 1_024 + 3)
     assert.deepEqual(cmLong.hints.map((h) => h.kind), ['trailing_whitespace'])
@@ -359,43 +364,47 @@ describe('text-edit: replaceAll identifier guard & structured diagnostics', () =
   })
 })
 
+function editLine(source: string, operation: TextEditOperation) {
+  return expectOk(applyTextEdits(source, [operation], LINE_OPS))
+}
+
 describe('text-edit: {start, end, newText} whole-line replacement', () => {
   it('replaces whole lines ("" deletes), keeps mid-file blocks terminated and preserves the file\'s EOF newline state; an empty file is one empty line', () => {
     const src = 'l1\nl2\nl3\nl4\n'
-    const mid = expectOk(applyTextEdits(src, [{ start: 2, end: 3, newText: 'L2\nL2b\nL3' }], LINE_OPS))
+    const mid = editLine(src, { start: 2, end: 3, newText: 'L2\nL2b\nL3' })
     assert.equal(mid.updatedContent, 'l1\nL2\nL2b\nL3\nl4\n')
     assert.equal(mid.lfUpdated, 'l1\nL2\nL2b\nL3\nl4\n')
     assert.equal(mid.totalReplacements, 1)
     assert.deepEqual(mid.appliedSpans, [{ matchOffset: 3, replacedLength: 6, insertedLength: 10 }])
-    const del = expectOk(applyTextEdits(src, [{ start: 2, end: 3, newText: '' }], LINE_OPS))
+    const del = editLine(src, { start: 2, end: 3, newText: '' })
     assert.equal(del.updatedContent, 'l1\nl4\n')
     assert.deepEqual(del.appliedSpans, [{ matchOffset: 3, replacedLength: 6, insertedLength: 0 }])
 
     // EOF with a final newline: an unterminated block still ends with a newline; an explicit one is honored.
-    assert.equal(expectOk(applyTextEdits(src, [{ start: 3, end: 4, newText: 'L3' }], LINE_OPS)).updatedContent, 'l1\nl2\nL3\n')
-    assert.equal(expectOk(applyTextEdits(src, [{ start: 4, end: 4, newText: 'L4\n' }], LINE_OPS)).updatedContent, 'l1\nl2\nl3\nL4\n')
+    assert.equal(editLine(src, { start: 3, end: 4, newText: 'L3' }).updatedContent, 'l1\nl2\nL3\n')
+    assert.equal(editLine(src, { start: 4, end: 4, newText: 'L4\n' }).updatedContent, 'l1\nl2\nl3\nL4\n')
     // EOF without a final newline: preserved unless the text terminates explicitly; mid-file stays terminated.
     const noEol = 'l1\nl2\nl3'
-    assert.equal(expectOk(applyTextEdits(noEol, [{ start: 3, end: 3, newText: 'L3' }], LINE_OPS)).updatedContent, 'l1\nl2\nL3')
-    assert.equal(expectOk(applyTextEdits(noEol, [{ start: 3, end: 3, newText: 'L3\n' }], LINE_OPS)).updatedContent, 'l1\nl2\nL3\n')
-    assert.equal(expectOk(applyTextEdits(noEol, [{ start: 2, end: 2, newText: 'L2' }], LINE_OPS)).updatedContent, 'l1\nL2\nl3')
+    assert.equal(editLine(noEol, { start: 3, end: 3, newText: 'L3' }).updatedContent, 'l1\nl2\nL3')
+    assert.equal(editLine(noEol, { start: 3, end: 3, newText: 'L3\n' }).updatedContent, 'l1\nl2\nL3\n')
+    assert.equal(editLine(noEol, { start: 2, end: 2, newText: 'L2' }).updatedContent, 'l1\nL2\nl3')
 
     // Deleting the last line / every line, replacing the whole file, and noop detection.
-    assert.equal(expectOk(applyTextEdits(src, [{ start: 4, end: 4, newText: '' }], LINE_OPS)).updatedContent, 'l1\nl2\nl3\n')
-    const all = expectOk(applyTextEdits(src, [{ start: 1, end: 4, newText: '' }], LINE_OPS))
+    assert.equal(editLine(src, { start: 4, end: 4, newText: '' }).updatedContent, 'l1\nl2\nl3\n')
+    const all = editLine(src, { start: 1, end: 4, newText: '' })
     assert.equal(all.updatedContent, ''); assert.equal(all.changed, true)
-    assert.equal(expectOk(applyTextEdits(src, [{ start: 1, end: 4, newText: 'only\n' }], LINE_OPS)).updatedContent, 'only\n')
-    const noop = expectOk(applyTextEdits(src, [{ start: 2, end: 3, newText: 'l2\nl3\n' }], LINE_OPS))
+    assert.equal(editLine(src, { start: 1, end: 4, newText: 'only\n' }).updatedContent, 'only\n')
+    const noop = editLine(src, { start: 2, end: 3, newText: 'l2\nl3\n' })
     assert.equal(noop.changed, false); assert.equal(noop.updatedContent, src)
 
     // Empty file = one empty (unterminated) line; a lone newline = one empty terminated line; trailing blank lines are real lines.
-    assert.equal(expectOk(applyTextEdits('', [{ start: 1, end: 1, newText: 'x' }], LINE_OPS)).updatedContent, 'x')
-    assert.equal(expectOk(applyTextEdits('', [{ start: 1, end: 1, newText: 'x\n' }], LINE_OPS)).updatedContent, 'x\n')
-    const emptyDel = expectOk(applyTextEdits('', [{ start: 1, end: 1, newText: '' }], LINE_OPS))
+    assert.equal(editLine('', { start: 1, end: 1, newText: 'x' }).updatedContent, 'x')
+    assert.equal(editLine('', { start: 1, end: 1, newText: 'x\n' }).updatedContent, 'x\n')
+    const emptyDel = editLine('', { start: 1, end: 1, newText: '' })
     assert.equal(emptyDel.changed, false); assert.deepEqual(emptyDel.appliedSpans, [{ matchOffset: 0, replacedLength: 0, insertedLength: 0 }])
-    assert.equal(expectOk(applyTextEdits('\n', [{ start: 1, end: 1, newText: 'x' }], LINE_OPS)).updatedContent, 'x\n')
-    assert.equal(expectOk(applyTextEdits('a\n\n\n', [{ start: 2, end: 3, newText: 'b' }], LINE_OPS)).updatedContent, 'a\nb\n')
-    assert.equal(expectOk(applyTextEdits('a\n\n\n', [{ start: 3, end: 3, newText: '' }], LINE_OPS)).updatedContent, 'a\n\n')
+    assert.equal(editLine('\n', { start: 1, end: 1, newText: 'x' }).updatedContent, 'x\n')
+    assert.equal(editLine('a\n\n\n', { start: 2, end: 3, newText: 'b' }).updatedContent, 'a\nb\n')
+    assert.equal(editLine('a\n\n\n', { start: 3, end: 3, newText: '' }).updatedContent, 'a\n\n')
 
     // Out of range is rejected with the file's real line count.
     const oob = expectErr(applyTextEdits(src, [{ start: 2, end: 5, newText: 'x' }, { oldText: 'a', newText: 'b' }], { ...LINE_OPS, displayPath: 'f.ts' }), 'invalid_args')
@@ -415,7 +424,7 @@ describe('text-edit: {start, end, newText} whole-line replacement', () => {
         [{ start: 2, end: 2, newText: 'B' }, `first\nB\nlast${tail}`],
         [{ start: 2, end: 3, newText: '' }, 'first\n'],
       ] as const) {
-        const result = expectOk(applyTextEdits(raw, [op], LINE_OPS))
+        const result = editLine(raw, op)
         assert.equal(result.updatedContent.replace(/\r\n?/g, '\n'), expected)
         assert.equal(result.lfUpdated, expected)
       }
@@ -423,16 +432,16 @@ describe('text-edit: {start, end, newText} whole-line replacement', () => {
   })
 
   it('preserves UTF-8 BOM and per-line mixed CRLF/LF/CR separators (replaced lines\' endings are reused in order; inserted lines take the neighbouring ending)', () => {
-    const mixed = expectOk(applyTextEdits('\uFEFFa\r\nb\nc\rd\r\n', [{ start: 2, end: 3, newText: 'B1\nB2\nB3' }], LINE_OPS))
+    const mixed = editLine('\uFEFFa\r\nb\nc\rd\r\n', { start: 2, end: 3, newText: 'B1\nB2\nB3' })
     assert.equal(mixed.updatedContent, '\uFEFFa\r\nB1\nB2\rB3\rd\r\n')
     const crlf = 'a\r\nb\r\nc\r\n'
-    assert.equal(expectOk(applyTextEdits(crlf, [{ start: 1, end: 2, newText: 'X\n\nY' }], LINE_OPS)).updatedContent, 'X\r\n\r\nY\r\nc\r\n')
-    assert.equal(expectOk(applyTextEdits(crlf, [{ start: 3, end: 3, newText: '' }], LINE_OPS)).updatedContent, 'a\r\nb\r\n')
-    assert.equal(expectOk(applyTextEdits('a\rb\r', [{ before: 2, text: 'x' }], LINE_OPS)).updatedContent, 'a\rx\rb\r')
-    assert.equal(expectOk(applyTextEdits('a\r\nb\n', [{ after: 2, text: 'x' }], LINE_OPS)).updatedContent, 'a\r\nb\nx\n')
-    assert.equal(expectOk(applyTextEdits('a\r\nb', [{ after: 2, text: 'x\ny' }], LINE_OPS)).updatedContent, 'a\r\nb\r\nx\r\ny')
-    assert.equal(expectOk(applyTextEdits('\uFEFF', [{ after: 1, text: 'x' }], LINE_OPS)).updatedContent, '\uFEFF\nx')
-    const noop = expectOk(applyTextEdits('\uFEFFa\r\n', [{ start: 1, end: 1, newText: 'a\n' }], LINE_OPS))
+    assert.equal(editLine(crlf, { start: 1, end: 2, newText: 'X\n\nY' }).updatedContent, 'X\r\n\r\nY\r\nc\r\n')
+    assert.equal(editLine(crlf, { start: 3, end: 3, newText: '' }).updatedContent, 'a\r\nb\r\n')
+    assert.equal(editLine('a\rb\r', { before: 2, text: 'x' }).updatedContent, 'a\rx\rb\r')
+    assert.equal(editLine('a\r\nb\n', { after: 2, text: 'x' }).updatedContent, 'a\r\nb\nx\n')
+    assert.equal(editLine('a\r\nb', { after: 2, text: 'x\ny' }).updatedContent, 'a\r\nb\r\nx\r\ny')
+    assert.equal(editLine('\uFEFF', { after: 1, text: 'x' }).updatedContent, '\uFEFF\nx')
+    const noop = editLine('\uFEFFa\r\n', { start: 1, end: 1, newText: 'a\n' })
     assert.equal(noop.changed, false); assert.equal(noop.updatedContent, '\uFEFFa\r\n')
   })
 })
@@ -440,28 +449,28 @@ describe('text-edit: {start, end, newText} whole-line replacement', () => {
 describe('text-edit: {before, text} / {after, text} directed insertion', () => {
   it('inserts whole-line blocks before / after a line, including EOF with and without a final newline, multi-line text and empty files', () => {
     const src = 'l1\nl2\nl3\n'
-    const before = expectOk(applyTextEdits(src, [{ before: 2, text: 'x' }], LINE_OPS))
+    const before = editLine(src, { before: 2, text: 'x' })
     assert.equal(before.updatedContent, 'l1\nx\nl2\nl3\n')
     assert.deepEqual(before.appliedSpans, [{ matchOffset: 3, replacedLength: 0, insertedLength: 2 }])
     assert.equal(before.changed, true)
-    assert.equal(expectOk(applyTextEdits(src, [{ after: 2, text: 'x\ny\n' }], LINE_OPS)).updatedContent, 'l1\nl2\nx\ny\nl3\n')
-    assert.equal(expectOk(applyTextEdits(src, [{ before: 1, text: 'hdr\n' }], LINE_OPS)).updatedContent, 'hdr\nl1\nl2\nl3\n')
-    assert.equal(expectOk(applyTextEdits(src, [{ after: 3, text: 'tail' }], LINE_OPS)).updatedContent, 'l1\nl2\nl3\ntail\n')
-    assert.equal(expectOk(applyTextEdits(src, [{ after: 3, text: '\n' }], LINE_OPS)).updatedContent, 'l1\nl2\nl3\n\n')
+    assert.equal(editLine(src, { after: 2, text: 'x\ny\n' }).updatedContent, 'l1\nl2\nx\ny\nl3\n')
+    assert.equal(editLine(src, { before: 1, text: 'hdr\n' }).updatedContent, 'hdr\nl1\nl2\nl3\n')
+    assert.equal(editLine(src, { after: 3, text: 'tail' }).updatedContent, 'l1\nl2\nl3\ntail\n')
+    assert.equal(editLine(src, { after: 3, text: '\n' }).updatedContent, 'l1\nl2\nl3\n\n')
 
     // EOF without a final newline: the last line is closed before the block; the block itself follows its own text.
     const noEol = 'l1\nl2\nl3'
-    const eofA = expectOk(applyTextEdits(noEol, [{ after: 3, text: 'l4' }], LINE_OPS))
+    const eofA = editLine(noEol, { after: 3, text: 'l4' })
     assert.equal(eofA.updatedContent, 'l1\nl2\nl3\nl4')
     assert.deepEqual(eofA.appliedSpans, [{ matchOffset: 8, replacedLength: 0, insertedLength: 3 }])
-    assert.equal(expectOk(applyTextEdits(noEol, [{ after: 3, text: 'l4\n' }], LINE_OPS)).updatedContent, 'l1\nl2\nl3\nl4\n')
-    assert.equal(expectOk(applyTextEdits(noEol, [{ after: 2, text: 'x' }], LINE_OPS)).updatedContent, 'l1\nl2\nx\nl3')
+    assert.equal(editLine(noEol, { after: 3, text: 'l4\n' }).updatedContent, 'l1\nl2\nl3\nl4\n')
+    assert.equal(editLine(noEol, { after: 2, text: 'x' }).updatedContent, 'l1\nl2\nx\nl3')
 
     // Empty file = one empty line: `before` keeps that line after the block, `after` closes it first.
-    assert.equal(expectOk(applyTextEdits('', [{ before: 1, text: 'x' }], LINE_OPS)).updatedContent, 'x\n')
-    assert.equal(expectOk(applyTextEdits('', [{ after: 1, text: 'x' }], LINE_OPS)).updatedContent, '\nx')
-    assert.equal(expectOk(applyTextEdits('\n', [{ after: 1, text: 'x' }], LINE_OPS)).updatedContent, '\nx\n')
-    assert.equal(expectOk(applyTextEdits('a\n\n\n', [{ after: 2, text: 'b' }], LINE_OPS)).updatedContent, 'a\n\nb\n\n')
+    assert.equal(editLine('', { before: 1, text: 'x' }).updatedContent, 'x\n')
+    assert.equal(editLine('', { after: 1, text: 'x' }).updatedContent, '\nx')
+    assert.equal(editLine('\n', { after: 1, text: 'x' }).updatedContent, '\nx\n')
+    assert.equal(editLine('a\n\n\n', { after: 2, text: 'b' }).updatedContent, 'a\n\nb\n\n')
 
     const oob = expectErr(applyTextEdits(src, [{ after: 4, text: 'x' }], { ...LINE_OPS, displayPath: 'f.ts' }), 'invalid_args')
     assert.equal(oob.error.message, 'invalid_edit_args: edit: after 4 is beyond the end of f.ts (3 lines); use 1-3')
@@ -545,14 +554,16 @@ describe('text-edit: line and text operations planned against one snapshot', () 
   })
 
   it('rejects real overlaps, shared line ranges and insertions at the same point; nothing is applied', () => {
-    const ov1 = expectErr(applyTextEdits(src, [{ start: 2, end: 3, newText: 'X' }, { oldText: 'c', newText: 'C' }], opts), 'overlap')
-    assert.deepEqual([ov1.error.editIndex, ov1.error.conflictingEditIndex], [0, 1])
-    assert.ok(ov1.error.message.includes('edits[0] and edits[1] overlap in f.ts'))
-    const ov2 = expectErr(applyTextEdits(src, [{ start: 1, end: 3, newText: 'X' }, { start: 3, end: 4, newText: 'Y' }], opts), 'overlap')
-    assert.equal(ov2.error.conflictingEditIndex, 1)
-    // An insertion strictly inside a multi-line replaced range conflicts; one at the range's start boundary does not (see `adj` above).
-    const ov3 = expectErr(applyTextEdits(src, [{ start: 2, end: 3, oldText: 'b\nc', newText: 'X' }, { before: 3, text: 'i' }], opts), 'overlap')
-    assert.deepEqual([ov3.error.editIndex, ov3.error.conflictingEditIndex], [0, 1])
+    // Insertions strictly inside the range conflict. The adjacent boundary case above is allowed.
+    for (const ops of [
+      [{ start: 2, end: 3, newText: 'X' }, { oldText: 'c', newText: 'C' }],
+      [{ start: 1, end: 3, newText: 'X' }, { start: 3, end: 4, newText: 'Y' }],
+      [{ start: 2, end: 3, oldText: 'b\nc', newText: 'X' }, { before: 3, text: 'i' }],
+    ] as const) {
+      const { error } = expectErr(applyTextEdits(src, ops, opts), 'overlap')
+      assert.deepEqual([error.editIndex, error.conflictingEditIndex], [0, 1])
+      assert.ok(error.message.includes('edits[0] and edits[1] overlap in f.ts'), error.message)
+    }
     const same = expectErr(applyTextEdits(src, [{ before: 3, text: 'x' }, { after: 2, text: 'y' }], opts), 'overlap')
     assert.ok(same.error.message.includes('edits[0] and edits[1] insert at the same position in f.ts (merge into a single edit)'))
   })

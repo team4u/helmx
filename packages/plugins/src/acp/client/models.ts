@@ -14,6 +14,9 @@ import type {
   AcpProbeSnapshot,
 } from '../contracts.js'
 
+import { ACP_AGENT_ID_PATTERN as AGENT_ID_REGEX, extractInlineModelEffort, readModels, readProbeSnapshot } from '../model-options.js'
+export { AGENT_ID_REGEX }
+export { isLockedInlineEffortModel as isLockedInlineModelOption } from '../model-options.js'
 export type { AcpAgentConfig, AcpApprovalMode, AcpModelOption, AcpProbeSnapshot }
 export type AcpStatusCounts = AcpAgentStatusCounts
 export type AcpProbeResultDto = AcpProbeResult
@@ -146,69 +149,13 @@ const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : u
 const asTrim = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 const asNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
-export const AGENT_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,31}$/
-const INLINE_MODEL_EFFORT_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i
-
 export const isAbsolutePathInput = (value: string): boolean =>
   value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value)
 
 export const parseArgsText = (text: string): string[] => text.split(/\s+/).map((s) => s.trim()).filter(Boolean)
 
-export function hasInlineModelEffort(modelId: string): boolean {
-  const match = INLINE_MODEL_EFFORT_RE.exec(modelId.trim())
-  return Boolean(match?.[1]?.trim())
-}
-
-export function isLockedInlineModelOption(model: Pick<AcpModelOption, 'id' | 'effortModelIds'>): boolean {
-  if (!hasInlineModelEffort(model.id)) return false
-  return !model.effortModelIds || !Object.entries(model.effortModelIds).some(([k, v]) => k.trim() !== '' && typeof v === 'string' && v.trim() !== '')
-}
-
-export function parseModelOptions(raw: unknown): AcpModelOption[] {
-  if (!Array.isArray(raw)) return []
-  const seen = new Set<string>()
-  const out: AcpModelOption[] = []
-  for (const item of raw) {
-    if (!isRecord(item)) continue
-    const id = asTrim(item['id'])
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-
-    let effortModelIds: Record<string, string> | undefined
-    if (isRecord(item['effortModelIds'])) {
-      const map: Record<string, string> = {}
-      for (const [k, v] of Object.entries(item['effortModelIds'])) {
-        const key = k.trim().toLowerCase()
-        const val = typeof v === 'string' ? v.trim() : ''
-        if (key && val) map[key] = val
-      }
-      if (Object.keys(map).length > 0) effortModelIds = map
-    }
-
-    const lockedInline = hasInlineModelEffort(id) && !effortModelIds
-    const thinkingOptionId = !lockedInline ? asTrim(item['thinkingOptionId']) : undefined
-    const supportedThinkingValues =
-      !lockedInline && Array.isArray(item['supportedThinkingValues'])
-        ? [...new Set(item['supportedThinkingValues'].filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean))]
-        : undefined
-    const normDefault = !lockedInline ? asTrim(item['defaultEffort'])?.toLowerCase() : undefined
-    const validEfforts = supportedThinkingValues?.length ? supportedThinkingValues : effortModelIds ? Object.keys(effortModelIds) : undefined
-    const defaultEffort = normDefault && validEfforts?.some((v) => v.toLowerCase() === normDefault) ? normDefault : undefined
-    const contextWindow = asNum(item['contextWindow'])
-    const displayName = asTrim(item['displayName'])
-
-    out.push({
-      id,
-      ...(displayName ? { displayName } : {}),
-      ...(thinkingOptionId ? { thinkingOptionId } : {}),
-      ...(supportedThinkingValues?.length ? { supportedThinkingValues } : {}),
-      ...(effortModelIds ? { effortModelIds } : {}),
-      ...(defaultEffort ? { defaultEffort } : {}),
-      ...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
-    })
-  }
-  return out
-}
+export const hasInlineModelEffort = (modelId: string): boolean => extractInlineModelEffort(modelId) !== undefined
+export const parseModelOptions = (raw: unknown): AcpModelOption[] => readModels(raw, 'client')
 
 export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
   if (!isRecord(raw) || !Array.isArray(raw['agents'])) return []
@@ -223,22 +170,7 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
     if (isRecord(item['env'])) {
       for (const [k, v] of Object.entries(item['env'])) if (typeof v === 'string') env[k] = v
     }
-    const lp = isRecord(item['lastProbe']) ? item['lastProbe'] : undefined
-    const lastProbe: AcpProbeSnapshot | undefined =
-      lp && typeof lp['at'] === 'number' && typeof lp['nodeId'] === 'string' && typeof lp['ok'] === 'boolean'
-        ? {
-            at: lp['at'],
-            nodeId: lp['nodeId'],
-            ok: lp['ok'],
-            ...(asStr(lp['agentVersion']) ? { agentVersion: asStr(lp['agentVersion']) } : {}),
-            ...(typeof lp['resumable'] === 'boolean' ? { resumable: lp['resumable'] } : {}),
-            ...(typeof lp['loadable'] === 'boolean' ? { loadable: lp['loadable'] } : {}),
-            ...(typeof lp['supportsImages'] === 'boolean' ? { supportsImages: lp['supportsImages'] } : {}),
-            ...(typeof lp['supportsMcpHttp'] === 'boolean' ? { supportsMcpHttp: lp['supportsMcpHttp'] } : {}),
-            availableModels: parseModelOptions(lp['availableModels']),
-            ...(asStr(lp['error']) ? { error: asStr(lp['error']) } : {}),
-          }
-        : undefined
+    const lastProbe = readProbeSnapshot(item['lastProbe'], 'client')
 
     out.push({
       id,

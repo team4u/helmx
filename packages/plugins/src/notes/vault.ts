@@ -10,6 +10,8 @@ import {
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
   type CreateNoteInput,
+  type DeleteFolderResult,
+  type RenameFolderResult,
   type NoteDeleteResult,
   type NoteReadResult,
   type NoteRenameResult,
@@ -21,7 +23,6 @@ import {
 } from './contracts.js'
 import {
   deriveFilenameTitle,
-  parseNoteMarkdown,
   sanitizeNoteFilenameTitle,
   validateNoteFilenameTitle,
 } from './note-markdown.js'
@@ -30,17 +31,14 @@ import {
   rewriteRelativeNoteLinksByMap,
 } from './markdown-links.js'
 
+import { splitNoteLines } from './text-primitives.js'
+export { splitNoteLines }
+
 const MAX_REL_PATH_LENGTH = 512
 const FS_CONCURRENT_READS = 8
 const IGNORED_DIR_LOWER_SET = new Set(['assets', ...[...NOTES_IGNORED_DIR_NAMES].map((n) => n.toLowerCase())])
 
-export interface NoteDocSnapshot {
-  path: string
-  content: string
-  sha256: string
-  modifiedAt: number
-  size: number
-}
+export interface NoteDocSnapshot extends RawNoteSaveResult {}
 
 export interface VaultAssetReferenceScanResult {
   referencesByAsset: Map<string, string[]>
@@ -58,22 +56,11 @@ export type RawNoteRenameResult = Omit<NoteRenameResult, 'vault' | 'nodeId' | 't
   updatedNotes: NoteDocSnapshot[]
   renamedNote?: NoteDocSnapshot
 }
-export interface RawFolderRenameResult {
-  oldPath: string
-  path: string
-  movedNotes: Array<{ oldPath: string; path: string }>
-  updatedLinks: string[]
+export interface RawFolderRenameResult extends Omit<RenameFolderResult, 'vault' | 'nodeId'> {
   movedNoteDocs: NoteDocSnapshot[]
   updatedNotes: NoteDocSnapshot[]
 }
-export interface RawFolderDeleteResult {
-  path: string
-  deleted: true
-  deletedNotes: string[]
-  deletedOtherFiles: number
-  deletedAssets: string[]
-  retainedAssets: NoteRetainedAsset[]
-}
+export interface RawFolderDeleteResult extends Omit<DeleteFolderResult, 'vault' | 'nodeId'> {}
 export interface DeleteVaultFolderOptions { recursive?: boolean; deleteOrphanAssets?: boolean }
 export interface DeleteVaultNoteOptions { deleteOrphanAssets?: boolean; excludeAssets?: ReadonlyArray<string> }
 export interface DeleteVaultNoteWithFsDeps {
@@ -329,12 +316,16 @@ export async function scanVaultAssetReferencesWithFs(
   }
 }
 
-export function splitNoteLines(text: string): string[] {
-  if (!text) return []
-  const normalized = text.replace(/\r\n?/g, '\n')
-  const lines = normalized.split('\n')
-  if (normalized.endsWith('\n')) lines.pop()
-  return lines
+function notePage(raw: string, offset?: number, limit?: number) {
+  const lines = splitNoteLines(raw)
+  const totalLines = lines.length
+  const start = (offset ?? 1) - 1
+  const end = limit === undefined ? totalLines : Math.min(totalLines, start + limit)
+  const content = offset === undefined && limit === undefined ? raw : lines.slice(start, end).join('\n')
+  return {
+    content, totalLines, startLine: start < totalLines ? start + 1 : 0,
+    endLine: start < totalLines ? end : 0, hasMore: end < totalLines,
+  }
 }
 
 function validatePositiveIntParam(name: 'offset' | 'limit', value: unknown): number | undefined {
@@ -362,7 +353,7 @@ export async function readVaultNoteWithFs(
     mapScopedFsNoteError(err, relPath)
   })
   const meta = {
-    path: relPath, title: parseNoteMarkdown(read.content, relPath).title,
+    path: relPath, title: deriveFilenameTitle(relPath),
     modifiedAt: Math.round(read.mtimeMs), size: read.size, sha256: read.sha256,
   }
   if (options.editable) {
@@ -377,29 +368,7 @@ export async function readVaultNoteWithFs(
       ...(page.truncation !== undefined ? { truncation: page.truncation } : {}),
     }
   }
-  const lines = splitNoteLines(read.content)
-  const totalLines = lines.length
-
-  let content = read.content
-  let startLine = totalLines === 0 ? 0 : 1
-  let endLine = totalLines
-  let hasMore = false
-  if (offset !== undefined || limit !== undefined) {
-    const effOffset = offset ?? 1
-    if (totalLines === 0 || effOffset > totalLines) {
-      content = ''; startLine = 0; endLine = 0
-    } else {
-      const startIdx = effOffset - 1
-      const endIdx = limit !== undefined ? Math.min(totalLines, startIdx + limit) : totalLines
-      content = lines.slice(startIdx, endIdx).join('\n')
-      startLine = effOffset
-      endLine = endIdx
-      hasMore = endLine < totalLines && endLine > 0
-    }
-  }
-  return {
-    ...meta, content, totalLines, startLine, endLine, hasMore,
-  }
+  return { ...meta, ...notePage(read.content, offset, limit) }
 }
 
 export async function saveVaultNoteWithFs(
@@ -440,15 +409,8 @@ export async function writeUniqueMarkdownNoteWithFs(
       const written = await fs.createExclusive(relPath, safeContent, {
         maxBytes: NOTES_MAX_FILE_BYTES, mkdirParents: true, signal: deps.signal,
       })
-      const totalLines = splitNoteLines(safeContent).length
       return {
-        path: relPath,
-        title: parseNoteMarkdown(safeContent, relPath).title,
-        content: safeContent,
-        totalLines,
-        startLine: totalLines === 0 ? 0 : 1,
-        endLine: totalLines,
-        hasMore: false,
+        path: relPath, title: deriveFilenameTitle(relPath), ...notePage(safeContent),
         modifiedAt: Math.round(written.mtimeMs),
         size: written.size,
         sha256: written.sha256,
@@ -483,89 +445,58 @@ export async function createVaultNoteWithFs(
 }
 
 // Unified rename link-rewrite helpers shared by note rename and folder rename
-async function readAndRewriteMovedNote(
-  fs: ScopedNodeFs,
-  vaultId: string,
-  oldPath: string,
-  newPath: string,
-  movedPathMap: ReadonlyMap<string, string>,
-  deps: { redact: (text: string) => string; signal?: AbortSignal; forceRewrite?: boolean },
-): Promise<{ doc: NoteDocSnapshot; rewritten: boolean; mtimeMs: number; size: number } | null> {
+interface RewriteOptions { vaultId: string; redact: (text: string) => string; signal?: AbortSignal }
+
+async function rewriteNote(
+  fs: ScopedNodeFs, path: string, moves: ReadonlyMap<string, string>,
+  { vaultId, redact, signal }: RewriteOptions, oldPath?: string, forceRewrite = false,
+) {
   let read
   try {
-    read = await fs.readText(newPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
+    read = await fs.readText(path, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
   } catch {
     return null
   }
-  let content = read.content
-  let sha256 = read.sha256
-  let mtimeMs = read.mtimeMs
-  let size = read.size
-  let rewritten = false
-
-  const oldParent = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/')) : ''
-  const newParent = newPath.includes('/') ? newPath.slice(0, newPath.lastIndexOf('/')) : ''
-  if (deps.forceRewrite || oldParent !== newParent) {
-    const out = rewriteMovedNoteOutgoingLinks(read.content, vaultId, oldPath, newPath, movedPathMap)
-    if (out.updatedCount > 0 && out.markdown !== read.content) {
-      const safeNext = deps.redact(out.markdown)
-      try {
-        const written = await fs.writeTextCas(newPath, safeNext, {
-          expectedSha256: read.sha256, maxBytes: NOTES_MAX_FILE_BYTES, mkdirParents: false, signal: deps.signal,
-        })
-        content = safeNext; sha256 = written.sha256; mtimeMs = written.mtimeMs; size = written.size; rewritten = true
-      } catch {
-        // Best-effort rewrite.
-      }
+  const snapshot = (content: string, stat: Pick<typeof read, 'sha256' | 'size' | 'mtimeMs'>, rewritten: boolean) => ({
+    doc: { path, content, sha256: stat.sha256, modifiedAt: Math.round(stat.mtimeMs), size: stat.size }, rewritten,
+  })
+  const parent = (name: string) => name.slice(0, name.lastIndexOf('/') + 1)
+  const out = oldPath === undefined ? rewriteRelativeNoteLinksByMap(read.content, vaultId, path, moves)
+    : forceRewrite || parent(oldPath) !== parent(path) ? rewriteMovedNoteOutgoingLinks(read.content, vaultId, oldPath, path, moves)
+    : undefined
+  if (out && out.updatedCount > 0 && out.markdown !== read.content) {
+    const content = redact(out.markdown)
+    try {
+      const written = await fs.writeTextCas(path, content, {
+        expectedSha256: read.sha256, maxBytes: NOTES_MAX_FILE_BYTES, mkdirParents: false, signal,
+      })
+      return snapshot(content, written, true)
+    } catch {
+      // Concurrent edits never fail the rename. Index moved notes even if the rewrite lost its CAS.
     }
   }
-  return { doc: { path: newPath, content, sha256, modifiedAt: Math.round(mtimeMs), size }, rewritten, mtimeMs, size }
+  return snapshot(read.content, read, false)
 }
 
-async function rewriteIncomingVaultLinks(
-  fs: ScopedNodeFs,
-  vaultId: string,
-  movedPathMap: ReadonlyMap<string, string>,
-  excludeDestPaths: ReadonlySet<string>,
-  deps: { redact: (text: string) => string; signal?: AbortSignal },
-): Promise<{ updatedLinks: string[]; updatedNotes: NoteDocSnapshot[] }> {
-  const updatedLinks: string[] = []
+async function rewriteIncomingVaultLinks(fs: ScopedNodeFs, moves: ReadonlyMap<string, string>, deps: RewriteOptions) {
   const updatedNotes: NoteDocSnapshot[] = []
-  if (movedPathMap.size === 0 || deps.signal?.aborted) return { updatedLinks, updatedNotes }
-  const treeResult = await scanMarkdownTree(fs, deps.signal)
-  if (!treeResult || deps.signal?.aborted) return { updatedLinks, updatedNotes }
-
-  const others = treeResult.entries.filter(
-    (e) => !excludeDestPaths.has(e.relPath) && e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath),
-  )
-  await runWithConcurrency(others, FS_CONCURRENT_READS, deps.signal, async (entry) => {
+  if (!moves.size || deps.signal?.aborted) return updatedNotes
+  const tree = await scanMarkdownTree(fs, deps.signal)
+  if (!tree || deps.signal?.aborted) return updatedNotes
+  const destinations = new Set(moves.values())
+  const others = tree.entries.filter(e => !destinations.has(e.relPath) && e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath))
+  await runWithConcurrency(others, FS_CONCURRENT_READS, deps.signal, async ({ relPath }) => {
     if (deps.signal?.aborted) return
-    let read
-    try {
-      read = await fs.readText(entry.relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
-    } catch {
-      return
-    }
-    const rewritten = rewriteRelativeNoteLinksByMap(read.content, vaultId, entry.relPath, movedPathMap)
-    if (rewritten.updatedCount === 0 || rewritten.markdown === read.content) return
-    const safeNext = deps.redact(rewritten.markdown)
-    try {
-      const written = await fs.writeTextCas(entry.relPath, safeNext, {
-        expectedSha256: read.sha256, maxBytes: NOTES_MAX_FILE_BYTES, mkdirParents: false, signal: deps.signal,
-      })
-      updatedLinks.push(entry.relPath)
-      updatedNotes.push({ path: entry.relPath, content: safeNext, sha256: written.sha256, modifiedAt: Math.round(written.mtimeMs), size: written.size })
-    } catch {
-      // Best-effort rewrite; concurrent edits to another note never fail the rename.
-    }
+    const result = await rewriteNote(fs, relPath, moves, deps)
+    if (result?.rewritten) updatedNotes.push(result.doc)
   })
-  return { updatedLinks, updatedNotes }
+  return updatedNotes
 }
 
 export async function renameVaultNoteWithFs(
   fs: ScopedNodeFs,
   input: RenameNoteInput,
-  deps: { vaultId: string; redact: (text: string) => string; signal?: AbortSignal },
+  deps: RewriteOptions,
 ): Promise<RawNoteRenameResult> {
   const oldRelPath = normalizeNoteRelPath(input.path)
   let newRelPath: string
@@ -587,25 +518,20 @@ export async function renameVaultNoteWithFs(
     return { oldPath: oldRelPath, path: newRelPath, title: deriveFilenameTitle(newRelPath), modifiedAt: Math.round(read.mtimeMs), size: read.size, updatedLinks: [], updatedNotes: [] }
   }
 
-  let moved = await fs
+  const moved = await fs
     .renameFile(oldRelPath, newRelPath, { mkdirParents: true, overwrite: false, rejectSymlink: true, signal: deps.signal })
     .catch((err) => mapScopedFsNoteError(err, newRelPath))
 
   const movedMap = new Map([[oldRelPath, newRelPath]])
-  const outgoing = await readAndRewriteMovedNote(fs, deps.vaultId, oldRelPath, newRelPath, movedMap, deps)
-  if (outgoing?.rewritten) moved = { size: outgoing.size, mtimeMs: outgoing.mtimeMs }
-
-  const incoming = await rewriteIncomingVaultLinks(fs, deps.vaultId, movedMap, new Set([newRelPath]), deps)
-  incoming.updatedLinks.sort((a, b) => a.localeCompare(b))
+  const outgoing = await rewriteNote(fs, newRelPath, movedMap, deps, oldRelPath)
+  const updatedNotes = await rewriteIncomingVaultLinks(fs, movedMap, deps)
   return {
-    oldPath: oldRelPath,
-    path: newRelPath,
-    title: deriveFilenameTitle(newRelPath),
-    modifiedAt: Math.round(moved.mtimeMs),
-    size: moved.size,
-    updatedLinks: incoming.updatedLinks,
-    updatedNotes: incoming.updatedNotes,
-    ...(outgoing !== null ? { renamedNote: outgoing.doc } : {}),
+    oldPath: oldRelPath, path: newRelPath, title: deriveFilenameTitle(newRelPath),
+    modifiedAt: outgoing?.rewritten ? outgoing.doc.modifiedAt : Math.round(moved.mtimeMs),
+    size: outgoing?.rewritten ? outgoing.doc.size : moved.size,
+    updatedLinks: updatedNotes.map(note => note.path).sort((a, b) => a.localeCompare(b)),
+    updatedNotes,
+    ...(outgoing ? { renamedNote: outgoing.doc } : {}),
   }
 }
 
@@ -716,7 +642,7 @@ export async function createVaultFolderWithFs(
 export async function renameVaultFolderWithFs(
   fs: ScopedNodeFs,
   input: { path: string; newPath: string },
-  deps: { vaultId: string; redact: (text: string) => string; signal?: AbortSignal },
+  deps: RewriteOptions,
 ): Promise<RawFolderRenameResult> {
   const oldFolder = normalizeMutableFolderRelPath(input.path)
   const newFolder = normalizeMutableFolderRelPath(input.newPath)
@@ -750,14 +676,14 @@ export async function renameVaultFolderWithFs(
   const updatedLinksSet = new Set<string>()
   if (movedNotes.length > 0 && !deps.signal?.aborted) {
     await runWithConcurrency(movedNotes, FS_CONCURRENT_READS, deps.signal, async (pair) => {
-      const res = await readAndRewriteMovedNote(fs, deps.vaultId, pair.oldPath, pair.path, movedPathMap, { ...deps, forceRewrite: true })
+      const res = await rewriteNote(fs, pair.path, movedPathMap, deps, pair.oldPath, true)
       if (!res) return
       if (res.rewritten) updatedLinksSet.add(pair.path)
       movedNoteDocs.push(res.doc)
     })
   }
-  const incoming = await rewriteIncomingVaultLinks(fs, deps.vaultId, movedPathMap, new Set(movedPathMap.values()), deps)
-  for (const p of incoming.updatedLinks) updatedLinksSet.add(p)
+  const updatedNotes = await rewriteIncomingVaultLinks(fs, movedPathMap, deps)
+  for (const note of updatedNotes) updatedLinksSet.add(note.path)
 
   return {
     oldPath: oldFolder,
@@ -765,7 +691,7 @@ export async function renameVaultFolderWithFs(
     movedNotes,
     updatedLinks: [...updatedLinksSet].sort((a, b) => a.localeCompare(b)),
     movedNoteDocs,
-    updatedNotes: incoming.updatedNotes,
+    updatedNotes,
   }
 }
 

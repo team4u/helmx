@@ -8,15 +8,16 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { TURN_FAILURE_ENTRY_KIND, type ConversationInput, type TurnFailureEntryData, type TurnOutcome } from '@helmx/protocol'
 import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { getSdkConversation, scanSdkEntries } from '../src/runtime/sdk-ids.js'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
-import { assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
-import { openTestRuntimeCtx, waitForConversationStatus, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntimeCtx, waitForConversationStatus, type TestRuntime } from './helpers/runtime-fixture.js'
 import { extractContentText } from './helpers/conv-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 interface RecordedHooks {
   beforeTurns: Array<{ conversationId: number; inputs: ConversationInput[] }>
@@ -26,15 +27,12 @@ interface RecordedHooks {
 async function openContinueRuntime(t: CleanupRegistrar, dir?: string) {
   const ctx = await openTestRuntimeCtx(t, { ...(dir !== undefined ? { dir } : {}), externalSkillRoots: [] })
   const hooks: RecordedHooks = { beforeTurns: [], settledTurns: [] }
-  await ctx.runtime.plugins.register({
-    id: 'test:continue-hook-spy',
-    definePlugin: (pctx) => {
-      pctx.hook.onBeforeTurn((p) => { hooks.beforeTurns.push({ conversationId: p.conversation.id, inputs: structuredClone(p.inputs) }) })
-      pctx.hook.onTurnSettled((p) => {
-        hooks.settledTurns.push({ conversationId: p.conversation.id, outcome: p.outcome, inputs: structuredClone(p.inputs), ...(p.error !== undefined ? { error: p.error } : {}) })
-      })
-    },
-  })
+  await ctx.runtime.plugins.register(makeTestPlugin('test:continue-hook-spy', (pctx) => {
+    pctx.hook.onBeforeTurn((p) => { hooks.beforeTurns.push({ conversationId: p.conversation.id, inputs: structuredClone(p.inputs) }) })
+    pctx.hook.onTurnSettled((p) => {
+      hooks.settledTurns.push({ conversationId: p.conversation.id, outcome: p.outcome, inputs: structuredClone(p.inputs), ...(p.error !== undefined ? { error: p.error } : {}) })
+    })
+  }))
   return { kernel: ctx.runtime, dir: ctx.dir, faux: ctx.faux, hooks }
 }
 
@@ -63,8 +61,7 @@ async function seedCompactable(k: TestRuntime, id: number, prefix: string, extra
   const big = `${prefix}上下文素材。`.repeat(5_000)
   k.__faux.setResponses([fauxAssistantMessage('s1'), fauxAssistantMessage('s2'), fauxAssistantMessage('s3'), ...extra])
   for (const tag of ['r1', 'r2', 'r3']) {
-    await k.conversations.submitInput(id, `${tag}: ${big}`)
-    await k.conversations.waitForIdle(id)
+    await submitAndWait(k.conversations, id, `${tag}: ${big}`)
   }
   await waitFor(() => (k.conversations.getConversation(id).contextUsage?.tokens ?? 0) > 30_000, 20_000)
 }
@@ -78,7 +75,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     const { kernel, dir, faux } = await openContinueRuntime(t)
     writeFileSync(join(dir, 'probe.txt'), 'preserved-tool-content-42', 'utf8')
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('read', { path: 'probe.txt' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('read', { path: 'probe.txt' }),
       fauxAssistantMessage('halfway broken output', { stopReason: 'error', errorMessage: 'simulated network disconnect' }),
     ])
 
@@ -244,8 +241,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     assert.equal(continued.entries.filter((entry) => entry.kind === 'helmx.input').length, 4)
 
     resumedFaux.setResponses([fauxAssistantMessage('replacement answer')])
-    await reopened.conversations.submitInput(1, 'replace the failed request', { replaceFromEntryId: Number(inputId) })
-    await reopened.conversations.waitForIdle(1)
+    await submitAndWait(reopened.conversations, 1, 'replace the failed request', { replaceFromEntryId: Number(inputId) })
     assert.ok(!(await reopened.conversations.getConversationDetail(1)).entries.some((entry) => entry.id === failure.id))
   })
 
@@ -259,8 +255,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     assert.deepEqual([convs.getConversation(1).status, convs.getConversation(1).stateChangeSeq], ['idle', emptySeq])
 
     faux.setResponses([fauxAssistantMessage('complete reply')])
-    await convs.submitInput(1, 'completed question')
-    await convs.waitForIdle(1)
+    await submitAndWait(convs, 1, 'completed question')
     await waitForConversationStatus(kernel, 1, 'done', 15_000)
     const doneSeq = convs.getConversation(1).stateChangeSeq
     await assertRejectsCode(() => convs.continueConversation(1), 'nothing_to_continue', 409)
@@ -296,7 +291,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     // 5. Pending AskDoc -> ask_pending
     const askConv = await convs.createConversation({ title: 'Ask Conv' })
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall(ASK_USER_TOOL_NAME, { questions: [{ question: 'Continue?', type: 'confirm' }] })], { stopReason: 'toolUse' }),
+      fauxToolMsg(ASK_USER_TOOL_NAME, { questions: [{ question: 'Continue?', type: 'confirm' }] }),
       fauxAssistantMessage('after ask'),
     ])
     await convs.submitInput(askConv.id, 'trigger ask')

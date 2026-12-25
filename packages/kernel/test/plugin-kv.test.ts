@@ -14,7 +14,7 @@ import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { createGlobalDocumentStore, createPluginKvStore } from '../src/runtime/runtime-host-backend.js'
 import { assertRejectsCode, doctorPluginDir, useTempDir, type CleanupRegistrar } from './helpers.js'
-import { createTestPluginHost, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, createTestPluginHost, throwsCode } from './helpers/plugin-fixture.js'
 import { createTempDir, openStoreAt } from './helpers/runtime-fixture.js'
 
 async function openKvEnv(
@@ -51,13 +51,10 @@ test('ctx.kv: CRUD, prefix/cursor pagination, isolation, restart persistence, an
   let kvAOtherNs!: PluginKvHandle<string>
   let kvB!: PluginKvHandle<{ label: string }>
 
-  await env1.host.register({
-    id: 'plugin:alpha',
-    definePlugin(ctx) {
-      kvA = ctx.kv<{ label: string; n: number }>('items')
-      kvAOtherNs = ctx.kv<string>('meta')
-    },
-  })
+  await env1.host.register(makeTestPlugin('plugin:alpha', (ctx) => {
+    kvA = ctx.kv<{ label: string; n: number }>('items')
+    kvAOtherNs = ctx.kv<string>('meta')
+  }))
   await env1.host.register({ id: 'plugin:beta', definePlugin(ctx) { kvB = ctx.kv('items') } })
 
   assert.deepEqual([kvA.get('missing'), kvA.delete('missing'), kvA.list()], [undefined, false, { items: [] }])
@@ -135,13 +132,10 @@ test('ctx.kv: enforces 256 KiB cap, validates namespace/key/value/list options, 
   const env = await openKvEnv(t, { maxKvValueBytes: 128 })
 
   let kv!: PluginKvHandle<unknown>
-  await env.host.register({
-    id: 'plugin:bounds',
-    definePlugin(ctx) {
-      kv = ctx.kv('bounded')
-      for (const ns of ['bad/ns', '']) throwsCode(() => ctx.kv(ns), 'invalid_kv_namespace', 400)
-    },
-  })
+  await env.host.register(makeTestPlugin('plugin:bounds', (ctx) => {
+    kv = ctx.kv('bounded')
+    for (const ns of ['bad/ns', '']) throwsCode(() => ctx.kv(ns), 'invalid_kv_namespace', 400)
+  }))
 
   kv.set('k1', { v: 'ok' })
   throwsCode(() => kv.set('k1', { v: 'x'.repeat(200) }), 'plugin_kv_too_large', 413)
@@ -160,20 +154,17 @@ test('ctx.kv: epoch guards, stopWindow flush, 501 unwired, and doctorPluginDir d
   const env = await openKvEnv(t)
   let staleKv!: PluginKvHandle<string>
   const observedOnDefine: Array<string | undefined> = []
-  await env.host.register({
-    id: 'plugin:lifecycle',
-    definePlugin(ctx) {
-      const kv = ctx.kv<string>('state')
-      observedOnDefine.push(kv.get('phase'))
-      staleKv = kv
-      kv.set('phase', 'running')
-      ctx.service({
-        id: 'svc',
-        start() {},
-        async stop() { kv.set('phase', 'stopped-cleanly'); await kv.flush() },
-      })
-    },
-  })
+  await env.host.register(makeTestPlugin('plugin:lifecycle', (ctx) => {
+    const kv = ctx.kv<string>('state')
+    observedOnDefine.push(kv.get('phase'))
+    staleKv = kv
+    kv.set('phase', 'running')
+    ctx.service({
+      id: 'svc',
+      start() {},
+      async stop() { kv.set('phase', 'stopped-cleanly'); await kv.flush() },
+    })
+  }))
 
   await env.host.disable('plugin:lifecycle')
   assert.equal(env.store.getPluginKv('plugin:lifecycle', 'state', 'phase')?.valueJson, '"stopped-cleanly"')

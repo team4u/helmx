@@ -10,10 +10,4 @@ export {
   type ConversationGuardDeps,
   type ConversationMutationAccess,
 } from './conversation-guards.js'
-export {
-  readSanitizedPluginConfig,
-  resolvePluginDoctorTarget,
-  type PluginConfigReadHost,
-  type PluginDoctorTargetInput,
-  type SanitizedPluginConfigSnapshot,
-} from './plugin-guards.js'
+export * from './plugin-guards.js'

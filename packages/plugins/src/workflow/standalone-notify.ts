@@ -28,13 +28,13 @@ function formatCompactDuration(ms: number): string {
   return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`
 }
 
-function firstNonEmptyLine(text: string | undefined, maxChars = NOTICE_PREVIEW_MAX_CHARS): string | undefined {
+export function firstNonEmptyLine(text: string | undefined, maxChars = NOTICE_PREVIEW_MAX_CHARS): string | undefined {
   if (text === undefined) return undefined
   const line = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '')
   return line === undefined ? undefined : truncateText(line, maxChars)
 }
 
-const resolveDisplayName = (run: Pick<WorkflowRunSummary, 'id' | 'name' | 'presetName'>): string =>
+export const resolveDisplayName = (run: Pick<WorkflowRunSummary, 'id' | 'name' | 'presetName'>): string =>
   run.presetName?.trim() || run.name.trim() || run.id
 
 const buildStandaloneNotice = (

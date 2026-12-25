@@ -9,14 +9,15 @@ import { describe, it } from 'vitest'
 import type { Api, AssistantMessage, Model, Provider } from '@earendil-works/pi-ai'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationLive, ConversationStreamEvent, HelmxEventFrame } from '@helmx/protocol'
 import { HelmxError, applyConversationLiveDelta } from '@helmx/protocol'
 import { EventHub } from '../src/runtime/events.js'
 import { ModelStreamObserver, countDeltaChars, wrapModelsForStreamObservation } from '../src/runtime/stream-observer.js'
-import { deferred, waitFor } from './helpers.js'
+import { fauxToolMsg, deferred, waitFor } from './helpers.js'
 import { makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const dummyMsg = (stopReason: AssistantMessage['stopReason'], output = 0): AssistantMessage =>
   makeAssistantReply('test', 'm1', '', { stopReason, inputTokens: 10, outputTokens: output })
@@ -216,26 +217,22 @@ describe('KernelRuntime real conversation.stream integration', () => {
   it('emits conversation.stream on short non-thinking & toolCall turns, and stays silent during compaction', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-stream-e2e-', model: 'faux/faux-1' })
     const streamEvents: ConversationStreamEvent[] = []
-    await kernel.plugins.register({
-      id: 'test:echo-tool',
-      definePlugin(ctx) {
-        ctx.host.onEvent('conversation.stream', (ev) => { streamEvents.push(ev) })
-        ctx.tool({
-          name: 'fast_echo',
-          description: 'fast test tool',
-          inputSchema: { type: 'object', properties: { q: { type: 'string' } }, additionalProperties: false },
-          execute: async () => ({ output: [{ type: 'text', text: 'ok' }] }),
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:echo-tool', (ctx) => {
+      ctx.host.onEvent('conversation.stream', (ev) => { streamEvents.push(ev) })
+      ctx.tool({
+        name: 'fast_echo',
+        description: 'fast test tool',
+        inputSchema: { type: 'object', properties: { q: { type: 'string' } }, additionalProperties: false },
+        execute: async () => ({ output: [{ type: 'text', text: 'ok' }] }),
+      })
+    }))
     const conv = await kernel.conversations.createConversation({ title: 'stream integration' })
 
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('fast_echo', { q: 'hi' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('fast_echo', { q: 'hi' }),
       fauxAssistantMessage('short non-thinking reply'),
     ])
-    await kernel.conversations.submitInput(conv.id, 'run fast tool')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, 'run fast tool')
 
     const ce = streamEvents.filter((e) => e.conversationId === conv.id)
     for (const pred of [
@@ -251,8 +248,7 @@ describe('KernelRuntime real conversation.stream integration', () => {
     const big = 'context chunk '.repeat(3500)
     kernel.__faux.setResponses([fauxAssistantMessage('c1'), fauxAssistantMessage('c2'), fauxAssistantMessage('c3'), fauxAssistantMessage('summary')])
     for (const label of ['c1', 'c2', 'c3']) {
-      await kernel.conversations.submitInput(conv.id, `${label}: ${big}`)
-      await kernel.conversations.waitForIdle(conv.id)
+      await submitAndWait(kernel.conversations, conv.id, `${label}: ${big}`)
     }
     const beforeCompact = streamEvents.length
     await kernel.conversations.compactConversation(conv.id)

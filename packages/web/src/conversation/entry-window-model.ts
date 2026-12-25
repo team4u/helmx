@@ -113,36 +113,21 @@ export const recordPageAnchor = (anchors: ReadonlyArray<EntryWindowAnchor>, anch
   return next
 }
 
-/** Smallest head cut that brings the tail inside the trim target; `undefined` when within budget. */
-const planHeadCut = (entries: ReadonlyArray<ConversationEntry>): number | undefined => {
-  const bytes = sumEntryBytes(entries)
-  if (!isEntryWindowOverBudget(entries.length, bytes)) return undefined
-  const targetCount = Math.floor(ENTRY_WINDOW_MAX_ENTRIES * ENTRY_WINDOW_TRIM_RATIO)
+/** Keep as many entries as fit from the reading end, always retaining at least one. */
+function planCut(entries: readonly ConversationEntry[], drop: 'head' | 'tail'): number | undefined {
+  const limit = Math.min(entries.length, Math.floor(ENTRY_WINDOW_MAX_ENTRIES * ENTRY_WINDOW_TRIM_RATIO))
   const targetBytes = Math.floor(ENTRY_WINDOW_MAX_BYTES * ENTRY_WINDOW_TRIM_RATIO)
-  let cut = Math.max(0, entries.length - targetCount)
-  let tailBytes = 0
-  for (let i = entries.length - 1; i >= cut; i -= 1) {
-    tailBytes += estimateEntryBytes(entries[i]!)
-    if (tailBytes > targetBytes) { cut = i + 1; break }
+  let bytes = 0
+  let kept = 0
+  while (kept < limit) {
+    const index = drop === 'head' ? entries.length - 1 - kept : kept
+    bytes += estimateEntryBytes(entries[index]!)
+    if (bytes > targetBytes) break
+    kept++
   }
-  cut = Math.min(cut, entries.length - 1)
-  return cut > 0 ? cut : undefined
-}
-
-/** Largest tail cut that keeps the head inside the trim target; `undefined` when within budget. */
-const planTailCut = (entries: ReadonlyArray<ConversationEntry>): number | undefined => {
-  const bytes = sumEntryBytes(entries)
-  if (!isEntryWindowOverBudget(entries.length, bytes)) return undefined
-  const targetCount = Math.floor(ENTRY_WINDOW_MAX_ENTRIES * ENTRY_WINDOW_TRIM_RATIO)
-  const targetBytes = Math.floor(ENTRY_WINDOW_MAX_BYTES * ENTRY_WINDOW_TRIM_RATIO)
-  let cut = Math.min(entries.length, targetCount)
-  let headBytes = 0
-  for (let i = 0; i < cut; i += 1) {
-    headBytes += estimateEntryBytes(entries[i]!)
-    if (headBytes > targetBytes) { cut = i; break }
-  }
-  cut = Math.max(1, cut)
-  return cut < entries.length ? cut : undefined
+  kept = Math.max(1, kept)
+  if (kept >= entries.length) return undefined
+  return drop === 'head' ? entries.length - kept : kept
 }
 
 const snapForwardToTurnStart = (entries: ReadonlyArray<ConversationEntry>, cut: number): number => {
@@ -164,20 +149,15 @@ const snapBackwardToTurnStart = (entries: ReadonlyArray<ConversationEntry>, cut:
  * head cannot be trimmed at all.
  */
 const trimHead = (entries: ReadonlyArray<ConversationEntry>, anchors: ReadonlyArray<EntryWindowAnchor>): { entries: ConversationEntry[]; anchors: ReadonlyArray<EntryWindowAnchor> } | undefined => {
-  const planned = planHeadCut(entries)
+  const planned = planCut(entries, 'head')
   if (planned === undefined) return undefined
   let cut = snapForwardToTurnStart(entries, planned)
   const segment = anchorAt(anchors, entries[cut]!.id)
-  if (segment === undefined) {
-    const newestPage = anchors.at(-1)
-    if (newestPage === undefined) return undefined
-    const pageStart = indexOfEntryId(entries, newestPage.first)
-    if (pageStart <= 0) return undefined
-    cut = pageStart
-  } else if (segment.before === undefined && segment.first !== entries[cut]!.id) {
-    const pageStart = indexOfEntryId(entries, segment.first)
-    if (pageStart <= 0) return undefined
-    cut = pageStart
+  if (!segment || (segment.before === undefined && segment.first !== entries[cut]!.id)) {
+    const page = segment ?? anchors.at(-1)
+    if (!page) return undefined
+    cut = indexOfEntryId(entries, page.first)
+    if (cut <= 0) return undefined
   }
   const headId = entries[cut]!.id
   const headSegment = anchorAt(anchors, headId)
@@ -189,7 +169,8 @@ const trimHead = (entries: ReadonlyArray<ConversationEntry>, anchors: ReadonlyAr
 
 /** Drop the newest turns so deep paging keeps the head the user is reading. */
 const trimTail = (entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] | undefined => {
-  const planned = planTailCut(entries)
+  if (!isEntryWindowOverBudget(entries.length, sumEntryBytes(entries))) return undefined
+  const planned = planCut(entries, 'tail')
   if (planned === undefined) return undefined
   return entries.slice(0, snapBackwardToTurnStart(entries, planned))
 }

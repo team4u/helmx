@@ -79,19 +79,10 @@ export function toProfileCompletionItem(
 }
 
 function formatDispatchToolGuidance(profileId: string, dispatchToolNames: readonly string[]): string {
-  const hasSwarmDispatch = dispatchToolNames.includes('swarm_dispatch_worker')
-  const hasSubagent = dispatchToolNames.includes('subagent')
-  const hasWorkflow = dispatchToolNames.includes('SubagentWorkflow')
   const parts: string[] = []
-  if (hasSubagent || hasWorkflow) {
-    const names = [hasSubagent ? 'subagent' : null, hasWorkflow ? 'SubagentWorkflow' : null]
-      .filter((n): n is string => n !== null)
-      .join(' / ')
-    parts.push(`${names} with agentType="${profileId}"`)
-  }
-  if (hasSwarmDispatch) {
-    parts.push(`swarm_dispatch_worker with profileId="${profileId}"`)
-  }
+  const agents = ['subagent', 'SubagentWorkflow'].filter(name => dispatchToolNames.includes(name))
+  if (agents.length) parts.push(`${agents.join(' / ')} with agentType="${profileId}"`)
+  if (dispatchToolNames.includes('swarm_dispatch_worker')) parts.push(`swarm_dispatch_worker with profileId="${profileId}"`)
   for (const name of dispatchToolNames) {
     if (name !== 'subagent' && name !== 'SubagentWorkflow' && name !== 'swarm_dispatch_worker') {
       parts.push(`${name} targeting "${profileId}"`)
@@ -108,18 +99,17 @@ export async function resolveProfileContextReference(options: {
   host: ProfileContextResolverHost
 }): Promise<ResolvedContextReferenceContent> {
   const { reference, conversation, maxBytes, signal, host } = options
-  if (signal?.aborted) {
-    throw new HelmxError('aborted', 'Profile context reference resolution aborted', 499)
+  const assertNotAborted = () => {
+    if (signal?.aborted) throw new HelmxError('aborted', 'Profile context reference resolution aborted', 499)
   }
+  assertNotAborted()
 
   const profileId = parseProfileReferenceId(reference.id)
   const [profile, pluginSummaries] = await Promise.all([
     host.getProfile(profileId),
     host.listPlugins(),
   ])
-  if (signal?.aborted) {
-    throw new HelmxError('aborted', 'Profile context reference resolution aborted', 499)
-  }
+  assertNotAborted()
   if (profile === undefined) {
     throw new HelmxError('not_found', `profile does not exist: ${profileId}`, 404, { profileId })
   }
@@ -140,9 +130,7 @@ export async function resolveProfileContextReference(options: {
   } catch (err) {
     if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
   }
-  if (signal?.aborted) {
-    throw new HelmxError('aborted', 'Profile context reference resolution aborted', 499)
-  }
+  assertNotAborted()
 
   const entry: ProfileCatalogEntry = { ...toCatalogEntry(profile), summary }
   const safeId = host.redact(entry.id)
@@ -158,18 +146,17 @@ export async function resolveProfileContextReference(options: {
     `Execution Location: ${locationLine}`,
     ...(entry.summary !== undefined ? [`Summary: ${host.redact(entry.summary)}`] : []),
     '',
+    'Collaboration Directive:',
   ]
 
   if (profile.id === conversation.profileId) {
     lines.push(
-      'Collaboration Directive:',
       `- @${safeId} is this conversation's own active profile; handle the user's request directly rather than delegating to yourself.`,
     )
   } else {
     const dispatchTools = host.collectDispatchToolNames(activePluginIds)
     const dispatchHint = formatDispatchToolGuidance(safeId, dispatchTools)
     lines.push(
-      'Collaboration Directive:',
       `- The user explicitly selected @${safeId} via the @ completion menu (intentional structured mention, not incidental text).`,
       ...(dispatchHint !== ''
         ? [

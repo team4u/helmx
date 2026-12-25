@@ -13,7 +13,8 @@ import { createFileModelsStore } from '../src/runtime/models-store.js'
 import { SecretStash } from '../src/services/index.js'
 import { assertRejectsCode, makeFauxModels, useTempDir } from './helpers.js'
 import { assertThinking, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
-import { createTempDir, openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, createTempDir, openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { spawnChild } from './helpers/spawn-fixture.js'
 
 installCleanModelEnv()
 
@@ -189,8 +190,7 @@ it('fork preserves thinking override, concurrent updates serialize, and spawn/re
   const conv = await convs.createConversation()
   await convs.updateConversation(conv.id, { thinkingLevel: 'high' })
   kernel.__faux.setResponses([fauxAssistantMessage('fork source answer')])
-  await convs.submitInput(conv.id, 'answer')
-  await convs.waitForIdle(conv.id)
+  await submitAndWait(convs, conv.id, 'answer')
   const entry = (await convs.getConversationDetail(conv.id)).entries.findLast((e) => e.kind === 'pi.assistant')!
   await convs.updateConversation(conv.id, { thinkingLevel: 'max' })
   const forked = await convs.forkConversation(conv.id, { entryId: Number(entry.id) })
@@ -213,10 +213,7 @@ it('fork preserves thinking override, concurrent updates serialize, and spawn/re
   await kernel.services.profiles.save({ id: 'expert', name: 'expert', thinkingLevel: 'medium' })
   kernel.__faux.setResponses(Array.from({ length: 5 }, (_, i) => fauxAssistantMessage(`answer ${i}`)))
   const spawn = async (agentType: string, effort?: string) => {
-    let child = 0
-    await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, agentType, prompt: 'answer', effort, onResolved: (info) => { child = info.conversationId ?? 0 } })
-    assert.ok(child > 0)
-    return child
+    return (await spawnChild(kernel, { agentType, prompt: 'answer', effort })).childId
   }
   const [globalChild, profileChild, effortChild] = [await spawn('assistant'), await spawn('expert'), await spawn('expert', 'high')]
   for (const [id, eff, ov] of [[globalChild, 'low'], [profileChild, 'medium'], [effortChild, 'high', 'high']] as const) await chk(id, eff, ov)

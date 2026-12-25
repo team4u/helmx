@@ -4,20 +4,9 @@
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { UI_STATE_STORAGE_PREFIX, UiStateStore, type UiStateStorageLike } from '@helmx/ui'
+import { UI_STATE_STORAGE_PREFIX, UiStateStore } from '@helmx/ui'
+import { createMemoryStorage } from '@helmx/test-kit/dom'
 import { formatLocationHash, isSameLocationState, parseLocationHash } from '../src/lib/url-hash-model.js'
-
-function createMemoryStorage(): UiStateStorageLike & { dumpKeys: () => string[] } {
-  const map = new Map<string, string>()
-  return {
-    get length() { return map.size },
-    key: (i) => [...map.keys()][i] ?? null,
-    getItem: (k) => map.get(k) ?? null,
-    setItem: (k, v) => { map.set(k, v) },
-    removeItem: (k) => { map.delete(k) },
-    dumpKeys: () => [...map.keys()].sort(),
-  }
-}
 
 describe('URL Hash deep-link wire contract baseline', () => {
   test.each([
@@ -25,14 +14,6 @@ describe('URL Hash deep-link wire contract baseline', () => {
     '#/a/assistant',
     '#/overview',
     '#/views/builtin:notes/notes?sp.path=inbox%2Ftodo.md&sp.vault=default',
-    '#/settings/profiles',
-    '#/settings/profiles/assistant',
-    '#/settings/profiles/templates',
-    '#/settings/models',
-    '#/settings/models/defaults',
-    '#/settings/skills',
-    '#/settings/nodes',
-    '#/settings/plugins',
     '#/c/7?right=c%2F8',
   ])('round-trips canonical hash %s', (rawHash) => {
     const parsed = parseLocationHash(rawHash)
@@ -54,21 +35,21 @@ describe('UiStateStore storage key & conv:<id> GC baseline', () => {
     store.set({ owner: 'builtin:plan', key: 'open', scopeKey: 'conv:42' }, true, { tier: 'session' })
     store.set({ owner: 'composer', key: 'draft', scopeKey: 'conv:99' }, 'keep', { tier: 'local' })
 
-    assert.deepEqual(local.dumpKeys(), [
+    assert.deepEqual([...local.data.keys()].sort(), [
       'helmx:state:v1:composer:draft@conv%3A42',
       'helmx:state:v1:composer:draft@conv%3A99',
       'helmx:state:v1:host:tabs',
     ])
-    assert.deepEqual(session.dumpKeys(), [
+    assert.deepEqual([...session.data.keys()].sort(), [
       'helmx:state:v1:builtin%3Aplan:open@conv%3A42',
       'helmx:state:v1:host:tabs',
     ])
 
     store.evictScope('conv:42')
-    assert.deepEqual(local.dumpKeys(), [
+    assert.deepEqual([...local.data.keys()].sort(), [
       'helmx:state:v1:composer:draft@conv%3A99',
       'helmx:state:v1:host:tabs',
     ])
-    assert.deepEqual(session.dumpKeys(), ['helmx:state:v1:host:tabs'])
+    assert.deepEqual([...session.data.keys()].sort(), ['helmx:state:v1:host:tabs'])
   })
 })

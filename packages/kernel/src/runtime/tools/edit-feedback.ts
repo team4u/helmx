@@ -1,5 +1,5 @@
 import type { ToolExecutionResult } from '@earendil-works/pi-durable'
-import { EDIT_TOOL_RESULT_SCHEMA, s, SCHEMA_PRIMITIVES } from '@helmx/protocol'
+import { pickDefinedFields, EDIT_TOOL_RESULT_SCHEMA, s, SCHEMA_PRIMITIVES } from '@helmx/protocol'
 import { checkEditSnapshot, formatRevisionLine, type NormalizedTextEditOperation, type TextEditError } from '@helmx/env-io'
 
 const position = s.optional(SCHEMA_PRIMITIVES.safePositiveInt)
@@ -26,9 +26,7 @@ export function editFailure(detail: Failure, redact: (text: string) => string, r
     code, message,
     ...(line !== undefined ? { line } : {}),
     ...(match ? { column: match.column, endLine: match.endLine } : {}),
-    ...(detail.editIndex !== undefined ? { editIndex: detail.editIndex } : {}),
-    ...(detail.conflictingEditIndex !== undefined ? { conflictingEditIndex: detail.conflictingEditIndex } : {}),
-    ...(detail.matchCount !== undefined ? { matchCount: detail.matchCount } : {}),
+    ...pickDefinedFields(detail, 'editIndex', 'conflictingEditIndex', 'matchCount'),
     ...(detail.matchLines ? { matchLines: detail.matchLines.slice(0, 4) } : {}),
   }
   return {

@@ -16,7 +16,6 @@ let MemorySection: React.ComponentType<ProfileDetailSlotProps>
 let ProjectMemorySection: React.ComponentType<{ projectId: string }>
 
 interface MemoryResult { profileId: string; enabled: boolean; content: string; initialized: boolean }
-interface ActionCall { action: string; profileId: string; input: Record<string, unknown> }
 interface DreamStatus {
   config: { enabled: boolean; hour: number; timezone: string }
   nextRunAt?: number
@@ -34,7 +33,7 @@ const makeCtx = (callAction: ClientContext['callAction'], locale: ClientContext[
 
 async function withMemory<T>(
   callAction: ClientContext['callAction'],
-  fn: (ui: { host: HTMLElement; render: (id: string, nextCtx?: ClientContext) => Promise<void>; notifications: Array<{ message: string; tone?: string }> }) => Promise<T> | T,
+  fn: (ui: { host: HTMLElement; calls: (action: string) => Record<string, unknown>[]; render: (id: string, nextCtx?: ClientContext) => Promise<void>; notifications: Array<{ message: string; tone?: string }> }) => Promise<T> | T,
   locale: ClientContext['locale'] = 'en',
   scope: 'profile' | 'project' = 'profile',
 ): Promise<T> {
@@ -44,10 +43,23 @@ async function withMemory<T>(
     e(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, scope === 'project'
       ? e(ProjectMemorySection, { projectId: id })
       : e(MemorySection, { profileId: id, isNew: false, disabled: false }))
+  const calls = (action: string) => spy.actionCalls.filter(c => c.actionId === action).map(c => c.input as Record<string, unknown>)
   return withMountedRoot(wrap('a'), ({ host, rerender }) =>
-    fn({ host, notifications: spy.notifyCalls, render: (id, nextCtx = activeCtx) => { activeCtx = nextCtx; return rerender(wrap(id, nextCtx)) } }),
+    fn({ host, calls, notifications: spy.notifyCalls, render: (id, nextCtx = activeCtx) => { activeCtx = nextCtx; return rerender(wrap(id, nextCtx)) } }),
   )
 }
+
+function profileActions(handlers: Record<string, (profileId: string) => unknown>): ClientContext['callAction'] {
+  return async (name, input) => {
+    const id = String((input as { profileId: string }).profileId)
+    const handler = handlers[name]
+    if (handler) return handler(id)
+    if (name === 'get') return memory(id, '原文')
+    return name === 'dream_status' ? dreamStatus(id) : {}
+  }
+}
+
+const dreamOk = (profileId: string) => ({ profileId, ran: true, applied: true, conflict: false, candidateCount: 2, consumed: 2 })
 
 async function waitForWysiwyg(host: HTMLElement, label = 'Long-term memory'): Promise<HTMLElement> {
   await waitForCondition(() => host.querySelector(`.helmx-md-prosemirror[aria-label="${label}"]`) !== null)
@@ -94,15 +106,9 @@ describe('memory-client-interactions', () => {
 
   test('A 保存的 set 未完成时切 B：旧成功不会再 get A，也不会把 A 草稿写 B', async () => {
     const setA = deferred<unknown>()
-    const calls: ActionCall[] = []
-    await withMemory(async (name, input) => {
-      const value = input as Record<string, unknown>
-      const id = String(value.profileId)
-      calls.push({ action: name, profileId: id, input: value })
-      if (name === 'set' && id === 'a') return setA.promise
-      if (name === 'get') return memory(id, id === 'a' ? 'A 原文' : 'B 原文')
-      return name === 'dream_status' ? dreamStatus(id) : {}
-    }, async (ui) => {
+    await withMemory(profileActions({
+      set: id => id === 'a' ? setA.promise : {}, get: id => memory(id, id === 'a' ? 'A 原文' : 'B 原文'),
+    }), async (ui) => {
       await typeText(ui.host, 'A 修改')
       await save(ui.host)
       await ui.render('b')
@@ -110,10 +116,10 @@ describe('memory-client-interactions', () => {
       await act(async () => setA.resolve({ updated: true }))
       assert.equal(await editorValue(ui.host), 'B 修改')
       assert.ok(ui.host.querySelector('[role="alert"]') === null)
-      assert.equal(calls.filter((c) => c.action === 'get' && c.profileId === 'a').length, 1)
+      assert.equal(ui.calls('get').filter(c => c.profileId === 'a').length, 1)
       assert.deepEqual(ui.notifications, [])
       await save(ui.host)
-      assert.equal(calls.find((c) => c.action === 'set' && c.profileId === 'b')?.input.text, 'B 修改')
+      assert.equal(ui.calls('set').find(c => c.profileId === 'b')?.text, 'B 修改')
       assert.equal(ui.host.querySelector('.callout-ok [role="status"]')?.textContent, 'Long-term memory saved.')
       assert.deepEqual(ui.notifications, [])
     })
@@ -122,12 +128,7 @@ describe('memory-client-interactions', () => {
   test('A 保存后 get A 在途时切 B：旧内容与 finally 不覆盖 B 的加载请求', async () => {
     const [refreshA, loadB] = [deferred<MemoryResult>(), deferred<MemoryResult>()]
     let getsA = 0
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      if (name === 'get' && id === 'a') return ++getsA === 1 ? memory('a', 'A 原文') : refreshA.promise
-      if (name === 'get' && id === 'b') return loadB.promise
-      return name === 'dream_status' ? dreamStatus(id) : {}
-    }, async (ui) => {
+    await withMemory(profileActions({ get: id => id === 'b' ? loadB.promise : ++getsA === 1 ? memory('a', 'A 原文') : refreshA.promise }), async (ui) => {
       await typeText(ui.host, 'A 修改')
       await save(ui.host)
       await ui.render('b')
@@ -142,19 +143,11 @@ describe('memory-client-interactions', () => {
 
   test('A toggle 中切 B & configure 开启后 get 失败：不污染新 Profile、不伪装关闭', async () => {
     const [configureA, loadB] = [deferred<unknown>(), deferred<MemoryResult>()]
-    const calls: ActionCall[] = []
-    await withMemory(async (name, input) => {
-      const value = input as Record<string, unknown>
-      const id = String(value.profileId)
-      calls.push({ action: name, profileId: id, input: value })
-      if (name === 'configure') return configureA.promise
-      if (name === 'dream_status') return dreamStatus(id)
-      return id === 'a' ? memory('a', 'A 原文') : loadB.promise
-    }, async (ui) => {
+    await withMemory(profileActions({ configure: () => configureA.promise, get: id => id === 'a' ? memory(id, 'A 原文') : loadB.promise }), async (ui) => {
       await actClick(mustQuery(ui.host, '[role="switch"]'))
       await ui.render('b')
       await act(async () => configureA.resolve({ profileId: 'a', enabled: false }))
-      assert.ok(/Loading memory/.test(ui.host.textContent!) && calls.filter((c) => c.action === 'get' && c.profileId === 'a').length === 1)
+      assert.ok(/Loading memory/.test(ui.host.textContent!) && ui.calls('get').filter(c => c.profileId === 'a').length === 1)
       await act(async () => loadB.resolve(memory('b', 'B 原文')))
       assert.equal(await editorValue(ui.host), 'B 原文')
       assert.equal(ui.host.querySelector('[role="switch"]')?.getAttribute('aria-checked'), 'true')
@@ -175,10 +168,7 @@ describe('memory-client-interactions', () => {
 
   test('晚失败、卸载失效与 get 失败未知态均不污染当前视图', async () => {
     const configureA = deferred<unknown>()
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'dream_status' ? dreamStatus(id) : name === 'configure' ? configureA.promise : memory(id, `${id} 原文`)
-    }, async (ui) => {
+    await withMemory(profileActions({ configure: () => configureA.promise, get: id => memory(id, `${id} 原文`) }), async (ui) => {
       await actClick(mustQuery(ui.host, '[role="switch"]'))
       await ui.render('b')
       await act(async () => configureA.reject(new Error('A toggle 晚失败')))
@@ -198,10 +188,7 @@ describe('memory-client-interactions', () => {
     assert.deepEqual(calls, ['get', 'dream_status', 'set'])
 
     const [saveA, loadB] = [deferred<unknown>(), deferred<MemoryResult>()]
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'set' ? saveA.promise : name === 'dream_status' ? dreamStatus(id) : id === 'a' ? memory('a', 'A 原文') : loadB.promise
-    }, async (ui) => {
+    await withMemory(profileActions({ set: () => saveA.promise, get: id => id === 'a' ? memory(id, 'A 原文') : loadB.promise }), async (ui) => {
       await typeText(ui.host, 'A 修改')
       await save(ui.host)
       await ui.render('b')
@@ -223,17 +210,12 @@ describe('memory-client-interactions', () => {
   test('保存期间续打保留 & 宿主 ctx 重建不重置草稿', async () => {
     const fresh = deferred<MemoryResult>()
     let gets = 0
-    const submitted: unknown[] = []
-    await withMemory(async (name, input) => {
-      if (name === 'set') { submitted.push(input); return {} }
-      if (name === 'get') return ++gets === 1 ? memory('a', '原文') : fresh.promise
-      return name === 'dream_status' ? dreamStatus('a') : {}
-    }, async (ui) => {
+    await withMemory(profileActions({ get: () => ++gets === 1 ? memory('a', '原文') : fresh.promise }), async (ui) => {
       await typeText(ui.host, '提交文本')
       await save(ui.host)
       await typeText(ui.host, '提交文本 + 后续输入')
       await act(async () => fresh.resolve(memory('a', '提交文本')))
-      assert.equal((submitted[0] as { text: string }).text, '提交文本')
+      assert.equal(ui.calls('set')[0]?.text, '提交文本')
       assert.equal(await editorValue(ui.host), '提交文本 + 后续输入')
       assert.equal(saveButton(ui.host).disabled, false)
     })
@@ -253,53 +235,42 @@ describe('memory-client-interactions', () => {
   })
 
   test('dream 整理：干净刷新、脏草稿保留警示、dream_status 失败恢复、Profile 切换防串台、诊断截断与畸形载荷', async () => {
-    let gets = 0
-    let statusCalls = 0
-    const dreamOk = (id: string) => ({ profileId: id, ran: true, applied: true, conflict: false, candidateCount: 2, consumed: 2 })
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      if (name === 'get') return memory(id, ++gets === 1 ? '原文' : '原文\n- 整理新增行')
-      if (name === 'dream_status') { statusCalls += 1; return dreamStatus(id) }
-      return name === 'dream' ? dreamOk(id) : {}
-    }, async (ui) => {
-      await actClick(dreamRunButton(ui.host))
-      assert.equal(await editorValue(ui.host), '原文\n- 整理新增行')
-      assert.ok(!ui.host.querySelector('.memory-dream-notice') && statusCalls >= 2 && saveButton(ui.host).disabled && !/Unsaved changes/.test(ui.host.textContent!))
-      assert.equal(ui.host.querySelector('.callout-ok [role="status"]')?.textContent, 'Dream applied (2 candidates merged).')
-      assert.deepEqual(ui.notifications, [])
-    })
-
-    gets = 0
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      if (name === 'get') return memory(id, ++gets === 1 ? '原文' : '原文\n- 整理新增行')
-      return name === 'dream_status' ? dreamStatus(id) : name === 'dream' ? dreamOk(id) : {}
-    }, async (ui) => {
-      await typeText(ui.host, '我的未保存修改')
-      assert.match(ui.host.textContent!, /Unsaved changes/)
-      await actClick(dreamRunButton(ui.host))
-      assert.equal(await editorValue(ui.host), '我的未保存修改')
-      assert.match(ui.host.querySelector('.callout-warn [role="status"]')?.textContent ?? '', /Dream applied \(2 candidates merged\).*Unsaved edits in the editor were kept/)
-      assert.deepEqual(ui.notifications, [])
-      assert.ok(/Unsaved changes/.test(ui.host.textContent!) && !saveButton(ui.host).disabled)
-    })
-
-    let statusFails = true
-    gets = 0
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      if (name === 'get') return memory(id, ++gets === 1 ? '原文' : '原文\n- 整理新增行')
-      if (name === 'dream_status') { if (statusFails) throw new Error('boom: dream_status 503'); return dreamStatus(id) }
-      return name === 'dream' ? dreamOk(id) : {}
-    }, async (ui) => {
-      assert.ok(/Dream status unavailable; manual organizing still works/.test(ui.host.textContent!) && /boom: dream_status 503/.test(ui.host.textContent!) && !dreamRunButton(ui.host).disabled)
-      statusFails = false
-      await actClick(dreamRunButton(ui.host))
-      assert.equal(ui.host.querySelector('.callout-ok [role="status"]')?.textContent, 'Dream applied (2 candidates merged).')
-      assert.deepEqual(ui.notifications, [])
-      assert.match(ui.host.textContent!, /daily 03:00/)
-      assert.equal(await editorValue(ui.host), '原文\n- 整理新增行')
-    })
+    for (const scenario of ['clean', 'dirty', 'status error']) {
+      let gets = 0
+      let statusFails = scenario === 'status error'
+      await withMemory(profileActions({
+        get: id => memory(id, ++gets === 1 ? '原文' : '原文\n- 整理新增行'),
+        dream: dreamOk,
+        dream_status: id => {
+          if (statusFails) throw new Error('boom: dream_status 503')
+          return dreamStatus(id)
+        },
+      }), async ({ host, calls, notifications }) => {
+        const dirty = scenario === 'dirty'
+        if (dirty) {
+          await typeText(host, '我的未保存修改')
+          assert.match(host.textContent!, /Unsaved changes/)
+        }
+        if (statusFails) {
+          assert.match(host.textContent!, /Dream status unavailable; manual organizing still works/)
+          assert.match(host.textContent!, /boom: dream_status 503/)
+          assert.ok(!dreamRunButton(host).disabled)
+          statusFails = false
+        }
+        await actClick(dreamRunButton(host))
+        assert.deepEqual(notifications, [])
+        assert.equal(await editorValue(host), dirty ? '我的未保存修改' : '原文\n- 整理新增行', scenario)
+        assert.equal(saveButton(host).disabled, !dirty)
+        assert.equal(/Unsaved changes/.test(host.textContent!), dirty)
+        if (dirty) {
+          assert.match(host.querySelector('.callout-warn [role="status"]')?.textContent ?? '', /Dream applied \(2 candidates merged\).*Unsaved edits in the editor were kept/)
+        } else {
+          assert.ok(!host.querySelector('.memory-dream-notice') && calls('dream_status').length >= 2)
+          assert.equal(host.querySelector('.callout-ok [role="status"]')?.textContent, 'Dream applied (2 candidates merged).')
+          assert.match(host.textContent!, /daily 03:00/)
+        }
+      })
+    }
 
     const [lateGet, lateStatus] = [deferred<unknown>(), deferred<unknown>()]
     await withMemory(async (name, input) => {
@@ -316,22 +287,18 @@ describe('memory-client-interactions', () => {
     })
 
     const lastRunAt = 1_899_999_000_000
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'get' ? memory(id, '原文') : name === 'dream_status'
-        ? dreamStatus(id, { nextRunAt: 1_900_000_000_000, profiles: [{ profileId: id, candidateCount: 4, memoryChars: 20, lastRun: { lastRunAt, ran: true, applied: false, error: `dream_model_failed: ${'x'.repeat(300)}` } }] })
-        : {}
-    }, (ui) => {
+    await withMemory(profileActions({
+      dream_status: id => dreamStatus(id, { profiles: [{ profileId: id, candidateCount: 4, memoryChars: 20,
+        lastRun: { lastRunAt, ran: true, applied: false, error: `dream_model_failed: ${'x'.repeat(300)}` },
+      }] }),
+    }), (ui) => {
       assert.ok(ui.host.textContent!.includes(new Date(lastRunAt).toLocaleString('en')) && ui.host.textContent!.includes(`next run ${new Date(1_900_000_000_000).toLocaleString('en')}`))
       assert.match(ui.host.textContent!, /last run .*: failed/)
       const diag = mustQuery(ui.host, '.memory-dream-diag').textContent ?? ''
       assert.ok(diag.startsWith('last error: dream_model_failed: xxx') && diag.length <= 'last error: '.length + 161)
     })
 
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'get' ? memory(id, '原文') : name === 'dream_status' ? {} : name === 'dream' ? dreamOk(id) : {}
-    }, async (ui) => {
+    await withMemory(profileActions({ dream_status: () => ({}), dream: dreamOk }), async (ui) => {
       assert.equal(await editorValue(ui.host), '原文')
       assert.ok(/Dream status response is malformed/.test(ui.host.textContent!) && /Dream status unavailable; manual organizing still works/.test(ui.host.textContent!) && !dreamRunButton(ui.host).disabled && ui.host.querySelector('[role="switch"]'))
     })
@@ -339,10 +306,7 @@ describe('memory-client-interactions', () => {
 
   test('dream 与 Save 双向互斥、整理后正文刷新失败重试、自动开关就地反馈', async () => {
     const dreamGate = deferred<unknown>()
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'get' ? memory(id, '原文') : name === 'dream_status' ? dreamStatus(id) : name === 'dream' ? dreamGate.promise : {}
-    }, async (ui) => {
+    await withMemory(profileActions({ dream: () => dreamGate.promise }), async (ui) => {
       await actClick(dreamRunButton(ui.host))
       assert.match(ui.host.textContent!, /Organizing…/)
       await typeText(ui.host, '运行期间的新草稿')
@@ -354,10 +318,7 @@ describe('memory-client-interactions', () => {
     })
 
     const setGate = deferred<unknown>()
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'set' ? setGate.promise : name === 'get' ? memory(id, '原文') : name === 'dream_status' ? dreamStatus(id) : {}
-    }, async (ui) => {
+    await withMemory(profileActions({ set: () => setGate.promise }), async (ui) => {
       await typeText(ui.host, '待保存草稿')
       await actClick(saveButton(ui.host))
       assert.equal(dreamRunButton(ui.host).disabled, true)
@@ -366,11 +327,13 @@ describe('memory-client-interactions', () => {
     })
 
     let gets = 0
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      if (name === 'get') { if (++gets === 2) throw new Error('刷新读取失败'); return memory(id, gets === 1 ? '原文' : '原文\n- 整理新增行') }
-      return name === 'dream_status' ? dreamStatus(id) : name === 'dream' ? { profileId: id, ran: true, applied: true, conflict: false, candidateCount: 2, consumed: 2 } : {}
-    }, async (ui) => {
+    await withMemory(profileActions({
+      dream: dreamOk,
+      get: id => {
+        if (++gets === 2) throw new Error('刷新读取失败')
+        return memory(id, gets === 1 ? '原文' : '原文\n- 整理新增行')
+      },
+    }), async (ui) => {
       await actClick(dreamRunButton(ui.host))
       assert.equal(await editorValue(ui.host), '原文')
       assert.equal(ui.host.querySelector('.callout-ok [role="status"]')?.textContent, 'Dream applied (2 candidates merged).')
@@ -381,20 +344,19 @@ describe('memory-client-interactions', () => {
       assert.ok(!ui.host.querySelector('[role="alert"].memory-dream-refresh-error') && /\/ 4000 chars/.test(ui.host.textContent!))
     })
 
-    const globalToggles: unknown[] = []
     let autoEnabled = true
     await withMemory(async (name, input) => {
       const id = String((input as { profileId?: string }).profileId ?? 'a')
       if (name === 'get') return memory(id, '原文')
       if (name === 'dream_status') return dreamStatus(id, { config: { enabled: autoEnabled, hour: 3, timezone: 'UTC' } })
-      if (name === 'dream_configure') { globalToggles.push(input); autoEnabled = Boolean((input as { enabled?: boolean }).enabled); return { enabled: autoEnabled } }
+      if (name === 'dream_configure') { autoEnabled = Boolean((input as { enabled?: boolean }).enabled); return { enabled: autoEnabled } }
       return {}
     }, async (ui) => {
       await actClick(buttonByText(ui.host, /^Pause auto$/))
       assert.equal(ui.host.querySelector('.callout-ok [role="status"]')?.textContent, 'Daily auto-organize paused.')
       await actClick(buttonByText(ui.host, /^Resume auto$/))
       assert.equal(ui.host.querySelector('.callout-ok [role="status"]')?.textContent, 'Daily auto-organize resumed.')
-      assert.deepEqual(globalToggles, [{ enabled: false }, { enabled: true }])
+      assert.deepEqual(ui.calls('dream_configure'), [{ enabled: false }, { enabled: true }])
       assert.deepEqual(ui.notifications, [])
     })
   })
@@ -479,10 +441,7 @@ describe('memory-client-interactions', () => {
 
     const dreamGate = deferred<unknown>()
     let currentStatus: DreamStatus = dreamStatus('a', { profiles: [{ profileId: 'a', candidateCount: 1, memoryChars: 20 }] })
-    await withMemory(async (name, input) => {
-      const id = String((input as { profileId: string }).profileId)
-      return name === 'get' ? memory(id, '原文') : name === 'dream_status' ? currentStatus : name === 'dream' ? dreamGate.promise : {}
-    }, async (ui) => {
+    await withMemory(profileActions({ dream_status: () => currentStatus, dream: () => dreamGate.promise }), async (ui) => {
       assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null)
       for (const [id, st] of [
         ['b', dreamStatus('b', { profiles: [{ profileId: 'b', candidateCount: 0, memoryChars: 20, lastRun: { lastRunAt, ran: true, applied: true } }] })],
@@ -537,16 +496,14 @@ describe('memory-client-interactions', () => {
 
   test('全局暂停期间可独立暂停和恢复项目自动整理，不误报调度已恢复', async () => {
     let autoEnabled = true
-    const changes: unknown[] = []
     await withMemory(async (name, input) => {
       if (name === 'get') return projectMemory('a', 'Project')
       if (name === 'dream_configure') {
-        changes.push(input)
         autoEnabled = (input as { enabled: boolean }).enabled
         return { enabled: false }
       }
       return projectStatus('a', autoEnabled, undefined, false)
-    }, async ({ host }) => {
+    }, async ({ host, calls }) => {
       await toggleProjectMemory(host)
       assert.match(host.textContent!, /global schedule resumes/)
       await actClick(buttonByText(host, 'Pause auto'))
@@ -555,7 +512,7 @@ describe('memory-client-interactions', () => {
       assert.match(host.textContent!, /global schedule resumes/)
       assert.doesNotMatch(host.textContent!, /next run|resumed/)
       assert.ok(!buttonByText(host, 'Pause auto').disabled)
-      assert.deepEqual(changes, [{ projectId: 'a', enabled: false }, { projectId: 'a', enabled: true }])
+      assert.deepEqual(calls('dream_configure'), [{ projectId: 'a', enabled: false }, { projectId: 'a', enabled: true }])
     }, 'en', 'project')
   })
 

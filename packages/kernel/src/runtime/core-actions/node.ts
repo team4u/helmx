@@ -18,7 +18,7 @@ import type { ProfileReader } from '../../platform-ports.js'
 import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
 import type { ConversationService } from '../conversation-service.js'
 import type { NodeManager } from '../node-manager.js'
-import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
+import { assertDirectoryPath, isTildePath, normalizePathForTarget, normalizeResolvedDirPath, stripNonRootTrailingSep, targetPlatformForNode } from '../target-platform.js'
 import { isStrictlyInsideRoot } from '../tools/target-path.js'
 import type { CoreOperationCommands } from './index.js'
 
@@ -38,20 +38,9 @@ export class ForwardSessionNotFoundError extends HelmxError {
   }
 }
 
-const isTildePath = (path: string): boolean => path === '~' || path.startsWith('~/') || path.startsWith('~\\')
-
-function stripNonRootTrailingSep(path: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') return path === '/' ? '/' : path.replace(/\/+$/, '') || '/'
-  if (path === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
-  return path.replace(/[\\/]+$/, '') || '\\'
-}
-
 function isEqualOrInsideRoot(target: string, root: string, shape: 'posix' | 'win32'): boolean {
-  const rules = pathRulesForShape(shape)
-  const normTarget = stripNonRootTrailingSep(rules.normalize(target), shape)
-  const normRoot = stripNonRootTrailingSep(rules.normalize(root), shape)
+  const normTarget = normalizeResolvedDirPath(target, shape)
+  const normRoot = normalizeResolvedDirPath(root, shape)
   if ((shape === 'win32' ? normTarget.toLowerCase() : normTarget) === (shape === 'win32' ? normRoot.toLowerCase() : normRoot)) {
     return true
   }
@@ -95,7 +84,7 @@ async function assertNodesDirsCwdScope(
   if (!normCwd.ok) failOutside(normCwd.reason, { nodeId: targetNodeId, cwd: conv.cwd })
   const shape = platform ?? targetPathShape(normCwd.path) ?? 'posix'
   const rules = pathRulesForShape(shape)
-  const normalizedCwd = stripNonRootTrailingSep(rules.normalize(normCwd.path), shape)
+  const normalizedCwd = normalizeResolvedDirPath(normCwd.path, shape)
 
   const ctx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
   const env = deps.nodes.envFabric.envFor(targetNodeId, normalizedCwd)
@@ -116,19 +105,14 @@ async function assertNodesDirsCwdScope(
       })
     }
     const targetShape = platform ?? targetPathShape(resolved.value) ?? shape
-    normalizedTarget = stripNonRootTrailingSep(pathRulesForShape(targetShape).normalize(resolved.value), targetShape)
+    normalizedTarget = normalizeResolvedDirPath(resolved.value, targetShape)
   } else {
-    if (requestedPath.includes('\u0000') || requestedPath.trim() === '') {
-      throw new HelmxError('validation_error', 'path must be a non-empty string without NUL bytes', 400, { nodeId: targetNodeId, path: requestedPath })
-    }
-    if (!isAbsoluteTargetPath(requestedPath)) {
-      throw new HelmxError('validation_error', `path must be an absolute path or '~' (got '${requestedPath}')`, 400, { nodeId: targetNodeId, path: requestedPath })
-    }
+    assertDirectoryPath(targetNodeId, requestedPath)
     const normReq = normalizePathForTarget(requestedPath, platformInfo)
     if (!normReq.ok) {
       throw new HelmxError('validation_error', normReq.reason, 400, { nodeId: targetNodeId, path: requestedPath, pathCode: normReq.code })
     }
-    normalizedTarget = stripNonRootTrailingSep(rules.normalize(normReq.path), shape)
+    normalizedTarget = normalizeResolvedDirPath(normReq.path, shape)
   }
 
   if (!isEqualOrInsideRoot(normalizedTarget, normalizedCwd, shape)) {
@@ -140,13 +124,13 @@ async function assertNodesDirsCwdScope(
 
   const canonCwdRes = await env.canonicalPath(normalizedCwd, ctx)
   if (!canonCwdRes.ok) failOutside(`path_outside_workspace: cannot canonicalize conversation cwd (${normalizedCwd})`, { nodeId: targetNodeId, cwd: normalizedCwd })
-  const canonCwd = stripNonRootTrailingSep(rules.normalize(canonCwdRes.value), shape)
+  const canonCwd = normalizeResolvedDirPath(canonCwdRes.value, shape)
 
   let probe = normalizedTarget
   for (let depth = 0; depth < 64; depth += 1) {
     const canonTargetRes = await env.canonicalPath(probe, ctx)
     if (canonTargetRes.ok) {
-      const canonTarget = stripNonRootTrailingSep(rules.normalize(canonTargetRes.value), shape)
+      const canonTarget = normalizeResolvedDirPath(canonTargetRes.value, shape)
       if (!isEqualOrInsideRoot(canonTarget, canonCwd, shape)) {
         failOutside(
           `path_outside_workspace: '${requestedPath ?? normalizedTarget}' canonically resolves to ${canonTarget}, outside conversation cwd (${canonCwd})`,

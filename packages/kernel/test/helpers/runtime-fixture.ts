@@ -2,9 +2,6 @@
  * Shared `KernelRuntime` faux-provider fixtures for `packages/kernel/test/*.test.ts`.
  * Re-exports store and tool fixtures so existing imports stay backwards-compatible.
  */
-import assert from 'node:assert/strict'
-import { join } from 'node:path'
-import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createPlatform } from '@helmx/platform'
@@ -106,22 +103,13 @@ export async function openTestRuntimeCtx(
   return { runtime, dir: runtime.dataDir, faux: runtime.__faux, fabric: runtime.__fabric }
 }
 
-/** Runs `fn` against a fresh auto-cleaned `TestRuntime`, closing the runtime before removing `dir`. */
-export async function withTempRuntime<T>(
-  fn: (ctx: TestRuntimeCtx) => Promise<T>,
-  opts: OpenRuntimeOpts & { prefix?: string } = {},
-): Promise<T> {
-  const { prefix, ...runtimeOpts } = opts
-  const dir = await makeTempDir(prefix ?? 'helmx-rt-')
-  let runtime: TestRuntime | undefined
-  try {
-    if (!runtimeOpts.platform) seedCoreSkills(dir)
-    runtime = await openRuntime(dir, runtimeOpts)
-    return await fn({ runtime, dir, faux: runtime.__faux, fabric: runtime.__fabric })
-  } finally {
-    if (runtime !== undefined) await runtime.close().catch(() => {})
-    await cleanupDir(dir).catch(() => {})
-  }
+/** Use only for turns that can settle without an intervening action by the test. */
+export async function submitAndWait(
+  conversations: KernelRuntime['conversations'],
+  ...args: Parameters<KernelRuntime['conversations']['submitInput']>
+): Promise<void> {
+  await conversations.submitInput(...args)
+  await conversations.waitForIdle(args[0])
 }
 
 /** Polls until a conversation reaches `status` (default `'idle'`). */
@@ -132,20 +120,4 @@ export function waitForConversationStatus(
   timeoutMs = 10_000,
 ): Promise<void> {
   return waitFor(() => runtime.conversations.getConversation(conversationId).status === status, timeoutMs)
-}
-
-/** Opens a `KernelRuntime` under `join(root, name)` (convenience for multi-case shared-root suites). */
-export function openNamedRuntime(root: string, name: string, opts: OpenRuntimeOpts = {}): Promise<TestRuntime> {
-  return openRuntime(join(root, name), opts)
-}
-
-/** Synchronous throw assertion (for markConversationOwnership / setHubUrl synchronous validation). */
-export async function assertThrowsSync(fn: () => unknown, code: string): Promise<void> {
-  try {
-    fn()
-  } catch (err) {
-    assert.ok(err instanceof HelmxError && err.code === code, `expected ${code}, got ${String(err)}`)
-    return
-  }
-  assert.fail(`expected synchronous throw ${code}, but did not throw`)
 }

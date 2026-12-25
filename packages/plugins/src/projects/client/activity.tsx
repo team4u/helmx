@@ -10,7 +10,8 @@ import {
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
+import { ProjectPager } from './shared.tsx'
+import { projectAncestor, projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
 
 export function ProjectResults({ projectId, dialog, jump }: {
   projectId: string; dialog?: UseScreenDialogResult; jump: (target: string) => void
@@ -32,16 +33,6 @@ const bucketLabels = (t: Text) => ({
 })
 const target = (id: number, entry?: number) => `conversation:${id}${entry ? `?entry=${entry}` : ''}`
 
-function Pager({ offset, size, more, change }: { offset: number; size: number; more: boolean; change: (next: number) => void }) {
-  const t = useText()
-  if (!offset && !more) return null
-  return <Stack direction="horizontal" justify="center" align="center">
-    <IconButton size="sm" label={t('Previous page', '上一页')} icon="chevron-left" disabled={!offset} onClick={() => change(offset - size)} />
-    <span className="tabular-nums">{offset / size + 1}</span>
-    <IconButton size="sm" label={t('Next page', '下一页')} icon="chevron-right" disabled={!more} onClick={() => change(offset + size)} />
-  </Stack>
-}
-
 export function ProjectHistory({ projectId, q, revision, openConversation }: {
   projectId: string; q: string; revision: string; openConversation?: (target: string) => void
 }) {
@@ -58,7 +49,7 @@ export function ProjectHistory({ projectId, q, revision, openConversation }: {
         title={hit.title || `#${hit.conversationId}`} description={hit.snippet}
         leading={<HelmxIcon name="message-square" size={14} />} trailing={<HelmxIcon name="arrow-up-right" size={13} />}
         onSelect={() => (openConversation ?? openLink)(target(hit.conversationId, hit.entryId))} />)}</List>}
-    <Pager offset={offset} size={limit} more={hasMore} change={setOffset} />
+    <ProjectPager offset={offset} size={limit} more={hasMore} change={setOffset} />
   </ScreenSection>
 }
 
@@ -154,17 +145,12 @@ function ConversationDialog({ project, item, close, saved, revision }: {
 function activityVersion(byId: Map<number, ConversationSummary>, projectId: string, directory?: ProjectDirectory, data?: ProjectActivity) {
   const members = new Set(data?.items.flatMap(i => [i.conversation.id, i.targetConversationId]))
   const versions: string[] = []
+  const belongs = (id: number) => directory?.byConversation[id] === projectId || members.has(id)
   for (const c of byId.values()) {
-    let id: number | undefined = c.id
-    // Bound the walk even if a stale host snapshot contains a parent cycle.
-    for (let depth = 0; id !== undefined && depth <= byId.size; depth++) {
-      if (directory?.byConversation[id] === projectId || members.has(id)) {
-        // Tool-by-tool progress updates come straight from the live summary.
-        versions.push([c.id, c.status, c.pendingAskCount, c.completionSeq, c.status === 'working' ? '' : c.updatedAt].join(':'))
-        break
-      }
-      id = byId.get(id)?.parentConversationId
-    }
+    const { current, missing } = projectAncestor(byId, c, belongs)
+    if (!belongs(missing ?? current.id)) continue
+    // Tool-by-tool progress updates come straight from the live summary.
+    versions.push([c.id, c.status, c.pendingAskCount, c.completionSeq, c.status === 'working' ? '' : c.updatedAt].join(':'))
   }
   return versions.sort().join(',')
 }

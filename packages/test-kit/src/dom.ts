@@ -37,39 +37,31 @@ export interface HappyDomOptions {
   react?: unknown
 }
 
-interface BaselineGlobals {
-  fetch: typeof globalThis.fetch
-  createObjectURL: typeof URL.createObjectURL
-  revokeObjectURL: typeof URL.revokeObjectURL
-  Blob: typeof globalThis.Blob
-  matchMedia: typeof window.matchMedia
-  intersectionObserverDesc: PropertyDescriptor | undefined
-  notificationDesc: PropertyDescriptor | undefined
-  docHiddenDesc: PropertyDescriptor | undefined
-  docVisibilityDesc: PropertyDescriptor | undefined
-  navLanguageDesc: PropertyDescriptor | undefined
-  navLanguagesDesc: PropertyDescriptor | undefined
-  navClipboardDesc: PropertyDescriptor | undefined
-}
+let baseline: ReturnType<typeof captureBaseline> | undefined
 
-let registered = false
-let baseline: BaselineGlobals | undefined
-
-function captureBaseline(): void {
-  if (baseline !== undefined) return
-  baseline = {
-    fetch: globalThis.fetch,
-    createObjectURL: URL.createObjectURL,
-    revokeObjectURL: URL.revokeObjectURL,
-    Blob: globalThis.Blob,
-    matchMedia: window.matchMedia,
-    intersectionObserverDesc: Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver'),
-    notificationDesc: Object.getOwnPropertyDescriptor(globalThis, 'Notification'),
-    docHiddenDesc: Object.getOwnPropertyDescriptor(document, 'hidden'),
-    docVisibilityDesc: Object.getOwnPropertyDescriptor(document, 'visibilityState'),
-    navLanguageDesc: Object.getOwnPropertyDescriptor(navigator, 'language'),
-    navLanguagesDesc: Object.getOwnPropertyDescriptor(navigator, 'languages'),
-    navClipboardDesc: Object.getOwnPropertyDescriptor(navigator, 'clipboard'),
+function captureBaseline() {
+  const restorers: Array<() => void> = []
+  function snapshot(target: () => object, ...keys: string[]) {
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(target(), key)
+      restorers.push(() => restoreProperty(target(), key, descriptor))
+    }
+  }
+  // Preserve inherited properties and accessors, including globals that did not exist yet.
+  snapshot(() => globalThis, 'IntersectionObserver', 'Notification')
+  snapshot(() => document, 'hidden', 'visibilityState')
+  snapshot(() => navigator, 'language', 'languages', 'clipboard')
+  const { fetch, Blob } = globalThis
+  const { createObjectURL, revokeObjectURL } = URL
+  const { matchMedia } = window
+  return {
+    fetch,
+    restore() {
+      Object.assign(globalThis, { fetch, Blob })
+      Object.assign(URL, { createObjectURL, revokeObjectURL })
+      window.matchMedia = matchMedia
+      for (const restore of restorers) restore()
+    },
   }
 }
 
@@ -84,11 +76,8 @@ function restoreProperty(target: object, key: string, desc: PropertyDescriptor |
  * React act + `ResizeObserver` defaults.
  */
 export function ensureHappyDom(options?: HappyDomOptions): void {
-  if (!registered) {
-    if (!GlobalRegistrator.isRegistered && (typeof window === 'undefined' || typeof document === 'undefined')) {
-      try { GlobalRegistrator.register() } catch { /* Already registered in this shard. */ }
-    }
-    registered = true
+  if (!GlobalRegistrator.isRegistered && (typeof window === 'undefined' || typeof document === 'undefined')) {
+    GlobalRegistrator.register()
   }
   const g = globalThis as Record<string, unknown>
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -98,7 +87,7 @@ export function ensureHappyDom(options?: HappyDomOptions): void {
     ) {
       delete g.IntersectionObserver
     }
-    captureBaseline()
+    baseline ??= captureBaseline()
   }
   if (options?.react !== undefined) g.React = options.react
   g.IS_REACT_ACT_ENVIRONMENT = true
@@ -117,24 +106,8 @@ export function getBaselineFetch(): typeof globalThis.fetch {
  */
 export function resetHappyDom(options?: HappyDomOptions): void {
   ensureHappyDom(options)
-  if (baseline !== undefined) {
-    globalThis.fetch = baseline.fetch
-    URL.createObjectURL = baseline.createObjectURL
-    URL.revokeObjectURL = baseline.revokeObjectURL
-    globalThis.Blob = baseline.Blob
-    window.matchMedia = baseline.matchMedia
-    restoreProperty(globalThis, 'IntersectionObserver', baseline.intersectionObserverDesc)
-    restoreProperty(globalThis, 'Notification', baseline.notificationDesc)
-    restoreProperty(document, 'hidden', baseline.docHiddenDesc)
-    restoreProperty(document, 'visibilityState', baseline.docVisibilityDesc)
-    restoreProperty(navigator, 'language', baseline.navLanguageDesc)
-    restoreProperty(navigator, 'languages', baseline.navLanguagesDesc)
-    restoreProperty(navigator, 'clipboard', baseline.navClipboardDesc)
-  }
-  const g = globalThis as Record<string, unknown>
-  if (options?.react !== undefined) g.React = options.react
-  g.IS_REACT_ACT_ENVIRONMENT = true
-  g.ResizeObserver = NoopResizeObserver
+  baseline?.restore()
+  globalThis.ResizeObserver = NoopResizeObserver
   resetDomEnvironment()
 }
 
@@ -398,7 +371,8 @@ export interface MountedDomRoot<TRoot extends ReactRootLike = ReactRootLike, TEl
 export interface ActKeyOptions extends KeyboardEventInit { type?: 'keydown' | 'keyup' | 'keypress' }
 export interface ActTypeOptions { dispatchChange?: boolean; setSelectionRange?: boolean }
 
-function createDomActions<TRoot extends ReactRootLike = ReactRootLike, TElement = unknown>(
+/** Bind the caller’s React runtime and load react-dom/client after installing the DOM. */
+export function createReactDomHarness<TRoot extends ReactRootLike = ReactRootLike, TElement = unknown>(
   adapter: ReactDomAdapter<TRoot>,
 ) {
   const reactOpts = (): HappyDomOptions | undefined => (adapter.react !== undefined ? { react: adapter.react } : undefined)
@@ -533,16 +507,4 @@ function createDomActions<TRoot extends ReactRootLike = ReactRootLike, TElement 
 }
 
 export type ReactDomHarness<TRoot extends ReactRootLike = ReactRootLike, TElement = unknown> =
-  ReturnType<typeof createDomActions<TRoot, TElement>>
-
-/**
- * Create a package-bound React DOM test harness backed by `@helmx/test-kit/dom`.
- * Packages supply their own `React`, `act`, and lazy `createRoot` loader so `@helmx/test-kit`
- * keeps zero React dependencies and `react-dom/client` is only loaded after `ensureHappyDom()`.
- */
-export function createReactDomHarness<
-  TRoot extends ReactRootLike = ReactRootLike,
-  TElement = unknown,
->(adapter: ReactDomAdapter<TRoot>): ReactDomHarness<TRoot, TElement> {
-  return createDomActions<TRoot, TElement>(adapter)
-}
+  ReturnType<typeof createReactDomHarness<TRoot, TElement>>

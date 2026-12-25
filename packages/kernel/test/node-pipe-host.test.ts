@@ -9,6 +9,7 @@ import { PluginHost } from '../src/plugins/index.js'
 import { deferred } from '@helmx/test-kit'
 import { createPluginHostBackendFixture, MemoryDocStore, useTempDir } from './helpers.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 function makeFakePipeHandle(pipeId: string) {
   const exitDef = deferred<PipeProcessExit>()
@@ -32,10 +33,7 @@ test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs de
   const unwiredHost = new PluginHost({ dataDir: dir, docs: new MemoryDocStore(), host: Object.assign(createPluginHostBackendFixture(), { emitEvent: () => undefined }) })
   t.onTestFinished(() => unwiredHost.dispose())
   let unwiredOpen!: (nodeId: string, input: OpenPipeProcessInput) => Promise<PipeProcessHandle>
-  await unwiredHost.register({
-    id: 'test:unwired',
-    definePlugin: (ctx) => { unwiredOpen = (nodeId, input) => ctx.host.openPipeProcess(nodeId, input) },
-  })
+  await unwiredHost.register(makeTestPlugin('test:unwired', (ctx) => { unwiredOpen = (nodeId, input) => ctx.host.openPipeProcess(nodeId, input) }))
   await assert.rejects(
     async () => unwiredOpen('local', { command: 'echo', cwd: dir }),
     (err: unknown) => err instanceof HelmxError && err.code === 'node_capability_unsupported' && err.status === 501,
@@ -54,10 +52,7 @@ test('PluginHost ctx.host.openPipeProcess: unwired 501, blocking liveTasks vs de
   })
   t.onTestFinished(() => wiredHost.dispose())
   let wiredOpen!: (nodeId: string, input: OpenPipeProcessInput) => Promise<PipeProcessHandle>
-  await wiredHost.register({
-    id: 'test:wired',
-    definePlugin: (ctx) => { wiredOpen = (nodeId, input) => ctx.host.openPipeProcess(nodeId, input) },
-  })
+  await wiredHost.register(makeTestPlugin('test:wired', (ctx) => { wiredOpen = (nodeId, input) => ctx.host.openPipeProcess(nodeId, input) }))
 
   const blk = await wiredOpen('local', { command: 'sleep', cwd: dir, detachable: false })
   assert.equal(blk.pipeId, 'p-blk')

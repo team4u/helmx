@@ -5,6 +5,7 @@ import { readBrowserNotificationPermission } from '../lib/browser-notification.j
 import {
   normalizeLocalePreference, normalizeReadingFontSize, normalizeThemePreference,
   normalizeUiDensity, useAppearancePreferences, useOptionalHostPreferences,
+  themeOptions, densityOptions, fontSizeOptions,
 } from './appearance-preferences.js'
 
 export interface AppearancePreferencesPanelProps {
@@ -76,35 +77,18 @@ export function AppearancePreferencesPanel({
         />
       )}
       <Stack gap="md" className="appearance-preferences-body">
-        {hostControls !== null && renderSegmentedField(
-          t('ui.appearance.themeLabel'),
-          hostControls.themePreference,
+        {hostControls && renderSegmentedField(
+          t('ui.appearance.themeLabel'), hostControls.themePreference,
           (next) => hostControls.setThemePreference(normalizeThemePreference(next)),
-          [
-            { value: 'system', label: t('ui.appearance.theme.system') },
-            { value: 'light', label: t('ui.appearance.theme.light') },
-            { value: 'dark', label: t('ui.appearance.theme.dark') },
-          ],
+          themeOptions.map(value => ({ value, label: t(`ui.appearance.theme.${value}`) })),
         )}
         {renderSegmentedField(
-          t('ui.appearance.densityLabel'),
-          preferences.density,
-          (next) => setDensity(normalizeUiDensity(next)),
-          [
-            { value: 'comfortable', label: t('ui.appearance.density.comfortable') },
-            { value: 'standard', label: t('ui.appearance.density.standard') },
-            { value: 'compact', label: t('ui.appearance.density.compact') },
-          ],
+          t('ui.appearance.densityLabel'), preferences.density, (next) => setDensity(normalizeUiDensity(next)),
+          densityOptions.map(value => ({ value, label: t(`ui.appearance.density.${value}`) })),
         )}
         {renderSegmentedField(
-          t('ui.appearance.fontSizeLabel'),
-          preferences.fontSize,
-          (next) => setFontSize(normalizeReadingFontSize(next)),
-          [
-            { value: 'sm', label: t('ui.appearance.fontSize.sm') },
-            { value: 'md', label: t('ui.appearance.fontSize.md') },
-            { value: 'lg', label: t('ui.appearance.fontSize.lg') },
-          ],
+          t('ui.appearance.fontSizeLabel'), preferences.fontSize, (next) => setFontSize(normalizeReadingFontSize(next)),
+          fontSizeOptions.map(value => ({ value, label: t(`ui.appearance.fontSize.${value}`) })),
         )}
         {hostControls !== null && (
           <>

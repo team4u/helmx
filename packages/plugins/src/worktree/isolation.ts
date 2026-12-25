@@ -1,7 +1,7 @@
 /**
  * worktree 隔离生命周期编排门面（`builtin:worktree` 自有资产）。
  */
-import { HelmxError, isValidNodeId, NODE_ID_PATTERN, type AgentSpawnRequest } from '@helmx/protocol'
+import { pickDefinedFields, HelmxError, isValidNodeId, NODE_ID_PATTERN, type AgentSpawnRequest } from '@helmx/protocol'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type Result } from '@earendil-works/pi-durable/env'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
@@ -188,10 +188,7 @@ export class WorktreeIsolation {
     this.allocator.prepareHold(input.hold, holdIdentity)
     const target = await this.deps.host.resolveSpawnTarget({
       parentConversationId: input.parentConversationId,
-      ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
-      ...(input.requestNodeId !== undefined ? { requestNodeId: input.requestNodeId } : {}),
-      ...(input.requestCwd !== undefined ? { requestCwd: input.requestCwd } : {}),
-      ...(input.fork !== undefined ? { fork: input.fork } : {}),
+      ...pickDefinedFields(input, 'profileId', 'requestNodeId', 'requestCwd', 'fork'),
     })
 
     const record = await this.allocateWithPendingLease(
@@ -308,10 +305,7 @@ export class WorktreeIsolation {
         const cleanup = await this.cleanup(
           {
             worktreeId: record.id,
-            ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
-            ...(input.mergedInto !== undefined ? { mergedInto: input.mergedInto } : {}),
-            ...(input.force !== undefined ? { force: input.force } : {}),
-            ...(input.allowUnverifiedUsage !== undefined ? { allowUnverifiedUsage: input.allowUnverifiedUsage } : {}),
+            ...pickDefinedFields(input, 'deleteBranch', 'mergedInto', 'force', 'allowUnverifiedUsage'),
           },
           signal,
         )

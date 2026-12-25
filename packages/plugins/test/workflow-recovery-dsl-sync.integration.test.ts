@@ -12,31 +12,11 @@ import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow
 import {
   PI_AI_FAUX_URL,
   buildWorkflowSeederOpenSnippet,
-  readPersistedHeader,
+  inspectRun, makeHoldToolPlugin, readPersistedHeader,
   spawnSigkillSeeder,
 } from './helpers/workflow-recovery-harness.js'
 
-const makeHoldToolPlugin = (id: string, toolName: string, onEnter?: () => void): PluginDefinition => ({
-  id, name: id,
-  definePlugin(ctx) {
-    ctx.tool({
-      name: toolName, description: '阻塞测试工具', replay: 'safe', inputSchema: { type: 'object', properties: {} },
-      execute: async (_input, toolCtx) => {
-        if (!onEnter) return `${toolName}-replayed`
-        onEnter()
-        await new Promise<void>((_, reject) => {
-          if (toolCtx.signal?.aborted) { reject(new Error('aborted')); return }
-          toolCtx.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-        })
-        return `${toolName}-ok`
-      },
-    })
-  },
-})
-
 type WfKernel = Awaited<ReturnType<typeof openWorkflowRuntime>>['kernel']
-const inspectRun = async (kernel: WfKernel, runId: string) =>
-  ((await kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId })) as { run: WorkflowRunSummary }).run
 const listRuns = async (kernel: WfKernel) =>
   ((await kernel.plugins.invokeAction('builtin:workflow', 'runs', {})) as { runs: WorkflowRunSummary[] }).runs
 

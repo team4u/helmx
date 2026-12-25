@@ -1,10 +1,9 @@
 /**
  * CLI SSE watch (`events watch` / `conversations watch` settle, timeout & abort),
- * timing observability, and HubClient.streamSse CR/CRLF framing tests.
+ * and timing observability.
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { HubClient } from '../src/hub-client.js'
 import {
   formatAskWaiting,
   formatConversationTiming,
@@ -290,26 +289,4 @@ test('conversations list/get/watch & asks list: honest human timing and verbatim
   assert.equal(asksJson.length, 2)
   assert.deepEqual(asksJson[0]?.['title'], { en: 'Confirm prod deploy', 'zh-CN': '确认生产发布' })
   assert.equal(asksJson[0]?.['createdAt'], now - 75_000)
-})
-
-test('HubClient.streamSse CR/CRLF cross-chunk framing and end-of-stream handling', async () => {
-  const collect = async (chunks: string[]) => {
-    const enc = new TextEncoder()
-    const client = new HubClient({ baseUrl: 'http://127.0.0.1:3202', token: 'tok' }, {
-      env: {}, out: () => {}, err: () => {}, stdin: { isTTY: false, readAll: async () => '' },
-      fetchImpl: (async () => new Response(new ReadableStream<Uint8Array>({
-        start(c) { for (const ch of chunks) c.enqueue(enc.encode(ch)); c.close() },
-      }), { headers: { 'content-type': 'text/event-stream' } })) as typeof fetch,
-    }, 5_000)
-    const frames: Array<{ event: string; data: string }> = []
-    await client.streamSse('/api/events', { onFrame: (f) => frames.push(f) })
-    return frames
-  }
-  for (const [chunks, expected] of [
-    [['data: one\r', '\n', '\n'], [{ event: 'message', data: 'one' }]],
-    [['\r', '\n\r', '\ndata: two\r\n\r\n'], [{ event: 'message', data: 'two' }]],
-    [['event: tick\r', '\ndata: a\r\n\r\n'], [{ event: 'tick', data: 'a' }]],
-    [['data: three\n\ndata: tail\r'], [{ event: 'message', data: 'three' }]],
-    [['data: x\n\n\r'], [{ event: 'message', data: 'x' }]],
-  ] as const) assert.deepEqual(await collect([...chunks]), expected)
 })

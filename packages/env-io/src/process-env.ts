@@ -81,14 +81,7 @@ export function prependEnvPath(
   platform: NodeJS.Platform = process.platform,
 ): void {
   const sep = platform === 'win32' ? ';' : ':'
-  if (platform !== 'win32') {
-    env['PATH'] = env['PATH'] ? `${prefixDir}${sep}${env['PATH']}` : prefixDir
-    return
-  }
-  const matches = Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')
-  if (matches.length === 0) { env['PATH'] = prefixDir; return }
-  const canonicalKey = matches.at(-1)!
-  const current = env[canonicalKey] ?? ''
-  for (const existing of matches) if (existing !== canonicalKey) delete env[existing]
-  env[canonicalKey] = current ? `${prefixDir}${sep}${current}` : prefixDir
+  const key = platform === 'win32' ? findEnvKey(env, 'PATH', platform) : 'PATH'
+  const current = key && env[key]
+  setEnvEntry(env, key ?? 'PATH', current ? `${prefixDir}${sep}${current}` : prefixDir, platform)
 }

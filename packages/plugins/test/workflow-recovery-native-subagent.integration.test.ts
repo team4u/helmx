@@ -4,8 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import type { HelmxEventFrame, PluginDefinition } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import type { HelmxEventFrame } from '@helmx/protocol'
 import { createWorktreePlugin } from '../src/worktree.js'
 import { createGitTemplate, deferred, fauxToolMsg, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
@@ -13,33 +12,14 @@ import {
   PI_AI_FAUX_URL,
   buildWorkflowSeederOpenSnippet,
   readPersistedDetail,
-  readPersistedHeader,
+  inspectRun, makeHoldToolPlugin, readPersistedHeader,
   spawnSigkillSeeder,
 } from './helpers/workflow-recovery-harness.js'
 
 const gitTemplate = createGitTemplate()
 afterAll(() => gitTemplate.cleanup())
 
-const makeHoldPlugin = (onEnter?: () => void): PluginDefinition => ({
-  id: 'test:t1-hold', name: 'T1 Hold Tool',
-  definePlugin(ctx) {
-    ctx.tool({
-      name: 'hold_step', description: '阻塞测试工具', replay: 'safe', inputSchema: { type: 'object', properties: {} },
-      execute: async (_input, toolCtx) => {
-        if (!onEnter) return 'hold-replayed-ok'
-        onEnter()
-        await new Promise<void>((_, reject) => {
-          if (toolCtx.signal?.aborted) { reject(new Error('aborted')); return }
-          toolCtx.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-        })
-        return 'hold-ok'
-      },
-    })
-  },
-})
-
-const inspectRun = async (kernel: Awaited<ReturnType<typeof openWorkflowRuntime>>['kernel'], runId: string) =>
-  ((await kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId })) as { run: WorkflowRunSummary }).run
+const makeHoldPlugin = (onEnter?: () => void) => makeHoldToolPlugin('test:t1-hold', 'hold_step', onEnter, 'hold-replayed-ok')
 
 describe('T1：原生后台单子代理（Worktree + Schema + Gate）close() 与 SIGKILL 无感恢复', { concurrent: true }, () => {
   test('T1-A: 原生后台单子代理（isolation:worktree + schema + gate）经 close() 优雅挂起后重启原位重挂完成且零重复消息/零重复树', async (t) => {

@@ -11,8 +11,8 @@
  * a press on prose, on an existing selection or in an editable control — never matches the claim's shared-guard
  * check and keeps its native behaviour, exactly as before the long-press existed.
  */
-import { useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { shouldBypassContextMenu } from '@helmx/ui'
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { shouldBypassContextMenu, useContextMenuTrigger } from '@helmx/ui'
 import { ignoreNonMessageMenuSurfaceTarget, isMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 
 export const MESSAGE_LONG_PRESS_MS = 500
@@ -117,4 +117,23 @@ export function useTouchContextMenu({ enabled, isMenuOpen, onContextMenu }: Touc
   }, [])
 
   return { pointerProps: { onPointerDown, onPointerMove, onPointerUp: cancel, onPointerCancel: cancel }, onContextMenu: handleContextMenu }
+}
+
+/** Human and assistant history share the same menu surface and single-flight fork action. */
+export function useMessageMenu(enabled: boolean, entryId: number | undefined, onFork: (id: number) => Promise<void>) {
+  const menu = useContextMenuTrigger({ disabled: !enabled, returnFocusSelector: '.msg-more-trigger', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
+  const touch = useTouchContextMenu({ enabled, isMenuOpen: menu.open, onContextMenu: menu.triggerProps.onContextMenu })
+  const [forking, setForking] = useState(false)
+  const inFlight = useRef(false)
+  const fork = async () => {
+    if (entryId === undefined || inFlight.current) return
+    inFlight.current = true
+    setForking(true)
+    try { await onFork(entryId) } finally { inFlight.current = false; setForking(false) }
+  }
+  return {
+    triggerProps: { ...menu.triggerProps, onContextMenu: touch.onContextMenu, ...touch.pointerProps },
+    menuProps: menu.menuProps,
+    forking, fork,
+  }
 }

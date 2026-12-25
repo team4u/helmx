@@ -391,6 +391,10 @@ const BROWSER_SPECIAL_KEY_MAP: Readonly<Record<string, string>> = Object.fromEnt
   ['Esc', 'Escape'], ...BASE_KEY_SPECS.filter((s) => s[4] !== undefined).map(([k, , , , browser]) => [browser!, k]),
   ...FN_SEQS.map((_, i) => [`F${i + 1}`, `F${i + 1}`]),
 ])
+export const KEYDOWN_SPECIAL_MAP: Readonly<Record<string, string>> = Object.fromEntries([
+  ['Delete', '\x1b[3~'], ['Insert', '\x1b[2~'],
+  ...Object.entries(BROWSER_SPECIAL_KEY_MAP).filter(([key]) => key !== 'Esc').map(([key, named]) => [key, encodeNamedKeyToAnsi(named)]),
+])
 const IGNORED_MODIFIER_KEYS = new Set('Control Shift Alt Meta CapsLock NumLock ScrollLock Dead Process Unidentified OS AltGraph Fn FnLock'.split(' '))
 
 export function encodeKeybindingStep(step: TerminalKeybindingStep): string {

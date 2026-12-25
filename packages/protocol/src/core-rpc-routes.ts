@@ -1,95 +1,28 @@
 /** Browser-safe Core HTTP route table (`CORE_HTTP_ROUTES`) and pure-TS RPC contract (`CoreRpcContract`). */
 import type { PublicArtifactMetadata } from './artifact.js'
 import type { AskResponse, AskListFilter, AskSpec } from './ask.js'
+import type * as Assets from './assets.js'
 import type {
-  ModelCatalog,
-  ModelProviderSummary,
-  ModelProviderTestResult,
-  ModelProvidersRefreshResult,
-  Profile,
-  ProfileStarterPrompt,
-  PromptModelScope,
-  PromptTemplate,
-  ProviderConfig,
-  ScopedSkillCatalog,
-  SkillScopeTarget,
-  SetModelFilterBody,
-  SetModelFilterResult,
-  SkillSummary,
-} from './assets.js'
-import type {
-  ContextReference,
   ConversationDetail,
   ConversationDetailOptions,
   ConversationEntry,
   ConversationInit,
-  ConversationQueuedInput,
+  ConversationInput,
   ConversationListPage,
   ConversationListQuery,
   ConversationPatch,
-  ConversationSummary,
+  ConversationQueuedInput,
   ConversationSubmissionResult,
+  ConversationSummary,
   ModelThinkingLevel,
-  WhenBusy,
-  WhenPendingAsk,
 } from './conversation.js'
-import type {
-  HubAccessInfo,
-  NodeAutoUpgradeStatus,
-  NodeDirectoryListing,
-  NodeInfo,
-  NodeIssuedToken,
-  NodeUpgradeCheckResult,
-  NodeUpgradeInput,
-  NodeUpgradeResult,
-} from './env-rpc.js'
-import type {
-  AuthStatus,
-  AuthToken,
-  ConversationBulkDeleteRequest,
-  ConversationBulkDeleteResponse,
-  ConversationCompactResponse,
-  ConversationForkRequest,
-  ConversationGrepOptions,
-  ConversationGrepResponse,
-  ConversationPromoteQueuedRequest,
-  ConversationPromoteQueuedResponse,
-  ConversationRuntimeModelRequest,
-  ConversationSearchOptions,
-  ConversationSearchResponse,
-  ConversationWithdrawRequest,
-  ConversationWithdrawResponse,
-  CredentialSummary,
-  SkillSaveRequest,
-} from './http.js'
+import type * as Env from './env-rpc.js'
+import type * as Http from './http.js'
 import type { NodeForwardSession } from './node-forward.js'
-import type {
-  PluginConfigResponse,
-  PluginDoctorReport,
-  PluginInstallResult,
-  PluginReloadResult,
-  PluginRemoveResult,
-  PluginRescanResult,
-  PluginSummary,
-  PluginUpdateResult,
-  PublicPluginDoc,
-  PublicPluginSessionDoc,
-} from './plugin-dto.js'
+import type * as Plugin from './plugin-dto.js'
 import type { PluginManifestProjection } from './plugin-manifest.js'
-import type {
-  OmniboxSearchQuery,
-  OmniboxSearchResponse,
-  OmniboxSuggestQuery,
-  OmniboxSuggestResponse,
-  PluginConfigCatalogEntry,
-} from './search.js'
-import type {
-  SkillKitExportInput,
-  SkillKitExportResult,
-  SkillKitRecordInput,
-  SkillKitRecordResult,
-  SkillKitsStatusResponse,
-} from './skill-kits.js'
+import type * as Search from './search.js'
+import type * as Kits from './skill-kits.js'
 import type { UiPreferences } from './ui-preferences.js'
 
 export type CoreHttpRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -103,128 +36,6 @@ export interface CoreHttpRouteDescriptor {
   readonly bodyMode?: CoreHttpBodyMode
   readonly controlBodyFields?: readonly string[]
 }
-
-const OMNIBOX_QP = ['limit', 'locale', 'conversationId', 'surface', 'pluginId', 'screenId', 'profileId', 'entityId', 'surfaceParams'] as const
-const ID_P = { id: 'id' } as const
-const CONV_P = { id: 'conversationId' } as const
-const ASK_P = { askId: 'id' } as const
-const CAS_F = ['expectedStateSeq'] as const
-
-type RouteOpts = Omit<CoreHttpRouteDescriptor, 'method' | 'path'>
-const rt = <const M extends CoreHttpRouteMethod, const P extends string, const O extends RouteOpts = { readonly bodyMode: 'none' }>(
-  method: M, path: P, opts?: O,
-) => ({ method, path, bodyMode: 'none' as const, ...opts })
-
-const get = <const P extends string, const O extends RouteOpts = { readonly bodyMode: 'none' }>(p: P, o?: O) => rt('GET', p, o)
-const post = <const P extends string, const O extends RouteOpts = { readonly bodyMode: 'none' }>(p: P, o?: O) => rt('POST', p, o)
-const put = <const P extends string, const O extends RouteOpts = { readonly bodyMode: 'none' }>(p: P, o?: O) => rt('PUT', p, o)
-const patch = <const P extends string, const O extends RouteOpts = { readonly bodyMode: 'none' }>(p: P, o?: O) => rt('PATCH', p, o)
-const del = <const P extends string, const O extends RouteOpts = { readonly bodyMode: 'none' }>(p: P, o?: O) => rt('DELETE', p, o)
-
-export const CORE_HTTP_ROUTES = {
-  'asks.list': get('/api/asks', { queryParams: ['conversationId', 'status'] as const }),
-  'asks.cancel': post('/api/asks/:askId/cancel', { pathParams: ASK_P }),
-  'asks.answer': post('/api/asks/:askId/answer', { pathParams: ASK_P, bodyMode: 'required' }),
-
-  'auth.status': get('/api/auth/status'),
-  'auth.setup': post('/api/auth/setup', { bodyMode: 'required' }),
-  'auth.login': post('/api/auth/login', { bodyMode: 'required' }),
-
-  'conversations.search': get('/api/search', {
-    queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'] as const,
-  }),
-  'conversations.list': get('/api/conversations', {
-    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor'] as const,
-  }),
-  'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view'] as const }),
-  'conversations.entry': get('/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } as const }),
-  'conversations.queued_input': get('/api/conversations/:id/queued-input/:submissionId', { pathValidators: { id: 'positiveInt', submissionId: 'positiveInt' }, pathParams: { id: 'conversationId', submissionId: 'submissionId' } as const }),
-  'conversations.grep': post('/api/conversations/grep', { bodyMode: 'required' }),
-  'conversations.create': post('/api/conversations', { bodyMode: 'required' }),
-  'conversations.update': patch('/api/conversations/:id', { pathParams: CONV_P, bodyMode: 'required' }),
-  'conversations.runtime_model': put('/api/conversations/:id/runtime-model', { pathParams: CONV_P, bodyMode: 'required' }),
-  'conversations.send': post('/api/conversations/:id/input', { pathParams: CONV_P, queryParams: ['wait'] as const, bodyMode: 'required' }),
-  'conversations.rewrite': post('/api/conversations/:id/rewrite', { pathParams: CONV_P, queryParams: ['wait'] as const, bodyMode: 'required' }),
-  'conversations.continue': post('/api/conversations/:id/continue', { pathParams: CONV_P, queryParams: ['wait'] as const, controlBodyFields: CAS_F }),
-  'conversations.withdraw': post('/api/conversations/:id/withdraw', { pathParams: CONV_P, bodyMode: 'required' }),
-  'conversations.promote': post('/api/conversations/:id/promote', { pathParams: CONV_P, bodyMode: 'required' }),
-  'conversations.abort': post('/api/conversations/:id/abort', { pathParams: CONV_P, controlBodyFields: CAS_F }),
-  'conversations.reset': post('/api/conversations/:id/reset', { pathParams: CONV_P, bodyMode: 'optional' }),
-  'conversations.compact': post('/api/conversations/:id/compact', { pathParams: CONV_P, bodyMode: 'optional' }),
-  'conversations.fork': post('/api/conversations/:id/fork', { pathParams: CONV_P, bodyMode: 'optional' }),
-  'conversations.delete': del('/api/conversations/:id', { pathParams: CONV_P, controlBodyFields: CAS_F }),
-  'conversations.bulk_delete': post('/api/conversations/bulk-delete', { bodyMode: 'required' }),
-  'conversations.artifacts_list': get('/api/conversations/:id/artifacts', { pathParams: CONV_P }),
-
-  'models.list': get('/api/models', { queryParams: ['q'] as const }),
-  'models.providers': get('/api/models/providers'),
-  'models.refresh': post('/api/models/refresh', { bodyMode: 'optional' }),
-  'models.test': post('/api/models/test', { bodyMode: 'required' }),
-  'models.default_get': get('/api/models/default'),
-  'models.default': put('/api/models/default', { bodyMode: 'optional' }),
-  'models.filter': put('/api/models/filter', { bodyMode: 'optional' }),
-
-  'providers.list': get('/api/providers'),
-  'providers.set': put('/api/providers', { bodyMode: 'required' }),
-
-  'credentials.list': get('/api/credentials'),
-  'credentials.set': put('/api/credentials/:id', { pathParams: ID_P, bodyMode: 'required' }),
-  'credentials.delete': del('/api/credentials/:id', { pathParams: ID_P }),
-
-  'nodes.list': get('/api/nodes'),
-  'nodes.endpoints': get('/api/nodes/endpoints'),
-  'nodes.dirs': get('/api/nodes/:id/dirs', { pathParams: ID_P, queryParams: ['path', 'includeFiles'] as const }),
-  'nodes.issue': post('/api/nodes/issue', { bodyMode: 'required' }),
-  'nodes.remove': del('/api/nodes/:id', { pathParams: ID_P }),
-  'nodes.upgrade_check': get('/api/nodes/:id/upgrade/check', { pathParams: ID_P, queryParams: ['registryUrl'] as const }),
-  'nodes.upgrade': post('/api/nodes/:id/upgrade', { pathParams: ID_P, bodyMode: 'optional' }),
-  'nodes.auto_upgrade_retry': post('/api/nodes/:id/auto-upgrade/retry', { pathParams: ID_P }),
-  'nodes.forwards': get('/api/nodes/forward'),
-  'nodes.forward_inspect': get('/api/nodes/forward/:id', { pathParams: ID_P }),
-  'nodes.forward_stop': del('/api/nodes/forward/:id', { pathParams: ID_P }),
-
-  'omnibox.search': get('/api/omnibox/search', { queryParams: ['q', ...OMNIBOX_QP, 'contextOnly'] as const }),
-  'omnibox.suggest': get('/api/omnibox/suggest', { queryParams: [...OMNIBOX_QP] as const }),
-
-  'plugins.list': get('/api/plugins'),
-  'plugins.config_catalog': get('/api/plugins/config-catalog'),
-  'plugins.manifest': get('/api/plugins/:id/manifest', { pathParams: ID_P }),
-  'plugins.doc': get('/api/plugins/:id/docs/:name', { pathParams: { id: 'pluginId', name: 'name' } as const, queryParams: ['conversationId'] as const }),
-  'plugins.config_get': get('/api/plugins/:id/config', { pathParams: ID_P }),
-  'plugins.doctor': post('/api/plugins/doctor', { bodyMode: 'required' }),
-  'plugins.config_set': put('/api/plugins/:id/config', { pathParams: ID_P, bodyMode: 'required' }),
-  'plugins.enable': post('/api/plugins/:id/enable', { pathParams: ID_P }),
-  'plugins.disable': post('/api/plugins/:id/disable', { pathParams: ID_P, queryParams: ['force'] as const, bodyMode: 'optional' }),
-  'plugins.reload': post('/api/plugins/:id/reload', { pathParams: ID_P }),
-  'plugins.rescan': post('/api/plugins/rescan'),
-  'plugins.install': post('/api/plugins/install', { bodyMode: 'required' }),
-  'plugins.update': post('/api/plugins/:id/update', { pathParams: ID_P, bodyMode: 'optional' }),
-  'plugins.remove': post('/api/plugins/:id/remove', { pathParams: ID_P }),
-
-  'profiles.list': get('/api/profiles'),
-  'profiles.get': get('/api/profiles/:id', { pathParams: ID_P }),
-  'profiles.create': post('/api/profiles', { bodyMode: 'required' }),
-  'profiles.update': put('/api/profiles/:id', { pathParams: { id: 'profileId' } as const, bodyMode: 'required' }),
-  'profiles.delete': del('/api/profiles/:id', { pathParams: ID_P }),
-
-  'skills.list': get('/api/skills', { queryParams: ['q'] as const }),
-  'skills.catalog': get('/api/skills/scoped/catalog', { queryParams: ['nodeId', 'cwd', 'conversationId', 'q'] as const }),
-  'skills.read': get('/api/skills/:id', { pathParams: ID_P, queryParams: ['path', 'nodeId', 'cwd', 'conversationId'] as const }),
-  'skills.save': put('/api/skills/:id', { pathParams: ID_P, bodyMode: 'required' }),
-  'skills.delete': del('/api/skills/:id', { pathParams: ID_P }),
-  'skills.kits_status': get('/api/skills/kits', { queryParams: ['nodeId', 'cwd', 'conversationId'] as const }),
-  'skills.kits_record': post('/api/skills/kits/:id/record', { pathParams: ID_P, bodyMode: 'optional' }),
-  'skills.kits_export': post('/api/skills/kits/export', { bodyMode: 'required' }),
-
-  'templates.list': get('/api/templates'),
-  'templates.save': put('/api/templates/:id', { pathParams: ID_P, bodyMode: 'required' }),
-  'templates.delete': del('/api/templates/:id', { pathParams: ID_P }),
-
-  'preferences.ui_get': get('/api/preferences/ui'),
-  'preferences.ui_update': put('/api/preferences/ui', { bodyMode: 'required' }),
-} as const satisfies Record<string, CoreHttpRouteDescriptor>
-
-export type CoreHttpRouteKey = keyof typeof CORE_HTTP_ROUTES
 
 export interface OkResponse { ok: boolean }
 
@@ -247,139 +58,216 @@ export interface ModelDefaultsUpdateInput {
   modelThinkingLevels?: Record<string, string>
 }
 
-export interface ProfileUpsertBody {
-  name?: string
-  model?: string
+export interface ProfileUpsertBody extends Omit<Assets.Profile, 'id' | 'thinkingLevel'> {
   thinkingLevel?: '' | ModelThinkingLevel
-  nodeId?: string
-  cwd?: string
-  tags?: string[]
-  skills?: string[]
-  starters?: ProfileStarterPrompt[]
-  managedByPlugin?: string
-  restrictToCwd?: boolean
-  system?: string
 }
 
 type EmptyInput = Record<string, never>
 type IdInput = { id: string }
 type ConvIdInput = { conversationId: number }
-type OptionalCasSeq = { expectedStateSeq?: number }
-type Rpc<I, O> = { input: I; output: O }
-
-export interface CoreRpcContract {
-  'asks.list': Rpc<AskListFilter, AskSpec[]>
-  'asks.cancel': Rpc<IdInput, OkResponse>
-  'asks.answer': Rpc<{ id: string } & AskResponse, OkResponse>
-
-  'auth.status': Rpc<EmptyInput, AuthStatus>
-  'auth.setup': Rpc<{ password: string }, AuthToken>
-  'auth.login': Rpc<{ password: string }, AuthToken>
-
-  'conversations.search': Rpc<{ q: string } & ConversationSearchOptions, ConversationSearchResponse>
-  'conversations.list': Rpc<ConversationListQuery, ConversationListPage>
-  'conversations.get': Rpc<ConvIdInput & (ConversationDetailOptions | { view: 'summary' }), ConversationSummary | ConversationDetail>
-  'conversations.entry': Rpc<ConvIdInput & { entryId: number }, ConversationEntry>
-  'conversations.queued_input': Rpc<ConvIdInput & { submissionId: number }, ConversationQueuedInput | null>
-  'conversations.grep': Rpc<ConversationGrepOptions, ConversationGrepResponse>
-  'conversations.create': Rpc<ConversationInit, ConversationSummary>
-  'conversations.update': Rpc<ConvIdInput & ConversationPatch & OptionalCasSeq, ConversationSummary>
-  'conversations.runtime_model': Rpc<ConvIdInput & ConversationRuntimeModelRequest & OptionalCasSeq, ConversationSummary>
-  'conversations.send': Rpc<
-    ConvIdInput & OptionalCasSeq & {
-      wait?: boolean
-      text: string
-      meta?: Record<string, unknown>
-      whenBusy?: WhenBusy
-      whenPendingAsk?: WhenPendingAsk
-      attachments?: string[]
-      references?: ContextReference[]
-      model?: string
-      thinkingLevel?: '' | ModelThinkingLevel
-      modelScope?: PromptModelScope
-    },
-    ConversationSubmissionResult
-  >
-  'conversations.rewrite': Rpc<Omit<CoreRpcContract['conversations.send']['input'], 'whenBusy'> & { entryId: number; expectedStateSeq: number }, ConversationSubmissionResult>
-  'conversations.continue': Rpc<ConvIdInput & OptionalCasSeq & { wait?: boolean }, ConversationSubmissionResult>
-  'conversations.withdraw': Rpc<ConvIdInput & ConversationWithdrawRequest & OptionalCasSeq, ConversationWithdrawResponse>
-  'conversations.promote': Rpc<ConvIdInput & ConversationPromoteQueuedRequest & OptionalCasSeq, ConversationPromoteQueuedResponse>
-  'conversations.abort': Rpc<ConvIdInput & OptionalCasSeq, OkResponse>
-  'conversations.reset': Rpc<ConvIdInput & OptionalCasSeq & { handoff?: string }, ConversationSummary>
-  'conversations.compact': Rpc<ConvIdInput & OptionalCasSeq & { instructions?: string }, ConversationCompactResponse>
-  'conversations.fork': Rpc<ConvIdInput & ConversationForkRequest, ConversationSummary>
-  'conversations.delete': Rpc<ConvIdInput & OptionalCasSeq, OkResponse>
-  'conversations.bulk_delete': Rpc<ConversationBulkDeleteRequest, ConversationBulkDeleteResponse>
-  'conversations.artifacts_list': Rpc<ConvIdInput, PublicArtifactMetadata[]>
-
-  'models.list': Rpc<{ q?: string }, ModelCatalog>
-  'models.providers': Rpc<EmptyInput, ModelProviderSummary[]>
-  'models.refresh': Rpc<{ provider?: string; providers?: string[]; force?: boolean }, ModelProvidersRefreshResult>
-  'models.test': Rpc<{ provider: string }, ModelProviderTestResult>
-  'models.default_get': Rpc<EmptyInput, ModelDefaultsState>
-  'models.default': Rpc<ModelDefaultsUpdateInput, ModelDefaultsState>
-  'models.filter': Rpc<SetModelFilterBody, SetModelFilterResult>
-
-  'providers.list': Rpc<EmptyInput, ProviderConfig[]>
-  'providers.set': Rpc<{ providers: ProviderConfig[] }, ProviderConfig[]>
-
-  'credentials.list': Rpc<EmptyInput, CredentialSummary[]>
-  'credentials.set': Rpc<{ id: string; value: string }, OkResponse>
-  'credentials.delete': Rpc<IdInput, OkResponse>
-
-  'nodes.list': Rpc<EmptyInput, NodeInfo[]>
-  'nodes.endpoints': Rpc<EmptyInput, HubAccessInfo>
-  'nodes.dirs': Rpc<{ id: string; path?: string; includeFiles?: boolean }, NodeDirectoryListing>
-  'nodes.issue': Rpc<{ nodeId: string; hubUrl?: string }, NodeIssuedToken>
-  'nodes.remove': Rpc<IdInput, OkResponse>
-  'nodes.upgrade_check': Rpc<{ id: string; registryUrl?: string }, NodeUpgradeCheckResult>
-  'nodes.upgrade': Rpc<IdInput & NodeUpgradeInput, NodeUpgradeResult>
-  'nodes.auto_upgrade_retry': Rpc<IdInput, NodeAutoUpgradeStatus>
-  'nodes.forwards': Rpc<EmptyInput, NodeForwardSession[]>
-  'nodes.forward_inspect': Rpc<IdInput, NodeForwardSession>
-  'nodes.forward_stop': Rpc<IdInput, OkResponse>
-
-  'omnibox.search': Rpc<OmniboxSearchQuery, OmniboxSearchResponse>
-  'omnibox.suggest': Rpc<OmniboxSuggestQuery, OmniboxSuggestResponse>
-
-  'plugins.list': Rpc<EmptyInput, PluginSummary[]>
-  'plugins.config_catalog': Rpc<EmptyInput, PluginConfigCatalogEntry[]>
-  'plugins.manifest': Rpc<IdInput, PluginManifestProjection>
-  'plugins.doc': Rpc<{ pluginId: string; name: string; conversationId?: number }, PublicPluginDoc | PublicPluginSessionDoc>
-  'plugins.config_get': Rpc<IdInput, PluginConfigResponse>
-  'plugins.doctor': Rpc<{ path?: string; id?: string }, PluginDoctorReport>
-  'plugins.config_set': Rpc<{ id: string; values: Record<string, unknown> }, OkResponse>
-  'plugins.enable': Rpc<IdInput, PluginSummary[]>
-  'plugins.disable': Rpc<{ id: string; force?: boolean }, PluginSummary[]>
-  'plugins.reload': Rpc<IdInput, PluginReloadResult>
-  'plugins.rescan': Rpc<EmptyInput, PluginRescanResult>
-  'plugins.install': Rpc<{ source: string; enable?: boolean }, PluginInstallResult>
-  'plugins.update': Rpc<{ id: string; source?: string }, PluginUpdateResult>
-  'plugins.remove': Rpc<IdInput, PluginRemoveResult>
-
-  'profiles.list': Rpc<EmptyInput, Profile[]>
-  'profiles.get': Rpc<IdInput, Profile>
-  'profiles.create': Rpc<IdInput & ProfileUpsertBody, Profile>
-  'profiles.update': Rpc<{ profileId: string; id?: string } & ProfileUpsertBody, Profile>
-  'profiles.delete': Rpc<IdInput, OkResponse>
-
-  'skills.list': Rpc<{ q?: string }, SkillSummary[]>
-  'skills.catalog': Rpc<SkillScopeTarget & { q?: string }, ScopedSkillCatalog>
-  'skills.read': Rpc<SkillScopeTarget & { id: string; path?: string }, { text: string }>
-  'skills.save': Rpc<IdInput & SkillSaveRequest, SkillSummary>
-  'skills.delete': Rpc<IdInput, OkResponse>
-  'skills.kits_status': Rpc<SkillScopeTarget, SkillKitsStatusResponse>
-  'skills.kits_record': Rpc<SkillKitRecordInput, SkillKitRecordResult>
-  'skills.kits_export': Rpc<SkillKitExportInput, SkillKitExportResult>
-
-  'templates.list': Rpc<EmptyInput, PromptTemplate[]>
-  'templates.save': Rpc<{ id: string; label: string; prompt: string; model?: string; thinkingLevel?: '' | ModelThinkingLevel; modelScope?: PromptModelScope }, PromptTemplate>
-  'templates.delete': Rpc<IdInput, OkResponse>
-
-  'preferences.ui_get': Rpc<EmptyInput, UiPreferences>
-  'preferences.ui_update': Rpc<UiPreferences, UiPreferences>
+type ConvMutation = ConvIdInput & { expectedStateSeq?: number }
+type DetailInput = ConvIdInput & (ConversationDetailOptions | { view: 'summary' })
+type SendInput = ConvMutation & Pick<ConversationInput, 'text' | 'meta' | 'whenBusy' | 'whenPendingAsk' | 'references'> & {
+  wait?: boolean
+  attachments?: string[]
+  model?: string
+  thinkingLevel?: '' | ModelThinkingLevel
+  modelScope?: Assets.PromptModelScope
+}
+type RewriteInput = Omit<SendInput, 'whenBusy'> & { entryId: number; expectedStateSeq: number }
+type TemplateInput = Pick<Assets.PromptTemplate, 'id' | 'label' | 'prompt' | 'model' | 'modelScope'> & {
+  thinkingLevel?: '' | ModelThinkingLevel
 }
 
-type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
-const _coreRpcContractKeyLock: AssertExact<keyof CoreRpcContract, CoreHttpRouteKey> = true
-void _coreRpcContractKeyLock
+const OMNIBOX_QP = ['limit', 'locale', 'conversationId', 'surface', 'pluginId', 'screenId', 'profileId', 'entityId', 'surfaceParams'] as const
+const ASK_P = { askId: 'id' } as const
+
+const REQUIRED = { bodyMode: 'required' } as const
+const OPTIONAL = { bodyMode: 'optional' } as const
+const BY_ID = { pathParams: { id: 'id' } } as const
+const BY_CONVERSATION = { pathParams: { id: 'conversationId' } } as const
+const QUEUED_INPUT = {
+  pathValidators: { id: 'positiveInt', submissionId: 'positiveInt' },
+  pathParams: { id: 'conversationId', submissionId: 'submissionId' },
+} as const
+const CONTROL = { ...BY_CONVERSATION, controlBodyFields: ['expectedStateSeq'] } as const
+const CONVERSATION_BODY = { ...BY_CONVERSATION, ...REQUIRED }
+const OPTIONAL_CONVERSATION_BODY = { ...BY_CONVERSATION, ...OPTIONAL }
+const WAIT = ['wait'] as const
+const SEND = { ...CONVERSATION_BODY, queryParams: WAIT }
+
+// The contract exists only in types. Keep method and path literals inferred from the same declaration.
+declare const contract: unique symbol
+type RouteOpts = Omit<CoreHttpRouteDescriptor, 'method' | 'path'>
+interface RpcRoute<I, O, M extends CoreHttpRouteMethod, P extends string> extends CoreHttpRouteDescriptor {
+  method: M
+  path: P
+  bodyMode: CoreHttpBodyMode
+  [contract]?: { input: I; output: O }
+}
+
+function rpc<I, O>() {
+  return <M extends CoreHttpRouteMethod, P extends string>(method: M, path: P, opts: RouteOpts = {}): RpcRoute<I, O, M, P> =>
+    ({ method, path, bodyMode: 'none', ...opts })
+}
+
+const routes = {
+  'asks.list': rpc<AskListFilter, AskSpec[]>()('GET', '/api/asks', { queryParams: ['conversationId', 'status'] }),
+  'asks.cancel': rpc<IdInput, OkResponse>()('POST', '/api/asks/:askId/cancel', { pathParams: ASK_P }),
+  'asks.answer': rpc<{ id: string } & AskResponse, OkResponse>()('POST', '/api/asks/:askId/answer', { pathParams: ASK_P, ...REQUIRED }),
+
+  'auth.status': rpc<EmptyInput, Http.AuthStatus>()('GET', '/api/auth/status'),
+  'auth.setup': rpc<{ password: string }, Http.AuthToken>()('POST', '/api/auth/setup', REQUIRED),
+  'auth.login': rpc<{ password: string }, Http.AuthToken>()('POST', '/api/auth/login', REQUIRED),
+
+  'conversations.search': rpc<{ q: string } & Http.ConversationSearchOptions, Http.ConversationSearchResponse>()('GET', '/api/search', {
+    queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'],
+  }),
+  'conversations.list': rpc<ConversationListQuery, ConversationListPage>()('GET', '/api/conversations', {
+    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor'],
+  }),
+  'conversations.get': rpc<DetailInput, ConversationSummary | ConversationDetail>()(
+    'GET', '/api/conversations/:id', { ...BY_CONVERSATION, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view'] },
+  ),
+  'conversations.entry': rpc<ConvIdInput & { entryId: number }, ConversationEntry>()(
+    'GET', '/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } },
+  ),
+  'conversations.queued_input': rpc<ConvIdInput & { submissionId: number }, ConversationQueuedInput | null>()(
+    'GET', '/api/conversations/:id/queued-input/:submissionId', QUEUED_INPUT,
+  ),
+  'conversations.grep': rpc<Http.ConversationGrepOptions, Http.ConversationGrepResponse>()('POST', '/api/conversations/grep', REQUIRED),
+  'conversations.create': rpc<ConversationInit, ConversationSummary>()('POST', '/api/conversations', REQUIRED),
+  'conversations.update': rpc<ConvMutation & ConversationPatch, ConversationSummary>()(
+    'PATCH', '/api/conversations/:id', CONVERSATION_BODY,
+  ),
+  'conversations.runtime_model': rpc<ConvMutation & Http.ConversationRuntimeModelRequest, ConversationSummary>()(
+    'PUT', '/api/conversations/:id/runtime-model', CONVERSATION_BODY,
+  ),
+  'conversations.send': rpc<SendInput, ConversationSubmissionResult>()(
+    'POST', '/api/conversations/:id/input', SEND,
+  ),
+  'conversations.rewrite': rpc<RewriteInput, ConversationSubmissionResult>()(
+    'POST', '/api/conversations/:id/rewrite', SEND,
+  ),
+  'conversations.continue': rpc<ConvMutation & { wait?: boolean }, ConversationSubmissionResult>()(
+    'POST', '/api/conversations/:id/continue', { ...CONTROL, queryParams: WAIT },
+  ),
+  'conversations.withdraw': rpc<ConvMutation & Http.ConversationWithdrawRequest, Http.ConversationWithdrawResponse>()(
+    'POST', '/api/conversations/:id/withdraw', CONVERSATION_BODY,
+  ),
+  'conversations.promote': rpc<ConvMutation & Http.ConversationPromoteQueuedRequest, Http.ConversationPromoteQueuedResponse>()(
+    'POST', '/api/conversations/:id/promote', CONVERSATION_BODY,
+  ),
+  'conversations.abort': rpc<ConvMutation, OkResponse>()('POST', '/api/conversations/:id/abort', CONTROL),
+  'conversations.reset': rpc<ConvMutation & { handoff?: string }, ConversationSummary>()(
+    'POST', '/api/conversations/:id/reset', OPTIONAL_CONVERSATION_BODY,
+  ),
+  'conversations.compact': rpc<ConvMutation & { instructions?: string }, Http.ConversationCompactResponse>()(
+    'POST', '/api/conversations/:id/compact', OPTIONAL_CONVERSATION_BODY,
+  ),
+  'conversations.fork': rpc<ConvIdInput & Http.ConversationForkRequest, ConversationSummary>()(
+    'POST', '/api/conversations/:id/fork', OPTIONAL_CONVERSATION_BODY,
+  ),
+  'conversations.delete': rpc<ConvMutation, OkResponse>()('DELETE', '/api/conversations/:id', CONTROL),
+  'conversations.bulk_delete': rpc<Http.ConversationBulkDeleteRequest, Http.ConversationBulkDeleteResponse>()('POST', '/api/conversations/bulk-delete', REQUIRED),
+  'conversations.artifacts_list': rpc<ConvIdInput, PublicArtifactMetadata[]>()('GET', '/api/conversations/:id/artifacts', BY_CONVERSATION),
+
+  'models.list': rpc<{ q?: string }, Assets.ModelCatalog>()('GET', '/api/models', { queryParams: ['q'] }),
+  'models.providers': rpc<EmptyInput, Assets.ModelProviderSummary[]>()('GET', '/api/models/providers'),
+  'models.refresh': rpc<{ provider?: string; providers?: string[]; force?: boolean }, Assets.ModelProvidersRefreshResult>()(
+    'POST', '/api/models/refresh', OPTIONAL,
+  ),
+  'models.test': rpc<{ provider: string }, Assets.ModelProviderTestResult>()('POST', '/api/models/test', REQUIRED),
+  'models.default_get': rpc<EmptyInput, ModelDefaultsState>()('GET', '/api/models/default'),
+  'models.default': rpc<ModelDefaultsUpdateInput, ModelDefaultsState>()('PUT', '/api/models/default', OPTIONAL),
+  'models.filter': rpc<Assets.SetModelFilterBody, Assets.SetModelFilterResult>()('PUT', '/api/models/filter', OPTIONAL),
+
+  'providers.list': rpc<EmptyInput, Assets.ProviderConfig[]>()('GET', '/api/providers'),
+  'providers.set': rpc<{ providers: Assets.ProviderConfig[] }, Assets.ProviderConfig[]>()('PUT', '/api/providers', REQUIRED),
+
+  'credentials.list': rpc<EmptyInput, Http.CredentialSummary[]>()('GET', '/api/credentials'),
+  'credentials.set': rpc<{ id: string; value: string }, OkResponse>()('PUT', '/api/credentials/:id', { ...BY_ID, ...REQUIRED }),
+  'credentials.delete': rpc<IdInput, OkResponse>()('DELETE', '/api/credentials/:id', BY_ID),
+
+  'nodes.list': rpc<EmptyInput, Env.NodeInfo[]>()('GET', '/api/nodes'),
+  'nodes.endpoints': rpc<EmptyInput, Env.HubAccessInfo>()('GET', '/api/nodes/endpoints'),
+  'nodes.dirs': rpc<{ id: string; path?: string; includeFiles?: boolean }, Env.NodeDirectoryListing>()(
+    'GET', '/api/nodes/:id/dirs', { ...BY_ID, queryParams: ['path', 'includeFiles'] },
+  ),
+  'nodes.issue': rpc<{ nodeId: string; hubUrl?: string }, Env.NodeIssuedToken>()('POST', '/api/nodes/issue', REQUIRED),
+  'nodes.remove': rpc<IdInput, OkResponse>()('DELETE', '/api/nodes/:id', BY_ID),
+  'nodes.upgrade_check': rpc<{ id: string; registryUrl?: string }, Env.NodeUpgradeCheckResult>()(
+    'GET', '/api/nodes/:id/upgrade/check', { ...BY_ID, queryParams: ['registryUrl'] },
+  ),
+  'nodes.upgrade': rpc<IdInput & Env.NodeUpgradeInput, Env.NodeUpgradeResult>()('POST', '/api/nodes/:id/upgrade', { ...BY_ID, ...OPTIONAL }),
+  'nodes.auto_upgrade_retry': rpc<IdInput, OkResponse & { autoUpgrade: Env.NodeAutoUpgradeStatus }>()('POST', '/api/nodes/:id/auto-upgrade/retry', BY_ID),
+  'nodes.forwards': rpc<EmptyInput, NodeForwardSession[]>()('GET', '/api/nodes/forward'),
+  'nodes.forward_inspect': rpc<IdInput, NodeForwardSession>()('GET', '/api/nodes/forward/:id', BY_ID),
+  'nodes.forward_stop': rpc<IdInput, OkResponse>()('DELETE', '/api/nodes/forward/:id', BY_ID),
+
+  'omnibox.search': rpc<Search.OmniboxSearchQuery, Search.OmniboxSearchResponse>()(
+    'GET', '/api/omnibox/search', { queryParams: ['q', ...OMNIBOX_QP, 'contextOnly'] },
+  ),
+  'omnibox.suggest': rpc<Search.OmniboxSuggestQuery, Search.OmniboxSuggestResponse>()('GET', '/api/omnibox/suggest', { queryParams: [...OMNIBOX_QP] }),
+
+  'plugins.list': rpc<EmptyInput, Plugin.PluginSummary[]>()('GET', '/api/plugins'),
+  'plugins.config_catalog': rpc<EmptyInput, Search.PluginConfigCatalogEntry[]>()('GET', '/api/plugins/config-catalog'),
+  'plugins.manifest': rpc<IdInput, PluginManifestProjection>()('GET', '/api/plugins/:id/manifest', BY_ID),
+  'plugins.doc': rpc<{ pluginId: string; name: string; conversationId?: number }, Plugin.PublicPluginDoc | Plugin.PublicPluginSessionDoc>()(
+    'GET', '/api/plugins/:id/docs/:name', { pathParams: { id: 'pluginId', name: 'name' }, queryParams: ['conversationId'] },
+  ),
+  'plugins.config_get': rpc<IdInput, Plugin.PluginConfigResponse>()('GET', '/api/plugins/:id/config', BY_ID),
+  'plugins.doctor': rpc<{ path?: string; id?: string }, Plugin.PluginDoctorReport>()('POST', '/api/plugins/doctor', REQUIRED),
+  'plugins.config_set': rpc<{ id: string; values: Record<string, unknown> }, OkResponse>()('PUT', '/api/plugins/:id/config', { ...BY_ID, ...REQUIRED }),
+  'plugins.enable': rpc<IdInput, Plugin.PluginSummary[]>()('POST', '/api/plugins/:id/enable', BY_ID),
+  'plugins.disable': rpc<{ id: string; force?: boolean }, Plugin.PluginSummary[]>()(
+    'POST', '/api/plugins/:id/disable', { ...BY_ID, queryParams: ['force'], ...OPTIONAL },
+  ),
+  'plugins.reload': rpc<IdInput, Plugin.PluginReloadResult>()('POST', '/api/plugins/:id/reload', BY_ID),
+  'plugins.rescan': rpc<EmptyInput, Plugin.PluginRescanResult>()('POST', '/api/plugins/rescan'),
+  'plugins.install': rpc<{ source: string; enable?: boolean }, Plugin.PluginInstallResult>()('POST', '/api/plugins/install', REQUIRED),
+  'plugins.update': rpc<{ id: string; source?: string }, Plugin.PluginUpdateResult>()('POST', '/api/plugins/:id/update', { ...BY_ID, ...OPTIONAL }),
+  'plugins.remove': rpc<IdInput, Plugin.PluginRemoveResult>()('POST', '/api/plugins/:id/remove', BY_ID),
+
+  'profiles.list': rpc<EmptyInput, Assets.Profile[]>()('GET', '/api/profiles'),
+  'profiles.get': rpc<IdInput, Assets.Profile>()('GET', '/api/profiles/:id', BY_ID),
+  'profiles.create': rpc<IdInput & ProfileUpsertBody, Assets.Profile>()('POST', '/api/profiles', REQUIRED),
+  'profiles.update': rpc<{ profileId: string; id?: string } & ProfileUpsertBody, Assets.Profile>()(
+    'PUT', '/api/profiles/:id', { pathParams: { id: 'profileId' }, ...REQUIRED },
+  ),
+  'profiles.delete': rpc<IdInput, OkResponse>()('DELETE', '/api/profiles/:id', BY_ID),
+
+  'skills.list': rpc<{ q?: string }, Assets.SkillSummary[]>()('GET', '/api/skills', { queryParams: ['q'] }),
+  'skills.catalog': rpc<Assets.SkillScopeTarget & { q?: string }, Assets.ScopedSkillCatalog>()(
+    'GET', '/api/skills/scoped/catalog', { queryParams: ['nodeId', 'cwd', 'conversationId', 'q'] },
+  ),
+  'skills.read': rpc<Assets.SkillScopeTarget & { id: string; path?: string }, { text: string }>()(
+    'GET', '/api/skills/:id', { ...BY_ID, queryParams: ['path', 'nodeId', 'cwd', 'conversationId'] },
+  ),
+  'skills.save': rpc<IdInput & Http.SkillSaveRequest, Assets.SkillSummary>()('PUT', '/api/skills/:id', { ...BY_ID, ...REQUIRED }),
+  'skills.delete': rpc<IdInput, OkResponse>()('DELETE', '/api/skills/:id', BY_ID),
+  'skills.kits_status': rpc<Assets.SkillScopeTarget, Kits.SkillKitsStatusResponse>()(
+    'GET', '/api/skills/kits', { queryParams: ['nodeId', 'cwd', 'conversationId'] },
+  ),
+  'skills.kits_record': rpc<Kits.SkillKitRecordInput, Kits.SkillKitRecordResult>()('POST', '/api/skills/kits/:id/record', { ...BY_ID, ...OPTIONAL }),
+  'skills.kits_export': rpc<Kits.SkillKitExportInput, Kits.SkillKitExportResult>()('POST', '/api/skills/kits/export', REQUIRED),
+
+  'templates.list': rpc<EmptyInput, Assets.PromptTemplate[]>()('GET', '/api/templates'),
+  'templates.save': rpc<TemplateInput, Assets.PromptTemplate>()('PUT', '/api/templates/:id', { ...BY_ID, ...REQUIRED }),
+  'templates.delete': rpc<IdInput, OkResponse>()('DELETE', '/api/templates/:id', BY_ID),
+
+  'preferences.ui_get': rpc<EmptyInput, UiPreferences>()('GET', '/api/preferences/ui'),
+  'preferences.ui_update': rpc<UiPreferences, UiPreferences>()('PUT', '/api/preferences/ui', REQUIRED),
+} as const satisfies Record<string, CoreHttpRouteDescriptor>
+
+export type CoreHttpRouteKey = keyof typeof routes
+// Consumers can re-export individual descriptors without naming the private contract marker.
+export const CORE_HTTP_ROUTES: {
+  readonly [K in CoreHttpRouteKey]: {
+    [P in keyof (typeof routes)[K] as Exclude<P, typeof contract>]: (typeof routes)[K][P]
+  }
+} = routes
+type RouteContracts = {
+  [K in CoreHttpRouteKey]: NonNullable<(typeof routes)[K][typeof contract]>
+}
+export interface CoreRpcContract extends RouteContracts {}

@@ -6,12 +6,18 @@ import { useContextMenuTrigger, usePersistedState } from '@helmx/ui'
 import { usePluginContext, usePluginDoc } from '@helmx/plugin-client'
 import type { HostNodesSlice } from '@helmx/protocol/browser'
 import {
+  TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, TERMINAL_MOBILE_FONT_SIZE_KEY,
+  parsePersistedBoolean, parsePersistedFontSize, parsePersistedKeybarVisibility, parsePersistedTerminalThemeMode,
+  resolveDefaultTerminalFontSize, type KeybarVisibilityOverride, type TerminalThemeMode,
   TERMINAL_DEFAULT_FONT_SIZE, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC, formatErrorMessage,
   parsePresetsDoc, parseSessionsDoc, parseSummaryDoc, parseTerminalListRuntimeDetails, synthesizeTerminalList,
   type TerminalAgentSignal, type TerminalCreateResult, type TerminalListItem, type TerminalPreset,
   type TerminalRuntimeDetail, type TerminalSession, type TerminalSummaryEntry,
 } from './types.ts'
-import { TERMINAL_PREFERENCES_DOC, parseDesktopShortcutPinned, parsePersistedProcessOverride, parsePreferencesDoc, type TerminalPreferencesDoc } from './keybindings.ts'
+import {
+  createKeybindingRunner, extractKeybindingSendBoxText, type TerminalKeybinding,
+  TERMINAL_PREFERENCES_DOC, parseDesktopShortcutPinned, parsePersistedProcessOverride, parsePreferencesDoc, type TerminalPreferencesDoc,
+} from './keybindings.ts'
 import { copyTextPreservingFocus } from './clipboard-links.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
 import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
@@ -282,6 +288,49 @@ export function useIsMobileLayout(): boolean {
     return () => { window.removeEventListener('resize', update); for (const mq of mqs) mq.removeEventListener('change', update) }
   }, [])
   return isMobile
+}
+
+export function useTerminalAppearance() {
+  const isMobileLayout = useIsMobileLayout()
+  const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
+  const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(TERMINAL_MOBILE_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
+  const [copyOnSelect, setCopyOnSelect] = usePersistedState<boolean>('copy-on-select', true, { tier: 'local', parse: parsePersistedBoolean })
+  const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>('terminal-keybar-visibility', 'auto', { tier: 'local', parse: parsePersistedKeybarVisibility })
+  const [themeMode, setThemeMode] = usePersistedState<TerminalThemeMode>('terminal-theme-mode', 'follow', { tier: 'local', parse: parsePersistedTerminalThemeMode })
+
+  const defaultFontSize = resolveDefaultTerminalFontSize(isMobileLayout)
+  const fontSize = isMobileLayout ? mobileFontSize : desktopFontSize
+  const setFontSize = isMobileLayout ? setMobileFontSize : setDesktopFontSize
+  return {
+    isMobileLayout, fontSize, setFontSize, defaultFontSize, copyOnSelect, setCopyOnSelect,
+    keybarVisibility, setKeybarVisibility, themeMode, setThemeMode,
+  }
+}
+
+/** One runner per shortcut surface. Tapping an active macro again cancels it. */
+export function useKeybindingRunnerState(
+  send: (seq: string) => void, disabled: boolean, insert?: (text: string) => void,
+  hooks?: { onBeforeSendBox?: () => void; onAfterRun?: () => void },
+) {
+  const [runningId, setRunningId] = useState<string | null>(null)
+  const latest = useRef({ send, insert, hooks })
+  latest.current = { send, insert, hooks }
+  const [runner] = useState(() => createKeybindingRunner((seq) => latest.current.send(seq), { onStateChange: setRunningId }))
+  useEffect(() => runner.cancel, [runner])
+  useEffect(() => { if (disabled) runner.cancel() }, [runner, disabled])
+  const runBinding = useCallback((binding: TerminalKeybinding, afterRun?: () => void) => {
+    if (disabled) return
+    const { insert, hooks } = latest.current
+    if (binding.target === 'sendbox' && insert) {
+      hooks?.onBeforeSendBox?.()
+      return insert(extractKeybindingSendBoxText(binding))
+    }
+    if (runner.activeId() === binding.id) return runner.cancel()
+    void runner.run(binding)
+    hooks?.onAfterRun?.()
+    afterRun?.()
+  }, [disabled, runner])
+  return { runningId, runBinding, cancel: runner.cancel }
 }
 
 /** Shared button-dropdown + right-click context-menu state for sidebar rows and overview cards. */

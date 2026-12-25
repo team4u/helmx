@@ -43,55 +43,42 @@ function transformOutsideInlineCode(
 ): string {
   if (!line.includes('`')) return transform(line, { isLineStart: true, isLineEnd: true })
 
-  let out = ''
-  let cursor = 0
-  const len = line.length
-
-  while (cursor < len) {
-    const tickStart = line.indexOf('`', cursor)
-    if (tickStart === -1) {
-      out += transform(line.slice(cursor), {
-        isLineStart: cursor === 0,
-        isLineEnd: true,
-      })
-      break
-    }
-
-    if (tickStart > cursor) {
-      out += transform(line.slice(cursor, tickStart), {
-        isLineStart: cursor === 0,
-        isLineEnd: false,
-      })
-    }
-
-    let tickEnd = tickStart
-    while (tickEnd < len && line[tickEnd] === '`') tickEnd += 1
-    const tickLen = tickEnd - tickStart
-
-    let search = tickEnd
-    let matchedCloseEnd = -1
-    while (search < len) {
-      const candidate = line.indexOf('`', search)
-      if (candidate === -1) break
-      let cEnd = candidate
-      while (cEnd < len && line[cEnd] === '`') cEnd += 1
-      if (cEnd - candidate === tickLen) {
-        matchedCloseEnd = cEnd
-        break
-      }
-      search = cEnd
-    }
-
-    if (matchedCloseEnd !== -1) {
-      out += line.slice(tickStart, matchedCloseEnd)
-      cursor = matchedCloseEnd
-    } else {
-      out += line.slice(tickStart, tickEnd)
-      cursor = tickEnd
-    }
+  // A run closes only an equal-length opener. Index the next match once so
+  // unmatched runs do not repeatedly scan the rest of a long line.
+  const runs = Array.from(line.matchAll(/`+/g))
+  const next = new Map<number, number>()
+  const ends: number[] = []
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const length = runs[i]![0].length
+    ends[i] = next.get(length) ?? i
+    next.set(length, i)
   }
 
-  return out
+  let out = ''
+  let cursor = 0
+  for (let i = 0; i < runs.length; i++) {
+    const start = runs[i]!.index
+    if (start > cursor) out += transform(line.slice(cursor, start), { isLineStart: cursor === 0, isLineEnd: false })
+    i = ends[i]!
+    const closing = runs[i]!
+    cursor = closing.index + closing[0].length
+    out += line.slice(start, cursor)
+  }
+  return cursor === line.length ? out : out + transform(line.slice(cursor), { isLineStart: false, isLineEnd: true })
+}
+
+function transformOutsideFences(markdown: string, transform: (line: string) => string, onFence?: () => void): string {
+  let fence: FenceMarkerState | null = null
+  return markdown.split('\n').map((line) => {
+    if (fence) {
+      if (isMarkdownFenceClose(line, fence, ROUND_TRIP_FENCE_OPTIONS)) fence = null
+      return line
+    }
+    fence = matchMarkdownFenceOpen(line, ROUND_TRIP_FENCE_OPTIONS)
+    if (!fence) return transform(line)
+    onFence?.()
+    return line
+  }).join('\n')
 }
 
 function decodeSpaceEntityRun(entities: string): string {
@@ -170,94 +157,42 @@ export function preProcessMarkdownForParse(
     return { markdown, slotRestoreMap, noncePrefix }
   }
 
-  const lines = markdown.split('\n')
-  const outLines: string[] = []
-  let activeFence: FenceMarkerState | null = null
-  let inListOrQuoteContinuation = false
-  let inPlainParagraph = false
-  let slotCounter = 0
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!
-
-    if (activeFence !== null) {
-      if (isMarkdownFenceClose(line, activeFence, ROUND_TRIP_FENCE_OPTIONS)) activeFence = null
-      outLines.push(line)
-      continue
+  const protect = (raw: string) => {
+    const key = `${noncePrefix}${slotRestoreMap.size}END`
+    slotRestoreMap.set(key, raw)
+    return key
+  }
+  const protectSlots = (segment: string) => {
+    let built = ''
+    let cursor = 0
+    for (const slot of findTemplateSlotOccurrences(segment)) {
+      built += segment.slice(cursor, slot.from) + protect(slot.raw)
+      cursor = slot.to
     }
+    return built + segment.slice(cursor)
+  }
 
-    const opened = matchMarkdownFenceOpen(line, ROUND_TRIP_FENCE_OPTIONS)
-    if (opened !== null) {
-      activeFence = opened
-      inListOrQuoteContinuation = false
-      inPlainParagraph = false
-      outLines.push(line)
-      continue
-    }
-
+  let paragraph: 'plain' | 'list-or-quote' | undefined
+  const reset = () => { paragraph = undefined }
+  const prepared = transformOutsideFences(markdown, (line) => {
     if (line.trim() === '') {
-      inListOrQuoteContinuation = false
-      inPlainParagraph = false
-      outLines.push(line)
-      continue
+      reset()
+      return line
     }
+    const separateTag = needsPromptTagGuard && paragraph === 'list-or-quote' && STANDALONE_XML_TAG_LINE_RE.test(line)
+    if (separateTag) reset()
+    else if (LIST_OR_QUOTE_LINE_RE.test(line)) paragraph = 'list-or-quote'
 
-    if (needsPromptTagGuard && inListOrQuoteContinuation && STANDALONE_XML_TAG_LINE_RE.test(line)) {
-      outLines.push('')
-      inListOrQuoteContinuation = false
-      inPlainParagraph = false
-    } else if (LIST_OR_QUOTE_LINE_RE.test(line)) {
-      inListOrQuoteContinuation = true
-      inPlainParagraph = false
+    if (needsLeadingSpaceGuard && paragraph === 'plain' && !/^[ \t]{0,3}#{1,6}[ \t]/.test(line)) {
+      line = line.replace(/^[ \t]{1,3}(?=\S)/, protect)
     }
-
-    let workingLine = line
-    if (
-      needsLeadingSpaceGuard &&
-      inPlainParagraph &&
-      !LIST_OR_QUOTE_LINE_RE.test(workingLine) &&
-      !/^[ \t]{0,3}#{1,6}[ \t]/.test(workingLine)
-    ) {
-      const indentMatch = /^([ \t]{1,3})(?=\S)/.exec(workingLine)
-      if (indentMatch !== null) {
-        const key = `${noncePrefix}${slotCounter}END`
-        slotCounter += 1
-        slotRestoreMap.set(key, indentMatch[1]!)
-        workingLine = `${key}${workingLine.slice(indentMatch[1]!.length)}`
-      }
+    if (paragraph !== 'list-or-quote' && !/^[ \t]{0,3}(?:#{1,6}[ \t]|[-*_]{3,}[ \t]*$|\|)/.test(line)) {
+      paragraph = 'plain'
     }
-
-    if (!inListOrQuoteContinuation && !/^[ \t]{0,3}(?:#{1,6}[ \t]|[-*_]{3,}[ \t]*$|\|)/.test(workingLine)) {
-      inPlainParagraph = true
-    }
-
-    const transformed = needsSlotCheck
-      ? transformOutsideInlineCode(workingLine, (segment) => {
-          const occs = findTemplateSlotOccurrences(segment)
-          if (occs.length === 0) return segment
-          let built = ''
-          let last = 0
-          for (const occ of occs) {
-            built += segment.slice(last, occ.from)
-            const key = `${noncePrefix}${slotCounter}END`
-            slotCounter += 1
-            slotRestoreMap.set(key, occ.raw)
-            built += key
-            last = occ.to
-          }
-          built += segment.slice(last)
-          return built
-        })
-      : workingLine
-
-    outLines.push(transformed)
-  }
-
-  return {
-    markdown: outLines.join('\n'),
-    slotRestoreMap,
-    noncePrefix,
-  }
+    const text = needsSlotCheck ? transformOutsideInlineCode(line, protectSlots) : line
+    return separateTag ? `\n${text}` : text
+  }, reset)
+  return { markdown: prepared, slotRestoreMap, noncePrefix }
 }
 
 export interface MdastLikeNode {
@@ -300,22 +235,7 @@ export function postProcessSerializedMarkdown(
 
   if (markdown === '') return ''
 
-  const lines = markdown.split('\n')
-  let activeFence: FenceMarkerState | null = null
-
-  for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i]!
-    if (activeFence !== null) {
-      if (isMarkdownFenceClose(line, activeFence, ROUND_TRIP_FENCE_OPTIONS)) activeFence = null
-      continue
-    }
-
-    const opened = matchMarkdownFenceOpen(line, ROUND_TRIP_FENCE_OPTIONS)
-    if (opened !== null) {
-      activeFence = opened
-      continue
-    }
-
+  const joined = transformOutsideFences(markdown, (line) => {
     if (line.includes('\\[!')) {
       line = line.replace(GITHUB_ALERT_ESCAPED_RE, '$1[$2]$3')
     }
@@ -343,14 +263,9 @@ export function postProcessSerializedMarkdown(
       })
     }
 
-    lines[i] = line
-  }
-
-  let joined = lines.join('\n')
-  if (!preserveTrailingNewline && joined.endsWith('\n')) {
-    joined = joined.slice(0, -1)
-  }
-  return joined
+    return line
+  })
+  return !preserveTrailingNewline && joined.endsWith('\n') ? joined.slice(0, -1) : joined
 }
 
 export function remarkDisableRawHtml(this: { data: () => unknown }): void {
@@ -393,13 +308,7 @@ const SINGLE_HTTP_URL_RE = /^https?:\/\/\S+$/i
 export function looksLikeMarkdownText(raw: string): boolean {
   const normalized = raw.replace(/\r\n?/g, '\n')
   if (normalized.trim() === '') return false
-  for (const re of MD_BLOCK_CONSTRUCT_RES) {
-    if (re.test(normalized)) return true
-  }
-  for (const re of MD_INLINE_CONSTRUCT_RES) {
-    if (re.test(normalized)) return true
-  }
-  return false
+  return MD_BLOCK_CONSTRUCT_RES.some((re) => re.test(normalized)) || MD_INLINE_CONSTRUCT_RES.some((re) => re.test(normalized))
 }
 
 /**

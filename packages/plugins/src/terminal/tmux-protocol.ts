@@ -3,7 +3,9 @@
  * Raw stdout chunks are framed on `0x0A` BEFORE UTF-8 decoding so `%output` preserves split UTF-8 bytes.
  */
 
-const BYTE_LF = 0x0a
+import { ByteLineFramer } from './byte-lines.js'
+export { ByteLineFramer } from './byte-lines.js'
+
 const BYTE_CR = 0x0d
 const BYTE_SPACE = 0x20
 const BYTE_BACKSLASH = 0x5c
@@ -12,7 +14,6 @@ const BYTE_SEVEN = 0x37
 
 const OUTPUT_PREFIX = new TextEncoder().encode('%output ')
 const EXTENDED_OUTPUT_PREFIX = new TextEncoder().encode('%extended-output ')
-const DEFAULT_MAX_LINE_BYTES = 4 * 1024 * 1024
 const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
 
 export class TmuxCommandError extends Error {
@@ -98,64 +99,6 @@ function parseBlockDirective(text: string, keyword: '%begin' | '%end' | '%error'
 const sameBlockHeader = (a: TmuxBlockHeader, b: TmuxBlockHeader) =>
   a.timestamp === b.timestamp && a.commandNumber === b.commandNumber && a.flags === b.flags
 
-const findSpace = (line: Uint8Array, from: number): number => {
-  for (let i = from; i < line.length; i += 1) if (line[i] === BYTE_SPACE) return i
-  return -1
-}
-
-export class ByteLineFramer {
-  readonly #maxLineBytes: number
-  #pending: Uint8Array[] = []
-  #pendingBytes = 0
-
-  constructor(maxLineBytes = DEFAULT_MAX_LINE_BYTES) { this.#maxLineBytes = maxLineBytes }
-
-  push(chunk: Uint8Array, onLine: (line: Uint8Array) => void, onOverflow?: (byteLength: number) => void): void {
-    if (chunk.length === 0) return
-    let sliceStart = 0
-    for (let i = 0; i < chunk.length; i += 1) {
-      if (chunk[i] !== BYTE_LF) continue
-      const tail = chunk.subarray(sliceStart, i)
-      const totalLen = this.#pendingBytes + tail.length
-      if (totalLen > this.#maxLineBytes) {
-        this.reset()
-        sliceStart = i + 1
-        onOverflow?.(totalLen)
-        continue
-      }
-      if (this.#pending.length === 0) {
-        const copy = new Uint8Array(tail.length)
-        copy.set(tail)
-        onLine(copy)
-      } else {
-        const merged = new Uint8Array(totalLen)
-        let offset = 0
-        for (const part of this.#pending) { merged.set(part, offset); offset += part.length }
-        merged.set(tail, offset)
-        this.reset()
-        onLine(merged)
-      }
-      sliceStart = i + 1
-    }
-    if (sliceStart < chunk.length) {
-      const rem = chunk.subarray(sliceStart)
-      if (this.#pendingBytes + rem.length > this.#maxLineBytes) {
-        const overflowLen = this.#pendingBytes + rem.length
-        this.reset()
-        onOverflow?.(overflowLen)
-        return
-      }
-      const copy = new Uint8Array(rem.length)
-      copy.set(rem)
-      this.#pending.push(copy)
-      this.#pendingBytes += copy.length
-    }
-  }
-
-  reset(): void { this.#pending = []; this.#pendingBytes = 0 }
-  get bufferedBytes(): number { return this.#pendingBytes }
-}
-
 interface PendingCommandEntry {
   resolve: (result: TmuxCommandResult) => void
   reject: (err: Error) => void
@@ -169,7 +112,7 @@ export class TmuxControlParser {
   readonly #pendingCommands: PendingCommandEntry[] = []
   #activeBlock: ActiveBlock | undefined
 
-  constructor(callbacks: TmuxControlParserCallbacks = {}, maxLineBytes = DEFAULT_MAX_LINE_BYTES) {
+  constructor(callbacks: TmuxControlParserCallbacks = {}, maxLineBytes?: number) {
     this.#callbacks = callbacks
     this.#framer = new ByteLineFramer(maxLineBytes)
   }
@@ -223,14 +166,11 @@ export class TmuxControlParser {
       this.#callbacks.onExit?.({ reason: reason || undefined })
       return
     }
-    if (text.startsWith('%pause ')) {
-      const paneId = text.slice(7).trim()
-      if (paneId) this.#callbacks.onPause?.(paneId)
-      return
-    }
-    if (text.startsWith('%continue ')) {
-      const paneId = text.slice(10).trim()
-      if (paneId) this.#callbacks.onContinue?.(paneId)
+    if (text.startsWith('%pause ') || text.startsWith('%continue ')) {
+      const paneId = text.slice(text.indexOf(' ') + 1).trim()
+      if (!paneId) return
+      if (text.startsWith('%pause ')) this.#callbacks.onPause?.(paneId)
+      else this.#callbacks.onContinue?.(paneId)
       return
     }
     if (text.startsWith('%')) {
@@ -244,10 +184,12 @@ export class TmuxControlParser {
     const stripped = stripTrailingCr(rawLine)
     if (stripped.length >= 4 && stripped[0] === 0x25 && stripped[1] === 0x65) {
       const text = utf8Decoder.decode(stripped)
-      const endHeader = parseBlockDirective(text, '%end')
-      if (endHeader && sameBlockHeader(block.header, endHeader)) { this.#activeBlock = undefined; this.#completeBlock(block, false); return }
-      const errHeader = parseBlockDirective(text, '%error')
-      if (errHeader && sameBlockHeader(block.header, errHeader)) { this.#activeBlock = undefined; this.#completeBlock(block, true); return }
+      const isError = text.startsWith('%error ')
+      const header = parseBlockDirective(text, isError ? '%error' : '%end')
+      if (header && sameBlockHeader(block.header, header)) {
+        this.#activeBlock = undefined
+        return this.#completeBlock(block, isError)
+      }
     }
     block.rawLines.push(stripped)
   }
@@ -268,7 +210,7 @@ export class TmuxControlParser {
   #handleOutputLine(rawLine: Uint8Array, extended: boolean): void {
     const line = stripTrailingCr(rawLine)
     const prefixLen = extended ? EXTENDED_OUTPUT_PREFIX.length : OUTPUT_PREFIX.length
-    const paneEnd = findSpace(line, prefixLen)
+    const paneEnd = line.indexOf(BYTE_SPACE, prefixLen)
     if (paneEnd === -1) {
       this.#callbacks.onProtocolError?.({
         code: 'malformed_line',

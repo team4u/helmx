@@ -11,7 +11,7 @@ import {
   s,
   type ProviderConfig,
 } from '@helmx/protocol'
-import { LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
+import { catalogEntries, LockedJsonStore, WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 
 export type { PlatformWriteOptions, ProviderConfig }
 
@@ -67,15 +67,6 @@ function validateProviderConfig(input: unknown): ProviderConfig {
   }
 }
 
-function normalizeProviders(raw: unknown): ProviderConfig[] {
-  if (raw === undefined) return []
-  if (!isJsonObject(raw)) throw new Error('providers.json structure is invalid (expected an object)')
-  const list = raw['providers']
-  if (list === undefined) return []
-  if (!Array.isArray(list)) throw new Error('providers.json providers field must be an array')
-  return list.map(validateProviderConfig)
-}
-
 export class ProviderService {
   private readonly store: LockedJsonStore<ProviderConfig[]>
   private readonly guard: WriteGuard
@@ -85,7 +76,7 @@ export class ProviderService {
     this.store = new LockedJsonStore({
       path: join(dataDir, 'providers.json'),
       guard: this.guard,
-      normalize: normalizeProviders,
+      normalize: (raw) => catalogEntries(raw, 'providers').map(validateProviderConfig),
     })
   }
 

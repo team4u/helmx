@@ -17,24 +17,22 @@ export const MODEL_CORE_OPERATIONS = [
     inputSchema: s.object({
       q: s.optional(s.string({ minLength: 1, description: 'Optional case-insensitive whitespace-tokenized AND filter matching provider, modelId, provider/modelId or display label' })),
     }),
-    cli: { command: ['models', 'list'] },
     action: { idempotent: true },
   }),
   defineCoreOp('models.providers', {
     description: 'List sanitized model provider summaries (never exposes plaintext API keys or tokens)',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['models', 'providers'] },
     action: { idempotent: true },
   }),
   defineCoreOp('models.refresh', {
     description: 'Refresh dynamic model catalogs for all or specified providers',
     inputSchema: REQUEST_SCHEMAS.modelsRefresh,
-    cli: { command: ['models', 'refresh'], http: { bodyMode: 'required' }, description: 'Refresh dynamic model catalog (POST /api/models/refresh; supports --provider, --providers, --force)' },
+    cli: { http: { bodyMode: 'required' }, description: 'Refresh dynamic model catalog (POST /api/models/refresh; supports --provider, --providers, --force)' },
   }),
   defineCoreOp('models.test', {
     description: 'Run a read-only connection, authentication, and model catalog availability check for a configured provider (never probes arbitrary URLs or modifies config)',
     inputSchema: REQUEST_SCHEMAS.modelsTest,
-    cli: { command: ['models', 'test'], description: 'Run a read-only connection and model availability check for a configured provider (POST /api/models/test)', positional: reqPos('provider') },
+    cli: { description: 'Run a read-only connection and model availability check for a configured provider (POST /api/models/test)', positional: reqPos('provider') },
     action: { idempotent: true },
   }),
   defineCoreOp('models.default_get', {
@@ -46,7 +44,6 @@ export const MODEL_CORE_OPERATIONS = [
     description: 'Set global default model, thinking level, compaction defaults, or per-model thinking defaults',
     inputSchema: REQUEST_SCHEMAS.modelsDefaultPut,
     cli: {
-      command: ['models', 'default'],
       description: 'View or set global default model, per-model thinking defaults, and compaction model (GET/PUT /api/models/default)',
       flagAliases: { model: 'set', thinkingLevel: 'thinking', compactionModel: 'compaction', compactionThinkingLevel: 'compaction-thinking', modelThinkingLevel: 'model-thinking' },
       sharedCommand: true,
@@ -55,7 +52,7 @@ export const MODEL_CORE_OPERATIONS = [
   defineCoreOp('models.filter', {
     description: 'Set disabled models for a provider or clear all disabled model filters',
     inputSchema: REQUEST_SCHEMAS.modelsFilterPut,
-    cli: { command: ['models', 'filter'], description: 'View or set disabled models (GET/PUT /api/models/filter)', flagAliases: { disabledModels: 'disable' }, sharedCommand: true },
+    cli: { description: 'View or set disabled models (GET/PUT /api/models/filter)', flagAliases: { disabledModels: 'disable' }, sharedCommand: true },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 
@@ -64,7 +61,6 @@ export const PROVIDER_CORE_OPERATIONS = [
     description: 'List configured custom model providers',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
-    cli: { command: ['providers', 'list'] },
     action: false,
   }),
   defineCoreOp('providers.set', {
@@ -72,7 +68,7 @@ export const PROVIDER_CORE_OPERATIONS = [
     inputSchema: REQUEST_SCHEMAS.providersPut,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
-    cli: { command: ['providers', 'set'], description: 'Replace the full model provider list (PUT /api/providers; complete array, must not contain secrets)', flagAliases: { providers: 'input' } },
+    cli: { description: 'Replace the full model provider list (PUT /api/providers; complete array, must not contain secrets)', flagAliases: { providers: 'input' } },
     action: false,
   }),
 ] as const satisfies readonly CoreOperationSpec[]
@@ -81,7 +77,6 @@ export const CREDENTIAL_CORE_OPERATIONS = [
   defineCoreOp('credentials.list', {
     description: 'List server-side credentials (returns keys and configured flags only)',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    cli: { command: ['credentials', 'list'] },
     action: false,
   }),
   defineCoreOp('credentials.set', {
@@ -89,7 +84,7 @@ export const CREDENTIAL_CORE_OPERATIONS = [
     inputSchema: withIdSchema(REQUEST_SCHEMAS.credentialPut),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.credentialPut },
-    cli: { command: ['credentials', 'set'], description: 'Set a server-side credential (PUT /api/credentials/:id; write-only, plaintext cannot be read back)', positional: reqPos('id') },
+    cli: { description: 'Set a server-side credential (PUT /api/credentials/:id; write-only, plaintext cannot be read back)', positional: reqPos('id') },
     action: false,
   }),
   defineCoreOp('credentials.delete', {
@@ -97,7 +92,7 @@ export const CREDENTIAL_CORE_OPERATIONS = [
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { id: 'id' } },
-    cli: { command: ['credentials', 'delete'], positional: reqPos('id') },
+    cli: { positional: reqPos('id') },
     action: false,
   }),
 ] as const satisfies readonly CoreOperationSpec[]

@@ -61,15 +61,13 @@ function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
   return null
 }
 
-function HighlightedEntryActiveWatcher({ store, conversationId, highlightedEntry }: { store: HelmxExternalStore; conversationId: number; highlightedEntry: { conversationId: number; entryId: number } }) {
-  const detail = useConversationDetail(conversationId)
-  useEffect(() => { store.navActions.stepHighlightedEntry() }, [store, highlightedEntry, detail])
-  return null
-}
-
 function HighlightedEntryWatcher({ store }: { store: HelmxExternalStore }) {
   const highlightedEntry = useHighlightedEntry()
-  return highlightedEntry ? <HighlightedEntryActiveWatcher store={store} conversationId={highlightedEntry.conversationId} highlightedEntry={highlightedEntry} /> : null
+  const detail = useConversationDetail(highlightedEntry?.conversationId)
+  useEffect(() => {
+    if (highlightedEntry) store.navActions.stepHighlightedEntry()
+  }, [store, highlightedEntry, detail])
+  return null
 }
 
 function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalStore; boot: StoreBootLocation; onHistory: (pushed: boolean) => void }) {

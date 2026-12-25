@@ -55,12 +55,10 @@ export function formatPreviewDisplayRange(startLine?: number, endLine?: number):
   return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > startLine ? `:${startLine}-${endLine}` : `:${startLine}`
 }
 
-function longestBacktickRun(text: string): number {
-  let max = 0, cur = 0
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '`') { if (++cur > max) max = cur } else cur = 0
-  }
-  return max
+function codeFence(text: string): string {
+  let length = 3
+  for (const match of text.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1)
+  return '`'.repeat(length)
 }
 
 export function formatPreviewSelectionPrompt(input: {
@@ -71,7 +69,7 @@ export function formatPreviewSelectionPrompt(input: {
   const body = input.text.trim()
   if (body === '') return header !== '' ? `${header}\n\n` : ''
   if (input.isCode === true) {
-    const fence = '`'.repeat(Math.max(3, longestBacktickRun(body) + 1))
+    const fence = codeFence(body)
     const lang = input.language?.trim() ?? ''
     const block = `${fence}${lang}\n${body}\n${fence}`
     return header !== '' ? `${header}\n${block}\n\n` : `${block}\n\n`

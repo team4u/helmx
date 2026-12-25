@@ -1,12 +1,11 @@
 import type * as React from 'react'
 import { useCallback, useMemo } from 'react'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
-import { useCenterFilters } from '../centers/center-hooks.js'
+import { centerTabs, useCenterFilters } from '../centers/center-hooks.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
-import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { NodeCard } from './NodeCard.js'
 import { NodeDetailDialog } from './NodeDetailDialog.js'
@@ -14,11 +13,10 @@ import { buildNodeCategoryCounts, filterNodes, type NodeCategoryTab, type NodeIn
 
 export interface NodeCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
-const CATEGORY_TABS: ReadonlyArray<NodeCategoryTab> = ['all', 'local', 'remote', 'online', 'offline']
+const CATEGORY_TABS = centerTabs<NodeCategoryTab>(['all', 'local', 'remote', 'online', 'offline'])
 const CATEGORY_LABEL_KEYS: Readonly<Record<NodeCategoryTab, WebMessageKey>> = {
   all: 'common.all', local: 'common.localMachine', remote: 'nodes.remote', online: 'status.online', offline: 'status.offline',
 }
-const parseNodeCategoryTab = createCategoryTabParser(CATEGORY_TABS)
 
 export function NodeCenter({ isSplit = false, inlineDialog = false }: NodeCenterProps): React.JSX.Element {
   const nodes = (useNodes() as NodeInfo[]) ?? []
@@ -33,7 +31,7 @@ export function NodeCenter({ isSplit = false, inlineDialog = false }: NodeCenter
   const getLabel = useCallback((key: NodeCategoryTab) => t(CATEGORY_LABEL_KEYS[key]), [t])
   const filters = useCenterFilters({
     isSplit, queryKey: 'nodes-query', tabKey: 'nodes-category-tab', defaultTab: 'all',
-    tabs: CATEGORY_TABS, parseTab: parseNodeCategoryTab, counts, getLabel,
+    ...CATEGORY_TABS, counts, getLabel,
   })
   const filteredNodes = useMemo(() => filterNodes(nodes, { query: filters.query, categoryTab: filters.activeTab }), [nodes, filters.query, filters.activeTab])
 

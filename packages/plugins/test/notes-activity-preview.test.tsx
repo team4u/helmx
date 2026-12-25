@@ -7,7 +7,7 @@ import { createReactDomHarness, ensureHappyDom, resetHappyDom } from '@helmx/tes
 import { PluginClientContext } from '@helmx/plugin-client'
 import type { PluginClientContext as PluginContext } from '@helmx/protocol/browser'
 import { makeNoteTabKey, type NoteReadResult } from '../src/notes/client/models.ts'
-import { seedNotesDocument } from '../src/notes/client/notes-cache.ts'
+import { ensureNotesVaultIndex, getCachedVaultIndex, resetNotesCacheForTests, seedNotesDocument } from '../src/notes/client/notes-cache.ts'
 import { NotesWorkspaceStore, type NotesWorkspaceHostBridge } from '../src/notes/client/notes-workspace-store.ts'
 
 ensureHappyDom()
@@ -72,4 +72,52 @@ test('cold task cards only read the requested note and ignore a late reply after
     assert.equal(container.querySelector('strong')?.textContent, 'Read only')
     assert.deepEqual(calls, ['Other.md', path, 'Read.md'].map((name) => ['read', { vault: 'work', path: name, live: true, limit: 14 }]))
   })
+})
+
+test('shared index refreshes coalesce and late responses cannot replace newer previews or clear pending reads', async () => {
+  const reads = Array.from({ length: 4 }, () => deferred<{ vault: string; vaultDir: string }>())
+  let calls = 0
+  const ctx = createProxyMock<PluginContext>({ callAction: () => reads[calls++]!.promise })
+  const load = (force = false) => ensureNotesVaultIndex(ctx, 'work', { force })
+  try {
+    const first = load()
+    const joined = load()
+    const fresh = load(true)
+    reads[1]!.resolve({ vault: 'work', vaultDir: '/new' })
+    assert.equal((await fresh).data?.vaultDir, '/new')
+    reads[0]!.resolve({ vault: 'work', vaultDir: '/old' })
+    for (const result of await Promise.all([first, joined])) assert.equal(result.data?.vaultDir, '/new')
+    assert.equal(getCachedVaultIndex('work')?.data?.vaultDir, '/new')
+
+    const stale = load(true)
+    resetNotesCacheForTests()
+    const afterReset = load()
+    reads[2]!.reject(new Error('node_offline'))
+    assert.equal((await stale).nodeOffline, true)
+    assert.equal(getCachedVaultIndex('work'), undefined)
+    const secondJoin = load()
+    assert.equal(calls, 4)
+    reads[3]!.resolve({ vault: 'work', vaultDir: '/latest' })
+    for (const result of await Promise.all([afterReset, secondJoin])) assert.equal(result.data?.vaultDir, '/latest')
+  } finally {
+    resetNotesCacheForTests()
+  }
+})
+
+test('a new metadata revision refreshes the index as soon as the previous read resolves', async () => {
+  resetNotesCacheForTests()
+  const first = deferred<{ vaultDir: string }>()
+  let calls = 0
+  const ctx = createProxyMock<PluginContext>({ callAction: () => ++calls === 1 ? first.promise : Promise.resolve({ vaultDir: '/new' }) })
+  try {
+    const old = ensureNotesVaultIndex(ctx, 'work', { metaRev: 1 })
+    first.resolve({ vaultDir: '/old' })
+    await Promise.resolve()
+    const fresh = await ensureNotesVaultIndex(ctx, 'work', { metaRev: 2 })
+    await old
+    assert.equal(fresh.data?.vaultDir, '/new')
+    assert.equal(getCachedVaultIndex('work')?.metaRev, 2)
+  } finally {
+    resetNotesCacheForTests()
+  }
 })

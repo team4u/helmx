@@ -5,15 +5,16 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric } from '@helmx/envfabric'
 import { verifyBearerToken } from '@helmx/hub-http'
 import { HelmxError, type HelmxEventFrame, type HelmxTransientLiveFrame } from '@helmx/protocol'
 import type { EventStreamHandle } from '../src/runtime/events.js'
 import { buildToolEnv } from '../src/runtime/tools.js'
-import { assertRejectsCode, sleep, useTempDir, waitFor } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, sleep, useTempDir, waitFor } from './helpers.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
-import { assertThrowsSync, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin, throwsCode } from './helpers/plugin-fixture.js'
 import { collectSettled, recordUpserts } from './helpers/conv-fixture.js'
 
 describe('submitInput opts.meta, managed process tokens & snapshot/docs', () => {
@@ -24,15 +25,13 @@ describe('submitInput opts.meta, managed process tokens & snapshot/docs', () => 
     k.stash.addRedaction(token)
     k.__faux.setResponses([fauxAssistantMessage('received'), fauxAssistantMessage('ok')])
 
-    await k.conversations.submitInput(1, 'input with metadata', { origin: 'human', meta: { source: 'cli', attempt: 1 } })
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, 'input with metadata', { origin: 'human', meta: { source: 'cli', attempt: 1 } })
     assert.deepEqual([settled.length, settled[0]?.inputs[0]?.meta?.['source']], [1, 'cli'])
     const lastMeta = async () =>
       ([...(await k.conversations.getConversationDetail(1, { limit: 50 })).entries].reverse().find((e) => e.kind === 'helmx.input')?.data as { meta?: Record<string, unknown> } | undefined)?.meta
     assert.equal((await lastMeta())?.['attempt'], 1)
 
-    await k.conversations.submitInput(1, 'metadata carrying token', { meta: { secretEcho: token } })
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, 'metadata carrying token', { meta: { secretEcho: token } })
     const stored = String((await lastMeta())?.['secretEcho'] ?? '')
     assert.ok(!stored.includes(token) && stored.includes('[REDACTED'))
   })
@@ -52,11 +51,10 @@ describe('submitInput opts.meta, managed process tokens & snapshot/docs', () => 
     assert.equal(await verifyBearerToken(k, managed.token), null)
 
     k.setHubUrl('http://127.0.0.1:39999')
-    k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'echo "$HELMX_HUB_URL"' })], { stopReason: 'toolUse' }), fauxAssistantMessage('done')])
-    await k.conversations.submitInput(1, 'print hub url')
-    await k.conversations.waitForIdle(1)
+    k.__faux.setResponses([fauxToolMsg('bash', { command: 'echo "$HELMX_HUB_URL"' }), fauxAssistantMessage('done')])
+    await submitAndWait(k.conversations, 1, 'print hub url')
     assert.equal(await k.conversations.getLastAssistantText(1), 'done')
-    await assertThrowsSync(() => k.setHubUrl(''), 'validation_error')
+    throwsCode(() => k.setHubUrl(''), 'validation_error')
   })
 
   it('snapshot exposes UI contributions and public docs only; onEvent delivers and respects disposal', async (t) => {
@@ -67,19 +65,16 @@ describe('submitInput opts.meta, managed process tokens & snapshot/docs', () => 
 
     const seen: string[] = []
     let disposed = false
-    await k.plugins.register({
-      id: 'test:ui',
-      definePlugin(ctx) {
-        ctx.ui.sidebarItem({ id: 'sb1', label: 'test item', target: 'conversation:1' })
-        ctx.doc('runs', { count: 1 }, { public: true })
-        ctx.doc('secret', { v: 'x' })
-        ctx.host.onEvent('test.settled', (raw) => {
-          if (disposed) return
-          const id = (raw as { payload?: { id?: string } }).payload?.id
-          if (id !== undefined) seen.push(id)
-        })
-      },
-    })
+    await k.plugins.register(makeTestPlugin('test:ui', (ctx) => {
+      ctx.ui.sidebarItem({ id: 'sb1', label: 'test item', target: 'conversation:1' })
+      ctx.doc('runs', { count: 1 }, { public: true })
+      ctx.doc('secret', { v: 'x' })
+      ctx.host.onEvent('test.settled', (raw) => {
+        if (disposed) return
+        const id = (raw as { payload?: { id?: string } }).payload?.id
+        if (id !== undefined) seen.push(id)
+      })
+    }))
 
     snap = k.events.currentSnapshot()
     assert.ok(snap.ui.some((u) => u.pluginId === 'test:ui'))
@@ -100,8 +95,7 @@ describe('getConversationDetail pagination & waitForInput', () => {
     const k = await openTestRuntime(t)
     k.__faux.setResponses([fauxAssistantMessage('a1'), fauxAssistantMessage('a2'), fauxAssistantMessage('a3')])
     for (const q of ['q1', 'q2', 'q3']) {
-      await k.conversations.submitInput(1, q)
-      await k.conversations.waitForIdle(1)
+      await submitAndWait(k.conversations, 1, q)
     }
 
     const detail = await k.conversations.getConversationDetail(1)
@@ -162,8 +156,7 @@ describe('conversation.entry, transient live frames & lastEntryId lifecycle', ()
     assert.equal(startStream(streamHandle, streamSink), true)
 
     k.__faux.setResponses([fauxAssistantMessage('real-time answer text')])
-    await k.conversations.submitInput(1, 'trigger event')
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, 'trigger event')
     await waitFor(() => transientFrames.length >= 1 && pluginLiveEvents.length >= 1 && streamSink.names().includes('conversation.live'), 5_000)
 
     assert.ok(durableFrames.some((f) => f.event.type === 'conversation.entry'))
@@ -196,8 +189,7 @@ describe('conversation.entry, transient live frames & lastEntryId lifecycle', ()
 
     const targetInput = (await k.conversations.getConversationDetail(cid, { limit: 50 })).entries.find((e) => e.kind === 'helmx.input')!
     k.__faux.setResponses([fauxAssistantMessage('rewound reply')])
-    await k.conversations.submitInput(cid, `${big} rw1`, { replaceFromEntryId: Number(targetInput.id) })
-    await k.conversations.waitForIdle(cid)
+    await submitAndWait(k.conversations, cid, `${big} rw1`, { replaceFromEntryId: Number(targetInput.id) })
     const afterRewind = await awaitEntrySync(afterTurns)
 
     k.__faux.setResponses([fauxAssistantMessage('c1'), fauxAssistantMessage('c2'), fauxAssistantMessage('c3'), fauxAssistantMessage('summary')])

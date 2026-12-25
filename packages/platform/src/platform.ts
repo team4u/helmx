@@ -23,14 +23,7 @@ export {
   type ProfileServiceEvents,
 } from './profile-service.js'
 export { ProviderService, type ProviderConfig } from './providers.js'
-export {
-  SkillService,
-  defaultExternalSkillRoots,
-  type CustomSkillSaveInput,
-  type EnsureSkillOptions,
-  type SkillBundleAsset,
-  type SkillSummary,
-} from './skill-service.js'
+export * from './skill-service.js'
 export { WriteGuard, type PlatformWriteOptions } from './write-guard.js'
 export { TemplateService, type TemplateSaveHooks, type TemplateServiceEvents } from './template-service.js'
 export { NodeTokenService, type NodeTokenConfigPort, type NodeTokenServiceOptions } from './node-token-service.js'

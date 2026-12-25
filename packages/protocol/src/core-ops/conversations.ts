@@ -55,7 +55,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
     outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.list,
     http: { methodNotAllowed: true, strictQuery: true },
     cli: {
-      command: ['conversations', 'list'],
       flagAliases: { profileId: 'profile', parentConversationId: 'parent', nodeId: 'node' },
     },
     action: { idempotent: true, readOnly: true },
@@ -82,7 +81,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.get,
     http: { ...CONV_PATH, methodNotAllowed: true, strictQuery: true },
-    cli: { command: ['conversations', 'get'], positional: CONV_POS },
+    cli: { positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.entry', {
@@ -90,7 +89,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: s.object({ conversationId: POS_INT, entryId: POS_INT }),
     outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.entry,
     http: { pathValidators: { id: 'positiveInt', entryId: 'positiveInt' } },
-    cli: { command: ['conversations', 'entry'], positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'entryId', required: true, label: 'entryId' }] },
+    cli: { positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'entryId', required: true, label: 'entryId' }] },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.queued_input', {
@@ -98,14 +97,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
       'Read one still-queued input (steer or followUp) by submissionId with its full untruncated text and metadata. Returns null once the submission has left the queue; read the placed entry by entryId instead.',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationQueuedInput),
     outputSchema: { anyOf: [CONVERSATION_READ_OUTPUT_SCHEMAS.queuedInput as unknown as JsonSchema, { type: 'null' }] },
-    cli: { command: ['conversations', 'queued-input'], positional: CONV_POS },
+    cli: { positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.create', {
     description: 'Create a new conversation (defaults to ownedBy="human" unless explicitly specified)',
     inputSchema: REQUEST_SCHEMAS.conversationInit,
     http: { status: 201, methodNotAllowed: true },
-    cli: { command: ['conversations', 'create'], flagAliases: { nodeId: 'node' } },
+    cli: { flagAliases: { nodeId: 'node' } },
     outputSchema: SUMMARY_OUTPUT,
   }),
   defineCoreOp('conversations.update', {
@@ -113,7 +112,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPatch),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH, methodNotAllowed: true },
-    cli: { command: ['conversations', 'update'], positional: CONV_POS, flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
+    cli: { positional: CONV_POS, flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
   }),
   defineCoreOp('conversations.runtime_model', {
     description:
@@ -122,7 +121,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: {
-      command: ['conversations', 'runtime-model'],
       description: 'Set or clear a transient runtime model/thinkingLevel override on a conversation (PUT /api/conversations/:id/runtime-model)',
       positional: CONV_POS,
       flagAliases: { thinkingLevel: 'thinking' },
@@ -147,7 +145,6 @@ export const CONVERSATION_CORE_OPERATIONS = [
     outputSchema: SEND_OUTPUT,
     http: { ...CONV_PATH, status: 202, bodySchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationRewrite, { expectedStateSeq: NON_NEG_INT }, ['expectedStateSeq']) },
     cli: {
-      command: ['conversations', 'rewrite'],
       waitForReply: true,
       positional: CONV_POS,
       flagAliases: { attachments: 'attach', thinkingLevel: 'thinking' },
@@ -159,21 +156,21 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: convMutationInput(CORE_EMPTY_INPUT_SCHEMA, { wait: WAIT }),
     outputSchema: s.union([SUBMISSION_ACCEPTED, INPUT_COMPLETED]),
     http: { status: 202, ...CONV_PATH },
-    cli: { command: ['conversations', 'continue'], positional: CONV_POS, waitForReply: true },
+    cli: { positional: CONV_POS, waitForReply: true },
   }),
   defineCoreOp('conversations.withdraw', {
     description: 'Withdraw a queued input submission from a conversation',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationWithdraw),
     outputSchema: s.object({ status: s.enum(['withdrawn', 'already_placed', 'settled'] as const), ...ENTRY_PLACEMENT, input: s.optional(s.object({ text: s.string(), attachments: s.optional(s.array(s.anyObject())), references: s.optional(s.array(s.anyObject())) })) }),
     http: { ...CONV_PATH },
-    cli: { command: ['conversations', 'withdraw'], positional: CONV_POS },
+    cli: { positional: CONV_POS },
   }),
   defineCoreOp('conversations.promote', {
     description: 'Promote a queued followUp submission to steer so it injects at the next step boundary',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPromote),
     outputSchema: s.object({ status: s.enum(['promoted', 'already_steer', 'already_placed', 'settled'] as const), ...ENTRY_PLACEMENT }),
     http: { ...CONV_PATH },
-    cli: { command: ['conversations', 'promote'], positional: CONV_POS },
+    cli: { positional: CONV_POS },
   }),
   defineCoreOp('conversations.abort', {
     description: 'Request that the target conversation stop its active work. Returns an acknowledgement. Self-abort is forbidden.',
@@ -187,14 +184,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationReset),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH },
-    cli: { command: ['conversations', 'reset'], positional: CONV_POS, http: { bodyMode: 'required' } },
+    cli: { positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.compact', {
     description: 'Enqueue manual context compaction for a conversation with optional instructions',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationCompact),
     outputSchema: { type: 'object', properties: { taskId: POS_INT, conversation: SUMMARY_OUTPUT }, required: ['taskId', 'conversation'], additionalProperties: false },
     http: { ...CONV_PATH, status: 202 },
-    cli: { command: ['conversations', 'compact'], positional: CONV_POS, http: { bodyMode: 'required' } },
+    cli: { positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.fork', {
     description:
@@ -202,14 +199,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: withConvId(REQUEST_SCHEMAS.conversationFork),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH, status: 201 },
-    cli: { command: ['conversations', 'fork'], positional: CONV_POS, http: { bodyMode: 'required' } },
+    cli: { positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.delete', {
     description: 'Delete another conversation and its derived child subtree (self-delete forbidden)',
     inputSchema: convMutationInput(),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { ...CONV_PATH, methodNotAllowed: true },
-    cli: { command: ['conversations', 'delete'], sharedCommand: true },
+    cli: { sharedCommand: true },
   }),
   defineCoreOp('conversations.bulk_delete', {
     description:
@@ -239,7 +236,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     description:
       'Find visible messages and tool calls or results. Omit conversationIds for the current conversation since its last reset, or specify 1–20 IDs for full visible history. Provide literal pattern or a role/tool filter. Thinking requires an explicit role. Scans newest first within each conversation. Reuse the query with nextCursor to continue.',
     inputSchema: REQUEST_SCHEMAS.conversationGrep,
-    cli: { command: ['conversations', 'grep'], positional: optPos('conversationIds', 'id...') },
+    cli: { positional: optPos('conversationIds', 'id...') },
     action: { idempotent: true, readOnly: true },
   }),
 ] as const satisfies readonly CoreOperationSpec[]

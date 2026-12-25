@@ -18,6 +18,7 @@ const readInput = s.object({
 const readOutput = s.object({
   content: s.string(), totalLines: s.integer(), truncated: s.boolean(), nextOffset: s.optional(s.integer()), readMoreHint: s.optional(s.string()),
 })
+export type ReadResourceResult = Infer<typeof readOutput>
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const MAX_PAGE_CHARS = 32_768
 
@@ -50,7 +51,7 @@ async function readFile(ctx: HelmxPluginContext, file: Extract<ProjectResource, 
   return result.content
 }
 
-export async function readResource(ctx: HelmxPluginContext, project: Project, input: Infer<typeof readInput>, caller: PluginActionContext): Promise<Infer<typeof readOutput>> {
+export async function readResource(ctx: HelmxPluginContext, project: Project, input: Infer<typeof readInput>, caller: PluginActionContext): Promise<ReadResourceResult> {
   const resource = project.resources.find((item) => item.id === input.resourceId)
   if (!resource) throw new HelmxError('not_found', '项目资料不存在', 404)
   let content: string

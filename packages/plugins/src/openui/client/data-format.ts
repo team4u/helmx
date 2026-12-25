@@ -177,3 +177,13 @@ export function formatGroupedNumber(value: unknown, locale: HelmxLocale = 'en', 
   if (!fmt) { fmt = new Intl.NumberFormat(LOCALE_TAG[locale], { maximumFractionDigits: 2 }); NUMBER_INTL.set(key, fmt) }
   return fmt.format(n)
 }
+
+export const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
+
+export function formatSpecText(value: unknown): string {
+  if (value === undefined) return '—'
+  if (value === null) return 'null'
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  try { return JSON.stringify(value) ?? '—' } catch { return String(value) }
+}
