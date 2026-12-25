@@ -12,10 +12,14 @@ function invalid(message: string): never {
   throw new HelmxError('validation_error', message, 400)
 }
 
-export function notesScopeReader(ctx: HelmxPluginContext): NotesScopeReader {
-  const reader = ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID).find(p => p.pluginId === NOTES_PLUGIN_ID)
+export function findNotesScopeReader(ctx: HelmxPluginContext) {
+  return ctx.consume<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID).find(p => p.pluginId === NOTES_PLUGIN_ID)?.impl
+}
+
+export function requireNotesScopeReader(ctx: HelmxPluginContext): NotesScopeReader {
+  const reader = findNotesScopeReader(ctx)
   if (!reader) throw new HelmxError('reference_provider_unavailable', '笔记插件不可用', 409)
-  return reader.impl
+  return reader
 }
 
 async function validateResources(ctx: HelmxPluginContext, resources: ProjectResource[], previous?: Project): Promise<void> {
@@ -46,7 +50,7 @@ async function validateResources(ctx: HelmxPluginContext, resources: ProjectReso
       // A disconnected source must not prevent editing other resources or removing a stale link.
       const old = previous?.resources.find(r => r.id === resource.id)
       if (old?.kind !== 'noteScope' || old.vault !== vault || old.nodeId !== nodeId || old.vaultPath !== vaultPath || old.folder !== folder) {
-        await notesScopeReader(ctx).check(resource)
+        await requireNotesScopeReader(ctx).check(resource)
       }
       continue
     }

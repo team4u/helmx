@@ -5,7 +5,7 @@ import {
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
-import { notesScopeReader } from './store-fields.js'
+import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
 import { DISCUSSION_TOOL } from './discussion.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 
@@ -61,7 +61,7 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
     throw new HelmxError('validation_error', '请提供非空搜索词，搜索和读取单篇笔记不能同时进行', 400)
   }
   if (resource.kind === 'noteScope') {
-    const result = await notesScopeReader(ctx).read(resource, { query, path, signal: caller.signal })
+    const result = await requireNotesScopeReader(ctx).read(resource, { query, path, signal: caller.signal })
     content = result.content
     sourceTruncated = result.truncated
     readMoreHint = result.readMoreHint
@@ -102,7 +102,7 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
   }
 }
 
-function projectBlock(project: Project, conv: ConversationSummary, pending: string | undefined, available: {
+function projectBlock(ctx: HelmxPluginContext, project: Project, conv: ConversationSummary, pending: string | undefined, available: {
   actions: boolean; discussion?: boolean; mcp?: ExternalAgentContextMcpInfo
 }): string {
   const { actions, discussion, mcp } = available
@@ -129,12 +129,15 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
   ]
   if (project.resources.length) {
     const listed = project.resources.slice(0, 12)
+    const hasScopes = listed.some(r => r.kind === 'noteScope')
+    const canReadScopes = hasScopes && !!findNotesScopeReader(ctx)
     lines.push('Resources (references only, do not change the working directory):', ...listed.map(r => {
+      if (r.kind === 'noteScope' && !canReadScopes) return `- ${r.id} · ${escapeXml(r.name)} (provider unavailable)`
       const location = r.kind === 'noteScope' ? `${r.vault}:/${r.folder}` : r.kind === 'workspace' ? r.nodeId : ''
       return `- ${r.id} · ${r.kind} · ${escapeXml(r.name)}${location ? ` (${escapeXml(location)})` : ''}`
     }))
     const read = tools.get('read_resource')
-    if (read && listed.some(r => r.kind === 'noteScope')) {
+    if (read && canReadScopes) {
       lines.push(`For noteScope use ${read} with projectId and resourceId to list current entries, add query to search, or path (vault-relative) to read one note.`)
     }
     if (listed.length < project.resources.length) lines.push(`… ${project.resources.length - listed.length} more`)
@@ -167,7 +170,7 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
     if (!project && tools.length === turn.tools.length) return { action: 'continue' }
     const pending = project && tools.some(t => t.name === 'projects_report') ? coordination.instruction(turn.conversation.id) : undefined
     const actions = tools.some(t => t.name === 'run_action')
-    const text = project && ctx.host.redact(projectBlock(project, turn.conversation, pending, { actions, discussion: tools.some(t => t.name === DISCUSSION_TOOL) }))
+    const text = project && ctx.host.redact(projectBlock(ctx, project, turn.conversation, pending, { actions, discussion: tools.some(t => t.name === DISCUSSION_TOOL) }))
     const sections = text ? [...turn.sections, { id: 'projects.context', text }] : turn.sections
     return { action: 'transform', value: { ...turn, tools, sections } }
   }, { priority: -60 })
@@ -176,7 +179,7 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
       const project = store.resolve(conversation.id)
       if (!project) return []
       const pending = mcp.connected && mcp.resolveActionTool(`${PROJECTS_PLUGIN_ID}.report`) ? coordination.instruction(conversation.id) : undefined
-      const text = ctx.host.redact(projectBlock(project, conversation, pending, { actions: mcp.connected, mcp }))
+      const text = ctx.host.redact(projectBlock(ctx, project, conversation, pending, { actions: mcp.connected, mcp }))
       return [{ id: 'projects.context', scope: 'turn_constraint', priority: 60, text }]
     },
   })
