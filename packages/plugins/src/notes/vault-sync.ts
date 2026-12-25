@@ -38,7 +38,7 @@ function filtered(result: NotesIndexResult, dirs: string[], folder: string): Not
 }
 
 export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: string) => boolean = () => true) {
-  const snapshots = new Map<string, { current?: Snapshot }>()
+  const snapshots = new Map<string, { current?: Snapshot; pending: number }>()
   indexSync.isWatched = id => isWatched(id) && !!snapshots.get(id)?.current
 
   function cached(target: Target) {
@@ -48,8 +48,9 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
 
   return {
     sync(target: Target, paths: readonly string[] | null, signal?: AbortSignal): Promise<{ paths: string[]; tree: boolean }> {
-      // Release detaches this slot even if a queued scan is still reading the Vault.
-      const slot = snapshots.get(target.id) ?? {}
+      // Count from enqueue so idle cleanup cannot detach a queued scan. Explicit release still can.
+      const slot = snapshots.get(target.id) ?? { pending: 0 }
+      slot.pending++
       snapshots.set(target.id, slot)
       return indexSync.run(async index => {
         signal?.throwIfAborted()
@@ -79,13 +80,15 @@ export function createNotesVaultSync(indexSync: NotesIndexSync, isWatched: (id: 
           notes, tree: buildVaultTree(notes, dirs),
         }
         slot.current = { result, dirs }
-        if (hooks.complete && !tree.onlyPaths) indexSync.markSynced(target.id)
-        if (!isWatched(target.id)) {
-          setImmediate(() => {
-            if (snapshots.get(target.id) === slot && slot.current?.result === result && !isWatched(target.id)) snapshots.delete(target.id)
-          })
-        }
+        if (hooks.complete && !tree.onlyPaths && snapshots.get(target.id) === slot) indexSync.markSynced(target.id)
         return { paths: changed, tree: refresh }
+      }).finally(() => {
+        slot.pending--
+        if (slot.pending || isWatched(target.id)) return
+        // Let the caller read the snapshot after await, then evict only if still idle.
+        setImmediate(() => {
+          if (!slot.pending && snapshots.get(target.id) === slot && !isWatched(target.id)) snapshots.delete(target.id)
+        })
       })
     },
     snapshot(target: Target, folder?: string): NotesIndexResult | undefined {
