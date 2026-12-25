@@ -126,6 +126,7 @@ test('归档全选覆盖未加载页，确认时断线或恢复使确认失效�
     await request()
     assert.ok(dialog()?.textContent?.includes('Delete 1002 selected conversations?'))
     await runAct(() => store.setSseConnected(false))
+    assert.ok(batchBarBtn(container, /^Delete/)!.disabled)
     assert.ok(dialog() === null)
     await request()
     assert.ok(dialog() === null)

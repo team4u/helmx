@@ -652,7 +652,7 @@ test('bulk-delete 汇总各批失败，中断批结果未知，后续批不发�
     })
     const notice = bulkDeleteNotice(interrupted, enT)
     assert.equal(notice.level, 'warning')
-    assert.equal(notice.body, '999 succeeded, 1 failed\nResult unknown (1000)\nSkipped (1)\narchive_state_conflict: restored\nconnection lost')
+    assert.equal(notice.body, '999 succeeded, 1 failed\nResult unknown (1000)\nNot sent (1)\narchive_state_conflict: restored\nconnection lost')
     const partial = await bulkDeleteConversations([...ids, 1], false)
     assert.deepEqual(partial, { attempted: 2001, deleted: 1998, failed: 3, firstError: 'archive_state_conflict: restored' })
     assert.ok(requests.slice(2).every(batch => batch.expectedArchived === false))

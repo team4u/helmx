@@ -105,8 +105,8 @@ export function bulkDeleteNotice(outcome: BulkDeleteOutcome, t: WebMessageTransl
       title: t('shell.batch.bulkDeleteError'),
       body: [
         t('shell.batch.resultPartial', { fulfilled: outcome.deleted, rejected: outcome.failed }),
-        unknown > 0 && `${t('conv.edit.resultUnknown', { path: '' })} (${unknown})`,
-        skipped > 0 && `${t('conv.ask.skipped')} (${skipped})`,
+        unknown > 0 && t('shell.batch.deleteUnknown', { count: unknown }),
+        skipped > 0 && t('shell.batch.deleteUnsent', { count: skipped }),
         outcome.firstError,
         error ?? t('shell.connection.cannotConnect'),
       ].filter(Boolean).join('\n'),

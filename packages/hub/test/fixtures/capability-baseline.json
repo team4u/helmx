@@ -204,6 +204,7 @@
         "ids:opt"
       ],
       "inputFields": [
+        "expectedArchived",
         "ids"
       ]
     },
@@ -3144,6 +3145,7 @@
       "qualifiedId": "core:conversations:bulk_delete",
       "visibility": "public",
       "inputFields": [
+        "expectedArchived",
         "ids"
       ]
     },

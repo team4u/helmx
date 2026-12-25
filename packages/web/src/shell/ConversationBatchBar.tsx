@@ -40,6 +40,7 @@ export function ConversationBatchBar({
       selectableCount={batch.selectableIds.length}
       isAllSelected={batch.isAllSelected}
       deleting={batch.deleting}
+      deleteDisabled={batch.deleteDisabled}
       busy={batch.archiving}
       exitTitle={exitTitle}
       onExit={batch.exitBatchMode}

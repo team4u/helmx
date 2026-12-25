@@ -278,7 +278,7 @@ test('批量删除确认绑定视图，过期回调不能提交，归档断线�
     assert.ok(batch.deleteDisabled)
     const notice = store.getNotices().at(-1)
     assert.equal(notice?.level, 'warning')
-    assert.match(notice?.body ?? '', /1000 succeeded, 0 failed.*Skipped \(1\)/s)
+    assert.match(notice?.body ?? '', /1000 succeeded, 0 failed.*Not sent \(1\)/s)
     await setConvs(store, mixed)
     await rerender(e(Probe, { archived: false }))
     assert.ok(!batch.deleteDisabled)
