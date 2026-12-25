@@ -43,7 +43,7 @@ function RequestRow({ task, outgoing, jump, close, pending, inScope }: {
     preparing: t('Preparing', '准备中'), sending: t('Sending', '投递中'), failed: t('Failed', '投递失败'),
     pending: t('Awaiting report', '等待回报'), blocked: t('Blocked', '遇到阻塞'), result: t('Reported', '已回报'), closed: t('Closed', '已结束'),
   }
-  const report = task.reports.at(-1)
+  const report = task.status === 'pending' ? undefined : task.reports.at(-1)
   const delivery = report && deliveryLabel(report, t)
   const meta = [labels[task.status], delivery, !available && t('Conversation unavailable', '会话不可用')].filter(Boolean).join(' · ')
   return <ListRow title={task.text} meta={meta} description={task.error ?? report?.error ?? report?.summary}
