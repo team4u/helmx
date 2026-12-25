@@ -80,7 +80,7 @@ export function defaultSpaceTarget(space: SidebarSpace, input: SpaceTargetInput)
   if (space === 'views') {
     const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins, input.sidebarViews)
     for (const item of input.grouped.sidebarItems) {
-      if (!item.spec.target) continue
+      if (!item.spec.target || item.spec.conversationGroups) continue
       const resolved = resolveTargetString(item.spec.target, input.conversations)
       if (resolved?.kind !== 'screen') continue
       const sKey = screenKeyOf(resolved.pluginId, resolved.screenId)

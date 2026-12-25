@@ -50,6 +50,7 @@ test('isSpaceTargetAvailable: conversations, system centers, agent loading/ready
 test('defaultSpaceTarget & failed-plugin filtering: settings/views/conversations fallback rules', () => {
   assert.deepEqual(defaultSpaceTarget('settings', mkInput()), { kind: 'profiles' })
   const grouped = groupUiContributions([
+    { pluginId: 'teams', surface: 'sidebar.item', spec: { id: 'teams', label: 'Teams', target: 'screen:teams/home', order: 2, conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' } } },
     { pluginId: 'p1', surface: 'sidebar.item', spec: { id: 'non-screen', label: '会话项', target: 'profiles', order: 1 } },
     { pluginId: 'p2', surface: 'sidebar.item', spec: { id: 'second', label: '第二', target: 'screen:p2/second', order: 20 } },
     { pluginId: 'p1', surface: 'sidebar.item', spec: { id: 'first', label: '第一', target: 'screen:p1/first?tab=all', order: 10 } },

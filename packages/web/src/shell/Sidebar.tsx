@@ -576,10 +576,11 @@ export function Sidebar({
           onOpenSpace={(nextSpace) => {
             if (nextSpace === 'views') {
               const hasUnpinned = partitionedViews.unpinned.length > 0
+              const hasViewDestination = partitionedViews.unpinned.some(item => !isConversationGroupScreen(item.target, groupedUi.sidebarItems))
               if (effectiveViewsOverride) {
                 if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); return }
                 setManagingViews(false); setViewsPanelOverride(false)
-                if (hasUnpinned && baseSpace !== 'views' && !drawerMode) openSpace('views')
+                if (hasViewDestination && baseSpace !== 'views' && !drawerMode) openSpace('views')
                 return
               }
               if (!hasUnpinned && canonicalScreenEntries.length > 0) {
@@ -587,7 +588,11 @@ export function Sidebar({
                 setViewsPanelOverride(true); setManagingViews(true)
                 return
               }
-              if (mobileViewsFallback || groupScreen) { setViewsPanelOverride(true); return }
+              if (mobileViewsFallback || groupScreen || (hasUnpinned && !hasViewDestination)) {
+                if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
+                setViewsPanelOverride(true)
+                return
+              }
               if (baseSpace === 'views') {
                 if (sidebarClaim !== null) {
                   if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); setShowViewsCatalog(true) }
