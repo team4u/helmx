@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import type { ConversationMenuItem, ConversationSummary } from '@helmx/protocol/browser'
 import {
   ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, PointDropdownMenu,
@@ -14,6 +14,9 @@ import { hasConversationRowActions } from '../overview/conversation-item-model.j
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { DeleteImpactSummary } from '../shell/DeleteImpactSummary.js'
 import { isConversationArchivable, isConversationDeletable, isConversationPinnable, isConversationRenamable } from '../shell/sidebar-model.js'
+import { ConversationMenuGroups } from './ConversationMenuGroups.js'
+import { ConversationRowMenuPlugins } from './ConversationRowMenuPlugins.js'
+import { useConversationMenuItems } from './use-conversation-menu-items.js'
 
 export interface RowMenuPrependItem { key: string; icon: string; label: string; shortcut?: ReactNode; onSelect: () => void }
 
@@ -31,11 +34,29 @@ export function ConversationRowActionsMenu({
   const [archiving, setArchiving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const deletingRef = useRef(false)
   const suppressCloseFocusRestoreRef = useRef(false)
 
   const contextMenuOpen = contextMenu !== undefined && contextMenu.point !== null
   useEffect(() => { if (contextMenuOpen) setButtonOpen(false) }, [contextMenuOpen])
+
+  const { menuGroups, registerMenuItems } = useConversationMenuItems()
+  const [retainedCount, setRetainedCount] = useState(0)
+  const retainMenu = useCallback(() => {
+    setRetainedCount(n => n + 1)
+    return () => setRetainedCount(n => n - 1)
+  }, [])
+  const [selection, setSelection] = useState<{ item: ConversationMenuItem; target: HTMLElement | null }>()
+  const menuOpen = buttonOpen || contextMenuOpen
+  const pluginMenuOpen = menuOpen || selection !== undefined
+  useEffect(() => {
+    if (!selection || menuOpen) return
+    // The point menu traps focus until it unmounts. Hand the dialog a surviving return target.
+    selection.target?.focus({ preventScroll: true })
+    setSelection(undefined)
+    selection.item.onSelect()
+  }, [selection, menuOpen])
 
   const archived = isConversationArchived(conversation)
   const canPin = isConversationPinnable(conversation)
@@ -96,7 +117,7 @@ export function ConversationRowActionsMenu({
           {prependItems!.map((item) => (
             <DropdownMenuItem key={`prepend:${item.key}`} icon={item.icon} shortcut={item.shortcut} title={item.label} onSelect={() => { closeMenus(); item.onSelect() }}>{item.label}</DropdownMenuItem>
           ))}
-          {(hasHostItems || canDelete) && <DropdownMenuSeparator className="popover-separator" />}
+          {hasHostItems && <DropdownMenuSeparator className="popover-separator" />}
         </>
       )}
       {canPin && rowItem(pinLabel, pinning ? 'loader' : conversation.pinned ? 'pin-off' : 'pin', { disabled: pinning, spin: pinning, onSelect: () => void runHostPinAction() })}
@@ -106,9 +127,13 @@ export function ConversationRowActionsMenu({
         archiving ? 'loader' : hostArchiveAction === 'archive' ? 'archive' : 'rotate-ccw',
         { disabled: archiving, spin: archiving, title: t(hostArchiveAction === 'archive' ? 'conv.row.archiveTitle' : 'conv.row.restoreTitle'), onSelect: () => void runHostArchiveAction() },
       )}
+      <ConversationMenuGroups groups={menuGroups} onSelect={item => {
+        suppressCloseFocusRestoreRef.current = true
+        setSelection({ item, target: contextMenu?.returnFocusTarget ?? triggerRef.current })
+      }} />
       {canDelete && (
         <>
-          {hasHostItems && <DropdownMenuSeparator className="popover-separator" />}
+          {(hasHostItems || (prependItems?.length ?? 0) > 0 || menuGroups.length > 0) && <DropdownMenuSeparator />}
           {rowItem(t('conv.pane.deleteConversation'), 'trash-2', { danger: true, disabled: deleting, title: t('common.irreversibleAction'), onSelect: () => { suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
         </>
       )}
@@ -119,14 +144,18 @@ export function ConversationRowActionsMenu({
     <>
       <DropdownMenu open={buttonOpen && !contextMenuOpen} onOpenChange={(next) => { if (next) contextMenu?.onClose(); setButtonOpen(next) }}>
         <DropdownMenuTrigger asChild>
-          <IconButton variant="ghost" size="xs" tabIndex={triggerTabIndex} icon={<HelmxIcon name="more" size={13} />} label={menuLabel} aria-label={menuAriaLabel} onClick={(e) => e.stopPropagation()} />
+          <IconButton ref={triggerRef} variant="ghost" size="xs" tabIndex={triggerTabIndex} icon={<HelmxIcon name="more" size={13} />} label={menuLabel} aria-label={menuAriaLabel} onClick={(e) => e.stopPropagation()} />
         </DropdownMenuTrigger>
         <DropdownMenuPortal>
-          <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</DropdownMenuContent>
+          <DropdownMenuContent className="pane-more-popover conversation-menu-content" align="end" sideOffset={4} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenu>
       {contextMenu !== undefined && (
-        <PointDropdownMenu {...contextMenu} className="pane-more-popover" aria-label={menuAriaLabel} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</PointDropdownMenu>
+        <PointDropdownMenu {...contextMenu} className="pane-more-popover conversation-menu-content" aria-label={menuAriaLabel} onCloseAutoFocus={handleCloseAutoFocus}>{menuItems}</PointDropdownMenu>
+      )}
+      {conversation.parentConversationId === undefined && (pluginMenuOpen || retainedCount > 0) && (
+        <ConversationRowMenuPlugins key={conversation.id} conversation={conversation} menuOpen={pluginMenuOpen}
+          registerMenuItems={registerMenuItems} retainMenu={retainMenu} />
       )}
       {canDelete && (
         <ConfirmDialog

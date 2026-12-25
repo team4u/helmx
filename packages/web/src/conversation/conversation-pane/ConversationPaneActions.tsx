@@ -1,10 +1,11 @@
 /** Action cluster of the conversation top bar: outline, workbench toggle, more menu (new topic leads). */
-import { Fragment, useRef } from 'react'
+import { useRef } from 'react'
 import type { ConversationMenuItem, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, useScreenTopbarNavigation, useScreenTopbarTrailing,
 } from '@helmx/ui'
+import { ConversationMenuGroups } from '../../ui/ConversationMenuGroups.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { conversationsApi } from '../../lib/api.js'
 import { useHelmxSelector, useStoreActions } from '../../lib/store-context.js'
@@ -126,17 +127,10 @@ export function ConversationPaneActions({
                   </span>
                 </DropdownMenuItem>
               )}
-              {menuGroups?.map((items, index) => items.length > 0 && (
-                <Fragment key={index}>
-                  <DropdownMenuSeparator />
-                  {items.map(item => (
-                    <DropdownMenuItem key={item.id} icon={item.icon} disabled={item.disabled || actionPending !== null} onSelect={() => {
-                      prepareDialog()
-                      item.onSelect()
-                    }}>{item.label}</DropdownMenuItem>
-                  ))}
-                </Fragment>
-              ))}
+              <ConversationMenuGroups groups={menuGroups} disabled={actionPending !== null} onSelect={item => {
+                prepareDialog()
+                item.onSelect()
+              }} />
               <DropdownMenuSeparator className="popover-separator" />
               <DropdownMenuItem className="popover-item popover-item-danger" danger disabled={actionPending !== null} onSelect={() => { suppressCloseFocusRef.current = true; onRequestReset() }}>
                 <span className="pane-more-item-label"><HelmxIcon name={actionPending === 'reset' ? 'loader' : 'rotate-ccw'} size={13} />{t('conv.pane.resetContextCmd')}</span>
