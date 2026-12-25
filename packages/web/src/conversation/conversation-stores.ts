@@ -493,7 +493,8 @@ export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
 }
 
 export function standbyDraftKey(c: StandbyCoordinate): string {
-  const normalized: StandbyCoordinate = { panel: c.panel, profileId: c.profileId }
+  // A scoped target owns a single editor even when moved between panels.
+  const normalized: StandbyCoordinate = { panel: c.draftScope ? 'primary' : c.panel, profileId: c.profileId }
   if (c.draftScope) normalized.draftScope = { pluginId: c.draftScope.pluginId, id: c.draftScope.id }
   if (c.nodeId) normalized.nodeId = c.nodeId
   if (c.cwd) normalized.cwd = c.cwd
@@ -608,7 +609,8 @@ export const currentStandbyDraftEpoch = (): number => standbyStore.getState().ep
 export function resetEnvStandbyDraft(from: string, to: string): boolean {
   const state = standbyStore.getState()
   const record = state.drafts.get(from)
-  if (record === undefined || (from !== to && state.drafts.has(to))) return false
+  if (from !== to && state.drafts.has(to)) return false
+  if (record === undefined) return true
   const drafts = new Map(state.drafts)
   drafts.set(to, { ...record, envCustomized: false, envNodeId: undefined, envCwd: undefined })
   if (from !== to) drafts.delete(from)
@@ -698,6 +700,12 @@ export const inheritedEnvOf = (target: { nodeId?: string; cwd?: string }): { nod
   ...(target.nodeId ? { nodeId: target.nodeId } : {}),
   ...(target.cwd ? { cwd: target.cwd } : {}),
 })
+
+/** Route coordinates survive a cleared draft. Only an explicit edit shadows them. */
+export function resolveStandbyDraft(draft: StandbyDraftState, target: Pick<AgentTarget, 'nodeId' | 'cwd'>): StandbyDraftState {
+  if (draft.envCustomized || (!target.nodeId && !target.cwd)) return draft
+  return { ...draft, envCustomized: true, envNodeId: target.nodeId, envCwd: target.cwd }
+}
 
 export type StandbyManageAction = { kind: 'clear-draft' } | { kind: 'needs-conversation'; command: string } | null
 export function standbyManageAction(payload: string): StandbyManageAction {
@@ -873,7 +881,7 @@ export async function executeStandbySend(
 ): Promise<StandbySendResult> {
   const { profileId, draftScope: scope } = coordinate
   const key = standbyDraftKey(coordinate)
-  const record = getStandbyDraft(key)
+  const record = resolveStandbyDraft(getStandbyDraft(key), coordinate)
   const payload = record.text.trim()
   const initialRefs = mergeContextReferences([], record.references).references
   if (payload === '' && record.localFiles.length === 0 && record.uploaded.length === 0 && initialRefs.length === 0) return 'invalid'
@@ -897,11 +905,15 @@ export async function executeStandbySend(
   const epoch = currentStandbyDraftEpoch()
   const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
-  const checkScope = (): void => {
-    if (scope && !deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
+  const checkScope = (draft: StandbyDraftState): void => {
+    if (!scope) return
+    if (!deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
+    if (draft.inputMeta && Object.hasOwn(draft.inputMeta, scope.pluginId)) {
+      throw new Error(`${t('shell.nav.invalidTarget')} · draftScope / inputMeta conflict (${scope.pluginId})`)
+    }
   }
   try {
-    checkScope()
+    checkScope(record)
     if (conversationId === undefined) {
       const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv, profile))
       if (stale()) return 'stale'
@@ -929,7 +941,7 @@ export async function executeStandbySend(
     const nextTurnModel = latest.nextTurnModel?.trim()
     const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
     // Creation and uploads can outlive the plugin that owns this draft.
-    checkScope()
+    checkScope(latest)
     const meta = scope ? { ...latest.inputMeta, [scope.pluginId]: { scopeId: scope.id } } : latest.inputMeta
     await deps.submit(conversationId, {
       text: payload,

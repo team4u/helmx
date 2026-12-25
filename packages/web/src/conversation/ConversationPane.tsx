@@ -12,6 +12,7 @@ import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
+import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { conversationDraftProviders, conversationNewTopicTarget } from './agent-standby/conversation-draft-scope.js'
 import { isConversationArchived } from './archive-model.js'
@@ -152,8 +153,9 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
         return
       }
     }
+    const rootId = resolveNotificationRootId(externalStore.zustand.getState().summaryById, parentConversationId ?? conversation.id)
     openNewTopic({
-      target: conversationNewTopicTarget(conversation, providers, externalStore.getPluginDoc),
+      target: conversationNewTopicTarget({ id: rootId, profileId: conversation.profileId }, providers, externalStore.getPluginDoc),
       panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
       getWorkspaceTabs: externalStore.getWorkspaceTabs, getRightStage: externalStore.getRightStage,
     })

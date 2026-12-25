@@ -434,7 +434,7 @@ describe('standby-pane UX', () => {
     const frame = envStore.getRightStage().tabs[0]
     assert.ok(envStore.getFocusedPanel() === 'split' && frame?.kind === 'agent' && frame.nodeId === 'remote-1' && frame.cwd === 'C:\\work\\repo')
     const boundKey = keyOf('split', 'coder', { nodeId: 'remote-1', cwd: 'C:\\work\\repo' })
-    assert.deepEqual([getStandbyDraft(boundKey).envCustomized, getStandbyDraft(boundKey).envNodeId, getStandbyDraft(boundKey).envCwd, getStandbyDraft(boundKey).text], [true, 'remote-1', 'C:\\work\\repo', 'Install psmux for me\n'])
+    assert.equal(getStandbyDraft(boundKey).envCustomized, false, 'opening a target is not a manual environment edit')
 
     const splitPane = q('[data-helmx-panel="split"]', mounted.host)!
     const editor = await waitForComposerEditor(splitPane)

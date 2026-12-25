@@ -344,12 +344,18 @@ export function useStandbySend(input: {
   const store = useHelmxExternalStore()
   const uiState = store?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
+  // While create/upload is pending, a scoped editor may have moved to the other panel.
+  const viewingPanel = useCallback(() => {
+    if (!store) return null
+    if ((!isSplit || target.draftScope) && isSameResolvedTarget(store.getPrimaryTarget(), target)) return 'primary'
+    if ((isSplit || target.draftScope) && isSameResolvedTarget(store.getRightTarget(), target)) return 'split'
+    return null
+  }, [isSplit, store, target])
   const send = useCallback((): Promise<StandbySendResult> =>
     executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
       isScopeAvailable: scope => {
         if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
         const items = store.getGroupedUi().sidebarItems
-        if (!items.some(i => i.pluginId === scope.pluginId && i.spec.conversationGroups)) return true
         const group = draftGroup(scope, items, store.getPluginDoc)
         return !!group && !group.archived
       },
@@ -359,14 +365,14 @@ export function useStandbySend(input: {
       submit: (id, payload) => conversationsApi.submitInput(id, payload).then(() => undefined),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
-      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, { history: 'replace', tabMode: 'pinned', ...(isSplit ? { split: true } : {}), replaceTarget: target }),
-      isStillViewing: () => !!store && isSameResolvedTarget(isSplit ? store.getRightTarget() : store.getPrimaryTarget(), target),
+      navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, { history: 'replace', tabMode: 'pinned', ...(viewingPanel() === 'split' ? { split: true } : {}), replaceTarget: target }),
+      isStillViewing: () => viewingPanel() !== null,
       onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
       onSubmitted: ({ text, references }) => {
         draftPersistence.clearSavedDraft(scopeKey)
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
       },
-    }, t, modelDefaultEnv, modelPreflight, profile), [draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
+    }, t, modelDefaultEnv, modelPreflight, profile), [draftPersistence, uiState, store, scopeKey, target, isSplit, viewingPanel, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)
@@ -420,6 +426,12 @@ export function useStandbyProfileNavigation(input: {
     if (locked()) return
     // Select the destination draft without carrying text, attachments or metadata across scopes.
     const next = agentStandbyTarget(profileId, scope, environment)
+    if (scope && environment && agentSlot(target) === agentSlot(next)) {
+      // Choosing a project directory again supersedes a manual edit at that coordinate.
+      const key = standbyDraftKey({ panel, ...next })
+      const draft = getStandbyDraft(key)
+      if (draft.envCustomized && !draft.sending && draft.conversationId === undefined) resetEnvStandbyDraft(key, key)
+    }
     openNewTopic({
       target: next, panel, openTarget, t, pushNotice,
       getWorkspaceTabs: () => store?.getWorkspaceTabs(), getRightStage: () => store?.getRightStage(),
