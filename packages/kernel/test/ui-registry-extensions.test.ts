@@ -65,6 +65,22 @@ test('commandPalette: slash format, reserved words, intra-plugin duplicates, and
   throwsCode(() => ui.registerUi('p1', 'screen', null), 'invalid_ui_spec')
 })
 
+test('sidebar.item conversationGroups validates the directory, display label and screen destination', () => {
+  const ui = makeUi()
+  const spec = { id: 'teams', label: 'Teams', target: 'screen:p1/teams' }
+  const groups = { doc: 'directory', label: { en: 'Team', 'zh-CN': '团队' }, groupParam: 'teamId' }
+  ui.registerUi('p1', 'sidebar.item', { ...spec, conversationGroups: groups })
+  assert.deepEqual(ui.listUi()[0]!.spec, { ...spec, conversationGroups: groups })
+  for (const conversationGroups of [
+    null, [], {}, { ...groups, extra: true }, { ...groups, doc: 'bad/name' }, { ...groups, doc: 'constructor' },
+    { ...groups, groupParam: '__proto__' }, { ...groups, groupParam: 'id&x' }, { ...groups, label: ' ' },
+    { ...groups, label: {} }, { ...groups, label: { en: 'Team', 'zh-CN': '' } }, { ...groups, label: { fr: 'équipe' } },
+  ]) throwsCode(() => ui.registerUi('p1', 'sidebar.item', { ...spec, id: 'bad', conversationGroups }), 'invalid_ui_spec')
+  for (const target of [undefined, 'conversation:1', 'screen:bad']) {
+    throwsCode(() => ui.registerUi('p1', 'sidebar.item', { ...spec, id: 'bad', target, conversationGroups: groups }), 'invalid_ui_spec')
+  }
+})
+
 test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key fields', () => {
   const ui = makeUi()
   ui.registerUi('p1', 'sidebar.item', {

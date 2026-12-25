@@ -4,7 +4,7 @@ import type { ConversationSummary } from '@helmx/protocol'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
 import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './fetch-stub.js'
-import { makeConversation } from './fixtures.js'
+import { makeConversation, makePlugin } from './fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 
@@ -20,6 +20,27 @@ export function disposeOverviewTestEnv(): void {
 
 export const conv = (partial: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
   makeConversation(partial.id, { title: `会话 ${partial.id}`, cwd: '/tmp', model: 'zhipu/glm-4.6', thinkingLevel: '', completionSeq: 1, createdAt: partial.id * 1000, updatedAt: partial.id * 1000, ...partial })
+
+export const groupDirectoryFixture = () => ({
+  plugins: [makePlugin({ id: 'demo:teams' })],
+  uiContributions: [{
+    pluginId: 'demo:teams', surface: 'sidebar.item' as const,
+    spec: {
+      id: 'teams', label: 'Teams', target: 'screen:demo:teams/list?tab=all',
+      conversationGroups: { doc: 'roster', label: { en: 'Team', 'zh-CN': '团队' }, groupParam: 'teamId' },
+    },
+  }],
+  pluginDocs: {
+    'demo:teams/roster': {
+      revision: 2,
+      groups: [
+        { id: 'a', label: 'Alpha', profileId: 'coder', nodeId: 'remote', cwd: '/work/tools' },
+        { id: 'b', label: 'Beta' }, { id: 'c', label: 'Closed', archived: true },
+      ],
+      byConversation: { 1: 'a', 2: 'b', 4: 'a' },
+    },
+  },
+})
 
 export function overviewStore(overrides: TestStoreOverrides = {}): HelmxExternalStore {
   const store = makeTestStore({ profiles: BASE_PROFILES, ...overrides })

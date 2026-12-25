@@ -52,6 +52,8 @@ export interface SidebarItemSpec extends UiSpecBase {
   target?: string
   order?: number
   badge?: SidebarItemBadgeSpec
+  /** Public grouping directory. groupParam selects the group on the sidebar item's screen. */
+  conversationGroups?: { doc: string; label: LocalizedText; groupParam: string }
   quickEntry?: boolean
 }
 

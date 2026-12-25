@@ -339,11 +339,17 @@ function validateWorkbenchPanelSpec(spec: Record<string, unknown>, id: string, c
   validateWithRules('workbench.panel', spec, id, ctx, WORKBENCH_PANEL_RULES, badgeFallback, false);
 }
 
-const SIDEBAR_ITEM_RULES: readonly PathRule[] = SIDEBAR_ITEM_BADGE_FIELDS.map<PathRule>((field) => [
-  `/badge/${field}`,
-  `badge.${field} must be non-empty string field name`,
-  (c, id) => ({ pluginId: c.pluginId, id, field }),
-]);
+const SIDEBAR_ITEM_RULES: readonly PathRule[] = [
+  ...SIDEBAR_ITEM_BADGE_FIELDS.map<PathRule>((field) => [
+    `/badge/${field}`,
+    `badge.${field} must be non-empty string field name`,
+    (c, id) => ({ pluginId: c.pluginId, id, field }),
+  ]),
+  ['/conversationGroups/doc', 'conversationGroups.doc must be a valid doc name'],
+  ['/conversationGroups/label', 'conversationGroups.label must be non-empty localized text'],
+  ['/conversationGroups/groupParam', 'conversationGroups.groupParam must be a valid screen param key'],
+  ['/conversationGroups', 'conversationGroups requires exactly { doc, label, groupParam }'],
+];
 
 function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -351,6 +357,15 @@ function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx:
     failCtx(ctx, 'badge must be a plain object { doc, countField, toneField?, dotField?, summaryField? }', { pluginId, id });
   }
   validateWithRules('sidebar.item', spec, id, ctx, SIDEBAR_ITEM_RULES, 'badge only allows { doc, countField, toneField?, dotField?, summaryField? }');
+  const groups = spec['conversationGroups'];
+  if (groups !== undefined) {
+    if (!isPlainObject(groups)) failCtx(ctx, 'conversationGroups must be a plain object', { pluginId, id });
+    assertSafeField(groups.doc as string, 'conversationGroups.doc', 'doc', id, ctx);
+    assertSafeField(groups.groupParam as string, 'conversationGroups.groupParam', 'groupParam', id, ctx);
+    if (typeof spec.target !== 'string' || parseNavigationTarget(spec.target)?.kind !== 'screen') {
+      failCtx(ctx, 'conversationGroups requires a screen target', { pluginId, id });
+    }
+  }
   const badge = spec['badge'] as Record<string, unknown> | undefined;
   if (badge) {
     for (const field of SIDEBAR_ITEM_BADGE_FIELDS) {
