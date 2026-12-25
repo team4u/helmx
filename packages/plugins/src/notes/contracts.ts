@@ -3,6 +3,7 @@
  * All JSON Schema `description` fields remain plain English (no Chinese).
  */
 import { READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type ContextReference, type Infer } from '@helmx/protocol/browser'
+import type { NotesScope } from './scope-contract.js'
 
 export { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID, NOTES_META_DOC, NOTES_SOURCES_DOC, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE } from './navigation.js'
 export const NOTES_PICKER_SLOT = 'builtin:notes/picker' as const
@@ -12,15 +13,24 @@ export interface NoteChoice {
   /** Picker-only coordinates. A vault ID can be reused for another directory. */
   vaultPath?: string
 }
-export interface NotesPickerProps {
-  value: readonly NoteChoice[]
-  onChange: (choices: NoteChoice[]) => void
+export interface NoteScopeChoice extends NotesScope { kind: 'noteScope'; label: string }
+export type NoteSelection = NoteChoice | NoteScopeChoice
+export type NotesPickerProps = {
   /** False while refreshing, when a selection is unavailable, or when the picker unmounts. */
   onValidityChange?: (valid: boolean) => void
   multiple?: boolean
   disabledIds?: readonly string[]
   disabledReason?: string
-}
+} & ({
+  includeScopes?: false
+  value: readonly NoteChoice[]
+  onChange: (choices: NoteChoice[]) => void
+} | {
+  includeScopes: true
+  value: readonly NoteSelection[]
+  onChange: (choices: NoteSelection[]) => void
+  disabledScopes?: readonly NoteScopeChoice[]
+})
 
 export const NOTES_SKILL_ID = 'notes' as const
 export const NOTES_VAULT_LABEL_MAX_LENGTH = 80 as const

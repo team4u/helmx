@@ -139,7 +139,7 @@ export async function openNotesTestVault(t: TestContext, options: {
 }
 
 export interface SimulatedRemoteNodeSpec {
-  nodeId: string; platform: 'linux' | 'darwin' | 'win32'; online: boolean
+  nodeId: string; platform: 'linux' | 'darwin' | 'win32'; online: boolean; connectedAt?: number
   pathMap?: Array<{ virtualRoot: string; backingDir: string }>
 }
 
@@ -163,7 +163,7 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
     return remotePath
   }
   const makeMeta = (s: SimulatedRemoteNodeSpec): NodeMetadata =>
-    Object.freeze({ nodeId: s.nodeId, platform: s.platform, hostname: `${s.nodeId}.test`, connectedAt: Date.now(), lastSeenAt: Date.now(), upgradeSupport: Object.freeze({ check: false, upgrade: false }) })
+    Object.freeze({ nodeId: s.nodeId, platform: s.platform, hostname: `${s.nodeId}.test`, connectedAt: s.connectedAt ??= Date.now(), lastSeenAt: Date.now(), upgradeSupport: Object.freeze({ check: false, upgrade: false }) })
 
   const factory = (opts: Parameters<typeof createEnvFabric>[0]): EnvFabric => {
     const base = createEnvFabric(opts)
@@ -249,6 +249,7 @@ export function createSimulatedRemoteFabricFactory(specs: SimulatedRemoteNodeSpe
       const s = byId.get(nodeId)
       if (!s || s.online === online) return
       s.online = online
+      if (online) s.connectedAt = Date.now()
       for (const l of nodeListeners) l(nodeId, online)
     },
   }

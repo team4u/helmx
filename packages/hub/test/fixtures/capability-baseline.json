@@ -2121,7 +2121,9 @@
         "conversationId",
         "limit",
         "offset",
+        "path",
         "projectId",
+        "query",
         "resourceId"
       ]
     },

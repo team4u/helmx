@@ -88,12 +88,13 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     return path.join(dataDir, 'notes')
   }
 
-  const resolveDefaultVaultCoordinates = async (): Promise<{ nodeId: string; vaultDir: string }> => {
+  const resolveDefaultVaultCoordinates = async (listing = false): Promise<{ nodeId: string; vaultDir: string }> => {
     const profile = await host.profiles.get(NOTES_PROFILE_ID)
     const nodeId = profile?.nodeId?.trim() || 'local'
     const profileCwd = profile?.cwd?.trim()
     if (nodeId !== 'local') {
       if (!profileCwd) {
+        if (listing) return { nodeId, vaultDir: '' }
         throw new HelmxError('validation_error', `Notes profile '${NOTES_PROFILE_ID}' on remote node '${nodeId}' has no cwd configured`, 400, {
           nodeId, profileId: NOTES_PROFILE_ID,
         })
@@ -158,9 +159,7 @@ export function createVaultRegistry(deps: VaultRegistryDeps): VaultRegistry {
     },
     probeVaultExistsWhenOnline,
     async listAllVaults(signal) {
-      const profile = await host.profiles.get(NOTES_PROFILE_ID)
-      const defaultNodeId = profile?.nodeId?.trim() || 'local'
-      const defaultPath = defaultNodeId !== 'local' ? (profile?.cwd?.trim() ?? '') : (await resolveDefaultVaultCoordinates()).vaultDir
+      const { nodeId: defaultNodeId, vaultDir: defaultPath } = await resolveDefaultVaultCoordinates(true)
       const entries = [
         { id: NOTES_DEFAULT_VAULT_ID, label: DEFAULT_VAULT_LABEL, nodeId: defaultNodeId, path: defaultPath, isDefault: true },
         ...readVaultSources(sourcesDoc.get()).map((s) => ({ id: s.id, label: s.label, nodeId: s.nodeId, path: s.path, isDefault: false })),

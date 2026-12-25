@@ -5,6 +5,7 @@ import {
   type HelmxPluginContext, type PluginSearchProvider,
 } from '@helmx/protocol'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
+import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../src/notes/scope-contract.js'
 import { collectTrees, hasProjectExecutions, registerProjectQueries } from '../src/projects/activity.js'
 import { registerProjectContext } from '../src/projects/context.js'
 import { PROJECTS_PLUGIN_ID, type Project, type ProjectActivity } from '../src/projects/contracts.js'
@@ -17,6 +18,7 @@ async function fixture(t: TestContext) {
       { id: 'w', kind: 'workspace', name: 'Sources', nodeId: 'local', cwd: '/work' },
       { id: 'f', kind: 'file', name: 'Read me', nodeId: 'local', path: '/work/README.md' },
       { id: 'n', kind: 'reference', name: 'Design', reference: { provider: 'test:docs', id: 'read', label: 'Design' } },
+      { id: 'manual', kind: 'noteScope', name: 'Guides', vault: 'remote', folder: 'specs/A & B', vaultPath: '/private/root', nodeId: 'remote' },
       { id: 'us', kind: 'file', name: 'Other', nodeId: 'local', path: '/work-other/README.md' },
       { id: 'remote', kind: 'file', name: 'Elsewhere', nodeId: 'offline', path: '/work/README.md' },
     ],
@@ -37,6 +39,12 @@ async function fixture(t: TestContext) {
     seedConversations: seed, seedProfiles: [makeProfile({ restrictToCwd: true })],
     backend: { async searchConversations(_, options) { queries.push(options); return { hits: [{ conversationId: 5, entryId: 12, snippet: 'original' }], hasMore: false } } },
     plugins: [
+      { id: 'builtin:notes', name: 'Notes', definePlugin(ctx) {
+        ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, {
+          async check() { assert.fail('Building context must not probe the vault') },
+          async read() { assert.fail('Building context must not read the vault') },
+        })
+      } },
       { id: WORKFLOW_PLUGIN_ID, name: 'Activity', definePlugin(ctx) {
         ctx.provide<ConversationActivityCapability>(CONVERSATION_ACTIVITY_CAPABILITY_ID, {
           active(ids) { return ids.has(2) ? [{ conversationId: 2, execution: { kind: 'workflow', id: 'r', title: 'Test', status: 'running' } }] : [] },
@@ -105,6 +113,18 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   assert.ok(suggestion.includes(`offer suggest_topic with conversationId=${conversation.id}`))
   assert.doesNotMatch(suggestion, /search this project|projects_suggest_discussion/)
   assert.doesNotMatch((await cap.buildContext({ ...external, mcp, conversation: f.conversations.get(4)! }))[0]!.text, /suggest_topic/)
+  const reader = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.read_resource'
+    ? { kind: 'direct' as const, toolName: 'inspect_resource' } : undefined }
+  const scoped = (await cap.buildContext({ ...external, mcp: reader }))[0]!.text
+  assert.match(scoped, /remote:\/specs\/A &amp; B/)
+  assert.match(scoped, /inspect_resource.*query.*path/)
+  assert.doesNotMatch(scoped, /private\/root/)
+  await f.host.disable('builtin:notes')
+  const unavailable = (await cap.buildContext({ ...external, mcp: reader }))[0]!.text
+  assert.match(unavailable, /Guides \(provider unavailable\)/)
+  assert.doesNotMatch(unavailable, /noteScope|remote:\/specs/)
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'manual' }, 1), { code: 'reference_provider_unavailable' })
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'f', query: 'name' }, 1), { code: 'validation_error' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'us' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }), { code: 'node_offline' })

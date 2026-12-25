@@ -5,11 +5,14 @@ import {
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
+import { findNotesScopeReader, requireNotesScopeReader } from './store-fields.js'
 import { DISCUSSION_TOOL } from './discussion.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 
 const readInput = s.object({
   projectId: projectIdSchema, resourceId: projectIdSchema, conversationId: s.optional(projectConversationIdSchema),
+  query: s.optional(s.string({ minLength: 1, maxLength: 512, description: 'Search only inside this noteScope. Omit path.' })),
+  path: s.optional(s.string({ minLength: 1, maxLength: 512, description: 'Read one Markdown note within this noteScope using its vault-relative path. Omit query.' })),
   offset: s.optional(s.integer({ minimum: 1 })), limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
 })
 const readOutput = s.object({
@@ -53,7 +56,18 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
   let content: string
   let readMoreHint: string | undefined
   let sourceTruncated = false
-  if (resource.kind === 'workspace') {
+  const { query, path } = input
+  if (query !== undefined && (!query.trim() || path !== undefined)) {
+    throw new HelmxError('validation_error', '请提供非空搜索词，搜索和读取单篇笔记不能同时进行', 400)
+  }
+  if (resource.kind === 'noteScope') {
+    const result = await requireNotesScopeReader(ctx).read(resource, { query, path, signal: caller.signal })
+    content = result.content
+    sourceTruncated = result.truncated
+    readMoreHint = result.readMoreHint
+  } else if (query !== undefined || path !== undefined) {
+    throw new HelmxError('validation_error', '只有笔记库和笔记目录支持 query 或 path', 400)
+  } else if (resource.kind === 'workspace') {
     throw new HelmxError('validation_error', '工作目录用于新建会话，请选择具体的文件或笔记读取', 400)
   } else if (resource.kind === 'file') {
     content = await readFile(ctx, resource, caller)
@@ -88,7 +102,7 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
   }
 }
 
-function projectBlock(project: Project, conv: ConversationSummary, pending: string | undefined, available: {
+function projectBlock(ctx: HelmxPluginContext, project: Project, conv: ConversationSummary, pending: string | undefined, available: {
   actions: boolean; discussion?: boolean; mcp?: ExternalAgentContextMcpInfo
 }): string {
   const { actions, discussion, mcp } = available
@@ -115,8 +129,17 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
   ]
   if (project.resources.length) {
     const listed = project.resources.slice(0, 12)
-    lines.push('Resources (references only, do not change the working directory):', ...listed.map((r) =>
-      `- ${r.id} · ${r.kind} · ${escapeXml(r.name)}${r.kind === 'workspace' ? ` (${escapeXml(r.nodeId)})` : ''}`))
+    const hasScopes = listed.some(r => r.kind === 'noteScope')
+    const canReadScopes = hasScopes && !!findNotesScopeReader(ctx)
+    lines.push('Resources (references only, do not change the working directory):', ...listed.map(r => {
+      if (r.kind === 'noteScope' && !canReadScopes) return `- ${r.id} · ${escapeXml(r.name)} (provider unavailable)`
+      const location = r.kind === 'noteScope' ? `${r.vault}:/${r.folder}` : r.kind === 'workspace' ? r.nodeId : ''
+      return `- ${r.id} · ${r.kind} · ${escapeXml(r.name)}${location ? ` (${escapeXml(location)})` : ''}`
+    }))
+    const read = tools.get('read_resource')
+    if (read && canReadScopes) {
+      lines.push(`For noteScope use ${read} with projectId and resourceId to list current entries, add query to search, or path (vault-relative) to read one note.`)
+    }
     if (listed.length < project.resources.length) lines.push(`… ${project.resources.length - listed.length} more`)
   }
   if (tools.size) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${[...tools.values()].join(', ')}.`)
@@ -133,7 +156,7 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
 
 export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve'>, coordination: Pick<ProjectCoordination, 'instruction'>): void {
   ctx.action<Infer<typeof readInput>, Infer<typeof readOutput>>({
-    id: 'read_resource', description: 'Read a referenced project file or note on demand, in bounded line ranges (offset starts at 1).',
+    id: 'read_resource', description: 'Read a project file or note. For noteScope, list current entries, search with query, or read one note with path. Page by line using offset (starts at 1) and limit.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: readInput, outputSchema: readOutput,
     handler: (input, caller) => readResource(ctx, store.require(input.projectId), input, caller),
   })
@@ -147,7 +170,7 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
     if (!project && tools.length === turn.tools.length) return { action: 'continue' }
     const pending = project && tools.some(t => t.name === 'projects_report') ? coordination.instruction(turn.conversation.id) : undefined
     const actions = tools.some(t => t.name === 'run_action')
-    const text = project && ctx.host.redact(projectBlock(project, turn.conversation, pending, { actions, discussion: tools.some(t => t.name === DISCUSSION_TOOL) }))
+    const text = project && ctx.host.redact(projectBlock(ctx, project, turn.conversation, pending, { actions, discussion: tools.some(t => t.name === DISCUSSION_TOOL) }))
     const sections = text ? [...turn.sections, { id: 'projects.context', text }] : turn.sections
     return { action: 'transform', value: { ...turn, tools, sections } }
   }, { priority: -60 })
@@ -156,7 +179,7 @@ export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<Proj
       const project = store.resolve(conversation.id)
       if (!project) return []
       const pending = mcp.connected && mcp.resolveActionTool(`${PROJECTS_PLUGIN_ID}.report`) ? coordination.instruction(conversation.id) : undefined
-      const text = ctx.host.redact(projectBlock(project, conversation, pending, { actions: mcp.connected, mcp }))
+      const text = ctx.host.redact(projectBlock(ctx, project, conversation, pending, { actions: mcp.connected, mcp }))
       return [{ id: 'projects.context', scope: 'turn_constraint', priority: 60, text }]
     },
   })

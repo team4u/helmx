@@ -536,8 +536,16 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
     sim.setOnline('remote-box', true)
     await waitFor(async () => (await searchProvider.search({ query: 'Reconnected Sync', limit: 10 }, new AbortController().signal)).some((i) => i.title === 'Reconnected Sync Note'), { timeoutMs: 5_000, intervalMs: 25 })
 
-    // Non-blocking boot when default profile points to offline node
     const np = (await kernel.profiles.get(NOTES_PROFILE_ID))!
+    const remoteRoot = path.join(root, 'default-remote')
+    await mkdir(remoteRoot)
+    await kernel.profiles.save({ ...np, nodeId: 'remote-box', cwd: remoteRoot + path.sep })
+    const listed = (await invoke<{ vaults: NotesVaultInfo[] }>('vaults')).vaults[0]!
+    const indexed = await invoke<NotesIndexResult>('index')
+    assert.deepEqual([listed.nodeId, listed.path], [indexed.nodeId, indexed.vaultDir])
+    assert.equal(listed.path, remoteRoot)
+
+    // Non-blocking boot when default profile points to offline node
     await kernel.profiles.save({ ...np, nodeId: 'offline-boot-box', cwd: '/srv/offline' })
   } finally { await kernel.close() }
 

@@ -38,8 +38,24 @@
 - 「前往审批」跳到提出请求的原会话。审批仍由原会话处理。
 - 在会话详情查看委托、最近回报、执行入口和原文。空闲只表示当前没有运行，未完成的委托仍等待回报。普通会话按需跟进，可以标记解决、重新打开或取消跟进。
 - 「搜索项目历史」在项目成员及其执行后代中检索标题和消息，点结果回到原文。项目以外的内容不会混入命中。全局搜索也可以按项目名、说明和资料名定位项目。
-- 添加笔记时，展开笔记库和目录勾选笔记，也可以选中目录内的多篇笔记。搜索和切换目录会保留已选项。一次保存全部选择，项目最多容纳 64 项资料。
+- 在「资料 → 添加资料 → 笔记」中，可以勾选整库、目录或具体笔记，一次跨库添加多项。项目最多容纳 64 项资料。
 - 项目指令和有限的资料目录随回合注入。文件正文与笔记按需读取，目录引用不会切换当前会话的工作目录。读取文件仍受角色目录限制、节点在线状态和文件大小限制。`read_resource` 每页最多 500 行、32,768 个字符，按返回的 `nextOffset` 续读。
+
+### 引用笔记库和目录
+
+| 勾选位置 | 项目保存的资料 | 新增笔记是否自动纳入 |
+|---|---|---|
+| 笔记库名称右侧 | 整个库，含根目录和所有子目录，占 1 项 | 是 |
+| 目录名称右侧 | 该目录及其子目录，占 1 项 | 是 |
+| 单篇笔记右侧 | 该篇笔记，占 1 项 | 否 |
+
+例如，远程库 `archive` 根目录只有笔记时，直接勾选 `archive` 即可。也可以先添加空目录，日后放进去的笔记会自动纳入。点名称收展，点右侧勾选框选择。已选目录下的内容显示为已包含。想只选几篇时，先取消整库或目录的勾选，再选具体笔记。逐篇选完也不会自动升级为目录引用。
+
+搜索只用于选择命中的笔记，清除搜索再勾选整库或目录。搜索和切换目录保留已选项。资料列表可直接打开对应的笔记库或目录。资料引用绑定库 ID、节点和挂载路径。取消挂载后项目保留引用，重新使用同一 ID 挂载不同位置时，请重新选择。移除项目资料不会删除源文件。
+
+`noteScope` 资料记录 `id`、`name`、`vault`、`nodeId`、`vaultPath` 和 `folder`。用 `helmx notes vaults --json` 查询库的 `id`、`nodeId` 和 `path`，分别填入 `vault`、`nodeId` 和 `vaultPath`。`folder` 为库内相对路径，空字符串表示整库。`read_resource` 默认列出最新目录和笔记，传 `query` 在该范围内检索，传 `path` 读取一篇笔记。路径从库根算起，`query` 和 `path` 互斥。
+
+范围检索最多返回 100 条命中，扫描遵循 Notes 的 2,000 项上限。`nextOffset` 表示当前结果还有下一页。如果没有 `nextOffset` 且 `truncated` 为真，请按 `readMoreHint` 缩小目录或搜索范围。笔记库离线、撤销挂载或切换来源时，读取会返回错误。校验期间暂时无法保存，可以移除失效的选择，保留其他库的勾选。
 
 ## 可选的主会话与委托
 
@@ -79,6 +95,9 @@ helmx projects attach --project-id "$PROJECT_ID" --conversation-id 12
 helmx projects set_main --project-id "$PROJECT_ID" --conversation-id 12
 helmx projects activity --project-id "$PROJECT_ID" --json
 helmx projects search --project-id "$PROJECT_ID" --q '上次发版' --json
+helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --json
+helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --query '发版' --json
+helmx projects read_resource --project-id "$PROJECT_ID" --resource-id "$RESOURCE_ID" --path 'inbox/发版.md' --json
 helmx projects suggest_discussion --project-id "$PROJECT_ID" --conversation-id 12 --title '发版流程' --draft '哪些平台需要单独验证？' --json
 helmx projects dispatch --project-id "$PROJECT_ID" --source-conversation-id 12 --title '检查文档' --text '核对文档和实现，并回报差异' --request-id docs-check-1 --json
 helmx projects dispatches --project-id "$PROJECT_ID" --json

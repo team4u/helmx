@@ -17,7 +17,7 @@ async function setup(t: TestContext) {
   const peer = (source: ConversationSummary, existing?: ConversationSummary) => resolvePeer(
     ctx, project, source, { projectId: project.id, text: 'review' }, existing, init => ctx.host.createConversation(init),
   )
-  return { kernel, project, peer, validate: () => validateProject(ctx.host, project, []) }
+  return { kernel, project, peer, validate: () => validateProject(ctx, project, []) }
 }
 
 test('受管 Profile 在插件停用后不能设为默认值，也不能用于新委托或继续已有目标', async t => {

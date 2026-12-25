@@ -17,7 +17,7 @@
 
 ## 在其他插件里选择笔记
 
-Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔记，也用它替换单篇笔记。插件可通过 `@helmx/plugin-client` 的 `PluginSlot` 嵌入该选择器。`NotesPickerProps` 和 `NoteChoice` 类型由 `@helmx/plugins/notes/contracts` 导出。
+Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔记，也用它替换单篇笔记。插件可通过 `@helmx/plugin-client` 的 `PluginSlot` 嵌入该选择器。`NotesPickerProps`、`NoteSelection`、`NoteChoice` 和 `NoteScopeChoice` 类型由 `@helmx/plugins/notes/contracts` 导出。
 
 ```tsx
 <PluginSlot name="builtin:notes/picker" mode="single" fallback={<span>笔记选择器不可用</span>}
@@ -26,7 +26,9 @@ Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔�
 
 `mode="single"` 表示只挂载一个选择器。`multiple` 控制笔记多选，默认单选。`value` 保存选中项，`onChange` 返回包含整篇笔记引用 `reference` 和所在节点 `nodeId` 的数组。`disabledIds` 可传入不可选的引用 ID，用 `disabledReason` 说明原因。通过 `onValidityChange` 同步选择是否可用。刷新中、选择失效或选择器卸载时，该回调返回 `false`。保存时还需检查数量与命名。
 
-展开笔记库和目录勾选笔记。多选时目录支持全选与半选。搜索会保留已有选择，目录勾选只作用于当前匹配项。搜索结果最多展示前 100 条，有更多结果时会提示缩小范围。离线库和不可用目录不能勾选。笔记库被移除、改换目录或离线时，可点「移除不可用项」保留其他库的选择。节点重新上线后会自动重新检查。
+默认只返回单篇引用，多选时可以勾选目录下的全部匹配笔记。要像[项目资料](projects.md#引用笔记库和目录)一样添加整库或目录，请传 `includeScopes: true`，用 `NoteSelection[]` 保存选中项。`NoteScopeChoice` 带有 `kind: 'noteScope'`、`vault`、`nodeId`、`vaultPath`、`folder` 和 `label`。整库的 `folder` 为空字符串。`disabledScopes` 可声明已有范围。搜索会保留已有选择，在此模式下搜索期间只可新增具体笔记。
+
+搜索结果最多展示前 100 条，有更多结果时会提示缩小范围。离线库和不可用目录不能勾选。笔记库被移除、改换目录或离线时，可点「移除不可用项」保留其他库的选择。节点重新上线后会自动重新检查。
 
 ## 快速上手
 
@@ -90,11 +92,13 @@ Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔�
 ### 3. 跨节点路径安全、离线诚实语义与工作区边界守卫
 
 - **有效 Vault 根目录与跨节点路由**：默认库（`id: 'default'`）继承 `notes` 角色当前配置的 `(nodeId ?? 'local', cwd)`（本地缺失时回退插件配置 `vaultDir` 或 `<dataDir>/notes`）；外挂库清单 `{ id, label, nodeId, path }` 持久化于 `ctx.doc('sources', { vaults: [] }, { public: true, durable: true })`。全部文件、资产与 Git 操作统一经由共享跨节点底座 `ctx.host.scopedFs`、`ctx.host.scanNodeTree`、`ctx.host.withTargetLock` 与 `ctx.host.readOnlyGitHistory` 执行（跨 POSIX/Windows 路径规则，绝不对远端路径调用本机 `fs.realpath`）。
-- **0ms 离线快速失败与 FTS5 缓存保留**：远端节点离线时，单库操作与 `@` 引用解析 0ms 直接返回 `409 node_offline`（绝不回退本机）；`NotesSearchIndex.syncAllVaults` 通过 `preserveVaultIds` 完整保留离线挂载库的 SQLite FTS5 与反链缓存行（仅在显式 `remove_vault` 时清理），同时 `complete_notes` 与 `Mod+K` Omnibox 跳过离线库而不阻塞在线库；前端对离线库展示清晰空态，节点经 `node.changed` 重连后自动增量同步并恢复界面。
+- **0ms 离线快速失败与 FTS5 缓存保留**：远端节点离线时，单库操作与 `@` 引用解析 0ms 直接返回 `409 node_offline`（绝不回退本机）；`NotesSearchIndex.syncAllVaults` 通过 `preserveVaultIds` 完整保留离线挂载库的 SQLite FTS5 与反链缓存行（卸载外部库或更换默认库来源时清理对应记录），同时 `complete_notes` 与 `Mod+K` Omnibox 跳过离线库而不阻塞在线库；前端对离线库展示清晰空态，节点经 `node.changed` 重连后自动增量同步并恢复界面。
 - **显式 `Profile.restrictToCwd` 工作区守卫**：默认 `notes` 角色不设 `restrictToCwd: true`，具备与人类同等跨目录/跨节点挂载平权；当用户对任意沙箱角色显式启用 `Profile.restrictToCwd === true` 时，`add_vault`、`import` 与 `import_asset` 在任何文件系统 IO 前严格强制 **同 `nodeId`** 且目标路径词法与规范路径包含于 `conversation.cwd` 内，越界或跨节点一律返回 `403 path_outside_workspace`。
 - **严格边界校验与流式附件**：只允许 Vault 内相对 POSIX `.md` 路径（拒绝 `..`、绝对路径、反斜杠与 `.` 开头隐藏项），所有读写删均由 `ScopedNodeFs` 强制规范路径 containment 拒绝逃逸符号链接（`403 notes_path_escape`）；保存支持 `expectedSha256` 乐观锁（`409 conflict`）与 `SecretStash` 脱敏；`GET /assets` 通过 `scopedFs.openBinaryStream` 按 `1 MiB` 分块流式输出（避免 20 MiB 单帧 Base64 堆峰值），按魔数嗅探 MIME 并对非 `inlineSafe` 类型强制 `application/octet-stream` + `attachment`。
 
 ### 4. 外部文件变更与草稿保护
+
+节点定期上报健康信息时，Notes 跳过同一连接的重复通知。节点上线或更换连接时，只同步这个节点关联的库。离线和删除节点会释放对应监听。更换 `notes` 角色的节点或目录时，Notes 会取消旧的默认库同步，清理该库索引，再初始化在线的新目录。仅修改角色显示名称不会触发扫描。选择器在后台复核库和目录时保留当前树和已选项，复核完成前暂停保存。
 
 笔记库、目录树和单篇笔记共享 `builtin:notes` 的 `watch` 频道。页面通过一次性票据提交 `vault`，由服务端查挂载表，按库建立递归监听。主舞台和分屏订阅同一库时共用目录快照。页面隐藏后释放订阅，最后一个读者离开后释放监听和快照。连接恢复时先建立监听再核对磁盘，随后发送 `ready`。目录和正文都会重新校验，覆盖断开期间的变更。
 

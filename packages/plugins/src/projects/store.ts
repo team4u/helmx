@@ -102,7 +102,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   async function create(input: CreateProject): Promise<Project> {
     const now = Date.now()
     const project = { ...input, id: randomUUID(), createdAt: now, updatedAt: now, resources: input.resources ?? [] }
-    await validateProject(ctx.host, project, list())
+    await validateProject(ctx, project, list())
     return save(project, true)
   }
 
@@ -117,7 +117,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
       if (patch[key] === null) delete project[key]
       else if (patch[key] !== undefined) project[key] = patch[key]
     }
-    await validateProject(ctx.host, project, list(), previous)
+    await validateProject(ctx, project, list(), previous)
     return save(project)
   }
 
