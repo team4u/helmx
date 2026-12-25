@@ -368,7 +368,7 @@ export interface HelmxStoreValue {
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
   openRightConversation(conversationId: number): void
-  openRightWorkbench(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
+  openRightWorkbench(options?: { focus?: boolean; tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
   collapseRightStage(): void
   expandRightStage(): void
   activateRightTab(key: string): void

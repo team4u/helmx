@@ -151,7 +151,12 @@ test('项目主会话在前，按树最近活动排序，只预览五条，搜�
   assert.ok(main.textContent?.includes('Main') && main.querySelector('.sidebar-pin-indicator'))
   await actKey(name, 'ArrowDown')
   assert.ok(document.activeElement === main.querySelector('.nav-open'))
+  await actClick(name)
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+  assert.equal(container.querySelectorAll('[data-conversation-id="1"] .nav-open[aria-current="page"]').length, 1)
   await actClick(alpha.querySelector('.sidebar-directory-more'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a' } })
+  await openMenuAndClick(alpha.querySelector('.sidebar-directory-menu'), 'Open Team')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'demo:teams', screenId: 'list', params: { tab: 'all', teamId: 'a' } })
   assert.equal(name.getAttribute('aria-current'), 'page')
   await actClick(container.querySelector('.sidebar-filter-toggle'))
@@ -178,6 +183,40 @@ test('项目主会话在前，按树最近活动排序，只预览五条，搜�
   assert.equal(container.querySelectorAll('.sidebar-overview-open[aria-pressed="true"]').length, 3)
   await setSidebarBatchMode(false)
   assert.deepEqual(rootIds(container), [1, 2, 10, 9, 8, 20])
+})
+
+test('分组校验主会话归属和可见性，按根树统计需处理数量，分屏焦点不改变左侧入口', async () => {
+  const fixture = groupDirectoryFixture()
+  const doc = fixture.pluginDocs['demo:teams/roster']
+  const directory = (mainConversationId: number) => ({
+    ...doc, groups: [{ ...doc.groups[0], mainConversationId }, doc.groups[1]],
+    byConversation: { ...doc.byConversation, 3: 'a', 5: 'a', 11: 'a', 12: 'a' },
+  })
+  const store = makeTestStore({ ...fixture, profiles: DEFAULT_PROFILES,
+    pluginDocs: { 'demo:teams/roster': directory(1) },
+    primaryTarget: { kind: 'overview' }, rightTarget: { kind: 'conversation', conversationId: 2 }, focusedPanel: 'split',
+    conversations: [conv({ id: 1 }), conv({ id: 11, parentConversationId: 1, status: 'blocked' }),
+      conv({ id: 12, parentConversationId: 1, pendingAskCount: 2 }), conv({ id: 2 }),
+      conv({ id: 3, status: 'done', unread: true }), conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, status: 'error' })],
+  })
+  const container = await renderList(store)
+  const alpha = groupRow(container, 'a')!
+  assert.equal(alpha.querySelector('.sidebar-directory-pending')?.textContent, '2')
+  await actClick(alpha.querySelector('.sidebar-directory-new-topic'))
+  assert.equal(store.getPrimaryTarget().kind, 'agent')
+  await actClick(alpha.querySelector('.sidebar-directory-name'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+  await act(async () => { store.actions.openRightConversation(2) })
+  await actClick(alpha.querySelector('.sidebar-directory-toggle'))
+  await actClick(findRowByTitle(container, '会话 3').querySelector('.nav-open'))
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
+  for (const invalid of [2, 4, 11, 99]) {
+    await act(async () => { store.updateLive(state => ({ ...state, pluginDocs: { 'demo:teams/roster': directory(invalid) } })) })
+    await actClick(alpha.querySelector('.sidebar-directory-name'))
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'demo:teams', screenId: 'list', params: { tab: 'all', teamId: 'a' } })
+  }
+  await act(async () => { store.updateLive(state => ({ ...state, conversations: [conv({ id: 1, status: 'done', unread: true })] })) })
+  assert.ok(!alpha.querySelector('.sidebar-directory-pending'))
 })
 
 test('项目名称、默认节点和目录在侧栏、回车总览与批量模式中命中同一批根会话', async () => {
@@ -281,7 +320,10 @@ test('最近项目保留焦点和待审批树，置顶菜单支持键盘与右�
   await actKey(document.querySelector('[role="menu"]'), 'Escape')
   await flushMacrotask(0)
   assert.ok(document.activeElement === name)
-  await openMenuAndClick(row.querySelector('.sidebar-directory-menu'), 'Pin Team')
+  const pinMenu = row.querySelector('.sidebar-directory-menu')!
+  await openMenuAndClick(pinMenu, 'Pin Team')
+  // Radix returns focus asynchronously after the pinned row moves to the front.
+  await waitForCondition(() => document.activeElement === pinMenu)
   assert.equal(names()[0], 'Team 1')
   assert.ok(!child())
   await clickSidebarManageMenuItem('[data-sidebar-action="locate"]')

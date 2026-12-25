@@ -258,7 +258,7 @@ export const shellMessages = defineMessages({
   'shell.sidebar.unlinkedGroup': ['Conversations without a {name}', '未关联{name}的会话'],
   'shell.sidebar.collapseGroup': ['Collapse {label}', '收起 {label}'],
   'shell.sidebar.expandGroup': ['Expand {label}', '展开 {label}'],
-  'shell.sidebar.moreGroupConversations': ['View all {count} conversations', '查看更多会话（共 {count} 个）'],
+  'shell.sidebar.moreGroupConversations': ['View all {count} conversations', '查看全部 {count} 个会话'],
   'shell.overview.groupByProfile': ['By agent', '按角色'],
   'shell.overview.groupByNode': ['By node', '按节点'],
   'shell.overview.sectionRunning': ['Running', '进行中'],

@@ -222,6 +222,7 @@ export const conversationMessages = defineMessages({
   'conv.rightStage.more': ['More right panel actions', '更多右栏操作'],
   'conv.rightStage.convert': ['Convert to a tiled tab group', '转为平铺标签组'],
   'conv.rightStage.lockSplit': ['Lock right panel across tabs', '锁定右侧面板（切换左侧标签保持不变）'],
+  'conv.rightStage.unlockToOpen': ['Unlock the right panel to open this workbench panel.', '请先解除右侧面板锁定，再打开此工作台面板。'],
   'conv.rightStage.unlockSplit': ['Unlock right panel', '取消锁定右侧面板'],
   'conv.rightStage.collapse': ['Collapse right panel', '收起右侧面板'],
   'conv.rightStage.collapseTitle': ['Collapse right panel ({shortcut})', '收起右侧面板 ({shortcut})'],

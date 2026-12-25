@@ -639,13 +639,14 @@ export interface CloseScreenOptions {
 }
 
 export interface OpenPreviewOptions {
+  /** Source conversation. Defaults to the conversation that hosts the plugin. */
+  readonly conversationId?: number
   /** Omit to use the current surface's default. */
   readonly mode?: 'modal' | 'preview' | 'pinned'
 }
 
 export interface OpenWorkspaceFileOptions extends OpenPreviewOptions {
   readonly path: string
-  readonly conversationId?: number
   readonly startLine?: number
   readonly endLine?: number
 }
@@ -797,7 +798,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
-  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand',
+  'PaneShortcutContext', 'usePanelShortcut', 'usePluginCommand', 'useComposerCommand', 'useWorkbenchNavigation',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'GroupComposer', 'ToolCallDetails',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
   'isRecord', 'asRecord', 'isPosInt', 'isNonNegInt',

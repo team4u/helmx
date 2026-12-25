@@ -4,7 +4,7 @@ import { COMPACT_MOBILE_MAX_WIDTH, isCompactMobileViewport, SPLIT_NARROW_MAX_WID
 const NOOP = () => {}
 const SERVER_FALSE = () => false
 
-function subscribeMediaQuery(query: string, listener: () => void): () => void {
+export function subscribeMediaQuery(query: string, listener: () => void): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return NOOP
   const mql = window.matchMedia(query)
   mql.addEventListener('change', listener)

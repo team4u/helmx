@@ -101,6 +101,8 @@ export interface WorkbenchSlice {
 
 export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice {
   rightStage: RightStageState
+  /** A restored layout owns the right stage even when the URL omits right=. */
+  restoredRightStage: boolean
   sidebarCollapsed: boolean
   focusMode: boolean
   focusModeSnapshot: FocusModeLayoutSnapshot | null

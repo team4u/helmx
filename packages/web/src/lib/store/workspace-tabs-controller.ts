@@ -491,6 +491,7 @@ export class StoreWorkspaceTabsController {
       if (next !== state) this.setWorkspaceTabs(next)
       this.store.patchNav({
         primaryTarget: target,
+        restoredRightStage: !!intent.external || !!intent.placement || (sameSlot && nav.restoredRightStage),
         ...(effectivePlacement ? rightStageNavPatch(effectivePlacement) : {}),
         ...focusSnapshotPatch,
         ...(rightLocked !== undefined ? { rightLocked } : {}),
