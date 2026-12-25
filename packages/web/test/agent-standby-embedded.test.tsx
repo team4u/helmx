@@ -7,9 +7,10 @@ import { ScreenHostContext, UiScope, UiStateScope } from '@helmx/ui'
 import {
   getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, standbyDraftKey, updateStandbyDraft,
 } from '../src/conversation/conversation-stores.js'
-import { actClick, actType, ensureHappyDom, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actType, ensureHappyDom, mockMatchMedia, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { bindPaneShortcutScope, PaneShortcutContext } from '../src/lib/pane-shortcuts.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 import {
@@ -172,6 +173,57 @@ test('explicit profile selection from an embed transfers the scoped draft and ke
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', ...next })).text, 'follow me')
   assert.equal(getStandbyDraft(key).text, '')
   assert.equal(getStandbyFocusRequest()?.profileId, 'coder')
+})
+
+test('a delayed first send leaves a newly focused tiled pane in place', async () => {
+  const { store, root, view } = await mountProject()
+  const bind = (id: string) => bindPaneShortcutScope(store, { id, target: project, close() {} })
+  let release = bind('a')
+  try {
+    await root.rerender(<PaneShortcutContext.Provider value="a">{view()}</PaneShortcutContext.Provider>)
+    const gate = state.createGate = makeGate()
+    await actType(await waitForComposerEditor(root.host), 'background')
+    await actClick(q('.btn-send'))
+    await waitForCondition(() => state.createCalls.length === 1)
+    release()
+    release = bind('b')
+    await act(async () => { gate.resolve() })
+    await waitForCondition(() => state.submitCalls.length === 1 && !getStandbyDraft(key).sending)
+    assert.deepEqual(store.getPrimaryTarget(), project)
+    assert.ok(hasNotice(store, 'Sent and conversation created'))
+  } finally { release() }
+})
+
+test('an overlay project sends into the visible right panel after a deep link', async () => {
+  const viewport = mockMatchMedia(query => /max-width/.test(query), { innerWidth: 375 })
+  try {
+    const { store, root } = await mountProject(true)
+    await actType(await waitForComposerEditor(root.host), 'overlay')
+    act(() => store.actions.setFocusedPanel('primary'))
+    await actClick(q('.btn-send'))
+    await waitForCondition(() => state.submitCalls.length === 1 && !getStandbyDraft(key).sending)
+    assert.equal(store.getRightTarget()?.kind, 'conversation')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+  } finally { viewport.restore() }
+})
+
+test('switching the embedded role preserves access to the displaced environment draft', async () => {
+  const { store } = await mountProject()
+  const other = { kind: 'agent' as const, ...draft, profileId: 'coder', cwd: '/other' }
+  const otherKey = standbyDraftKey({ panel: 'primary', ...other })
+  act(() => {
+    store.actions.openTarget(other, { tabMode: 'pinned' })
+    updateStandbyDraft(otherKey, { text: 'other draft' })
+    store.actions.openTarget(project)
+  })
+  await actType(q<HTMLTextAreaElement>('textarea.composer-textarea'), 'follow me')
+  await actClick(q('.agent-standby-profile-trigger'))
+  await actClick(q('.agent-standby-profile-item[data-profile-id="coder"]'))
+  const notice = store.getNotices().at(-1)
+  assert.ok(notice?.action && notice.body?.includes('/other'))
+  await act(async () => { await notice.action!.onAction() })
+  assert.deepEqual(store.getPrimaryTarget(), other)
+  assert.equal(getStandbyDraft(otherKey).text, 'other draft')
 })
 
 test('resetting the embedded project environment moves the draft to the regular scoped page', async () => {

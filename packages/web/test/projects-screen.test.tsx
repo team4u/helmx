@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
-import { PluginClientContext, useScreenParams } from '@helmx/plugin-client'
+import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helmx/plugin-client'
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
@@ -152,6 +152,29 @@ async function projectAction(label: string, menu = 'Project actions') {
 }
 const detail = { projectId: 'alpha' }
 const resources = { ...detail, tab: 'resources' }
+
+test('new conversations and recent links stay in the project screen’s split panel', async () => {
+  function SplitProjects() {
+    const scope = useScreenParams()!
+    return <ScreenParamsContext.Provider value={{ ...scope, isSplit: true }}><Page /></ScreenParamsContext.Provider>
+  }
+  const h = setup()
+  await h.withMount(<SplitProjects />, async () => {
+    await actClick(labeled('Review Check tests'))
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
+    await actClick(labeled('New conversation in Alpha'))
+    await click(/Alpha/)
+    await click(/Design/)
+    assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:1'])
+    await click('Resources')
+    await actClick(labeled('New conversation in Documents'))
+    const draftScope = { pluginId, id: 'alpha' }
+    assert.deepEqual(h.standby, [
+      { profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope, split: true } },
+      { profileId: 'design', opts: { nodeId: 'local', cwd: '/docs', draftScope, split: true } },
+    ])
+  })
+})
 
 test('desktop project list, filters, push navigation, standby scope and directory updates', async () => {
   const h = setup()

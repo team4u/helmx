@@ -1,4 +1,4 @@
-import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
 import type { HostNodesSlice } from '@helmx/plugin-client'
 import type { Project, ProjectResource } from '../contracts.ts'
 
@@ -32,9 +32,15 @@ export function useProjectEnvironmentCheck() {
   }
 }
 
+export function useProjectLink() {
+  const ctx = usePluginContext()
+  return useScreenParams()?.isSplit ? ctx.openSplitScreen : ctx.openScreen
+}
+
 export function useProjectStandby(project: Project | undefined, selected?: Workspace) {
   const ctx = usePluginContext()
   const t = useText()
+  const split = useScreenParams()?.isSplit
   const check = useProjectEnvironmentCheck()
   const workspace = selected ?? project?.resources.find((r): r is Workspace => r.kind === 'workspace' && r.id === project.defaultWorkspaceId)
   let issue: string | undefined
@@ -44,6 +50,7 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
   const open = (cwd?: string) => {
     if (!project || issue) return
     const options = {
+      ...(split && { split: true }),
       ...(workspace ? { nodeId: workspace.nodeId, cwd: cwd ?? workspace.cwd } : {}),
       draftScope: { pluginId: 'builtin:projects', id: project.id } as const,
     }

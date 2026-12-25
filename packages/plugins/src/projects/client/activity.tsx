@@ -7,7 +7,7 @@ import {
 } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { useText, type Text } from './project-model.ts'
+import { useProjectLink, useText, type Text } from './project-model.ts'
 
 const buckets = ['attention', 'running', 'tracking', 'recent', 'resolved'] as const
 const bucketLabels = (t: Text) => ({
@@ -28,7 +28,7 @@ function Pager({ offset, size, more, change }: { offset: number; size: number; m
 
 export function ProjectHistory({ projectId, q, revision }: { projectId: string; q: string; revision: string }) {
   const t = useText()
-  const ctx = usePluginContext()
+  const openLink = useProjectLink()
   const [offset, setOffset] = useState(0)
   const limit = 30
   const search = usePluginQuery<ConversationSearchResponse>('search', { projectId, q, offset, limit }, { delay: 200, revision })
@@ -39,7 +39,7 @@ export function ProjectHistory({ projectId, q, revision }: { projectId: string; 
       : <List label={t('Search results', '搜索结果')}>{hits.map((hit, i) => <ListRow key={i}
         title={hit.title || `#${hit.conversationId}`} description={hit.snippet} meta={<span className="mono">#{hit.conversationId}</span>}
         leading={<HelmxIcon name="message-square" size={14} />} trailing={<HelmxIcon name="arrow-up-right" size={13} />}
-        onSelect={() => ctx.openScreen(target(hit.conversationId, hit.entryId))} />)}</List>}
+        onSelect={() => openLink(target(hit.conversationId, hit.entryId))} />)}</List>}
     <Pager offset={offset} size={limit} more={hasMore} change={setOffset} />
   </ScreenSection>
 }
@@ -83,7 +83,7 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
   projectId: string; targetConversationId: number; revision: string; saved: () => void
 }) {
   const t = useText()
-  const ctx = usePluginContext()
+  const openLink = useProjectLink()
   const [offset, setOffset] = useState(0)
   const [closing, setClosing] = useState<string>()
   const action = usePluginAction({ onSuccess: saved })
@@ -103,7 +103,7 @@ function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
       const pending = report?.delivery === 'pending'
       const status = pending ? t('Report delivery pending', '回报待投递') : labels[d.status]
       return <ListRow key={d.dispatchId} title={d.text} meta={status} description={d.error ?? report?.error ?? report?.summary}
-        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={() => ctx.openScreen(target(d.sourceConversationId))}
+        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={() => openLink(target(d.sourceConversationId))}
         trailing={(d.status === 'pending' || d.status === 'blocked') && <Button size="xs" disabled={action.pending} onClick={() => setClosing(d.dispatchId)}>{close}</Button>} />
     })}</List>
     <Pager offset={offset} size={limit} more={offset + limit < history.data.total} change={setOffset} />
@@ -117,14 +117,14 @@ function ConversationDialog({ project, item, compact, close, saved, revision }: 
   project: Project; item: ProjectActivityItem; compact: boolean; revision: string; close: () => void; saved: () => void
 }) {
   const t = useText()
-  const ctx = usePluginContext()
+  const openLink = useProjectLink()
   const [detach, setDetach] = useState(false)
   const action = usePluginAction({ onSuccess: saved })
   const { conversation: c, membership, targetConversationId, report, executions } = item
   const main = project.mainConversationId === c.id
   const canEdit = project.archivedAt === undefined
   const ids = { projectId: project.id, conversationId: c.id }
-  const jump = (address: string) => { close(); ctx.openScreen(address) }
+  const jump = (address: string) => { close(); openLink(address) }
   const remove = t('Remove from project', '移出项目')
   const setMain = main ? t('Unset main conversation', '取消主会话') : project.mainConversationId
     ? t(`Replace main conversation #${project.mainConversationId}`, `替换主会话 #${project.mainConversationId}`) : t('Set as main conversation', '设为主会话')
@@ -185,8 +185,9 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   currentId?: number; selectedId?: number; select: (id?: number) => void
 }) {
   const t = useText()
-  const ctx = usePluginContext()
+  const openLink = useProjectLink()
   const conversations = useConversations()
+  const { openConversationInSplit } = usePluginContext()
   const compact = currentId !== undefined
   const inline = useInlineWorkbench(compact)
   const [offset, setOffset] = useState(0)
@@ -236,13 +237,13 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
       title={c?.title || `#${id}`}
       meta={!compact && c && <span className="tabular-nums">#{id} · {c.profileId} · {formatTime(c.updatedAt)}</span>}
       description={c?.lastError || c?.doing || item?.report?.summary || item?.executions[0]?.title}
-      onSelect={() => ctx.openScreen(target(id))}
+      onSelect={() => openLink(target(id))}
       trailing={<>
-        {reviewId && <Button size="xs" onClick={() => ctx.openScreen(target(reviewId))}>
+        {reviewId && <Button size="xs" onClick={() => openLink(target(reviewId))}>
           {approval ? t('Review approval', '前往审批') : t('Review', '前往处理')}
         </Button>}
         {inline && id !== currentId && <IconButton size="xs" icon="panel-right" label={t(`Open #${id} in split view`, `分屏对照 #${id}`)}
-          onClick={() => ctx.openConversationInSplit(id)} />}
+          onClick={() => openConversationInSplit(id)} />}
         {item && <IconButton size="xs" icon="info" label={t(`Conversation details #${id}`, `会话详情 #${id}`)} onClick={() => select(id)} />}
       </>}
       status={c && <StatusLight status={c.status} label={item && labels[item.bucket]} />} />

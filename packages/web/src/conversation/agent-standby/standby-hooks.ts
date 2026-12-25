@@ -55,7 +55,6 @@ import {
 } from '../conversation-stores.js'
 import { dispatchPluginSlashCommand } from '../plugin-command-exec.js'
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
-import { openStandbyWithFocus } from '../standby-focus.js'
 
 // ---- Attachment chips ----
 export function buildStandbyAttachmentItems(
@@ -349,11 +348,12 @@ export function useStandbySend(input: {
   const uiState = store?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
   const { active } = useScreenTabHost()
+  const paneId = useContext(PaneShortcutContext)
   const generation = useRef(0)
   useIsomorphicLayoutEffect(() => {
     // A hidden Activity can reappear with the same target before the request settles.
     return () => { generation.current += 1 }
-  }, [active, draftKey, embedded, isSplit])
+  }, [active, draftKey, embedded, isSplit, paneId])
 
   const send = useCallback((): Promise<StandbySendResult> => {
     const origin = store?.getNavSlice()
@@ -364,8 +364,10 @@ export function useStandbySend(input: {
         const nav = store.getNavSlice()
         if (!active || generation.current !== started || !isSameResolvedTarget(origin.primaryTarget, nav.primaryTarget)) return null
         if (!isElementVisibleInDocument(paneRef?.current ?? null, { checkInert: true, checkVisibilityStyle: true })) return null
-        if (isSplit) return nav.rightOpen && nav.focusedPanel === 'split' && isSameResolvedTarget(origin.rightTarget, nav.rightTarget) ? 'split' : null
-        return nav.rightOpen && (nav.focusedPanel === 'split' || nav.rightMaximized || !isInlineRightStageViewport()) ? null : 'primary'
+        if (focusedPaneShortcutScope(store)?.id !== paneId) return null
+        const rightFocused = nav.rightOpen && (nav.focusedPanel === 'split' || nav.rightMaximized || !isInlineRightStageViewport())
+        if (isSplit) return rightFocused && isSameResolvedTarget(origin.rightTarget, nav.rightTarget) ? 'split' : null
+        return rightFocused ? null : 'primary'
       }
       // While create/upload is pending, a scoped editor may have moved to the other panel.
       if ((!isSplit || target.draftScope) && isSameResolvedTarget(store.getPrimaryTarget(), target)) return 'primary'
@@ -396,7 +398,7 @@ export function useStandbySend(input: {
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
       },
     }, t, modelDefaultEnv, modelPreflight, profile)
-  }, [active, embedded, paneRef, draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
+  }, [active, embedded, paneId, paneRef, draftPersistence, uiState, store, scopeKey, target, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight, profile])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)
@@ -485,12 +487,10 @@ export function useStandbyProfileNavigation(input: {
     if (result === 'target-occupied') {
       pushNotice({ type: 'notification', level: 'warning', title: t('composer.standby.switchProfileTargetOccupiedTitle'), body: t('composer.standby.switchProfileTargetOccupiedBody') })
     } else if (result === 'moved') persistence.clearSavedDraft(standbyDraftScopeKey(draftKey))
-    openStandbyWithFocus(destination, () => {
-      closePicker?.()
-      openTarget(next, {
-        ...(isSplit && { split: true }),
-        ...(embedded ? { history: 'push', tabMode: 'pinned' } : { history: 'replace', ...(result !== 'target-occupied' && { replaceTarget: target }) }),
-      })
+    openNewTopic({ target: next, panel, openTarget, t, pushNotice, store }, {
+      onNavigate: closePicker,
+      navigation: embedded ? { history: 'push', tabMode: 'pinned' }
+        : { history: 'replace', ...(result !== 'target-occupied' && { replaceTarget: target }) },
     })
   }
 

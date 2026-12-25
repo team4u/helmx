@@ -21,7 +21,8 @@ import type { RightStageState } from '../lib/right-stage-model.js'
 import { isSameResolvedTarget, type ResolvedTarget, type ToastNotice } from '../lib/types.js'
 import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
-export type NewTopicOpenTarget = (target: ResolvedTarget, opts?: { split?: boolean; history?: 'push' | 'replace' }) => void
+type TopicNavigation = Pick<NonNullable<Parameters<HelmxExternalStore['actions']['openTarget']>[1]>, 'tabMode' | 'history' | 'replaceTarget'>
+export type NewTopicOpenTarget = (target: ResolvedTarget, opts?: TopicNavigation & { split?: boolean }) => void
 
 export interface OpenNewTopicInput {
   target: ResolvedTarget
@@ -90,12 +91,13 @@ const agentTargetOf = ({ panel: _, ...coord }: StandbyDraftCoordinate): Resolved
 
 /** Navigate to a resolved new-topic target (standby page, or the profiles center when no agent qualifies). */
 export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocusOptions & {
+  navigation?: TopicNavigation
   caret?: 'start' | 'end'
   onNavigate?: () => void
   prefill?: (coordinate: StandbyDraftCoordinate) => void
 }): void {
   const { target, panel, openTarget, t, pushNotice, store } = input
-  const opts = panel === 'split' ? { split: true } : undefined
+  const opts = panel === 'split' ? { ...options?.navigation, split: true } : options?.navigation
   if (target.kind !== 'agent') { openTarget(target, opts); return }
   // Read the slot now (this call) — the action below re-reads it through the same getters when run.
   const workspaceTabs = store?.getWorkspaceTabs()

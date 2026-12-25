@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { PluginQueryState, usePluginQuery, useConversations, usePluginContext, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
+import { PluginQueryState, usePluginQuery, useConversations, type ScreenParamsScope, type UseScreenDialogResult } from '@helmx/plugin-client'
 import { Badge, Button, CardGrid, EmptyState, IconButton, Screen, ScreenToolbar, SearchBox, SelectCard, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime } from '@helmx/ui'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { useProjectStandby, useText } from './project-model.ts'
+import { useProjectLink, useProjectStandby, useText } from './project-model.ts'
 
 interface Summary {
   count: number
@@ -45,8 +45,7 @@ function ProjectCard({ project, summary, updated, open }: {
   project: Project; summary?: Summary; updated: number; open: () => void
 }) {
   const t = useText()
-  const ctx = usePluginContext()
-  const split = useScreenParams()?.isSplit
+  const openLink = useProjectLink()
   const standby = useProjectStandby(project)
   const archived = project.archivedAt !== undefined
   const { count = 0, running, waiting, recent } = summary ?? {}
@@ -61,7 +60,7 @@ function ProjectCard({ project, summary, updated, open }: {
     footer={<>
       {next ? <Button size="xs" variant="ghost" className="min-w-0" icon={waiting ? 'alert-circle' : 'message-square'}
         title={name} aria-label={waiting ? t(`Review ${name}`, `前往审批「${name}」`) : t(`Continue ${name}`, `继续「${name}」`)}
-        onClick={() => (split ? ctx.openSplitScreen : ctx.openScreen)(`conversation:${next.id}`)}>
+        onClick={() => openLink(`conversation:${next.id}`)}>
         <span className="truncate">{name}</span>
       </Button> : <span className="text-subtle">{t('No conversations yet', '还没有会话')}</span>}
       {!archived && <IconButton size="xs" icon="plus" label={start} title={standby.issue ?? start} disabled={!!standby.issue} onClick={() => standby.open()} />}
