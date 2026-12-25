@@ -21,18 +21,13 @@ export function normalizeDependencies(definition: PluginDefinition): string[] {
       { pluginId: definition.id, dependencies: Array.isArray(deps) ? deps.map((d) => String(d)) : String(deps) },
     );
   }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const dep of deps) {
-    if (dep === definition.id) {
-      throw new HelmxError('plugin_dependency_cycle', `Plugin ${definition.id} declared a self-dependency cycle`, 409, {
-        pluginId: definition.id,
-        cycle: [definition.id, definition.id],
-      });
-    }
-    if (!seen.has(dep)) { seen.add(dep); out.push(dep); }
+  if (deps.includes(definition.id)) {
+    throw new HelmxError('plugin_dependency_cycle', `Plugin ${definition.id} declared a self-dependency cycle`, 409, {
+      pluginId: definition.id,
+      cycle: [definition.id, definition.id],
+    });
   }
-  return out;
+  return [...new Set(deps)];
 }
 
 export function findDependencyCycle(

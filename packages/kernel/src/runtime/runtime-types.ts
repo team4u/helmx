@@ -48,20 +48,13 @@ export interface RuntimeServicesHost {
 
 /** Structural runtime surface required by `registerCoreActions` (`core-actions/index.ts`): platform catalogs are
  * reached through their ports only (never a concrete platform service class). */
-export interface CoreActionsRuntimeHost {
+export interface CoreActionsRuntimeHost extends Pick<RuntimeHostBackendSource,
+  'asks' | 'conversations' | 'models' | 'nodes' | 'pluginManagement' | 'profiles' | 'scopedSkills' | 'templates' | 'stash'
+> {
   readonly artifacts: Pick<SvcArtifactService, 'list'>
-  readonly asks: AskService
-  readonly conversations: ConversationService
-  readonly models: ModelRegistry
   readonly nodeForward: NodeForwardService
-  readonly nodes: NodeManager
-  readonly pluginManagement: PluginManagementPort | undefined
-  readonly profiles: ProfileCatalogPort
   readonly skills: SkillStorePort
-  readonly scopedSkills: ScopedSkillService
-  readonly templates: TemplateStorePort
   readonly uiPreferences: UiPreferencesStore
-  readonly stash: SecretStash
 }
 
 /** Structural runtime surface required by `createPluginHostBackend` (`runtime-host-backend.ts`): platform

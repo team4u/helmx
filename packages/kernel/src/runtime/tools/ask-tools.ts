@@ -231,25 +231,16 @@ function formatAskOutcome(
   meta: { title: string; questionCount: number },
   redact: (text: string) => string,
 ): ToolExecutionResult {
-  if (result.status === 'superseded') {
-    return {
-      output: [{
-        type: 'text',
-        text: 'Question prompt was superseded because a new user message arrived or the conversation state changed (no structured answers were received). Do not treat this as confirmation; read the subsequent user message first and only ask again if required information is still missing.',
-      }],
-      structuredOutput: { outcome: 'superseded', answers: {} },
-      details: { ...meta, outcome: 'superseded' } as JsonValue,
-    }
+  const outcome = result.status
+  const details = { ...meta, outcome }
+  if (outcome !== 'answered') {
+    const text = outcome === 'superseded'
+      ? 'Question prompt was superseded because a new user message arrived or the conversation state changed (no structured answers were received). Do not treat this as confirmation; read the subsequent user message first and only ask again if required information is still missing.'
+      : 'Question prompt was skipped or cancelled by the user. Do not treat this as approval or confirmation.'
+    return { output: [{ type: 'text', text }], structuredOutput: { outcome, answers: {} }, details }
   }
-  if (result.status === 'cancelled') {
-    return {
-      output: [{ type: 'text', text: 'Question prompt was skipped or cancelled by the user. Do not treat this as approval or confirmation.' }],
-      structuredOutput: { outcome: 'cancelled', answers: {} },
-      details: { ...meta, outcome: 'cancelled' } as JsonValue,
-    }
-  }
-  const structuredOutput: JsonValue = { outcome: 'answered', answers: result.answers }
-  if (questions.length === 0) return { output: [{ type: 'text', text: `User answers:\n${JSON.stringify(result.answers)}` }], structuredOutput, details: { ...meta, outcome: 'answered' } }
+  const structuredOutput: JsonValue = { outcome, answers: result.answers }
+  if (questions.length === 0) return { output: [{ type: 'text', text: `User answers:\n${JSON.stringify(result.answers)}` }], structuredOutput, details }
   const lines = ['User answers:']
   const items = questions.map((q) => {
     const display = formatQuestionAnswer(q, result.answers[q.id], redact)
@@ -260,7 +251,7 @@ function formatAskOutcome(
       answer: display.length <= LIMITS.metaAnswer ? display : `${display.slice(0, LIMITS.metaAnswer - 1)}…`,
     }
   })
-  return { output: [{ type: 'text', text: lines.join('\n') }], structuredOutput, details: { ...meta, outcome: 'answered', items } as JsonValue }
+  return { output: [{ type: 'text', text: lines.join('\n') }], structuredOutput, details: { ...details, items } as JsonValue }
 }
 
 export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeof askUserParameters> {

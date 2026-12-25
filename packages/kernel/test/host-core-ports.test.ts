@@ -147,6 +147,18 @@ describe('host public mechanism suite', () => {
     assert.deepEqual(siblingCalls, [])
   })
 
+  test('host ports preserve synchronous refusals, tracked promise rejections and the live closing flag', async (t) => {
+    const { host, backend } = usePluginHost(t, { kitSync: undefined, listModels: undefined })
+    const api = await captureHostApi(host, 'p:port-shape')
+    throwsCode(() => api.listModels(), 'not_supported', 501, '(host.listModels)')
+    throwsCode(() => api.kitSync.getStagingRoot(), 'not_supported', 501, '(host.kitSync.getStagingRoot)')
+    await rejectsCode(api.kitSync.listTemplates(), 'not_supported', 501, '(host.kitSync.listTemplates)')
+    assert.equal(host.activeTaskCount('p:port-shape'), 0)
+    assert.equal(api.isClosing, false)
+    backend.isClosing = () => true
+    assert.equal(api.isClosing, true)
+  })
+
   test('ctx.host.kitSync & optional late-bound ports: unwired 501, late resolution, bound this, liveTasks', async (t) => {
     // 1. kitSync unwired 501 -> late-installed resolution
     const { host, backend } = usePluginHost(t, { kitSync: undefined })

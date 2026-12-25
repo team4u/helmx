@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { copyJson, type JsonRepresentation } from '@earendil-works/chord/json'
 import {
-  InboxDoc, LiveDoc, configure, type AgentChange, type Cursor, type EntryId, type EntryRecord, type Harness, type InboxItem,
+  InboxDoc, LiveDoc, configure, type AgentChange, type Conversation, type Cursor, type EntryId, type EntryRecord, type Harness, type InboxItem,
   type Submission, type SubmissionId, type Tx, type UserInput,
 } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
@@ -23,13 +23,11 @@ import { requireConv } from '../conversation-require.js'
 import { assertConversationExpectedStateSeq } from '../guards/conversation-guards.js'
 import { loadTurnInputsSince } from '../conversation-tracker-helpers.js'
 import { THINKING_LEVELS, type ResolvedModelRef } from '../models.js'
-import { asConversationId, asEntryId, getSdkConversation, getSdkSubmission } from '../sdk-ids.js'
+import { asConversationId, asEntryId, requireSdkConversation, getSdkSubmission } from '../sdk-ids.js'
 import type { ConvMeta } from '../store.js'
 import { abortConversation, buildAttachmentContent, resolveAuthorizedAttachments, type PromptContent } from './attachments-submissions.js'
 import type { ConversationCtx } from './ctx.js'
 import { applyRuntimeModelOverride, resolveEffectiveModelDetails, updateConversationConfiguration } from './profile-lifecycle.js'
-
-type SdkConv = NonNullable<Awaited<ReturnType<Harness['conversation']>>>
 
 export const MAX_INPUT_ENTRY_BYTES = 1024 * 1024
 // Allow an inlined image at the artifact size limit, including its base64 encoding.
@@ -66,7 +64,7 @@ export interface DurableInputTracker {
 
 export interface DurableInputSubmitOptions {
   readonly harness: Harness
-  readonly conversation: SdkConv
+  readonly conversation: Conversation
   readonly conversationId: number
   readonly input: ConversationInput
   readonly whenBusy: WhenBusy
@@ -99,7 +97,7 @@ export function rewindIntervalOf(entry: { id: number | string; kind: string; dat
 export const coveredByRewind = (entryId: number, intervals: ReadonlyArray<RewindInterval>): boolean =>
   intervals.some((cut) => entryId >= cut.from && entryId <= cut.through)
 
-export async function collectHistoryBoundaries(conversation: SdkConv): Promise<{ cuts: RewindInterval[]; latestResetEntryId?: number }> {
+export async function collectHistoryBoundaries(conversation: Conversation): Promise<{ cuts: RewindInterval[]; latestResetEntryId?: number }> {
   const cuts: RewindInterval[] = []
   const resets: number[] = []
   for (let cursor: Cursor | undefined = undefined; ;) {
@@ -257,7 +255,7 @@ function assertNotAlreadyRewound(entries: ReadonlyArray<{ id: number | string; k
   }
 }
 
-async function validateReplaceTarget(conversation: SdkConv, id: number, raw: number | undefined): Promise<number | undefined> {
+async function validateReplaceTarget(conversation: Conversation, id: number, raw: number | undefined): Promise<number | undefined> {
   if (raw === undefined) return undefined
   if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
     throw new HelmxError('validation_error', `replaceFromEntryId must be a positive safe integer (received ${String(raw)})`, 400, { conversationId: id, replaceFromEntryId: raw })
@@ -277,7 +275,7 @@ async function validateReplaceTarget(conversation: SdkConv, id: number, raw: num
 }
 
 async function rewriteConversationFrom(
-  ctx: ConversationCtx, id: number, conversation: SdkConv, replaceFromEntryId: number,
+  ctx: ConversationCtx, id: number, conversation: Conversation, replaceFromEntryId: number,
   newInput: { finalInput: ConversationInput; content: PromptContent },
   assertBeforeRewrite: () => void, insideGate: boolean,
 ): Promise<ConversationSubmissionAccepted> {
@@ -595,8 +593,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
 
   ctx.assertNotDeleting(id)
   const convMeta = requireConv(ctx.store, id)
-  const conversation = await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT)
-  if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+  const conversation = await requireSdkConversation(ctx.harness, id)
   ctx.assertNotDeleting(id)
 
   if (opts?.requestId !== undefined) {
@@ -829,8 +826,7 @@ export async function continueConversation(
   }
   ctx.assertNotDeleting(id)
   const convMeta = requireConv(ctx.store, id)
-  const conversation = await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT)
-  if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+  const conversation = await requireSdkConversation(ctx.harness, id)
   ctx.assertNotDeleting(id)
   await resolveConfiguredModelForTurn(ctx, id, convMeta, true)
   assertContinueGuards()

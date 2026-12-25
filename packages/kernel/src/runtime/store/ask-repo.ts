@@ -8,15 +8,9 @@ import { isValidAskStatus, normalizeAskResponse, normalizeAskSpec, validateAskAn
 import { addConvIndex, parseStoredJson, removeConvIndex } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
-export interface AskRow {
-  id: string
-  conversationId: number
-  ownerPluginId?: string
+export interface AskRow extends Pick<AskSpec, 'id' | 'conversationId' | 'ownerPluginId' | 'status' | 'expectedStateSeq' | 'createdAt'> {
   specJson: string
-  status: 'pending' | 'answered' | 'cancelled' | 'superseded'
   resultJson?: string
-  expectedStateSeq?: number
-  createdAt: number
   settledAt?: number
 }
 
@@ -48,14 +42,7 @@ export class AskRepo {
           { id: row.id, status: row.status },
         )
       }
-      const spec = parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.spec, {
-        id: row.id,
-        conversationId: row.conversation_id,
-        status: row.status,
-        expectedStateSeq: row.expected_state_seq ?? undefined,
-      })
-      parseStoredAskResult(`helmx_asks#${row.id}.result`, row.result ?? undefined, spec)
-      this.asks.set(row.id, {
+      const loaded: AskRow = {
         id: row.id,
         conversationId: row.conversation_id,
         ownerPluginId: row.owner_plugin_id ?? undefined,
@@ -65,9 +52,20 @@ export class AskRepo {
         expectedStateSeq: row.expected_state_seq ?? undefined,
         createdAt: row.created_at,
         settledAt: row.settled_at ?? undefined,
-      })
-      addConvIndex(this.asksByConv, row.conversation_id, row.id)
+      }
+      this.indexRow(loaded)
     }
+  }
+
+  private indexRow(row: AskRow): void {
+    const spec = parseAskSpecRow(row)
+    parseStoredAskResult(`helmx_asks#${row.id}.result`, row.resultJson, spec)
+    const prev = this.asks.get(row.id)
+    if (prev !== undefined && prev.conversationId !== row.conversationId) {
+      removeConvIndex(this.asksByConv, prev.conversationId, row.id)
+    }
+    this.asks.set(row.id, row)
+    addConvIndex(this.asksByConv, row.conversationId, row.id)
   }
 
   list(status?: string): AskRow[] {
@@ -127,19 +125,7 @@ export class AskRepo {
         status: row.status,
       })
     }
-    const spec = parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.specJson, {
-      id: row.id,
-      conversationId: row.conversationId,
-      status: row.status,
-      expectedStateSeq: row.expectedStateSeq,
-    })
-    parseStoredAskResult(`helmx_asks#${row.id}.result`, row.resultJson, spec)
-    const prev = this.asks.get(row.id)
-    if (prev !== undefined && prev.conversationId !== row.conversationId) {
-      removeConvIndex(this.asksByConv, prev.conversationId, row.id)
-    }
-    this.asks.set(row.id, row)
-    addConvIndex(this.asksByConv, row.conversationId, row.id)
+    this.indexRow(row)
     this.queue.enqueue(() =>
       this.queue.db.run(
         `INSERT INTO helmx_asks (id, conversation_id, owner_plugin_id, spec, status, result, expected_state_seq, created_at, settled_at)
@@ -202,10 +188,14 @@ export class AskRepo {
   }
 }
 
+export function parseAskSpecRow(row: AskRow): AskSpec {
+  return parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.specJson, row)
+}
+
 export function parseStoredAskSpec(
   what: string,
   raw: string,
-  expected: { id: string; conversationId: number; status: AskRow['status']; expectedStateSeq?: number },
+  expected: Pick<AskRow, 'id' | 'conversationId' | 'status' | 'expectedStateSeq'>,
 ): AskSpec {
   const parsed = parseStoredJson<unknown>(what, raw)
   const fail: (reason: string) => never = (reason) => {

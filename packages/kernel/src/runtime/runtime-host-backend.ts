@@ -5,7 +5,7 @@ import { FileNotFoundError, atomicWriteFile, withFileLock } from '@helmx/env-io'
 import { HelmxError, isValidProfileId, type HelmxHostKitSyncApi, type SkillSummary } from '@helmx/protocol'
 import { join } from 'node:path'
 import type { PluginSecretStore } from '../platform-ports.js'
-import type { PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
+import type { PluginDocStore, PluginHostBackend, PluginKvStore, PluginSessionDocStore } from '../plugins/index.js'
 import type { RuntimeHostBackendSource } from './runtime-types.js'
 import type { HelmxStore } from './store.js'
 import { profileDirectoryHelper } from './target-cwd.js'
@@ -164,22 +164,17 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
   }
 }
 
-export function createGlobalDocumentStore(store: HelmxStore): {
-  get<T>(key: string, initial: T): T
-  set<T>(key: string, value: T): void
-  getJson(key: string): string | undefined
-  setJson(key: string, valueJson: string): void
-  deletePlugin(pluginId: string): void
-  flush(): Promise<void>
-} {
+export function createGlobalDocumentStore(store: HelmxStore): Required<PluginDocStore> {
+  const getJson = (key: string) => store.getPluginDoc('__global', key)
+  const setJson = (key: string, value: string) => { store.putPluginDoc('__global', key, value, { prevalidated: true }) }
   return {
     get: <T>(key: string, initial: T): T => {
-      const raw = store.getPluginDoc('__global', key)
+      const raw = getJson(key)
       return raw === undefined ? initial : (JSON.parse(raw) as T)
     },
-    set: <T>(key: string, value: T): void => { store.putPluginDoc('__global', key, JSON.stringify(value), { prevalidated: true }) },
-    getJson: (key) => store.getPluginDoc('__global', key),
-    setJson: (key: string, valueJson: string): void => { store.putPluginDoc('__global', key, valueJson, { prevalidated: true }) },
+    set: (key, value) => setJson(key, JSON.stringify(value)),
+    getJson,
+    setJson,
     deletePlugin: (pluginId: string): void => { store.deleteGlobalPluginDocs(pluginId) },
     flush: () => store.flushPublic(),
   }

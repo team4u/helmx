@@ -13,7 +13,7 @@
  * (`/mnt/<drive>`, `/<drive>`, `//server/share`) to `@helmx/protocol` primitives `normalizeTargetPath` / `targetPlatformOf`.
  * All execution entries (`runShell`, `resolveExecTarget`, `read`/`write`/`edit`) route through here with zero ad-hoc rules.
  */
-import { normalizeTargetPath, targetPlatformOf, type TargetPlatform } from '@helmx/protocol'
+import { HelmxError, isAbsoluteTargetPath, normalizeTargetPath, pathRulesForShape, targetPathShape, targetPlatformOf, type TargetPlatform } from '@helmx/protocol'
 
 /** Minimal platform lookup port (implemented by EnvFabric from Hub/node platform facts; stubbed in tests). */
 interface NodePlatformSource {
@@ -72,4 +72,28 @@ export function normalizePathForTarget(path: string, info: TargetPlatformInfo): 
 /** Format invalid_path failure consistently (protocol reason already includes original path; callers need not append it). */
 export function invalidPathText(failure: Extract<TargetPathNormalization, { ok: false }>): string {
   return `invalid_path: ${failure.reason}`
+}
+
+export const isTildePath = (p: string): boolean => p === '~' || p.startsWith('~/') || p.startsWith('~\\')
+
+export function stripNonRootTrailingSep(path: string, shape: 'posix' | 'win32'): string {
+  if (shape === 'posix') return path === '/' ? '/' : (path.replace(/\/+$/, '') || '/')
+  if (path === '\\') return '\\'
+  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
+  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
+  return path.replace(/[\\/]+$/, '') || '\\'
+}
+
+export function normalizeResolvedDirPath(path: string, platform: TargetPlatform | undefined): string {
+  const shape = platform ?? targetPathShape(path) ?? 'posix'
+  return stripNonRootTrailingSep(pathRulesForShape(shape).normalize(path), shape)
+}
+
+export function assertDirectoryPath(nodeId: string, path: string): void {
+  if (path.includes('\u0000') || path.trim() === '') {
+    throw new HelmxError('validation_error', 'path must be a non-empty string without NUL bytes', 400, { nodeId, path })
+  }
+  if (!isTildePath(path) && !isAbsoluteTargetPath(path)) {
+    throw new HelmxError('validation_error', `path must be an absolute path or '~' (got '${path}')`, 400, { nodeId, path })
+  }
 }

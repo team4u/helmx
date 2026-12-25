@@ -13,33 +13,21 @@ import {
 } from '@helmx/protocol';
 import type { Provider } from '@earendil-works/pi-ai';
 import type { HookPipeline } from './hooks.js';
-import type { CapabilityRegistry } from './capability-registry.js';
-import type { CapabilityServiceRegistry } from './capability-service-registry.js';
-import type { UiRegistry } from './ui-registry.js';
-import type { PluginDocRegistry } from './doc-registry.js';
 import type { PluginKvRegistry } from './kv-registry.js';
-import type { PluginChannelRegistry } from './channel-registry.js';
-import { assertValidId, idempotentRelease } from './shared.js';
-import { assertValidProviderShape, isPluginStateActive, normalizePluginProviderOptions, resolveEffectiveConfig } from './plugin-lifecycle.js';
+import { assertValidId, trackHostRelease } from './shared.js';
+import { type PluginHostRegistries, assertValidProviderShape, isPluginStateActive, normalizePluginProviderOptions, resolveEffectiveConfig } from './plugin-lifecycle.js';
 import { wrapHostApi, type HostApiDependencies } from './host-api.js';
 import { createHumanChannelHandle, normalizeHumanChannelSpec } from './human-channel.js';
 import type { PluginConfigStore, PluginState } from './types.js';
 
-interface CreatePluginContextOptions {
+interface CreatePluginContextOptions extends PluginHostRegistries {
   state: PluginState;
   epoch: number;
-  pipelines: Map<HookName, HookPipeline<HookName>>;
-  capabilityRegistry: CapabilityRegistry;
-  capabilityServiceRegistry: CapabilityServiceRegistry;
-  uiRegistry: UiRegistry;
-  docRegistry: PluginDocRegistry;
   kvRegistry: PluginKvRegistry;
-  channelRegistry: PluginChannelRegistry;
   configStore?: PluginConfigStore;
   hostDeps: HostApiDependencies;
   getActivePluginIds: () => ReadonlySet<string>;
   assertNotDisposed: () => void;
-  assertContextUsable: (state: PluginState, epoch: number, what: string) => void;
   isRegisteredState: (state: PluginState) => boolean;
 }
 
@@ -57,23 +45,19 @@ function normalizeServiceReconcileAfter(pluginId: string, serviceId: string, tar
   if (!Array.isArray(targets) || targets.some((t) => typeof t !== 'string' || !PLUGIN_ID_PATTERN.test(t))) {
     throw new HelmxError('invalid_service_spec', `Plugin ${pluginId} service ${serviceId} reconcileAfter must be an array of valid plugin IDs`, 400, { pluginId, serviceId });
   }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const target of targets) {
-    if (target === pluginId) {
-      throw new HelmxError('plugin_dependency_cycle', `Plugin ${pluginId} service ${serviceId} reconcileAfter cannot reference itself`, 409, { pluginId, serviceId, cycle: [pluginId, pluginId] });
-    }
-    if (!seen.has(target)) { seen.add(target); out.push(target); }
+  if (targets.includes(pluginId)) {
+    throw new HelmxError('plugin_dependency_cycle', `Plugin ${pluginId} service ${serviceId} reconcileAfter cannot reference itself`, 409, { pluginId, serviceId, cycle: [pluginId, pluginId] });
   }
-  return out.length > 0 ? out : undefined;
+  return targets.length > 0 ? [...new Set(targets)] : undefined;
 }
 
 export function createPluginContext(options: CreatePluginContextOptions): HelmxPluginContext {
   const {
     state, epoch, pipelines, capabilityRegistry, capabilityServiceRegistry,
     uiRegistry, docRegistry, kvRegistry, channelRegistry, configStore,
-    hostDeps, getActivePluginIds, assertNotDisposed, assertContextUsable, isRegisteredState,
+    hostDeps, getActivePluginIds, assertNotDisposed, isRegisteredState,
   } = options;
+  const { assertContextUsable } = hostDeps;
   const pluginId = state.definition.id;
   const inStopWindow = () => state.stopWindow && isRegisteredState(state) && state.epoch === epoch;
 
@@ -96,11 +80,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     (pipelines.get(name) as unknown as HookPipeline<N>).add(pluginId, fn, opts?.priority ?? 0);
     state.hooks.add(name);
   };
-  const trackRelease = (cleanup: () => void): (() => void) => {
-    const release = idempotentRelease(cleanup);
-    state.hostReleases.add(release);
-    return () => { state.hostReleases.delete(release); release(); };
-  };
+  const trackRelease = (cleanup: () => void) => trackHostRelease(state.hostReleases, cleanup);
 
   const ui = {} as Record<UiSurfaceMethodName, (spec: unknown) => void>;
   for (const surface of KNOWN_PLUGIN_UI_SURFACES) {

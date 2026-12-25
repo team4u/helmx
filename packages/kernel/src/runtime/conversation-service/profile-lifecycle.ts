@@ -2,50 +2,35 @@
  * Conversation profile/model inheritance alignment, lifecycle CRUD, cascade deletion,
  * context operations (reset / compact / fork), and startup recovery.
  */
+import type { ConversationRuntimeModelTarget } from '../../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { AgentChange, Harness } from '@earendil-works/pi-durable'
+import type { AgentChange, Conversation } from '@earendil-works/pi-durable'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
 import {
   pickDefinedFields,
   HelmxError, MODEL_TIER_PREFIX, NODE_ID_PATTERN, assertProfileId, isPlainObject, isValidNodeId, parseModelTierRef,
   type ConversationBulkDeleteFailure, type ConversationBulkDeleteResponse, type ConversationInit,
-  type ConversationOwnership, type ConversationPatch, type ConversationSummary,
+  type ConversationForkOptions, type ConversationOwnership, type ConversationPatch, type ConversationSummary,
   type GuardedMutationExpectation, type Profile,
 } from '@helmx/protocol'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
 import { assertNotSelfConversationId, assertValidConversationOwnership } from '../guards/conversation-guards.js'
 import { THINKING_LEVELS, clampThinkingLevelForModel, resolveClampedThinkingLevel, type ResolvedModelRef } from '../models.js'
-import { asEntryId, asSdkThinkingLevel, getSdkConversation, hasSdkLiveTasks, readSdkEntryPage, scanSdkConversations } from '../sdk-ids.js'
+import { asEntryId, asSdkThinkingLevel, getSdkConversation, requireSdkConversation, hasSdkLiveTasks, readSdkEntryPage, scanSdkConversations } from '../sdk-ids.js'
 import { resolveCleanForkAnchor } from '../spawn-fork.js'
-import type { ConvMeta } from '../store.js'
+import { initialConversationState, type ConvMeta } from '../store/conversation-repo.js'
 import { normalizeSessionCwd, trustedPlatformFromEnvFabric } from '../target-cwd.js'
 import type { ConversationCtx } from './ctx.js'
 import { assertGuardedMutationTarget } from './guarded-mutations.js'
 
 export interface ResolvedEffectiveModelDetails extends ResolvedModelRef { readonly rawRef: string }
 type ProfileCache = Map<string, Promise<Profile | undefined>>
-type SdkConv = NonNullable<Awaited<ReturnType<Harness['conversation']>>>
-
-const isMissing = (ctx: ConversationCtx, id: number): boolean =>
-  ctx.isDeleting(id) || ctx.store.getConv(id) === undefined || ctx.store.isDeleted(id)
-
-function checkGuards(ctx: ConversationCtx, id: number, guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void): void {
-  ctx.assertNotDeleting(id)
-  if (guard !== undefined) ctx.assertMutationGuard(id, guard)
-  assertBeforeCommit?.()
-}
 
 function publishUpsert(ctx: ConversationCtx, id: number): ConversationSummary {
   const summary = ctx.summaryWithOwnership(id)
   ctx.events.publish('conversation.upsert', summary)
   return summary
-}
-
-async function requireSdkConv(ctx: ConversationCtx, id: number): Promise<SdkConv> {
-  const conv = await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT)
-  if (!conv) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-  return conv
 }
 
 function assertPositiveInt(value: number, field: string): void {
@@ -132,7 +117,7 @@ export async function alignConversationModel(
     }
     const clampedOverride = clampThinkingLevelForModel(currentModels, ref, meta.thinkingLevelOverride)
     const thinking = await resolveEffectiveThinkingLevel(ctx, clampedOverride, meta.profileId, ref, resolved?.tierThinkingLevel, batchProfiles)
-    const conversation = await requireSdkConv(ctx, id)
+    const conversation = await requireSdkConversation(ctx.harness, id)
     const agent = await conversation.agent(BACKGROUND_CONTEXT)
     const change: AgentChange = {
       ...(agent.model?.provider !== ref?.provider || agent.model?.modelId !== ref?.modelId ? { model: ref ?? null } : {}),
@@ -193,19 +178,15 @@ function resolveInitialCwd(
   )
 }
 
-function buildFreshConvMeta(fields: {
-  id: number; title: string; profileId: string; tags: string[]; parentConversationId?: number;
-  ownedBy: ConversationOwnership; nodeId: string; cwd: string; model: string; thinkingLevel: string;
-  modelOverride?: string; thinkingLevelOverride?: string;
-}): ConvMeta {
-  const now = Date.now()
+function buildFreshConvMeta(fields: Pick<ConvMeta,
+  'id' | 'title' | 'profileId' | 'tags' | 'parentConversationId' | 'nodeId' | 'cwd' | 'model' | 'thinkingLevel' | 'modelOverride' | 'thinkingLevelOverride'
+> & { ownedBy: ConversationOwnership }): ConvMeta {
+  const { modelOverride, thinkingLevelOverride, ...base } = fields
   return {
-    id: fields.id, title: fields.title, profileId: fields.profileId, tags: fields.tags,
-    parentConversationId: fields.parentConversationId, ownedBy: fields.ownedBy, nodeId: fields.nodeId,
-    cwd: fields.cwd, model: fields.model, thinkingLevel: fields.thinkingLevel,
-    ...(fields.modelOverride !== undefined ? { modelOverride: fields.modelOverride } : {}),
-    ...(fields.thinkingLevelOverride !== undefined && fields.thinkingLevelOverride !== '' ? { thinkingLevelOverride: fields.thinkingLevelOverride } : {}),
-    unread: false, pinned: false, stateChangeSeq: 1, completionSeq: 0, runDurationMs: 0, createdAt: now, updatedAt: now,
+    ...base,
+    ...(modelOverride !== undefined ? { modelOverride } : {}),
+    ...(thinkingLevelOverride !== undefined && thinkingLevelOverride !== '' ? { thinkingLevelOverride } : {}),
+    ...initialConversationState(Date.now()),
   }
 }
 
@@ -259,19 +240,8 @@ export async function createConversation(ctx: ConversationCtx, init: Conversatio
     ownedBy: effectiveOwnedBy, nodeId, cwd: effectiveCwd, model: effectiveDetails?.canonicalRef ?? '',
     thinkingLevel: effectiveThinking ?? '', modelOverride: frozenModelOverride, thinkingLevelOverride: clampedTierThinkingOverride,
   })
-  if (init.parentConversationId !== undefined) {
-    const parentId = init.parentConversationId
-    await ctx.withMutationGate(parentId, async () => {
-      if (isMissing(ctx, parentId)) {
-        ctx.store.deleteConv(id)
-        await ctx.store.flushPublic()
-        throw new HelmxError('not_found', `Parent conversation ${parentId} not found`, 404, { parentConversationId: parentId })
-      }
-      ctx.store.upsertConv(convMeta)
-    })
-  } else {
-    ctx.store.upsertConv(convMeta)
-  }
+  if (init.parentConversationId === undefined) ctx.store.upsertConv(convMeta)
+  else await ctx.commitChildRegistration(init.parentConversationId, id, () => ctx.store.upsertConv(convMeta))
   await ctx.store.flushPublic()
   ctx.setEffectiveModelRef(id, effectiveDetails?.rawRef)
   await ctx.tracker.observe(id)
@@ -282,7 +252,7 @@ export async function updateConversationConfiguration(
   ctx: ConversationCtx, id: number, patch: ConversationPatch,
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
 ): Promise<ConversationSummary> {
-  checkGuards(ctx, id, guard, assertBeforeCommit)
+  ctx.checkGuards(id, guard, assertBeforeCommit)
   const meta = requireConv(ctx.store, id)
   const failureAckTaskId = patch.clearError === true
     ? (ctx.tracker.lastRunFailureTaskId(id) ?? meta.failureAckTaskId) : undefined
@@ -328,8 +298,8 @@ export async function updateConversationConfiguration(
     trustedPlatform: ctx.o.trustedPlatformOf ?? trustedPlatformFromEnvFabric(undefined),
     entry: 'conversation.update',
   })
-  const conversation = await requireSdkConv(ctx, id)
-  checkGuards(ctx, id, guard, assertBeforeCommit)
+  const conversation = await requireSdkConversation(ctx.harness, id)
+  ctx.checkGuards(id, guard, assertBeforeCommit)
   await conversation.configure(
     { ...(effectivePatchCwd !== undefined ? { cwd: effectivePatchCwd } : {}), model: effectiveRef ?? null, thinkingLevel: asSdkThinkingLevel(nextThinking) ?? null },
     BACKGROUND_CONTEXT,
@@ -356,12 +326,12 @@ export async function updateConversationConfiguration(
 
 export async function applyRuntimeModelOverride(
   ctx: ConversationCtx, id: number,
-  target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+  target: ConversationRuntimeModelTarget,
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
   admitWithModel?: (change: AgentChange, markOverride: () => void) => Promise<void>,
 ): Promise<ConversationSummary> {
   return ctx.withConversationChange(id, async () => {
-    checkGuards(ctx, id, guard, assertBeforeCommit)
+    ctx.checkGuards(id, guard, assertBeforeCommit)
     let ref: { provider: string; modelId: string } | undefined
     let canonicalModel: string
     let nextThinking: string | undefined
@@ -404,8 +374,8 @@ export async function applyRuntimeModelOverride(
       effectiveModelRef = resolved.tierId !== undefined ? `${MODEL_TIER_PREFIX}/${resolved.tierId}` : undefined
     }
 
-    const conversation = await requireSdkConv(ctx, id)
-    checkGuards(ctx, id, guard, assertBeforeCommit)
+    const conversation = await requireSdkConversation(ctx.harness, id)
+    ctx.checkGuards(id, guard, assertBeforeCommit)
     if (target !== null) assertNoPendingAsk()
     const change = { model: ref ?? null, thinkingLevel: asSdkThinkingLevel(nextThinking) ?? null }
     const previousOverride = ctx.runtimeModelOverrides.get(id)
@@ -629,14 +599,14 @@ function assertOptionalStringOption(opts: unknown, field: 'handoff' | 'instructi
 async function prepareContextOp(
   ctx: ConversationCtx, id: number, opts: unknown, field: 'handoff' | 'instructions',
   guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void,
-): Promise<{ conversation: SdkConv; safeText?: string }> {
+): Promise<{ conversation: Conversation; safeText?: string }> {
   ctx.assertOpen()
   assertPositiveInt(id, 'conversationId')
   const raw = assertOptionalStringOption(opts, field)
   ctx.assertNotDeleting(id)
   requireConv(ctx.store, id)
-  const conversation = await requireSdkConv(ctx, id)
-  checkGuards(ctx, id, guard, assertBeforeCommit)
+  const conversation = await requireSdkConversation(ctx.harness, id)
+  ctx.checkGuards(id, guard, assertBeforeCommit)
   return { conversation, safeText: raw !== undefined && raw !== '' ? ctx.stash.redact(raw) : undefined }
 }
 
@@ -676,7 +646,7 @@ export async function compactConversation(
 
 export async function forkConversation(
   ctx: ConversationCtx, id: number,
-  opts?: { entryId?: number; title?: string; parentConversationId?: number; ownedBy?: ConversationOwnership; inheritPromptPrefix?: boolean },
+  opts?: ConversationForkOptions,
 ): Promise<ConversationSummary> {
   ctx.assertOpen()
   const explicitOwnedBy = opts?.ownedBy !== undefined ? assertValidConversationOwnership(opts.ownedBy) : undefined
@@ -687,13 +657,13 @@ export async function forkConversation(
   const explicitParentId = opts?.parentConversationId
   if (explicitParentId !== undefined) {
     assertPositiveInt(explicitParentId, 'parentConversationId')
-    if (isMissing(ctx, explicitParentId)) {
+    if (!ctx.exists(explicitParentId)) {
       throw new HelmxError('not_found', `parent conversation not found: ${explicitParentId}`, 404, { parentConversationId: explicitParentId })
     }
   }
   ctx.assertNotDeleting(id)
   const sourceMeta = requireConv(ctx.store, id)
-  const sourceConv = await requireSdkConv(ctx, id)
+  const sourceConv = await requireSdkConversation(ctx.harness, id)
   const effectiveOwnedBy: ConversationOwnership = explicitOwnedBy ?? (sourceMeta.ownedBy === 'helmx' ? 'helmx' : 'human')
   const sourceNodeId = sourceMeta.nodeId ?? 'local'
   const resolvedForkCwd = ctx.o.resolveForkCwd?.({ sourceConversationId: id, nodeId: sourceNodeId, cwd: sourceMeta.cwd })
@@ -724,10 +694,10 @@ export async function forkConversation(
   const baseTitle = sourceMeta.title !== '' ? sourceMeta.title : `conversation ${id}`
   const title = opts?.title !== undefined && opts.title.trim() !== '' ? ctx.stash.redact(opts.title.trim()) : `${baseTitle} (fork)`
   await ctx.withMutationGates(explicitParentId !== undefined ? [id, explicitParentId] : [id], async () => {
-    if (isMissing(ctx, id) || (explicitParentId !== undefined && isMissing(ctx, explicitParentId))) {
+    if (!ctx.exists(id) || (explicitParentId !== undefined && !ctx.exists(explicitParentId))) {
       ctx.store.deleteConv(newId)
       await ctx.store.flushPublic()
-      if (isMissing(ctx, id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
+      if (!ctx.exists(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
       throw new HelmxError('not_found', `parent conversation not found: ${explicitParentId}`, 404, { parentConversationId: explicitParentId })
     }
     ctx.recordForkSource(newId, id, entryId)

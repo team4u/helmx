@@ -43,6 +43,7 @@ import {
   type ResolvedProfile,
 } from './spawn.js'
 import type { HelmxStore } from './store.js'
+import { initialConversationState } from './store/conversation-repo.js'
 import { validateJsonSchema, type StructuredOutputSession } from './structured-output.js'
 import { normalizeSessionCwd, resolveTargetPlatform, trustedPlatformFromEnvFabric } from './target-cwd.js'
 import type { HelmxToolDeps } from './tool-deps.js'
@@ -417,13 +418,7 @@ export class RuntimeAgentSpawn {
         thinkingLevel: thinkingLevel ?? '',
         ...(thinkingLevelOverride !== undefined ? { thinkingLevelOverride } : {}),
         ...(inheritedOverride ? { modelOverride: inheritedOverride } : {}),
-        unread: false,
-        pinned: false,
-        stateChangeSeq: 1,
-        completionSeq: 0,
-        runDurationMs: 0,
-        createdAt: now,
-        updatedAt: now,
+        ...initialConversationState(now),
       })
     })
     conversations.setEffectiveModelRef?.(childId, inheritedOverride ?? (profile?.model || models.defaultModel))

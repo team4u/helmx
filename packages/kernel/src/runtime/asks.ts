@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { createKeyedMutex } from '@helmx/env-io'
 
 import { AskSecretError, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from './ask-validation.js'
-import { parseStoredAskSpec, type AskRow } from './store/ask-repo.js'
+import { parseAskSpecRow, type AskRow } from './store/ask-repo.js'
 import type { HelmxStore } from './store.js'
 
 type WaiterOutcome = Omit<AskResult, 'id'> | { failure: unknown }
@@ -289,13 +289,4 @@ export class AskService {
       throw error
     }
   }
-}
-
-function parseAskSpecRow(row: AskRow): AskSpec {
-  return parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.specJson, {
-    id: row.id,
-    conversationId: row.conversationId,
-    status: row.status,
-    expectedStateSeq: row.expectedStateSeq,
-  })
 }

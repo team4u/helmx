@@ -119,18 +119,8 @@ export async function computeAgentsMdSection(
     }
   }
 
-  let env: ExecutionEnv
   try {
-    env = host.executionEnv(nodeId, cwd)
-  } catch (err) {
-    return unavailableSection(
-      agentsPath,
-      nodeId,
-      readFailureBody(agentsPath, errorCodeOf(err), errorMessageOf(err), redact),
-    )
-  }
-
-  try {
+    const env = host.executionEnv(nodeId, cwd)
     const read = await readFileBounded(env, agentsPath, {
       maxBytes: MAX_AGENTS_MD_BYTES,
       decoder: AGENTS_MD_UTF8_DECODER,
