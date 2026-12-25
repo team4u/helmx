@@ -110,7 +110,8 @@ describe('global-activity-ui', () => {
     test('Omnibox preserves the 24/100 limits and pins the active option and rename draft independently', async () => {
       setViewport(1280)
       await withFetchStub(async () => jsonOk({ entries: [], items: [], failedPlugins: [] }), async () => {
-        await mountWithStore(activityStore(), <OmniboxModal initialScope="activity" onClose={() => {}} />, true)
+        const store = activityStore()
+        await mountWithStore(store, <OmniboxModal initialScope="activity" onClose={() => {}} />, true)
         const input = mustQuery<HTMLInputElement>(document, '.palette-search-box input')
         assert.equal(document.querySelectorAll('.omnibox-row').length, 24)
         await actKey(input, 'End')
@@ -133,7 +134,12 @@ describe('global-activity-ui', () => {
         await act(async () => { mustQuery(document, '[data-idx="0"]').dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10 })) })
         assert.ok(document.querySelector('[data-idx="0"][aria-selected="true"]'))
         assert.ok(editor.isConnected && document.activeElement === editor && editor.value === 'Keep this draft')
-        await actKey(editor, 'Escape')
+        const conversations = store.getConversations()
+        const subset = conversations.filter(c => c.id <= 59 || c.id === 101 || c.id === 131)
+        await commitLive(store, { conversations: subset })
+        const remounted = mustQuery<HTMLInputElement>(document, '.omnibox-rename-form input')
+        assert.equal(remounted.value, 'Keep this draft')
+        await actKey(remounted, 'Escape')
         assert.ok(document.activeElement === input)
         await actType(input, 'Report 131')
         assert.ok(document.querySelector('[data-omnibox-id="activity-scope:conv:131"]'))

@@ -67,7 +67,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
     tier: 'local', parse: (raw) => (typeof raw === 'boolean' ? raw : undefined),
   })
   const [itemPreviewOpen, setItemPreviewOpenState] = useState<boolean>(() => openedForActivity && !isNarrowOmniboxViewport() && activityPreviewPref)
-  const [renamingItemId, setRenamingItemId] = useState<string | null>(null)
+  const [rename, setRename] = useState<{ id: string; draft: string; submitting: boolean } | null>(null)
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
   const [modalEl, setModalEl] = useState<HTMLDivElement | null>(null)
 
@@ -196,11 +196,11 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   }, [previewCmd])
 
   const handleQueryChange = useCallback((next: string) => {
-    historyIdxRef.current = -1; setExpanded(false); setRenamingItemId(null); setQuery(next); resetSelection()
+    historyIdxRef.current = -1; setExpanded(false); setRename(null); setQuery(next); resetSelection()
   }, [setQuery, resetSelection])
 
   const stripPrefixAndFocus = useCallback((stripPrefix: boolean) => {
-    setExpanded(false); setRenamingItemId(null)
+    setExpanded(false); setRename(null)
     if (stripPrefix && parsed.prefixMode !== null) { historyIdxRef.current = -1; setQuery(stripOmniboxPrefix(search.query)) }
     resetSelection()
     inputRef.current?.focus()
@@ -210,12 +210,17 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const handleEnableContextOnly = useCallback(() => { setContextOnly(true); stripPrefixAndFocus(true) }, [stripPrefixAndFocus])
   const handleClearContextOnly = useCallback(() => { setContextOnly(false); stripPrefixAndFocus(false) }, [stripPrefixAndFocus])
   const handleLoadMore = useCallback(() => { setExpanded(true); inputRef.current?.focus() }, [])
-  const handleStartRename = useCallback((item: OmniboxItem) => { if (item.conv !== undefined) setRenamingItemId(item.id) }, [])
-  const handleCancelRename = useCallback(() => { setRenamingItemId(null); inputRef.current?.focus() }, [])
+  const handleStartRename = useCallback((item: OmniboxItem) => { if (item.conv !== undefined) setRename({ id: item.id, draft: item.conv.title, submitting: false }) }, [])
+  const handleCancelRename = useCallback(() => { setRename(null); inputRef.current?.focus() }, [])
   const handleCommitRename = useCallback(async (item: OmniboxItem, nextTitle: string): Promise<boolean> => {
-    const ok = await catalog.renameConversationFromOmnibox(item, nextTitle)
-    if (ok) { setRenamingItemId(null); inputRef.current?.focus() }
-    return ok
+    setRename(current => current?.id === item.id ? { ...current, submitting: true } : current)
+    try {
+      const ok = await catalog.renameConversationFromOmnibox(item, nextTitle)
+      if (ok) { setRename(current => current?.id === item.id ? null : current); inputRef.current?.focus() }
+      return ok
+    } finally {
+      setRename(current => current?.id === item.id ? { ...current, submitting: false } : current)
+    }
   }, [catalog])
   const handlePreviewItem = useCallback((item: OmniboxItem) => {
     if (!canPreviewOmniboxItem(item)) return
@@ -310,7 +315,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
     const action = resolveOmniboxEscapeAction({
       isComposing: search.composingRef.current || isImeComposing(event),
-      isRenaming: renamingItemId !== null,
+      isRenaming: rename !== null,
       hasPreview: previewCmd !== null || (showItemPreview && !isActivityDesktopSession),
       query: search.query, contextOnly, scope, homeScope,
     })
@@ -438,7 +443,7 @@ export function OmniboxModal({ onClose, splitMode = false, initialScope, searchD
 
                   <OmniboxList
                     listboxId={listboxId} rows={rows} sections={sections} searchText={parsed.searchText}
-                    selectedIdx={selectedIdx} renamingItemId={renamingItemId} rowIndexById={rowIndexById}
+                    selectedIdx={selectedIdx} rename={rename} onRenameChange={draft => setRename(current => current && { ...current, draft })} rowIndexById={rowIndexById}
                     navRowTitle={t('modals.palette.navRowTitle', { modEnter: formatModShortcut('Enter') })}
                     background={catalog.background} t={t} onExecute={executeItem} onPaneAction={catalog.runPaneAction} allowSplit={!catalog.groupActive}
                     onCloseTab={catalog.closeWorkspaceTabFromOmnibox} onPreviewItem={handlePreviewItem}

@@ -9,6 +9,7 @@ import {
 } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type HelmxIconName, type StatusLightTone } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { conversationIndex } from '../lib/conversation-index.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
@@ -347,10 +348,11 @@ export function buildActivityScopeOmniboxItem(
   item: GlobalActivityItem,
   ctx: { conversations: ReadonlyArray<ConversationSummary>; workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>; t: WebMessageTranslator },
 ): OmniboxItem {
+  const byId = conversationIndex(ctx.conversations)
   const focusedId = item.previewConversationId ?? item.conversationId
   const conv =
-    (focusedId !== undefined ? ctx.conversations.find((c) => c.id === focusedId) : undefined) ??
-    (item.rootConversationId !== undefined ? ctx.conversations.find((c) => c.id === item.rootConversationId) : undefined)
+    (focusedId !== undefined ? byId.get(focusedId) : undefined) ??
+    (item.rootConversationId !== undefined ? byId.get(item.rootConversationId) : undefined)
   const openTab = item.openTabKey ? ctx.workspaceTabs.strip.tabs.find((tab) => tab.key === item.openTabKey) : undefined
   const isActive = item.openTabKey !== null && item.openTabKey === ctx.workspaceTabs.strip.activeKey
   const nav = resolveActivityItemNavigationAction(item, ctx.workspaceTabs)

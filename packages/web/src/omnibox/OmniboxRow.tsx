@@ -1,5 +1,5 @@
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
-import { Fragment, useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { Fragment, useContext, useEffect, useRef, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import {
   Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, Input, Kbd, StatusLight,
@@ -35,7 +35,8 @@ export interface OmniboxRowProps {
   item: OmniboxItem
   idx: number
   isSelected: boolean
-  isRenaming?: boolean
+  rename?: { id: string; draft: string; submitting: boolean }
+  onRenameChange?: (draft: string) => void
   optionId: string
   optionCount?: number
   searchText: string
@@ -57,21 +58,20 @@ export interface OmniboxRowProps {
 }
 
 export function OmniboxRow({
-  item, idx, isSelected, isRenaming = false, optionId, optionCount, searchText, navRowTitle, background, t,
+  item, idx, isSelected, rename, onRenameChange, optionId, optionCount, searchText, navRowTitle, background, t,
   onExecute, onCloseTab, onPreviewItem, onStartRename, onCommitRename, onCancelRename,
   onToggleArchive, onCopyText, onDismissIndicator, onHover, onPaneAction, allowSplit = true,
 }: OmniboxRowProps) {
-  const [renameDraft, setRenameDraft] = useState('')
-  const [renameSubmitting, setRenameSubmitting] = useState(false)
+  const isRenaming = rename !== undefined
+  const renameDraft = rename?.draft ?? ''
+  const renameSubmitting = rename?.submitting ?? false
   const renameInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (!isRenaming) return
-    setRenameDraft(item.conv?.title ?? item.title)
-    setRenameSubmitting(false)
     const timer = setTimeout(() => { renameInputRef.current?.focus(); renameInputRef.current?.select() }, 0)
     return () => clearTimeout(timer)
-  }, [isRenaming, item.conv?.title, item.title])
+  }, [isRenaming])
 
   const liveConvId = item.activity?.statusTone === 'working' && item.conv?.status === 'working' ? item.conv.id : undefined
   const hasSubtitle = Boolean(item.subtitle)
@@ -116,8 +116,7 @@ export function OmniboxRow({
     if (renameSubmitting || !onCommitRename) return
     const trimmed = renameDraft.trim()
     if (!trimmed) { onCancelRename?.(); return }
-    setRenameSubmitting(true)
-    try { await onCommitRename(item, trimmed) } finally { setRenameSubmitting(false) }
+    await onCommitRename(item, trimmed)
   }
 
   const handleRenameKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -145,7 +144,7 @@ export function OmniboxRow({
               ref={renameInputRef} size="sm" className="omnibox-rename-input"
               aria-label={t('common.rename')} placeholder={t('modals.omnibox.action.renamePlaceholder')}
               value={renameDraft} disabled={renameSubmitting}
-              onChange={(e) => setRenameDraft(e.target.value)} onKeyDown={handleRenameKeyDown}
+              onChange={(e) => onRenameChange?.(e.target.value)} onKeyDown={handleRenameKeyDown}
             />
             <IconButton type="submit" icon="check" size="xs" variant="primary" disabled={renameSubmitting || renameDraft.trim() === ''} label={t('modals.omnibox.action.renameSave')} title={t('modals.omnibox.action.renameSave')} />
             <IconButton type="button" icon="x" size="xs" variant="ghost" disabled={renameSubmitting} label={t('modals.omnibox.action.renameCancel')} title={t('modals.omnibox.action.renameCancel')} onClick={() => onCancelRename?.()} />

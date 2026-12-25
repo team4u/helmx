@@ -15,7 +15,8 @@ export interface OmniboxListProps extends Pick<
   rows: ReadonlyArray<OmniboxItem>
   sections: ReadonlyArray<OmniboxSection>
   selectedIdx: number
-  renamingItemId?: string | null
+  rename: OmniboxRowProps['rename'] | null
+  onRenameChange: (draft: string) => void
   rowIndexById: ReadonlyMap<string, number>
   onSectionAction?: (actionId: 'mark-all-done-read') => void
   onOpenDirectory?: (target: ResolvedTarget) => void
@@ -26,20 +27,20 @@ export interface OmniboxListProps extends Pick<
 }
 
 export function OmniboxList({
-  listboxId, rows, sections, searchText, selectedIdx, renamingItemId = null, rowIndexById,
+  listboxId, rows, sections, searchText, selectedIdx, rename, onRenameChange, rowIndexById,
   navRowTitle, background, t, onExecute, onCloseTab, onPreviewItem, onStartRename, onCommitRename,
   onCancelRename, onToggleArchive, onCopyText, onDismissIndicator, onSectionAction, onOpenDirectory,
   onHover, onPaneAction, allowSplit, onJumpScope, onEnableContextOnly, showLoadMore = false, onLoadMore,
 }: OmniboxListProps): React.JSX.Element | null {
   if (rows.length === 0 && !showLoadMore) return null
   const virtual = rows.length > 60 && rows[0]?.scope === 'activity'
-  const renameIdx = renamingItemId ? rowIndexById.get(renamingItemId) ?? -1 : -1
+  const renameIdx = rename ? rowIndexById.get(rename.id) ?? -1 : -1
   const renderItem = (item: OmniboxItem) => {
     const idx = rowIndexById.get(item.id) ?? -1
     return (
       <OmniboxRow
         key={item.id} item={item} idx={idx} isSelected={idx === selectedIdx} optionCount={virtual ? rows.length : undefined}
-        isRenaming={renamingItemId === item.id} optionId={`${listboxId}-opt-${idx}`}
+        rename={rename?.id === item.id ? rename : undefined} onRenameChange={onRenameChange} optionId={`${listboxId}-opt-${idx}`}
         searchText={searchText} navRowTitle={navRowTitle} background={background} t={t}
         onExecute={onExecute} onCloseTab={onCloseTab} onPreviewItem={onPreviewItem}
         onStartRename={onStartRename} onCommitRename={onCommitRename} onCancelRename={onCancelRename}
