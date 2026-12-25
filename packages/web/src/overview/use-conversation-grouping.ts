@@ -1,15 +1,19 @@
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useAuthenticated, useGroupedUi, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
+import { useAuthenticated, useGroupedUi, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
-import { isConversationGroupKey, readConversationDirectory, resolveConversationScope } from './conversation-groups.js'
+import { isConversationGroupKey, readConversationDirectory, resolveConversationScope, scopeOverviewCards } from './conversation-groups.js'
+import type { OverviewCard } from './overview-model.js'
+
+export type ScopeIssue = { status: 'loading' | 'invalid' } | { status: 'error'; retry: () => void }
 
 export function useConversationGrouping<T extends string>(requested: T, scopeKey?: string) {
   const { sidebarItems } = useGroupedUi()
   const plugins = usePlugins()
   const { locale } = useWebLocale()
   const authenticated = useAuthenticated()
-  const { ensurePluginDoc } = useStoreActions()
+  const catalogReady = usePluginCatalogReady()
+  const { ensurePluginDoc, retryPluginDoc } = useStoreActions()
   const sources = useMemo(() => {
     const active = collectEnabledPluginIds(plugins)
     const seen = new Set<string>()
@@ -24,14 +28,30 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
   }, [sidebarItems, plugins])
   const docs = usePluginDocsSubset(sources.map(({ key }) => key))
   useEffect(() => {
-    if (authenticated) for (const { item, doc } of sources) void ensurePluginDoc(item.pluginId, doc)
-  }, [authenticated, sources, ensurePluginDoc])
-  const { directories, emptyDirectories } = useMemo(() => {
+    if (!authenticated) return
+    for (const { item, doc, key } of sources) {
+      if (!Object.hasOwn(docs, key)) void ensurePluginDoc(item.pluginId, doc)
+    }
+  }, [authenticated, sources, docs, ensurePluginDoc])
+  const { all, directories, emptyDirectories } = useMemo(() => {
     const all = sources.flatMap(({ item, key }) => readConversationDirectory(item, docs[key], locale) ?? [])
-    return { directories: all.filter((d) => d.groups.size > 0), emptyDirectories: all.filter((d) => !d.groups.size) }
+    return { all, directories: all.filter((d) => d.groups.size > 0), emptyDirectories: all.filter((d) => !d.groups.size) }
   }, [sources, docs, locale])
   const groupingDirectory = directories.find((d) => d.key === requested)
   const groupBy = isConversationGroupKey(requested) && !groupingDirectory ? 'status' as const : requested
   const scope = useMemo(() => resolveConversationScope(directories, scopeKey), [directories, scopeKey])
-  return { directories, emptyDirectories, groupingDirectory, groupBy, scope }
+  const source = sources.find(({ key }) => scopeKey?.startsWith(`groups:${key}/`))
+  const settled = useHelmxSelector(({ live, loadErrors }) => source !== undefined && (
+    Object.hasOwn(live.pluginDocs, source.key) || loadErrors[`doc:${source.key}`] !== undefined
+  ))
+  const unresolved = Boolean(scopeKey && !scope)
+  let scopeIssue: ScopeIssue | undefined
+  if (unresolved) {
+    // Only an authoritative catalog or a readable directory can invalidate a saved selection.
+    if (source ? all.some((d) => d.key === `groups:${source.key}`) : catalogReady) scopeIssue = { status: 'invalid' }
+    else if (source && settled) scopeIssue = { status: 'error', retry: () => { void retryPluginDoc(source.item.pluginId, source.doc) } }
+    else scopeIssue = { status: 'loading' }
+  }
+  const filterCards = useCallback((cards: OverviewCard[]) => unresolved ? [] : scopeOverviewCards(cards, scope), [unresolved, scope])
+  return { directories, emptyDirectories, groupingDirectory, groupBy, scope, scopeIssue, filterCards }
 }

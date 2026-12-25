@@ -7,10 +7,11 @@ import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
+import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_DESCENDANT_LIMIT } from '../src/overview/overview-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
-import { actClick, actKey, actType, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushMacrotask, makeRect, mockMatchMedia, withMountedRoot } from './helpers/dom-harness.js'
 import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
@@ -64,6 +65,54 @@ test('contributed overview groups, URL scope and bucket totals track directory c
     await runAct(() => store.updateLive((prev) => ({ ...prev, uiContributions: [] })))
     assert.ok(!container.textContent?.includes('Alpha'))
   })
+})
+
+test('总览范围加载与失败不扩大批量操作，确认已归档才移除分屏 Hash 中的范围', async () => {
+  const fixture = groupDirectoryFixture()
+  const scope = 'groups:demo:teams/roster/a'
+  const right = { kind: 'overview' as const, params: { scope, source: 'all' } }
+  const store = overviewStore({
+    ...fixture, rightTarget: right, conversations: [conv({ id: 1 }), conv({ id: 2 })],
+    actionOverrides: { ensurePluginDoc: async () => undefined },
+  })
+  await withOverview(store, async ({ container }) => {
+    await setOverviewBatchMode(container, true)
+    await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: {} })))
+    const assertLocked = () => {
+      assert.equal(cardsCount(container), 0)
+      assert.ok(!container.querySelector('.overview-batch-bar, .overview-newtopic-btn, .overview-scoped-newtopic-btn, .overview-view-menu-btn'))
+      assert.deepEqual(store.getRightTarget(), right)
+    }
+    assertLocked()
+    await runAct(() => store.reportLoad('doc:demo:teams/roster', new Error('offline')))
+    assertLocked()
+    assert.ok(buttonByText(container, 'Retry'))
+    const doc = fixture.pluginDocs['demo:teams/roster']
+    await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, groups: doc.groups.map(g => ({ ...g, archived: true })) } } })))
+    assert.ok(!container.querySelector('.overview-batch-bar'))
+    assert.deepEqual(store.getRightTarget(), { kind: 'overview', params: { source: 'all' } })
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.equal(cardsCount(container), 2)
+  }, true)
+})
+
+test('手机总览从分屏新建项目会话，聚焦该范围并保留前一目录的草稿入口', async () => {
+  const media = mockMatchMedia((q) => q.includes('max-width'), { innerWidth: 390 })
+  try {
+    const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' }, cwd: '/before' }
+    const store = overviewStore({ ...groupDirectoryFixture(), profiles: [{ id: 'coder', name: 'Coder' }] })
+    store.actions.openTarget(old, { split: true })
+    updateStandbyDraft(standbyDraftKey({ panel: 'split', ...old }), { text: 'earlier' })
+    store.actions.openTarget({ kind: 'overview', params: { scope: 'groups:demo:teams/roster/a' } }, { split: true })
+    await withOverview(store, async ({ container }) => {
+      await actClick(container.querySelector<HTMLButtonElement>('.overview-scoped-newtopic-btn')!)
+      assert.deepEqual(store.getRightTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools' })
+      assert.equal(getStandbyFocusRequest()?.panel, 'split')
+      assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
+      await runAct(async () => { await store.getNotices().at(-1)!.action!.onAction() })
+      assert.deepEqual(store.getRightTarget(), old)
+    }, true)
+  } finally { media.restore(); resetStandbyDrafts() }
 })
 
 test('ConversationOverview：背景空心环状态灯、网格渲染、主/分屏打开与未读已看清零', async () => {

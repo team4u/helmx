@@ -15,7 +15,7 @@ import {
 import {
   actDoubleClick, actHover, actTouch, getByLabel, openMenuAndClick, queryByRole,
 } from './helpers/dom-interactions.js'
-import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
+import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
 import { clickSidebarManageMenuItem, groupDirectoryFixture, setSidebarBatchMode } from './helpers/overview-harness.js'
@@ -54,6 +54,7 @@ async function renderList(store: HelmxExternalStore, onNavigate?: () => void): P
 afterEach(() => {
   mounted?.unmount(); mounted = undefined
   activeStore?.dispose(); activeStore = null
+  resetStandbyDrafts()
   window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
   resetHappyDom()
 })
@@ -135,6 +136,53 @@ test('contributed grouping and scope keep complete attention trees, leave both p
   assert.ok(!container.textContent?.includes('Alpha'))
 })
 
+test('手机侧栏恢复所选范围，加载失败时锁定列表并可重试，新建会话聚焦同一范围且能找回旧草稿', async () => {
+  const media = mockMatchMedia((q) => q.includes('max-width'), { innerWidth: 390 })
+  try {
+    const fixture = groupDirectoryFixture()
+    const scope = 'groups:demo:teams/roster/a'
+    const address = { owner: 'host', key: 'sidebar-conversation-scope' }
+    const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: 'a' }, cwd: '/first' }
+    const store = makeTestStore({
+      ...fixture, pluginDocs: {}, profiles: [{ id: 'coder', name: 'Coder' }], conversations: [conv({ id: 1 }), conv({ id: 2 })],
+      actionOverrides: {
+        ensurePluginDoc: async () => undefined,
+        retryPluginDoc: async (id, name) => {
+          assert.deepEqual([id, name], ['demo:teams', 'roster'])
+          store.reportLoad('doc:demo:teams/roster')
+          store.updateLive((prev) => ({ ...prev, pluginDocs: fixture.pluginDocs }))
+        },
+      },
+    })
+    store.uiState.set(address, scope, { tier: 'session' })
+    store.actions.openTarget(old)
+    updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...old }), { text: 'previous' })
+    const container = await renderList(store)
+    const assertLocked = () => {
+      assert.deepEqual(store.getSidebarWorkingSet(), [])
+      assert.ok(!container.querySelector('.sidebar-overview-item, .sidebar-new-topic-btn, .sidebar-manage-btn, .sidebar-batch-bar'))
+    }
+    assertLocked()
+    await actClick(container.querySelector<HTMLButtonElement>('.sidebar-topic-actions button')!)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { scope } })
+    await act(async () => store.reportLoad('doc:demo:teams/roster', new Error('offline')))
+    assertLocked()
+    await actClick(buttonByText(container, 'Retry'))
+    assert.deepEqual(store.getSidebarWorkingSet(), [1])
+    await actClick(container.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!)
+    assert.deepEqual(store.getPrimaryTarget(), { ...old, nodeId: 'remote', cwd: '/work/tools' })
+    assert.equal(getStandbyFocusRequest()?.panel, 'primary')
+    assert.deepEqual(getStandbyFocusRequest()?.draftScope, old.draftScope)
+    await act(async () => { await store.getNotices().at(-1)!.action!.onAction() })
+    assert.deepEqual(store.getPrimaryTarget(), old)
+    await act(async () => store.updateLive((prev) => ({ ...prev, pluginDocs: {} })))
+    assertLocked()
+    await actClick(buttonByText(container, 'All conversations'))
+    assert.equal(store.getSidebarWorkingSet().length, 2)
+    assert.equal(store.uiState.get(address, '', { tier: 'session' }), '')
+  } finally { media.restore() }
+})
+
 test('empty directory stays quiet, live updates enable a compact mobile scope sheet and retire stale selections', async () => {
   const media = mockMatchMedia((q) => q.includes('max-width'), { innerWidth: 390 })
   try {
@@ -152,6 +200,8 @@ test('empty directory stays quiet, live updates enable a compact mobile scope sh
     await actClick(buttonByText(sheet, 'Beta'))
     assert.equal(picker().textContent, 'Beta')
     await act(async () => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...fixture.pluginDocs['demo:teams/roster'], revision: 3, groups: [{ id: 'a', label: 'New' }] } } })))
+    assert.equal(picker().textContent, '全部会话')
+    await act(async () => store.updateLive((prev) => ({ ...prev, pluginDocs: fixture.pluginDocs })))
     assert.equal(picker().textContent, '全部会话')
     assert.equal(container.querySelectorAll('.sidebar-overview-item').length, 2)
   } finally { media.restore() }

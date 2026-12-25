@@ -1,7 +1,7 @@
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
 import type { PublicArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
-import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
+import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, LoadingState, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
 import { formatBytes, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
@@ -12,6 +12,7 @@ import {
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { isArtifactLineageAuthorized } from './composer-drag-drop.js'
 import { dispatchComposerInsert, type ComposerInsertAttachment } from './conversation-stores.js'
+import { usePendingWorkbenchPanel } from './workbench-hooks.js'
 import { useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 import { buildArtifactTextReference, writeArtifactDragData } from './preview-selection-model.js'
 import {
@@ -348,7 +349,8 @@ export function WorkbenchSurfaceBody({
 }: WorkbenchSurfaceBodyProps) {
   const sseConnected = useSseConnected()
   const { t } = useWebLocale()
-  const effectiveTab = resolveActiveWorkbenchTab(currentTab, tabs)
+  const pending = usePendingWorkbenchPanel(currentTab, conversation)
+  const effectiveTab = pending ? currentTab : resolveActiveWorkbenchTab(currentTab, tabs)
   const activePanel = tabs.find((tab) => tab.id === effectiveTab && tab.pluginId !== undefined && tab.spec !== undefined)
   const footerParts = buildWorkbenchFooter(tabs)
 
@@ -358,8 +360,12 @@ export function WorkbenchSurfaceBody({
 
   return (
     <div className="workbench-surface-container">
-      <div className={`workbench-body${(activePanel?.spec?.layout ?? 'padded') === 'full-bleed' ? ' is-full-bleed' : ''}`} tabIndex={0} role="region" aria-label={activePanel?.label ?? t('conv.workbench.artifactsTab')}>
-        {effectiveTab === 'artifacts' ? <ArtifactsTab key={conversationId} conversationId={conversationId} /> : activePanel !== undefined ? (
+      <div className={`workbench-body${(activePanel?.spec?.layout ?? 'padded') === 'full-bleed' ? ' is-full-bleed' : ''}`} tabIndex={0} role="region" aria-label={pending?.label ?? activePanel?.label ?? t('conv.workbench.artifactsTab')}>
+        {pending ? (
+          pending.retry ? (
+            <EmptyState compact title={t('shell.assets.pluginStateLoadFailed')} action={<Button size="sm" onClick={pending.retry}>{t('common.retry')}</Button>} />
+          ) : <LoadingState />
+        ) : effectiveTab === 'artifacts' ? <ArtifactsTab key={conversationId} conversationId={conversationId} /> : activePanel !== undefined ? (
           <WorkbenchPluginTabPane
             key={`${conversationId}:${activePanel.id}`}
             tab={activePanel}
