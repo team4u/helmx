@@ -16,7 +16,7 @@ import { createKeyedQueue, errorMessageOf, isTopLevelHumanConversation, resolveC
 import {
   boundTopicDescription, collapseTopicDescription, deriveTopicDescription, isMemoryNotFoundError, isValidTopicId,
   MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPICS_PER_PROFILE,
-  type DreamCommitResult, type DreamMemoryCommitPatch, type DreamTopicPatch,
+  type DreamChangePreview, type DreamCommitResult, type DreamMemoryCommitPatch, type DreamTopicPatch,
   type MemorySnapshot, type MemoryTopicDetail, type MemoryTopicSummary,
 } from './store.js'
 
@@ -57,7 +57,8 @@ export interface DreamRunSummary extends DreamRunMetrics { profileId: string; ca
 interface DreamCounts { enabled: boolean; candidateCount: number; memoryChars: number | null; topicCount: number; lastRun?: DreamProfileRunRecord }
 interface DreamProjectStatus extends Omit<DreamStatusView, 'profiles'> {
   projectId: string
-  projects: Array<DreamCounts & { projectId: string; lastChange?: { before: string; after: string; at: number } }>
+  globalEnabled: boolean
+  projects: Array<DreamCounts & { projectId: string; autoEnabled: boolean; lastChange?: DreamChangePreview & { at: number } }>
 }
 export interface DreamStatusView {
   config: DreamConfig; nextRunAt?: number; running: string[]
@@ -453,7 +454,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         }
         return outcome.result
       }
-      return id && projects ? projects.write(id, mutate) : mutate()
+      return id && projects ? projects.write(id, 'dream', mutate) : mutate()
     })
 
   const isFresh = (c: DreamCandidate, now: number): boolean =>
@@ -509,7 +510,11 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
       const [keys, existingList] = await Promise.all([listDreamProfileIds(), ports.profiles.list()])
       const existing = new Set(existingList.map((p) => p.id))
       if (projects?.provider) {
-        for (const id of await projects.listStored()) {
+        const ids = await projects.listStored().catch((err: unknown) => {
+          ports.emitError('memory dream project directory scan failed', err)
+          return []
+        })
+        for (const id of ids) {
           if (projects.provider?.get(id)) {
             const key = projectKey(id)
             existing.add(key)
@@ -606,11 +611,14 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (candidates.length === 0) return finish('no_candidates', { beforeChars: snapshot.memory.length })
     if (!canRun()) return finish(blockedReason(), baseOpts)
 
-    const provider = projectId ? projects?.provider : undefined
-    const modelConv = ports
+    const conversations = ports
       .listConversations(projectId ? { level: 'top' } : { profileId: key, level: 'top' })
-      .filter((c) => isTopLevelHumanConversation(c) && (!projectId || provider?.resolve(c.id)?.id === projectId))
-      .reduce<ConversationSummary | undefined>((best, c) => (!best || c.updatedAt > best.updatedAt || (c.updatedAt === best.updatedAt && c.id > best.id) ? c : best), undefined)
+      .filter(isTopLevelHumanConversation)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+    const provider = projects?.provider
+    const modelConv = projectId
+      ? conversations.find((c) => provider?.resolve(c.id)?.id === projectId)
+      : conversations.find((c) => projects?.resolve(c.id) === undefined) ?? conversations[0]
     if (!modelConv) return finish('no_conversation_for_model', baseOpts)
 
     const sent = selectCandidatesForDream(candidates, DREAM_CANDIDATE_SEND_BUDGET_CHARS)
@@ -842,14 +850,14 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     async projectStatus(projectId) {
       if (!projects) throw new HelmxError('project_context_unavailable', 'Project context is unavailable', 409)
       const key = projects.require(projectId)
-      const { lastRun, lastChange } = projects.read(projectId)
+      const { lastRun, lastChange, paused } = projects.read(projectId)
       const { config, nextRunAt } = readDoc()
-      const enabled = autoEnabled(key)
+      const enabled = config.enabled && !paused
       const entry = await counts(key, lastRun)
       return {
-        projectId, config: { ...config, enabled }, ...(enabled && nextRunAt !== undefined ? { nextRunAt } : {}),
+        projectId, globalEnabled: config.enabled, config: { ...config, enabled }, ...(enabled && nextRunAt !== undefined ? { nextRunAt } : {}),
         running: inflight.has(key) ? [projectId] : [],
-        projects: [{ projectId, ...entry, ...(lastChange ? { lastChange } : {}) }],
+        projects: [{ projectId, autoEnabled: !paused, ...entry, ...(lastChange ? { lastChange } : {}) }],
       }
     },
     async configure(patch) {

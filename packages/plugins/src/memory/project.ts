@@ -2,6 +2,7 @@ import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
+import type { DreamChangePreview } from './store.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
 // Profile IDs cannot contain ':'. Never use the composite key as a path component.
@@ -18,6 +19,10 @@ export const memoryTarget = (key: string) => {
   return projectId ? { projectId } : { profileId: key }
 }
 
+export const disabledError = (profileId: string, action: string): HelmxError => projectIdOf(profileId)
+  ? new HelmxError('memory_disabled_for_project', `Project memory disabled, cannot perform ${action}`, 403, memoryTarget(profileId))
+  : new HelmxError('memory_disabled_for_profile', `Profile '${profileId}' has long-term memory disabled; ${action} is forbidden`, 403, { profileId })
+
 export async function assertNotSymlink(path: string): Promise<void> {
   try {
     if ((await lstat(path)).isSymbolicLink()) {
@@ -28,12 +33,14 @@ export async function assertNotSymlink(path: string): Promise<void> {
   }
 }
 
+export type MemoryWritePurpose = 'edit' | 'enable' | 'dream'
+
 interface ProjectState {
   initialized?: boolean
   enabled?: boolean
   paused?: boolean
   lastRun?: DreamProfileRunRecord
-  lastChange?: { before: string; after: string; at: number }
+  lastChange?: DreamChangePreview & { at: number }
 }
 
 export class ProjectMemory {
@@ -65,6 +72,11 @@ export class ProjectMemory {
     this.state.set(id, { ...this.read(id), ...patch })
   }
 
+  async configure(id: string, patch: { enabled: boolean } | { paused: boolean }): Promise<void> {
+    this.update(id, patch)
+    await this.state.flush()
+  }
+
   async directory(id: string): Promise<string> {
     projectKey(id)
     const dir = join(this.root, id)
@@ -73,10 +85,12 @@ export class ProjectMemory {
     return dir
   }
 
-  async write<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  async write<T>(id: string, purpose: MemoryWritePurpose, fn: () => Promise<T>): Promise<T> {
     const dir = await this.directory(id)
     return this.ctx.host.withFileLock(join(dir, 'MEMORY.md'), async () => {
-      this.require(id)
+      const key = this.require(id)
+      // Enabling can initialize a disabled project. Dream checks its own guard inside the CAS.
+      if (purpose === 'edit' && this.read(id).enabled === false) throw disabledError(key, 'writing memory')
       await mkdir(dir, { recursive: true })
       return fn()
     })

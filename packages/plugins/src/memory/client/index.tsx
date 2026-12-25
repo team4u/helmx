@@ -391,15 +391,15 @@ function MemorySection({ scope, disabled }: { scope: MemoryScope; disabled: bool
     try {
       if (busy === 'auto') {
         if (!view.dreamStatus) return
-        const enabled = !view.dreamStatus.config.enabled
+        const enabled = !view.dreamStatus.autoEnabled
         // Profile scheduling is global. Project scheduling must always carry the project ID.
         await callAction('dream_configure', projectId ? { projectId, enabled } : { enabled })
         if (token !== generation.current) return
         const status = await loadStatus(token)
         if (!status || token !== generation.current) return
-        if (projectId && enabled && !status.config.enabled) {
+        if (projectId && enabled && !status.autoEnabled) {
           patch({ dreamNotice: { text: t(C.dreamStillPaused), tone: 'warn' } })
-        } else if (status.config.enabled === enabled) {
+        } else if (status.autoEnabled === enabled && (!enabled || status.globalEnabled)) {
           patch({ dreamNotice: { text: t(enabled ? C.dreamResumedNotice : C.dreamPausedNotice), tone: 'ok' } })
         }
         return
@@ -418,7 +418,13 @@ function MemorySection({ scope, disabled }: { scope: MemoryScope; disabled: bool
       }
       if (busy === 'status') {
         const status = await loadStatus(token)
-        if (token !== generation.current || !status?.lastChange || status.lastChange.at === view.dreamStatus?.lastChange?.at) return
+        if (token !== generation.current || !status) return
+        const previous = view.dreamStatus
+        const changed = projectId
+          ? status.lastChange && status.lastChange.at !== previous?.lastChange?.at
+          : status.lastRun?.applied && status.lastRun.lastRunAt !== undefined &&
+            (!previous?.lastRun?.applied || status.lastRun.lastRunAt !== previous.lastRun.lastRunAt)
+        if (!changed) return
       }
       const kept = await refreshMemoryAfterDream(token)
       if (kept && token === generation.current) patch({ dreamNotice: { text: t(C.dreamDraftKept), tone: 'warn' } })
@@ -517,10 +523,13 @@ function MemoryDreamBlock(props: {
         </Button>
         {status && (
           <Button variant="ghost" size="sm" disabled={locked} pending={busy === 'auto'} onClick={() => props.onAction('auto')}>
-            {status.config.enabled ? t(C.dreamPause) : t(C.dreamResume)}
+            {status.autoEnabled ? t(C.dreamPause) : t(C.dreamResume)}
           </Button>
         )}
       </Stack>
+      {props.project && status && !status.globalEnabled && (
+        <HelperText>{t(status.autoEnabled ? C.projectDreamWaiting : C.projectDreamGlobalPaused)}</HelperText>
+      )}
       {status?.lastChange && <DreamChanges key={status.lastChange.at} change={status.lastChange} />}
       {status?.lastRun?.error && <HelperText className="memory-dream-diag">{memoryDreamLastError(status.lastRun.error, locale)}</HelperText>}
       {props.notice && <Callout tone={props.notice.tone}><span role="status">{props.notice.text}</span></Callout>}

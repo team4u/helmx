@@ -9,7 +9,7 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECT_DELETED_EVENT, PROJECT_MEMORY_SLOT, PROJECTS_PLUGIN_ID } from './contracts.js'
-import { ProjectMemory, PROJECT_ID_PATTERN, projectKey, projectIdOf, memoryTarget } from './memory/project.js'
+import { ProjectMemory, PROJECT_ID_PATTERN, disabledError, projectKey, projectIdOf, memoryTarget } from './memory/project.js'
 import { reportPluginError } from './shared-helpers.js'
 import {
   assertTopicId, collapseTopicDescription, isMemoryNotFoundError, isMemorySessionEligible,
@@ -116,12 +116,17 @@ const DREAM_COUNTS = {
 }
 const DREAM_STATUS_OUTPUT_SCHEMA = s.object({
   ...TARGET_OUTPUT,
-  config: s.object({ enabled: s.boolean(), hour: s.number(), timezone: s.string() }),
+  globalEnabled: s.optional(s.boolean({ description: 'Global Dream schedule switch before applying the project setting' })),
+  config: s.object({
+    enabled: s.boolean({ description: 'Effective automatic Dream schedule after applying the global and project switches' }),
+    hour: s.number(), timezone: s.string(),
+  }),
   nextRunAt: s.optional(s.number()), running: s.array(s.string()),
   profiles: s.optional(s.array(s.object({ profileId: s.string(), ...DREAM_COUNTS }))),
   projects: s.optional(s.array(s.object({
     projectId: s.string(), ...DREAM_COUNTS,
-    lastChange: s.optional(s.object({ before: s.string(), after: s.string(), at: s.number() })),
+    autoEnabled: s.boolean({ description: 'Project automatic Dream switch independent of the global schedule' }),
+    lastChange: s.optional(s.object({ before: s.string(), after: s.string(), truncated: s.boolean(), at: s.number() })),
   }))),
 })
 const DREAM_CONFIGURE_INPUT_SCHEMA = s.object({
@@ -143,10 +148,6 @@ function resolveActionProfileId(explicitProfileId: string | undefined, context: 
   if (context.conversationId !== undefined) return getConversation(context.conversationId).profileId
   throw new HelmxError('validation_error', 'Missing Profile target: provide --profile-id or a conversation context (CLI uses --current)', 400)
 }
-
-const disabledError = (profileId: string, action: string): HelmxError => projectIdOf(profileId)
-  ? new HelmxError('memory_disabled_for_project', `Project memory disabled, cannot perform ${action}`, 403, memoryTarget(profileId))
-  : new HelmxError('memory_disabled_for_profile', `Profile '${profileId}' has long-term memory disabled; ${action} is forbidden`, 403, { profileId })
 
 const formatTopicsXml = (header: string, topics: readonly MemoryTopicSummary[]): string =>
   ['<memory_topics>', header, ...topics.map((t) => `- \`${t.topic}\`: ${collapseTopicDescription(t.description) || t.topic}`), '</memory_topics>'].join('\n')
@@ -329,15 +330,15 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           const key = await resolveAndRequire(input, context)
           if (input.text !== undefined) {
             if (!isEnabled(key) && !input.enabled) throw disabledError(key, 'writing MEMORY.md')
-            await store.updateMemory(key, input.text, 'replace')
+            await store.updateMemory(key, input.text, 'replace', input.enabled ? 'enable' : 'edit')
             markInitialized(key)
           }
           if (input.enabled && !isInitialized(key)) {
-            await store.ensureMemory(key)
+            await store.ensureMemory(key, 'enable')
             markInitialized(key)
           }
           const projectId = projectIdOf(key)
-          if (projectId) projects.update(projectId, { enabled: input.enabled })
+          if (projectId) await projects.configure(projectId, { enabled: input.enabled })
           else stateDoc.update((c) => ({
             ...c,
             disabledProfiles: input.enabled
@@ -559,7 +560,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           if (input.enabled === undefined || input.hour !== undefined || input.timezone !== undefined) {
             throw new HelmxError('validation_error', 'Project Dream requires enabled and uses the global hour and timezone', 400)
           }
-          projects.update(input.projectId, { paused: !input.enabled })
+          await projects.configure(input.projectId, { paused: !input.enabled })
           const { config, nextRunAt } = dreamDoc.get()
           const enabled = config.enabled && input.enabled
           return { ...config, enabled, ...(enabled && nextRunAt !== undefined ? { nextRunAt } : {}) }

@@ -23,8 +23,10 @@ export type MemoryGetResult = MemoryScope & {
   topic?: string
   description?: string
 }
-export interface DreamChange { before: string; after: string; at: number }
+export interface DreamChange { before: string; after: string; truncated: boolean; at: number }
 export interface DreamStatus {
+  autoEnabled: boolean
+  globalEnabled: boolean
   config: { enabled: boolean; hour: number; timezone: string }
   nextRunAt?: number
   running: boolean
@@ -85,14 +87,20 @@ export function readDreamStatus(value: unknown, scope: MemoryScope): DreamStatus
   if (!record(row) || typeof row.candidateCount !== 'number' || typeof enabled !== 'boolean' ||
       typeof hour !== 'number' || typeof timezone !== 'string' ||
       (value.nextRunAt !== undefined && typeof value.nextRunAt !== 'number')) return null
+  const autoEnabled = project ? row.autoEnabled : enabled
+  const globalEnabled = project ? value.globalEnabled : enabled
+  if (typeof autoEnabled !== 'boolean' || typeof globalEnabled !== 'boolean') return null
   const lastRun = row.lastRun
   if (lastRun !== undefined && (!record(lastRun) || typeof lastRun.ran !== 'boolean' ||
+      (lastRun.lastRunAt !== undefined && !Number.isFinite(lastRun.lastRunAt)) ||
+      (lastRun.applied !== undefined && typeof lastRun.applied !== 'boolean') ||
       (lastRun.reason !== undefined && typeof lastRun.reason !== 'string') ||
       (lastRun.error !== undefined && typeof lastRun.error !== 'string'))) return null
   const change = project ? row.lastChange : undefined
-  if (change !== undefined && (!record(change) || typeof change.before !== 'string' || typeof change.after !== 'string' || !Number.isFinite(change.at))) return null
+  if (change !== undefined && (!record(change) || typeof change.before !== 'string' || typeof change.after !== 'string' ||
+      typeof change.truncated !== 'boolean' || !Number.isFinite(change.at))) return null
   return {
-    config: { enabled, hour, timezone }, nextRunAt: value.nextRunAt,
+    autoEnabled, globalEnabled, config: { enabled, hour, timezone }, nextRunAt: value.nextRunAt,
     running: value.running.includes(project ? scope.projectId : scope.profileId),
     candidateCount: row.candidateCount, lastRun: lastRun as DreamStatus['lastRun'], lastChange: change as DreamChange | undefined,
   }

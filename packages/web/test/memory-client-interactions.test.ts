@@ -76,9 +76,10 @@ async function selectTarget(host: HTMLElement, label: string) {
   await actClick([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes(label)))
 }
 
-const projectStatus = (projectId: string, enabled = true, change?: { before: string; after: string; at: number }) => ({
-  projectId, config: { enabled, hour: 8, timezone: 'Asia/Shanghai' }, running: [], nextRunAt: 1_900_000_000_000,
-  projects: [{ projectId, candidateCount: 3, topicCount: 1, memoryChars: 7, lastChange: change }],
+const projectStatus = (projectId: string, autoEnabled = true, change?: { before: string; after: string; at: number; truncated?: boolean }, globalEnabled = true) => ({
+  projectId, globalEnabled, config: { enabled: globalEnabled && autoEnabled, hour: 8, timezone: 'Asia/Shanghai' }, running: [],
+  nextRunAt: globalEnabled && autoEnabled ? 1_900_000_000_000 : undefined,
+  projects: [{ projectId, autoEnabled, candidateCount: 3, topicCount: 1, memoryChars: 7, lastChange: change && { truncated: false, ...change } }],
 })
 const projectMemory = (projectId: string, content: string, enabled = true) => ({ projectId, content, enabled, initialized: true, topics: [] })
 
@@ -501,6 +502,76 @@ describe('memory-client-interactions', () => {
       await act(async () => dreamGate.resolve({ profileId: 'e', ran: true, applied: true, conflict: false, consumed: 2 }))
       assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null)
     })
+  })
+
+  test('Profile 刷新仅在新一轮 Dream 已写回时重读正文，未保存的编辑保留并提醒', async () => {
+    let lastRunAt = 100
+    let applied = true
+    let gets = 0
+    await withMemory(async (name) => {
+      if (name === 'get') { gets++; return memory('a', `Disk ${lastRunAt}`) }
+      return dreamStatus('a', { profiles: [{ profileId: 'a', candidateCount: 0, memoryChars: 8, lastRun: { lastRunAt, ran: true, applied } }] })
+    }, async ({ host }) => {
+      const refresh = () => actClick(mustQuery(host, 'button[aria-label="Refresh Dream status"]'))
+      await refresh()
+      assert.equal(gets, 1)
+      lastRunAt++
+      applied = false
+      await refresh()
+      assert.equal(gets, 1)
+      assert.equal(await editorValue(host), 'Disk 100')
+      lastRunAt++
+      applied = true
+      await refresh()
+      assert.equal(await editorValue(host), 'Disk 102')
+      await typeText(host, 'My draft')
+      lastRunAt++
+      await refresh()
+      assert.equal(gets, 3)
+      assert.equal(await editorValue(host), 'My draft')
+      assert.match(host.textContent!, /Unsaved edits in the editor were kept/)
+      assert.ok(!saveButton(host).disabled)
+    })
+  })
+
+  test('全局暂停期间可独立暂停和恢复项目自动整理，不误报调度已恢复', async () => {
+    let autoEnabled = true
+    const changes: unknown[] = []
+    await withMemory(async (name, input) => {
+      if (name === 'get') return projectMemory('a', 'Project')
+      if (name === 'dream_configure') {
+        changes.push(input)
+        autoEnabled = (input as { enabled: boolean }).enabled
+        return { enabled: false }
+      }
+      return projectStatus('a', autoEnabled, undefined, false)
+    }, async ({ host }) => {
+      assert.match(host.textContent!, /global schedule resumes/)
+      await actClick(buttonByText(host, 'Pause auto'))
+      assert.match(host.textContent!, /paused both globally and for this project/)
+      await actClick(buttonByText(host, 'Resume auto'))
+      assert.match(host.textContent!, /global schedule resumes/)
+      assert.doesNotMatch(host.textContent!, /next run|resumed/)
+      assert.ok(!buttonByText(host, 'Pause auto').disabled)
+      assert.deepEqual(changes, [{ projectId: 'a', enabled: false }, { projectId: 'a', enabled: true }])
+    }, 'en', 'project')
+  })
+
+  test('项目 Dream 标记服务端截断的对比，即使片段相同也不误报没有改动', async () => {
+    await withMemory(async (name, input) => {
+      const { projectId } = input as { projectId: string }
+      if (name === 'get') return projectMemory(projectId, 'Project')
+      return projectStatus(projectId, true, { before: '…old…', after: projectId === 'a' ? '…new…' : '…old…', at: 100, truncated: true })
+    }, async ({ host, render }) => {
+      for (const id of ['a', 'b']) {
+        if (id === 'b') await render(id)
+        await actClick(buttonByText(host, 'Latest Dream changes'))
+        const dialog = mustQuery(document, '[role="dialog"]')
+        assert.match(dialog.textContent!, /Showing part/)
+        assert.doesNotMatch(dialog.textContent!, /No text changes/)
+        if (id === 'a') assert.match(dialog.textContent!, /old.*new/s)
+      }
+    }, 'en', 'project')
   })
 
   test('项目核心、专题、搜索和开关只携带 projectId，数量随增删变化，切换目标保留草稿', async () => {
