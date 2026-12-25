@@ -1,4 +1,4 @@
-import { EVENT } from '../library.js'
+import { EVENT } from '../data-contract.js'
 import type { EvalScope } from './primitive-context.ts'
 
 /** Dot path inside one row with own-property checks; `length` works on arrays like the main evaluator. */

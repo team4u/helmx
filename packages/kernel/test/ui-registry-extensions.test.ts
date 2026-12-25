@@ -17,7 +17,7 @@ const registerCmd = (ui: UiRegistry, pluginId: string, id: string, slash?: strin
 test('markdown.codeBlock: validates languages shape, rejects duplicates, requires client', () => {
   const ui = makeUi()
   const client = { module: 'index.tsx', export: 'C' }
-  ui.registerUi('p1', 'markdown.codeBlock', { id: 'cb1', languages: ['ui', 'json-render'], priority: 5, client }, CLIENT_ROOT)
+  ui.registerUi('p1', 'markdown.codeBlock', { id: 'cb1', languages: ['visual', 'svg'], priority: 5, client }, CLIENT_ROOT)
 
   for (const spec of [
     { id: 'bad1', languages: [], client },

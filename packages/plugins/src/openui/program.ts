@@ -97,7 +97,7 @@ export function checkTree(root: ElementNode, store: Store, declarations: Record<
       if (secret && (step.type !== 'custom_action' || step.name !== 'Call' || step.params['resultKey'] !== undefined)) throw new Error('Secret input needs @Call without a result binding')
       const refresh = step.type === 'custom_action' && step.name === 'Refresh'
       if ((slot === 'refresh') !== refresh || (refresh && candidate !== root)) throw new Error('Use @Refresh only on the root Card')
-      if (step.type === 'custom_action' && step.params['resultKey']) results.add(step.params['resultKey'])
+      if (step.type === 'custom_action' && typeof step.params['resultKey'] === 'string') results.add(step.params['resultKey'])
     }
     check(props['action'], 'action')
     check(props['refresh'], 'refresh')

@@ -1,7 +1,7 @@
 import { action as actionExpression, createLibrary, defineAction, defineComponent, defineFunction, markReactive, tagSchemaId } from '@openuidev/lang-core'
 import { z } from 'zod/v4'
 import { contentSchemas } from './content-contract.js'
-import { EXPORT_FORMATS, isSafeStateKey, SPEC_VALUE_FORMATS } from './data-contract.js'
+import { EVENT, EXPORT_FORMATS, isSafeStateKey, SPEC_VALUE_FORMATS } from './data-contract.js'
 import { SPEC_LIMITS as limits } from './spec-contract.js'
 
 const key = z.string().refine(isSafeStateKey, 'Expected a safe top-level state key')
@@ -18,8 +18,6 @@ const exportField = field.extend({ format, decimals })
 const actionId = z.string().regex(/^[\w.-]+:[\w.:-]+$/, 'Expected a qualified pluginId:actionId')
 const eventPath = z.string().regex(/^(?:value|form|row|rows|selection|filter|category|series|item|index)(?:\.[\w-]+)*$/)
 
-// A private marker keeps event values out of ordinary strings and model-authored data.
-export const EVENT = Symbol('card-event')
 const event = defineFunction({
   name: 'Event', description: 'Read the gesture payload at dispatch, e.g. @Event("row.id"), @Event("form"), @Event("value").',
   params: z.object({ path: eventPath }), returns: z.unknown(), fn: ({ path }) => ({ [EVENT]: path }),

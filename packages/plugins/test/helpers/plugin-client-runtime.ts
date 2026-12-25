@@ -74,9 +74,9 @@ export async function compileAndImportPluginClient<T = Record<string, unknown>>(
   clientRoot: string,
   entry: string,
   cacheDir: string,
-  options: { mode?: 'file' | 'data'; fileName?: string; fragment?: string } = {},
+  options: { npmRoots?: {specifiers:string[];packageRoot:string}[]; mode?: 'file' | 'data'; fileName?: string; fragment?: string } = {},
 ): Promise<T> {
-  const { code } = await deps.compilePluginClientModule(pluginId, clientRoot, entry, cacheDir)
+  const { code } = await deps.compilePluginClientModule(pluginId, clientRoot, entry, cacheDir, {npmRoots: options.npmRoots})
   if (options.mode === 'data') {
     const hash = options.fragment ? `#${options.fragment}` : ''
     return (await import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}${hash}`)) as T

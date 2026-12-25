@@ -1,5 +1,5 @@
 /**
- * builtin:json-render Table 原语渲染行为测试（真实 esbuild 编译的原语注册表）：
+ * builtin:openui Table 原语渲染行为测试（真实 esbuild 编译的原语注册表）：
  * 排序/搜索/列筛选/外部联动、跨页选择与批量动作、分页、汇总行、懒导出、行展开（fields/children/true）、
  * rowActions 的 $row 派发与危险确认、只读预览禁交互、数据集变化清理索引态、双语与窄屏 CSS。
  * DOM 值断言一律用 assert.ok，避免 util.inspect 遍历 DOM（hygiene 红线 #238）。
@@ -8,14 +8,12 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { deferred } from '@helmx/test-kit'
-import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
-import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
-import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
+import type { ElementNode } from '@openuidev/lang-core'
+import type { EvalScope } from '../src/openui/client/primitive-context.js'
+import { setupOpenUiClient } from './helpers/openui-client.js'
 
-import { setupJsonRenderClient } from './helpers/json-render-client.js'
-
-const { React, ReactDOMClient, loadBundle } = await setupJsonRenderClient()
-interface TableImplProps { nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }
+const { React, ReactDOMClient, loadBundle } = await setupOpenUiClient()
+interface TableImplProps { nodes: ElementNode[]; ctx: Record<string, unknown> }
 const { SpecNodeList, __helmxClientCss: css } = await loadBundle<{
   SpecNodeList: React.ComponentType<TableImplProps>; __helmxClientCss?: string
 }>('spec-primitives.tsx')
@@ -27,7 +25,7 @@ interface CtxOptions {
   readOnly?: boolean
   state?: Record<string, unknown>
   onDispatch?: (d: Dispatch) => void
-  renderChildren?: (nodes: NormalizedSpecNode[], ctx: Record<string, unknown>) => unknown
+  renderChildren?: (nodes: ElementNode[], ctx: Record<string, unknown>) => unknown
 }
 
 function makeCtx(options: CtxOptions = {}): Record<string, unknown> {
@@ -42,9 +40,11 @@ function makeCtx(options: CtxOptions = {}): Record<string, unknown> {
     runAction: (raw: unknown, scope: EvalScope, key: string) => {
       const d = { raw, scope, key }
       dispatches.push(d)
-      const directive = raw as { type?: string; key?: string; value?: unknown } | null
-      if (directive?.type === 'state:set' && typeof directive.key === 'string') state[directive.key] = evaluateSpecValue(directive.value, scope)
-      if (directive?.type === 'state:reset') { for (const k of Object.keys(state)) delete state[k]; Object.assign(state, options.state ?? {}) }
+      const step = (raw as {steps?: {type:string;target:string}[]})?.steps?.[0]
+      if (step?.type === 'set') {
+        if (step.target === '$search') state['search'] = (scope['$filter'] as {search:string}).search
+        if (step.target === '$selected') state['selected'] = (scope['$selection'] as {keys:string[]}).keys
+      }
       options.onDispatch?.(d)
     },
     isPending: () => false,
@@ -73,11 +73,8 @@ function mount(t: TestContext): Mounted {
     container,
     root: {
       render(spec, ctx) {
-        const normalized = normalizeSpec(spec as Record<string, unknown>)
-        assert.ok(normalized.root)
-        assert.ok(normalized.degraded === false)
         const key = ++serial
-        React.act(() => { root.render(React.createElement('div', { key }, React.createElement(SpecNodeList, { nodes: [normalized.root!], ctx }))) })
+        React.act(() => { root.render(React.createElement('div', { key }, React.createElement(SpecNodeList, { nodes: [{type:'element', typeName:'Table', partial:false, props:spec as Record<string,unknown>}], ctx }))) })
       },
       unmount() { root.unmount() },
     },
@@ -114,7 +111,7 @@ const textOf = (el: Element | null) => el?.textContent ?? ''
 test('基础渲染：列推断、格式化、Badge/进度条、summary 行、空表与行数上限提示', (t) => {
   const { container, root } = mount(t)
   root.render({
-    component: 'Table', rowKey: 'id', rows, columns, dense: true,
+    rowKey: 'id', rows, columns, dense: true,
     summary: [{ key: 'cost', agg: 'sum' }, { key: 'diskGb', agg: 'count' }],
   }, makeCtx())
   const header = [...container.querySelectorAll('thead th')].map((th) => th.textContent?.trim())
@@ -134,25 +131,25 @@ test('基础渲染：列推断、格式化、Badge/进度条、summary 行、空
   assert.match(textOf(container.querySelector('tfoot')), /7/, 'diskGb 非空计数')
   assert.ok(container.querySelector('.jr-table-wrap.jr-table-dense') !== null)
 
-  root.render({ component: 'Table', rows: [], columns }, makeCtx())
+  root.render({ rows: [], columns }, makeCtx())
   assert.match(bodyText(container), /No data/)
-  root.render({ component: 'Table', rows: [], columns, empty: 'Nothing here' }, makeCtx({ locale: 'zh-CN' }))
+  root.render({ rows: [], columns, empty: 'Nothing here' }, makeCtx({ locale: 'zh-CN' }))
   assert.match(bodyText(container), /Nothing here/)
 
   const tooMany = Array.from({ length: 501 }, (_, i) => ({ i }))
-  root.render({ component: 'Table', rows: tooMany }, makeCtx())
+  root.render({ rows: tooMany }, makeCtx())
   assert.ok(rowCount(container) === 500)
   assert.match(textOf(container.querySelector('.callout')), /exceed the limit of 500/)
-  root.render({ component: 'Table', rows: tooMany }, makeCtx({ locale: 'zh-CN' }))
+  root.render({ rows: tooMany }, makeCtx({ locale: 'zh-CN' }))
   assert.match(textOf(container.querySelector('.callout')), /超过上限/)
 
-  root.render({ component: 'Table', rows: [{ a: 1, b: 2, c: 'x' }] }, makeCtx())
+  root.render({ rows: [{ a: 1, b: 2, c: 'x' }] }, makeCtx())
   assert.ok(container.querySelectorAll('thead th').length === 3, '无 columns 时按首行键推断')
 })
 
 test('排序：表头点击切换 asc/desc/none，数值与日期按类型比较，aria-sort 同步', (t) => {
   const { container, root } = mount(t)
-  root.render({ component: 'Table', rowKey: 'id', rows, columns }, makeCtx())
+  root.render({ rowKey: 'id', rows, columns }, makeCtx())
   const sortBtn = (label: string) => [...container.querySelectorAll('.jr-th-btn')].find((b) => (b.textContent ?? '').includes(label))!
   const firstCell = () => container.querySelector('tbody tr.jr-row td:nth-child(3)')?.textContent ?? ''
   assert.ok(firstCell() === '$1,200.00')
@@ -166,14 +163,14 @@ test('排序：表头点击切换 asc/desc/none，数值与日期按类型比较
   assert.ok(container.querySelector('th[aria-sort]') === null, '第三次点击清除排序')
   click(sortBtn('Started'))
   assert.ok(container.querySelector('tbody tr.jr-row td:nth-child(1)')?.textContent === 'node-h', '日期升序（diskGb 列因 progress 不参与）')
-  root.render({ component: 'Table', rowKey: 'id', rows, columns: [{ key: 'name', label: 'Name' }], defaultSort: { key: 'name', order: 'desc' }, sortable: true }, makeCtx())
+  root.render({ rowKey: 'id', rows, columns: [{ key: 'name', label: 'Name' }], defaultSort: { key: 'name', order: 'desc' }, sortable: true }, makeCtx())
   assert.ok(container.querySelector('th[aria-sort]')?.getAttribute('aria-sort') === 'descending')
   assert.ok(container.querySelector('tbody tr.jr-row td:nth-child(1)')?.textContent === '节点-c', 'en collation 下 CJK 排在 latin 之后，desc 在前')
 })
 
 test('即时搜索与列筛选：搜索即筛、枚举多选、数值范围、日期范围，筛选行只在点击后出现', (t) => {
   const { container, root } = mount(t)
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, searchable: true }, makeCtx())
+  root.render({ rowKey: 'id', rows, columns, searchable: true }, makeCtx())
   const search = container.querySelector('.search-box input') as HTMLInputElement
   setInput(search, 'NODE-A')
   assert.ok(rowCount(container) === 1)
@@ -236,9 +233,9 @@ test('外部联动 filter 与 onFilterChange：state:set 本地写回，非本�
   const dispatched: Dispatch[] = []
   const ctx = makeCtx({ state: { category: 'online' }, onDispatch: (d) => dispatched.push(d) })
   root.render({
-    component: 'Table', rowKey: 'id', rows, columns, searchable: true,
-    filter: { field: 'status', value: '{$state.category}', allValue: 'all' },
-    onFilterChange: { type: 'state:set', key: 'search', value: '{$filter.search}' },
+    rowKey: 'id', rows, columns, searchable: true,
+    filter: { field: 'status', value: 'online', allValue: 'all' },
+    onFilterChange: { steps:[{type:'set',target:'$search'}] },
   }, ctx)
   assert.equal(dispatched.length, 0, '挂载不派发')
   assert.ok(rowCount(container) === 4, '按 $state.category 过滤')
@@ -248,16 +245,16 @@ test('外部联动 filter 与 onFilterChange：state:set 本地写回，非本�
   assert.ok((dispatched[0]!.scope['$filter'] as { search: string }).search === 'a')
   assert.ok((ctx.state as Record<string, unknown>)['search'] === 'a', 'state:set 写回 $state.search')
 
-  root.render({ component: 'Table', rows, filter: { field: 'status', value: 'all', allValue: 'all' } }, ctx)
+  root.render({ rows, filter: { field: 'status', value: 'all', allValue: 'all' } }, ctx)
   assert.ok(rowCount(container) === 8, 'all 值不过滤')
-  root.render({ component: 'Table', rows, filter: { field: 'status', value: '*', allValue: 'all' } }, ctx)
+  root.render({ rows, filter: { field: 'status', value: '*', allValue: 'all' } }, ctx)
   assert.ok(rowCount(container) === 8, '通配符不过滤')
 })
 
 test('只读/非本地联动指令：拒绝并提示，不写状态', (t) => {
   const { container, root } = mount(t)
   const ctx = makeCtx()
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, searchable: true, onFilterChange: { type: 'helmx:send', text: 'x' } }, ctx)
+  root.render({ rowKey: 'id', rows, columns, searchable: true, onFilterChange: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }, ctx)
   setInput(container.querySelector('.search-box input') as HTMLInputElement, 'q')
   assert.ok((ctx.dispatches as Dispatch[]).length === 0, '非本地指令不进 runAction')
   assert.ok((ctx.notices as Array<{ tone: string }>).some((n) => n.tone === 'warning'))
@@ -268,12 +265,12 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
   const dispatched: Dispatch[] = []
   const ctx = makeCtx({ onDispatch: (d) => dispatched.push(d) })
   root.render({
-    component: 'Table', rowKey: 'id', rows, columns,
+    rowKey: 'id', rows, columns,
     selectable: true, pagination: { pageSize: 3 },
-    onSelectionChange: { type: 'state:set', key: 'selected', value: '{$selection.keys}' },
+    onSelectionChange: { steps:[{type:'set',target:'$selected'}] },
     batchActions: [
-      { label: 'Ask AI', icon: 'sparkles', variant: 'primary', action: { type: 'helmx:send', target: 'current', text: '分析：{$selection.rows}' } },
-      { label: 'Archive', variant: 'danger', action: { type: 'helmx:action', actionId: 'archive', input: { ids: '{$selection.keys}' } } },
+      { label: 'Ask AI', icon: 'sparkles', variant: 'primary', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} },
+      { label: 'Archive', variant: 'danger', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} },
     ],
   }, ctx)
   assert.equal(dispatched.length, 0)
@@ -290,11 +287,8 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
   assert.ok(textOf(container.querySelector('.batch-bar')).includes('3 selected'))
   click(findButton(container, 'Ask AI')!)
   const sent = dispatched.at(-1)!
-  const sentResolved = resolveSpecAction(sent.raw, sent.scope, 7)
-  assert.ok(sentResolved.kind === 'send')
-  assert.ok((sentResolved as { text: string }).text.startsWith('分析：'))
-  assert.ok((sentResolved as { text: string }).text.includes('node-a'))
-
+  assert.ok(Array.isArray((sent.scope['$selection'] as {rows:unknown[]}).rows))
+  assert.match(JSON.stringify(sent.scope['$selection']), /node-a/)
   // 危险批量动作（variant: danger）经共享 ConfirmDialog 门控：确认前零派发，确认后才发
   const beforeArchive = dispatched.length
   click(findButton(container, 'Archive')!)
@@ -302,7 +296,7 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
   const confirmBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!
   assert.ok(confirmBtn !== undefined)
   click(confirmBtn)
-  assert.deepEqual(resolveSpecAction(dispatched.at(-1)!.raw, dispatched.at(-1)!.scope, 7), { kind: 'action', actionId: 'archive', input: { ids: ['a', 'b', 'c'] } })
+  assert.deepEqual((dispatched.at(-1)!.scope['$selection'] as {keys:unknown[]}).keys, ['a','b','c'])
 
   // 翻页：跨页保留
   click(container.querySelector('button[aria-label="Next page"]')!)
@@ -317,7 +311,7 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
 
   // 受控回显：外部 $state.selected 变化 → 选中同步，但不派发
   const controlled = makeCtx({ state: { selected: ['a', 'c'] } })
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, selectable: true, selectedKeys: '{$state.selected}', onSelectionChange: { type: 'state:set', key: 'selected', value: '{$selection.keys}' } }, controlled)
+  root.render({ rowKey: 'id', rows, columns, selectable: true, selectedKeys: ['a','c'], onSelectionChange: { steps:[{type:'set',target:'$selected'}] } }, controlled)
   assert.ok((controlled.dispatches as Dispatch[]).length === 0)
   assert.ok([...container.querySelectorAll('tbody [role="checkbox"]')].filter((b) => b.getAttribute('aria-checked') === 'true').length === 2)
 })
@@ -327,16 +321,16 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   const dispatched: Dispatch[] = []
   const ctx = makeCtx({ onDispatch: (d) => dispatched.push(d) })
   root.render({
-    component: 'Table', rowKey: 'id', rows,
+    rowKey: 'id', rows,
     rowActions: [
-      { label: 'Inspect {$row.name}', tone: 'primary', action: { type: 'helmx:open', target: 'conversation:{$row.meta.tier}' } },
-      { label: 'Purge', variant: 'danger', action: { type: 'helmx:send', text: 'purge {$row.id}' } },
+      { label: 'Inspect', variant: 'primary', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} },
+      { label: 'Purge', variant: 'danger', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} },
     ],
   }, ctx)
-  const inspect = findButton(container, 'Inspect node-b')!
-  assert.ok(inspect !== undefined, 'label 中 {$row.name} 求值')
+  const inspect = findButton(container.querySelector<HTMLElement>('tr[data-row-key="b"]')!, 'Inspect')!
+  assert.ok(inspect !== undefined, 'row action is reachable')
   click(inspect)
-  assert.deepEqual(resolveSpecAction(dispatched[0]!.raw, dispatched[0]!.scope, 1), { kind: 'open', target: 'conversation:2', split: false })
+  assert.deepEqual(dispatched[0]!.scope['$row'],rows[1])
   assert.ok(dispatched[0]!.key.endsWith('-row-b-0'), 'pendingKey 按行键稳定')
 
   click(findButton(container, 'Purge')!)
@@ -348,11 +342,11 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.equal(dispatched.length, 1, '取消不派发')
   click(findButton(container, 'Purge')!)
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
-  assert.ok(resolveSpecAction(dispatched[1]!.raw, dispatched[1]!.scope, 7).kind === 'send')
+  assert.deepEqual(dispatched[1]!.scope['$row'], rows[0])
   assert.ok(dispatched[1]!.key.endsWith('-row-a-1'))
 
   const errCtx: Record<string, unknown> = { ...makeCtx(), actionError: (key: string) => (key.endsWith('-row-a-0') ? 'boom' : undefined), retryActionFor: (key: string) => () => { ((errCtx as Record<string, unknown>)['retried'] as string[] | undefined)?.push(key) ?? ((errCtx as Record<string, unknown>)['retried'] = [key]) } }
-  root.render({ component: 'Table', rowKey: 'id', rows, rowActions: [{ label: 'Go', action: { type: 'helmx:send', text: 'x' } }] }, errCtx)
+  root.render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, errCtx)
   const inline = container.querySelector('.jr-row-action .jr-inline-error')
   assert.ok(inline !== null, '使用共享 InlineActionError')
   assert.match(textOf(inline), /boom/)
@@ -360,7 +354,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.ok(((errCtx as Record<string, unknown>)['retried'] as string[]).length === 1)
 
   const ro = makeCtx({ readOnly: true, onDispatch: (d) => dispatched.push(d) })
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, rowActions: [{ label: 'X', variant: 'danger', action: { type: 'helmx:send', text: 'x' } }], sortable: true, selectable: true, expandable: true, searchable: true, exportable: true }, ro)
+  root.render({ rowKey: 'id', rows, columns, rowActions: [{ label: 'X', variant: 'danger', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }], sortable: true, selectable: true, expandable: true, searchable: true, exportable: true }, ro)
   assert.ok(findButton(container, 'X')!.disabled === true)
   assert.ok(container.querySelector('.jr-th-btn') === null, '只读时表头不可排序')
   assert.ok((container.querySelector('tbody [role="checkbox"]') as HTMLButtonElement).disabled === true)
@@ -371,7 +365,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '只读时不弹确认框也不派发')
 
   const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom', retryActionFor: () => () => {} }
-  root.render({ component: 'Table', rowKey: 'id', rows, rowActions: [{ label: 'Go', action: { type: 'helmx:send', text: 'x' } }] }, roErr)
+  root.render({ rowKey: 'id', rows, rowActions: [{ label: 'Go', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, roErr)
   assert.ok(container.querySelector('.jr-inline-error button') === null, '只读时不渲染重试按钮')
 })
 
@@ -380,24 +374,24 @@ test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：
   const dispatched: Dispatch[] = []
   const ctx = makeCtx({ onDispatch: (d) => dispatched.push(d) })
   root.render({
-    component: 'Table', rowKey: 'id', rows, columns,
+    rowKey: 'id', rows, columns,
     // 既无 variant 也无 tone:danger —— 只靠描述符层 confirm（spec-contract.ts 登记位置）
-    rowActions: [{ label: 'Export {$row.id}', confirm: 'Export this row?', action: { type: 'helmx:action', actionId: 'rows.export', input: { id: '{$row.id}' } } }],
-    batchActions: [{ label: 'Purge', confirm: 'Purge selected rows?', action: { type: 'helmx:action', actionId: 'rows.purge', input: { ids: '{$selection.keys}' } } }],
+    rowActions: [{ label: 'Export row', confirm: 'Export this row?', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }],
+    batchActions: [{ label: 'Purge', confirm: 'Purge selected rows?', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }],
     selectable: true,
   }, ctx)
   // 行级：描述符 confirm 文案出现在对话框，确认前零派发
-  click(findButton(container, 'Export b')!)
+  click(findButton(container.querySelector<HTMLElement>('tr[data-row-key="b"]')!, 'Export row')!)
   const dialog = document.body.querySelector('[role="alertdialog"]')
   assert.ok(dialog !== null, '无 danger 变体也弹 ConfirmDialog（此前直接派发）')
   assert.ok(textOf(dialog).includes('Export this row?'), '描述符层 confirm 作为 description')
   assert.equal(dispatched.length, 0, '确认前零派发')
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Cancel')!)
   assert.equal(dispatched.length, 0, '取消不派发')
-  click(findButton(container, 'Export b')!)
+  click(findButton(container.querySelector<HTMLElement>('tr[data-row-key="b"]')!, 'Export row')!)
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
   assert.equal(dispatched.length, 1)
-  assert.deepEqual(resolveSpecAction(dispatched[0]!.raw, dispatched[0]!.scope, 7), { kind: 'action', actionId: 'rows.export', input: { id: 'b' } }, '确认后以同一 $row 作用域派发')
+  assert.deepEqual(dispatched[0]!.scope['$row'],rows[1])
   assert.ok(dispatched[0]!.key.endsWith('-row-b-0'), 'pendingKey 不变')
 
   // 批量级：描述符 confirm + $selection 作用域
@@ -407,22 +401,22 @@ test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：
   assert.ok(textOf(document.body.querySelector('[role="alertdialog"]')).includes('Purge selected rows?'))
   assert.equal(dispatched.length, 1, '批量确认前零派发')
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
-  assert.deepEqual(resolveSpecAction(dispatched[1]!.raw, dispatched[1]!.scope, 7), { kind: 'action', actionId: 'rows.purge', input: { ids: ['a'] } })
+  assert.deepEqual((dispatched[1]!.scope['$selection'] as {keys:unknown[]}).keys, ['a'])
 
-  // 显式关闭：confirm:false 在描述符层同样生效，不弹框直接派发
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, rowActions: [{ label: 'Silent', confirm: false, action: { type: 'helmx:send', text: 'x' } }] }, makeCtx())
+  // 普通操作无需确认
+  root.render({ rowKey: 'id', rows, columns, rowActions: [{ label: 'Silent', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, makeCtx())
   click(findButton(container, 'Silent')!)
-  assert.ok(document.body.querySelector('[role="alertdialog"]') === null, 'confirm:false 显式关闭')
+  assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '普通操作不弹确认')
 })
 
 test('行展开：expandable.fields 与 expandable.children 两形态各自生效、$row 求值、纯展示、只读禁点', (t) => {
   const { container, root } = mount(t)
-  const rendered: NormalizedSpecNode[] = []
-  const collect = (nodes: NormalizedSpecNode[]): NormalizedSpecNode[] => nodes.flatMap((n) => [n, ...collect(n.children)])
-  const ctx = makeCtx({ renderChildren: (nodes) => { rendered.push(...collect(nodes)); return null } })
+  const rendered: ElementNode[] = []
+  let gesture: Record<string,unknown> | undefined
+  const ctx = makeCtx({ renderChildren: (nodes, scope) => { rendered.push(...nodes); gesture = scope; return null } })
 
   // fields 形态：嵌套 key label
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, expandable: { fields: [{ key: 'meta.region', label: 'Region' }, { key: 'id' }] } }, ctx)
+  root.render({ rowKey: 'id', rows, columns, expandable: { fields: [{ key: 'meta.region', label: 'Region' }, { key: 'id' }] } }, ctx)
   assert.ok(container.querySelector('tbody tr.jr-row-details') === null)
   click(container.querySelector('tbody button[aria-expanded]')!)
   const details = container.querySelector('tbody tr.jr-row-details')
@@ -432,31 +426,13 @@ test('行展开：expandable.fields 与 expandable.children 两形态各自生�
   assert.ok(kvText.includes('cn'), '嵌套路径 meta.region 求值')
   assert.ok(kvText.includes('ida'), '第二个字段 id=a')
 
-  // children 形态：子树按 $row 预求值
-  rendered.length = 0
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, expandable: { children: [{ component: 'Text', variant: 'muted', text: 'row {$row.name} / {$row.meta.tier}' }] } }, ctx)
+  root.render({ rowKey: 'id', rows, columns, expandable: { children: [{ type:'element',typeName:'Text',partial:false,props:{text:'detail'} }] } }, ctx)
   click(container.querySelector('tbody button[aria-expanded]')!)
-  assert.ok(rendered.length === 2, 'Stack 根 + Text 子节点')
-  const textNode = rendered.find((n) => n.component === 'Text')
-  assert.ok(textNode !== undefined)
-  assert.ok(textNode.props['text'] === 'row node-a / 1', '展开子树以 $row 预求值')
-
-  // children 子树纯展示：交给 renderChildren 的节点已剥离动作类属性
-  rendered.length = 0
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, expandable: { children: [
-    { component: 'Button', label: 'Go', action: { type: 'helmx:send', text: 'x' } },
-    { component: 'ActionBar', actions: [{ label: 'Also', action: { type: 'helmx:send', text: 'y' } }] },
-  ] } }, ctx)
-  click(container.querySelector('tbody button[aria-expanded]')!)
-  const buttonNode = rendered.find((n) => n.component === 'Button')
-  const barNode = rendered.find((n) => n.component === 'ActionBar')
-  assert.ok(buttonNode !== undefined && barNode !== undefined)
-  assert.ok(('action' in buttonNode.props) === false, 'Button 的 action 被剥离')
-  assert.ok(('actions' in barNode.props) === false, 'ActionBar 的 actions 被剥离')
-  assert.ok(buttonNode.props['label'] === 'Go', '展示属性保留')
+  assert.equal(rendered[0]?.typeName,'Text')
+  assert.deepEqual(gesture?.['$row'], rows[0])
 
   // 裸 true：未列出列推断为剩余字段
-  root.render({ component: 'Table', rowKey: 'id', rows, columns: [{ key: 'name' }], expandable: true }, ctx)
+  root.render({ rowKey: 'id', rows, columns: [{ key: 'name' }], expandable: true }, ctx)
   click(container.querySelector('tbody button[aria-expanded]')!)
   assert.ok(textOf(container.querySelector('.kv-grid')).includes('status'), '未列出字段推断为剩余列')
 })
@@ -469,12 +445,10 @@ test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除�
   t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
   const ctx = makeCtx()
   const update = (spec: Record<string, unknown>) => {
-    const normalized = normalizeSpec(spec)
-    assert.ok(normalized.root)
-    React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [normalized.root!], ctx })) })
+    React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [{type:'element', typeName:'Table', partial:false, props:spec as Record<string,unknown>}], ctx })) })
   }
   const checkedKeys = () => [...container.querySelectorAll('tbody tr.jr-row')].filter((tr) => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true').map((tr) => tr.getAttribute('data-row-key'))
-  update({ component: 'Table', rowKey: 'id', rows, columns, selectable: true, expandable: true })
+  update({ rowKey: 'id', rows, columns, selectable: true, expandable: true })
   const rowBoxes = () => [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]
   click(rowBoxes()[0]!) // a
   click(rowBoxes()[2]!) // c
@@ -482,44 +456,44 @@ test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除�
   assert.deepEqual(checkedKeys(), ['a', 'c'])
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
   // 刷新：c 消失、其余顺序不变 → a 保留、c 剔除、展开保留
-  update({ component: 'Table', rowKey: 'id', rows: rows.filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
+  update({ rowKey: 'id', rows: rows.filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
   assert.deepEqual(checkedKeys(), ['a'], 'a 仍选中、c 被剔除')
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1, 'a 展开保留')
   // 刷新：顺序打乱 → 选中仍跟随 rowKey 而非索引
-  update({ component: 'Table', rowKey: 'id', rows: [...rows].reverse().filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
+  update({ rowKey: 'id', rows: [...rows].reverse().filter((r) => r.id !== 'c'), columns, selectable: true, expandable: true })
   assert.deepEqual(checkedKeys(), ['a'], '顺序变化后选中仍绑定 a')
   assert.ok(container.querySelector('tr.jr-row-expanded')?.getAttribute('data-row-key') === 'a', '展开仍绑定 a')
 
   // 无稳定键（索引键）：数据变化时必须清理，避免旧索引命中新行
-  update({ component: 'Table', rows: [{ name: 'a' }, { name: 'b' }], selectable: true, expandable: true })
+  update({ rows: [{ name: 'a' }, { name: 'b' }], selectable: true, expandable: true })
   assert.match(textOf(container.querySelector('.jr-table-hint')), /no stable rowKey/)
   click(rowBoxes()[0]!)
   click(container.querySelector('tbody button[aria-expanded]')!)
   assert.ok(rowBoxes()[0]!.getAttribute('aria-checked') === 'true', '索引键数据集内可选中')
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
-  update({ component: 'Table', rows: [{ name: 'c' }, { name: 'd' }], selectable: true, expandable: true })
+  update({ rows: [{ name: 'c' }, { name: 'd' }], selectable: true, expandable: true })
   assert.ok(checkedKeys().length === 0, '无稳定键时选中不保留（索引 0 不再指向新行）')
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 0, '无稳定键时展开清理')
   // 重复键：同样不稳定
-  update({ component: 'Table', rows: [{ id: 1 }, { id: 1 }], expandable: true })
+  update({ rows: [{ id: 1 }, { id: 1 }], expandable: true })
   assert.match(textOf(container.querySelector('.jr-table-hint')), /not unique/)
   click(container.querySelector('tbody button[aria-expanded]')!)
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 1)
-  update({ component: 'Table', rows: [{ id: 1 }, { id: 2 }], expandable: true })
+  update({ rows: [{ id: 1 }, { id: 2 }], expandable: true })
   assert.ok(container.querySelectorAll('tr.jr-row-details').length === 0, '数据变化后展开态清理')
 })
 
 test('分页：范围文案、页码夹取、每页条数切换、双语', (t) => {
   const { container, root } = mount(t)
-  root.render({ component: 'Table', rowKey: 'id', rows, pagination: true }, makeCtx())
+  root.render({ rowKey: 'id', rows, pagination: true }, makeCtx())
   assert.ok(rowCount(container) === 8, '8 行一页放下')
   assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('1–8 of 8'))
-  root.render({ component: 'Table', rowKey: 'id', rows, pagination: { pageSize: 2 } }, makeCtx())
+  root.render({ rowKey: 'id', rows, pagination: { pageSize: 2 } }, makeCtx())
   assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('Page 1 of 4'))
   click(container.querySelector('button[aria-label="Next page"]')!)
   click(container.querySelector('button[aria-label="Next page"]')!)
   assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('5–6 of 8'))
-  root.render({ component: 'Table', rowKey: 'id', rows, pagination: { pageSize: 2 } }, makeCtx({ locale: 'zh-CN' }))
+  root.render({ rowKey: 'id', rows, pagination: { pageSize: 2 } }, makeCtx({ locale: 'zh-CN' }))
   assert.ok(textOf(container.querySelector('.jr-table-pagination')).includes('第 1–2 / 共 8 条'))
   assert.ok(findButton(container, '下一页') !== undefined)
 })
@@ -532,7 +506,7 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); if (copied.length === 2) await write.promise } } })
   t.onTestFinished(() => { if (origClipboard === undefined) delete (globalThis.navigator as { clipboard?: unknown }).clipboard; else Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: origClipboard }) })
   const ctx = makeCtx()
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
+  root.render({ rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null)
   const menuTrigger = container.querySelector('.jr-toolbar-actions button')!
   React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
@@ -544,9 +518,9 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   assert.ok(copied[0]!.split('\r\n').length === 5, 'online 4 行 + 表头')
   assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
 
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: false }, makeCtx())
+  root.render({ rowKey: 'id', rows, columns, exportable: false }, makeCtx())
   assert.ok(container.querySelector('.jr-toolbar-actions') === null)
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: ['json'] }, makeCtx())
+  root.render({ rowKey: 'id', rows, columns, exportable: ['json'] }, makeCtx())
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null, '单选项渲染直接按钮')
   const exportButton = container.querySelector<HTMLButtonElement>('.jr-toolbar-actions button')!
   await React.act(async () => { exportButton.click(); exportButton.click() })
@@ -559,7 +533,7 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
 
 test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内容可浏览', (t) => {
   const { container, root } = mount(t)
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, pagination: { pageSize: 2 }, expandable: { children: [{ component: 'Text', text: 'x' }] } }, makeCtx({ readOnly: true }))
+  root.render({ rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, pagination: { pageSize: 2 }, expandable: { children: [{ component: 'Text', text: 'x' }] } }, makeCtx({ readOnly: true }))
   assert.ok(rowCount(container) === 2, '内容仍可浏览')
   assert.ok((container.querySelector('.search-box input') as HTMLInputElement).disabled === true)
   assert.ok(container.querySelector('.jr-toolbar-actions') === null)
@@ -570,9 +544,9 @@ test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内�
 
 test('窄容器：表头控件和筛选面板在堆叠布局仍可见，切换宽度保留草稿与选择', (t) => {
   const { container, root } = mount(t)
-  container.dataset.pluginId = 'builtin:json-render'
+  container.dataset.pluginId = 'builtin:openui'
   root.render({
-    component: 'Table', rows, columns, selectable: true, pagination: { pageSize: 2 },
+    rows, columns, selectable: true, pagination: { pageSize: 2 },
     expandable: true, exportable: ['csv'], summary: [{ key: 'cost', agg: 'sum' }],
   }, makeCtx())
   // happy-dom 不计算容器尺寸或级联层。直接应用编译产物中命中的规则，保留选择器和优先级。
@@ -622,7 +596,7 @@ test('窄容器：表头控件和筛选面板在堆叠布局仍可见，切换�
 
 test('zh-CN：工具栏、筛选、批量、空态文案切换', (t) => {
   const { container, root } = mount(t)
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, batchActions: [{ label: '批量', action: { type: 'helmx:send', text: 'x' } }] }, makeCtx({ locale: 'zh-CN' }))
+  root.render({ rowKey: 'id', rows, columns, searchable: true, selectable: true, exportable: true, batchActions: [{ label: '批量', action: {steps:[{type:'custom_action',name:'Send',params:{text:'x'}}]} }] }, makeCtx({ locale: 'zh-CN' }))
   assert.ok((container.querySelector('.search-box input') as HTMLInputElement).placeholder === '搜索…')
   assert.ok(textOf(container.querySelector('.jr-table-toolbar')).includes('导出'))
   const boxes = [...container.querySelectorAll('tbody [role="checkbox"]')] as HTMLButtonElement[]

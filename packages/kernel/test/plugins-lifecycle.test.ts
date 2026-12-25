@@ -409,7 +409,7 @@ test('rollbackIsolatedPlugin emits redacted diagnostics in standalone PluginHost
 test('pluginDataDirName escapes colons, excludes Windows reserved chars, and preserves colon-free IDs', () => {
   assert.equal(pluginDataDirName('builtin:mentions'), 'builtin%3Amentions')
   assert.equal(pluginDataDirName('builtin:workflow'), 'builtin%3Aworkflow')
-  for (const id of ['builtin:mentions', 'builtin:herdr', 'builtin:json-render', 'test:probe', 'remote:stub-node']) {
+  for (const id of ['builtin:mentions', 'builtin:herdr', 'builtin:openui', 'test:probe', 'remote:stub-node']) {
     assert.doesNotMatch(pluginDataDirName(id), /[:/\\*?"<>|]/)
   }
   assert.equal(new Set(['builtin:mentions', 'builtin:workflow', 'builtin:memory'].map(pluginDataDirName)).size, 3)

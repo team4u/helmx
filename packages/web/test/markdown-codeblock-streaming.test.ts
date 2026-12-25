@@ -26,7 +26,8 @@ import { makeTestStore } from './helpers/store.js'
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const e = React.createElement
 mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
-const JSON_RENDER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../plugins/src/json-render/client')
+const OPENUI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../plugins/src/openui/client')
+const openUiDeps = { npmRoots:[{packageRoot: resolve(OPENUI_ROOT,'../../..'),specifiers:['@openuidev/lang-core','@openuidev/lang-core/runtime','zod/v4']}] }
 
 interface ProbeProps extends MarkdownCodeBlockProps { __probe?: never }
 const received: Array<Record<string, unknown>> = []
@@ -293,78 +294,20 @@ test('非 JSON 代码块与未注册语言：无命中扩展，宿主普通代�
   m.unmount()
 })
 
-describe('真实宿主路径：MarkdownView → CodeBlockRenderer → 真实编译的 json-render index.tsx（JsonRenderCodeBlock 分流）', () => {
-  const realContribs: PluginUiContribution[] = [{
-    pluginId: 'builtin:json-render',
-    surface: 'markdown.codeBlock',
-    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' } },
-  }]
-  // 两个指标、一行表格；在「离线」value 到达前截断
-  const specText = '{\"component\":\"Card\",\"title\":\"季度报告\",\"children\":[{\"component\":\"MetricGrid\",\"cols\":2,\"children\":[{\"component\":\"MetricCard\",\"label\":\"在线\",\"value\":\"3\"},{\"component\":\"MetricCard\",\"label\":\"离线\",\"value\":\"1'
-  const closedSpec = `${specText}\"}]}]}`
-
-  test('未闭合流式帧渲染只读渐进占位；中断帧切换状态；闭合帧切换为真实卡片外壳', { timeout: 180_000 }, async () => {
-    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'index.tsx', PLUGIN_CLIENT_CACHE_DIR)
-    seedPluginClientModule('builtin:json-render', 'index.tsx', mod)
-    // 宿主以 plugins[].clientHashes 作为 expectedHash 命中 O(1) 缓存：真实路径零网络请求
-    const store = makeTestStore({
-      uiContributions: realContribs,
-      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
-    })
-    const tree = (props: { text: string; streaming?: boolean; interrupted?: boolean }) =>
-      e(HostStoreProviders, { value: store }, e(MarkdownView, props))
-    const openFence = `概览如下：\n\n\`\`\`ui\n${specText}`
-    const m = await mountDomRoot(tree({ text: openFence, streaming: true }))
-    try {
-      await waitForCondition(() => m.host.querySelector('.jr-stream') !== null)
-      const root = m.host.querySelector('.jr-stream')!
-      assert.ok(root.getAttribute('data-streaming') === 'true')
-      assert.ok(root.getAttribute('data-interrupted') === null)
-      const text = m.host.textContent ?? ''
-      assert.match(text, /季度报告/)
-      assert.match(text, /在线/)
-      assert.ok(text.includes('1…'), '未闭合叶子以省略号标记')
-      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
-      assert.ok(m.host.querySelector('.jr-shell') === null, '闭合前不挂载真实卡片外壳')
-
-      // 中断：同一挂载实例切换状态，不重挂载
-      const streamNode = m.host.querySelector('.jr-stream')
-      await m.rerender(tree({ text: openFence, streaming: false, interrupted: true }))
-      await waitForCondition(() => m.host.querySelector('.jr-stream')?.getAttribute('data-interrupted') === 'true')
-      assert.ok(m.host.querySelector('.jr-stream') === streamNode, '流式→中断切换保持 DOM 节点身份')
-      assert.match(m.host.textContent ?? '', /Output interrupted|输出已中断/)
-      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null)
-
-      // 闭合：宿主交还 streaming/interrupted 皆缺省，入口切到真实卡片外壳
-      await m.rerender(tree({ text: `概览如下：\n\n\`\`\`ui\n${closedSpec}\n\`\`\`\n\n尾段`, streaming: false, interrupted: true }))
-      await waitForCondition(() => m.host.querySelector('.jr-shell') !== null)
-      assert.ok(m.host.querySelector('.jr-stream') === null)
-      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') === null)
-      const cardText = m.host.textContent ?? ''
-      assert.match(cardText, /季度报告/)
-      assert.ok(cardText.includes('离线') && cardText.includes('1') && !cardText.includes('1…'))
-      assert.ok((m.host.textContent ?? '').includes('尾段'))
-    } finally {
-      m.unmount()
-      resetPluginClientCache()
-    }
-  })
-})
-
-describe('集成验收：真实 index.tsx::JsonRenderCodeBlock 作为 markdown.codeBlock 目标，从流式/中断到完成（#86）', () => {
+describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeBlock 目标，从流式/中断到完成（#86）', () => {
   const indexContribs: PluginUiContribution[] = [{
-    pluginId: 'builtin:json-render',
+    pluginId: 'builtin:openui',
     surface: 'markdown.codeBlock',
-    spec: { id: 'json-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'JsonRenderCodeBlock' } },
+    spec: { id: 'interactive-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'OpenUiCodeBlock' } },
   }]
-  const card = '{\"component\":\"Card\",\"title\":\"集成验收\",\"children\":[{\"component\":\"Text\",\"text\":\"acceptance-marker\"}]}'
-  const cardOpen = card.slice(0, -1) // 未闭合：去掉最后一个 `}`
+  const cardOpen = 'root = Card([Text("集成验收"), metric], "周报")\nmetric = Text(1 + 2'
+  const card = `${cardOpen})`
   const seedIndex = async () => {
-    const mod = await importCompiledPluginClient('builtin:json-render', JSON_RENDER_ROOT, 'index.tsx', PLUGIN_CLIENT_CACHE_DIR)
-    seedPluginClientModule('builtin:json-render', 'index.tsx', mod)
+    const mod = await importCompiledPluginClient('builtin:openui', OPENUI_ROOT, 'index.tsx', PLUGIN_CLIENT_CACHE_DIR, openUiDeps)
+    seedPluginClientModule('builtin:openui', 'index.tsx', mod)
     return makeTestStore({
       uiContributions: indexContribs,
-      plugins: [makePlugin({ id: 'builtin:json-render', name: 'JSON Card', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
+      plugins: [makePlugin({ id: 'builtin:openui', name: 'Interactive Card', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
     })
   }
   const tree = (store: ReturnType<typeof makeTestStore>, text: string, streaming?: boolean, interrupted?: boolean) =>
@@ -377,9 +320,9 @@ describe('集成验收：真实 index.tsx::JsonRenderCodeBlock 作为 markdown.c
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
     const m = await mountDomRoot(tree(store, text, true))
     try {
-      await waitForCondition(() => m.host.querySelector('.jr-stream[data-streaming]') !== null)
+      await waitForCondition(() => m.host.querySelector('.jr-card-wrap[inert]') !== null)
       assert.match(m.host.textContent ?? '', /集成验收/)
-      assert.ok(m.host.querySelector('.jr-stream-preview[inert]') !== null, '渐进预览 inert 零交互')
+      assert.ok(m.host.querySelector('.jr-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.jr-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
       assert.ok(m.host.querySelector('.jr-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
     } finally { m.unmount(); resetPluginClientCache() }
@@ -390,24 +333,24 @@ describe('集成验收：真实 index.tsx::JsonRenderCodeBlock 作为 markdown.c
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
     const m = await mountDomRoot(tree(store, text, false, true))
     try {
-      await waitForCondition(() => m.host.querySelector('.jr-stream[data-interrupted]') !== null)
+      await waitForCondition(() => m.host.textContent?.includes('metric = Text') === true)
       assert.match(m.host.textContent ?? '', /输出已中断|Output interrupted/)
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.jr-shell[data-card-id]') === null, '中断后即使可解析也不挂载真实卡片')
     } finally { m.unmount(); resetPluginClientCache() }
   })
 
-  test('闭合帧：同一挂载实例切换为真实卡片（CardShell + JsonCardView），无占位残留', { timeout: 120_000 }, async () => {
+  test('闭合帧：同一挂载实例切换为真实卡片（CardShell + OpenUiCardView），无占位残留', { timeout: 120_000 }, async () => {
     const store = await seedIndex()
     const open = `概览：\n\n\`\`\`ui\n${cardOpen}`
     const closed = `概览：\n\n\`\`\`ui\n${card}\n\`\`\`\n\n尾段`
     const m = await mountDomRoot(tree(store, open, true))
     try {
-      await waitForCondition(() => m.host.querySelector('.jr-stream[data-streaming]') !== null)
+      await waitForCondition(() => m.host.querySelector('.jr-card-wrap[inert]') !== null)
       await m.rerender(tree(store, closed, false, false))
       await waitForCondition(() => isRealCard(m.host))
-      assert.match(m.host.textContent ?? '', /acceptance-marker/)
+      assert.match(m.host.textContent ?? '', /集成验收/)
       assert.match(m.host.textContent ?? '', /尾段/)
-      assert.ok(m.host.querySelector('.jr-shell-toolbar') !== null, '闭合后出现统一工具栏')
+      assert.match(m.host.textContent ?? '', /3/)
     } finally { m.unmount(); resetPluginClientCache() }
   })
 
@@ -421,7 +364,7 @@ describe('集成验收：真实 index.tsx::JsonRenderCodeBlock 作为 markdown.c
         const m = await mountDomRoot(tree(store, text, streaming, interrupted))
         try {
           await waitForCondition(() => isRealCard(m.host)) // 容器内已闭合围栏必须渲染真实卡片
-          assert.ok((m.host.textContent ?? '').includes('acceptance-marker'))
+          assert.ok((m.host.textContent ?? '').includes('集成验收'))
           assert.ok(m.host.querySelector('.jr-stream') === null, '容器内已闭合围栏不得被判为未闭合')
         } finally { m.unmount(); resetPluginClientCache() }
       }

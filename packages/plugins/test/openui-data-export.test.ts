@@ -1,16 +1,16 @@
 /**
- * @json-render 格式化与导出测试（data-format / data-export）：数值/金额/百分比/日期/字节/耗时、
+ * @openui 格式化与导出测试（data-format / data-export）：数值/金额/百分比/日期/字节/耗时、
  * CSV 公式防护、Markdown/JSON 序列化、安全文件名与资源上限。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
   formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber,
-} from '../src/json-render/client/data-format.js'
+} from '../src/openui/client/data-format.js'
 import {
   CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, csvQuote, escapeCsvFormula, extensionFor,
   flattenExportData, isExportFormat, mimeTypeFor, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown, type ExportColumn,
-} from '../src/json-render/client/data-export.js'
+} from '../src/openui/client/data-export.js'
 
 test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
   assert.equal(isSpecValueFormat('currency'), true)

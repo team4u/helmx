@@ -104,7 +104,7 @@ function enforce(path: string, size: Bound) {
   if (size.chars > OPENUI_LIMITS.maxExpandedChars) throw new Rejection(path, 'string_limit', 'Expanded text exceeds the character budget')
 }
 
-function inspect(definitions: Map<string, ASTNode>, library: Library) {
+function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:boolean) {
   const memo = new Map<string, Bound>()
   const active = new Set<string>()
   const referenced = new Set<string>()
@@ -142,7 +142,7 @@ function inspect(definitions: Map<string, ASTNode>, library: Library) {
         const local = scope.get(node.n)
         if (local) return local
         if (!definitions.has(node.n)) {
-          if (node.k === 'Ref') throw new Rejection(path, 'unresolved', `Unknown reference ${node.n}`)
+          if (node.k === 'Ref' && !streaming) throw new Rejection(path, 'unresolved', `Unknown reference ${node.n}`)
           // lang-core auto-declares state variables, including $value.
           size.literal = false
           break
@@ -250,7 +250,7 @@ export function preflight(code: string, library: Library, streaming = false) {
       if (!streaming) throw new Rejection('/', 'no-root', 'Expected an OpenUI program')
       return result
     }
-    const { nodes, depth, components, calls } = inspect(definitions, library)
+    const { nodes, depth, components, calls } = inspect(definitions, library, streaming)
     Object.assign(result, { nodes, depth, components })
     // createParser can evaluate state defaults. Only call it after checking the
     // entire graph, including unreachable statements and both ternary branches.
@@ -277,8 +277,8 @@ export function preflight(code: string, library: Library, streaming = false) {
     for (const { code, message, path, statementId, severity } of meta.errors) {
       issues.push({ path: `/${statementId ?? 'root'}${path}`, code, message, severity: severity ?? 'error' })
     }
-    if (meta.incomplete || meta.unresolved.length) throw new Rejection('/', 'unresolved', 'Incomplete or unresolved program')
-    if (!issues.some(i => i.severity === 'error')) result.program = program
+    if (meta.incomplete || (!streaming && meta.unresolved.length)) throw new Rejection('/', 'unresolved', 'Incomplete or unresolved program')
+    if (!issues.some(i => i.severity === 'error') && (!streaming || definitions.has('root'))) result.program = program
     else if (streaming && !definitions.has('root')) {
       for (const issue of issues) if (issue.code === 'no-root') issue.severity = 'warning'
     }

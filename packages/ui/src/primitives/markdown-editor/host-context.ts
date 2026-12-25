@@ -1,7 +1,7 @@
 /**
  * Host-only bridge context allowing `@helmx/web` (or test harnesses) to inject
  * embedded preview renderers for plugin-handled fenced code blocks (such as
- * `mermaid` or `ui` / `json-render`) inside `<MarkdownEditor />` with zero
+ * `mermaid` or `ui` / `openui`) inside `<MarkdownEditor />` with zero
  * plugin dependencies inside `@helmx/ui`.
  *
  * Kept in a pure `.ts` module so `MarkdownEditorHostProvider.tsx` stays Fast Refresh compliant.

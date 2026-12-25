@@ -45,3 +45,6 @@ export const isExportFormat = (v: unknown): v is ExportFormat => typeof v === 's
 export const extensionFor = (format: ExportFormat): string => (format === 'csv' ? '.csv' : format === 'markdown' ? '.md' : '.json')
 export const mimeTypeFor = (format: ExportFormat): string =>
   format === 'csv' ? 'text/csv;charset=utf-8' : format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
+
+// A private marker keeps event values out of ordinary strings and model-authored data.
+export const EVENT = Symbol('card-event')

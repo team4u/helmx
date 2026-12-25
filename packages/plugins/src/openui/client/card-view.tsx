@@ -40,7 +40,7 @@ export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
       <span role="alert">{issues[0]?.message ?? jrTr(locale, 'Missing root', '缺少根组件')}</span>
     </Callout>
   }
-  return <ActiveCard key={`${props.conversationId}:${streaming ? 'preview' : code}`} {...props} program={ready} />
+  return <ActiveCard key={`${props.conversationId}:${code}`} {...props} program={ready} />
 }
 
 function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrome, onStateChange, onRefreshStateChange, refreshHandleRef }: OpenUiCardViewProps & {program:ReadyProgram}) {
@@ -81,7 +81,7 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
   }, [program, store, snapshot, streaming])
   blocked.current = readOnly || !frame.root
   // Only deliberate control edits may become pinned parameters. Result slots, @Set, forms and secrets never report state.
-  const edits = useRef<StateMap>({})
+  const edits = useRef<StateMap>(Object.fromEntries([...program.bindKeys].map(key => [key,store.get(`$${key}`)])))
   const change = (key:string, value:unknown):boolean => {
     if (blocked.current || !active.current) return false
     try {

@@ -31,8 +31,8 @@ const cardEl = (plugin: PluginSummary, extra: Partial<{ selected: boolean; toggl
 const renderCard = (plugin: PluginSummary, extra?: Parameters<typeof cardEl>[1]) => renderToString(cardEl(plugin, extra))
 
 test('PluginCard SSR：描述回退、能力徽章布局、选中/停用正交类、无图标容器与 0 Emoji', () => {
-  const customHtml = renderCard(makePlugin({ id: 'builtin:json-render', name: 'JSON 卡片渲染', description: '聊天 ```ui 代码块渲染：把模型输出的安全 JSON Spec 渲染为交互卡片。', tools: [], actions: [], hooks: [] }))
-  assert.match(customHtml, /JSON Spec 渲染为交互卡片/)
+  const customHtml = renderCard(makePlugin({ id: 'builtin:openui', name: '交互卡片', description: '聊天 ```ui 代码块渲染：把模型输出的 OpenUI Lang 渲染为交互卡片。', tools: [], actions: [], hooks: [] }))
+  assert.match(customHtml, /OpenUI Lang 渲染为交互卡片/)
   assert.doesNotMatch(customHtml, /系统扩展Plugin component/)
 
   const fallbackHtml = renderCard(makePlugin({ id: 'builtin:mentions', name: '角色点名', description: undefined, tools: [], actions: ['list_mentionable'], hooks: ['before_turn'] }))

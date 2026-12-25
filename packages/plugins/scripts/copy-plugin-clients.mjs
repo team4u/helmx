@@ -257,7 +257,7 @@ export function computePluginClientFingerprint({
 
   hashDirectoryInto(hash, `src/${pluginDirName}/client`, join(srcPlugins, pluginDirName, 'client'));
   // Plugin-level shared contracts (`src/<plugin>/<file>.ts` direct children imported by client modules via
-  // the shared-contract containment rule, e.g. json-render/{data,spec}-contract.ts) live outside `client/`,
+  // the shared-contract containment rule, e.g. openui/{data,spec}-contract.ts) live outside `client/`,
   // so they must join the per-plugin fingerprint or a contract-only edit would reuse a stale dist-client bundle.
   for (const name of readdirSync(join(srcPlugins, pluginDirName)).sort(compareAscii)) {
     if (!name.endsWith('.ts') || !isRegularFile(join(srcPlugins, pluginDirName, name))) continue;

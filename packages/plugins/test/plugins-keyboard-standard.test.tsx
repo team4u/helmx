@@ -51,8 +51,8 @@ const { TierDetailDialog } = await import('../src/tiers/client/TierDetailDialog.
 const { PortForwardRuleDialog } = await import('../src/port-forward/client/form.tsx')
 const { WorkflowPresetDialog } = await import('../src/workflow/client/WorkflowPresetDialog.tsx')
 const { MermaidPreviewModal } = await import('../src/mermaid/client/MermaidPreviewModal.tsx')
-const { TextInputImpl } = await import('../src/json-render/client/primitives-interactive.tsx')
-const { SchemaFormImpl } = await import('../src/json-render/client/primitive-schema-form.tsx')
+const { TextInputImpl } = await import('../src/openui/client/primitives-interactive.tsx')
+const { SchemaFormImpl } = await import('../src/openui/client/primitive-schema-form.tsx')
 const { PlanMenuItem } = await import('../src/plan/client/PlanMenuItem.tsx')
 const { PlanWorkbenchPanel } = await import('../src/plan/client/PlanWorkbenchPanel.tsx')
 const { ProfileMemorySection } = await import('../src/memory/client/index.tsx')
@@ -480,7 +480,7 @@ describe('builtin:notes keyboard standard', () => {
 })
 
 describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
-  test('ChangesInspectorStage, ACP/Tiers/PortForward/Workflow drawers, Mermaid, json-render, Plan, and Memory keyboard contracts', async () => {
+  test('ChangesInspectorStage, ACP/Tiers/PortForward/Workflow drawers, Mermaid, openui, Plan, and Memory keyboard contracts', async () => {
     // 1. ChangesInspectorStage
     let backCalls = 0
     const files = [
@@ -617,7 +617,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     assert.ok(document.body.textContent?.includes('120%'))
     mermaidMount.unmount()
 
-    // 4. json-render TextInputImpl & SchemaFormImpl
+    // 4. openui TextInputImpl & SchemaFormImpl
     const jrActions: Array<Record<string, unknown>> = []
     const jrCtx = { scope: {}, locale: 'en' as const, runAction: (_a: unknown, s: Record<string, unknown>) => jrActions.push(s), isPending: () => false, isSucceeded: () => false, renderChildren: () => null }
     const jrMount = mountWithHarness(
@@ -628,7 +628,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
           ctx={jrCtx}
         />
       </>,
-      { pluginId: 'builtin:json-render' },
+      { pluginId: 'builtin:openui' },
     )
     const txtIn = jrMount.host.querySelector<HTMLInputElement>('input')!
     setInput(txtIn, 'hello')

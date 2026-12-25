@@ -10,20 +10,21 @@ import {
   syncSharedPluginClientGlobals,
 } from './plugin-client-runtime.js'
 
-export const jsonRenderClientRoot = fileURLToPath(new URL('../../src/json-render/client/', import.meta.url))
+export const openUiClientRoot = fileURLToPath(new URL('../../src/openui/client/', import.meta.url))
 const cacheRoot = fileURLToPath(new URL('../../../../node_modules/.cache/helmx-test-plugin-clients/', import.meta.url))
 
-export async function setupJsonRenderClient() {
+export async function setupOpenUiClient() {
   ensureHappyDom()
   const deps = await loadSharedPluginClientDeps()
   syncSharedPluginClientGlobals(deps)
 
   await mkdir(cacheRoot, { recursive: true })
-  const cacheDir = await mkdtemp(join(cacheRoot, 'json-render-'))
+  const cacheDir = await mkdtemp(join(cacheRoot, 'openui-'))
   afterAll(() => cleanupDir(cacheDir))
 
   const loadBundle = <T>(entry: string): Promise<T> =>
-    compileAndImportPluginClient<T>(deps, 'builtin:json-render', jsonRenderClientRoot, entry, cacheDir, {
+    compileAndImportPluginClient<T>(deps, 'builtin:openui', openUiClientRoot, entry, cacheDir, {
+      npmRoots: [{packageRoot: fileURLToPath(new URL('../../',import.meta.url)), specifiers:['@openuidev/lang-core','@openuidev/lang-core/runtime','zod/v4']}],
       fileName: `${basename(entry)}.mjs`,
     })
 

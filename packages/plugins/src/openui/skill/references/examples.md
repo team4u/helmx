@@ -24,8 +24,8 @@ detail = Table(rows, [{key:"day",label:"日期"},{key:"seconds",label:"耗时",f
 
 ```ui
 root = Card([summary], "节点", @Refresh("core:nodes:list", {}, "snapshot"))
-$snapshot = {nodes:[]}
-summary = Table($snapshot.nodes, [{key:"id",label:"节点"}], {empty:"点击刷新获取节点"})
+$snapshot = []
+summary = Table($snapshot, [{key:"id",label:"节点"}], {empty:"点击刷新获取节点"})
 ```
 
 ## Submit a validated draft to the conversation

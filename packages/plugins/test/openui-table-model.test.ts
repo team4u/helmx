@@ -1,5 +1,5 @@
 /**
- * builtin:json-render Table 纯模型测试（table-model.ts）：
+ * builtin:openui Table 纯模型测试（table-model.ts）：
  * 列/行归一化与上限显式提示、稳定 rowKey、排序（数值/日期/文本）、搜索与列筛选、外部联动 filter、
  * 分页、汇总行、CSV/JSON/Markdown 导出（公式注入防护）、格式化与 Badge 语义、选择集增删与刷新清理。
  */
@@ -30,7 +30,7 @@ import {
   toDateMs,
   toNumber,
   type ColumnSpec,
-} from '../src/json-render/client/table-model.js'
+} from '../src/openui/client/table-model.js'
 
 const rows = [
   { id: 'a', name: 'node-a', status: 'online', cost: 1200, diskGb: 128, startedAt: '2026-12-01T08:00:00Z', pct: 0.42, ms: 1530 },

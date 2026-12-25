@@ -9,11 +9,11 @@ import {
   Badge, BatchBar, Button, Callout, Checkbox, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard, isImeComposingEvent,
   type BadgeTone,
 } from '@helmx/ui'
-import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
+import type { EvalScope } from './primitive-context.ts'
 import { JR_COPY, jrCopy, jrTr } from './copy.ts'
 import { ActionConfirmation, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import { resolveActionDescriptor } from './prop-resolver.ts'
-import { normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
+import type { ActionPlan } from '@openuidev/lang-core'
 import { asPlainObject, bool, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
 import { formatSpecValue } from './data-format.ts'
 import {
@@ -28,7 +28,7 @@ import './table.css'
 
 type Row = Record<string, unknown>
 
-const LOCAL_DIRECTIVE_TYPES = new Set(['state:set', 'state:reset'])
+const LOCAL_DIRECTIVE_TYPES = new Set(['set', 'reset'])
 
 export const TABLE_COPY = {
   searchPlaceholder: { en: 'Search…', 'zh-CN': '搜索…' },
@@ -74,7 +74,7 @@ export const TABLE_COPY = {
   duplicateRowKey: { en: 'rowKey values are not unique; selection, expansion and action feedback are reset when data changes', 'zh-CN': 'rowKey 不唯一，数据变化时将重置选中、展开与动作反馈' },
   unstableRowKey: { en: 'no stable rowKey (id/key) found; selection, expansion and action feedback are reset when data changes', 'zh-CN': '未找到稳定行键（id/key），数据变化时将重置选中、展开与动作反馈' },
   noRowsAfterFilter: { en: 'No rows match the current filters', 'zh-CN': '没有符合当前筛选的行' },
-  localOnlyDirective: { en: 'Table filter/selection callbacks only support local state:set / state:reset directives', 'zh-CN': '表格筛选/选中回调仅支持本地 state:set / state:reset 指令' },
+  localOnlyDirective: { en: 'Table filter/selection callbacks only support local @Set / @Reset directives', 'zh-CN': '表格筛选/选中回调仅支持本地 @Set / @Reset 指令' },
   details: { en: 'Details', 'zh-CN': '详情' },
 } as const
 
@@ -232,21 +232,10 @@ function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; loca
   return column.mono ? <span className="mono">{text}</span> : <>{text}</>
 }
 
-/** Pre-evaluate a display-only subtree against the row scope so `{$row.x}` bindings resolve even though `renderChildren` uses the card scope. */
-/** Props that dispatch actions; expanded-row subtrees are display-only, so these are stripped (controls render disabled). */
-const ACTION_LIKE_PROPS = new Set(['action', 'actions', 'rowActions', 'onSelect', 'onClick', 'onChange', 'submitAction'])
-
-/** Pre-evaluate a display-only subtree against the row scope (`{$row.x}` resolves although `renderChildren` uses the card scope) and drop action props. */
-function evalDisplayTree(node: NormalizedSpecNode, scope: EvalScope): NormalizedSpecNode {
-  const props: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(node.props)) if (!ACTION_LIKE_PROPS.has(k)) props[k] = evaluateSpecValue(v, scope)
-  return { component: node.component, props, children: node.children.map((child) => evalDisplayTree(child, scope)) }
-}
-
 /** Expanded row content: display-only spec children rendered with `$row` scope, else the declared/remaining row fields as a KvGrid. */
-function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNode: NormalizedSpecNode | null; detailFields: Array<{ key: string; label: string }>; ctx: SpecRenderContext }): ReactNode {
+function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNode: unknown; detailFields: Array<{ key: string; label: string }>; ctx: SpecRenderContext }): ReactNode {
   if (expandNode) {
-    return <div className="jr-row-details-body">{ctx.renderChildren([expandNode])}</div>
+    return <div className="jr-row-details-body">{ctx.renderChildren(expandNode, { $row: row })}</div>
   }
   const items = detailFields.map(({ key, label }) => {
     const v = readRowPath(row, key)
@@ -266,7 +255,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const readOnly = ctx.readOnly === true
   const copyCtx = useMemo<SpecRenderContext>(() => ({ ...ctx, locale }), [ctx, locale])
 
-  // ---- props (evaluated so bindings like {$data.items} work) ----
+  // Data props have already been evaluated by OpenUI.
   const rawRows = resolved['rows']
   const rowKeyProp = str(resolved['rowKey'])
   const { rows, total, notices: rowNotices } = useMemo(() => parseRows(rawRows, locale), [rawRows, locale])
@@ -281,7 +270,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const paginationRaw = resolved['pagination']
   const pagination = useMemo(() => parsePagination(paginationRaw), [paginationRaw])
   const rawSummary = resolved['summary']
-  // Action descriptors keep their raw JSON: their `{$selection.*}` / `{$row.*}` templates only resolve at dispatch time.
+  // Row and batch gestures resolve @Event only after the user chooses a target.
   const rawBatchActions = node.props['batchActions']
   const batchActions = (Array.isArray(rawBatchActions) ? rawBatchActions.map(asPlainObject).filter((a): a is Record<string, unknown> => a !== null) : []).slice(0, MAX_BATCH_ACTIONS)
   const expandableProp = node.props['expandable']
@@ -305,22 +294,21 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const initialFilters = useMemo(() => parseFilters(filtersRaw, columns), [filtersRaw, columns])
 
   // ---- expansion spec: `expandable: true | { fields?: [{key,label?}] } | { children?: display nodes[] }`
-  // (final contract: both forms distinct; `children` is display-only, action props stripped before render;
+  // (final contract: both forms distinct; `children` is display-only, action props rejected before render;
   // bare `true` shows the row's non-column fields).
   const expandSpec = useMemo(() => {
-    if (!expandable) return { fields: [] as Array<{ key: string; label: string }>, node: null as NormalizedSpecNode | null }
+    if (!expandable) return { fields: [] as Array<{ key: string; label: string }>, node: null as unknown }
     const expandObj = asPlainObject(expandableProp)
     const fieldsRaw = Array.isArray(expandableProp) ? expandableProp : expandObj?.['fields']
     if (Array.isArray(fieldsRaw)) {
       const fields = fieldsRaw.map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
         .slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
-      return { fields, node: null as NormalizedSpecNode | null }
+      return { fields, node: null as unknown }
     }
     if (expandObj && Array.isArray(expandObj['children']) && expandObj['children'].length > 0) {
-      const normalized = normalizeSpec({ component: 'Stack', gap: 'xs', children: expandObj['children'] }, locale)
-      return { fields: [] as Array<{ key: string; label: string }>, node: normalized.degraded ? null : normalized.root }
+      return { fields: [] as Array<{ key: string; label: string }>, node: expandObj['children'] }
     }
-    return { fields: [] as Array<{ key: string; label: string }>, node: null as NormalizedSpecNode | null }
+    return { fields: [] as Array<{ key: string; label: string }>, node: null as unknown }
   }, [expandable, expandableProp, locale])
 
   // ---- row keys ----
@@ -388,9 +376,9 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
 
   // ---- dispatch helpers (user interaction only) ----
   const dispatchLocal = useCallback((rawAction: unknown, extra: Record<string, unknown>, pendingKey: string) => {
-    const directive = asPlainObject(rawAction)
+    const directive = (rawAction as ActionPlan | null)?.steps?.[0]
     if (!directive || !LOCAL_DIRECTIVE_TYPES.has(str(directive['type']))) {
-      ctx.notify?.(jrTr(locale, 'Table filter/selection callbacks only support local state:set / state:reset directives', '表格筛选/选中回调仅支持本地 state:set / state:reset 指令'), 'warning')
+      ctx.notify?.(jrTr(locale, 'Table filter/selection callbacks only support local @Set / @Reset directives', '表格筛选/选中回调仅支持本地 @Set / @Reset 指令'), 'warning')
       return
     }
     void ctx.runAction(rawAction, { ...ctx.scope, ...extra }, pendingKey)
@@ -650,7 +638,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                   ? expandSpec.fields
                   : Object.keys(row).filter((k) => !columns.some((c) => c.key === k)).slice(0, MAX_EXPAND_FIELDS).map((k) => ({ key: k, label: k }))
                 const rowCtx: SpecRenderContext = ctx
-                const expandNodeForRow = expandSpec.node ? evalDisplayTree(expandSpec.node, rowScope) : null
+                const expandNodeForRow = expandSpec.node
                 return (
                   <RowGroup key={key}>
                     <tr className={isExpanded ? 'jr-row jr-row-expanded' : selected.has(key) ? 'jr-row jr-row-selected' : 'jr-row'} data-row-key={key}>

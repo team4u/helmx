@@ -1315,12 +1315,12 @@
     "builtin:changes",
     "builtin:collaboration",
     "builtin:context-receipt",
-    "builtin:json-render",
     "builtin:magpie",
     "builtin:memory",
     "builtin:mentions",
     "builtin:mermaid",
     "builtin:notes",
+    "builtin:openui",
     "builtin:plan",
     "builtin:port-forward",
     "builtin:projects",
@@ -1332,6 +1332,7 @@
     "builtin:title",
     "builtin:token-speed",
     "builtin:triggers",
+    "builtin:visual",
     "builtin:workflow",
     "builtin:worktree"
   ],
@@ -1578,15 +1579,6 @@
       "inputFields": [
         "conversationId",
         "limit"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:json-render:validate_spec",
-      "visibility": "public",
-      "inputFields": [
-        "checkActions",
-        "spec",
-        "specJson"
       ]
     },
     {
@@ -1977,6 +1969,14 @@
       "qualifiedId": "builtin:notes:vaults",
       "visibility": "public",
       "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:openui:validate_spec",
+      "visibility": "public",
+      "inputFields": [
+        "checkActions",
+        "code"
+      ]
     },
     {
       "qualifiedId": "builtin:plan:get",
@@ -3805,8 +3805,6 @@
     "builtin:collaboration:tool.view:dispatch",
     "builtin:collaboration:tool.view:report",
     "builtin:context-receipt:plugin.slot:context-receipt-pill",
-    "builtin:json-render:markdown.codeBlock:json-cards",
-    "builtin:json-render:workbench.panel:pinned-cards",
     "builtin:magpie:commandPalette:magpie-refresh",
     "builtin:magpie:plugin.slot:magpie-composer-quota",
     "builtin:magpie:plugin.slot:magpie-provider-detail",
@@ -3835,6 +3833,8 @@
     "builtin:notes:screen:library",
     "builtin:notes:sidebar.item:notes-assistant",
     "builtin:notes:sidebar.item:notes-library",
+    "builtin:openui:markdown.codeBlock:interactive-cards",
+    "builtin:openui:workbench.panel:pinned-cards",
     "builtin:plan:commandPalette:handoff",
     "builtin:plan:commandPalette:toggle-plan",
     "builtin:plan:plugin.slot:plan-active-tray",
@@ -3883,6 +3883,8 @@
     "builtin:triggers:plugin.slot:profile-triggers-section",
     "builtin:triggers:screen:manager",
     "builtin:triggers:sidebar.item:triggers-manager",
+    "builtin:visual:markdown.codeBlock:visual",
+    "builtin:visual:workbench.panel:visual-cards",
     "builtin:workflow:commandPalette:view-definitions",
     "builtin:workflow:commandPalette:view-runs",
     "builtin:workflow:composer.completer:workflow-picker",

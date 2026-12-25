@@ -60,7 +60,7 @@ test('preflight holds incomplete tails and forward references, then recovers wit
     assert.ok(preflight(code, library).issues.some(i => i.severity === 'error'))
   }
   const partial = 'root = Stack([item])\nitem = Text("he'
-  assert.equal(accept(partial, true).program, '')
+  assert.equal(accept(partial, true).program, 'root = Stack([item])')
   assert.equal(accept(`${partial}llo")`, true).nodes, 2)
   assert.equal(accept('root = Stack([\n Text(\'hi\'), // "(\n]) # [').nodes, 2)
   assert.ok(preflight('root = Missing()', library, true).issues.some(i => i.severity === 'error'))
