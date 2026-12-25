@@ -1,0 +1,14 @@
+export const NOTES_SCOPE_CAPABILITY_ID = 'helmx.notes-scope'
+
+export interface NotesScope {
+  vault: string
+  /** Vault-relative directory, or the empty string for the entire vault. */
+  folder: string
+  nodeId: string
+  vaultPath: string
+}
+
+export interface NotesScopeReader {
+  check(scope: NotesScope, signal?: AbortSignal): Promise<void>
+  read(scope: NotesScope, options: { query?: string; path?: string; signal?: AbortSignal }): Promise<string>
+}

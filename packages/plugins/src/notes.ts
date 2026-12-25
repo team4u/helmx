@@ -40,6 +40,8 @@ import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
+import { createNotesScopeReader } from './notes/scope.js'
+import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from './notes/scope-contract.js'
 import { registerVaultWatches } from './notes/vault-watch.js'
 import { bootstrapNotesProfile, createVaultRegistry, type ResolvedVaultTarget } from './notes/vault-registry.js'
 
@@ -825,6 +827,8 @@ export function createNotesPlugin(): PluginDefinition {
           })
         },
       })
+
+      ctx.provide<NotesScopeReader>(NOTES_SCOPE_CAPABILITY_ID, createNotesScopeReader(registry, indexSync, ctx.host))
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
         meta: { label: { en: 'Notes Library', 'zh-CN': '笔记库' }, icon: 'book-open' },
