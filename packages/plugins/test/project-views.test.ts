@@ -7,7 +7,9 @@ import {
 import { COLLABORATION_CAPABILITY_ID, type Collaboration } from '../src/collaboration/contracts.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../src/notes/scope-contract.js'
-import { collectTrees, hasProjectExecutions, registerProjectQueries } from '../src/projects/activity.js'
+import { collectTrees } from '../src/collaboration/query-scope.js'
+import { hasExecutions } from '../src/collaboration/activity.js'
+import { registerProjectQueries } from '../src/projects/activity.js'
 import { registerProjectContext } from '../src/projects/context.js'
 import { PROJECTS_PLUGIN_ID, type Project, type ProjectActivity } from '../src/projects/contracts.js'
 import { makeConversationSummary, makeProfile, openPluginHostHarness } from './helpers/plugin-test-env.js'
@@ -75,7 +77,7 @@ test('项目活动按执行血缘去重、真实审批优先、未安装的执�
   assert.deepEqual(first.items.map((i) => [i.bucket, i.targetConversationId]), [['attention', 5], ['running', 2]])
   assert.deepEqual(first.unavailable, ['builtin:swarm'])
   assert.equal(first.items[1]?.executions[0]?.id, 'r')
-  const busy = (id: number) => hasProjectExecutions(f.projects, collectTrees(f.projects, [id]).ids)
+  const busy = (id: number) => hasExecutions(f.projects, collectTrees(f.projects, [id]).ids)
   assert.ok(busy(2))
   f.conversations.get(5)!.pendingAskCount = 0
   assert.ok(!busy(1))

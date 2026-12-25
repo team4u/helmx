@@ -1,8 +1,7 @@
 /** Projects owns membership. Other plugins observe the active provider instead of copying it. */
-import type { ConversationReport, Tracking } from '../collaboration/contracts.js'
+import type { ConversationActivityItem } from '../collaboration/activity.js'
 import { NOTES_VAULT_ID_RE } from '../notes/navigation.js'
-import type { ConversationExecution } from '../contracts-types.js'
-import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema, type ConversationSummary } from '@helmx/protocol'
+import { CONVERSATION_DTO_SCHEMAS, s, type ContextReference, type Infer, type Schema } from '@helmx/protocol'
 
 export const PROJECTS_PLUGIN_ID = 'builtin:projects' as const
 export const PROJECTS_SCREEN_ID = 'projects' as const
@@ -53,15 +52,7 @@ export interface ProjectContextCapability {
   get(projectId: string): Project | undefined
   list(): Project[]
 }
-export interface ProjectActivityItem {
-  conversation: ConversationSummary
-  membership: ProjectMembership
-  bucket: 'attention' | 'running' | 'tracking' | 'recent' | 'resolved'
-  targetConversationId: number
-  tracking?: Tracking
-  report?: ConversationReport
-  executions: ConversationExecution[]
-}
+export type ProjectActivityItem = ConversationActivityItem & { membership: ProjectMembership }
 export interface ProjectActivity {
   items: ProjectActivityItem[]
   unavailable: string[]

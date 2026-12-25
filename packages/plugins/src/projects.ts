@@ -1,6 +1,7 @@
 import { COMPOSER_MENU_SLOT, COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { hasProjectExecutions, registerProjectQueries } from './projects/activity.js'
+import { hasExecutions } from './collaboration/activity.js'
+import { registerProjectQueries } from './projects/activity.js'
 import { registerProjectArtifacts } from './projects/artifacts.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
@@ -28,7 +29,7 @@ export function createProjectsPlugin(): PluginDefinition {
         },
       })
       const store = createProjectStore(ctx, {
-        busy: ids => hasProjectExecutions(ctx, ids),
+        busy: ids => hasExecutions(ctx, ids),
       })
       registerProjectQueries(ctx, store)
       registerProjectArtifacts(ctx, store)

@@ -53,7 +53,7 @@ test('activity aggregates execution descendants once, excludes forks and orders 
       } },
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          pending: () => false, instruction: () => undefined,
+          pending: () => false, pendingMain: () => false, instruction: () => undefined,
           tracking: id => id === 1 || id === 6 ? 'resolved' : id === 5 ? undefined : 'open',
           latest: id => id === 2 || id === 3 ? { kind: 'blocked', summary: 'SECRET', createdAt: 1 } : undefined,
         })
@@ -91,7 +91,7 @@ test('projects request only their own reports and keep serving activity after co
     plugins: [
       { id: pluginId, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
-          pending: () => false, instruction: () => undefined, tracking: () => 'open',
+          pending: () => false, pendingMain: () => false, instruction: () => undefined, tracking: () => 'open',
           latest: (_, scope) => scope?.pluginId === PROJECTS_PLUGIN_ID && scope.id === project.id
             ? { kind: 'blocked', summary: 'alpha', createdAt: 1 } : { kind: 'result', summary: 'other', createdAt: 2 },
         })

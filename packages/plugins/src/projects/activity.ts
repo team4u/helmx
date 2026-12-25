@@ -8,9 +8,6 @@ import { compactOneLine, rankSearchCandidates } from '../search-utils.js'
 import { membershipSchema, projectIdSchema, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID, type ProjectActivity } from './contracts.js'
 import type { ProjectStore } from './ports.js'
 
-export { hasExecutions as hasProjectExecutions } from '../collaboration/activity.js'
-export { collectTrees }
-
 type ActivityStore = Pick<ProjectStore, 'members' | 'require' | 'membership' | 'resolve' | 'list'>
 
 const activityInput = s.extend(activityOptions, { projectId: projectIdSchema })
@@ -35,7 +32,7 @@ export function registerProjectQueries(ctx: HelmxPluginContext, store: ActivityS
         const { projectId } = input
         return readActivity(ctx, projectRoots(store, projectId), input, conversationId => {
           const membership = store.membership(conversationId)
-          if (membership?.projectId === projectId) return { membership: { projectId, joinedAt: membership.joinedAt } }
+          if (membership?.projectId === projectId) return { membership }
         }, { pluginId: ctx.pluginId, id: projectId })
       },
     })

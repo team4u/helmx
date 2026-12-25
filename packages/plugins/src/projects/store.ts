@@ -10,7 +10,7 @@ import {
 } from './contracts.js'
 import type { ProjectStore } from './ports.js'
 import { COLLABORATION_SCOPE_CAPABILITY_ID, collaboration, type CollaborationScope, type ScopeProvider } from '../collaboration/contracts.js'
-import { collectTrees } from './activity.js'
+import { collectTrees } from '../collaboration/query-scope.js'
 import { projectAction, withProjectWrite } from './write.js'
 import { validateProject } from './store-fields.js'
 
