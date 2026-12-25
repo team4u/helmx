@@ -337,6 +337,11 @@ export function deriveConversationTitle(text: string): string {
   )
 }
 
+// Prefer an actionable request over a newer blocked status without a question.
+function compareWaiting(a: ConversationSummary, b: ConversationSummary) {
+  return Number(a.pendingAskCount > 0) - Number(b.pendingAskCount > 0) || a.updatedAt - b.updatedAt || a.id - b.id
+}
+
 /** One human-facing row for a conversation and its execution descendants. */
 export function summarizeConversationActivity(
   root: ConversationSummary, members: readonly ConversationSummary[], hasBackground: (id: number) => boolean,
@@ -345,8 +350,9 @@ export function summarizeConversationActivity(
   let hasMachineActive = false, hasError = false, activeDescendantCount = 0
   for (const member of members) {
     if (member.status === 'error') hasError = true
-    if ((member.status === 'blocked' || member.pendingAskCount > 0) && (!waiting || member.updatedAt > waiting.updatedAt ||
-        (member.updatedAt === waiting.updatedAt && member.id > waiting.id))) waiting = member
+    if (member.pendingAskCount > 0 || member.status === 'blocked') {
+      if (!waiting || compareWaiting(member, waiting) > 0) waiting = member
+    }
     const running = member.status === 'working' || hasBackground(member.id)
     if (running) hasMachineActive = true
     if (member.id !== root.id && (running || member.status === 'blocked')) activeDescendantCount++

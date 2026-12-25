@@ -11,7 +11,7 @@ import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { deferred, makeAsk, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
@@ -198,6 +198,61 @@ test('project header counts waiting trees once and opens a single mobile sheet w
       await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
       assert.ok(!document.querySelector('.helmx-mobile-sheet') && !host.querySelector('.project-title-trigger'))
       assert.deepEqual(targets, [])
+    })
+  } finally { viewport.restore() }
+})
+
+test('the project sheet shows three live issues and routes to the requesting descendant without loading details', async () => {
+  const viewport = mockMatchMedia(q => q.includes('max-width'), { innerWidth: 375 })
+  try {
+    const { store, targets } = setup()
+    const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
+    const reads: string[] = []
+    stubStoreActions(store, { invokePluginAction: async (_, id) => {
+      reads.push(id)
+      if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
+      if (id === 'artifacts') return { total: 0, items: [] }
+      throw new Error(`Unexpected action ${id}`)
+    } })
+    const question = makeAsk({ conversationId: 5, kind: 'question', title: 'Clarifying Questions',
+      inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Include private notes?' } } } })
+    const approval = makeAsk({ conversationId: 3, id: 'db', title: 'Allow database changes?' })
+    store.updateLive(s => ({ ...s, conversations: [
+      conversations[0]!, makeConversation(2, { title: 'Export', updatedAt: 90 }),
+      makeConversation(3, { title: 'Migration', updatedAt: 80, pendingAskCount: 1 }),
+      makeConversation(4, { title: 'Outside', updatedAt: 999, status: 'error' }),
+      makeConversation(5, { parentConversationId: 2, pendingAskCount: 1, updatedAt: 40 }),
+      makeConversation(6, { parentConversationId: 2, status: 'blocked', updatedAt: 50 }),
+      makeConversation(7, { title: 'Tests', updatedAt: 70, ownedBy: 'helmx' }),
+      makeConversation(8, { parentConversationId: 7, status: 'error', lastError: 'Device unavailable' }),
+      makeConversation(9, { title: 'Older', updatedAt: 60, status: 'error' }),
+      makeConversation(10, { title: 'Archived', updatedAt: 999, status: 'blocked', tags: ['helmx:archived'] }),
+    ], pendingAsks: [question, approval], pluginDocs: { [`${pluginId}/directory`]: {
+      ...directory, byConversation: { ...directory.byConversation, 7: 'alpha', 9: 'alpha', 10: 'alpha' },
+    } } }))
+    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+      const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+      const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+      const list = () => mustQuery<HTMLElement>(sheet(), '[aria-label="Needs your attention"]')
+      const rows = () => [...list().querySelectorAll<HTMLElement>('[data-conversation-id]')].map(el => el.dataset.conversationId)
+      assert.deepEqual(reads, [])
+      await actClick(overview)
+      assert.ok(buttonByText(sheet(), 'Needs attention 4'))
+      assert.deepEqual(rows(), ['2', '3', '7'])
+      assert.match(list().textContent!, /Include private notes\?.*Answer.*Allow database changes\?.*Review approval.*Device unavailable/)
+      assert.deepEqual(reads.sort(), ['artifacts', 'current'])
+      await actClick(buttonByText(list(), 'Answer'))
+      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+      assert.deepEqual(targets.at(-1), ['conversation:5', undefined])
+      await actClick(overview)
+      await act(async () => store.updateLive(s => ({ ...s, pendingAsks: [approval], conversations: s.conversations.filter(c => c.parentConversationId !== 2) })))
+      assert.deepEqual(rows(), ['3', '7', '9'])
+      assert.doesNotMatch(list().textContent!, /Include private notes/)
+      await actClick(buttonByText(list(), /Device unavailable/))
+      assert.deepEqual(targets.at(-1), ['conversation:8', undefined])
+      await actClick(overview)
+      await actClick(buttonByText(list(), 'Review approval'))
+      assert.deepEqual(targets.at(-1), ['conversation:3', undefined])
     })
   } finally { viewport.restore() }
 })
@@ -490,6 +545,8 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
     const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
     stubStoreActions(store, { invokePluginAction: async (_, id) => {
       if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
+      if (id === 'activity') return { items: [{ conversation: conversations[2], bucket: 'attention', targetConversationId: 3,
+        report: { kind: 'blocked', summary: 'The invoice rules need clarification' } }], total: 1, unavailable: [] }
       if (id === 'artifacts') return { total: 0, items: [] }
       throw new Error(`Unexpected action ${id}`)
     } })
@@ -502,6 +559,7 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
       pluginId: collaboration, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', client: { module: 'tracking.tsx', export: 'TrackingBadge' } },
     }], pluginDocs: {
       [`${pluginId}/directory`]: { ...directory, byConversation: { ...directory.byConversation, 8: 'alpha', 9: 'alpha' } },
+      [`${collaboration}/revision`]: { revision: 1 },
       [`${collaboration}/tracking-index`]: { byConversation: { 1: 'open', 2: 'open', 3: 'open' }, attentionScopes: { 1: [null], 2: [scope], 3: [scope] } },
     } }))
     await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
@@ -509,12 +567,18 @@ test('mobile project shortcuts count the same roots as the scoped overview and n
       const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
       assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
       await actClick(overview)
+      assert.match(sheet().textContent!, /The invoice rules need clarification/)
+      assert.doesNotMatch(sheet().textContent!, /Answer|Review approval/)
+      await actClick(buttonByText(sheet(), 'Review'))
+      assert.deepEqual(targets.pop(), ['conversation:3', undefined])
+      await actClick(overview)
       assert.ok(buttonByText(sheet(), 'Running 2'))
       await actClick(buttonByText(sheet(), 'Needs attention 1'))
       assert.ok(!document.querySelector('.helmx-mobile-sheet'))
       await actClick(overview)
       await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== collaboration) })))
       assert.ok(buttonByText(sheet(), 'Needs attention 0'))
+      assert.doesNotMatch(sheet().textContent!, /The invoice rules need clarification/)
       await actClick(buttonByText(sheet(), 'Running 2'))
       assert.ok(!document.querySelector('.helmx-mobile-sheet'))
       const url = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1&bucket='

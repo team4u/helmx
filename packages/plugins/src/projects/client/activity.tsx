@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PluginQueryState, PluginSlot, questionLabel, usePlugins, usePluginDoc, usePluginQuery, useConversation, useConversations, usePluginAction, usePluginLocale, usePluginTranslator, type UseScreenDialogResult } from '@helmx/plugin-client'
+import {
+  GroupActivity, PluginQueryState, PluginSlot, questionLabel, useConversation, useConversations, usePluginAction,
+  usePluginDoc, usePluginDocState, usePluginLocale, usePluginQuery, usePlugins, usePluginTranslator,
+  type GroupAttentionItem, type UseScreenDialogResult,
+} from '@helmx/plugin-client'
 import type { ConversationSearchResponse, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
@@ -183,30 +187,82 @@ function useActivitySummaries(projectId: string, directory: ProjectDirectory | u
   return byId
 }
 
-function AttentionRow({ item, byId, main, multipleProfiles, select }: {
-  item: ProjectActivityItem; byId: Map<number, ConversationSummary>; main: boolean; multipleProfiles: boolean; select: () => void
+function AttentionRow({ root, targetId, main, multipleProfiles, report, execution, jump, select }: {
+  root: ConversationSummary; targetId: number; main: boolean; multipleProfiles?: boolean
+  report?: ProjectActivityItem['report']; execution?: string; jump: (address: string) => void; select?: () => void
 }) {
   const t = useText()
   const translate = usePluginTranslator()
   const locale = usePluginLocale()
-  const jump = useProjectLink()
-  const { conversation: c, targetConversationId } = item
-  const subject = targetConversationId === c.id ? c : byId.get(targetConversationId) ?? c
-  const { pendingAsks } = useConversation(targetConversationId, { includeDetail: false, includeLive: false })
+  const { pendingAsks, summary } = useConversation(targetId, { includeDetail: false, includeLive: false })
+  const subject = targetId === root.id ? root : summary
   const ask = pendingAsks[0]
-  const pending = subject.pendingAskCount > 0
-  const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask || pending ? t('Review approval', '前往审批') : t('Review', '前往处理')
-  const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (subject.status === 'error' && subject.lastError)
-    || (item.report?.kind === 'blocked' && item.report.summary) || (pending && t('Awaiting a response', '等待回复'))
-    || subject.doing || item.executions[0]?.title || item.report?.summary
-  const info = [reason, (multipleProfiles || subject.profileId !== c.profileId) && subject.profileId,
-    subject.nodeId && subject.nodeId !== 'local' && subject.nodeId]
-  return <ListRow data-conversation-id={c.id} leading={main && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
-    title={c.title || `#${c.id}`} description={info.filter(Boolean).join(' · ') || undefined}
-    onSelect={() => jump(target(c.id))}
-    trailing={<Button size="xs" variant="inline" onClick={() => jump(target(targetConversationId))}>{review}</Button>}
-    actions={<IconButton size="xs" icon="info" label={t(`Conversation details #${c.id}`, `会话详情 #${c.id}`)} onClick={select} />}
-    status={<StatusLight status={!ask && !pending && subject.status === 'error' ? 'error' : 'blocked'} label={bucketLabels(t).attention} />} />
+  const pending = !!subject?.pendingAskCount
+  const review = ask?.kind === 'question' ? t('Answer', '前往回答') : ask?.kind === 'approval' ? t('Review approval', '前往审批') : t('Review', '前往处理')
+  const reason = (ask && (questionLabel(ask, locale) ?? translate(ask.title))) || (pending && t('Awaiting a response', '等待回复'))
+    || (subject?.status === 'error' && (subject.lastError || t('Conversation failed', '会话出错')))
+    || (report?.kind === 'blocked' && report.summary) || subject?.doing || execution || report?.summary
+  const info = [reason, (multipleProfiles || subject?.profileId !== root.profileId) && subject?.profileId,
+    subject?.nodeId && subject.nodeId !== 'local' && subject.nodeId].filter(Boolean).join(' · ')
+  const reviewTarget = () => jump(target(targetId))
+  return <ListRow data-conversation-id={root.id} leading={main && <Badge tone="accent">{t('Main', '主会话')}</Badge>}
+    title={root.title || `#${root.id}`} description={select ? info || undefined : info && <span className="project-attention-reason line-clamp-2" title={info}>{info}</span>}
+    onSelect={select ? () => jump(target(root.id)) : reviewTarget}
+    trailing={<Button size="xs" variant="inline" onClick={reviewTarget}>{review}</Button>}
+    actions={select && <IconButton size="xs" icon="info" label={t(`Conversation details #${root.id}`, `会话详情 #${root.id}`)} onClick={select} />}
+    status={<StatusLight status={!ask && !pending && subject?.status === 'error' ? 'error' : 'blocked'} label={bucketLabels(t).attention} />} />
+}
+
+type ProgressProps = { project: Project; jump: (address: string) => void }
+
+function AttentionPreview({ project, jump, rows, items }: ProgressProps & {
+  rows: readonly GroupAttentionItem[]; items?: ProjectActivityItem[]
+}) {
+  const t = useText()
+  return <List density="compact" label={t('Needs your attention', '需要你处理')}>{rows.map(({ root, target }) => {
+    const item = items?.find(i => i.conversation.id === root.id && i.bucket === 'attention' && i.targetConversationId === target.id)
+    return <AttentionRow key={root.id} root={root} targetId={target.id} main={project.mainConversationId === root.id}
+      report={item?.report?.kind === 'blocked' ? item.report : undefined} jump={jump} />
+  })}</List>
+}
+
+// Questions and errors are already in the host snapshot. Only explicit blockers need a scoped report lookup.
+function WithBlockers(props: ProgressProps & { rows: readonly GroupAttentionItem[] }) {
+  const changes = usePluginDocState<{ revision: number }>('revision', 'builtin:collaboration')
+  const revision = `${changes.data?.revision}/${props.rows.map(row => row.root.id).join(',')}`
+  const query = usePluginQuery<ProjectActivity>('activity', { projectId: props.project.id, previewLimit, limit: previewLimit }, {
+    revision, enabled: changes.status === 'ready',
+  })
+  return <>
+    {changes.error && <PluginQueryState query={changes} />}
+    {query.error && <PluginQueryState query={query} />}
+    <AttentionPreview {...props} items={query.data?.items} />
+  </>
+}
+
+export function ProjectProgress({ project, jump, open }: ProgressProps & { open: (address: string) => void }) {
+  const t = useText()
+  const { plugins } = usePlugins()
+  const collaboration = plugins.some(p => p.id === 'builtin:collaboration' && p.enabled)
+  return <GroupActivity groupId={project.id} directoryDoc="directory" attentionLimit={previewLimit}>{counts => {
+    const rows = counts?.attention ?? []
+    const Preview = collaboration && rows.some(({ tracked, target }) => tracked && !target.pendingAskCount && target.status !== 'error')
+      ? WithBlockers : AttentionPreview
+    return <>
+      <Stack direction="horizontal" gap="xs" align="center" wrap>
+        {counts && <>
+          <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(project.id, 'needs_attention'))}>
+            {t('Needs attention', '需处理')} <span className="tabular-nums">{counts.needsAttention}</span>
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(project.id, 'running'))}>
+            {t('Running', '进行中')} <span className="tabular-nums">{counts.running}</span>
+          </Button>
+        </>}
+        <ProjectResults projectId={project.id} jump={jump} />
+      </Stack>
+      {!!rows.length && <Preview project={project} rows={rows} jump={jump} />}
+    </>
+  }}</GroupActivity>
 }
 
 interface ActivityProps {
@@ -256,8 +312,8 @@ function Activity({ project, directory, refresh, revision, selectedId, select, p
     {!!data?.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
     {!!rows.length && <ScreenSection rule title={attention} titleExtra={rows.length === previewLimit &&
       <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>{t('View all', '查看全部')}</Button>}>
-      <List density="compact" label={attention}>{rows.map(item => <AttentionRow key={item.conversation.id} item={item}
-        byId={byId} main={project.mainConversationId === item.conversation.id}
+      <List density="compact" label={attention}>{rows.map(item => <AttentionRow key={item.conversation.id} root={item.conversation}
+        targetId={item.targetConversationId} report={item.report} execution={item.executions[0]?.title} jump={open} main={project.mainConversationId === item.conversation.id}
         multipleProfiles={multipleProfiles} select={() => select(item.conversation.id)} />)}</List>
     </ScreenSection>}
     {lookup && !selected && <>
