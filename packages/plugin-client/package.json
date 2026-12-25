@@ -21,6 +21,7 @@
   "dependencies": {
     "@helmx/protocol": "workspace:*",
     "@helmx/ui": "workspace:*",
+    "fast-sha256": "1.3.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "11.0.0",

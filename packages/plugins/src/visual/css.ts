@@ -1,12 +1,15 @@
 import { generate, parse, walk } from 'css-tree'
-import { check, VisualError, words } from './policy.ts'
+import { check, limits, VisualError, words } from './policy.js'
+import { referenceRules } from './references.js'
 
-export const presentation = words(`fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin
+export const presentation = words(`clip-rule fill-opacity fill-rule stroke-width stroke-linecap stroke-linejoin
   stroke-miterlimit stroke-opacity stroke-dasharray stroke-dashoffset vector-effect paint-order stop-color stop-opacity
   text-anchor dominant-baseline alignment-baseline baseline-shift opacity color font-size font-weight font-style
   font-family letter-spacing word-spacing text-decoration text-transform shape-rendering text-rendering`)
 
-const properties = words(`animation display position inset top bottom left right z-index box-sizing overflow overflow-x overflow-y
+for (const name of referenceRules.keys()) if (name !== 'href') presentation.add(name)
+
+export const properties = words(`animation display position inset top bottom left right z-index box-sizing overflow overflow-x overflow-y
   width height min-width max-width min-height max-height aspect-ratio inline-size block-size max-inline-size min-inline-size
   background background-color background-image background-size background-position background-repeat background-clip
   box-shadow text-shadow outline outline-color outline-offset outline-width outline-style border-collapse border-spacing
@@ -25,14 +28,14 @@ for (const side of ['', '-top', '-right', '-bottom', '-left', '-inline', '-block
 }
 for (const corner of ['', '-top-left', '-top-right', '-bottom-left', '-bottom-right']) properties.add(`border${corner}-radius`)
 
-const functions = words(`rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark var calc min max clamp
+export const functions = words(`rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark var calc min max clamp
   linear-gradient radial-gradient conic-gradient minmax repeat fit-content translate translatex translatey
   scale scalex scaley rotate skew skewx skewy matrix`)
 const nodes = words(`StyleSheet Rule SelectorList Selector ClassSelector IdSelector TypeSelector Combinator
   PseudoClassSelector PseudoElementSelector AnPlusB Nth Atrule AtrulePrelude MediaQueryList MediaQuery Condition Feature
   Block DeclarationList Declaration Value Identifier Dimension Percentage Number Hash String Operator Function Parentheses
   Url WhiteSpace Comment`)
-const units = words('px em rem ch ex vw fr deg rad turn pt')
+export const units = words('px em rem ch ex vw fr deg rad turn pt')
 const custom = /^--[a-zA-Z][\w-]{0,39}$/
 
 function boundedRepeat(value: string): boolean {
@@ -43,19 +46,44 @@ function boundedRepeat(value: string): boolean {
   return !!min && /^(?:[1-9]\d{1,2}px|[1-9]\d?r?em)$/.test(min)
 }
 
-/** Parse and emit a closed CSS subset. No raw nodes, escapes, network primitives or unbounded substitutions. */
-export function safeCss(source: string, context: 'stylesheet' | 'declarationList' | 'value', attr = ''): string {
-  check(source.length <= 16_384 && !/[\\<&\u0000]/.test(source), 'css')
-  let depth = 0
-  for (const c of source) {
-    if (c === '(' || c === '{') check(++depth <= 12, 'complexity')
-    if (c === ')' || c === '}') check(--depth >= 0, 'css')
+interface CssContext {
+  position(offset: number): void
+  reference?(property: string, value: string): void
+}
+
+function checkReferenceValue(name: string, value: string) {
+  if (referenceRules.has(name) && name !== 'fill' && name !== 'stroke') {
+    check(value === 'none' || value.startsWith('url('), 'css', name, 'Use none or a single url(#id) pointing to the matching SVG definition.')
   }
-  check(depth === 0, 'css')
-  const ast = parse(source, { context, parseCustomProperty: true, onParseError: () => { throw new VisualError('css') } })
+}
+
+/** Parse and emit a closed CSS subset. No raw nodes, escapes, network primitives or unbounded substitutions. */
+export function safeCss(source: string, context: 'stylesheet' | 'declarationList' | 'value', ctx: CssContext, attr = ''): string {
+  check(source.length <= limits.cssLength, 'complexity', 'CSS length')
+  let depth = 0
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i]!
+    if (/[\\<&\u0000]/.test(c)) { ctx.position(i); throw new VisualError('css') }
+    if (c === '(' || c === '{') {
+      if (++depth > limits.cssDepth) { ctx.position(i); throw new VisualError('complexity', 'CSS nesting') }
+    }
+    if (c === ')' || c === '}') {
+      if (--depth < 0) { ctx.position(i); throw new VisualError('css', c) }
+    }
+  }
+  if (depth !== 0) { ctx.position(source.length); throw new VisualError('css', 'Unclosed block or function') }
+  let ast
+  try {
+    ast = parse(source, { context, positions: true, parseCustomProperty: true, onParseError: error => { throw error } })
+  } catch (error) {
+    if (error instanceof Error && 'offset' in error && typeof error.offset === 'number') ctx.position(error.offset)
+    throw new VisualError('css', 'Invalid syntax')
+  }
+  if (referenceRules.has(attr)) checkReferenceValue(attr, generate(ast))
   let count = 0
   walk(ast, function (node) {
-    check(++count <= 3500, 'complexity')
+    ctx.position(node.loc?.start.offset ?? 0)
+    check(++count <= limits.cssNodes, 'complexity')
     check(nodes.has(node.type), 'css', node.type)
     const prop = this.declaration?.property ?? attr
     switch (node.type) {
@@ -74,6 +102,7 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
         const name = node.property
         check(properties.has(name) || presentation.has(name) || custom.test(name), 'css', name)
         const value = generate(node.value)
+        checkReferenceValue(name, value)
         check(value.length <= 768, 'complexity')
         if (name === 'animation') check(/^(?:fade-in|rise-in) (?:[1-9]\d?|[1-5]\d{2})ms(?: ease-out)?$/.test(value), 'css', name)
         if (name === 'position') check(/^(?:relative|absolute|static)$/.test(value), 'css', name)
@@ -92,12 +121,21 @@ export function safeCss(source: string, context: 'stylesheet' | 'declarationList
           // A single alias has constant output size. Concatenating aliases can expand exponentially.
           if (prop.startsWith('--')) check(this.declaration && generate(this.declaration.value) === `var(${variable.name})`, 'css', name)
         }
-        if (name === 'calc') check(!/[*/]/.test(generate(node)), 'complexity')
+        // Grid line numbers allocate implicit tracks. Only literal positions have a predictable bound.
+        check(!/^grid-(?:area|row|column)(?:-start|-end)?$/.test(prop), 'complexity', prop, 'Use literal grid lines between -64 and 64.')
+        if (['calc', 'min', 'max', 'clamp'].includes(name)) check(!/[*/]/.test(generate(node)), 'complexity')
         if (name === 'repeat') check(prop.startsWith('grid') && boundedRepeat(generate(node)), 'complexity')
         break
       }
+      case 'Identifier':
+        // Context paint would let a marker reuse a resource without a counted local URL.
+        check(!/^context-(?:fill|stroke)$/i.test(node.name), 'css', node.name, 'Use a solid color or a theme variable inside markers.')
+        break
       case 'Url':
-        check((prop === 'fill' || prop === 'stroke') && /^#[a-zA-Z_][\w-]{0,63}$/.test(node.value), 'css', 'url')
+        // Stylesheets can match arbitrary elements across SVG boundaries, including the target itself.
+        check(ctx.reference && generate(this.declaration?.value ?? ast) === generate(node), 'css', 'url',
+          'Place a single url(#id) on the SVG element or its inline style. Remove URLs from stylesheets and variables.')
+        ctx.reference(prop, node.value)
         break
       case 'Number': case 'Percentage': case 'Dimension': {
         if (node.type === 'Dimension') check(units.has(node.unit.toLowerCase()) || (prop === 'animation' && node.unit === 'ms'), 'css', node.unit)

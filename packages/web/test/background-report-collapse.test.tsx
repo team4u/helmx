@@ -464,3 +464,37 @@ test('只有同一请求内可配对的紧邻后台汇报能收起上一条回�
   ]) assert.deepEqual(folded([...jobs.slice(0, 5), boundary, ...jobs.slice(6)]), [])
   assert.deepEqual(folded([...jobs, { id: 10, kind: 'pi.compaction' }, report(11, 'a')]), [5, 7])
 })
+
+test('历史回答卡片按条目取回超长输入，拒绝不匹配的调用并允许重试', async () => {
+  const pluginId = 'ext:reports'
+  const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+  } }]
+  const actionId = 'ext:reports.offer'
+  const source = 'content'.repeat(11000)
+  const assistant = (id: string, args: unknown): ConversationEntry => ({ id: 2, kind: 'pi.assistant', model: [
+    { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'run_action', id, arguments: args }] },
+  ] })
+  const entries: ConversationEntry[] = [jobs[0]!,
+    { ...assistant('a', { actionId, _truncated: true }), data: { truncated: true, totalBytes: source.length } },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'run_action', toolCallId: 'a', content: 'ok' }] }, reply(4, '正文')]
+  const original = conversationsApi.getEntry
+  let reads = 0
+  const seen: unknown[] = []
+  seedPluginClientModule(pluginId, 'index.tsx', { Offer: ({ input }: ToolViewProps) => { seen.push(input); return e('div', { 'data-offer': true }) } })
+  conversationsApi.getEntry = async (id, entryId) => {
+    assert.deepEqual([id, entryId], [1, 2])
+    return assistant(++reads === 1 ? 'other' : 'a', { actionId, input: { code: source } })
+  }
+  try {
+    await withTimeline({ entries, storeOpts: { plugins: [plugin], uiContributions } }, async ({ host }) => {
+      await waitForCondition(() => !!buttonByText(host, 'Retry'))
+      assert.equal(seen.length, 0)
+      await actClick(buttonByText(host, 'Retry')!)
+      await waitForCondition(() => !!host.querySelector('[data-offer]'))
+      assert.equal(reads, 2)
+      assert.deepEqual(seen[0], { actionId, input: { code: source } })
+    })
+  } finally { conversationsApi.getEntry = original; resetPluginClientCache() }
+})

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
-import { cardDocument, cardHeight, themeCss } from './document.ts'
-import type { CleanCard } from './sanitize.ts'
+import { usePluginContext, usePluginTranslator, type CardMeasurement } from '@helmx/plugin-client'
+import { cardDocument, cardHeight, cardMeasurement, themeCss } from './document.ts'
+import type { CleanCard } from '../sanitize.js'
 import { copy } from './copy.ts'
 
-export function Frame({ card, expanded = false, onFailure }: { card: CleanCard; expanded?: boolean; onFailure: () => void }) {
+export function Frame({ card, expanded = false, onFailure, onMeasure }: {
+  card: CleanCard; expanded?: boolean; onFailure: () => void; onMeasure?: (value: CardMeasurement) => void
+}) {
   const { theme } = usePluginContext()
   const t = usePluginTranslator()
   const title = t(copy.preview)
@@ -43,13 +45,15 @@ export function Frame({ card, expanded = false, onFailure }: { card: CleanCard; 
     frame.onload = () => {
       if (!channel) { clearTimeout(timeout); return }
       channel.port1.onmessage = ({ data }: MessageEvent<unknown>) => {
-        const next = cardHeight(data)
+        const reading = onMeasure && cardMeasurement(data)
+        const next = cardHeight(onMeasure ? reading?.height : data)
         if (next === undefined) return
         clearTimeout(timeout)
         setHeight(next)
+        if (reading) onMeasure?.(reading)
       }
       // An opaque sandbox has no target origin. Transfer exactly once to this frame's WindowProxy.
-      frame.contentWindow?.postMessage('measure', '*', [channel.port2])
+      frame.contentWindow?.postMessage(onMeasure ? 'inspect' : 'measure', '*', [channel.port2])
       frame.onload = null
     }
     frame.src = url
@@ -62,6 +66,6 @@ export function Frame({ card, expanded = false, onFailure }: { card: CleanCard; 
       frame.remove()
       URL.revokeObjectURL(url)
     }
-  }, [card, css, expanded, onFailure, title, visible])
+  }, [card, css, expanded, onFailure, onMeasure, title, visible])
   return <div ref={host} className="visual-frame" style={expanded ? undefined : { height }} />
 }

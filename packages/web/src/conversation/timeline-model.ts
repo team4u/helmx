@@ -50,6 +50,7 @@ export interface ToolTrace {
   resultText?: string
   resultTruncation?: ToolResultTruncation
   resultEntryId?: number
+  inputEntryId?: number
   startedAt?: number
   endedAt?: number
   durationMs?: number
@@ -747,12 +748,13 @@ function supersedeFailed(acc: TurnAcc): void {
 
 function appendTurnTool(
   acc: TurnAcc, key: string, toolName: string, lookupToolView: ToolViewLookup | undefined,
-  opts: Pick<ToolTrace, 'callId' | 'input' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
+  opts: Pick<ToolTrace, 'callId' | 'input' | 'inputEntryId' | 'startedAt'> & Partial<Pick<ToolTrace, 'status' | 'isError'>>,
 ): ToolTrace {
   const { callId, input, startedAt, status = 'unknown', isError = status === 'error' } = opts
   const tool: ToolTrace = { key, toolName, status, isError }
   if (callId !== undefined) tool.callId = callId
   if (input !== undefined) tool.input = input
+  if (opts.inputEntryId !== undefined) tool.inputEntryId = opts.inputEntryId
   if (startedAt !== undefined) tool.startedAt = startedAt
   const view = lookupToolView?.(toolName, input)
   if (view) tool.toolView = view
@@ -1091,6 +1093,8 @@ function appendAssistantEntry(
           appendTurnTool(acc, toolKey, typeof b.name === 'string' ? b.name : '(unknown tool)', lookupToolView, {
             callId,
             input: 'arguments' in b ? b.arguments : b.input,
+            ...(isStringRecord(entry.data) && entry.data.truncated === true && isStringRecord(b.arguments) && b.arguments._truncated === true
+              ? { inputEntryId: entry.id } : {}),
             startedAt: ts !== undefined && durationMs !== undefined ? ts + durationMs : entry.createdAt,
           })
         }

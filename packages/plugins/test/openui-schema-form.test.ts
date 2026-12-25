@@ -112,7 +112,8 @@ test('SchemaForm 拒绝内联与绑定的嵌套机密字段，初值不得超出
   for (const bound of [true, false]) {
     const schema = JSON.stringify(secret)
     const h = await mount(t, `root = Card([SchemaForm(${bound ? '$schema' : schema}, @Send("submit"))])${bound ? `\n$schema = ${schema}` : ''}`)
-    assert.match(h.container.textContent, /secret/i)
+    await dom.actClick(buttonByText(h.container, 'Technical details'))
+    assert.match(mustQuery(h.container, 'pre').textContent, /secret/i)
     assert.ok(h.container.querySelector('form') === null)
   }
   const rows = { type: 'array', items: { type: 'object', properties: { name: { type: 'string' } } } }
@@ -189,8 +190,12 @@ schema = {type:"object",properties:{"target-dir":{type:"string",title:"Target di
 
 test('嵌入预览遇到无效表单源码时显示诊断，不挂载可交互的外壳或控件', async (t) => {
   const h = await mount(t, 'root = Card([SchemaForm()])', { chrome: 'embedded', readOnlyPreview: true })
-  assert.match(mustQuery(h.container, '[role="alert"]').textContent, /schema/i)
-  assert.ok(h.container.querySelector('.openui-shell, form, button, input') === null)
+  assert.ok(mustQuery(h.container, '[role="alert"]').textContent)
+  assert.ok(!h.container.querySelector('pre'))
+  await dom.actClick(buttonByText(h.container, 'Technical details'))
+  assert.match(mustQuery(h.container, 'pre').textContent, /schema/i)
+  assert.doesNotMatch(h.container.textContent, /Request regeneration/)
+  assert.ok(h.container.querySelector('.openui-shell, form, input') === null)
   assert.deepEqual(h.sends, [])
   assert.deepEqual(h.calls, [])
 })

@@ -161,3 +161,5 @@ export {
 } from './client-utils.js'
 
 export { nodeIssue, questionLabel, useEnvironmentCheck } from './conversation-context.js'
+export { PresentedCard } from './PresentedCard.js'
+export { CardLayoutPreview, type CardMeasurement } from './ui/CardLayoutPreview.js'

@@ -1,22 +1,22 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseNavigationTarget, s, type Infer, type JsonSchema, type PluginDefinition } from '@helmx/protocol'
+import { s, type Infer, type JsonSchema, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { actionKey } from './openui/data-contract.js'
-import { secretFields } from './openui/secret.js'
+import { registerCardPresentation } from './card-presentation.js'
+import { validateOpenUi } from './openui/validate.js'
 import { library } from './openui/library.js'
-import { OPENUI_LIMITS } from './openui/preflight.js'
-import { inspectProgram } from './openui/program.js'
-import { SPEC_LIMITS } from './openui/spec-contract.js'
 
 const id = 'builtin:openui'
 const inputSchema = s.object({
   code: s.string({ minLength: 1, maxLength: 512 * 1024, description: 'OpenUI Lang program without Markdown fences' }),
-  checkActions: s.optional(s.boolean({ description: 'Check action references against the live catalog (default true)' })),
+  checkActions: s.optional(s.boolean({ description: 'Require referenced actions to exist in the live catalog (default true). Known actions still enforce visibility, refresh and input constraints.' })),
 })
 const outputSchema = s.object({
   ok: s.boolean(),
-  issues: s.array(s.object({ path: s.string(), code: s.string(), message: s.string(), severity: s.enum(['error', 'warning'] as const) })),
+  issues: s.array(s.object({
+    path: s.string(), code: s.string(), message: s.string(), severity: s.enum(['error', 'warning'] as const),
+    line: s.integer({ minimum: 1 }), column: s.integer({ minimum: 1 }), suggestion: s.string(),
+  })),
   stats: s.object({ nodes: s.integer(), depth: s.integer(), components: s.array(s.string()) }),
   limits: s.record(s.number()),
   components: s.array(s.string()),
@@ -40,6 +40,11 @@ export function createOpenUiPlugin(): PluginDefinition {
       ? {}
       : { npmDependencies: { '@openuidev/lang-core': pkg, '@openuidev/lang-core/runtime': pkg, 'zod/v4': pkg } }),
     definePlugin(ctx) {
+      registerCardPresentation(ctx, {
+        languages: ['ui'], tool: 'present_ui',
+        description: 'Check and present an interactive OpenUI Lang card. Load generative-ui first. No embedded actions run during validation.',
+        validate: ({ code }) => validateOpenUi(code, ctx.host.listActions()),
+      })
       ctx.ui.markdownCodeBlock({ id: 'interactive-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'OpenUiCodeBlock' } })
       ctx.ui.workbenchPanel({
         id: 'pinned-cards',
@@ -91,35 +96,7 @@ export function createOpenUiPlugin(): PluginDefinition {
         inputSchema: inputSchema as JsonSchema,
         outputSchema: outputSchema as JsonSchema,
         handler({ code, checkActions }) {
-          const knownActions = new Set<string>()
-          const forbiddenActions = new Set<string>()
-          const actionReadOnly = new Map<string, boolean>()
-          const secrets = new Map<string, ReadonlySet<string>>()
-          for (const manifest of ctx.host.listActions()) {
-            const name = actionKey(manifest)
-            const fields = secretFields(manifest)
-            if (fields.size) secrets.set(name, fields)
-            if (manifest.visibility === 'internal') forbiddenActions.add(name)
-            else knownActions.add(name)
-            actionReadOnly.set(name, manifest.readOnly === true)
-          }
-          const catalog = {
-            knownActions,
-            forbiddenActions,
-            actionReadOnly,
-            secretFields: secrets,
-            checkReferences: checkActions,
-            validTarget: (target: string) => !!parseNavigationTarget(target),
-          }
-          const { ok, issues, nodes, depth, components } = inspectProgram(code, false, catalog)
-          return {
-            ok,
-            issues,
-            stats: { nodes, depth, components },
-            limits: { ...SPEC_LIMITS, ...OPENUI_LIMITS },
-            components: Object.keys(library.components),
-            actionTypes: ['Set', 'Reset', ...Object.keys(library.actions)],
-          }
+          return validateOpenUi(code, ctx.host.listActions(), checkActions)
         },
       })
     },

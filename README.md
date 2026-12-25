@@ -103,7 +103,7 @@ Nodes open outbound connections to the Hub—no inbound SSH required. Bind conve
 
 ## Interactive cards, micro-apps, triggers, and chat channels
 
-- **Illustrate a decision or try it in chat.** Ask for [responsive HTML cards and SVG illustrations](docs/plugins/visual.md), or use [OpenUI cards](docs/plugins/openui.md) to filter a table, change inputs and submit a form. Pin a card to the conversation's workbench to revisit it later.
+- **Illustrate a decision or try it in chat.** Ask for [responsive HTML cards and SVG illustrations](docs/plugins/visual.md), or use [OpenUI cards](docs/plugins/openui.md) to filter a table, change inputs and submit a form. The assistant can validate and deliver a card in one step. Check the layout at phone width or pin the card to the conversation's workbench.
 - **Build a micro-app** with the `plugin-dev` skill for custom routes, workbench panels and full screens. Manage built-in and external plugins in **Plugin Center**.
 - **Cron & Webhooks**: Run scheduled jobs and anti-replay signed webhooks (`x-helmx-timestamp` + `x-helmx-delivery-id`) in isolated or dedicated automated conversations.
 - **External chat channels (`ctx.humanChannel`)**: Connect WeChat, Feishu, Telegram, or Discord plugins as first-class human channels—messages enter your human-owned sessions with provenance badges and support `/new`, `/clear`, `/compact`, `/retry`, `/stop`, `/fork`, and `ask_user` replies.

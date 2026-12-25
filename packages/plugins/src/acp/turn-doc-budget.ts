@@ -2,6 +2,7 @@
  * Deterministic UTF-8 JSON byte-budget compaction for `builtin:acp` public sessionDocs (`acp_turns`, `acp_runtime`).
  */
 import { isJsonObject, type ExternalTurnToolStep } from '@helmx/protocol'
+import { inputReceiptHash, unavailableInput } from './tool-normalize.js'
 import type { AcpSessionRuntimeDoc, AcpTurnTrace, AcpTurnsSessionDoc } from './session-doc-types.js'
 
 export const ACP_TURNS_DOC_MAX_BYTES = 768 * 1024
@@ -99,14 +100,19 @@ function compactPresentationMeta(meta: Record<string, unknown>, tier: Compaction
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+function hasInputReceipt(step: ExternalTurnToolStep): boolean {
+  return step.status === 'done' && inputReceiptHash(step.resultText) !== undefined
+}
+
 function compactToolStep(step: ExternalTurnToolStep, tier: CompactionTier): ExternalTurnToolStep {
+  if (hasInputReceipt(step)) return step
   const { resultText, input, presentationMeta, ...base } = step
   const nextResult =
     resultText === undefined || tier === 3
       ? undefined
       : clampPreview(resultText, tier === 1 ? TIER1_STRING_CHARS : TIER2_RESULT_CHARS)
   const nextInput = isJsonObject(input)
-    ? tier === 1
+    ? input._truncated === true ? unavailableInput(input) : tier === 1
       ? (clampInputValueTier1(input, 0) as Record<string, unknown>)
       : tier === 2
         ? compactInputTier2(input)
@@ -127,6 +133,18 @@ function compactToolStep(step: ExternalTurnToolStep, tier: CompactionTier): Exte
   }
 }
 
+// Once ordinary previews have been reduced, discard whole inputs oldest first, keeping action routing.
+function discardReceiptedInputs(steps: ExternalTurnToolStep[], excessBytes: number): boolean {
+  for (const [index, step] of steps.entries()) {
+    if (!hasInputReceipt(step)) continue
+    const { input, resultText: _result, ...base } = step
+    steps[index] = { ...base, input: unavailableInput(input) }
+    excessBytes -= jsonBytes(step) - jsonBytes(steps[index])
+    if (excessBytes <= 0) return true
+  }
+  return false
+}
+
 const compactTurnSteps = (turn: AcpTurnTrace, tier: CompactionTier): AcpTurnTrace =>
   turn.toolSteps.length === 0 ? turn : { ...turn, toolSteps: turn.toolSteps.map((s) => compactToolStep(s, tier)) }
 
@@ -144,6 +162,7 @@ export function compactAcpTurnsDoc(doc: AcpTurnsSessionDoc, maxBytes: number = A
     }
   }
   while (turns.length > 1) {
+    if (discardReceiptedInputs(turns[0]!.toolSteps, jsonBytes(build()) - maxBytes)) return build()
     turns.shift()
     const candidate = build()
     if (jsonBytes(candidate) <= maxBytes) return candidate
@@ -152,6 +171,7 @@ export function compactAcpTurnsDoc(doc: AcpTurnsSessionDoc, maxBytes: number = A
     turns[0] = compactTurnSteps(turns[0]!, 3)
     let candidate = build()
     if (jsonBytes(candidate) <= maxBytes) return candidate
+    if (discardReceiptedInputs(turns[0]!.toolSteps, jsonBytes(build()) - maxBytes)) return build()
     const remaining = [...turns[0]!.toolSteps]
     while (remaining.length > 0) {
       remaining.shift()
@@ -171,11 +191,14 @@ export function compactAcpRuntimeDoc(doc: AcpSessionRuntimeDoc, maxBytes: number
 
   for (const tier of [1, 2, 3] as const) {
     for (let i = 0; i < steps.length; i += 1) {
-      steps[i] = compactToolStep(steps[i]!, tier)
+      const next = compactToolStep(steps[i]!, tier)
+      if (next === steps[i]) continue
+      steps[i] = next
       const candidate = build()
       if (jsonBytes(candidate) <= maxBytes) return candidate
     }
   }
+  if (discardReceiptedInputs(steps, jsonBytes(build()) - maxBytes)) return build()
   while (steps.length > 0) {
     steps.shift()
     const candidate = build()

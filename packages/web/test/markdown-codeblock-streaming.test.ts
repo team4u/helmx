@@ -7,7 +7,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
-import { useEffect } from 'react'
+import { act, useEffect } from 'react'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ConversationEntry, PluginUiContribution } from '@helmx/protocol'
@@ -313,14 +313,14 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
     } finally { resetPluginClientCache() }
   }
   const isRealCard = (host: HTMLElement): boolean =>
-    host.querySelector('.openui-shell[data-card-id] .openui-card-wrap:not([inert])') !== null
+    host.querySelector('.openui-shell[data-card-id] .openui-card-wrap') !== null && host.querySelector('.helmx-block-pending') === null
 
-  test('未闭合流式帧：渐进只读占位、不挂载真实卡片与工具栏', { timeout: 120_000 }, async () => {
+  test('未闭合流式帧：渐进只读预览、不挂载工具栏', { timeout: 120_000 }, async () => {
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
     await withCard({ text, streaming: true }, async m => {
       await waitForCondition(() => m.host.querySelector('.openui-card-wrap[inert]') !== null)
       assert.match(m.host.textContent ?? '', /集成验收/)
-      assert.ok(m.host.querySelector('.openui-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
+      assert.ok(!m.host.querySelector('button, pre'))
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
       assert.ok(m.host.querySelector('.openui-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
     })
@@ -329,20 +329,25 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
   test('普通历史消息即使程序完整也要等围栏闭合才能交互', async () => {
     const text = `概览\n\n~~~ui\n${card}`
     await withCard({ text, streaming: false, interrupted: false }, async m => {
-      await waitForCondition(() => m.host.querySelector('.openui-source, .openui-shell') !== null)
-      assert.equal(m.host.querySelector('.openui-source code')?.textContent, card)
+      await waitForCondition(() => m.host.querySelector('.helmx-block-failure') !== null)
+      assert.ok(!m.host.querySelector('pre'))
+      const source = [...m.host.querySelectorAll('button')].find(button => /^(查看源码|Source)$/.test(button.textContent ?? ''))
+      assert.ok(source)
+      await act(async () => source.click())
+      assert.equal(m.host.querySelector('pre code')?.textContent, card)
       assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
       assert.ok(!m.host.querySelector('.openui-shell, .openui-card-wrap'))
       await m.rerender(e(MarkdownView, { text: `${text}\n~~~` }))
       await waitForCondition(() => isRealCard(m.host))
-      assert.ok(!m.host.querySelector('.openui-source'))
+      assert.ok(!m.host.querySelector('.helmx-block-failure'))
     })
   })
 
   test('中断帧：保留源码、标示中断、不挂载真实卡片', { timeout: 120_000 }, async () => {
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
     await withCard({ text, streaming: false, interrupted: true }, async m => {
-      await waitForCondition(() => m.host.textContent?.includes('metric = Text') === true)
+      await waitForCondition(() => m.host.querySelector('.helmx-block-failure') !== null)
+      assert.ok(!m.host.textContent?.includes('metric = Text'))
       assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '中断后即使可解析也不挂载真实卡片')
     })
@@ -369,7 +374,7 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
         await withCard({ text, streaming, interrupted }, async m => {
           await waitForCondition(() => isRealCard(m.host)) // 容器内已闭合围栏必须渲染真实卡片
           assert.ok((m.host.textContent ?? '').includes('集成验收'))
-          assert.ok(m.host.querySelector('.openui-more'), '闭合卡片应提供操作菜单')
+          assert.ok(m.host.querySelector('.helmx-block-pending') === null, '容器内已闭合围栏不得被判为未闭合')
         })
       }
     }

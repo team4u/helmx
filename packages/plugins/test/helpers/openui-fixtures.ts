@@ -5,6 +5,21 @@ import { createProxyMock } from '@helmx/test-kit'
 import { buttonByText, createReactDomHarness, mustQuery, queryByText } from '@helmx/test-kit/dom'
 import { setupOpenUiClient } from './openui-client.js'
 
+const actions = new Map<string, ReturnType<PluginClientHostPort['getActionManifest']>>()
+for (const [pluginId, ids] of Object.entries({
+  'test:jobs': ['one', 'two', 'read', 'start', 'get', 'save', 'remove'],
+  'test:rows': ['delete', 'export', 'open', 'purge', 'list'],
+  'test:charts': ['pick'], 'test:deploy': ['check', 'publish'], 'test:settings': ['budget', 'save'],
+  'builtin:workflow': ['run'], 'my-plugin': ['run'], 'core:conversations': ['send'],
+})) {
+  for (const id of ids) actions.set(`${pluginId}.${id}`, {
+    pluginId, id, description: 'Test action', outputSchema: {}, readOnly: id === 'read' || id === 'list',
+    inputSchema: pluginId === 'test:settings' && id === 'save'
+      ? { type: 'object', properties: { token: { type: 'string', 'x-helmx': { secret: true } } } }
+      : { type: 'object' },
+  })
+}
+
 interface MountOptions {
   locale?: 'en' | 'zh-CN'
   readOnlyPreview?: boolean
@@ -39,16 +54,9 @@ export async function setupOpenUiFixtures() {
         getTheme: () => 'light',
         getLocale: () => options.locale ?? 'en',
         subscribePrefs: () => () => {},
-        getActionManifest: id =>
-          id === 'test:settings.save'
-            ? {
-                pluginId: 'test:settings',
-                id: 'save',
-                description: 'Test action',
-                outputSchema: {},
-                inputSchema: { type: 'object', properties: { token: { type: 'string', 'x-helmx': { secret: true } } } },
-              }
-            : undefined,
+        subscribeActionCatalog: () => () => {},
+        isActionCatalogReady: () => true,
+        getActionManifest: id => actions.get(id),
         ...options.host,
         invokePluginAction: async (pluginId, actionId, input, conversationId, opts) => {
           calls.push({ pluginId, actionId, input, conversationId, ...opts })

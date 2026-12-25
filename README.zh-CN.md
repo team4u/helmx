@@ -103,7 +103,7 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 
 ## 交互卡片、全栈微应用、触发器与聊天渠道
 
-- **在对话里看图解、试方案**。让助手用[视觉卡片](docs/plugins/visual.md)画 HTML 原型或 SVG 图解，用[交互卡片](docs/plugins/openui.md)调整参数、筛选表格、提交表单。需要反复对照时，把卡片固定到当前会话的工作台。
+- **在对话里看图解、试方案**。让助手用[视觉卡片](docs/plugins/visual.md)画 HTML 原型或 SVG 图解，用[交互卡片](docs/plugins/openui.md)调整参数、筛选表格、提交表单。助手可以一次提交并校验卡片。你可以检查窄屏布局，或把卡片固定到当前会话的工作台。
 - **开发全栈微应用**。使用 `plugin-dev` 技能为应用添加后端路由、工作台或独立页面，在「扩展插件中心」管理内置和外部插件。
 - **定时任务与 Webhook**：支持按 Cron 计划或防重放签名 Webhook（`x-helmx-timestamp` + `x-helmx-delivery-id`）在隔离或专属自动化会话中触发执行。
 - **外部聊天渠道（`ctx.humanChannel`）**：可将微信、飞书、Telegram、Discord 等插件接入为「人类交互渠道」，消息以人类身份进入会话并标出来源，直接在聊天软件里使用 `/new`、`/clear`、`/compact`、`/retry`、`/stop`、`/fork` 与问答回复。

@@ -150,3 +150,94 @@ newer = Button("Newer", @Set($name, "newer"))`,
   await dom.actRender(() => requests[1]!.reject(new Error('late')))
   assert.match(h.container.textContent, /current=newer/)
 })
+
+test('regeneration sends only the reviewed original source and static diagnostics to this conversation', async t => {
+  const source = 'root = Card([NotAvailable("test")])'
+  const h = await mount(t, source)
+  assert.ok(!h.container.querySelector('pre'))
+  await dom.actClick(buttonByText(h.container, 'Technical details'))
+  const diagnostic = mustQuery(h.container, 'pre').textContent
+  assert.match(diagnostic, /unknown-component.*\/root.*NotAvailable/)
+  await dom.actClick(buttonByText(h.container, 'Request regeneration'))
+  const dialog = mustQuery(document, '[role="dialog"]')
+  const preview = mustQuery(dialog, 'pre').textContent
+  assert.ok(preview.includes(source) && preview.includes(diagnostic))
+  assert.deepEqual(h.sends, [])
+  const send = buttonByText(dialog, 'Send request')
+  await dom.actRender(() => { send.click(); send.click() })
+  assert.deepEqual(h.sends, [{ conversationId: 19, whenBusy: 'followUp', text: preview }])
+  assert.ok(!document.querySelector('[role="dialog"]'))
+  await h.render('root = Card([NotAvailable("Bearer abcdefghijklmnop")])')
+  assert.doesNotMatch(h.container.textContent, /Request regeneration/)
+  assert.equal(h.sends.length, 1)
+})
+
+test('refresh and action failures report the failed literal ID without sending remote errors or state', async t => {
+  const h = await mount(t, program, { invoke: async (_, id) => {
+    if (id === 'two') return 'runtime-value'
+    throw Object.assign(new Error('remote response includes runtime-value'), { code: 'unknown_action' })
+  } })
+  await dom.actClick(buttonByText(h.container, 'Second'))
+  assert.match(h.container.textContent, /runtime-value/)
+  await dom.actClick(buttonByText(h.container, 'First'))
+  assert.deepEqual(h.sends, [])
+  const send = async (expected: string) => {
+    await dom.actClick(buttonByText(h.container, 'Request regeneration'))
+    const dialog = mustQuery(document, '[role="dialog"]')
+    const preview = mustQuery(dialog, 'pre').textContent
+    assert.ok(preview.includes(expected) && preview.includes(program))
+    assert.doesNotMatch(preview, /remote response|runtime-value/)
+    await dom.actClick(buttonByText(dialog, 'Send request'))
+    assert.equal(h.sends.at(-1)?.text, preview)
+  }
+  await send('@Call test:jobs.one · unknown_action')
+  await dom.actEvent(mustQuery(h.container, '.openui-more'), new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  await dom.actClick(queryByText(document, /Refresh/, '[role="menuitem"]'))
+  assert.match(h.container.textContent, /Refresh failed/)
+  assert.equal(h.sends.length, 1)
+  await send('@Refresh test:jobs.read · unknown_action')
+  assert.equal(h.sends.length, 2)
+})
+
+test('dynamic schema errors can request correction without leaking the value returned by an action', async t => {
+  const code = `root = Card([Text($value), Button("Load", @Call("test:jobs.read", {}, "value"))])
+$value = "initial"`
+  const h = await mount(t, code, { invoke: async () => ({ private: 'runtime-value' }) })
+  await dom.actClick(buttonByText(h.container, 'Load'))
+  assert.ok(!h.container.querySelector('pre'))
+  await dom.actClick(buttonByText(h.container, 'Request regeneration'))
+  await dom.actClick(buttonByText(document, 'Send request'))
+  assert.match(h.sends[0]!.text, /render_error/)
+  assert.ok(h.sends[0]!.text.includes(code))
+  assert.doesNotMatch(h.sends[0]!.text, /runtime-value|private/)
+})
+
+test('catalog readiness, revocation and restoration update the mounted card without running an action', async t => {
+  let ready = false
+  let enabled = false
+  let report = () => {}
+  const code = `root = Card([TextInput("Draft", $value), Button("Run", @Call("test:jobs.read", {}))])
+$value = "start"`
+  const h = await mount(t, code, { host: {
+    isActionCatalogReady: () => ready,
+    subscribeActionCatalog: listener => { report = listener; return () => {} },
+    getActionManifest: () => enabled ? { pluginId: 'test:jobs', id: 'read', description: 'Read', readOnly: true, inputSchema: {}, outputSchema: {} } : undefined,
+  } })
+  assert.ok(h.container.querySelector('[aria-busy="true"]') && !h.container.querySelector('input'))
+  ready = true
+  enabled = true
+  await dom.actRender(report)
+  const input = mustQuery<HTMLInputElement>(h.container, 'input')
+  await dom.actType(input, 'kept')
+  await dom.actRender(report)
+  assert.equal(mustQuery<HTMLInputElement>(h.container, 'input').value, 'kept')
+  enabled = false
+  await dom.actRender(report)
+  assert.ok(!h.container.querySelector('input'))
+  assert.match(h.container.textContent, /unavailable or invalid action/)
+  enabled = true
+  await dom.actRender(report)
+  assert.ok(h.container.querySelector('input'))
+  assert.deepEqual(h.calls, [])
+  assert.deepEqual(h.sends, [])
+})

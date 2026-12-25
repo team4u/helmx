@@ -328,6 +328,8 @@ export function createBuiltinHostHarness(options: {
     getPluginSessionDoc: async () => undefined,
     subscribeSessionDoc: NOOP_SUBSCRIBE,
     getSessionDocState: () => docState,
+    subscribeActionCatalog: () => () => {},
+    isActionCatalogReady: () => true,
     getActionManifest: () => undefined,
     invokePluginAction: async (pluginId, actionId, input) => {
       const rec = (input ?? {}) as Record<string, unknown>

@@ -18,16 +18,19 @@
 .openui-secret-tag { color: var(--warn); }
 .openui-unit-tag { color: var(--fg-muted); font-size: 11px; margin-left: 4px; }
 .openui-schema-form-actions { justify-content: flex-end; }
-.openui-card-wrap { margin: 8px 0; width: 100%; container-type: inline-size; }
+.openui-card-wrap { margin: 8px auto; min-width: 0; width: 100%; container-type: inline-size; }
 .openui-card-wrap--embedded { margin: 0; }
 .openui-card-wrap > .helmx-card { margin: 0; width: 100%; box-sizing: border-box; }
 
 /* Inline action feedback: error text + retry, compact and non-blocking. */
 .openui-inline-error { align-items: flex-start; gap: 4px; margin-top: 4px; font-size: 11.5px; color: var(--err); }
 .openui-inline-error-icon { margin-top: 3px; }
-.openui-inline-error-text { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.openui-inline-error-text { max-height: 5lh; overflow: auto; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .openui-control-diagnostic { margin-top: 4px; }
 
 @container (max-width: 480px) {
-  .openui-bar-label { width: 84px; }
+  .openui-bar-label { width: min(32%, 84px); }
+  .openui-card-wrap > .openui-card { padding-inline: clamp(8px, 3.5cqi, 14px); }
+  .openui-card-wrap .openui-metric-label, .openui-card-wrap .openui-bar-label, .openui-card-wrap .openui-bar-value { font-size: var(--control-font-sm); }
+  .openui-card-wrap .openui-schema-form-actions { flex-wrap: wrap; }
 }

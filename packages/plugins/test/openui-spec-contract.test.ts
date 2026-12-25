@@ -63,13 +63,15 @@ rows = Column(@Each(@Filter(items, "state", "==", $state), "task", Text(task.tit
 })
 
 const catalog: ActionCatalog = {
-  knownActions: new Set(['test.read', 'test.write', 'test.internal']),
-  forbiddenActions: new Set(['test.internal']),
-  actionReadOnly: new Map([
-    ['test.read', true],
-    ['test.write', false],
-  ]),
-  secretFields: new Map([['test.write', new Set(['token'])]]),
+  validTarget: () => false,
+  getActionManifest(id) {
+    if (!['test.read', 'test.write', 'test.internal'].includes(id)) return
+    return {
+      pluginId: 'test', id: id.slice(5), description: 'Test action', outputSchema: {},
+      visibility: id === 'test.internal' ? 'internal' : 'public', readOnly: id === 'test.read',
+      inputSchema: id === 'test.write' ? { properties: { token: { type: 'string', 'x-helmx': { secret: true } } } } : {},
+    }
+  },
 }
 
 test('inactive branches and orphan declarations cannot hide action or binding violations', () => {
@@ -261,4 +263,39 @@ test('per-component budgets also apply to data outside of @Each', () => {
     `root = Card([Table([{label:"${'长'.repeat(2001)}"}])])`,
   ])
     assert.ok(!inspectProgram(code).ok)
+})
+
+test('gesture fields follow the originating slot through aliases and inactive branches', () => {
+  for (const component of [
+    'Card([], "Status", @Refresh("test.read", @Event("form"), "out"))',
+    'Card([true ? Text("ready") : Button("go", @Call("test.read", args))])',
+    'Card([Switch("enable", $flag, @Set($out, @Event("row")))])',
+    'Card([Table([], [], {batchActions:[{label:"go",action:@Call("test.read", {id:@Event("row.id")})}]})])',
+    'Card([BarChart([], "day", [], {onSelect:@Set($out, @Event("selection.keys"))})])',
+  ]) {
+    const code = `root = ${component}\n$out = {}\n$flag = false` + (component.includes('args') ? '\nargs = {name:field}\nfield = @Event("value")' : '')
+    const result = inspectProgram(code, false, catalog)
+    assert.equal(result.issues[0]?.code, 'invalid_event', code)
+    assert.equal(result.issues[0]?.line, component.includes('args') ? 5 : 1)
+  }
+})
+
+test('a nested or conditional secret contract cannot enable an ordinary draft or dispatch', () => {
+  const token = { type: 'string', 'x-helmx': { secret: true } }
+  const code = `root = Card([TextInput("Token", $draft), Button("save", @Call("test.write", {config:{token:$draft}}))])
+$draft = ""`
+  const { ready } = prepareProgram(code, false, catalog)
+  assert.ok(ready)
+  for (const inputSchema of [
+    { properties: { config: { properties: { token } } } },
+    { oneOf: [{ properties: { token } }, { type: 'object' }] },
+    { properties: { config: { items: token } } },
+    { properties: { config: { anyOf: [token, { type: 'null' }] } } },
+  ]) {
+    const changed = { ...catalog, getActionManifest: (id: string) => ({ ...catalog.getActionManifest(id)!, inputSchema }) }
+    const checked = prepareProgram(code, false, changed)
+    assert.ok(!checked.ready)
+    assert.equal(checked.issues[0]?.code, 'invalid_secret')
+    assert.throws(() => checkTree(ready.render(), ready.view.store, ready.defaults, changed), /secret/i)
+  }
 })

@@ -198,3 +198,16 @@ test('pageVisibleEntries hides pi.system inside paging loop so limit counts visi
   assert.deepEqual(collected.map((e) => e.id), [8, 6, 5])
   assert.notEqual(nextCursor, undefined)
 })
+
+test('large action arguments keep only routing and a bounded preview, and never promote introspection', () => {
+  for (const flags of [{}, { describe: true }, { discover: true }]) {
+    const args = { actionId: 'example.offer', input: { text: 'x'.repeat(70000) }, ...flags }
+    const entry = projectPublicEntry({ id: 12, kind: 'pi.assistant', model: [{ role: 'assistant', content: [
+      { type: 'toolCall', name: 'run_action', id: 'call', arguments: args },
+    ] }] })!
+    const [call] = msgOf(entry)['content'] as { arguments: Record<string, unknown> }[]
+    assert.equal(call!.arguments._truncated, true)
+    assert.equal(call!.arguments.actionId, Object.keys(flags).length ? undefined : args.actionId)
+    assert.ok(JSON.stringify(entry).length < 1100)
+  }
+})

@@ -1,31 +1,56 @@
-import type { CleanCard } from './sanitize.ts'
+import type { CardMeasurement } from '@helmx/plugin-client'
+import type { CleanCard } from '../sanitize.js'
 
 // Each new document gets a private port. No global listener in the host, no content or executable input on the wire.
 const measure = `addEventListener('message', function connect(event) {
-  if (event.source !== parent || event.data !== 'measure' || event.ports.length !== 1) return;
+  if (event.source !== parent || (event.data !== 'measure' && event.data !== 'inspect') || event.ports.length !== 1) return;
   removeEventListener('message', connect);
   const port = event.ports[0];
+  const inspect = event.data === 'inspect';
   let last = 0, timer = 0, due = 0;
+  function layout(height) {
+    const width = document.documentElement.clientWidth;
+    const boxes = [];
+    let smallText = 0, collisions = 0;
+    for (const label of document.querySelectorAll('svg text')) {
+      const box = label.getBoundingClientRect(), matrix = label.getScreenCTM();
+      if (!matrix || !box.width || !box.height) continue;
+      if (Math.hypot(matrix.c, matrix.d) * parseFloat(getComputedStyle(label).fontSize) < 10) smallText++;
+      if (boxes.length >= 160) continue;
+      if (boxes.some(b => b.left + 2 < box.right && box.left + 2 < b.right && b.top + 2 < box.bottom && box.top + 2 < b.bottom)) collisions++;
+      boxes.push(box);
+    }
+    return {width, height, overflow: Math.max(0, document.body.scrollWidth - width), smallText, collisions};
+  }
   function send() {
     timer = 0;
     const height = Math.min(100000, Math.max(1, Math.ceil(document.body.getBoundingClientRect().height), document.body.scrollHeight));
-    if (height === last) return;
+    if (!inspect && height === last) return;
     last = height;
     due = performance.now() + 84;
-    port.postMessage(height);
+    port.postMessage(inspect ? layout(height) : height);
   }
   const observer = new ResizeObserver(() => {
     if (!timer) timer = setTimeout(send, Math.max(0, due - performance.now()));
   });
   observer.observe(document.body);
 });`
-const digest = '8CG6pKvPdytKfV9rAomXSusOIHbM26O7h+8jEGFLmj0='
+const digest = 'fmiqZyGyOaDKXfmA65ifNeXVYk4mxfADpOwx8tIPPHQ='
 
 const maxHeight = 760
 
 export function cardHeight(data: unknown): number | undefined {
   if (typeof data !== 'number' || !Number.isSafeInteger(data) || data < 1 || data > 100000) return undefined
   return Math.min(maxHeight, Math.max(32, data))
+}
+
+// No text, DOM or arbitrary object data crosses the sandbox boundary.
+export function cardMeasurement(data: unknown): CardMeasurement | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined
+  const { width, height, overflow, smallText, collisions } = data as CardMeasurement
+  if (![width, height, overflow, smallText, collisions].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 100000)) return undefined
+  if (!height || !width || smallText > 1200 || collisions > 160) return undefined
+  return { width, height, overflow, smallText, collisions }
 }
 
 const tokens = {

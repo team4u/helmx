@@ -181,7 +181,9 @@
     "@helmx/protocol": "workspace:*",
     "@openuidev/lang-core": "1.4.2",
     "cron-parser": "^5.10.4",
+    "css-tree": "^3.2.1",
     "diff": "8.0.4",
+    "parse5": "^8.1.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -202,10 +204,8 @@
     "@xterm/addon-web-links": "0.13.0-beta.334",
     "@xterm/addon-webgl": "0.20.0-beta.333",
     "@xterm/xterm": "6.1.0-beta.340",
-    "css-tree": "^3.2.1",
     "lucide-react": "^1.66.0",
     "mermaid": "^12.2.0",
-    "parse5": "^8.1.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }
