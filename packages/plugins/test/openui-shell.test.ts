@@ -94,6 +94,7 @@ async function mount(t: TestContext, code: string, overrides: Partial<Block> = {
 async function menu(host: ParentNode) {
   const trigger = mustQuery(host, 'button[aria-label="More card actions"]')
   await dom.actEvent(trigger, new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+  await dom.waitForCondition(() => !!document.querySelector('[role="menuitem"]'))
   return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
 }
 
@@ -271,4 +272,22 @@ test('only the outer title hosts the menu, and untitled or invalid cards keep it
     assert.ok((await menu(host)).some(item => item.textContent === 'View source'))
     await dom.actKey(document.activeElement, 'Escape')
   }
+})
+
+test('layout measurement is independent of live drafts and never triggers a refresh', async t => {
+  const code = `root = Card([TextInput("Region", $region), Text($quota)], "Quota", @Refresh("builtin:nodes.quota", {}, "quota"))
+$region = "original"
+$quota = "idle"`
+  const { host, actions } = await mount(t, code)
+  const live = mustQuery<HTMLInputElement>(host, 'input')
+  await dom.actType(live, 'private-draft')
+  await choose(host, 'Check layout')
+  const dialog = mustQuery(document, '[role="dialog"]')
+  const preview = mustQuery<HTMLInputElement>(dialog, 'input')
+  assert.equal(preview.value, 'original')
+  assert.ok(preview.closest('[inert]'))
+  await dom.actClick(buttonByText(dialog, '900 px'))
+  assert.equal(mustQuery<HTMLInputElement>(dialog, 'input').value, 'original')
+  assert.equal(live.value, 'private-draft')
+  assert.deepEqual(actions, [])
 })

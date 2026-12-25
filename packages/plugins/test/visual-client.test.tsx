@@ -5,7 +5,7 @@ import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { test, vi, type TestContext } from 'vitest'
 import { compilePluginClientModule } from '@helmx/plugin-build'
-import { PluginClientContext } from '@helmx/plugin-client'
+import { CardLayoutPreview, PluginClientContext, type CardMeasurement } from '@helmx/plugin-client'
 import type { PluginClientContext as ClientContext } from '@helmx/protocol/browser'
 import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { buttonByText, ensureHappyDom, resetHappyDom, withMockClipboard } from '@helmx/test-kit/dom'
@@ -20,12 +20,12 @@ const owner = `plugin:${pluginId}`
 const addr = { owner, scopeKey: 'conv:12', key: 'visual-cards' }
 const code = '<p>Reservoir capacity</p>'
 
-test('the production client compiler resolves both exports with only the declared parser dependencies', async (t) => {
+test('the production client compiler resolves every card surface with only the declared parser dependencies', async (t) => {
   const dir = fileURLToPath(new URL('../', import.meta.url))
   const result = await compilePluginClientModule(pluginId, `${dir}src/visual/client`, 'index.tsx', useTempDir(t, 'visual-'), {
     npmRoots: [{ packageRoot: dir, specifiers: ['parse5', 'css-tree'] }],
   })
-  assert.ok(result.exports.includes('VisualCodeBlock') && result.exports.includes('VisualWorkbenchPanel'))
+  assert.ok(result.exports.includes('VisualCodeBlock') && result.exports.includes('VisualWorkbenchPanel') && result.exports.includes('CardAnswer'))
 })
 
 test('the sandbox receives a concrete foreground color and never inherits arbitrary custom properties', () => {
@@ -243,4 +243,26 @@ test('frame load failures expose a local retry and a separate regeneration reque
   await React.act(async () => buttonByText(container, 'Render again').click())
   assert.ok(container.querySelector('iframe') && !container.querySelector('[role="alert"]'))
   assert.deepEqual(sends, [])
+})
+
+test('layout feedback uses only the current reading and original source, with explicit review', async t => {
+  const { render, sends } = mount(t)
+  let measure!: (reading: CardMeasurement) => void
+  let fail!: () => void
+  await render(<CardLayoutPreview isolated source={{ code, language: 'visual', conversationId: 12 }} onClose={() => {}}>
+    {(update, failed) => { measure = update; fail = failed; return <div>private preview content</div> }}
+  </CardLayoutPreview>)
+  const reading = { width: 280, height: 330, smallText: 2, collisions: 0, overflow: 0 }
+  await React.act(async () => measure(reading))
+  await React.act(async () => buttonByText(document, 'Request regeneration').click())
+  const preview = document.querySelector('[role="dialog"] pre')!.textContent!
+  assert.ok(preview.includes(code) && preview.includes('280 × 330') && !preview.includes('private preview content'))
+  assert.deepEqual(sends, [])
+  await React.act(async () => buttonByText(document, 'Send request').click())
+  assert.deepEqual(sends, [{ conversationId: 12, text: preview, whenBusy: 'followUp' }])
+  await React.act(async () => measure({ ...reading, smallText: 0 }))
+  assert.doesNotMatch(document.body.textContent!, /Request regeneration/)
+  await React.act(async () => fail())
+  assert.match(document.body.textContent!, /Preview unavailable/)
+  assert.doesNotMatch(document.body.textContent!, /Measuring|280 × 330/)
 })

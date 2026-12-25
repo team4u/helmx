@@ -16,9 +16,9 @@ export function CodeBlockPending({ label, title }: { label: string; title?: stri
 type Block = Pick<MarkdownCodeBlockProps, 'code' | 'language' | 'conversationId' | 'readOnlyPreview' | 'streaming'>
 interface FailureProps extends Block {
   summary: string
-  /** Only static diagnostics derived from the original source may enter the request. */
+  /** Only source diagnostics or numerical layout measurements may enter the request. */
   diagnostic: string
-  /** Runtime values and host errors stay local, including in the copy action. */
+  /** Display runtime details only in the local UI. Never include them in a regeneration request. */
   localDetail?: string
   sensitiveSource?: boolean
   retry?: () => void
@@ -65,11 +65,35 @@ function hasCredential(text: string) {
 }
 
 export function CodeBlockFailure(props: FailureProps) {
-  // A confirmation belongs to exactly one source, destination and diagnostic.
-  return <Failure key={JSON.stringify([props.conversationId, props.language, props.code, props.diagnostic, props.readOnlyPreview, props.streaming])} {...props} />
+  return <Failure key={JSON.stringify([props.conversationId, props.language, props.code, props.diagnostic])} {...props} />
 }
 
-function Failure({ language, code, conversationId, readOnlyPreview, streaming, summary, diagnostic, localDetail, sensitiveSource, retry }: FailureProps) {
+function Failure({ localDetail, retry, ...props }: FailureProps) {
+  const t = usePluginTranslator()
+  const { code, summary, diagnostic } = props
+  return (
+    <div className="helmx-block-failure">
+      <div role="alert" className="helmx-block-summary"><HelmxIcon name="alert-triangle" size={14} />{summary}</div>
+      <Disclosure label={t({ en: 'Technical details', 'zh-CN': '技术详情' })} text={[diagnostic, localDetail].filter(Boolean).join('\n')}
+        copy={t({ en: 'Copy error', 'zh-CN': '复制错误' })} />
+      <Disclosure label={t({ en: 'Source', 'zh-CN': '查看源码' })} text={code} copy={t({ en: 'Copy source', 'zh-CN': '复制源码' })} />
+      <div className="helmx-block-options">
+        {retry && <Button size="sm" onClick={retry}>{t({ en: 'Render again', 'zh-CN': '重新显示' })}</Button>}
+        <RegenerateCard {...props} />
+      </div>
+    </div>
+  )
+}
+
+type RequestProps = Omit<FailureProps, 'localDetail' | 'retry'>
+
+export function RegenerateCard(props: RequestProps) {
+  // A confirmation belongs to exactly one source, destination and diagnostic.
+  const { conversationId, language, code, diagnostic, readOnlyPreview, streaming, sensitiveSource } = props
+  return <Request key={JSON.stringify([conversationId, language, code, diagnostic, readOnlyPreview, streaming, sensitiveSource])} {...props} />
+}
+
+function Request({ language, code, conversationId, readOnlyPreview, streaming, summary, diagnostic, sensitiveSource }: RequestProps) {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const [state, setState] = useState<'idle' | 'review' | 'pending' | 'sent' | 'failed'>('idle')
@@ -97,18 +121,12 @@ function Failure({ language, code, conversationId, readOnlyPreview, streaming, s
   }
   const close = () => { if (!sending.current) setState('idle') }
   const regenerate = t({ en: 'Request regeneration', 'zh-CN': '请求重新生成' })
+  if (!canSend) return null
+  if (sensitive) return <span>{t({ en: 'The source may contain credentials. Sending is disabled.', 'zh-CN': '源码可能含有凭据，已禁止发送。' })}</span>
+  if (state === 'sent') return <span role="status">{t({ en: 'Request sent to this conversation.', 'zh-CN': '已向当前会话发送请求。' })}</span>
   return (
-    <div className="helmx-block-failure">
-      <div role="alert" className="helmx-block-summary"><HelmxIcon name="alert-triangle" size={14} />{summary}</div>
-      <Disclosure label={t({ en: 'Technical details', 'zh-CN': '技术详情' })} text={[diagnostic, localDetail].filter(Boolean).join('\n')}
-        copy={t({ en: 'Copy error', 'zh-CN': '复制错误' })} />
-      <Disclosure label={t({ en: 'Source', 'zh-CN': '查看源码' })} text={code} copy={t({ en: 'Copy source', 'zh-CN': '复制源码' })} />
-      <div className="helmx-block-options">
-        {retry && <Button size="sm" onClick={retry}>{t({ en: 'Render again', 'zh-CN': '重新显示' })}</Button>}
-        {canSend && (sensitive ? <span>{t({ en: 'The source may contain credentials. Sending is disabled.', 'zh-CN': '源码可能含有凭据，已禁止发送。' })}</span>
-          : state === 'sent' ? <span role="status">{t({ en: 'Request sent to this conversation.', 'zh-CN': '已向当前会话发送请求。' })}</span>
-          : <Button size="sm" icon="refresh-cw" onClick={() => setState('review')} aria-haspopup="dialog">{regenerate}</Button>)}
-      </div>
+    <>
+      <Button size="sm" icon="refresh-cw" onClick={() => setState('review')} aria-haspopup="dialog">{regenerate}</Button>
       {request && <ModalDialog open size="md" title={regenerate} onClose={close}
         description={t({ en: `Send the original source and diagnostic to this conversation (#${conversationId}). Check the message for sensitive information before sending.`,
           'zh-CN': `将向当前会话（#${conversationId}）发送原始源码和错误诊断。请先检查下方消息是否包含敏感信息。` })}
@@ -119,6 +137,6 @@ function Failure({ language, code, conversationId, readOnlyPreview, streaming, s
         <pre className="helmx-block-text selectable" tabIndex={0}>{request}</pre>
         {state === 'failed' && <ErrorText live>{t({ en: 'Could not send the request. Try again.', 'zh-CN': '请求发送失败，请重试。' })}</ErrorText>}
       </ModalDialog>}
-    </div>
+    </>
   )
 }

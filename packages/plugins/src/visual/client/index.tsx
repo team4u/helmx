@@ -98,7 +98,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(C.more)}>{items}</PointDropdownMenu>
       {failed === card ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
         retry={() => setFailed(undefined)} /> : <Drawing card={card} layout={layout} onFailure={onFailure} />}
-      {view === 'layout' && <DrawingPreview card={card} layout={layout} onClose={() => setView(null)} />}
+      {view === 'layout' && <DrawingPreview card={card} layout={layout} source={{ language, code, conversationId }} onClose={() => setView(null)} />}
       {(view === 'expanded' || view === 'source') && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
           size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody

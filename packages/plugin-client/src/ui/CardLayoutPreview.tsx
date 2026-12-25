@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
+import { RegenerateCard } from './CodeBlockCard.js'
 import { CopyButton, ModalDialog, SegmentedControl, Stack } from '@helmx/ui'
 import { usePluginTranslator } from '../i18n.js'
 
@@ -12,15 +14,17 @@ export interface CardMeasurement {
 
 interface PreviewProps {
   onClose: () => void
+  source?: Pick<MarkdownCodeBlockProps, 'language' | 'code' | 'conversationId'>
   warnings?: readonly string[]
-  children: (measure: (reading: CardMeasurement) => void) => ReactNode
+  children: (measure: (reading: CardMeasurement) => void, fail: () => void) => ReactNode
   isolated?: boolean
 }
 
-function Measurement({ width, warnings, children, isolated }: Omit<PreviewProps, 'onClose'> & { width: number }) {
+function Measurement({ width, warnings, children, isolated, source }: Omit<PreviewProps, 'onClose'> & { width: number }) {
   const t = usePluginTranslator()
   const host = useRef<HTMLDivElement>(null)
-  const [value, setValue] = useState<CardMeasurement>()
+  const [value, setValue] = useState<CardMeasurement | null>()
+  const fail = useCallback(() => setValue(null), [])
   useEffect(() => {
     const node = host.current
     if (!node || isolated) return
@@ -37,6 +41,8 @@ function Measurement({ width, warnings, children, isolated }: Omit<PreviewProps,
     observer.observe(node)
     return () => observer.disconnect()
   }, [width, isolated])
+  if (value === null) return <div role="alert">{t({ en: 'Preview unavailable. Reopen it to retry.', 'zh-CN': '预览加载失败，请重新打开。' })}</div>
+  const needsReview = value && (value.overflow > 0 || value.smallText > 0 || value.collisions > 0 || !!warnings?.length)
   const report = value && [
     `${value.width} × ${value.height} px`,
     t({ en: 'Horizontal overflow', 'zh-CN': '横向溢出' }) + ` ${value.overflow} px`,
@@ -49,9 +55,13 @@ function Measurement({ width, warnings, children, isolated }: Omit<PreviewProps,
       {report ?? t({ en: 'Measuring…', 'zh-CN': '正在测量…' })}
       {report && <CopyButton text={report} label={t({ en: 'Copy measurements', 'zh-CN': '复制测量结果' })} responsiveLabel />}
     </div>
+    {needsReview && report && source && <div>
+      <RegenerateCard {...source} summary={t({ en: 'Check this layout at the measured width.', 'zh-CN': '请按实测宽度检查并调整布局。' })}
+        diagnostic={report} />
+    </div>}
     <div style={{ overflow: 'auto', maxHeight: '62dvh', minWidth: 0 }}>
       <div ref={host} style={{ width, marginInline: 'auto' }} inert={!isolated || undefined}>
-        {children(setValue)}
+        {children(setValue, fail)}
       </div>
     </div>
   </Stack>

@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { CardLayoutPreview, usePluginTranslator } from '@helmx/plugin-client'
 import { Button, Callout, useHorizontalOverflow } from '@helmx/ui'
 import type { DrawingLayout } from '../layout.js'
-import type { CleanCard } from '../sanitize.js'
+import type { CardSource, CleanCard } from '../sanitize.js'
 import { Frame } from './Frame.tsx'
 import './drawing.css'
 
@@ -32,12 +32,12 @@ export function Drawing({ card, layout, onFailure }: DrawingProps & { onFailure:
   </div>
 }
 
-export function DrawingPreview({ card, layout, onClose }: DrawingProps & { onClose: () => void }) {
-  const t = usePluginTranslator()
-  const [failed, setFailed] = useState(false)
-  const onFailure = useCallback(() => setFailed(true), [])
-  return <CardLayoutPreview isolated onClose={onClose} warnings={layout.warnings.map(w => `L${w.line ?? 1} · ${w.message}`)}>
-    {onMeasure => failed ? <Callout tone="warn">{t({ en: 'Preview unavailable', 'zh-CN': '预览加载失败' })}</Callout>
-      : <Frame card={card} onFailure={onFailure} onMeasure={onMeasure} />}
+export function DrawingPreview({ card, layout, source, onClose }: DrawingProps & {
+  source: CardSource & { conversationId?: number }; onClose: () => void
+}) {
+  // At this width real metrics supersede static estimates made for the narrow breakpoint.
+  const warnings = layout.warnings.filter(w => w.code === 'bar_ratio').map(w => `L${w.line ?? 1} · ${w.message}`)
+  return <CardLayoutPreview isolated onClose={onClose} warnings={warnings} source={source}>
+    {(onMeasure, onFailure) => <Frame card={card} onFailure={onFailure} onMeasure={onMeasure} />}
   </CardLayoutPreview>
 }
