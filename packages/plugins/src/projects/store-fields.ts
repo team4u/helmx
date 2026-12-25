@@ -3,14 +3,11 @@ import {
   type HelmxHostApi, type Profile,
 } from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
+import { nameKey } from './resource-names.js'
 import type { Project, ProjectResource } from './contracts.js'
 
 function invalid(message: string): never {
   throw new HelmxError('validation_error', message, 400)
-}
-
-function nameKey(name: string): string {
-  return name.trim().normalize('NFC').toLowerCase()
 }
 
 function validateResources(resources: ProjectResource[]): void {

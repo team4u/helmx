@@ -6,6 +6,7 @@ import {
   PROJECTS_PLUGIN_ID as pluginId, type Project, type ProjectContextCapability, type ProjectDirectory, type ProjectMembership,
 } from '../src/projects/contracts.js'
 import type { ProjectCoordination, ProjectStore } from '../src/projects/ports.js'
+import { suggestResourceNames } from '../src/projects/resource-names.js'
 import { createProjectStore } from '../src/projects/store.js'
 import {
   MemoryKvStore, assertRejectsCode, deferred, makeConversationSummary, makeProfile, openPluginHostHarness,
@@ -84,6 +85,16 @@ test('projects actions are public, query safe and expose only the three context 
   assert.ok(!h.host.listActions().some(action => action.pluginId === pluginId))
   await h.host.enable(pluginId)
   assert.deepEqual(await h.act('get', { projectId: project.id }), project)
+})
+
+test('batch display names respect normalized project uniqueness and leave room for suffixes', async t => {
+  const h = await setup(t)
+  const long = '长'.repeat(120)
+  const names = suggestResourceNames(['Résumé', 'résumé (2)', long], ['Re\u0301sume\u0301', `${long} A`, `${long} B`])
+  assert.deepEqual(names, ['Re\u0301sume\u0301 (3)', `${long.slice(0, 116)} (2)`, `${long.slice(0, 116)} (3)`])
+  const resources = ['Résumé', 'résumé (2)', long, ...names].map((name, i) => ({ ...reference, id: String(i), name }))
+  const created = await h.act('create', { name: 'Notes', resources })
+  assert.deepEqual(created.resources, resources)
 })
 
 test('projects validate names, resource identities, paths, references and workspace links before persisting', async t => {
