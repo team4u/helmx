@@ -73,3 +73,54 @@ $count = 1`)
   assert.deepEqual(h.sends,[{text:'take 2',conversationId:19,whenBusy:'followUp'},{text:'take 1',conversationId:19,whenBusy:'followUp'}])
   assert.equal(h.calls.length,0)
 })
+
+test('a collapsed branch and a hidden conversation keep the same pending request until settlement', async t => {
+  const job = deferred<string>()
+  const source = `root = Card([Switch("Show", $visible), $visible ? run : null, Text($status)])
+$visible = true
+$status = "idle"
+run = Button("Start", @Call("test:jobs:start", {}, "status"))`
+  const h = await mount(t, source, { invoke: async () => job.promise })
+  const toggle = () => dom.actClick(mustQuery(h.container, '[role="switch"]'))
+  await dom.actClick(buttonByText(h.container, 'Start'))
+  await toggle()
+  await toggle()
+  assert.ok(buttonByText(h.container, 'Start').disabled)
+  await dom.actClick(buttonByText(h.container, 'Start'))
+  assert.equal(h.calls.length, 1)
+  await h.render(source, false)
+  await dom.actRender(() => job.resolve('finished'))
+  await h.render(source)
+  assert.match(h.container.textContent, /finished/)
+  assert.ok(!buttonByText(h.container, 'Start').disabled)
+})
+
+test('a stale rejection cannot roll back a newer edit or pin a value copied from a response', async t => {
+  const states: unknown[] = []
+  const requests = [deferred<string>(), deferred<string>()]
+  let next = 0
+  const h = await mount(t, `root = Card([load, copy, field, newer, Text("current=" + $name)])
+$name = "initial"
+$result = ""
+load = Button("Load", @Call("test:jobs:get", {}, "result"))
+copy = Button("Copy", @Set($name, $result))
+field = TextInput("Name", $name, @Call("test:jobs:save", {name:@Event("value")}))
+newer = Button("Newer", @Set($name, "newer"))`, {
+    onStateChange: s => states.push(s), invoke: async (_, id) => id === 'get' ? 'derived-result' : requests[next++]!.promise,
+  })
+  const click = (label:string) => dom.actClick(buttonByText(h.container, label))
+  await click('Load')
+  await click('Copy')
+  const input = mustQuery<HTMLInputElement>(h.container, 'input')
+  assert.equal(input.value, 'derived-result')
+  await dom.actType(input, 'pending')
+  await click('Submit')
+  await dom.actRender(() => requests[0]!.reject(new Error('failed')))
+  assert.doesNotMatch(JSON.stringify(states), /derived-result/)
+  assert.equal(input.value, 'derived-result')
+  await dom.actType(input, 'pending')
+  await click('Submit')
+  await click('Newer')
+  await dom.actRender(() => requests[1]!.reject(new Error('late')))
+  assert.match(h.container.textContent, /current=newer/)
+})

@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { s, type Infer, type JsonSchema, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { secretFields } from './openui/secret.js'
 import { library } from './openui/library.js'
 import { OPENUI_LIMITS } from './openui/preflight.js'
 import { inspectProgram } from './openui/program.js'
@@ -62,13 +63,17 @@ export function createOpenUiPlugin(): PluginDefinition {
           const knownActions = new Set<string>()
           const forbiddenActions = new Set<string>()
           const actionReadOnly = new Map<string,boolean>()
-          if (checkActions !== false) for (const manifest of ctx.host.listActions()) {
+          const secrets = new Map<string, ReadonlySet<string>>()
+          for (const manifest of ctx.host.listActions()) {
             const name = `${manifest.pluginId}:${manifest.id}`
+            const fields = secretFields(manifest)
+            if (fields.size) secrets.set(name, fields)
             if (manifest.visibility === 'internal') forbiddenActions.add(name)
             else knownActions.add(name)
             actionReadOnly.set(name,manifest.readOnly === true)
           }
-          const {ok,issues,nodes,depth,components} = inspectProgram(code,false,checkActions === false ? undefined : {knownActions,forbiddenActions,actionReadOnly})
+          const catalog = { knownActions, forbiddenActions, actionReadOnly, secretFields: secrets }
+          const {ok,issues,nodes,depth,components} = inspectProgram(code,false,checkActions === false ? undefined : catalog)
           return { ok,issues,stats:{nodes,depth,components},limits:{ ...SPEC_LIMITS,...OPENUI_LIMITS },
             components:Object.keys(library.components), actionTypes:['Set','Reset', ...Object.keys(library.actions)] }
         },

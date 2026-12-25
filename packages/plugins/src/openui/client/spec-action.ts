@@ -1,5 +1,6 @@
 import { evaluate } from '@openuidev/lang-core'
-import type { usePluginContext } from '@helmx/plugin-client'
+import { checkSecretDestination } from '../secret.js'
+import type { PluginClientActionPort, usePluginContext } from '@helmx/plugin-client'
 import type { EvalScope, SpecRenderContext } from './primitive-context.ts'
 import { downloadExport, serializeExport } from './data-export.ts'
 import { eventValues } from './events.ts'
@@ -23,12 +24,12 @@ export function parseSendTarget(target: unknown, defaultConversationId?: number)
 
 export async function executeAction(
   raw: unknown, scope: EvalScope, program: ReadyProgram, host: ReturnType<typeof usePluginContext>,
-  conversationId: number | undefined, locale: SpecRenderContext['locale'], gate: SequenceGate, active: () => boolean,
+  getAction: PluginClientActionPort['getActionManifest'], conversationId: number | undefined, locale: SpecRenderContext['locale'], gate: SequenceGate, active: () => boolean,
 ): Promise<void> {
   const step = singleStep(raw)
   checkAction(step, program.defaults)
   const secret = scope['$secret'] === true
-  if (secret && (step.type !== 'custom_action' || step.name !== 'Call' || step.params['resultKey'] !== undefined)) throw new Error('Invalid secret destination')
+  if (secret) checkSecretDestination(step, step.type === 'custom_action' ? getAction(String(step.params['actionId'])) : undefined)
   const seq = gate.issue()
   if (step.type === 'set') {
     const value = evaluate(step.valueAST, program.view.evaluationContext)

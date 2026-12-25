@@ -92,3 +92,24 @@ test('根 refresh 真实传输路径：文档示例 core:nodes.list 经真实 Hu
     assert.ok(res.status === 400, `${bad} -> ${res.status}`)
   }
 })
+
+test('插件可独立停启，界面、校验动作和技能随对应插件撤下并恢复', async t => {
+  const lifecycle = await openHelmxApp({t, prefix:'cards-lifecycle-'})
+  const {kernel} = lifecycle
+  const {plugins, skills} = kernel
+  for (const [id, skill, other] of [['builtin:visual','visual-cards','builtin:openui'], ['builtin:openui','generative-ui','builtin:visual']] as const) {
+    const visible = () => plugins.listUi().filter(u => u.pluginId === id).map(u => u.surface).sort()
+    const active = async () => (await skills.list()).some(s => s.id === skill && s.managedByPlugin === id)
+    assert.ok(await active())
+    await plugins.disable(id)
+    assert.deepEqual(visible(), [])
+    assert.ok(!await active())
+    assert.ok(!plugins.listActions().some(a => a.pluginId === id))
+    assert.ok(plugins.listUi().some(u => u.pluginId === other && u.surface === 'markdown.codeBlock'))
+    await plugins.enable(id)
+    assert.ok(await active())
+    assert.deepEqual(visible(), ['markdown.codeBlock', 'workbench.panel'])
+  }
+  assert.ok((await skills.readFile('generative-ui', 'references/components.md')).includes('ChoiceGroup('))
+  assert.ok((await invoke(lifecycle, {code:'root = Card([Text("test")])'})).ok)
+})

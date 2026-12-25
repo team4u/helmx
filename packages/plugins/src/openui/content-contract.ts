@@ -1,7 +1,8 @@
 import { z } from 'zod/v4'
+import { SPEC_LIMITS as limits } from './spec-contract.js'
 
 const children = z.array(z.unknown())
-const label = z.string().trim().min(1)
+const label = z.string().trim().min(1).max(limits.maxStringChars)
 const tone = z.enum(['neutral', 'accent', 'ok', 'warn', 'err']).optional()
 const icon = z.enum([
   'folder', 'star', 'code', 'message-circle', 'message-square', 'layout', 'git-branch', 'history',
@@ -44,15 +45,15 @@ export const contentSchemas = {
   Tile: z.strictObject({ title: label, description: z.string(), iconName: icon.optional() })
     .describe('Show a heading and description below an optional accent icon in a grid panel.'),
   ChoiceGroup: z.strictObject({
-    options: z.array(choice).min(1).refine(options => new Set(options.map(item => item.value)).size === options.length,
+    options: z.array(choice).min(1).max(limits.maxListItems).refine(options => new Set(options.map(item => item.value)).size === options.length,
       'Choice values must be unique'),
-    value: z.union([z.string(), z.array(z.string())]),
+    value: z.union([z.string(), z.array(z.string()).max(limits.maxListItems)]),
     multiple: z.boolean().optional(),
   }).refine(({ value, multiple }) => multiple === undefined || multiple === Array.isArray(value), {
     path: ['value'], message: 'Use a string for a single choice and a string array for multiple choices',
   }).describe('Bind a $variable to radio cards (string) or a checklist (string array, multiple true) with optional descriptions and badges.'),
   Accordion: z.strictObject({ children, title: label, defaultOpen: z.boolean().optional() })
     .describe('Reveal related content under a collapsible heading, initially closed unless defaultOpen is true.'),
-  Tabs: z.strictObject({ tabs: z.array(z.strictObject({ label, children })).min(1) })
+  Tabs: z.strictObject({ tabs: z.array(z.strictObject({ label, children })).min(1).max(limits.maxListItems) })
     .describe('Switch between labeled groups of children, showing the first tab initially.'),
 }

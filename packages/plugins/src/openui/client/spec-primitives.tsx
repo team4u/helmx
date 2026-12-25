@@ -2,7 +2,8 @@ import { isElementNode, type ElementNode } from '@openuidev/lang-core'
 import { type ComponentType, type ReactNode } from 'react'
 import { Callout, ViewBoundary } from '@helmx/ui'
 import { contentSchemas } from '../content-contract.js'
-import { controlProps } from '../program.js'
+import { checkSecretDestination } from '../secret.js'
+import { controlProps, singleStep } from '../program.js'
 import type { ComponentName } from '../library.js'
 import { Content } from './content.tsx'
 import { eventValues } from './events.ts'
@@ -32,16 +33,34 @@ function ElementView({node,ctx}:{node:ElementNode;ctx:SpecRenderContext}): React
     render={nodes => ctx.renderChildren(nodes)} readOnly={!!ctx.readOnly} setValue={value => { if (bind && !ctx.readOnly) ctx.setState?.(bind,value) }} />
   if (!Object.hasOwn(components,name)) return <Callout tone="err">{name}</Callout>
   const Impl = components[name as BusinessName]
-  const resolved = { ...props, ...props['config'] as Record<string,unknown>, ...(bind ? {bind} : {}) }
-  return <Impl node={{props:resolved}} ctx={ctx} resolved={resolved} />
+  const resolved: Record<string, unknown> = { ...props, ...props['config'] as Record<string,unknown>, ...(bind ? {bind} : {}) }
+  let identity = name
+  if (name === 'TextInput' && resolved['secret'] === true) {
+    const step = singleStep(resolved['action'])
+    const id = step.type === 'custom_action' ? String(step.params['actionId']) : ''
+    try { checkSecretDestination(step, ctx.getActionManifest?.(id)) }
+    catch (error) { return <Callout tone="err">{String(error)}</Callout> }
+    identity = `secret:${id}`
+  }
+  return <Impl key={identity} node={{props:resolved}} ctx={ctx} resolved={resolved} />
 }
 
 export function SpecNodeList({nodes,ctx}:{nodes:unknown;ctx:SpecRenderContext}): ReactNode {
   const list = Array.isArray(nodes) ? nodes.flat() : [nodes]
   return list.map((node, index) => {
     if (!isElementNode(node)) return null
-    return <ViewBoundary label={node.typeName} key={`${node.componentId ?? node.typeName}/${index}`}>
-      <ElementView node={node} ctx={ctx} />
+    const path = `${ctx.controlId ?? ''}/${node.componentId ?? node.typeName}:${index}`
+    const child: SpecRenderContext = {
+      ...ctx, controlId: path,
+      renderChildren: (children, scope) => {
+        if (scope) return ctx.renderChildren(children, scope)
+        const tabs = node.props['tabs'] as {children:unknown}[] | undefined
+        const parent = tabs ? { ...child, controlId: `${path}/tab:${tabs.findIndex(tab => tab.children === children)}` } : child
+        return <SpecNodeList nodes={children} ctx={parent} />
+      },
+    }
+    return <ViewBoundary label={node.typeName} key={path}>
+      <ElementView node={node} ctx={child} />
     </ViewBoundary>
   })
 }

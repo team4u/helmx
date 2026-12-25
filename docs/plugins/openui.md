@@ -54,7 +54,7 @@ helmx openui validate 'root = Card([Text("Hello")])' --json
 - `@Call("插件标识:动作名", 输入对象, "结果变量名")` 在用户操作后调用已注册的动作。结果变量要预先声明。输入与授权由宿主再次检查。危险按钮会请求确认，同一控件在途防重，迟到回复不能覆盖较新的结果。
 - `@Open` 打开 Helmx 目标，`@Send` 向当前会话或指定会话发送文本，`@Export` 在本地导出 CSV、JSON 或 Markdown。`@Set` 和 `@Reset` 只更新当前卡片。
 - 用 `@Event("row.id")`、`@Event("selection.keys")`、`@Event("form")` 或 `@Event("value")` 读取本次操作的数据。字段缺失时停止派发。表格筛选、选择变化只允许本地动作。
-- 用 `TextInput` 的 `secret:true` 收集机密。值只能随 `@Call` 的输入提交，不能有预填值、状态绑定或结果变量。不要把凭据放入源码。`SchemaForm` 拒绝声明机密的字段。
+- 用 `TextInput` 的 `secret:true` 收集机密。接收动作的输入 Schema 必须在顶层字符串字段上声明 `x-helmx.secret: true`。只能在 `@Call` 的输入对象中直接用一次 `@Event("value")` 给该字段赋值，不能有预填值、状态绑定或结果变量。未声明接收字段时，请使用凭据设置页。不要把凭据放入源码。`SchemaForm` 拒绝声明机密的字段。
 - 卡片只执行允许的 OpenUI 语句。禁用自动查询、轮询、任意脚本和多步宿主动作。单卡最多 128 KiB、展开后最多 1000 个组件、结构深度最多 32 层，另有计算与数据预算。未闭合时只预览，输出中断保留源码。
 
 ## 固定与重开

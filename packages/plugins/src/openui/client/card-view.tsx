@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
-import { Callout, LoadingState } from '@helmx/ui'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { Callout, LoadingState, useKeepAliveCleanup } from '@helmx/ui'
+import { usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { checkTree, prepareProgram, type ReadyProgram } from '../program.js'
 import { CardModalFeedbackContext, type EvalScope, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import { SequenceGate, setStatus, write, type StateMap, type StatusMap } from './card-runtime.ts'
@@ -29,8 +29,9 @@ export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
   const { ready, issues } = useMemo(() => {
     const parsed = prepareProgram(code, streaming)
     if (parsed.ready && initialState && !streaming) {
-      const { view, bindKeys } = parsed.ready
-      for (const [key, value] of Object.entries(pickPinnableParams(initialState, bindKeys))) view.store.set(`$${key}`, value)
+      try {
+        for (const [key, value] of Object.entries(pickPinnableParams(initialState, parsed.ready.bindKeys))) write(parsed.ready, key, value)
+      } catch (error) { return { ready: null, issues: [{ message: String(error) }] } }
     }
     return parsed
   }, [code, streaming, initialState, props.conversationId])
@@ -45,6 +46,7 @@ export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
 
 function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrome, onStateChange, onRefreshStateChange, refreshHandleRef }: OpenUiCardViewProps & {program:ReadyProgram}) {
   const host = usePluginContext()
+  const { getActionManifest } = usePluginClientHost()
   const locale = usePluginLocale()
   const { store } = program.view
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
@@ -63,14 +65,12 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
   const active = useRef(false)
   const blocked = useRef(readOnly)
   blocked.current = readOnly
-  useEffect(() => {
-    active.current = true
-    return () => {
-      active.current = false
-      for (const timer of timers.values()) clearTimeout(timer)
-      timers.clear()
-    }
-  }, [timers])
+  useEffect(() => { active.current = true }, [])
+  useKeepAliveCleanup(() => {
+    active.current = false
+    for (const timer of timers.values()) clearTimeout(timer)
+    timers.clear()
+  })
 
   const frame = useMemo(() => {
     try {
@@ -82,16 +82,26 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
   blocked.current = readOnly || !frame.root
   // Only deliberate control edits may become pinned parameters. Result slots, @Set, forms and secrets never report state.
   const edits = useRef<StateMap>(Object.fromEntries([...program.bindKeys].map(key => [key,store.get(`$${key}`)])))
-  const change = (key:string, value:unknown):boolean => {
+  const beginEdit = (key: string, value: unknown) => {
     if (blocked.current || !active.current) return false
     try {
-      write(program,key,value)
-      gate.claim(`$${key}`,gate.issue())
+      const previous = store.get(`$${key}`)
+      const saved = edits.current[key]
+      const version = gate.issue()
+      write(program, key, value)
+      gate.claim(`$${key}`, version)
       if (program.bindKeys.has(key)) {
         edits.current = { ...edits.current, [key]: value }
         onStateChange?.(pickPinnableParams(edits.current, program.bindKeys))
       }
-      return true
+      return () => {
+        if (!active.current || !gate.claim(`$${key}`, version)) return
+        try { write(program, key, previous) } catch (error) { notify(String(error), 'error') }
+        if (program.bindKeys.has(key)) {
+          edits.current = { ...edits.current, [key]: saved }
+          onStateChange?.(pickPinnableParams(edits.current, program.bindKeys))
+        }
+      }
     } catch (error) { notify(String(error),'error'); return false }
   }
   const dispatch = useCallback(async (raw:unknown, scope:EvalScope, key:string, feedback = true):Promise<SpecActionOutcome> => {
@@ -102,7 +112,7 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
     retries.delete(key)
     update(prev => setStatus(prev,key,{pending:true,succeeded:false,error:undefined}))
     try {
-      await executeAction(raw,scope,program,host,conversationId,locale,gate,() => active.current && !blocked.current)
+      await executeAction(raw,scope,program,host,getActionManifest,conversationId,locale,gate,() => active.current && !blocked.current)
       if (active.current) {
         update(prev => setStatus(prev,key,{pending:false,succeeded:true}))
         timers.set(key,setTimeout(() => {
@@ -121,7 +131,7 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
       }
       return {ok:false,error:message}
     } finally { pending.delete(key) }
-  },[program,host,conversationId,locale,notify,gate,pending,retries,timers])
+  },[program,host,getActionManifest,conversationId,locale,notify,gate,pending,retries,timers])
 
   const refresh = frame.root?.props['refresh']
   const refreshing = !!status['refresh']?.pending
@@ -136,7 +146,7 @@ function ActiveCard({ program, conversationId, streaming, readOnlyPreview, chrom
 
   const ctx: SpecRenderContext = {
     locale, readOnly, conversationId, scope:{}, refreshing, notify,
-    getState: key => store.get(`$${key}`), setState:change,
+    getState: key => store.get(`$${key}`), beginEdit, setState: (key, value) => beginEdit(key, value) !== false, getActionManifest,
     renderChildren: (nodes, scope) => <SpecNodeList nodes={nodes} ctx={scope ? {...ctx, scope, readOnly:true} : ctx} />,
     runAction: (raw,scope,key,feedback) => { void dispatch(raw,scope,key,feedback === 'inline') },
     runActionAsync: dispatch,

@@ -72,17 +72,17 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
   const evaluatedValue = p['value']
   // Secret inputs never bind: the value stays local to this control and only flows into the action payload (#19).
   const bind = secret ? undefined : node.props['bind']
-  const pendingKey = useId()
-  const controller = useControlController<string>({
-    ctx, bind, decodeBoundValue: (v) => typeof v === 'number' ? String(v) : typeof v === 'string' ? v : undefined, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
+  const id = useId()
+  const pendingKey = ctx.controlId ?? id
+  const controller = useControlController<string | number>({
+    ctx, bind, value: secret || evaluatedValue == null ? '' : str(evaluatedValue),
     areEqual: (a, b) => a === b, pendingKey, secret,
-    formatError: (m) => m,
   })
   // Sync the draft against the *committed* value, not `shown`: `shown` swings optimistic→rolled-back, and syncing
   // to it would wipe the user's typing whenever an action fails. Only a real remote change (bind / SSE) resets it.
-  const [draft, setDraft] = useRemoteSyncedState(controller.committed, (a, b) => a === b)
+  const [draft, setDraft] = useRemoteSyncedState(String(controller.committed), (a, b) => a === b)
   const [localError, setLocalError] = useState<string | undefined>(undefined)
-  const errorId = `${pendingKey}-err`
+  const errorId = `${id}-err`
   const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: label, confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
   const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
   const action = descriptor.action
@@ -91,6 +91,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
 
   const submit = (): void => {
     if (controller.pending || controller.readOnly || readBool(p,'disabled') || readBool(p,'readOnly')) return
+    if (secret && !draft) return
     let payload: string | number = draft
     if (numeric !== undefined) {
       const parsed = parseNumericInput(draft, numeric, messages)
@@ -101,7 +102,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
     // `$secret` is a runtime-owned scope flag (#70): the runtime then refuses non-`helmx:action` directives
     // for this value, keeps it out of notifications/state and never records it for retry.
     const secretScope: Record<string, unknown> = secret ? { $secret: true } : {}
-    gate(() => controller.commit(draft, action, () => ({ ...ctx.scope, $value: payload, ...secretScope })))
+    gate(() => controller.commit(payload, action, () => ({ ...ctx.scope, $value: payload, ...secretScope })))
   }
 
   const error = localError ?? controller.error
@@ -124,10 +125,7 @@ export function TextInputImpl({ node, ctx, resolved }: PrimitiveProps): ReactNod
         error={invalid ? (
           <InlineActionError
             id={errorId} message={error} ctx={ctx} pending={controller.pending}
-            // A secret control re-submits its *current* draft explicitly (#87); nothing is replayed from a stored scope.
-            onRetry={localError === undefined
-              ? (secret ? () => controller.retryWith?.(draft, action, (v) => ({ ...ctx.scope, $value: v, $secret: true })) : controller.retry)
-              : undefined}
+            onRetry={localError === undefined && !controller.readOnly && !readBool(p,'disabled') && !readBool(p,'readOnly') ? submit : undefined}
           />
         ) : undefined}
         hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
@@ -177,7 +175,8 @@ export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   const p = resolved ?? node.props
   const evaluatedValue = p['value']
   const bind = node.props['bind']
-  const pendingKey = useId()
+  const id = useId()
+  const pendingKey = ctx.controlId ?? id
   const controller = useControlController<string>({
     ctx, bind, value: typeof evaluatedValue === 'string' ? evaluatedValue : formatSpecText(evaluatedValue),
     areEqual: (a, b) => a === b, pendingKey,
@@ -189,7 +188,7 @@ export function SelectImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   return (
     <>
       <Field label={readStr(p, 'label') || undefined} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
-        error={error !== undefined ? <InlineActionError ctx={ctx} message={error} onRetry={controller.retry} pending={controller.pending} /> : undefined}>
+        error={error !== undefined ? <InlineActionError ctx={ctx} message={error} onRetry={!action || controller.readOnly || readBool(p, 'disabled') ? undefined : () => gate(() => controller.retry(action))} pending={controller.pending} /> : undefined}>
         <Select
           size="sm" value={controller.shown} placeholder={readStr(p, 'placeholder') || undefined} options={parseSpecOptions(p['options'])}
           disabled={controller.readOnly || readBool(p, 'disabled') || controller.pending}
@@ -211,7 +210,8 @@ export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   const label = readStr(p, 'label')
   const evaluated = p['value']
   const bind = node.props['bind']
-  const pendingKey = useId()
+  const id = useId()
+  const pendingKey = ctx.controlId ?? id
   const controller = useControlController<boolean>({
     ctx, bind, value: typeof evaluated === 'boolean' ? evaluated : bool(evaluated),
     areEqual: (a, b) => a === b, pendingKey,
@@ -233,7 +233,7 @@ export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
         aria-label={label || 'Toggle'}
         title={controller.readOnly ? readOnlyTitle(ctx) : undefined}
       />
-      {controller.error !== undefined && <InlineActionError ctx={ctx} message={controller.error} onRetry={controller.retry} pending={controller.pending} />}
+      {controller.error !== undefined && <InlineActionError ctx={ctx} message={controller.error} onRetry={!action || controller.readOnly || readBool(p, 'disabled') ? undefined : () => gate(() => controller.retry(action))} pending={controller.pending} />}
       {controller.bindError !== undefined && bindDiagnostic(ctx, controller.bindError)}
       {dialog}
     </>
@@ -252,7 +252,8 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
   const bind = node.props['bind']
   const submitMode = resolveCheckboxSubmitMode(p['submitOn'])
   const initial = useMemo(() => checkboxValues(evaluatedValue)?.sort() ?? [], [evaluatedValue])
-  const pendingKey = useId()
+  const id = useId()
+  const pendingKey = ctx.controlId ?? id
   const controller = useControlController<string[]>({
     ctx, bind, value: initial, areEqual: sameSelection, pendingKey, decodeBoundValue: checkboxValues,
   })
@@ -286,7 +287,7 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
   return (
     <>
       <Field label={readStr(p, 'label') || undefined} htmlFor={false} hint={controller.readOnly ? readOnlyTitle(ctx) : undefined}
-        error={controller.error !== undefined ? <InlineActionError ctx={ctx} message={controller.error} onRetry={controller.retry} pending={controller.pending} /> : undefined}>
+        error={controller.error !== undefined ? <InlineActionError ctx={ctx} message={controller.error} onRetry={!action || controller.readOnly || readBool(p, 'disabled') ? undefined : () => gate(() => controller.retry(action))} pending={controller.pending} /> : undefined}>
         <Stack gap="xs">
           {options.map((o) => (
             <Checkbox
@@ -313,7 +314,8 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
 
 export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   const p = resolved ?? node.props
-  const pendingKey = useId()
+  const id = useId()
+  const pendingKey = ctx.controlId ?? id
   const pending = ctx.isPending(pendingKey)
   const readOnly = ctx.readOnly === true
   const desc = resolveActionDescriptor(node.props, ctx.scope, {
@@ -321,18 +323,20 @@ export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
     confirmFallbackTitle: readStr(p, 'label') || jrCopy('confirmTitle', ctx.locale),
   })
   const { gate, dialog } = useActionConfirm(ctx, desc.confirm)
+  const disabled = desc.action === undefined || readOnly || readBool(p, 'disabled') || pending
+  const run = () => gate(() => ctx.runAction(desc.action, ctx.scope, pendingKey, 'inline'))
   return (
     <>
       <Button
         variant={desc.variant}
-        size="sm" pending={pending} disabled={desc.action === undefined || readOnly || readBool(p, 'disabled')}
+        size="sm" pending={pending} disabled={disabled}
         icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
         title={readOnly ? readOnlyTitle(ctx) : undefined}
-        onClick={() => gate(() => ctx.runAction(desc.action, ctx.scope, pendingKey, 'inline'))}
+        onClick={run}
       >
         {desc.label}
       </Button>
-      {ctx.actionError?.(pendingKey) !== undefined && <InlineActionError ctx={ctx} message={ctx.actionError(pendingKey)!} onRetry={readOnly ? undefined : ctx.retryActionFor?.(pendingKey)} pending={pending} />}
+      {ctx.actionError?.(pendingKey) !== undefined && <InlineActionError ctx={ctx} message={ctx.actionError(pendingKey)!} onRetry={disabled ? undefined : run} pending={pending} />}
       {dialog}
     </>
   )

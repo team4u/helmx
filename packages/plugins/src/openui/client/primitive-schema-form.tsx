@@ -48,7 +48,8 @@ export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRend
   }, [extracted, rawInitialValues])
 
   const [draft, setDraft] = useRemoteSyncedState(remoteDraft, sameSeed)
-  const pendingKey = useId()
+  const id = useId()
+  const pendingKey = ctx.controlId ?? id
   const pending = ctx.isPending(pendingKey)
   const succeeded = ctx.isSucceeded?.(pendingKey) === true
   const hasAction = node.props['action'] !== undefined
@@ -80,7 +81,7 @@ export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRend
     if (!result.ok) { setDraft((prev) => ({ ...prev, fieldErrors: result.fieldErrors, summaryError: result.summary })); return }
     setDraft((prev) => Object.keys(prev.fieldErrors).length === 0 && prev.summaryError === undefined ? prev : { ...prev, fieldErrors: {}, summaryError: undefined })
     ctx.clearActionError?.(pendingKey)
-    if (bindKey !== undefined && ctx.setState !== undefined) ctx.setState(bindKey, result.payload)
+    if (bindKey !== undefined && !ctx.setState?.(bindKey, result.payload)) return
     const scope = { ...ctx.scope, $form: result.payload, $value: result.payload }
     if (ctx.runActionAsync !== undefined) {
       void ctx.runActionAsync(node.props['action'], scope, pendingKey)

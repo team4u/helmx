@@ -3,8 +3,8 @@
  * Encapsulates bind read/write, optimistic update with rollback, per-control error/retry, and read-only gating.
  * Consumes the runtime-owned `SpecRenderContext` (#35): `runActionAsync` / `getState` / `setState` / `actionError`.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { SpecRenderContext, SpecActionOutcome } from './primitive-context.ts'
+import { useRef, useState } from 'react'
+import type { SpecRenderContext } from './primitive-context.ts'
 import { isSafeStateKey } from './primitive-context.ts'
 import { jrCopy } from './copy.ts'
 import type { EvalScope } from './primitive-context.ts'
@@ -23,9 +23,7 @@ export interface ControlController<T> {
    * Apply a user gesture. Handles optimistic update, bind write, action dispatch, rollback and error surfacing.
    */
   commit(next: T, action: unknown, buildScope: (value: T) => EvalScope): void
-  retry(): void
-  /** Re-submit from the control's current value (required for secret controls, which keep no stored attempt). */
-  retryWith?(current: T, action: unknown, buildScope: (value: T) => EvalScope): void
+  retry(action: unknown): void
   clearError(): void
 }
 
@@ -38,8 +36,6 @@ interface Options<T> {
   areEqual: (a: T, b: T) => boolean
   pendingKey: string
   decodeBoundValue?: (raw: unknown) => T | undefined
-  /** When provided, overrides error copy for a failed action. */
-  formatError?: (error: string) => string
   /**
    * Secret controls never keep their dispatched payload for a generic retry (#87): the value stays only in the
    * component's draft and is re-submitted explicitly from the control's *current* value.
@@ -72,110 +68,46 @@ function readBoundValue<T>(ctx: SpecRenderContext, bind: unknown, fallback: T, d
 export function useControlController<T>(options: Options<T>): ControlController<T> {
   const { ctx, bind, value, areEqual, pendingKey } = options
   const bound = readBoundValue(ctx, bind, value, options.decodeBoundValue)
-  const [optimistic, setOptimistic] = useState<T | undefined>(undefined)
-  const [error, setError] = useState<string | undefined>(undefined)
   const [bindWriteRejected, setBindWriteRejected] = useState(false)
-  const lastAttemptRef = useRef<{ next: T; action: unknown; scope: EvalScope } | undefined>(undefined)
-  const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-
-  // Drop a stale optimistic value once the committed value catches up (SSE / state refresh).
-  useEffect(() => {
-    setOptimistic((prev) => (prev !== undefined && areEqual(prev, bound.value) ? undefined : prev))
-  }, [bound.value, areEqual])
-
+  // Remember only the user's last selection. The current render supplies the action and confirmation.
+  const attempt = useRef<{ next: T; scope: EvalScope } | undefined>(undefined)
   const pending = ctx.isPending(pendingKey)
   const readOnly = ctx.readOnly === true
-  const shown = optimistic !== undefined ? optimistic : bound.value
+  const clearError = () => ctx.clearActionError?.(pendingKey)
 
-  const commit = useCallback((next: T, action: unknown, buildScope: (value: T) => EvalScope) => {
+  function commit(next: T, action: unknown, buildScope: (value: T) => EvalScope) {
     if (readOnly) {
       ctx.notify?.(jrCopy('previewReadonly', ctx.locale), 'info')
       return
     }
     if (pending) return
-    const changed = !areEqual(bound.value, next)
-    if (options.secret !== true) lastAttemptRef.current = { next, action, scope: buildScope(next) }
-    setError(undefined)
-    ctx.clearActionError?.(pendingKey)
-    if (bound.bindKey !== undefined && ctx.setState !== undefined) {
-      // Bind-only write is the whole effect when there is no action; a rejected key surfaces as a diagnostic.
-      const accepted = ctx.setState(bound.bindKey, next)
-      if (!accepted) setBindWriteRejected(true)
+    let rollback: (() => void) | undefined
+    if (bound.bindKey !== undefined) {
+      const edit = ctx.beginEdit?.(bound.bindKey, next)
+      if (!edit) { setBindWriteRejected(true); return }
+      rollback = edit
     }
-    if (action === undefined) {
-      // No action: bind-only write is the whole effect.
-      return
-    }
-    if (changed) setOptimistic(next)
-    const dispatch = (): void => {
-      ctx.runAction(action, buildScope(next), pendingKey)
-    }
-    if (ctx.runActionAsync !== undefined) {
-      void ctx.runActionAsync(action, buildScope(next), pendingKey)
-        .then((outcome: SpecActionOutcome) => {
-          if (!mountedRef.current) return
-          if (outcome.ok) {
-            setOptimistic(undefined)
-          } else {
-            setOptimistic(undefined)
-            setError(options.formatError !== undefined ? options.formatError(outcome.error) : outcome.error)
-            if (bound.bindKey !== undefined && ctx.setState !== undefined) ctx.setState(bound.bindKey, bound.value)
-          }
-        })
-      return
-    }
-    dispatch()
-  }, [readOnly, pending, areEqual, bound.value, bound.bindKey, ctx, pendingKey, options])
-
-  const retryWith = useCallback((current: T, action: unknown, buildScope: (value: T) => EvalScope) => {
-    if (readOnly || pending) return
-    setError(undefined)
-    ctx.clearActionError?.(pendingKey)
-    if (ctx.runActionAsync !== undefined) {
-      void ctx.runActionAsync(action, buildScope(current), pendingKey).then((outcome: SpecActionOutcome) => {
-        if (!mountedRef.current) return
-        if (!outcome.ok) setError(options.formatError !== undefined ? options.formatError(outcome.error) : outcome.error)
-        else setOptimistic(undefined)
-      })
-      return
-    }
-    ctx.runAction(action, buildScope(current), pendingKey)
-  }, [readOnly, pending, ctx, pendingKey, options])
-
-  const retry = useCallback(() => {
-    const last = lastAttemptRef.current
-    if (last === undefined || readOnly || pending) return
-    setError(undefined)
-    ctx.clearActionError?.(pendingKey)
-    if (ctx.runActionAsync !== undefined) {
-      void ctx.runActionAsync(last.action, last.scope, pendingKey).then((outcome: SpecActionOutcome) => {
-        if (!mountedRef.current) return
-        if (!outcome.ok) setError(options.formatError !== undefined ? options.formatError(outcome.error) : outcome.error)
-        else setOptimistic(undefined)
-      })
-      return
-    }
-    ctx.runAction(last.action, last.scope, pendingKey)
-  }, [readOnly, pending, ctx, pendingKey, options])
-
-  const clearError = useCallback(() => { setError(undefined); ctx.clearActionError?.(pendingKey) }, [ctx, pendingKey])
-  const externalError = ctx.actionError?.(pendingKey)
+    setBindWriteRejected(false)
+    clearError()
+    if (action === undefined) return
+    const scope = buildScope(next)
+    if (!options.secret) attempt.current = { next, scope }
+    if (!ctx.runActionAsync) { ctx.runAction(action, scope, pendingKey); return }
+    void ctx.runActionAsync(action, scope, pendingKey).then(outcome => {
+      if (!outcome.ok) rollback?.()
+    })
+  }
+  const last = attempt.current
   return {
     committed: bound.value,
-    shown,
+    shown: pending && !bound.bindKey && last && !areEqual(last.next, bound.value) ? last.next : bound.value,
     pending,
-    error: error ?? externalError,
+    error: ctx.actionError?.(pendingKey),
     readOnly,
     bindKey: bound.bindKey,
     bindError: bound.error ?? (bindWriteRejected ? `bind "${bound.bindKey ?? ''}" was rejected by the runtime` : undefined),
     commit,
-    retry,
-    retryWith,
+    retry(action) { if (last) commit(last.next, action, () => last.scope) },
     clearError,
   }
 }
-

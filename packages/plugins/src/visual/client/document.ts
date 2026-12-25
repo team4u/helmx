@@ -21,9 +21,11 @@ const measure = `addEventListener('message', function connect(event) {
 });`
 const digest = '8CG6pKvPdytKfV9rAomXSusOIHbM26O7h+8jEGFLmj0='
 
+const maxHeight = 760
+
 export function cardHeight(data: unknown): number | undefined {
   if (typeof data !== 'number' || !Number.isSafeInteger(data) || data < 1 || data > 100000) return undefined
-  return Math.min(760, Math.max(32, data))
+  return Math.min(maxHeight, Math.max(32, data))
 }
 
 const tokens = {
@@ -63,7 +65,8 @@ export function cardDocument(card: CleanCard, theme: string, mode: 'inline' | 'e
   }
   const inline = mode === 'inline'
   const csp = `default-src 'none'; script-src ${inline ? `'sha256-${digest}'` : "'none'"}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'none'; img-src 'none'; frame-src 'none'; font-src 'none'; worker-src 'none'`
-  const fit = card.language !== 'svg' ? '' : `body>svg{display:block;width:100%!important;height:${inline ? 'auto' : '100vh'}!important}`
+  // Keep standalone diagrams fully visible, even when a wide column would stretch a tall viewBox.
+  const fit = !card.size ? '' : `body>svg{display:block;margin:auto;width:100%!important;height:${inline ? 'auto' : '100vh'}!important;${inline ? `max-width:${maxHeight * card.size.width / card.size.height}px!important;max-height:${maxHeight}px!important` : ''}}`
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${base}${fit}${mode === 'export' ? 'body{background:var(--bg)}' : ''}</style>${inline ? `<script>${measure}</script>` : ''}</head><body>${card.markup}</body></html>`
 }
 

@@ -287,3 +287,40 @@ $other = ""`)
   await selectTab('Edit')
   assert.equal(field().value, 'keep-me')
 })
+
+test('retrying a dangerous action requires a fresh confirmation', async t => {
+  const h = await mount(t, 'root = Card([Button("Remove", @Call("test:jobs:remove",{}), {variant:"danger"})])', {
+    invoke: async () => { throw new Error('offline') },
+  })
+  await dom.actClick(buttonByText(h.container, 'Remove'))
+  await respondToDialog('Confirm')
+  await dom.actClick(buttonByText(h.container, 'Retry'))
+  await respondToDialog('Cancel')
+  assert.equal(h.calls.length, 1)
+})
+
+test('numeric submission and pinned input preserve the value type', async t => {
+  const states: unknown[] = []
+  const h = await mount(t, `root = Card([field, Text("next=" + ($n + 1))])
+$n = 0
+field = TextInput("N",$n,@Call("test:jobs:save",{n:@Event("value")}),{inputType:"number"})`, { onStateChange: s => states.push(s) })
+  await dom.actType(h.container.querySelector('input'), '5')
+  await dom.actClick(buttonByText(h.container, 'Submit'))
+  assert.match(h.container.textContent, /next=6/)
+  assert.deepEqual(states, [{n:5}])
+})
+
+test('only the receiving schema can authorize a single top-level secret field', async t => {
+  const code = (id:string, input:string) => `root = Card([TextInput("Token", null, @Call("${id}",${input}), {secret:true})])`
+  const h = await mount(t, code('core:conversations:send','{text:@Event("value")}'))
+  assert.ok(!h.container.querySelector('input'))
+  for (const payload of ['{text:@Event("value")}', '{token:@Event("value"), text:@Event("value")}', '{token:{nested:@Event("value")}}']) {
+    await h.render(code('test:settings:save',payload))
+    assert.ok(!h.container.querySelector('input'))
+  }
+  await h.render(code('test:settings:save','{token:@Event("value")}'))
+  const field = mustQuery<HTMLInputElement>(h.container, 'input[type="password"]')
+  assert.equal(field.value, '')
+  await dom.actClick(buttonByText(h.container,'Submit'))
+  assert.equal(h.calls.length, 0)
+})

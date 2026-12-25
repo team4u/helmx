@@ -1,4 +1,5 @@
 import { createContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import type { PluginClientActionPort } from '@helmx/plugin-client'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { ElementNode } from '@openuidev/lang-core'
@@ -19,6 +20,10 @@ export interface SpecActionState {
 }
 
 export interface SpecRenderContext {
+  controlId?: string
+  getActionManifest?: PluginClientActionPort['getActionManifest']
+  /** Roll back only if no later change has superseded this gesture. */
+  beginEdit?(key: string, value: unknown): false | (() => void)
   /** Gesture values are provided only while handling the corresponding event. */
   scope: EvalScope
   locale: HelmxLocale

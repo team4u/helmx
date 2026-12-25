@@ -125,6 +125,7 @@ function mountWithHarness(
       if (!c) sdCache.set(k, (c = { hasValue: sessionDocs.has(k), value: sessionDocs.get(k), deleted: false, connected: true }))
       return c
     },
+    getActionManifest: () => undefined,
     invokePluginAction: (_pid: string, id: string, input: unknown) => callAction(id, input),
     submitConversationInput: async () => {}, openTarget: noop, closeTarget: noop, openAgentStandby: noop,
     openConversationInSplit: noop, openArtifactPreview: noop, setWorkbenchOpen: noop, setWorkbenchTab: noop, notify: noop,

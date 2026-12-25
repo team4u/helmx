@@ -5,8 +5,8 @@ import { EVENT, EXPORT_FORMATS, isSafeStateKey, SPEC_VALUE_FORMATS } from './dat
 import { SPEC_LIMITS as limits } from './spec-contract.js'
 
 const key = z.string().refine(isSafeStateKey, 'Expected a safe top-level state key')
-const label = z.string().trim().min(1)
-const text = z.string().optional()
+const label = z.string().trim().min(1).max(limits.maxStringChars)
+const text = z.string().max(limits.maxStringChars).optional()
 const flag = z.boolean().optional()
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const record = z.record(z.string(), z.unknown())
@@ -58,6 +58,8 @@ const tableOptions = z.strictObject({
   exportable: z.union([z.boolean(),z.array(z.enum(EXPORT_FORMATS))]).optional(), maxHeight: z.number().positive().optional(),
 })
 tagSchemaId(tableOptions, 'TableOptions')
+const tableRows = z.array(record.refine(row => Object.values(row).every(value =>
+  typeof value !== 'string' || value.length <= limits.maxCellChars), `Table cell exceeds ${limits.maxCellChars} characters`))
 const data = z.array(record)
 const chart = { title: text, format, onSelect: action().optional() }
 const axes = { ...chart, yMax: z.number().optional(), height: z.int().min(120).max(320).optional() }
@@ -75,9 +77,9 @@ const schemas = {
   Card: contentSchemas.Card.extend({ refresh: optionalAction }).describe('A group of children with an optional title and manual @Refresh.'),
   Markdown: z.strictObject({ text: z.string().max(limits.maxMarkdownChars) }).describe('Rich text.'),
   Metric: z.strictObject({ label, value: scalar, config: z.strictObject({ hint: text, tone, ...valueStyle }).optional() }).describe('A large formatted value.'),
-  KeyValue: z.strictObject({ items: z.array(z.strictObject({ label, value: scalar, ...valueStyle })) }).describe('Labeled facts.'),
-  Steps: z.strictObject({ items: z.array(z.strictObject({ title: label, detail: text, status: z.enum(['pending','running','done','failed']).optional() })) }).describe('Ordered progress.'),
-  BarList: z.strictObject({ items: z.array(z.strictObject({ label, value: z.number(), max: z.number().positive().optional() })) }).describe('Proportional bars.'),
+  KeyValue: z.strictObject({ items: z.array(z.strictObject({ label, value: scalar, ...valueStyle })).max(limits.maxListItems) }).describe('Labeled facts.'),
+  Steps: z.strictObject({ items: z.array(z.strictObject({ title: label, detail: text, status: z.enum(['pending','running','done','failed']).optional() })).max(limits.maxListItems) }).describe('Ordered progress.'),
+  BarList: z.strictObject({ items: z.array(z.strictObject({ label, value: z.number(), max: z.number().positive().optional() })).max(limits.maxListItems) }).describe('Proportional bars.'),
   Callout: z.strictObject({ text: z.string(), tone: z.enum(['info','ok','warn','err']).optional(), title: text, children: z.array(z.unknown()).optional() }).describe('Notice.'),
   Button: z.strictObject({ label, action: action(), config: buttonOptions.optional() }).describe('One explicit action. A danger button always asks for confirmation.'),
   TextInput: z.strictObject({ label, value: z.union([z.string(), z.number(), z.null()]).optional(), action: optionalAction, config: inputOptions.optional() }).describe('Bind $variable, or use null with secret:true and @Call for passwords.'),
@@ -85,12 +87,12 @@ const schemas = {
   Switch: z.strictObject({ label, value: z.boolean(), action: optionalAction, config: controls.optional() }).describe('Boolean setting.'),
   CheckboxGroup: z.strictObject({ label, options, value: z.array(z.string()), action: optionalAction, config: controls.extend({ submitOn: z.enum(['submit','change']).optional() }).optional() }).describe('Multiple values.'),
   SchemaForm: z.strictObject({ schema: record, action: action(), config: z.strictObject({ title:text, description:text, initialValues:record.optional(), submitLabel:text, browseNodeId:text, bind:key.optional() }).optional() }).describe('JSON Schema form. Submit via @Event("form").'),
-  Table: z.strictObject({ rows: data, columns: z.array(column).optional(), config: tableOptions.optional() }).describe('Data table with search, filters, sort, selection, paging, export and actions.'),
+  Table: z.strictObject({ rows: tableRows, columns: z.array(column).max(limits.maxTableColumns).optional(), config: tableOptions.optional() }).describe('Data table with search, filters, sort, selection, paging, export and actions.'),
   LineChart: z.strictObject({ data, x:label, series, config: z.strictObject({ ...axes, yMin:z.number().optional(), showDots:flag, showArea:flag }).optional() }).describe('Trends.'),
   BarChart: z.strictObject({ data, x:label, series, config: z.strictObject({ ...axes, layout:z.enum(['auto','vertical','horizontal']).optional(), stacked:flag }).optional() }).describe('Compare values.'),
   DonutChart: z.strictObject({ data, label, value:label, config: z.strictObject({ ...chart, innerLabel:text, innerValue:scalar.optional(), size:z.int().min(96).max(200).optional() }).optional() }).describe('Shares.'),
   Heatmap: z.strictObject({ data, x:label, y:label, value:label, config: z.strictObject({ ...chart, colorScale:z.enum(['sequential','diverging']).optional(), cellSize:z.int().min(10).max(32).optional() }).optional() }).describe('Two-dimensional heatmap.'),
-  Sparkline: z.strictObject({ data:z.array(z.union([z.number(),record])), value:text, config:z.strictObject({ tone, width:z.int().min(60).max(200).optional(), height:z.int().min(20).max(60).optional(), compare:z.number().optional() }).optional() }).describe('Small trend.'),
+  Sparkline: z.strictObject({ data:z.array(z.union([z.number(),record])).max(limits.maxChartPoints), value:text, config:z.strictObject({ tone, width:z.int().min(60).max(200).optional(), height:z.int().min(20).max(60).optional(), compare:z.number().optional() }).optional() }).describe('Small trend.'),
   Progress: z.strictObject({ value:z.number(), max:z.number().positive().optional(), config:z.strictObject({ tone,label:text,showValue:flag,striped:flag,segments:z.array(z.strictObject({value:z.number(),tone,label:text})).optional() }).optional() }).describe('Progress bar.'),
   Trend: z.strictObject({ value:z.number(),baseline:z.number(),config:z.strictObject({ tone:z.enum(['auto','accent','ok','warn','err']).optional(), invert:flag,decimals,label:text,showDelta:flag }).optional() }).describe('Delta vs baseline.'),
 }
