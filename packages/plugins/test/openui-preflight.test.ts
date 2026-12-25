@@ -153,3 +153,17 @@ test('event placeholders survive only as direct action parameters and nested dat
   denyBeforeParser('root = Text(@Event("value"))', 'invalid_event')
   denyBeforeParser('root = Button("OK", @Call("test:go", args))\nargs = other\nother = null', 'invalid_input')
 })
+
+test('diagnostic locations follow the offending token through comments, grouping and parser recovery', () => {
+  for (const [statement, line, column] of [
+    ['root = Stack([\n  Text("ok")\n  Text("bad")\n])', 3, 3],
+    ['root = Stack([\n  Text("ok")\n  ])\n  other = Missing()', 4, 11],
+    ['root = Stack([\n  Text("ok")\n  ])\n  other = Text(42)', 4, 16],
+    ['root = Stack([\n  Text("ok")\n  ])\n  other = Text($missing)', 4, 16],
+    ['root = Text("ok")\n // root = Text("duplicate")\n  root = Text("again")', 3, 3],
+  ] as const) {
+    const issue = preflight(statement, library).issues[0]!
+    assert.deepEqual([issue.line, issue.column], [line, column], statement)
+    assert.ok(issue.suggestion)
+  }
+})

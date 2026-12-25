@@ -68,6 +68,7 @@ async function mount(t: TestContext, code: string, overrides: Partial<MarkdownCo
   const actions: string[] = []
   const port = createProxyMock<PluginClientHostPort>({
     getTheme: () => 'light', getLocale: () => 'en', subscribePrefs: () => () => {},
+    getActionManifest: id => id === 'builtin:nodes:quota' ? { pluginId: 'builtin:nodes', id: 'quota', description: 'Quota', readOnly: true, inputSchema: {}, outputSchema: {} } : undefined,
     invokePluginAction: async (_plugin, id) => { actions.push(id); return 'Updated' },
     submitConversationInput: async () => { actions.push('send') },
     notify: () => {}, openWorkbench: (frame) => { opened.push(frame) },

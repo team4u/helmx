@@ -63,13 +63,15 @@ rows = Column(@Each(@Filter(items, "state", "==", $state), "task", Text(task.tit
 })
 
 const catalog: ActionCatalog = {
-  knownActions: new Set(['test:read', 'test:write', 'test:internal']),
-  forbiddenActions: new Set(['test:internal']),
-  actionReadOnly: new Map([
-    ['test:read', true],
-    ['test:write', false],
-  ]),
-  secretFields: new Map([['test:write', new Set(['token'])]]),
+  validTarget: () => false,
+  getActionManifest(id) {
+    if (!['test:read', 'test:write', 'test:internal'].includes(id)) return
+    return {
+      pluginId: 'test', id: id.slice(5), description: 'Test action', outputSchema: {},
+      visibility: id === 'test:internal' ? 'internal' : 'public', readOnly: id === 'test:read',
+      inputSchema: id === 'test:write' ? { properties: { token: { type: 'string', 'x-helmx': { secret: true } } } } : {},
+    }
+  },
 }
 
 test('inactive branches and orphan declarations cannot hide action or binding violations', () => {

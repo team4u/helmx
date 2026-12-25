@@ -1,11 +1,11 @@
+import { Rejection, SourceLocations, type Issue } from './diagnostics.js'
 import { createParser, type ASTNode, type Library } from '@openuidev/lang-core'
 import { checkDeclarations, type ActionCatalog } from './preflight-actions.js'
 import type { DataSize } from './state-data.js'
-import { OPENUI_LIMITS, readProgram, Rejection } from './preflight-source.js'
+import { OPENUI_LIMITS, readProgram } from './preflight-source.js'
 
 export { OPENUI_LIMITS }
 
-type Issue = { path: string; code: string; message: string; severity: 'error' | 'warning' }
 type Call = Extract<ASTNode, { k: 'Comp' }>
 
 const forbidden = new Set(['Query', 'Mutation', 'Run', 'OpenUrl', 'ToAssistant', 'Action'])
@@ -50,9 +50,9 @@ function checkObject(path: string, entries: [string, ASTNode][]) {
       (key === 'k' && value.k !== 'Num' && (value.k !== 'Str' || astKinds.has(value.v))) ||
       (key === 'type' && (value.k !== 'Str' || reservedTypes.has(value.v)))
     ) {
-      throw new Rejection(path, 'unsafe_key', `Reserved runtime field ${key}`)
+      throw new Rejection(path, 'unsafe_key', `Reserved runtime field ${key}`, value)
     }
-    if (keys.has(key)) throw new Rejection(path, 'duplicate_key', `Duplicate key ${key}`)
+    if (keys.has(key)) throw new Rejection(path, 'duplicate_key', `Duplicate key ${key}`, value)
     keys.add(key)
   }
 }
@@ -60,9 +60,9 @@ function checkObject(path: string, entries: [string, ASTNode][]) {
 function checkCall(path: string, call: Call, library: Library): 'component' | 'registered' | 'builtin' {
   const { name, args, fn } = call
   checkKey(path, name)
-  if (forbidden.has(name)) throw new Rejection(path, 'forbidden_call', `${name} is not allowed`)
+  if (forbidden.has(name)) throw new Rejection(path, 'forbidden_call', `${name} is not allowed`, call)
   const arity = (min: number, max = min) => {
-    if (args.length < min || args.length > max) throw new Rejection(path, 'invalid_arguments', `Invalid argument count for @${name}`)
+    if (args.length < min || args.length > max) throw new Rejection(path, 'invalid_arguments', `Invalid argument count for @${name}`, call)
   }
   if (unary.has(name)) arity(1)
   else if (name === 'Round') arity(1, 2)
@@ -70,7 +70,7 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
     if (name === 'Set') arity(2)
     else arity(1, Infinity)
     if ((name === 'Set' ? args.slice(0, 1) : args).some(a => a.k !== 'StateRef')) {
-      throw new Rejection(path, 'invalid_arguments', `@${name} requires a $variable target`)
+      throw new Rejection(path, 'invalid_arguments', `@${name} requires a $variable target`, call)
     }
   } else if (name === 'Sort' || name === 'Filter') {
     if (name === 'Filter') {
@@ -81,20 +81,21 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
           path,
           'filter_operator',
           `Invalid @Filter operator ${op?.k === 'Str' ? op.v : ''}. Use ${[...operators].join(', ')}`,
+          op,
         )
       }
     } else {
       arity(2, 3)
       const order = args[2]
       if (order && !(order.k === 'Str' && ['asc', 'desc'].includes(order.v)))
-        throw new Rejection(path, 'invalid_arguments', '@Sort expects asc or desc')
+        throw new Rejection(path, 'invalid_arguments', '@Sort expects asc or desc', order)
     }
-    if (args[1]?.k !== 'Str') throw new Rejection(path, 'unsafe_key', `@${name} requires a literal field path`)
+    if (args[1]?.k !== 'Str') throw new Rejection(path, 'unsafe_key', `@${name} requires a literal field path`, args[1])
     checkKey(path, args[1].v)
   } else if (name === 'Each') arity(3)
   else if (fn && (Object.hasOwn(library.actions ?? {}, name) || Object.hasOwn(library.functions ?? {}, name))) {
     if (name === 'Event') {
-      if (args[0]?.k !== 'Str') throw new Rejection(path, 'unsafe_key', '@Event requires a literal path')
+      if (args[0]?.k !== 'Str') throw new Rejection(path, 'unsafe_key', '@Event requires a literal path', args[0] ?? call)
       checkKey(path, args[0].v)
     }
     // The upstream parser drops null optional parameters. Never let an invalid explicit target
@@ -102,13 +103,15 @@ function checkCall(path: string, call: Call, library: Library): 'component' | 'r
     if (name === 'Send' && args.length > 1) {
       const target = args[1]!
       const literal = target.k === 'Str' ? target.v.trim() : target.k === 'Num' ? String(target.v) : ''
-      if (!/^(?:conversation:)?(?:current|[1-9]\d*)$/.test(literal) && !(target.k === 'Comp' && target.name === 'Event')) {
-        throw new Rejection(path, 'invalid_target', 'Use an explicit conversation ID, current or @Event')
+      const id = literal.replace(/^conversation:/, '')
+      const valid = id === 'current' || (/^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)))
+      if (!valid && !(target.k === 'Comp' && target.name === 'Event')) {
+        throw new Rejection(path, 'invalid_target', 'Use an explicit conversation ID, current or @Event', target)
       }
     }
     return 'registered'
   } else if (!fn && Object.hasOwn(library.components, name)) return 'component'
-  else throw new Rejection(path, fn ? 'unknown-function' : 'unknown-component', `Unknown call ${fn ? '@' : ''}${name}`)
+  else throw new Rejection(path, fn ? 'unknown-function' : 'unknown-component', `Unknown call ${fn ? '@' : ''}${name}`, call)
   return 'builtin'
 }
 
@@ -192,7 +195,7 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         const local = scope.get(node.n)
         if (local) return local
         if (!definitions.has(node.n)) {
-          if (node.k === 'Ref' && !streaming) throw new Rejection(path, 'unresolved', `Unknown reference ${node.n}`)
+          if (node.k === 'Ref' && !streaming) throw new Rejection(path, 'unresolved', `Unknown reference ${node.n}`, node)
           // lang-core auto-declares state variables, including $value.
           size.literal = false
           break
@@ -241,7 +244,7 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
           if (node.name === 'Set' || Object.hasOwn(library.actions ?? {}, node.name)) size.event = false
           if (size.refresh && node.name === 'Card' && third?.refresh && !first?.refresh && !field?.refresh) {
             size.refresh = false
-          } else if (size.refresh) throw new Rejection(path, 'invalid_refresh', 'Use @Refresh only on the root Card')
+          } else if (size.refresh) throw new Rejection(path, 'invalid_refresh', 'Use @Refresh only on the root Card', node)
           if (node.name === 'Refresh') size.refresh = true
           if (node.name === 'Filter' || node.name === 'Sort') {
             size.rows = first!.rows
@@ -318,7 +321,7 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
         throw new Rejection(path, 'syntax', 'Unexpected runtime reference')
     }
     if (size.event && !(node.k === 'Obj' || node.k === 'Arr' || node.k === 'Ref' || (node.k === 'Comp' && node.name === 'Event'))) {
-      throw new Rejection(path, 'invalid_event', 'Use @Event directly inside an action')
+      throw new Rejection(path, 'invalid_event', 'Use @Event directly inside an action', node)
     }
     enforce(path, size)
     return size
@@ -337,15 +340,17 @@ function inspect(definitions: Map<string, ASTNode>, library: Library, streaming:
 }
 
 type Analysis = ReturnType<typeof checkDeclarations> & {
+  locations: SourceLocations
   checkState(state: ReadonlyMap<string, DataSize>): void
 }
 
 export function preflight(code: string, library: Library, streaming = false, catalog?: ActionCatalog) {
   const issues: Issue[] = []
+  const locations = new SourceLocations(code)
   const result = { program: '', issues, nodes: 0, depth: 0, components: [] as string[], analysis: undefined as Analysis | undefined }
   try {
-    const { definitions, program, pending } = readProgram(code, streaming)
-    if (pending) issues.push({ path: '/', code: 'incomplete', message: 'Waiting for the rest of the statement', severity: 'warning' })
+    const { definitions, program, pending } = readProgram(code, streaming, locations)
+    if (pending) issues.push(locations.issue(new Rejection('/', 'incomplete', 'Waiting for the rest of the statement', code.length), 'warning'))
     if (!definitions.size) {
       if (!streaming) throw new Rejection('/', 'no-root', 'Expected an OpenUI program')
       return result
@@ -353,6 +358,7 @@ export function preflight(code: string, library: Library, streaming = false, cat
     const { nodes, depth, components, calls } = inspect(definitions, library, streaming)
     Object.assign(result, { nodes, depth, components })
     result.analysis = {
+      locations,
       ...checkDeclarations(definitions, calls, library, streaming, catalog),
       checkState: state => {
         inspect(definitions, library, streaming, state)
@@ -363,25 +369,26 @@ export function preflight(code: string, library: Library, streaming = false, cat
     const schema = library.toJSONSchema()
     // Expression-mode materialization (e.g. @Each templates) only maps positional
     // props. Check the positions and scalar literals against the original schemas.
-    for (const [{ name, args, fn }, path] of calls) {
+    for (const [call, path] of calls) {
+      const { name, args, fn } = call
       const def = fn ? (schema.actions?.[name] ?? schema.functions?.[name])?.params : schema.$defs?.[name]
       const keys = Object.keys(def?.properties ?? {})
-      if (args.length > keys.length) throw new Rejection(path, 'excess-args', `${name} takes at most ${keys.length} arguments`)
+      if (args.length > keys.length) throw new Rejection(path, 'excess-args', `${name} takes at most ${keys.length} arguments`, args[keys.length])
       const shape = fn ? (library.actions?.[name] ?? library.functions?.[name])?.params.shape : library.components[name]?.props.shape
       for (const [i, key] of keys.entries()) {
         let arg = args[i]
         while (arg?.k === 'Ref') arg = definitions.get(arg.n)
         const required = def?.required?.includes(key) && (def.properties?.[key] as { default?: unknown })?.default === undefined
-        if (i >= args.length && required) throw new Rejection(`${path}/${key}`, 'missing-required', `${name} requires ${key}`)
+        if (i >= args.length && required) throw new Rejection(`${path}/${key}`, 'missing-required', `${name} requires ${key}`, call)
         if (arg?.k === 'Str' || arg?.k === 'Num' || arg?.k === 'Bool' || (arg?.k === 'Null' && required)) {
           const checked = shape?.[key]?.safeParse(arg.k === 'Null' ? null : arg.v)
-          if (checked && !checked.success) throw new Rejection(`${path}/${key}`, 'type-mismatch', `${name}.${key} ${checked.error.message}`)
+          if (checked && !checked.success) throw new Rejection(`${path}/${key}`, 'type-mismatch', `${name}.${key} ${checked.error.issues[0]!.message}`, arg)
         }
       }
     }
     const { meta } = createParser(schema, library.root).parse(program)
     for (const { code, message, path, statementId, severity } of meta.errors) {
-      issues.push({ path: `/${statementId ?? 'root'}${path}`, code, message, severity: severity ?? 'error' })
+      issues.push(locations.issue(new Rejection(`/${statementId ?? 'root'}${path}`, code, message), severity))
     }
     if (meta.incomplete || (!streaming && meta.unresolved.length))
       throw new Rejection('/', 'unresolved', 'Incomplete or unresolved program')
@@ -390,9 +397,9 @@ export function preflight(code: string, library: Library, streaming = false, cat
       for (const issue of issues) if (issue.code === 'no-root') issue.severity = 'warning'
     }
   } catch (error) {
-    const { path, code, message } =
+    const rejection =
       error instanceof Rejection ? error : new Rejection('/', 'parse-failed', 'Cannot validate the OpenUI program')
-    issues.push({ path, code, message, severity: streaming && code === 'unresolved' ? 'warning' : 'error' })
+    issues.push(locations.issue(rejection, streaming && rejection.code === 'unresolved' ? 'warning' : 'error'))
   }
   return result
 }
