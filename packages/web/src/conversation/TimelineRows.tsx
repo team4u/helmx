@@ -99,7 +99,7 @@ function useDisclosureOverride(opts: { defaultOpen: boolean; shortcutToggle?: Pr
   return { open, toggle: () => setOverride(!open), setOverride }
 }
 
-interface DetailSelection {
+export interface DetailSelection {
   key: string
   trigger: HTMLButtonElement
 }
@@ -110,7 +110,7 @@ function foldableStepKey(step: FoldableStep): string {
   return step.kind === 'thinking' ? step.thinking.key : step.tool.key
 }
 
-function TraceDetails({ steps, selected, onSelect, conversationId }: {
+export function TraceDetails({ steps, selected, onSelect, conversationId }: {
   steps: ReadonlyArray<FoldableStep>
   selected: DetailSelection | null
   onSelect: (selection: DetailSelection | null) => void

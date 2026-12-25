@@ -54,9 +54,9 @@ test('standalone native, process and run_action calls agree on the source, witho
   const tool = h.host.listTools(h.conversations.get(1)).find(spec => spec.name === DISCUSSION_TOOL)!
   assert.equal(tool.sourceKind, 'action')
   assert.ok(!h.host.listTools(h.conversations.get(5)).some(spec => spec.name === DISCUSSION_TOOL))
-  const input = { ...suggestion, suggestions: [peer, { title: ' Testing ', draft: ' Which browsers? ' }] }
+  const input = { ...suggestion, suggestions: [peer, { title: ' Testing ', description: ' Choose browser coverage. ', draft: ' Which browsers? ' }] }
   const result = await h.host.executeTool(DISCUSSION_TOOL, input, { conversationId: 1, callId: 'offer' }) as DiscussionDestination
-  const proposal = { ...suggestion, suggestions: [peer, { title: 'Testing', draft: 'Which browsers?' }], scope: null }
+  const proposal = { ...suggestion, suggestions: [peer, { title: 'Testing', description: 'Choose browser coverage.', draft: 'Which browsers?' }], scope: null }
   assert.deepEqual(tool.projectPresentationMeta?.(input, result), proposal)
   assert.deepEqual(result, { ...proposal, profileId: 'author', reference: { provider: pluginId, id: '1', label: 'Planning', target: 'conversation:1', icon: 'message-square' } })
   for (const caller of [{ surface: 'run_action' }, { surface: 'http', authKind: 'process', callerPrincipal: 'acp' }] as const) {
@@ -74,11 +74,12 @@ test('requires a bounded array, a real top-level source and valid plain text for
   const h = await setup(t)
   for (const input of [topic, { suggestions: [topic] }, { ...suggestion, scope }, { ...suggestion, suggestions: [] },
     { ...suggestion, suggestions: Array(6).fill(topic) }, ...[{ draft: ' /clear' }, { draft: ' ' }, { title: ' ' }, { title: 'a\nb' },
-      { title: 'a'.repeat(121) }, { draft: 'a'.repeat(2001) }, { extra: true }, { targetConversationId: 1 }]
+      { title: 'a'.repeat(121) }, { description: '' }, { description: '  ' }, { description: 'a\nb' }, { description: 1 },
+      { description: 'a'.repeat(241) }, { draft: 'a'.repeat(2001) }, { extra: true }, { targetConversationId: 1 }]
       .map(patch => ({ ...suggestion, suggestions: [topic, { ...topic, ...patch }] }))]) {
     await assertRejectsCode(() => h.act(input), 'validation_error')
   }
-  const max = { title: 't'.repeat(120), draft: 'd'.repeat(2000) }
+  const max = { title: 't'.repeat(120), description: 's'.repeat(240), draft: 'd'.repeat(2000) }
   assert.deepEqual((await h.act({ ...suggestion, suggestions: Array(5).fill(max) })).suggestions[4], max)
   await assertRejectsCode(() => h.act({ ...suggestion, conversationId: 5 }), 'conversation_scope_violation')
   await assertRejectsCode(() => h.act({ ...suggestion, suggestions: [{ ...topic, targetConversationId: 5 }] }), 'conversation_scope_violation')

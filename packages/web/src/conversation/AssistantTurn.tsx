@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
@@ -15,7 +15,7 @@ import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useTouchContextMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
+import { StepGroup, SubtaskBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
@@ -103,7 +103,11 @@ function AssistantTurnContent({
   const inherited = conversation.forkedFrom?.entryId !== undefined && isInheritedTimelineItem(turn, conversation.forkedFrom.entryId)
   const waitingForReport = isCurrentTurn && !inherited && backgroundCalls.some((id) => activeToolCallIds?.has(id))
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport }), [turn, isBlocked, waitingForReport])
-  const renderBlocks = useMemo(() => [...presentation.processBlocks, ...presentation.answerBlocks], [presentation])
+  const { processBlocks } = presentation
+  // A running tool can move from the process into the reply while its dialog is open.
+  const [selected, setSelected] = useState<DetailSelection | null>(null)
+  const openDetail = useCallback((key: string, trigger: HTMLButtonElement) => setSelected({ key, trigger }), [])
+  const selectedStep = selected && turn.segments.find(seg => seg.kind === 'tool' && seg.tool.key === selected.key)
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
   const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
@@ -155,9 +159,9 @@ function AssistantTurnContent({
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const hasLiveProgress = liveStatus !== undefined
   const liveGroup = useMemo(() => hasLiveProgress
-    ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
-      ?? renderBlocks.findLast((block) => block.kind === 'step-group')
-    : undefined, [hasLiveProgress, renderBlocks])
+    ? processBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
+      ?? processBlocks.findLast((block) => block.kind === 'step-group')
+    : undefined, [hasLiveProgress, processBlocks])
   const processBodyId = useId()
   const processRunning = turn.live || waitingForReport
   const defaultProcessOpen = processRunning || presentation.hasOpenProcess || activeFailure !== undefined ||
@@ -168,7 +172,7 @@ function AssistantTurnContent({
     if (processShortcut !== undefined) setProcessOverride(processShortcut.open)
   }, [processShortcut?.seq])
   const processOpen = processOverride ?? defaultProcessOpen
-  const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
+  const hasOnlyPluginRows = processBlocks.length > 0 && processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
   // Keep activity reporters mounted under the same parent when a pending reply moves into the process.
   const showProcessShell = presentation.hasProcess && (!hasOnlyPluginRows || (backgroundCalls.length > 0 && lastTextSegIndex >= 0))
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
@@ -220,7 +224,7 @@ function AssistantTurnContent({
     if (block.kind === 'tool-batch') {
       return <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
     }
-    return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} />
+    return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} onOpenDetail={openDetail} />
   }
 
   return (
@@ -239,12 +243,13 @@ function AssistantTurnContent({
               }}
             />
             <div id={processBodyId} hidden={!processOpen} className="msg-ai-process-body">
-              {presentation.processBlocks.map(renderBlock)}
+              {processBlocks.map(renderBlock)}
             </div>
           </div>
         ) : null}
-        {presentation.hasProcess && !showProcessShell ? presentation.processBlocks.map(renderBlock) : null}
+        {presentation.hasProcess && !showProcessShell ? processBlocks.map(renderBlock) : null}
         {presentation.answerBlocks.map(renderBlock)}
+        {presentation.attachments.map(renderBlock)}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
@@ -312,6 +317,7 @@ function AssistantTurnContent({
         ) : null}
         {liveStatus ? <TurnLiveIndicator status={liveStatus} elapsedMs={liveStatus === 'awaitingApproval' ? liveTiming?.waitingMs : liveTiming?.currentRunMs} /> : null}
       </div>
+      {selected && <TraceDetails steps={selectedStep?.kind === 'tool' ? [selectedStep] : []} selected={selected} onSelect={setSelected} conversationId={conversation.id} />}
     </TurnTouchedFilesContext.Provider>
   )
 }

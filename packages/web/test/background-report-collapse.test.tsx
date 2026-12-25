@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution, ToolViewProps } from '@helmx/protocol'
 import { useToolActivity } from '@helmx/plugin-client'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
@@ -17,7 +17,7 @@ import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -357,6 +357,65 @@ const jobs: ConversationEntry[] = [
   ...['a', 'b'].map((id, i) => ({ id: 3 + i, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'job', toolCallId: id, details: { background: true, runId: id }, content: [{ type: 'text', text: 'started' }] }] })),
   reply(5, '浏览器复测已通过'), report(6, 'a'), reply(7, '重连修复已集成'), report(8, 'b'), reply(9, '已合入主干'),
 ]
+
+test('回答卡片在正文后只展示一次，实时结算、手动折叠与历史回放均可见', async () => {
+  const pluginId = 'ext:reports'
+  const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+  } }]
+  const entries: ConversationEntry[] = [
+    jobs[0]!,
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'thinking', thinking: '考虑选项' }, { type: 'text', text: '检查中' },
+      { type: 'toolCall', name: 'run_action', id: 'offer1', arguments: { actionId: 'ext:reports.offer', input: {} } },
+    ] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'run_action', toolCallId: 'offer1', content: 'ok' }] },
+    reply(4, '正文'),
+  ]
+  seedPluginClientModule(pluginId, 'index.tsx', { Offer: ({ detail }: ToolViewProps) =>
+    e('button', { 'data-offer': true, onClick: (event: React.MouseEvent<HTMLButtonElement>) => detail?.onOpen(event.currentTarget) }, '选择') })
+  try {
+    const storeOpts = { plugins: [plugin], uiContributions }
+    const conversation = makeConv({ status: 'idle' })
+    const store = makeTestStore({ ...storeOpts, conversations: [conversation] })
+    const timeline = (pending: boolean) => e(ConversationTimeline, {
+      conversation: pending ? { ...conversation, status: 'working' } : conversation,
+      detailEntries: pending ? entries.slice(0, 2) : entries, live: pending ? makeLive([]) : undefined, onRequestEdit: () => {},
+    })
+    await withStoreRoot(store, timeline(true), async ({ host, rerender }) => {
+      await actClick(mustQuery(host, '[data-offer]'))
+      const detail = mustQuery(document.body, '.helmx-timeline-detail')
+      await rerender(timeline(false))
+      assert.ok(document.body.contains(detail) && detail.textContent?.includes('ok'))
+    })
+    for (const live of [makeLive([]), undefined]) {
+      await withTimeline({ entries, live, storeOpts }, async ({ host, renderConv }) => {
+        await waitForCondition(() => !!host.querySelector('[data-offer]'))
+        const card = mustQuery(host, '[data-offer]')
+        const process = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
+        if (live) {
+          assert.ok(!process.hidden)
+          await renderConv(makeConv({ status: 'idle' }), null)
+        }
+        assert.ok(process.hidden && process.textContent?.includes('检查中'))
+        const body = mustQuery(host, '.msg-ai-block > .msg-ai-body')
+        assert.equal(body.textContent, '正文')
+        assert.ok(body.nextElementSibling?.contains(card))
+        await withMockClipboard(async ({ copied }) => {
+          await actClick(mustQuery(host, '.msg-ai-footer button[aria-label="Copy"]'))
+          assert.deepEqual(copied, ['正文'])
+        })
+        for (const hidden of [false, true]) {
+          if (live) await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel: 'primary' } })) })
+          else await actClick(mustQuery(host, '[data-process-toggle="shell"]'))
+          assert.equal(process.hidden, hidden)
+          assert.ok(host.querySelectorAll('[data-offer]').length === 1 && host.contains(card) && !card.closest('[hidden], .msg-ai-process'))
+        }
+      })
+    }
+  } finally { resetPluginClientCache() }
+})
 
 test('等待回传的文字留在执行中，连续汇报后各回合独立收起且汇报卡和最终正文留在外面', async () => {
   const conversation = makeConv({ status: 'idle' })

@@ -13,7 +13,9 @@
 | 临时追问 | [旁支问答](btw.md) | 当前对话里的临时上下文 |
 | 请另一个会话独立完成工作 | 委托 | 明确的要求、收件会话和回报关系 |
 
-例如，在架构讨论中说「把远程缓存和依赖治理分开聊，找找之前有没有讨论过」。助手可以查阅历史，在时间线同时给出多个建议。每一项都可单独选择。继续时打开原会话，另开时只预填草稿，首次发送才创建会话。目标已有草稿或手动环境时会保留原内容。提议本身不会执行、派工或加入跟进。
+例如，在架构讨论中说「把远程缓存和依赖治理分开聊，找找之前有没有讨论过」。助手可以查阅历史，在回答下方同时给出多个建议。收起「执行过程」后，建议仍然可见。单条建议直接显示话题，多条建议合在一张「讨论建议 · N」卡片中，每项都能单独选择。标题下的说明最多显示两行，未提供说明时不展示草稿片段。点击单条建议的文字区或多条建议的组标题可以查看工具详情。
+
+选择「继续讨论」会打开提示中的原会话，保留原有输入。「开始讨论」和「另开会话」会预填完整的可编辑草稿并附上来源引用，首次发送才创建会话。目标已有草稿或手动环境时会保留原内容。提议本身不会执行、派工或加入跟进。
 
 [项目](projects.md)启用时，项目内的新讨论沿用项目归属和默认环境。来源引用只提供回查入口。发送前会重新校验来源，来源已移出时请移除引用并核对准备发送的内容。普通独立会话也能使用讨论建议。
 
@@ -39,7 +41,7 @@
 ## CLI 示例
 
 ```bash
-helmx collaboration suggest_discussion --conversation-id 12 --suggestions '[{"title":"远程缓存","draft":"缓存在哪个节点失效？"},{"title":"依赖治理","draft":"继续上次的依赖分析。","targetConversationId":18}]' --json
+helmx collaboration suggest_discussion --conversation-id 12 --suggestions '[{"title":"远程缓存","description":"定位不同节点命中率差异的原因。","draft":"缓存在哪个节点失效？"},{"title":"依赖治理","draft":"继续上次的依赖分析。","targetConversationId":18}]' --json
 helmx collaboration track --input '{"conversationId":12,"tracking":"open"}' --json
 helmx collaboration tracking --conversation-id 12 --json
 helmx collaboration list_tracking --tracking open --json
@@ -51,7 +53,11 @@ helmx collaboration report --conversation-id 18 --dispatch-id "$DISPATCH_ID" --k
 helmx collaboration close_dispatch --dispatch-id "$PENDING_ID" --json
 ```
 
-`track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。`suggest_discussion` 的 `suggestions` 始终为数组，每次 1–5 项，标题最多 120 字符，正文最多 2,000 字符。原生工具名为 `collaboration_suggest_discussion`、`collaboration_dispatch` 和 `collaboration_report`。Agent 也可以通过 `run_action` 或已授权的 ACP 工具访问相同动作。
+`track` 的 `tracking` 字段接受 `open`、`resolved` 和 JSON `null`。命令行可用 `--input` 传入完整 JSON 对象。
+
+`suggest_discussion` 的 `suggestions` 始终为数组，每次 1–5 项。每项必填 `title`（最多 120 字符）和 `draft`（最多 2,000 字符）。可选的 `description` 用一句话解释讨论的目的，最多 240 字符。标题和说明须为非空白单行文本。只有确认同一归属下存在相关会话时才填写 `targetConversationId`。
+
+原生工具名为 `collaboration_suggest_discussion`、`collaboration_dispatch` 和 `collaboration_report`。Agent 也可以通过 `run_action` 或已授权的 ACP 工具访问相同动作。
 
 ## 停用和恢复
 

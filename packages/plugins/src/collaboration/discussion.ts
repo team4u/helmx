@@ -7,8 +7,10 @@ import { caller, topLevel } from './member.js'
 
 export const DISCUSSION_TOOL = 'collaboration_suggest_discussion'
 export const DISCUSSION_ACTION = 'suggest_discussion'
+const singleLine = { minLength: 1, pattern: /^[^\x00-\x1f\x7f]+$/ }
 const item = s.object({
-  title: s.string({ minLength: 1, maxLength: 120, pattern: '^[^\\x00-\\x1f\\x7f]+$' }),
+  title: s.string({ ...singleLine, maxLength: 120 }),
+  description: s.optional(s.string({ ...singleLine, maxLength: 240, description: 'One short sentence to help the user choose this topic. Shown below the title.' })),
   draft: s.string({ pattern: /\S/, maxLength: 2000 }), targetConversationId: s.optional(cid),
 })
 const fields = { conversationId: cid, suggestions: s.array(item, { minItems: 1, maxItems: 5 }) }
@@ -91,7 +93,7 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
   })
   ctx.action<DiscussionSuggestion, DiscussionDestination>({
     id: DISCUSSION_ACTION, scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
-    description: 'Offer 1–5 optional discussions together. Pass the current conversationId and a suggestions array, even for one topic. Give each a short title and editable draft covering the question, relevant decisions and open issues. Include targetConversationId only for a verified match in the same scope. The user chooses each discussion. Creates no conversation, assignment or message.',
+    description: 'Offer 1–5 optional discussions together. Pass the current conversationId and a suggestions array, even for one topic. Give each a short title, an optional description for the card and an editable draft covering the question, relevant decisions and open issues. The card never previews the draft. Include targetConversationId only for a verified match in the same scope. The user chooses each discussion. Creates no conversation, assignment or message.',
     inputSchema: suggestion, outputSchema: output, presentationMetaSchema: presentation,
     exposeAsTool: {
       name: DISCUSSION_TOOL, replay: 'safe',
@@ -103,8 +105,9 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
       const source = topLevel(ctx, id)
       const { provider, group, scope } = sourceScope(ctx, id)
       if (group?.archived) throw new HelmxError('scope_archived', 'Restore the archived group before suggesting a discussion.', 409)
-      const checked = suggestions.map(({ title, draft, targetConversationId }) => {
+      const checked = suggestions.map(({ title, description, draft, targetConversationId }) => {
         if (!title.trim() || draft.trimStart().startsWith('/')) throw new HelmxError('validation_error', 'Supply a title and a plain-text question or brief. Slash commands are not discussion drafts.', 400)
+        if (description !== undefined && !description.trim()) throw new HelmxError('validation_error', 'Supply a non-blank description or omit it.', 400)
         if (id === targetConversationId) throw new HelmxError('validation_error', 'Choose a different conversation or continue here.', 400)
         if (targetConversationId !== undefined) {
           topLevel(ctx, targetConversationId)
@@ -112,7 +115,10 @@ export function registerDiscussion(ctx: HelmxPluginContext) {
             throw new HelmxError('conversation_scope_violation', 'Choose a conversation in the same scope.', 403)
           }
         }
-        return { title: title.trim(), draft: draft.trim(), ...(targetConversationId !== undefined && { targetConversationId }) }
+        return {
+          title: title.trim(), ...(description !== undefined && { description: description.trim() }), draft: draft.trim(),
+          ...(targetConversationId !== undefined && { targetConversationId }),
+        }
       })
       const workspace = group?.workspaces.find(w => w.id === group.defaultWorkspaceId)
       if (group?.defaultWorkspaceId && !workspace) throw new HelmxError('workspace_unavailable', 'Default workspace unavailable.', 409)

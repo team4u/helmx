@@ -1,11 +1,16 @@
 import { useRef } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { formatErrorMessage, useConversation, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
-import { Button, TimelineRow, TimelineRowAction } from '@helmx/ui'
+import { Button, Card, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { DiscussionDestination, DiscussionProposal, DiscussionSuggestion, ScopeDirectory } from '../discussion.ts'
 import { useComparison, useConversationLink, useEnvironmentCheck, useText } from './model.ts'
+import './discussion.css'
 
 type Topic = DiscussionSuggestion['suggestions'][number]
+
+function isSingleLine(value: unknown, maxLength: number) {
+  return typeof value === 'string' && !!value.trim() && Array.from(value).length <= maxLength && !/[\x00-\x1f\x7f]/.test(value)
+}
 
 function isSuggestion(value: unknown): value is DiscussionSuggestion {
   if (!value || typeof value !== 'object') return false
@@ -14,15 +19,16 @@ function isSuggestion(value: unknown): value is DiscussionSuggestion {
     && Object.keys(meta).every(k => ['conversationId', 'suggestions'].includes(k))
     && Array.isArray(meta.suggestions) && meta.suggestions.length >= 1 && meta.suggestions.length <= 5
     && meta.suggestions.every(item => item && typeof item === 'object'
-      && Object.keys(item).every(k => ['title', 'draft', 'targetConversationId'].includes(k))
-      && typeof item.title === 'string' && !!item.title.trim() && item.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(item.title)
-      && typeof item.draft === 'string' && !!item.draft.trim() && item.draft.length <= 2000 && !item.draft.trimStart().startsWith('/')
+      && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId'].includes(k))
+      && isSingleLine(item.title, 120) && (item.description === undefined || isSingleLine(item.description, 240))
+      && typeof item.draft === 'string' && !!item.draft.trim() && Array.from(item.draft).length <= 2000 && !item.draft.trimStart().startsWith('/')
       && (item.targetConversationId === undefined || (Number.isSafeInteger(item.targetConversationId)
         && item.targetConversationId > 0 && item.targetConversationId !== meta.conversationId)))
 }
 
 function sameTopic(item: Topic, choice: Topic) {
-  return item.targetConversationId === choice.targetConversationId && item.title === choice.title.trim() && item.draft === choice.draft.trim()
+  return item.targetConversationId === choice.targetConversationId && item.title === choice.title.trim()
+    && item.description === choice.description?.trim() && item.draft === choice.draft.trim()
 }
 
 // Native tools persist metadata. MCP and run_action serialize the action result, including the original scope.
@@ -36,7 +42,7 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
   const proposal = { conversationId: source, suggestions }
   if (!isSuggestion(proposal) || source !== conversationId) return
   if (scope !== null && (!scope || typeof scope.pluginId !== 'string' || !scope.pluginId || typeof scope.id !== 'string' || !scope.id.trim() || scope.id.length > 128)) return
-  if (!presentationMeta) {
+  if (!presentationMeta || input !== undefined) {
     const args = input && typeof input === 'object' && 'input' in input ? input.input : input
     if (!isSuggestion(args) || args.conversationId !== source || args.suggestions.length !== proposal.suggestions.length
       || !args.suggestions.every((choice, i) => sameTopic(proposal.suggestions[i]!, choice))) return
@@ -123,33 +129,48 @@ function DiscussionActions({ proposal, detail, group, members }: RowProps & { gr
   const label = t('Discussion suggestions', '讨论建议')
   const multiple = suggestions.length > 1
   const [pendingIndex, pendingMode] = action.pendingKey?.split('/') ?? []
-  return <div role="group" aria-label={label}>
+  return <Card variant="subtle" className="collaboration-discussion" role="group" aria-label={label}>
     {multiple && <TimelineRow title={`${label} · ${suggestions.length}`} detail={detail} icon="message-square" summary={group?.label} />}
     {suggestions.map((item, index) => <TopicRow key={index} item={item} showTarget={!!members} detail={multiple ? undefined : detail}
       canResume={item.targetConversationId !== undefined && members?.[item.targetConversationId] === scope?.id}
       pending={action.pending} pendingKey={pendingIndex === String(index) ? pendingMode : undefined}
       open={resume => {
         if (selected.current) return
-        const choice = resume ? item : { title: item.title, draft: item.draft }
+        const choice = { ...item }
+        if (!resume) delete choice.targetConversationId
         selected.current = choice
         void action.run('suggest_discussion', { conversationId, suggestions: [choice] }, { key: `${index}/${resume ? 'resume' : 'new'}` })
           .finally(() => { selected.current = undefined })
       }} />)}
-  </div>
+  </Card>
 }
 
 function TopicRow({ item, detail, showTarget, canResume, pending, pendingKey, open }: {
   item: Topic; detail: ToolViewProps['detail']; showTarget: boolean; canResume: boolean; pending: boolean; pendingKey?: string; open: (resume: boolean) => void
 }) {
   const t = useText()
-  const { title, draft, targetConversationId } = item
+  const { title, description, targetConversationId } = item
   const { summary: target } = useConversation(canResume && showTarget ? targetConversationId : undefined, { includeLive: false, includeDetail: false })
-  const destination = targetConversationId && (canResume ? target?.title || `#${targetConversationId}` : t('Original conversation unavailable', '原会话不可用'))
-  return <TimelineRow title={title} detail={detail} icon={detail ? 'message-square' : undefined} stacked
-    summary={[destination !== title && destination, draft.replace(/\s+/g, ' ').slice(0, 140)].filter(Boolean).join(' · ')} actions={<>
-      <TimelineRowAction><Button size="xs" variant={canResume ? 'ghost' : 'secondary'} disabled={pending} pending={pendingKey === 'new'}
-        onClick={() => open(false)}>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</Button></TimelineRowAction>
-      {canResume && <TimelineRowAction><Button size="xs" variant="secondary" disabled={pending} pending={pendingKey === 'resume'}
-        onClick={() => open(true)}>{t('Continue', '继续讨论')}</Button></TimelineRowAction>}
-    </>} />
+  const targetTitle = target?.title !== title && target?.title
+  const destination = targetConversationId !== undefined && (canResume
+    ? `${t('Original conversation', '原会话')} · ${targetTitle || `#${targetConversationId}`}`
+    : t('Original conversation unavailable', '原会话不可用'))
+  const text = <>
+    <span className="collaboration-topic-title">{title}</span>
+    {description && <span className="collaboration-description line-clamp-2">{description}</span>}
+    {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
+  </>
+  return <div className="collaboration-topic" role="group" aria-label={title}>
+    {detail ? <button type="button" className="collaboration-topic-text" title={detail.label} aria-haspopup="dialog"
+      onClick={event => {
+        event.currentTarget.focus({ preventScroll: true })
+        detail.onOpen(event.currentTarget)
+      }}>{text}</button> : <div className="collaboration-topic-text">{text}</div>}
+    <div className="collaboration-topic-actions flex-row-sm flex-wrap">
+      <Button size="sm" variant={canResume ? 'ghost' : 'secondary'} disabled={pending} pending={pendingKey === 'new'}
+        onClick={() => open(false)}>{targetConversationId ? t('Start new', '另开会话') : t('Start discussion', '开始讨论')}</Button>
+      {canResume && <Button size="sm" variant="secondary" disabled={pending} pending={pendingKey === 'resume'}
+        onClick={() => open(true)}>{t('Continue', '继续讨论')}</Button>}
+    </div>
+  </div>
 }

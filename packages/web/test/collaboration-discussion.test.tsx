@@ -19,6 +19,7 @@ beforeAll(async () => {
 })
 beforeEach(() => resetHappyDom())
 const topic = { title: 'Release', draft: 'Which platforms should we support?' }
+const described = { ...topic, description: 'Decide which devices to support.' }
 const scope = { pluginId: 'builtin:groups', id: 'alpha' }
 const binding = { scope }
 const provider = { pluginId: scope.pluginId, doc: 'groups' }
@@ -75,12 +76,63 @@ test('discussion suggestions stay inert until clicked and open an editable draft
   const h = fixture()
   await h.withMount(<Row {...props} />, async ({ container }) => {
     assert.deepEqual([h.logs.actions, h.opens, h.logs.screens, h.logs.submissions], [[], [], [], []])
+    assert.match(container.textContent!, /Release/)
+    assert.doesNotMatch(container.textContent!, /讨论建议|Which platforms/)
     await actClick(buttonByText(container, '开始讨论'))
     assert.deepEqual(h.logs.actions.map(a => a.input), [suggestion])
     assert.deepEqual(h.opens, [{ profileId: 'design', options: {
       nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText: topic.draft, references: [reference],
     } }])
     assert.deepEqual(h.logs.submissions, [])
+  })
+})
+
+test('one detail trigger per card opens the host dialog from the topic or batch heading, independently of draft actions', async () => {
+  const h = fixture()
+  const triggers: HTMLButtonElement[] = []
+  const detail = { label: '查看详情', onOpen: (trigger: HTMLButtonElement) => triggers.push(trigger) }
+  const withTarget = { ...described, targetConversationId: 2 }
+  const proposal = { ...props.presentationMeta, suggestions: [withTarget] }
+  await h.withMount(<Row {...props} presentationMeta={proposal} detail={detail} />, async ({ container, rerender }) => {
+    const trigger = buttonByText(container, /Release/)
+    assert.equal(trigger.title, detail.label)
+    assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog')
+    assert.ok(trigger.textContent?.includes(described.description))
+    assert.match(trigger.textContent!, /原会话 · Release targets/)
+    assert.doesNotMatch(container.textContent!, /讨论建议|Which platforms/)
+    await actClick(trigger)
+    assert.ok(triggers[0] === trigger && document.activeElement === trigger)
+    assert.deepEqual([h.logs.actions, h.opens, h.logs.screens], [[], [], []])
+    await actClick(buttonByText(container, '另开会话'))
+    assert.deepEqual(h.logs.actions[0]?.input, { ...suggestion, suggestions: [described] })
+    assert.deepEqual(h.opens, [{ profileId: 'design', options: {
+      nodeId: 'local', cwd: '/app', draftScope: scope, onlyIfEmpty: true, appendText: topic.draft, references: [reference],
+    } }])
+    const batch = { ...proposal, suggestions: [withTarget, { title: 'Testing', draft: 'Which browsers?' }] }
+    await rerender(<Row {...props} presentationMeta={batch} detail={detail} />)
+    const header = buttonByText(container, /讨论建议 · 2/)
+    assert.equal(container.querySelectorAll('button[aria-haspopup="dialog"]').length, 1)
+    assert.ok(container.textContent?.includes(described.description))
+    assert.doesNotMatch(container.textContent!, /Which platforms|Which browsers/)
+    await actClick(header)
+    assert.ok(triggers.length === 2 && triggers[1] === header)
+    assert.equal(h.logs.actions.length, 1)
+  })
+})
+
+test('a failed directory check retains retry and detail access without exposing discussion actions', async () => {
+  const h = fixture()
+  const retries: string[] = []
+  h.port.getLoadError = key => key === `doc:${scope.pluginId}/groups` ? 'directory offline' : undefined
+  h.port.retryPluginDoc = async (id, name) => retries.push(`${id}/${name}`)
+  let opened = false
+  await h.withMount(<Row {...props} detail={{ label: '查看详情', onOpen: () => { opened = true } }} />, async ({ container }) => {
+    assert.doesNotMatch(container.textContent!, /开始讨论/)
+    await actClick(buttonByText(container, /directory offline/))
+    assert.ok(opened)
+    await actClick(buttonByText(container, '重试'))
+    assert.deepEqual(retries, [`${scope.pluginId}/groups`])
+    assert.deepEqual(h.logs.actions, [])
   })
 })
 
@@ -93,6 +145,7 @@ test('continue only navigates, alternate new draft drops the target and stale so
     assert.deepEqual(h.logs.actions[0]?.input, existing)
     await h.move(2)
     assert.doesNotMatch(container.textContent!, /继续讨论|Release targets/)
+    assert.match(container.textContent!, /原会话不可用/)
     await actClick(buttonByText(container, '另开会话'))
     assert.equal(h.opens.length, 1)
     assert.deepEqual(h.logs.actions[1]?.input, suggestion)
@@ -199,7 +252,8 @@ test('one group presents distinct topics and revalidates only the human selectio
 test('a malformed or oversized group cannot expose even the first action in replay', async () => {
   const h = fixture()
   await h.withMount(<Row {...props} />, async ({ container, rerender }) => {
-    for (const suggestions of [[], Array(6).fill(topic), [topic, null], [topic, { ...topic, draft: ' /new' }], [topic, { ...topic, targetConversationId: 1 }]]) {
+    const invalidDescriptions = [1, null, '', ' ', 'a\nb', 'a'.repeat(241)].map(description => [topic, { ...topic, description }])
+    for (const suggestions of [[], Array(6).fill(topic), [topic, null], ...invalidDescriptions, [topic, { ...topic, draft: ' /new' }], [topic, { ...topic, targetConversationId: 1 }]]) {
       await rerender(<Row {...props} presentationMeta={{ ...props.presentationMeta, suggestions }} />)
       assert.doesNotMatch(container.textContent!, /开始讨论|继续讨论|另开会话/)
     }
@@ -234,6 +288,48 @@ test('a changed scope returned on click cannot redirect a standalone or scoped p
       assert.match(h.logs.notices[0]!.message, /归属已变更/)
     })
   }
+})
+
+test('a changed description on revalidation cannot open a different suggestion', async () => {
+  const h = fixture()
+  const proposal = { ...props.presentationMeta, suggestions: [described] }
+  h.port.invokePluginAction = async () => ({ ...proposal, ...h.state.response, suggestions: [{ ...described, description: 'Changed' }] })
+  await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container }) => {
+    await actClick(buttonByText(container, '开始讨论'))
+    assert.deepEqual([h.opens, h.logs.screens, h.logs.submissions], [[], [], []])
+  })
+})
+
+test('native suggestions count Unicode characters and reject inconsistent replay inputs', async () => {
+  const h = fixture()
+  const item = { title: '题'.repeat(119) + '𠮷', description: '摘'.repeat(239) + '𠮷', draft: '文'.repeat(1999) + '𠮷' }
+  const input = { ...suggestion, suggestions: [item] }
+  const row = { ...props, input, presentationMeta: { ...input, ...binding } }
+  await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
+    assert.match(container.textContent!, /开始讨论/)
+    for (const patch of [{ draft: 'Different' }, { description: 'Different' }, { title: 'Different' }]) {
+      await rerender(<Row {...row} input={{ ...input, suggestions: [{ ...item, ...patch }] }} />)
+      assert.doesNotMatch(container.textContent!, /开始讨论/)
+    }
+  })
+})
+
+test('wrapped proposals compare trimmed descriptions and reject additions, omissions and substitutions', async () => {
+  const h = fixture()
+  const input = { ...suggestion, suggestions: [{ ...described, description: ` ${described.description} ` }] }
+  const row = { ...props, toolName: 'run_action', input: { actionId: 'builtin:collaboration.suggest_discussion', input }, presentationMeta: undefined }
+  const result = (item: typeof topic) => JSON.stringify({ ...suggestion, suggestions: [item], ...h.state.response })
+  await h.withMount(<Row {...row} result={result(described)} />, async ({ container, rerender }) => {
+    assert.ok(container.textContent?.includes(described.description))
+    await actClick(buttonByText(container, '开始讨论'))
+    assert.deepEqual(h.logs.actions[0]?.input, { ...suggestion, suggestions: [described] })
+    for (const item of [topic, { ...described, description: 'Another topic' }]) {
+      await rerender(<Row {...row} result={result(item)} />)
+      assert.doesNotMatch(container.textContent!, /开始讨论/)
+    }
+    await rerender(<Row {...row} input={{ ...row.input, input: suggestion }} result={result(described)} />)
+    assert.doesNotMatch(container.textContent!, /开始讨论/)
+  })
 })
 
 test('wrapped results must match the original input and include a scope snapshot', async () => {

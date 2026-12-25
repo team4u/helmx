@@ -82,7 +82,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })
       ctx.ui.slot({ id: 'requests', target: `${ctx.pluginId}/requests`, client: { module: 'history.tsx', export: 'DispatchHistory' } })
       ctx.ui.toolView({
-        id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true,
+        id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true, placement: 'answer',
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
       for (const kind of ['dispatch', 'report']) {

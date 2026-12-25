@@ -263,6 +263,7 @@ function validateMarkdownCodeBlockSpec(spec: Record<string, unknown>, id: string
 const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
+  ['/placement', "placement must be 'process' or 'answer'"],
   ['/toolNames', ' toolNames must be non-empty string array'],
   ['/actionId', 'actionId must be a valid action identifier'],
 ];
@@ -498,7 +499,12 @@ const SURFACE_VALIDATORS: { readonly [S in UiSurfaceName]: UiSpecValidator } = {
   screen: validateScreenSpec,
   'timeline.renderer': validateTimelineRendererSpec,
   'markdown.codeBlock': validateMarkdownCodeBlockSpec,
-  'tool.view': (spec, id, ctx) => validateWithRules('tool.view', spec, id, ctx, TOOL_VIEW_RULES, ' toolNames must be non-empty string array'),
+  'tool.view': (spec, id, ctx) => {
+    validateWithRules('tool.view', spec, id, ctx, TOOL_VIEW_RULES, ' toolNames must be non-empty string array');
+    if (spec['placement'] === 'answer' && (!spec['client'] || !spec['replaceRow'] || spec['foldable'])) {
+      failCtx(ctx, "placement 'answer' requires a client with replaceRow: true and cannot be foldable");
+    }
+  },
   'composer.completer': validateComposerCompleterSpec,
   'workbench.panel': validateWorkbenchPanelSpec,
   commandPalette: validateCommandPaletteSpec,

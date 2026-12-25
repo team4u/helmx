@@ -105,6 +105,33 @@ test('presentAssistantTurn separates process text and final answer while preserv
   assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).answerBlocks, [])
 })
 
+test('只有成功的回答卡片独立展示，保留正文顺序、阶段文字和未完成回合边界', () => {
+  const view = { pluginId: 'example', spec: { id: 'offer', toolNames: ['offer'], placement: 'answer' as const, replaceRow: true, client: { module: 'index.tsx', export: 'Card' } } }
+  const card = (key: string, overrides: Partial<ToolTrace> = {}): AssistantSegment => ({
+    kind: 'tool', key, tool: trace({ key, toolName: 'offer', toolView: view, ...overrides }),
+  })
+  const turn: AssistantTurn = { kind: 'assistant', key: 'reply', entryIds: [2], live: false, segments: [
+    { kind: 'text', key: 'progress', text: '准备中', interim: true },
+    card('failed', { status: 'error' }), card('invalid', { isError: true }), card('plain', { toolView: undefined }),
+    { kind: 'text', key: 'first', text: '第一段' }, card('one'), { kind: 'text', key: 'last', text: '第二段' }, card('two'),
+  ] }
+  const result = presentAssistantTurn(turn)
+  assert.deepEqual(result.processBlocks.map(b => b.key), ['progress', 'failed', 'invalid', 'plain'])
+  assert.deepEqual(result.answerBlocks.map(b => b.text), ['第一段', '第二段'])
+  assert.deepEqual(result.attachments.map(b => b.key), ['one', 'two'])
+  assert.equal(result.answerState, 'complete')
+  const only = presentAssistantTurn({ ...turn, segments: [turn.segments[0]!, card('one')] })
+  assert.equal(only.answerState, 'complete')
+  assert.deepEqual(only.answerBlocks, [])
+  assert.deepEqual(only.processBlocks.map(b => b.key), ['progress'])
+  for (const status of ['running', 'unknown'] as const) {
+    const pending = presentAssistantTurn({ ...turn, segments: [card('pending', { status })] })
+    assert.ok(pending.hasOpenProcess && pending.hasProcess && !pending.attachments.length)
+  }
+  assert.equal(presentAssistantTurn(turn, { blocked: true }).answerState, 'empty')
+  assert.equal(presentAssistantTurn({ ...turn, interrupted: true }).answerState, 'interrupted')
+})
+
 test('工具调用后的同条进度和下一条最终回答各自保留，复制只取结论', () => {
   const entries: ConversationEntry[] = [
     { id: 1, kind: 'helmx.input', data: { text: '检查项目', origin: 'human' } },
@@ -176,7 +203,7 @@ test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution
   assert.equal(resolveBatchableTaskKind((segments[3] as Extract<AssistantSegment, { kind: 'tool' }>).tool), 'subagent')
   assert.equal(resolveBatchableTaskKind((segments[5] as Extract<AssistantSegment, { kind: 'tool' }>).tool), 'swarm-dispatch')
 
-  const blocks = groupTurnRenderSegments(segments)
+  const { blocks } = groupTurnRenderSegments(segments)
   assert.deepEqual(blocks.map((b) => b.kind), ['tool', 'tool', 'tool', 'tool-batch', 'tool-batch', 'tool', 'tool', 'text'])
   if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batchKind === 'subagent' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
   if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batchKind === 'swarm-dispatch' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
