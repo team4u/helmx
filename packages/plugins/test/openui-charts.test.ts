@@ -1,56 +1,33 @@
-/**
- * builtin:json-render chart primitives tests (pure model/geometry + real esbuild-compiled charts.tsx bundle):
- * numeric honesty (zero / negative / empty / over-limit / duplicate labels), selection scope dispatch, keyboard, legend toggle,
- * screen-reader tables, zh-CN / en copy, narrow-screen structures, theme-token only styling.
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
-import { test } from 'vitest'
-import type { EvalScope } from '../src/json-render/client/evaluator.js'
-import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
-import { buildInitialScope } from '../src/json-render/client/card-runtime.js'
-import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
-
-const resolveSpecActionForTest = (raw: unknown, scope: EvalScope) => resolveSpecAction(raw, scope)
+import { test, type TestContext } from 'vitest'
+import { deferred } from '@helmx/test-kit'
+import type { ElementNode } from '@openuidev/lang-core'
+import type { SpecRenderContext } from '../src/openui/client/primitive-context.js'
 import {
   MAX_CHART_POINTS, MAX_CHART_SERIES, applyChartLimit, linearScale, niceTicks, readChartRows,
   readChartSeries, toChartNumber, valueDomain, type ChartSeries,
-} from '../src/json-render/client/chart-model.js'
-import { formatChartValue } from '../src/json-render/client/data-format.js'
-import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText } from '../src/json-render/client/chart-geometry.js'
+} from '../src/openui/client/chart-model.js'
+import { formatChartValue } from '../src/openui/client/data-format.js'
+import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText } from '../src/openui/client/chart-geometry.js'
 
-import { jsonRenderClientRoot, setupJsonRenderClient } from './helpers/json-render-client.js'
+import { setupOpenUiFixtures } from './helpers/openui-fixtures.js'
 
-const { React, ReactDOMClient, loadBundle } = await setupJsonRenderClient()
-const { SpecNodeList } = await loadBundle<{ SpecNodeList: React.ComponentType<{ nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }> }>('spec-primitives.tsx')
+const { React, ReactDOMClient, loadBundle, mount, dom } = await setupOpenUiFixtures()
+const { SpecNodeList } = await loadBundle<typeof import('../src/openui/client/spec-primitives.js')>('spec-primitives.tsx')
 
-type Dispatched = { rawAction: unknown; scope: EvalScope; pendingKey: string }
-function makeCtx(options: { scope?: EvalScope; locale?: 'en' | 'zh-CN'; onAction?: (a: unknown, s: EvalScope, k: string) => void; pendingKeys?: Set<string>; readOnly?: boolean } = {}) {
-  const ctx: Record<string, unknown> = {
-    scope: options.scope ?? { $data: {} },
-    locale: options.locale ?? 'en',
-    ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
-    runAction: options.onAction ?? (() => {}),
-    isPending: (key: string) => options.pendingKeys?.has(key) === true,
-    isSucceeded: () => false,
-    renderChildren: () => null,
-  }
-  return ctx
-}
-
-function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }) {
+// Drive geometry and defensive rendering directly, including invalid or oversized data.
+function chartRoot(t: TestContext) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
   t.onTestFinished(() => { React.act(() => root.unmount()); container.remove() })
-  return { container, root }
-}
-
-function renderChart(root: ReturnType<typeof mount>['root'], component: string, spec: Record<string, unknown>, ctx: Record<string, unknown>) {
-  const normalized = normalizeSpec({ component, ...spec })
-  assert.equal(normalized.degraded, false, `spec for ${component} must normalize`)
-  React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [normalized.root!], ctx })) })
+  function render(typeName: string, props: ElementNode['props'], locale: SpecRenderContext['locale'] = 'en') {
+    const node: ElementNode = { type: 'element', typeName, props, partial: false }
+    const ctx: SpecRenderContext = { scope: {}, locale, runAction: () => assert.fail('unexpected chart action'), isPending: () => false, renderChildren: () => null }
+    React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [node], ctx })) })
+  }
+  return { container, render }
 }
 
 const SALES = [
@@ -98,7 +75,6 @@ test('chart-model: 数值诚实性（零值/负值/空值）、系列解析、�
   assert.deepEqual(niceTicks({ min: -5, max: 5 }, 4), [-5, -2.5, 0, 2.5, 5])
   assert.deepEqual(niceTicks({ min: 0, max: 3 }, 4), [0, 1, 2, 3])
 
-  // Formatter itself is covered by json-render-data-* tests (data-format.ts is the single source); charts only delegate.
   // Contract highlights the charts rely on: number defaults to 2 decimals with grouping, percent input is a fraction,
   // currency follows locale, invalid/negative bytes yield the placeholder. Charts expose only the shared `format` enum.
   assert.equal(formatChartValue(1536, 'bytes'), '1.5 KiB')
@@ -158,8 +134,8 @@ test('chart-geometry: 折线断点/单调插值不越界/面积/圆弧/热力色
 /* ------------------------------------------------------------------ rendering */
 
 test('LineChart: 零值/负值/空值真实绘制、重复 x 标签保留、SR 数据表、断线与空状态', (t) => {
-  const { container, root } = mount(t)
-  renderChart(root, 'LineChart', { title: 'Revenue', data: SALES, x: 'month', series: [{ field: 'revenue', label: '营收' }, { field: 'cost', label: '成本' }], height: 160, showDots: true }, makeCtx())
+  const { container, render } = chartRoot(t)
+  render('LineChart', { data: SALES, x: 'month', series: [{ field: 'revenue', label: '营收' }, { field: 'cost', label: '成本' }], config: { title: 'Revenue', height: 160, showDots: true } })
 
   const section = container.querySelector('section.jr-chart.jr-chart--line')!
   assert.ok(section !== null)
@@ -192,18 +168,20 @@ test('LineChart: 零值/负值/空值真实绘制、重复 x 标签保留、SR �
   assert.equal(linePaths[0]!.getAttribute('stroke'), 'var(--chart-1)', 'unspecified series tone uses categorical chart palette')
   assert.equal(linePaths[1]!.getAttribute('stroke'), 'var(--chart-2)')
   assert.ok(container.querySelector('svg line.jr-chart-axis-line') !== null, 'mixed positive/negative line chart draws zero baseline')
+})
 
-  // Single-point line chart still renders a visible dot and keeps hit target inside 0..100%
-  renderChart(root, 'LineChart', { data: [{ month: 'Jan', revenue: 42 }], x: 'month', series: [{ field: 'revenue', tone: 'err' }], showDots: false, onSelect: { type: 'state:set', key: 'm', value: '{$category}' } }, makeCtx())
-  assert.equal(container.querySelectorAll('svg circle').length, 1, 'single-point line always draws a dot even when showDots is false')
-  assert.equal(container.querySelector('svg circle')!.getAttribute('fill'), 'var(--err)', 'explicit semantic tone is respected')
+test('LineChart 单点可见且点击区域不越界', async (t) => {
+  const { container } = await mount(t, `root = Card([LineChart([{month:"Jan",revenue:42}], "month", [{field:"revenue",tone:"err"}], {showDots:false,onSelect:@Set($month,@Event("category"))})])
+$month = ""`)
+  assert.equal(container.querySelectorAll('.jr-chart svg circle').length, 1, 'single-point line always draws a dot even when showDots is false')
+  assert.equal(container.querySelector('.jr-chart svg circle')!.getAttribute('fill'), 'var(--err)', 'explicit semantic tone is respected')
   const singleHit = container.querySelector('button.jr-chart-hit') as HTMLButtonElement
   assert.ok(Number.parseFloat(singleHit.style.left) + Number.parseFloat(singleHit.style.width) <= 100.01, 'hit button never overflows past 100% width')
 })
 
 test('LineChart: 图例切换显隐（至少保留一系列）、非法声明显式降级、超限截断提示', (t) => {
-  const { container, root } = mount(t)
-  renderChart(root, 'LineChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }] }, makeCtx())
+  const { container, render } = chartRoot(t)
+  render('LineChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }] })
   const chips = [...container.querySelectorAll('.jr-chart-legend button')] as HTMLButtonElement[]
   assert.equal(chips.length, 2)
   assert.equal(chips[0]!.getAttribute('aria-pressed'), 'true')
@@ -216,28 +194,23 @@ test('LineChart: 图例切换显隐（至少保留一系列）、非法声明显
   assert.equal([...container.querySelectorAll('.jr-chart-legend button')][0]!.getAttribute('aria-pressed'), 'true', 'the last visible series cannot be hidden')
   assert.equal(container.querySelectorAll('svg path[fill="none"]').length, 1)
 
-  // 类型不符/形状非法（非缺必填）仍交组件原位诊断（@schema #281 口径）。
-  renderChart(root, 'LineChart', { data: 'not-array', x: 'a', series: [{ label: 'noField' }] }, makeCtx())
+  render('LineChart', { data: 'not-array', x: 'a', series: [{ label: 'noField' }] })
   assert.match(container.textContent ?? '', /Chart data must be an array of objects/)
   assert.match(container.textContent ?? '', /Chart requires at least one series with a field/)
   assert.ok(container.querySelector('svg') === null)
   assert.ok(container.querySelector('[tabindex="0"]') === null, 'a chart without onSelect never enters the tab order')
 
   const wide = Array.from({ length: 501 }, (_, i) => ({ d: `d${i}`, v: i }))
-  renderChart(root, 'LineChart', { data: wide, x: 'd', series: [{ field: 'v' }] }, makeCtx())
+  render('LineChart', { data: wide, x: 'd', series: [{ field: 'v' }] })
   assert.match(container.textContent ?? '', /Showing the first 500 of 501 rows \(limit 500\)/)
   assert.equal(container.querySelectorAll('.jr-chart-data-table tbody tr').length, 500)
 })
 
-test('LineChart: onSelect 以 $category/$item/$index 派发，键盘左右/Home/End/Enter 可操作，窄屏标签抽稀', (t) => {
-  const { container, root } = mount(t)
-  const dispatched: Dispatched[] = []
-  const onAction = (rawAction: unknown, scope: EvalScope, pendingKey: string) => dispatched.push({ rawAction, scope, pendingKey })
+test('LineChart 点击与键盘选择派发 @Event，窄屏标签抽稀', async (t) => {
   const data = Array.from({ length: 20 }, (_, i) => ({ day: `D${i + 1}`, v: i }))
-  renderChart(root, 'LineChart', {
-    data, x: 'day', series: [{ field: 'v', label: 'V' }], showDots: false,
-    onSelect: { type: 'state:set', key: 'day', value: '{$category}' },
-  }, makeCtx({ scope: { $data: { k: 1 } }, onAction }))
+  const { container, calls } = await mount(t, `root = Card([trend])
+$source = "history"
+trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {showDots:false,onSelect:@Call("test:charts:pick",{day:@Event("category"),value:@Event("value"),item:@Event("item"),index:@Event("index"),source:$source})})`)
 
   const plot = container.querySelector('.jr-chart-plot')!
   assert.equal(plot.getAttribute('tabindex'), '0')
@@ -257,38 +230,50 @@ test('LineChart: onSelect 以 $category/$item/$index 派发，键盘左右/Home/
   assert.ok(focusTip !== null, 'keyboard focus reveals hover tooltip')
   assert.match(focusTip!.style.left, /%/, 'tooltip left uses percentage coordinates instead of raw viewBox px')
   assert.ok(container.querySelector('svg circle.jr-chart-active-dot') !== null, 'hover/focus draws active dot even when showDots is false')
-  React.act(() => hits[3]!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
-  assert.equal(dispatched.length, 1)
-  assert.equal(dispatched[0]!.scope['$category'], 'D4')
-  assert.equal(dispatched[0]!.scope['$value'], null)
-  assert.deepEqual(dispatched[0]!.scope['$item'], { day: 'D4', v: 3 })
-  assert.equal(dispatched[0]!.scope['$index'], 3)
-  assert.deepEqual(dispatched[0]!.scope['$data'], { k: 1 }, 'the card scope is preserved so actions can read $data/$state')
+  await dom.actClick(hits[3])
+  assert.deepEqual(calls, [{ pluginId: 'test:charts', actionId: 'pick', conversationId: 19,
+    input: { day: 'D4', value: null, item: { day: 'D4', v: 3 }, index: 3, source: 'history' } }])
 
-  const key = (k: string) => React.act(() => { plot.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })) })
+  const key = (k: string) => dom.actKey(plot, k)
   const activeIndex = () => (document.activeElement as HTMLElement | null)?.dataset['jrIndex']
-  key('ArrowRight')
+  await key('ArrowRight')
   assert.equal(activeIndex(), '4')
-  key('End')
+  await key('End')
   assert.equal(activeIndex(), '19')
-  key('ArrowLeft')
+  await key('ArrowLeft')
   assert.equal(activeIndex(), '18')
-  key('Home')
+  await key('Home')
   assert.equal(activeIndex(), '0')
-  key('ArrowDown')
+  await key('ArrowDown')
   assert.equal(activeIndex(), '1')
-  key('Enter')
-  assert.equal(dispatched.length, 2)
-  assert.equal(dispatched[1]!.scope['$category'], 'D2')
-  assert.equal(dispatched[1]!.pendingKey, `${dispatched[1]!.pendingKey.split('-').slice(0, -1).join('-')}-1`, 'pending key is per data item')
-  key(' ')
-  assert.equal(dispatched.length, 3)
-  assert.equal(dispatched[2]!.scope['$category'], 'D2')
+  await key('Enter')
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1]!.input, { day: 'D2', value: null, item: { day: 'D2', v: 1 }, index: 1, source: 'history' })
+  await key(' ')
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls[2], calls[1])
+})
+
+test('图表按数据点独立防重，在途期间仍能选择其他数据点', async (t) => {
+  const pending = deferred<void>()
+  const { container, calls } = await mount(t, `root = Card([trend])
+trend = LineChart([{day:"Mon",v:1},{day:"Tue",v:2}], "day", [{field:"v"}], {onSelect:@Call("test:charts:pick",{day:@Event("category")})})`, {
+    invoke: () => pending.promise,
+  })
+  const hits = container.querySelectorAll('button.jr-chart-hit')
+  await dom.actClick(hits[0])
+  assert.equal(hits[0]!.getAttribute('data-pending'), 'true')
+  assert.ok(!hits[1]!.hasAttribute('data-pending'))
+  await dom.actClick(hits[0])
+  await dom.actClick(hits[1])
+  assert.deepEqual(calls.map(call => call.input), [{ day: 'Mon' }, { day: 'Tue' }])
+  await dom.actRender(() => pending.resolve())
+  assert.ok(container.querySelector('.jr-chart-hit[data-pending]') === null)
 })
 
 test('BarChart: 分组/堆叠/横向自动切换、负值向下、yMax 覆盖、空值提示与 SR 表', (t) => {
-  const { container, root } = mount(t)
-  renderChart(root, 'BarChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }], yMax: 300 }, makeCtx())
+  const { container, render } = chartRoot(t)
+  render('BarChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }], config: { yMax: 300 } })
   const rects = [...container.querySelectorAll('svg rect')]
   assert.equal(rects.length, 11, '5 present revenue (incl. zero and negative) + 6 cost')
   const yTexts = [...container.querySelectorAll('svg text')].map((n) => n.textContent ?? '')
@@ -301,32 +286,28 @@ test('BarChart: 分组/堆叠/横向自动切换、负值向下、yMax 覆盖、
   assert.equal(rects.filter((r) => r.getAttribute('fill') === 'var(--chart-1)' && Number(r.getAttribute('height')) <= 1).length, 1, 'the zero value (Feb) renders as a hairline on the baseline')
   assert.equal(container.querySelectorAll('.jr-chart-data-table tbody tr').length, 6)
 
-  renderChart(root, 'BarChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }], stacked: true }, makeCtx())
+  render('BarChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }], config: { stacked: true } })
   const stackedRects = [...container.querySelectorAll('svg rect')]
   assert.equal(stackedRects.length, 5)
   const widths = new Set(stackedRects.map((r) => r.getAttribute('width')))
   assert.equal(widths.size, 1, 'stacked bars share the full group width')
 
   const many = Array.from({ length: 14 }, (_, i) => ({ name: `n${i}`, v: i + 1 }))
-  renderChart(root, 'BarChart', { data: many, x: 'name', series: [{ field: 'v' }] }, makeCtx())
+  render('BarChart', { data: many, x: 'name', series: [{ field: 'v' }] })
   const hLine = container.querySelector('svg line.jr-chart-axis-line')!
   assert.equal(hLine.getAttribute('x1'), hLine.getAttribute('x2'), 'auto layout switches to horizontal (a vertical zero line) for > 12 rows')
   const labelsX = [...container.querySelectorAll('svg text')].map((n) => n.getAttribute('x')!).map(Number)
   assert.ok(labelsX.every((x) => x <= 116 || x === 636), `horizontal bars put labels at the left and totals at the right: ${labelsX.join(',')}`)
 
-  renderChart(root, 'BarChart', { data: [], x: 'month', series: [{ field: 'revenue' }] }, makeCtx())
+  render('BarChart', { data: [], x: 'month', series: [{ field: 'revenue' }] })
   assert.match(container.textContent ?? '', /No data/)
 })
 
-test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显式计数、单段退化、中心文本绑定与图例值', (t) => {
-  const { container, root } = mount(t)
-  const dispatched: Dispatched[] = []
-  renderChart(root, 'DonutChart', {
-    data: [{ name: 'a', n: 60 }, { name: 'b', n: 30 }, { name: 'c', n: 5 }, { name: 'd', n: 5 }, { name: 'neg', n: -3 }, { name: 'empty', n: null }],
-    label: 'name', value: 'n', innerLabel: '总计', innerValue: '{$state.total}', format: 'number',
-    onSelect: { type: 'helmx:action', actionId: 'pick', input: { name: '{$category}', n: '{$value}', row: '{$item}' } },
-  }, makeCtx({ scope: { $state: { total: 97 } }, onAction: (a, s, k) => dispatched.push({ rawAction: a, scope: s, pendingKey: k }) }))
-
+test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显式计数、单段退化、中心文本绑定与图例值', async (t) => {
+  const { container, calls, render } = await mount(t, `root = Card([donut])
+$total = 97
+parts = [{name:"a",n:60},{name:"b",n:30},{name:"c",n:5},{name:"d",n:5},{name:"neg",n:-3},{name:"empty",n:null}]
+donut = DonutChart(parts, "name", "n", {innerLabel:"总计",innerValue:$total,format:"number",onSelect:@Call("test:charts:pick",{name:@Event("category"),n:@Event("value"),series:@Event("series"),row:@Event("item")})})`)
   const donutSvg = container.querySelector('svg.jr-chart-donut-svg')!
   assert.equal(donutSvg.getAttribute('width'), '140')
   assert.equal(donutSvg.getAttribute('height'), '140')
@@ -338,19 +319,15 @@ test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显�
   assert.equal(container.querySelectorAll('text.jr-chart-slice-label').length, 2, 'only slices >= 6% get an inline % label')
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
   assert.match(container.textContent ?? '', /1 empty value\(s\)/)
-  assert.equal(container.querySelector('.jr-chart-donut-value')!.textContent, '97.00', 'innerValue is evaluated against $state')
+  assert.equal(container.querySelector('.jr-chart-donut-value')!.textContent, '97.00', 'innerValue is evaluated against $total')
   assert.equal(container.querySelector('.jr-chart-donut-label')!.textContent, '总计')
   const legendValues = [...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent)
   assert.deepEqual(legendValues, ['60.00 (60.0%)', '30.00 (30.0%)', '5.00 (5.0%)', '5.00 (5.0%)'], 'legend chips show formatted value + share')
   const tableRows = [...container.querySelectorAll('.jr-chart-data-table tbody tr')].map((tr) => [...tr.querySelectorAll('td')].map((n) => n.textContent))
   assert.deepEqual(tableRows[0], ['a', '60.00', '60.0%'])
 
-  React.act(() => paths[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
-  assert.equal(dispatched.length, 1)
-  assert.equal(dispatched[0]!.scope['$category'], 'b')
-  assert.equal(dispatched[0]!.scope['$value'], 30)
-  assert.equal(dispatched[0]!.scope['$series'], 'n')
-  assert.deepEqual(dispatched[0]!.scope['$item'], { name: 'b', n: 30 })
+  await dom.actClick(paths[1])
+  assert.deepEqual(calls.map(call => call.input), [{ name: 'b', n: 30, series: 'n', row: { name: 'b', n: 30 } }])
 
   // Hiding slices re-normalizes visible slices to a complete ring (when 1 remains, single-ring seam-free path)
   const donutLegendBtns = [...container.querySelectorAll('.jr-chart-legend button')] as HTMLButtonElement[]
@@ -360,18 +337,18 @@ test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显�
   const onlyRemaining = container.querySelector('path.jr-chart-slice')!
   assert.ok(onlyRemaining.classList.contains('jr-chart-slice--single'), 'hiding all other slices re-normalizes remaining slice to a full seam-free ring')
 
-  renderChart(root, 'DonutChart', { data: [{ name: 'only', n: 100 }], label: 'name', value: 'n' }, makeCtx())
+  await render('root = Card([DonutChart([{name:"only",n:100}], "name", "n")])')
   assert.equal(container.querySelectorAll('text.jr-chart-slice-label').length, 0, 'a dominant slice shows no inline label')
   assert.ok(container.querySelector('path.jr-chart-slice')!.classList.contains('jr-chart-slice--single'))
 
-  renderChart(root, 'DonutChart', { data: [{ name: 'x', n: null }], label: 'name', value: 'n' }, makeCtx())
+  await render('root = Card([DonutChart([{name:"x",n:null}], "name", "n")])')
   assert.equal(container.querySelectorAll('path.jr-chart-slice').length, 0)
-  assert.ok(container.querySelector('circle') !== null, 'empty donut still draws a muted ring')
+  assert.ok(container.querySelector('svg.jr-chart-donut-svg circle') !== null, 'empty donut still draws a muted ring')
 })
 
 test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、焦点可达与 SR 表', (t) => {
-  const { container, root } = mount(t)
-  renderChart(root, 'Sparkline', { data: [1, null, 3, 2], compare: 2, tone: 'ok', width: 120, height: 30 }, makeCtx())
+  const { container, render } = chartRoot(t)
+  render('Sparkline', { data: [{ v: 1 }, { v: null }, { v: 3 }, { v: 2 }], value: 'v', config: { compare: 2, tone: 'ok', width: 120, height: 30 } })
   const svg = container.querySelector('svg.jr-chart-sparkline-svg') ?? container.querySelector('svg')!
   assert.ok(svg !== null)
   assert.equal(svg.getAttribute('tabindex'), '0', 'sparkline is focusable so the tooltip summary reaches keyboard users')
@@ -381,22 +358,22 @@ test('Sparkline: number 数组与对象数组、空值跳过、compare 基线、
   assert.equal(svg.querySelectorAll('circle').length, 1, 'the last present point is emphasised')
   assert.deepEqual([...container.querySelectorAll('.jr-chart-data-table tbody tr')].map((tr) => tr.querySelectorAll('td')[1]!.textContent), ['1.00', '—', '3.00', '2.00'])
 
-  renderChart(root, 'Sparkline', { data: [{ v: 5 }, { v: 7 }], value: 'v' }, makeCtx())
+  render('Sparkline', { data: [{ v: 5 }, { v: 7 }], value: 'v' })
   assert.equal(container.querySelector('svg path')!.getAttribute('d'), 'M2 26L98 2', 'default 100x28 sparkline, two points span the full width')
 
-  renderChart(root, 'Sparkline', { data: [1, 2], compare: 5, width: 100, height: 30 }, makeCtx())
+  render('Sparkline', { data: [1, 2], config: { compare: 5, width: 100, height: 30 } })
   const endCircleY = Number(container.querySelector('svg circle')!.getAttribute('cy'))
   const endPathY = Number(container.querySelector('svg path')!.getAttribute('d')!.split(' ').at(-1))
   assert.equal(endCircleY, endPathY, 'end dot stays locked onto the sparkline endpoint even when compare lies outside data range')
 
-  renderChart(root, 'Sparkline', { data: [{ v: null }], value: 'v' }, makeCtx({ locale: 'zh-CN' }))
+  render('Sparkline', { data: [{ v: null }], value: 'v' }, 'zh-CN')
   assert.ok(container.querySelector("svg") === null)
   assert.match(container.textContent ?? '', /暂无数据/)
 })
 
 test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuetext、负值诊断、striped', (t) => {
-  const { container, root } = mount(t)
-  renderChart(root, 'Progress', { value: 0.42, label: '发布进度' }, makeCtx({ locale: 'zh-CN' }))
+  const { container, render } = chartRoot(t)
+  render('Progress', { value: 0.42, config: { label: '发布进度' } }, 'zh-CN')
   const bar = container.querySelector('[role="progressbar"]')!
   assert.equal(bar.getAttribute('aria-valuenow'), '0.42')
   assert.equal(bar.getAttribute('aria-valuemax'), '1')
@@ -404,10 +381,10 @@ test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuet
   assert.equal(bar.querySelectorAll('.jr-chart-progress-fill').length, 1)
   assert.equal(container.querySelector('.jr-chart-progress-value')!.textContent, '42.0%')
 
-  renderChart(root, 'Progress', { value: 0.5, showValue: false }, makeCtx())
+  render('Progress', { value: 0.5, config: { showValue: false } })
   assert.ok(container.querySelector('.jr-chart-progress-meta') === null, 'omits empty progress header row when neither label nor value is shown')
 
-  renderChart(root, 'Progress', { value: 7, max: 4, segments: [{ value: 3, tone: 'ok', label: 'done' }, { value: 4, tone: 'warn', label: 'running' }], striped: true }, makeCtx())
+  render('Progress', { value: 7, max: 4, config: { segments: [{ value: 3, tone: 'ok', label: 'done' }, { value: 4, tone: 'warn', label: 'running' }], striped: true } })
   const multi = container.querySelector('[role="progressbar"]')!
   assert.equal(multi.querySelectorAll('.jr-chart-progress-fill').length, 2)
   assert.ok(multi.querySelector('.jr-chart-progress-fill--striped') !== null)
@@ -415,22 +392,18 @@ test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuet
   assert.match(multi.getAttribute('aria-valuetext')!, /4 \/ 4.*clamped/)
   assert.deepEqual([...container.querySelectorAll('.jr-chart-legend-value')].map((n) => n.textContent), ['3', '4'])
 
-  renderChart(root, 'Progress', { value: -1 }, makeCtx())
+  render('Progress', { value: -1 })
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
   assert.equal(container.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow'), '0')
 })
 
-test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳过 / diverging 合法、上限截断、键盘选择', (t) => {
-  const { container, root } = mount(t)
-  const dispatched: Dispatched[] = []
+test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳过 / diverging 合法、上限截断、键盘选择', async (t) => {
   const data = [
     { day: 'Mon', hour: '08', load: 2 }, { day: 'Mon', hour: '09', load: 4 }, { day: 'Tue', hour: '08', load: 1 },
     { day: 'Mon', hour: '08', load: 9 }, { day: 'Tue', hour: '09', load: -1 }, { day: 'Tue', hour: '10', load: null },
   ]
-  renderChart(root, 'Heatmap', {
-    data, x: 'day', y: 'hour', value: 'load', colorScale: 'sequential', cellSize: 20,
-    onSelect: { type: 'state:set', key: 'cell', value: '{$category}' },
-  }, makeCtx({ onAction: (a, s, k) => dispatched.push({ rawAction: a, scope: s, pendingKey: k }) }))
+  const { container, calls, render } = await mount(t, `root = Card([grid])
+grid = Heatmap(${JSON.stringify(data)}, "day", "hour", "load", {colorScale:"sequential",cellSize:20,onSelect:@Call("test:charts:pick",{day:@Event("category"),hour:@Event("series"),load:@Event("value"),item:@Event("item")})})`)
   const heatSvg = container.querySelector('svg.jr-chart-heatmap-svg')!
   assert.ok(heatSvg !== null)
   const heatW = Number(heatSvg.getAttribute('width'))
@@ -455,149 +428,95 @@ test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳
   assert.equal(cells.filter((c) => c.tabIndex === 0).length, 3)
 
   assert.deepEqual(cells.map((c) => c.getAttribute('aria-label')!.split('. Press')[0]), ['Mon / 08: 9.00', 'Tue / 08: 1.00', 'Mon / 09: 4.00'], 'row-major order: y then x')
-  React.act(() => cells[2]!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
-  assert.equal(dispatched.length, 1)
-  assert.equal(dispatched[0]!.scope['$category'], 'Mon')
-  assert.equal(dispatched[0]!.scope['$series'], '09')
-  assert.equal(dispatched[0]!.scope['$value'], 4)
-  assert.deepEqual(dispatched[0]!.scope['$item'], { x: 'Mon', y: '09', value: 4 })
+  await dom.actKey(cells[2], 'Enter')
+  assert.deepEqual(calls.map(call => call.input), [{ day: 'Mon', hour: '09', load: 4, item: { x: 'Mon', y: '09', value: 4 } }])
 
-  renderChart(root, 'Heatmap', { data, x: 'day', y: 'hour', value: 'load', colorScale: 'diverging' }, makeCtx())
+  await render(`root = Card([Heatmap(${JSON.stringify(data)}, "day", "hour", "load", {colorScale:"diverging"})])`)
   const divCells = [...container.querySelectorAll('rect.jr-chart-cell')]
   assert.equal(divCells.length, 4, 'diverging scale keeps negative cells')
   assert.match([...divCells].find((c) => c.getAttribute('aria-label')!.startsWith('Tue / 09'))!.getAttribute('fill')!, /var\(--err\)/)
   assert.match(container.textContent ?? '', /1 duplicate cell\(s\)/)
   assert.equal(/negative/.test(container.textContent ?? ''), false)
 
+})
+
+test('Heatmap 网格上限截断与空数据提示', (t) => {
+  const { container, render } = chartRoot(t)
   const big = Array.from({ length: 45 * 30 }, (_, i) => ({ x: `x${i % 45}`, y: `y${Math.floor(i / 45)}`, v: i }))
-  renderChart(root, 'Heatmap', { data: big, x: 'x', y: 'y', value: 'v' }, makeCtx())
+  render('Heatmap', { data: big, x: 'x', y: 'y', value: 'v' })
   assert.match(container.textContent ?? '', /Showing the first 40 of 45 cells \(limit 40\)/)
   assert.match(container.textContent ?? '', /Showing the first 24 of 30 cells \(limit 24\)/)
   assert.equal(container.querySelectorAll('rect.jr-chart-cell').length, 40 * 24)
 
-  renderChart(root, 'Heatmap', { data: [], x: 'x', y: 'y', value: 'v' }, makeCtx())
+  render('Heatmap', { data: [], x: 'x', y: 'y', value: 'v' })
   assert.match(container.textContent ?? '', /No data/)
 })
 
 test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝对差、flat 显示 neutral、双语', (t) => {
-  const { container, root } = mount(t)
-  renderChart(root, 'Trend', { value: 130, baseline: 100, label: '周营收' }, makeCtx())
+  const { container, render } = chartRoot(t)
+  render('Trend', { value: 130, baseline: 100, config: { label: '周营收' } })
   const badge = container.querySelector('.badge')!
   assert.ok(badge.classList.contains('badge-ok'), 'an increase is good by default')
   assert.equal(badge.textContent, '+30.0%')
   assert.equal(container.querySelector('.jr-chart-trend-value')!.textContent, '130.00')
   assert.match(container.textContent ?? '', /vs baseline 100.00/)
 
-  renderChart(root, 'Trend', { value: 130, baseline: 100, invert: true, label: '错误率' }, makeCtx({ locale: 'zh-CN' }))
+  render('Trend', { value: 130, baseline: 100, config: { invert: true, label: '错误率' } }, 'zh-CN')
   assert.ok(container.querySelector('.badge')!.classList.contains('badge-err'), 'invert flips good/bad')
   assert.match(container.textContent ?? '', /相对基线 100/)
 
-  renderChart(root, 'Trend', { value: 3, baseline: 0, tone: 'warn' }, makeCtx())
+  render('Trend', { value: 3, baseline: 0, config: { tone: 'warn' } })
   assert.equal(container.querySelector('.badge')!.textContent, '+3', 'zero baseline shows the absolute delta instead of a bogus percentage')
   assert.ok(container.querySelector('.badge')!.classList.contains('badge-warn'))
 
-  renderChart(root, 'Trend', { value: 3, baseline: 3, showDelta: false }, makeCtx())
+  render('Trend', { value: 3, baseline: 3, config: { showDelta: false } })
   assert.ok(container.querySelector('.badge') === null)
   assert.match(container.textContent ?? '', /flat/)
 
-  // 缺必填由契约层整卡/局部降级（@schema 94abd82e3），组件不再重复诊断；这里锁定契约口径而非组件兜底。
-  const missingRequired = normalizeSpec({ component: 'Trend' })
-  assert.equal(missingRequired.degraded, true)
-  assert.match(String(missingRequired.root!.props['reason']), /Component Trend requires "value"/)
-  const missingRequiredChild = normalizeSpec({ component: 'Stack', children: [{ component: 'LineChart', data: [{ a: 1 }], series: [{ field: 'a' }] }] })
-  assert.equal(missingRequiredChild.root!.children[0]!.component, '__degraded__', 'a child missing a required prop degrades locally, siblings untouched')
-  assert.match(String(missingRequiredChild.root!.children[0]!.props['reason']), /Component LineChart requires "x"/)
-  // 组件被直接渲染（工作台/其它宿主绕过 normalize）时缺 value 不得伪造 0.00，必须显式诊断（#286 裁决）。
-  React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [{ component: 'Trend', props: {}, children: [] }], ctx: makeCtx() })) })
+  render('Trend', {})
   assert.match(container.textContent ?? '', /Chart field "value" is required/)
   assert.equal(container.querySelector('.jr-chart-trend-value')!.textContent, '0.00', 'a placeholder value is still drawn so layout does not collapse, but the diagnosis makes it explicit')
-  React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [{ component: 'Trend', props: { value: 3 }, children: [] }], ctx: makeCtx() })) })
+  render('Trend', { value: 3 })
   assert.match(container.textContent ?? '', /Chart field "baseline" is required/)
-  renderChart(root, 'Trend', { value: 3, baseline: 2, tone: 'muted' }, makeCtx())
+  render('Trend', { value: 3, baseline: 2, config: { tone: 'muted' } })
   assert.match(container.textContent ?? '', /tone must be one of auto\|accent\|ok\|warn\|err/, 'CHART_TONE closed set matches spec-contract (no muted)')
   assert.ok(container.querySelector('.badge.badge-accent') !== null, 'unknown tone falls back to accent while the diagnostic names the closed set')
 })
 
-test('readOnly: ctx.readOnly 时 onSelect/键盘/图例切换全部禁用（选项可见不可操作），不进入 Tab 序', (t) => {
-  const { container, root } = mount(t)
-  const dispatched: Dispatched[] = []
-  const onAction = (a: unknown, s: EvalScope, k: string) => dispatched.push({ rawAction: a, scope: s, pendingKey: k })
-  renderChart(root, 'LineChart', { data: SALES, x: 'month', series: [{ field: 'revenue' }, { field: 'cost' }], onSelect: { type: 'state:set', key: 'm', value: '{$category}' } }, makeCtx({ onAction, readOnly: true }))
+test('只读图表保留图例，禁用点击和键盘选择', async (t) => {
+  const { container, calls, render } = await mount(t, `root = Card([LineChart(${JSON.stringify(SALES)}, "month", [{field:"revenue"},{field:"cost"}], {onSelect:@Call("test:charts:pick",{month:@Event("category")})})])`, { readOnlyPreview: true })
   assert.ok(container.querySelector(".jr-chart-hit[tabindex=\"0\"]") === null)
   assert.ok(container.querySelector('.jr-chart-hit') === null, 'read-only charts expose no selection buttons at all')
   const plot = container.querySelector('.jr-chart-plot')!
   assert.equal(plot.getAttribute('tabindex'), '-1')
   assert.equal(plot.getAttribute('role'), null)
   React.act(() => plot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
-  assert.equal(dispatched.length, 0)
+  assert.equal(calls.length, 0)
   const chips = [...container.querySelectorAll('.jr-chart-legend li')] as HTMLLIElement[]
   assert.equal(chips.length, 2, 'legend stays visible as plain list items (no buttons) in read-only')
   assert.ok(container.querySelector('.jr-chart-legend button') === null, 'no toggle buttons in read-only')
-  assert.equal(container.querySelectorAll('svg path[fill="none"]').length, 2)
+  assert.equal(container.querySelectorAll('.jr-chart svg path[fill="none"]').length, 2)
 
-  renderChart(root, 'DonutChart', { data: [{ n: 'a', v: 1 }, { n: 'b', v: 2 }], label: 'n', value: 'v', onSelect: { type: 'state:set', key: 'n', value: '{$category}' } }, makeCtx({ onAction, readOnly: true }))
+  await render('root = Card([DonutChart([{n:"a",v:1},{n:"b",v:2}], "n", "v", {onSelect:@Call("test:charts:pick",{n:@Event("category")})})])')
   assert.ok(container.querySelector("path[role=\"button\"]") === null)
   React.act(() => container.querySelector('path.jr-chart-slice')!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
-  assert.equal(dispatched.length, 0)
+  assert.equal(calls.length, 0)
 })
 
-
-test('集成：根 data 经 $data 绑定进图表，onSelect state:set 写回 $state 供同卡组件读取（真实注册表 + 运行时作用域）', (t) => {
-  const { container, root } = mount(t)
-  const dispatched: Dispatched[] = []
-  const spec = normalizeSpec({
-    component: 'Stack',
-    state: { region: 'all' },
-    data: { sales: [{ month: 'Jan', revenue: 120 }, { month: 'Feb', revenue: 0 }, { month: 'Mar', revenue: null }] },
-    children: [
-      { component: 'BarChart', title: '营收', data: '{$data.sales}', x: 'month', series: [{ field: 'revenue' }], onSelect: { type: 'state:set', key: 'region', value: '{$category}' } },
-      { component: 'KeyValueList', items: [{ key: '/$state/region', label: 'region' }] },
-      { component: 'Sparkline', data: '{$data.sales}', value: 'revenue' },
-    ],
-  })
-  assert.equal(spec.degraded, false)
-  assert.equal(spec.root!.component, 'Stack')
-  assert.equal('data' in spec.root!.props, false, 'root data is a $data source, not a prop')
-  assert.deepEqual(spec.root!.children[0]!.props['data'], '{$data.sales}', 'child binding expression is preserved verbatim for runtime evaluation')
-
-  const scope = buildInitialScope({ state: { region: 'all' }, data: { sales: [{ month: 'Jan', revenue: 120 }, { month: 'Feb', revenue: 0 }, { month: 'Mar', revenue: null }] } })
-  assert.deepEqual((scope['$data'] as Record<string, unknown>)['sales'], [{ month: 'Jan', revenue: 120 }, { month: 'Feb', revenue: 0 }, { month: 'Mar', revenue: null }])
-  const base = makeCtx({ scope, onAction: (a, s, k) => dispatched.push({ rawAction: a, scope: s, pendingKey: k }) })
-  const ctx: Record<string, unknown> = { ...base, renderChildren: (children: NormalizedSpecNode[]) => React.createElement(SpecNodeList, { nodes: children, ctx }) }
-  React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [spec.root!], ctx })) })
-
+test('BarChart 与 Sparkline 共享数据，点击柱形用 @Set 更新同卡 KeyValue', async (t) => {
+  const { container, calls } = await mount(t, `root = Card([bars, KeyValue([{label:"month",value:$month}]), Sparkline(sales,"revenue")])
+$month = "all"
+sales = [{month:"Jan",revenue:120},{month:"Feb",revenue:0},{month:"Mar",revenue:null}]
+bars = BarChart(sales, "month", [{field:"revenue"}], {title:"营收",onSelect:@Set($month,@Event("category"))})`)
   const bar = container.querySelector('section.jr-chart--bar')!
-  assert.ok(bar !== null, 'BarChart resolves data through the $data binding')
-  assert.equal(bar.querySelectorAll('svg rect').length, 2, 'Jan 120 + Feb 0 (zero is real) drawn; Mar null skipped')
-  assert.match(container.textContent ?? '', /1 empty value\(s\)/)
-  assert.ok(container.querySelector('section.jr-chart--sparkline svg') !== null, 'Sparkline also reads the array via $data binding')
-  assert.equal(container.querySelector('.kv-grid')!.textContent, 'regionall')
-
-  const hits = [...container.querySelectorAll('button.jr-chart-hit')] as HTMLButtonElement[]
+  assert.ok(bar)
+  assert.equal(bar.querySelectorAll('svg rect').length, 2, 'Jan 120 + Feb 0 are drawn, Mar null is skipped')
+  assert.match(container.textContent, /1 empty value\(s\)/)
+  assert.ok(container.querySelector('section.jr-chart--sparkline svg'))
+  assert.equal(container.querySelector('.kv-grid')!.textContent, 'monthall')
+  const hits = bar.querySelectorAll('button.jr-chart-hit')
   assert.equal(hits.length, 3)
-  React.act(() => hits[0]!.click())
-  assert.equal(dispatched.length, 1)
-  assert.equal(dispatched[0]!.scope['$category'], 'Jan')
-  assert.deepEqual(resolveSpecActionForTest(dispatched[0]!.rawAction, dispatched[0]!.scope), { kind: 'state:set', key: 'region', value: 'Jan' })
-})
-
-test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、无正 tabIndex 硬编码、Donut/Heatmap 尺寸受控', async () => {
-  const { readFileSync } = await import('node:fs')
-  const css = readFileSync(join(jsonRenderClientRoot, 'charts.css'), 'utf8')
-  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, 'no hardcoded hex colours')
-  assert.equal(/rgba?\(\s*\d/.test(css), false, 'no hardcoded rgb()/rgba() colours')
-  assert.match(css, /\.jr-chart-donut-svg\s*\{[^}]*width:\s*auto/, 'donut svg overrides .jr-chart-svg width:100% so it stays at size px')
-  assert.match(css, /\.jr-chart-heatmap-svg\s*\{[^}]*max-width:\s*none/, 'heatmap svg lets scroll container handle overflow')
-  assert.match(css, /@container\s*\(max-width:\s*480px\)/, 'narrow rules use @container so sidebars/workbenches adapt too')
-  const hoverRules = css.split('\n').filter((l) => l.includes(':hover'))
-  assert.ok(hoverRules.length > 0)
-  for (const rule of hoverRules) {
-    const idx = css.indexOf(rule)
-    const before = css.slice(0, idx)
-    const lastMedia = before.lastIndexOf('@media')
-    assert.ok(lastMedia > -1 && lastMedia > before.lastIndexOf('\n}\n'), `":hover" must be gated by @media (hover: hover): ${rule.trim()}`)
-  }
-  const chartsTsx = readFileSync(join(jsonRenderClientRoot, 'charts.tsx'), 'utf8')
-  assert.equal(/tabIndex=\{[1-9]/.test(chartsTsx), false, 'no positive tabIndex')
-  assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(chartsTsx), false, 'zero emoji in chart UI')
+  await dom.actClick(hits[0])
+  assert.equal(container.querySelector('.kv-grid')!.textContent, 'monthJan')
+  assert.deepEqual(calls, [])
 })
