@@ -2,7 +2,7 @@ import { useCallback, useContext, useMemo, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { HelmxExternalStoreContext } from '../lib/store-context.js'
+import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
 import {
   archiveBatchNotice,
@@ -41,7 +41,13 @@ export function useBulkArchive({
     () => renderedRoots.filter(isConversationBulkSelectable).map((c) => c.id),
     [renderedRoots],
   )
-  const batch = useBatchConversationDelete({ selectableIds, pushNotice, t, busy: archiving })
+  const archivedView = !targetArchived
+  const deleteDisabled = useHelmxSelector(state => archivedView && !state.auth.sseConnected, () => archivedView)
+  const canSend = useCallback(() => externalStore?.getAuthSlice().sseConnected === true, [externalStore])
+  const batch = useBatchConversationDelete({
+    selectableIds, pushNotice, t, busy: archiving, expectedArchived: archivedView,
+    deleteDisabled, canSend: archivedView ? canSend : undefined,
+  })
   const effectiveArchivableSelectedIds = useMemo(
     () => renderedRoots.filter((c) => batch.selectedIds.has(c.id) && isConversationArchivable(c)).map((c) => c.id),
     [renderedRoots, batch.selectedIds],

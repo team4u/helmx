@@ -246,6 +246,49 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
   })
 })
 
+test('批量删除确认绑定视图，过期回调不能提交，归档断线停止后续批次，普通混合来源仍可操作', async () => {
+  const roots = Array.from({ length: 1001 }, (_, i) => makeConversation(i + 1, { tags: [ARCHIVED_TAG] }))
+  const mixed = [makeConversation(1), makeConversation(2, { ownedBy: 'helmx' })]
+  const store = makeTestStore({ conversations: roots })
+  const requests: Array<{ ids: number[]; expectedArchived?: boolean }> = []
+  let batch: ReturnType<typeof useBulkArchive>
+  function Probe({ archived }: { archived: boolean }) {
+    batch = useBulkArchive({ renderedRoots: archived ? roots : mixed, targetArchived: !archived, pushNotice: store.pushNotice, t: enT })
+    return null
+  }
+  await withFetchStub(async (_, init) => {
+    const body = JSON.parse(String(init?.body))
+    requests.push(body)
+    store.setSseConnected(false)
+    return jsonOk({ deleted: body.ids, failures: [] })
+  }, () => withStoreRoot(store, e(Probe, { archived: true }), async ({ rerender }) => {
+    act(() => { batch.toggleBatchMode(); batch.setRangeSelected([1, 2], true) })
+    act(() => batch.requestDeleteConfirm())
+    const stale = batch.executeBatchDelete
+    await rerender(e(Probe, { archived: false }))
+    assert.ok(!batch.confirmOpen)
+    act(() => batch.requestDeleteConfirm())
+    await act(stale)
+    assert.equal(requests.length, 0)
+    await rerender(e(Probe, { archived: true }))
+    act(() => batch.toggleSelectAll())
+    act(() => batch.requestDeleteConfirm())
+    await act(batch.executeBatchDelete)
+    assert.deepEqual(requests.map(r => [r.ids.length, r.expectedArchived]), [[1000, true]])
+    assert.ok(batch.deleteDisabled)
+    const notice = store.getNotices().at(-1)
+    assert.equal(notice?.level, 'warning')
+    assert.match(notice?.body ?? '', /1000 succeeded, 0 failed.*Skipped \(1\)/s)
+    await setConvs(store, mixed)
+    await rerender(e(Probe, { archived: false }))
+    assert.ok(!batch.deleteDisabled)
+    act(() => { batch.toggleBatchMode(); batch.toggleSelectAll() })
+    act(() => batch.requestDeleteConfirm())
+    await act(batch.executeBatchDelete)
+    assert.deepEqual(requests[1], { ids: [1, 2], expectedArchived: false })
+  }))
+})
+
 test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActionsMenu delete confirmation', async () => {
   const convs = [
     makeConversation(1, { title: 'Root Alpha', status: 'working', pendingAskCount: 1 }),

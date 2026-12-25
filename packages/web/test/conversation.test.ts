@@ -634,3 +634,35 @@ test('collectSubtreeIds、archive-ops 与 bulk-delete-ops 契约', async () => {
     assert.equal(bulkDeleteNotice({ attempted: 1, deleted: 0, failed: 1, firstError: 'not_found: gone' }, enT).level, 'error')
   })
 })
+
+test('bulk-delete 汇总各批失败，中断批结果未知，后续批不发送也不计入失败', async () => {
+  const ids = Array.from({ length: 2001 }, (_, i) => i + 1)
+  const requests: Array<{ ids: number[]; expectedArchived?: boolean }> = []
+  await withFetchStub(async (_, init) => {
+    const batch = JSON.parse(String(init?.body))
+    requests.push(batch)
+    if (requests.length === 2) throw new Error('connection lost')
+    return jsonOk({ deleted: batch.ids.slice(1), failures: [{ id: batch.ids[0], code: 'archive_state_conflict', message: 'restored' }] })
+  }, async () => {
+    const interrupted = await bulkDeleteConversations(ids, true)
+    assert.deepEqual(requests, [{ ids: ids.slice(0, 1000), expectedArchived: true }, { ids: ids.slice(1000, 2000), expectedArchived: true }])
+    assert.deepEqual(interrupted, {
+      attempted: 2000, deleted: 999, failed: 1, firstError: 'archive_state_conflict: restored',
+      interruption: { unknown: 1000, skipped: 1, error: 'connection lost' },
+    })
+    const notice = bulkDeleteNotice(interrupted, enT)
+    assert.equal(notice.level, 'warning')
+    assert.equal(notice.body, '999 succeeded, 1 failed\nResult unknown (1000)\nSkipped (1)\narchive_state_conflict: restored\nconnection lost')
+    const partial = await bulkDeleteConversations([...ids, 1], false)
+    assert.deepEqual(partial, { attempted: 2001, deleted: 1998, failed: 3, firstError: 'archive_state_conflict: restored' })
+    assert.ok(requests.slice(2).every(batch => batch.expectedArchived === false))
+    assert.deepEqual(requests.slice(2).flatMap(batch => batch.ids), ids)
+  })
+
+  await withFetchStub(async () => jsonOk({ deleted: [1, 1], failures: [] }), async () => {
+    const incomplete = await bulkDeleteConversations([1, 2])
+    assert.equal(incomplete.interruption?.unknown, 2)
+    assert.equal(incomplete.deleted, 0)
+    assert.equal(bulkDeleteNotice(incomplete, enT).level, 'error')
+  })
+})

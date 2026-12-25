@@ -91,7 +91,7 @@
 | `helmx conversations create` | `--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>`、`--owned-by <human\|helmx>` |
 | `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m\|null>`、`--thinking <level\|null>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>\|null>`、`--thinking <level>`、`--reset-on-run-end`。设置临时模型覆写，`--model null` 恢复持久配置。存在待回答问题时，设置覆写会返回 `409 ask_pending` |
-| `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话被保护，受管进程内自删由 CLI `self_delete_forbidden` 与服务端 `409 self_mutation_forbidden` 双重拦截） |
+| `helmx conversations delete [id...]` | `--current`、`--expected-archived=true\|false`、`--json`。`true` 只删除已归档目标，`false` 只删除未归档目标，省略时两种状态均可删除。删除会级联清理衍生子会话。插件托管保护和受管进程自删拦截（CLI `self_delete_forbidden`、服务端 `409 self_mutation_forbidden`）仍生效。 |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
 | `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`、`--owned-by <human\|helmx>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
@@ -100,6 +100,10 @@
 | `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |
 | `helmx conversations queued-input [id]` | `--current`、`--submission-id <n>`（必填）。读取一条仍在队列中的输入的完整未截断正文与元数据（实时预览超限时会裁剪）；提交已离开队列时输出提示，改用 `conversations entry` 读取已落地条目 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
+
+`POST /api/conversations/bulk-delete` 和 `core:conversations.bulk_delete` 每次接受 1 至 1000 个 ID。例如 `{"ids":[12,15],"expectedArchived":true}` 会在各目标的变更锁内检查 `helmx:archived` 标签。已恢复的目标及其子树保留，冲突记入 `failures`（`archive_state_conflict`），其他目标继续处理。条件只检查直接删除的目标，级联清理不检查子会话的标签。
+
+CLI 去重后按上限顺序分批，每批独立执行。存在单项失败时仍汇总 `deleted` 和 `failures`，退出码为 1。请求中断后停止发送，`--json` 的标准错误输出在 `error.details` 中保留已确认的结果，并列出结果未知的 `unknownIds` 和尚未发送的 `skippedIds`。重试前请先核实状态。
 
 ### 对话提交、中止与搜索
 

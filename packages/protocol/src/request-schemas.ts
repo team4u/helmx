@@ -15,7 +15,10 @@ import {
 } from './conversation.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
-import { CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, MAX_SEARCH_CONVERSATION_IDS, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest } from './http.js'
+import {
+  CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, MAX_CONVERSATION_BULK_DELETE_IDS, MAX_SEARCH_CONVERSATION_IDS,
+  type ConversationBulkDeleteRequest, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest,
+} from './http.js'
 import { HELMX_LOCALES } from './locale.js'
 import { OMNIBOX_MAX_QUERY_LIMIT, OMNIBOX_MAX_SURFACE_PARAMS_LENGTH, OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
@@ -149,7 +152,10 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationWithdraw: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationQueuedInput: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationPromote: TB.strictObj({ submissionId: TB.safePosInt }),
-  conversationBulkDelete: TB.strictObj({ ids: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 1000 }) }),
+  conversationBulkDelete: TB.strictObj({
+    ids: TB.arr(TB.safePosInt, { minItems: 1, maxItems: MAX_CONVERSATION_BULK_DELETE_IDS }),
+    expectedArchived: TB.opt(Type.Boolean({ description: 'Require each target to be archived (true) or unarchived (false) at deletion. Mismatches fail individually with archive_state_conflict. Omit to accept either state. Child conversations still cascade.' })),
+  }),
   conversationGrep: TB.strictObj({
     conversationIds: TB.opt(TB.arr(TB.safePosInt, {
       minItems: 1, maxItems: 20, uniqueItems: true, description: 'Omit to search only the calling conversation (requires conversation context).',
@@ -315,7 +321,7 @@ type _RequestLocks = [
   AssertExact<Static<R['conversationFork']>, { entryId?: number; title?: string; ownedBy?: 'human' | 'helmx' }>,
   AssertExact<Static<R['conversationWithdraw']>, { submissionId: number }>,
   AssertExact<Static<R['conversationPromote']>, { submissionId: number }>,
-  AssertExact<Static<R['conversationBulkDelete']>, { ids: number[] }>,
+  AssertExact<Static<R['conversationBulkDelete']>, ConversationBulkDeleteRequest>,
   AssertExact<Static<R['conversationGrep']>, ConversationGrepOptions>,
   AssertExact<Static<R['conversationSearchQuery']>, { q: string } & ConversationSearchOptions>,
   AssertExact<Static<R['omniboxSearchQuery']>, OmniboxSearchQuery>,
