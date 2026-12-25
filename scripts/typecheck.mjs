@@ -8,10 +8,10 @@
  * `packages/web/tsconfig.json`, `packages/web/tsconfig.test.json`) with per-target
  * buffered output so diagnostics never interleave, skips targets whose exact content
  * SHA-256 fingerprint (across root files, tsconfig extends chain, `.tsbuildinfo` dependency
- * graph, and workspace package manifests / lockfile) is unchanged, and terminates all
+ * graph, resolution candidates, and workspace manifests / lockfile) is unchanged, and terminates all
  * owned child process trees cleanly on SIGINT/SIGTERM or external AbortSignal.
  */
-import { createHash } from 'node:crypto';
+import { createHash, hash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -25,7 +25,7 @@ import {
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFingerprintBytes } from './lib/fs-hash.mjs';
+import { collectFilesSorted, readFingerprintBytes } from './lib/fs-hash.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
 import {
   readCasJson,
@@ -45,7 +45,7 @@ const nativePackage = nativeRequire.resolve('typescript-native/package.json');
 const nativeTsc = nativeRequire('typescript-native/package.json');
 const nativeTscBin = path.resolve(path.dirname(nativePackage), nativeTsc.bin.tsc);
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const DEFAULT_CACHE_REL = path.join('node_modules', '.cache', 'tsc', 'typecheck-fingerprints.json');
 /** Bound the number of independent compiler processes, each with its own project graph. */
 export const DEFAULT_TYPECHECK_CONCURRENCY = 4;
@@ -127,16 +127,23 @@ function collectGlobalManifests(repoRoot) {
   return files;
 }
 
-function readTsBuildInfoFiles(tsBuildInfoPath) {
-  if (!tsBuildInfoPath) return null;
+function readTsBuildInfoFiles(meta, expectedVersion) {
   try {
-    const { fileNames, packageJsons = [], missingPackageJsons = [] } = JSON.parse(readFileSync(tsBuildInfoPath, 'utf8'));
-    if (!Array.isArray(fileNames) || !fileNames.length || !Array.isArray(packageJsons) || !Array.isArray(missingPackageJsons)) return null;
-    const baseDir = path.dirname(tsBuildInfoPath);
+    const bytes = readFileSync(meta.tsBuildInfoFile);
+    const { version, fileNames, fileInfos, packageJsons = [], missingPackageJsons = [], errors } = JSON.parse(bytes.toString('utf8'));
+    if (errors || typeof version !== 'string' || !version || (expectedVersion && version !== expectedVersion)) return null;
+    if (![fileNames, packageJsons, missingPackageJsons].every((names) =>
+      Array.isArray(names) && names.every((name) => typeof name === 'string' && name.length > 0))) return null;
+    if (!Array.isArray(fileInfos) || !fileNames.length || fileNames.length !== fileInfos.length) return null;
+    if (!fileInfos.every((info) => typeof info === 'string' || typeof info?.version === 'string')) return null;
+    const baseDir = path.dirname(meta.tsBuildInfoFile);
     const resolve = (name) => path.resolve(baseDir, name);
+    // Native TypeScript embeds the standard library in the versioned compiler.
+    const sources = new Set(fileNames.filter((name) => !/^lib(?:\.[\w.]+)?\.d\.ts$/.test(name)).map(resolve));
+    if (!meta.rootFiles.every((file) => sources.has(file))) return null;
     return {
-      // Native TypeScript embeds the standard library in the versioned compiler.
-      files: [...fileNames.filter((name) => !/^lib(?:\.[\w.]+)?\.d\.ts$/.test(name)), ...packageJsons].map(resolve),
+      buildInfoHash: hash('sha256', bytes),
+      files: [...sources, ...packageJsons.map(resolve)],
       missing: missingPackageJsons.map(resolve),
     };
   } catch {
@@ -151,7 +158,7 @@ function createFingerprintHasher(repoRoot, compilerId) {
   const digestFile = (absPath) => {
     if (!digestMemo.has(absPath)) {
       try {
-        digestMemo.set(absPath, createHash('sha256').update(readFingerprintBytes(absPath)).digest('hex'));
+        digestMemo.set(absPath, hash('sha256', readFingerprintBytes(absPath)));
       } catch {
         digestMemo.set(absPath, null);
       }
@@ -159,24 +166,52 @@ function createFingerprintHasher(repoRoot, compilerId) {
     return digestMemo.get(absPath) ?? null;
   };
 
-  const computeFingerprint = ({ rootFiles, trackedFiles, missing }) => {
+  // A higher-priority lookup (e.g. a paths substitution) may be outside the old
+  // graph. Scan workspace names once, and only list dependency/output dirs in use.
+  const ignoredDirNames = new Set(['.git', '.helmx', 'node_modules', 'dist', 'dist-cli', 'dist-node', 'dist-client']);
+  const extensions = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+  const workspace = hash('sha256', JSON.stringify(collectFilesSorted(repoRoot, { ignoredDirNames, extensions })));
+  const directoryMemo = new Map();
+  const candidateNames = (dir) => {
+    if (!directoryMemo.has(dir)) {
+      const names = readdirSync(path.resolve(repoRoot, dir)).filter((name) => /\.(?:[cm]?[jt]s|[jt]sx|json)$/i.test(name));
+      directoryMemo.set(dir, JSON.stringify(names.sort()));
+    }
+    return directoryMemo.get(dir);
+  };
+
+  const computeFingerprint = ({ rootFiles, trackedFiles, missing, buildInfoHash }) => {
     const keys = (paths) => [...new Set(Array.from(paths, (f) => normalizePathKey(repoRoot, f)))].sort();
     const files = keys(trackedFiles);
     const absent = keys(missing);
-    const hash = createHash('sha256');
-    hash.update(JSON.stringify([compilerId, keys(rootFiles), absent]));
+    const resolution = createHash('sha256');
+    resolution.update(JSON.stringify([compilerId, workspace, keys(rootFiles), files, absent]));
     for (const key of absent) {
       if (existsSync(path.resolve(repoRoot, key))) return null;
     }
+    const dirs = new Set();
+    const contents = createHash('sha256');
     for (const key of files) {
       const digest = digestFile(path.resolve(repoRoot, key));
       if (digest === null) return null;
-      hash.update(`${key}=${digest}\0`);
+      if (/\.[cm]?[jt]sx?$/i.test(key)) {
+        const dir = path.posix.dirname(key);
+        if (path.isAbsolute(key) || dir.split('/').some((part) => ignoredDirNames.has(part))) {
+          dirs.add(dir);
+          dirs.add(path.posix.dirname(dir));
+        }
+      } else {
+        resolution.update(digest);
+      }
+      contents.update(digest);
     }
-    return { fingerprint: hash.digest('hex'), files, missing: absent };
+    for (const dir of dirs) resolution.update(candidateNames(dir));
+    const resolutionHash = resolution.digest('hex');
+    const fingerprint = contents.update(resolutionHash).digest('hex');
+    return { fingerprint, resolutionHash, buildInfoHash, files, missing: absent };
   };
 
-  return { computeFingerprint };
+  return { computeFingerprint, digestFile };
 }
 
 function loadFingerprintCache(cachePath) {
@@ -219,7 +254,7 @@ function saveFingerprintCache(cachePath, updatedTargets, deletedTargets) {
   }
 }
 
-function resolveTargetMetadata(repoRoot, target, ts) {
+function resolveTargetMetadata(repoRoot, target, ts, compiler) {
   const tsconfigPath = path.resolve(repoRoot, target.project);
   const parsed = ts.getParsedCommandLineOfConfigFile(tsconfigPath, {}, {
     ...ts.sys,
@@ -233,7 +268,7 @@ function resolveTargetMetadata(repoRoot, target, ts) {
       ...(parsed.projectReferences ?? []).map(ts.resolveProjectReferencePath),
     ],
     rootFiles: parsed.fileNames,
-    tsBuildInfoFile: parsed.options.tsBuildInfoFile,
+    tsBuildInfoFile: path.join(path.dirname(parsed.options.tsBuildInfoFile), compiler, path.basename(parsed.options.tsBuildInfoFile)),
   };
 }
 
@@ -262,6 +297,7 @@ export async function runParallelTypecheck(options = {}) {
   const casRoot = options.casRoot !== undefined ? options.casRoot : resolveSharedCasRoot(repoRoot, env);
   const onTargetResult = options.onTargetResult;
 
+  const hasher = createFingerprintHasher(repoRoot, compilerId);
   const baseConcurrency =
     typeof options.concurrency === 'number' && Number.isInteger(options.concurrency) && options.concurrency > 0
       ? options.concurrency
@@ -282,9 +318,8 @@ export async function runParallelTypecheck(options = {}) {
   // Each native process otherwise competes for all host cores with the other projects and build.
   const compilerEnv = { ...env, GOMAXPROCS: env.GOMAXPROCS ?? '4' };
   const globalManifests = collectGlobalManifests(repoRoot);
-  const hasher = createFingerprintHasher(repoRoot, compilerId);
   const cache = loadFingerprintCache(cachePath);
-  /** @type {Map<string, { fingerprint: string, files: string[], missing: string[] }>} */
+  /** @type {Map<string, { fingerprint: string, resolutionHash: string, buildInfoHash: string, files: string[], missing: string[] }>} */
   const updatedTargets = new Map();
   /** @type {Set<string>} */
   const deletedTargets = new Set();
@@ -318,17 +353,16 @@ export async function runParallelTypecheck(options = {}) {
     rootFiles: meta.rootFiles,
     trackedFiles: [...graph.files, ...meta.rootFiles, ...meta.configs, ...globalManifests],
     missing: graph.missing,
+    buildInfoHash: graph.buildInfoHash,
   });
-  const checkCandidateEntry = (meta, entry) => {
-    if (!entry || typeof entry.fingerprint !== 'string' || !Array.isArray(entry.files) || !Array.isArray(entry.missing)) return null;
-    if (![...entry.files, ...entry.missing].every((file) => typeof file === 'string')) return null;
-    const check = computeEntry(meta, entry);
-    return check?.fingerprint === entry.fingerprint ? check : null;
-  };
 
   /** @param {import('./typecheck.d.mts').TypecheckTarget} target */
   const runOneTarget = async (target) => {
-    const meta = resolveTargetMetadata(repoRoot, target, ts);
+    const meta = resolveTargetMetadata(repoRoot, target, ts, compiler);
+    // A config the JS parser cannot read must still keep the native compiler
+    // away from the workspace tsc's incremental state.
+    const infoFile = meta?.tsBuildInfoFile
+      ?? path.join(path.dirname(cachePath), compiler, `${hash('sha256', target.project)}.tsbuildinfo`);
     const cachedEntry = cache.targets[target.label];
     const sharedKey = `${compilerId}-${target.label}`;
     const sharedEntries = () => {
@@ -336,48 +370,48 @@ export async function runParallelTypecheck(options = {}) {
       return record && typeof record === 'object' && 'entries' in record && Array.isArray(record.entries) ? record.entries : [];
     };
 
-    if (
-      !force &&
-      meta !== null &&
-      cachedEntry &&
-      isExistingFile(meta.tsBuildInfoFile) &&
-      checkCandidateEntry(meta, cachedEntry) !== null
-    ) {
-      onTargetResult?.({ target, skipped: true, code: 0 });
-      return { target, skipped: true, code: 0, output: '' };
+    function* candidates() {
+      yield cachedEntry;
+      yield* sharedEntries();
     }
 
-    // Cross-worktree shared CAS lookup: strictly re-hashes every file on THIS worktree's disk
-    // before accepting a hit, and restores `.tsbuildinfo` so subsequent edits start warm.
-    if (!force && meta !== null && casRoot) {
-      const entries = sharedEntries();
-      const restoreBuildInfo = (fingerprint) => restoreFileFromCas({
-        casRoot,
-        namespace: 'typecheck-tsbuildinfo',
-        key: `${target.label}-${fingerprint}`,
-        destFile: meta.tsBuildInfoFile,
-      });
-      for (const entry of entries) {
-        const matched = checkCandidateEntry(meta, entry);
-        if (matched !== null) {
-          restoreBuildInfo(matched.fingerprint);
-          updatedTargets.set(target.label, matched);
+    // Only content edits with unchanged resolution inputs can reuse incremental state.
+    // Check local and shared passes identically, before restoring any build info.
+    let seedHash = null;
+    if (!force && meta) {
+      for (const entry of candidates()) {
+        if (typeof entry?.buildInfoHash !== 'string' || !Array.isArray(entry.files) || !Array.isArray(entry.missing)) continue;
+        if (![...entry.files, ...entry.missing].every((file) => typeof file === 'string')) continue;
+        const current = computeEntry(meta, entry);
+        if (!current || current.resolutionHash !== entry.resolutionHash) continue;
+        const hit = current.fingerprint === entry.fingerprint;
+        if (!hit && seedHash) continue;
+        const local = entry === cachedEntry;
+        const digest = local ? hasher.digestFile(infoFile) : restoreFileFromCas({
+          casRoot,
+          namespace: 'typecheck-tsbuildinfo',
+          key: entry.buildInfoHash,
+          destFile: infoFile,
+        })?.sha256;
+        if (!digest) continue;
+        if (digest !== entry.buildInfoHash) {
+          seedHash = null;
+          continue;
+        }
+        seedHash = digest;
+        if (hit) {
+          if (!local) updatedTargets.set(target.label, current);
           onTargetResult?.({ target, skipped: true, code: 0 });
           return { target, skipped: true, code: 0, output: '' };
         }
       }
-      // A fresh worktree with edits can still start incremental tsc from the last
-      // successful build. Only exact fingerprint matches above can skip tsc.
-      const latest = entries[0];
-      if (!existsSync(meta.tsBuildInfoFile) && typeof latest?.fingerprint === 'string') {
-        restoreBuildInfo(latest.fingerprint);
-      }
     }
+    if (!seedHash) rmSync(infoFile, { force: true });
 
     const res = await runManagedCommandDetailed(
       {
         cmd: execPath,
-        args: [tscBin, ...compilerArgs, '--noEmit', '-p', path.join(repoRoot, target.project)],
+        args: [tscBin, ...compilerArgs, '--tsBuildInfoFile', infoFile, '--noEmit', '-p', path.join(repoRoot, target.project)],
         label: `tsc --noEmit ${target.label}`,
       },
       {
@@ -396,11 +430,18 @@ export async function runParallelTypecheck(options = {}) {
     }
 
     if (interruptedCode === null && !externalAborted) {
-      const graph = res.code === 0 && meta ? readTsBuildInfoFiles(meta.tsBuildInfoFile) : null;
-      const next = graph && computeEntry(meta, graph);
+      const graph = res.code === 0 && meta ? readTsBuildInfoFiles(meta, options.tscBin ? null : nativeTsc.version) : null;
+      // A successful exit alone cannot attest an unchanged seed to new inputs.
+      const next = graph && graph.buildInfoHash !== seedHash && computeEntry(meta, graph);
       if (next) {
         updatedTargets.set(target.label, next);
-        if (casRoot) {
+        if (saveFileToCas({
+          casRoot,
+          namespace: 'typecheck-tsbuildinfo',
+          key: next.buildInfoHash,
+          srcFile: infoFile,
+          maxEntries: 48,
+        })) {
           const entries = [next, ...sharedEntries().filter((e) => e && e.fingerprint !== next.fingerprint)];
           writeCasJson({
             casRoot,
@@ -408,13 +449,6 @@ export async function runParallelTypecheck(options = {}) {
             key: sharedKey,
             value: { entries: entries.slice(0, MAX_SHARED_TYPECHECK_ENTRIES) },
             maxEntries: 32,
-          });
-          saveFileToCas({
-            casRoot,
-            namespace: 'typecheck-tsbuildinfo',
-            key: `${target.label}-${next.fingerprint}`,
-            srcFile: meta.tsBuildInfoFile,
-            maxEntries: 48,
           });
         }
       } else if (target.label in cache.targets) {
