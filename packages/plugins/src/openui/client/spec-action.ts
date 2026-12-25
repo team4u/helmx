@@ -1,13 +1,23 @@
 import { evaluate } from '@openuidev/lang-core'
-import { ACTION_KEY, ACTION_KEY_HINT } from '../data-contract.js'
-import { checkSecretDestination } from '../secret.js'
+import { ACTION_KEY, ACTION_KEY_HINT, actionKey } from '../data-contract.js'
+import { checkPublicInput } from '../secret.js'
 import { parseNavigationTarget, type PluginClientActionPort, type usePluginContext } from '@helmx/plugin-client'
 import type { EvalScope, SpecRenderContext } from './primitive-context.ts'
 import { downloadExport, serializeExport } from './data-export.ts'
 import { eventValues } from './events.ts'
 import { measureData } from '../state-data.js'
 import type { SequenceGate } from './card-runtime.ts'
-import { checkAction, singleStep, type ReadyProgram } from '../program.js'
+import { checkAction, singleStep, type ActionCatalog, type ReadyProgram } from '../program.js'
+
+export function createClientCatalog(getActionManifest: PluginClientActionPort['getActionManifest']): ActionCatalog {
+  return {
+    getActionManifest(id) {
+      const manifest = getActionManifest(id)
+      return manifest && actionKey(manifest) === id ? manifest : undefined
+    },
+    validTarget: target => !!parseNavigationTarget(target),
+  }
+}
 
 const safeConversationId = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null)
 
@@ -38,9 +48,8 @@ export async function executeAction(
   active: () => boolean,
 ): Promise<void> {
   const step = singleStep(raw)
-  checkAction(step, program.defaults)
   const secret = scope['$secret'] === true
-  if (secret) checkSecretDestination(step, step.type === 'custom_action' ? getAction(String(step.params['actionId'])) : undefined)
+  const manifest = checkAction(step, program.defaults, createClientCatalog(getAction), secret)
   const seq = gate.issue()
   if (step.type === 'set') {
     const value = evaluate(step.valueAST, program.view.evaluationContext)
@@ -66,6 +75,7 @@ export async function executeAction(
       const [, pluginId, actionId] = match
       const input = p['input'] === undefined ? {} : p['input']
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Action input must be an object')
+      if (!secret) checkPublicInput(input, manifest)
       measureData(input)
       const key = p['resultKey']
       if (key !== undefined) gate.claim(`$${key}`, seq)

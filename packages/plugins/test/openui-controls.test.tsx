@@ -340,3 +340,19 @@ test('the action schema is checked again immediately before sending a secret', a
   assert.equal(h.calls.length, 0)
   assert.doesNotMatch(h.container.textContent, /example/)
 })
+
+test('a failed secret submission can request a fix without forwarding the draft or remote exception', async t => {
+  const code = `root = Card([token])
+token = TextInput("Token", null, @Call("test:settings.save", {token:@Event("value")}), {secret:true})`
+  const h = await mount(t, code, { invoke: async () => { throw new Error('external-error: sensitive-draft') } })
+  await dom.actType(h.container.querySelector('input'), 'sensitive-draft')
+  await dom.actClick(buttonByText(h.container, 'Submit'))
+  await dom.actClick(buttonByText(h.container, 'Technical details'))
+  assert.doesNotMatch(h.container.textContent, /sensitive-draft|external-error/)
+  await dom.actClick(buttonByText(h.container, 'Request regeneration'))
+  assert.equal(h.sends.length, 0)
+  await dom.actClick(buttonByText(document, 'Send request'))
+  assert.ok(h.sends[0]!.text.includes(code))
+  assert.doesNotMatch(h.sends[0]!.text, /sensitive-draft|external-error/)
+  assert.equal(h.calls.length, 1)
+})

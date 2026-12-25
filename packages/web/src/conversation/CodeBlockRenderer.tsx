@@ -33,12 +33,15 @@ function CodeBlockError({ language, code, message, onRetry, chrome }: {
           <Button size="sm" onClick={onRetry}>{t('common.retryLoading')}</Button>
         </div>
       </div>
-      <pre tabIndex={0} className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
+      <details>
+        <summary>{t('common.sourceCode')}</summary>
+        <pre tabIndex={0} className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>
+      </details>
     </>
   )
   return chrome === 'embedded' ? body : (
     <div className="code-block-wrap">
-      <div className="code-block-header"><span>{language}</span><CopyButton text={code} className="btn btn-ghost btn-icon-xs" /></div>
+      <div className="code-block-header"><span>{language}</span><CopyButton text={code} /></div>
       {body}
     </div>
   )

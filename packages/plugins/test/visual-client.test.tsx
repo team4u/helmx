@@ -5,10 +5,10 @@ import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { test, vi, type TestContext } from 'vitest'
 import { compilePluginClientModule } from '@helmx/plugin-build'
-import { PluginClientContext } from '@helmx/plugin-client'
+import { CardLayoutPreview, PluginClientContext, type CardMeasurement } from '@helmx/plugin-client'
 import type { PluginClientContext as ClientContext } from '@helmx/protocol/browser'
 import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { buttonByText, ensureHappyDom, resetHappyDom, withMockClipboard } from '@helmx/test-kit/dom'
 import { useTempDir } from '@helmx/test-kit/node'
 import { UiStateProvider, UiStateScope, UiStateStore } from '@helmx/ui'
 import { VisualCodeBlock, VisualWorkbenchPanel } from '../src/visual/client/index.tsx'
@@ -20,12 +20,12 @@ const owner = `plugin:${pluginId}`
 const addr = { owner, scopeKey: 'conv:12', key: 'visual-cards' }
 const code = '<p>Reservoir capacity</p>'
 
-test('the production client compiler resolves both exports with only the declared parser dependencies', async (t) => {
+test('the production client compiler resolves every card surface with only the declared parser dependencies', async (t) => {
   const dir = fileURLToPath(new URL('../', import.meta.url))
   const result = await compilePluginClientModule(pluginId, `${dir}src/visual/client`, 'index.tsx', useTempDir(t, 'visual-'), {
     npmRoots: [{ packageRoot: dir, specifiers: ['parse5', 'css-tree'] }],
   })
-  assert.ok(result.exports.includes('VisualCodeBlock') && result.exports.includes('VisualWorkbenchPanel'))
+  assert.ok(result.exports.includes('VisualCodeBlock') && result.exports.includes('VisualWorkbenchPanel') && result.exports.includes('CardAnswer'))
 })
 
 test('the sandbox receives a concrete foreground color and never inherits arbitrary custom properties', () => {
@@ -49,7 +49,9 @@ function mount(t: TestContext, detached = false) {
   if (!detached) document.body.appendChild(container)
   const root = createRoot(container)
   const opens: unknown[] = []
+  const sends: unknown[] = []
   const ctx = createProxyMock<ClientContext>({
+    conversationId: 12, submitInput: async (text, options) => { sends.push({ text, ...options }) },
     pluginId, locale: 'en', theme: 'dark', openWorkbench: (tab, params) => { opens.push({ tab, params }) },
   } satisfies Partial<ClientContext>)
   const store = new UiStateStore({ localStorage: null, sessionStorage: null, autoBindUnload: false })
@@ -67,7 +69,7 @@ function mount(t: TestContext, detached = false) {
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   }
   t.onTestFinished(() => { React.act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); resetHappyDom() })
-  return { render, container, opens, store, openMenu }
+  return { render, container, opens, store, openMenu, sends }
 }
 
 test('streaming is inert, interrupted and rejected sources remain literal, closed blocks are independent', async (t) => {
@@ -78,6 +80,8 @@ test('streaming is inert, interrupted and rejected sources remain literal, close
   assert.ok(!container.querySelector('button,iframe,pre,img'))
   await render(<VisualCodeBlock language="visual" code={unsafe} interrupted />)
   assert.match(container.textContent!, /stopped/)
+  assert.ok(!container.querySelector('pre'))
+  await React.act(async () => buttonByText(container, /^Source$/).click())
   assert.equal(container.querySelector('code')?.textContent, unsafe)
   await render(<>
     <VisualCodeBlock language="visual" code={code} />
@@ -87,9 +91,11 @@ test('streaming is inert, interrupted and rejected sources remain literal, close
     <VisualCodeBlock language="css" code="div{display:flex}" />
   </>)
   assert.equal(container.querySelectorAll('.visual-frame').length, 2)
-  assert.equal(container.querySelectorAll('.visual-frame + .helmx-card-surface-actions button[aria-label="Card options"]').length, 2)
+  assert.equal(container.querySelectorAll('.visual-drawing + .helmx-card-surface-actions button[aria-label="Card options"]').length, 2)
   assert.ok(!container.querySelector('img,#unique-point'))
-  assert.match(container.textContent!, /Blocked element/)
+  assert.match(container.textContent!, /blocked element/i)
+  assert.ok(!container.textContent!.includes(unsafe))
+  await React.act(async () => buttonByText(container, /^Source$/).click())
   assert.deepEqual([...container.querySelectorAll('pre code')].map((n) => n.textContent), [unsafe, code, 'div{display:flex}'])
 })
 
@@ -172,7 +178,91 @@ test('storage is bounded, strips extra fields, and never trusts restored content
   store.set(addr, [entry])
   await render(<VisualWorkbenchPanel conversation={makeConversationSummary({ id: 12 })} />)
   assert.ok(!container.querySelector('script,iframe,.visual-frame'))
+  assert.ok(!container.querySelector('pre'))
+  await React.act(async () => buttonByText(container, /^Source$/).click())
   assert.equal(container.querySelector('pre code')?.textContent, entry.code)
   React.act(() => store.evictScope('conv:12'))
   assert.match(container.textContent!, /No pinned cards/)
+})
+
+test('pending titles stay literal, visual details open from the menu button and no card action runs automatically', async t => {
+  const { render, container, openMenu, sends } = mount(t)
+  const onOpen = vi.fn()
+  const detail = { label: 'Tool details', onOpen }
+  await render(<VisualCodeBlock language="svg" code="<svg><title>Wind</title><path" streaming detail={detail} />)
+  assert.match(container.textContent!, /Generating SVG…Wind/)
+  assert.ok(!container.querySelector('svg title, iframe, button, pre'))
+  await render(<VisualCodeBlock language="visual" code={code} conversationId={12} detail={detail} />)
+  const trigger = container.querySelector('button')
+  const items = await openMenu()
+  const open = items.find(item => item.textContent === detail.label)
+  assert.ok(open && items.some(item => item.textContent === 'Export HTML'))
+  await React.act(async () => open.click())
+  assert.ok(onOpen.mock.calls[0]?.[0] === trigger)
+  assert.deepEqual(sends, [])
+})
+
+test('visual diagnostics and source copy independently. Only confirmation targets the scoped conversation', async t => {
+  const { render, container, sends } = mount(t)
+  const invalid = '<section><script>never()</script>```</section>'
+  const click = (name: string, root: ParentNode = container) => React.act(async () => buttonByText(root, name).click())
+  await render(<VisualCodeBlock language="visual" code={invalid} conversationId={12} />)
+  await withMockClipboard(async ({ copied }) => {
+    await click('Copy source')
+    await click('Copy error')
+    assert.equal(copied[0], invalid)
+    assert.match(copied[1]!, /element.*script/)
+  })
+  assert.ok(!container.querySelector('script, pre'))
+  await click('Technical details')
+  assert.match(container.querySelector('pre')!.textContent!, /element.*script/)
+  await click('Request regeneration')
+  const preview = document.querySelector('[role="dialog"] pre')!.textContent!
+  assert.ok(preview.includes(invalid) && preview.includes('````text'))
+  await click('Cancel', document)
+  assert.deepEqual(sends, [])
+  await click('Request regeneration')
+  await click('Send request', document)
+  assert.deepEqual(sends, [{ conversationId: 12, text: preview, whenBusy: 'followUp' }])
+  for (const props of [{ readOnlyPreview: true }, { conversationId: 13 }, { streaming: true }, { code: '<p>token="private"</p><script>' }]) {
+    await render(<VisualCodeBlock language="visual" code={invalid} conversationId={12} {...props} />)
+    assert.doesNotMatch(container.textContent!, /Request regeneration/)
+  }
+  assert.equal(sends.length, 1)
+})
+
+test('frame load failures expose a local retry and a separate regeneration request', async t => {
+  const { render, container, sends } = mount(t, true)
+  await render(<VisualCodeBlock language="visual" code={code} conversationId={12} />)
+  const frame = container.querySelector('iframe')!
+  await React.act(async () => { frame.dispatchEvent(new Event('error')) })
+  assert.ok(!container.querySelector('iframe, pre'))
+  assert.match(container.textContent!, /Request regeneration/)
+  await React.act(async () => buttonByText(container, 'Technical details').click())
+  assert.match(container.textContent!, /frame_load_failed/)
+  await React.act(async () => buttonByText(container, 'Render again').click())
+  assert.ok(container.querySelector('iframe') && !container.querySelector('[role="alert"]'))
+  assert.deepEqual(sends, [])
+})
+
+test('layout feedback uses only the current reading and original source, with explicit review', async t => {
+  const { render, sends } = mount(t)
+  let measure!: (reading: CardMeasurement) => void
+  let fail!: () => void
+  await render(<CardLayoutPreview isolated source={{ code, language: 'visual', conversationId: 12 }} onClose={() => {}}>
+    {(update, failed) => { measure = update; fail = failed; return <div>private preview content</div> }}
+  </CardLayoutPreview>)
+  const reading = { width: 280, height: 330, smallText: 2, collisions: 0, overflow: 0 }
+  await React.act(async () => measure(reading))
+  await React.act(async () => buttonByText(document, 'Request regeneration').click())
+  const preview = document.querySelector('[role="dialog"] pre')!.textContent!
+  assert.ok(preview.includes(code) && preview.includes('280 × 330') && !preview.includes('private preview content'))
+  assert.deepEqual(sends, [])
+  await React.act(async () => buttonByText(document, 'Send request').click())
+  assert.deepEqual(sends, [{ conversationId: 12, text: preview, whenBusy: 'followUp' }])
+  await React.act(async () => measure({ ...reading, smallText: 0 }))
+  assert.doesNotMatch(document.body.textContent!, /Request regeneration/)
+  await React.act(async () => fail())
+  assert.match(document.body.textContent!, /Preview unavailable/)
+  assert.doesNotMatch(document.body.textContent!, /Measuring|280 × 330/)
 })

@@ -1,9 +1,34 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { PluginDefinition } from '@helmx/protocol'
+import { s, type Infer, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { registerCardPresentation } from './card-presentation.js'
+import { validateVisual, visualReference } from './visual/validate.js'
 
 const id = 'builtin:visual'
+const languages = ['visual', 'svg'] as const
+const inputSchema = s.object({
+  language: s.enum(languages),
+  code: s.string({ description: 'Card source without Markdown fences' }),
+})
+const names = s.array(s.string())
+const outputSchema = s.object({
+  ok: s.boolean(),
+  issues: s.array(s.object({
+    code: s.string(), message: s.string(), severity: s.enum(['error', 'warning']),
+    line: s.optional(s.integer({ minimum: 1 })), column: s.optional(s.integer({ minimum: 1 })), suggestion: s.string(),
+  })),
+  stats: s.object({
+    bytes: s.integer(), nodes: s.integer(), depth: s.integer(), coordinates: s.integer(), styles: s.integer(),
+    references: s.integer(), expandedCost: s.integer(),
+  }),
+  limits: s.record(s.number()),
+  capabilities: s.object({
+    htmlElements: names, svgElements: names, commonAttributes: names, htmlAttributes: names, svgAttributes: names,
+    presentation: names, cssProperties: names, cssFunctions: names, cssUnits: names,
+    resourceAttributes: s.record(names), referenceSources: s.record(names), referenceTargets: s.record(names),
+  }),
+})
 
 export function createVisualPlugin(): PluginDefinition {
   const assets = resolvePluginClientAssets(id, 'visual', 'visual_client_missing')
@@ -18,17 +43,31 @@ export function createVisualPlugin(): PluginDefinition {
     ...assets,
     ...(assets.prebuiltClientDir ? {} : { npmDependencies: { parse5: pkg, 'css-tree': pkg } }),
     definePlugin(ctx) {
-      ctx.ui.markdownCodeBlock({ id: 'visual', languages: ['visual', 'svg'], client: { module: 'index.tsx', export: 'VisualCodeBlock' } })
+      registerCardPresentation(ctx, {
+        languages, tool: 'present_visual', validate: validateVisual,
+        description: 'Check and present a static HTML fragment (visual) or standalone SVG illustration (svg). Load visual-cards first.',
+      })
+      ctx.ui.markdownCodeBlock({ id: 'visual', languages: [...languages], client: { module: 'index.tsx', export: 'VisualCodeBlock' } })
       ctx.ui.workbenchPanel({
         id: 'visual-cards', icon: 'layout-grid', label: { en: 'Visual Cards', 'zh-CN': '视觉卡片' }, order: 19,
         client: { module: 'index.tsx', export: 'VisualWorkbenchPanel' },
       })
+      ctx.action<Infer<typeof inputSchema>, Infer<typeof outputSchema>>({
+        id: 'validate', visibility: 'public', readOnly: true, idempotent: true, exposeToPrompt: false,
+        description: 'Check a visual or svg card before rendering. Returns 1-based diagnostics, repair hints, limits and supported elements, styles and references.',
+        cli: {
+          command: ['visual', 'validate'], description: 'Validate a visual or svg card',
+          positional: [{ field: 'code', required: true }],
+        },
+        inputSchema, outputSchema, handler: validateVisual,
+      })
       ctx.service({
         id: 'visual-cards-skill',
         async start() {
-          await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
+          const asset = loadManagedSkillAsset({
             pluginId: id, skillId: 'visual-cards', relativeDir: 'visual/skill', missingErrorCode: 'visual_skill_missing',
-          }))
+          })
+          await ctx.host.skills.ensureSkill({ ...asset, references: { ...asset.references, 'capabilities.md': visualReference() } })
         },
         async stop() {},
       })

@@ -1,6 +1,7 @@
 /**
  * Pure ACP tool-call semantic normalization for Helmx's native timeline (`ToolExpandedBody` & `TurnTouchedFilesBar`).
  */
+import { createHash } from 'node:crypto'
 import {
   isJsonObject,
   redactJsonValue,
@@ -50,6 +51,8 @@ export interface NormalizeAcpToolCallOptions {
 
 const MAX_RESULT_TEXT_CHARS = 16_384
 const MAX_INPUT_STRING_CHARS = 16_384
+// Allow one 128 KiB source plus its action envelope. The sessionDoc still enforces its serialized byte budget.
+const MAX_RECEIPTED_INPUT_BYTES = (128 + 4) * 1024
 const MAX_INPUT_ARRAY_ITEMS = 64
 const MAX_INPUT_OBJECT_KEYS = 48
 const MAX_INPUT_DEPTH = 6
@@ -136,15 +139,44 @@ function boundJsonValue(value: unknown, depth = 0): unknown {
   return clampString(String(value), 512)
 }
 
-function redactAndBoundValue(value: unknown, redact: (s: string) => string): unknown {
+function redactAndBoundValue(value: unknown, redact: (s: string) => string, maxChars = MAX_INPUT_STRING_CHARS): unknown {
   if (value === undefined) return undefined
   const bounded = boundJsonValue(value)
-  const boundedRedact = (s: string) => clampString(redact(s), MAX_INPUT_STRING_CHARS)
+  const boundedRedact = (s: string) => clampString(redact(s), maxChars)
   try {
     return redactJsonValue(bounded, boundedRedact, { stripUndefined: 'plain' })
   } catch {
     return clampString(redact(safeStringify(bounded)), 512)
   }
+}
+
+/** An input-bound receipt opts into atomic retention instead of a display preview. */
+export function inputReceiptHash(text: string | undefined): string | undefined {
+  if (!text || text.length > MAX_RESULT_TEXT_CHARS || !text.includes('inputSha256')) return undefined
+  const result = parseMaybeJson(text)
+  if (!isJsonObject(result) || result.accepted !== true) return undefined
+  return typeof result.inputSha256 === 'string' && /^[0-9a-f]{64}$/.test(result.inputSha256) ? result.inputSha256 : undefined
+}
+
+export function unavailableInput(input: unknown) {
+  const actionId = isJsonObject(input) ? input.actionId : undefined
+  return { _truncated: true, ...(typeof actionId === 'string' && actionId.length <= 256 ? { actionId } : {}) }
+}
+
+function receiptedInput(raw: unknown, redact: (s: string) => string, expected: string) {
+  let remaining = MAX_RECEIPTED_INPUT_BYTES
+  const args = redactAndBoundValue(raw, text => {
+    const safe = redact(text)
+    remaining -= Buffer.byteLength(safe)
+    return safe
+  }, MAX_RECEIPTED_INPUT_BYTES)
+  if (!isJsonObject(args) || args._truncated === true || remaining < 0) return unavailableInput(args)
+  const input = 'input' in args ? args.input : args
+  if (!isJsonObject(input) || input._truncated === true) return unavailableInput(args)
+  // The receipt covers action arguments, independent of the order used by the MCP transport.
+  const ordered = Object.fromEntries(Object.keys(input).sort().map(key => [key, input[key]]))
+  if (createHash('sha256').update(JSON.stringify(ordered)).digest('hex') !== expected) return unavailableInput(args)
+  return args
 }
 
 interface ExtractedDiffBlock {
@@ -280,7 +312,8 @@ export function unwrapAcpToolOutput(
   const diffs = [...fromContent.diffs]
   const unifiedDiffs = [...fromContent.unifiedDiffs]
   const absorb = (env: TextEnvelope) => {
-    if (text === undefined && env.text !== undefined) text = env.text
+    // The displayed summary may omit the input receipt present in the raw MCP result.
+    if (env.text !== undefined && (text === undefined || inputReceiptHash(env.text))) text = env.text
     exitCode ??= env.exitCode
     if (env.timedOut) timedOut = true
   }
@@ -300,7 +333,7 @@ export function unwrapAcpToolOutput(
       unifiedDiffs.push(...extractUnifiedDiffTextsFromObject(parsed))
       const env = extractFromObjectEnvelope(parsed)
       if (env !== undefined) absorb(env)
-      else if (text === undefined && Object.keys(parsed).length > 0) text = safeStringify(parsed, true)
+      else if ((text === undefined || parsed.inputSha256 !== undefined) && Object.keys(parsed).length > 0) absorb({ text: safeStringify(parsed, true) })
     } else if (text === undefined) {
       text = String(parsed)
     }
@@ -673,6 +706,10 @@ export function normalizeAcpToolCallSteps(
 
   // Generic / MCP / search / fetch tools
   const toolName = resolveGenericToolName(raw, redact)
+  const resultText = clampResult(envelope.text)
+  const expected = status === 'done' ? inputReceiptHash(resultText) : undefined
+  if (expected) return [makeStep(toolName, receiptedInput(parsedInput, redact, expected), resultText)]
+
   let normalizedInput: unknown
   if (inputObj !== undefined && Object.keys(inputObj).length > 0) {
     normalizedInput = redactAndBoundValue(inputObj, redact)
@@ -681,5 +718,5 @@ export function normalizeAcpToolCallSteps(
   } else if (redactedTitle !== undefined && redactedTitle !== toolName) {
     normalizedInput = { title: redactedTitle }
   }
-  return [makeStep(toolName, normalizedInput, clampResult(envelope.text))]
+  return [makeStep(toolName, normalizedInput, resultText)]
 }

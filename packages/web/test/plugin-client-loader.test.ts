@@ -164,6 +164,7 @@ test('CodeBlockRenderer 加载/失败保留源码外壳/重试成功 & P1-3 旧 
     h.respond(404)
     await waitForCondition(() => h.host.querySelector('.callout-error') !== null)
     assert.match(h.host.textContent ?? '', /Code block extension render failed[\s\S]*404 not found/)
+    assert.ok(h.host.querySelector('details:not([open]) > .code-block-pre code'))
     assert.ok(h.host.querySelector('.code-block-header button') !== null && h.host.querySelector('.code-block-pre code')?.textContent === code)
 
     await act(async () => { buttonByText(h.host, 'Retry loading')!.click() })

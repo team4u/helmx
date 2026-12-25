@@ -184,8 +184,8 @@ test('Phase 1 E2E MCP: default assistant subagent(model: acp/...) mounts /api/mc
   assert.ok(token1.startsWith('Bearer hxr~'))
 
   const tools = (flow['tools'] ?? []) as Array<{ name: string; description: string }>
-  assert.deepEqual(tools.map((x) => x.name), ['helmx_action'])
-  const desc = tools[0]!.description
+  assert.deepEqual(tools.map(x => x.name).sort(), ['helmx_action', 'present_ui', 'present_visual'])
+  const desc = tools.find(x => x.name === 'helmx_action')!.description
   assert.ok(desc.includes('builtin:notes (') && !desc.includes('builtin:swarm') && !desc.includes('builtin:workflow') && !desc.includes('builtin:acp'))
   const discoverText = String(flow['discoverText'] ?? '')
   assert.ok(discoverText.includes('builtin:notes.vaults') && discoverText.includes('builtin:notes.create'))

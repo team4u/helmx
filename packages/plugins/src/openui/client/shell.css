@@ -4,7 +4,7 @@
 .openui-actions > span { display: inline-flex; }
 .openui-body { min-width: 0; }
 .openui-body[data-folded] { overflow: clip; mask-image: linear-gradient(to bottom, currentColor calc(100% - 40px), transparent); }
-.openui-source { margin: 0; padding: 12px; max-height: 70dvh; overflow: auto; font: 12px/1.5 var(--font-mono); white-space: pre; color: var(--fg); background: var(--bg-subtle); border-radius: var(--radius-sm); }
+.openui-source { margin: 0; padding: 12px; max-height: 70dvh; overflow: auto; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); background: var(--bg-subtle); border-radius: var(--radius-sm); }
 .openui-source:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 @media (pointer: coarse) {
   .openui-actions .openui-more { width: var(--control-h-md); height: var(--control-h-md); }

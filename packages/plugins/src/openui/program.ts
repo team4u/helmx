@@ -9,10 +9,11 @@ import {
   type Store,
 } from '@openuidev/lang-core'
 import { createRendererRuntime } from '@openuidev/lang-core/runtime'
-import { isSafeStateKey } from './data-contract.js'
+import { Rejection } from './diagnostics.js'
+import { EVENT, isSafeStateKey } from './data-contract.js'
 import { bindings, componentSchemas, library, type ComponentName } from './library.js'
 import { checkDestination, type ActionCatalog } from './preflight-actions.js'
-import { checkSecretAction } from './secret.js'
+import { checkPublicInput, checkSecretAction, secretFields } from './secret.js'
 import { measureData } from './state-data.js'
 import { preflight } from './preflight.js'
 import { inspectSchemaFieldTree } from './spec-contract.js'
@@ -47,22 +48,31 @@ export function controlProps(node: ElementNode, get: (key: string) => unknown) {
   return { props: { ...props, value: get(bind) } as Record<string, unknown>, bind }
 }
 
-export function checkAction(step: ActionStep, declarations: Record<string, unknown>, catalog?: ActionCatalog) {
+export function checkAction(step: ActionStep, declarations: Record<string, unknown>, catalog?: ActionCatalog, secret = false) {
+  const actionId = step.type === 'custom_action' ? step.params['actionId'] : undefined
+  const manifest = typeof actionId === 'string' && step.type === 'custom_action' ? checkDestination(step.name, actionId, catalog) : undefined
+  if (secret) checkSecretAction(step, catalog ? secretFields(manifest) : undefined)
   function declared(name: string) {
     if (!name.startsWith('$') || !isSafeStateKey(name.slice(1)) || !Object.hasOwn(declarations, name))
       throw new Error(`Undeclared binding ${name}`)
   }
-  if (step.type === 'set') return declared(step.target)
+  if (step.type === 'set') {
+    declared(step.target)
+    return
+  }
   if (step.type === 'reset') {
     step.targets.forEach(declared)
     return
   }
   if (step.type !== 'custom_action') throw new Error('Unsupported action')
-  const { actionId, resultKey, target } = step.params
+  const { resultKey, target } = step.params
   if (resultKey !== undefined) declared(`$${resultKey}`)
-  if (step.name === 'Open' && typeof target === 'string' && !(catalog?.validTarget ?? isNavigationTarget)(target))
-    throw new Error('Invalid Helmx target')
-  if (typeof actionId === 'string') checkDestination(step.name, actionId, catalog)
+  if (step.name === 'Open' && !(target && typeof target === 'object' && EVENT in target)) {
+    if (typeof target !== 'string' || !(catalog?.validTarget ?? isNavigationTarget)(target))
+      throw new Rejection('/', 'invalid_target', 'Invalid Helmx target')
+  }
+  if (!secret) checkPublicInput(step.params['input'], manifest)
+  return manifest
 }
 
 const isNavigationTarget = (target: string) => /^(?:conversation|artifact|screen|agent):[^\s]+$/.test(target)
@@ -73,6 +83,7 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
   const results = new Set<string>()
   let title = ''
   let count = 0
+  let current = 'root'
   function visit(candidate: unknown, displayOnly = false): void {
     if (candidate == null) return
     if (Array.isArray(candidate)) {
@@ -80,6 +91,7 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
       return
     }
     if (!isElementNode(candidate)) throw new Error('Expected a component in a child slot')
+    current = candidate.componentId ?? candidate.statementId ?? current
     const name = candidate.typeName
     if (++count > 1000 || !Object.hasOwn(componentSchemas, name)) throw new Error(`Invalid component or node limit exceeded (${name})`)
     if (displayOnly && (bindings.has(name) || ['Table', 'SchemaForm', 'Tabs', 'Accordion', 'Button'].includes(name)))
@@ -107,6 +119,11 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
         throw new Error(`${name}.${error.path.join('.')}: ${error.message}`)
       }
     }
+    if (name === 'Progress' && Array.isArray(config.segments) && config.segments.length) {
+      const total = config.segments.reduce((n: number, segment: { value: number }) => n + segment.value, 0)
+      if (!Number.isFinite(total) || Math.abs(total - Number(props.value)) > 1e-9 * Math.max(1, total))
+        throw new Error('Progress.value must equal the sum of its segments. Derive both from the same data.')
+    }
     if (!title) {
       const heading = props['title'] ?? (name === 'Text' ? (props['text'] ?? props['value']) : undefined)
       if (typeof heading === 'string') title = heading.slice(0, 80)
@@ -115,10 +132,9 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
       if (plan === undefined) return
       if (displayOnly) throw new Error('Table details cannot dispatch actions')
       const step = singleStep(plan)
-      checkAction(step, declarations, catalog)
+      checkAction(step, declarations, catalog, secret)
       if (['onSelectionChange', 'onFilterChange'].includes(slot) && step.type !== 'set' && step.type !== 'reset')
         throw new Error(`${slot} only accepts @Set or @Reset`)
-      if (secret) checkSecretAction(step, catalog)
       const refresh = step.type === 'custom_action' && step.name === 'Refresh'
       if ((slot === 'refresh') !== refresh || (refresh && candidate !== root)) throw new Error('Use @Refresh only on the root Card')
       if (step.type === 'custom_action' && typeof step.params['resultKey'] === 'string') results.add(step.params['resultKey'])
@@ -132,7 +148,12 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
     for (const tab of (props['tabs'] ?? []) as { children: unknown }[]) visit(tab.children, displayOnly)
     visit((config['expandable'] as { children?: unknown })?.children, true)
   }
-  visit(root)
+  try {
+    visit(root)
+  } catch (error) {
+    const issue = error instanceof Rejection ? error : undefined
+    throw new Rejection(`/${current}`, issue?.code ?? 'invalid_program', error instanceof Error ? error.message : 'Invalid component', issue?.source, issue?.suggestion)
+  }
   for (const key of results) if (bound.has(key)) throw new Error(`Action result $${key} cannot be a saved input`)
   return { bindKeys: bound, title }
 }
@@ -140,7 +161,6 @@ export function checkTree(root: ElementNode, store: Pick<Store, 'get'>, declarat
 export function prepareProgram(code: string, streaming = false, catalog?: ActionCatalog) {
   const { analysis, ...checked } = preflight(code, library, streaming, catalog)
   const { issues, program } = checked
-  const report = (message: string) => issues.push({ code: 'invalid_program', path: 'root', message, severity: 'error' })
   if (!analysis || issues.some(issue => issue.severity === 'error') || !program) return { ...checked, ready: null }
   try {
     let diagnostics: string[] = []
@@ -189,7 +209,13 @@ export function prepareProgram(code: string, streaming = false, catalog?: Action
           return expr ? evaluate(expr, context) : undefined
         },
       }
-      for (const action of analysis.secrets) checkSecretAction(singleStep(evaluate(action, context)), catalog)
+      for (const [action, path] of analysis.secrets) {
+        try {
+          checkAction(singleStep(evaluate(action, context)), defaults, catalog, true)
+        } catch (error) {
+          throw new Rejection(path, 'invalid_secret', (error as Error).message, action.args[1])
+        }
+      }
     }
     const render = () => {
       const { tree } = runtime.render(program, streaming)
@@ -202,7 +228,10 @@ export function prepareProgram(code: string, streaming = false, catalog?: Action
     const title = streaming ? '' : checkTree(root, view.store, defaults, catalog).title
     return { ...checked, ready: { render, view, defaults, root, title, bindKeys, get, write } }
   } catch (error) {
-    if (!streaming) report(error instanceof Error ? error.message : 'Invalid OpenUI program')
+    if (!streaming) {
+      const rejection = error instanceof Rejection ? error : new Rejection('/root', 'invalid_program', error instanceof Error ? error.message : 'Invalid OpenUI program')
+      issues.push(analysis.locations.issue(rejection))
+    }
     return { ...checked, ready: null }
   }
 }

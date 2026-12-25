@@ -2,8 +2,8 @@ import { isElementNode, type ElementNode } from '@openuidev/lang-core'
 import { type ComponentType, type ReactNode } from 'react'
 import { Callout, ViewBoundary } from '@helmx/ui'
 import { contentSchemas } from '../content-contract.js'
-import { checkSecretDestination } from '../secret.js'
-import { controlProps, singleStep } from '../program.js'
+import { createClientCatalog } from './spec-action.ts'
+import { checkAction, controlProps, singleStep } from '../program.js'
 import type { ComponentName } from '../library.js'
 import { Content } from './content.tsx'
 import { eventValues } from './events.ts'
@@ -70,7 +70,8 @@ function ElementView({ node, ctx, headerActions }: { node: ElementNode; ctx: Spe
     const step = singleStep(resolved['action'])
     const id = step.type === 'custom_action' ? String(step.params['actionId']) : ''
     try {
-      checkSecretDestination(step, ctx.getActionManifest?.(id))
+      if (!ctx.getActionManifest) throw new Error('Action catalog unavailable')
+      checkAction(step, {}, createClientCatalog(ctx.getActionManifest), true)
     } catch (error) {
       return <Callout tone="err">{String(error)}</Callout>
     }

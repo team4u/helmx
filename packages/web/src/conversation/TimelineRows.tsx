@@ -1,11 +1,12 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, HelmxIcon, IconButton,
+  Badge, Button, HelmxIcon, IconButton, LoadingState,
   StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
 } from '@helmx/ui'
-import { useSharedNowMs } from '@helmx/plugin-client'
+import { isRecord, useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { conversationsApi } from '../lib/api.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -156,11 +157,56 @@ export function TraceDetails({ steps, selected, onSelect, conversationId }: {
   )
 }
 
-export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDetail }: {
+interface TraceRowProps {
   tool: ToolTrace
   conversationId: number
   onOpenDetail?: OpenStepDetail
-}) {
+}
+
+export const TraceRow = memo(function TraceRow(props: TraceRowProps) {
+  const { tool, conversationId } = props
+  if (tool.inputEntryId && tool.callId && tool.status === 'done' && !tool.isError && tool.toolView?.spec.placement === 'answer') {
+    return <FullAnswer key={`${conversationId}/${tool.inputEntryId}/${tool.callId}`} {...props} entryId={tool.inputEntryId} />
+  }
+  return <ToolRow {...props} />
+})
+
+// An answer renderer must never interpret a compact preview as a complete input.
+function FullAnswer({ entryId, ...props }: TraceRowProps & { entryId: number }) {
+  const { t } = useWebLocale()
+  const { tool, conversationId } = props
+  const actionId = isRecord(tool.input) ? tool.input.actionId : undefined
+  const [attempt, retry] = useState(0)
+  const [loaded, setLoaded] = useState<{ input: unknown } | { error: string }>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void conversationsApi.getEntry(conversationId, entryId, { signal: controller.signal }).then(entry => {
+      if (controller.signal.aborted) return
+      if (entry.id === entryId && entry.kind === 'pi.assistant') {
+        for (const msg of entry.model ?? []) {
+          if (!isRecord(msg) || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue
+          for (const block of msg.content) {
+            if (isRecord(block) && block.type === 'toolCall' && block.id === tool.callId && block.name === tool.toolName && isRecord(block.arguments) &&
+                (actionId === undefined || actionId === block.arguments.actionId)) {
+              setLoaded({ input: block.arguments })
+              return
+            }
+          }
+        }
+      }
+      throw new Error(t('conv.tool.missingInput'))
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setLoaded({ error: error instanceof Error ? error.message : String(error) })
+    })
+    return () => controller.abort()
+  }, [attempt, conversationId, entryId, tool.callId, tool.toolName, actionId, t])
+  if (!loaded) return <LoadingState label={t('common.loadingPreview')} />
+  if ('error' in loaded) return <TimelineRow icon="x" error errorLabel={loaded.error} title={t('conv.tool.missingInput')} summary={loaded.error}
+    actions={<TimelineRowAction><Button size="xs" variant="inline" onClick={() => { setLoaded(undefined); retry(i => i + 1) }}>{t('common.retry')}</Button></TimelineRowAction>} />
+  return <ToolRow {...props} tool={{ ...tool, input: loaded.input }} />
+}
+
+function ToolRow({ tool, conversationId, onOpenDetail }: TraceRowProps) {
   const [selected, setSelected] = useState<DetailSelection | null>(null)
   const { t } = useWebLocale()
   const line = toolLinePresentation(tool)
@@ -249,7 +295,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDet
       {standaloneDetail}
     </div>
   )
-})
+}
 
 export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   batchKind,

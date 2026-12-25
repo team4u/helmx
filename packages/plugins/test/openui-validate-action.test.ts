@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { beforeAll, test } from 'vitest'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import type { ActionManifest } from '@helmx/protocol'
+import { validateOpenUi } from '../src/openui/validate.js'
 import { startHub } from '@helmx/hub-http'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 
-interface ValidateOutput {
-  ok: boolean
-  issues: Array<{ path: string; code: string; message: string; severity: 'error' | 'warning' }>
-  stats: { nodes: number; depth: number; components: string[] }
-  limits: Record<string, number>
-  components: string[]
-  actionTypes: string[]
-}
+type ValidateOutput = ReturnType<typeof validateOpenUi>
 
 // Catalog and validation are read-only. The authenticated HTTP test owns a separate Hub.
 let app: Awaited<ReturnType<typeof openHelmxApp>>
@@ -144,7 +140,7 @@ test('插件可独立停启，界面、校验动作和技能随对应插件撤�
     assert.ok(plugins.listUi().some(u => u.pluginId === other && u.surface === 'markdown.codeBlock'))
     await plugins.enable(id)
     assert.ok(await active())
-    assert.deepEqual(visible(), ['markdown.codeBlock', 'workbench.panel'])
+    assert.deepEqual(visible(), ['markdown.codeBlock', 'tool.view', 'workbench.panel'])
   }
   assert.ok((await skills.readFile('generative-ui', 'references/components.md')).includes('ChoiceGroup('))
   assert.ok((await invoke(lifecycle, { code: 'root = Card([Text("test")])' })).ok)
@@ -158,4 +154,201 @@ test('跳过普通动作目录检查也不能将机密传给会话或打开无�
     ])
       assert.ok(!(await invoke(app, { code, checkActions })).ok)
   }
+})
+
+test('validate_spec 与共享入口按真实动作契约定位静态入参', async () => {
+  const actions = app.kernel.plugins.listActions()
+  const code = `root = Card([Text("ready")])
+  unused = @Call("core:conversations.get", {
+    conversationId: "oops"
+  })`
+  const result = await invoke(app, { code })
+  assert.deepEqual(result, validateOpenUi(code, actions))
+  assert.equal(result.ok, false)
+  const issue = result.issues[0]!
+  assert.equal(issue.code, 'invalid_input')
+  assert.equal(issue.path, '/unused/input/conversationId')
+  assert.deepEqual([issue.line, issue.column], [3, 21])
+  assert.match(issue.suggestion, /conversationId/)
+  assert.doesNotMatch(JSON.stringify(result), /oops/)
+  const absent = await invoke(app, { code: 'root = Card([Button("Get", @Call("core:conversations.get"))])' })
+  assert.equal(absent.ok, false)
+  assert.match(absent.issues[0]!.message, /conversationId/)
+})
+
+test('静态输入覆盖不可达分支、别名、数组和混合事件中的必填键与额外键', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'save', description: 'Save', readOnly: true, outputSchema: {},
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['id', 'rows'],
+      properties: {
+        id: { type: 'integer', minimum: 1 },
+        rows: { type: 'array', items: { type: 'object', required: ['n'], properties: { n: { type: 'integer', minimum: 1 } } } },
+      },
+    },
+  }
+  const validate = (input: string) => validateOpenUi(`root = Card([true ? Text("ok") : SchemaForm({type:"object",properties:{}}, @Call("test.save", alias))])
+$choice = "later"
+alias = payload
+payload = ${input}`, [manifest])
+  for (const valid of ['@Event("form")', '{id:$choice, rows:[{n:@Event("value")}] }', '{id:1, rows:[]}', '{id:@Event("form.id"), rows:$choice}']) {
+    const result = validate(valid)
+    assert.ok(result.ok, JSON.stringify(result.issues))
+  }
+  for (const [input, field] of [
+    ['{id:@Event("value")}', '/rows'],
+    ['{id:1, rows:[], extra:@Event("value")}', '/extra'],
+    ['{id:0, rows:@Event("form.rows")}', '/id'],
+    ['{id:1 - 1, rows:[]}', '/id'],
+    ['{id:$choice, rows:[{n:@Event("value")},{n:"bad"}]}', '/rows/1/n'],
+    ['{id:@Event("value"), rows:[{}]}', '/rows/0/n'],
+  ] as const) {
+    const result = validate(input)
+    assert.equal(result.ok, false, input)
+    const issue = result.issues[0]!
+    assert.equal(issue.path, `/root/input${field}`)
+    assert.equal(issue.line, 4)
+    if (input.includes('"bad"')) assert.equal(issue.column, `payload = ${input}`.indexOf('"bad"') + 1)
+  }
+  const refresh = validateOpenUi('root = Card([], "refresh", @Refresh("test.save", {id:1}, "result"))\n$result = []', [manifest])
+  assert.equal(refresh.issues[0]!.path, '/root/input/rows')
+})
+
+test('纯内置函数沿用渲染求值，动态 ID 不影响会话分页参数互斥', () => {
+  const actions = app.kernel.plugins.listActions()
+  const validate = (fields: string) => validateOpenUi(`root = Card([Button("Get", @Call("core:conversations.get", {${fields}}))])
+$id = 0
+$view = "summary"
+$items = []
+empty = []`, actions)
+  for (const fields of [
+    'conversationId:@Count([1])', 'conversationId:@Count($items)', 'conversationId:$id, limit:1, view:$view',
+  ]) assert.ok(validate(fields).ok, fields)
+  for (const expression of ['@Count([])', '@Round(@Sum(empty))', '@First([0, 1])', '@Count(@Filter([{n:1}], "n", "==", 2))']) {
+    const result = validate(`conversationId:${expression}`)
+    const issue = result.issues[0]!
+    assert.equal(issue?.path, '/root/input/conversationId', expression)
+    assert.equal(issue.column, 'root = Card([Button("Get", @Call("core:conversations.get", {conversationId:'.length + 1)
+  }
+  for (const fields of [
+    'conversationId:$id, limit:1, turns:2', 'conversationId:$id, limit:$id, turns:$id',
+    'conversationId:$id, view:"summary", limit:1', 'conversationId:$id, cursor:"older", aroundEntryId:1',
+  ]) {
+    assert.equal(validate(fields).issues[0]?.code, 'invalid_input', fields)
+  }
+})
+
+test('混合输入按当前分支判断静态约束，子树保留根 schema 的引用', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'save', description: 'Save', outputSchema: {},
+    inputSchema: {
+      $defs: { id: { type: 'integer', minimum: 1 } },
+      properties: {
+        row: { properties: { id: { $ref: '#/$defs/id' } } },
+        ids: { type: 'array', uniqueItems: true },
+      },
+      anyOf: [{ required: ['row'] }, { required: ['ids'] }],
+      if: { required: ['mode'], properties: { mode: { const: 'both' } } },
+      // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+      then: { required: ['row', 'ids'] },
+      not: { required: ['flag'], properties: { flag: { const: null } } },
+    },
+  }
+  const validate = (fields: string) => validateOpenUi(`root = Card([Button("Go", @Call("test.save", {flag:$x, ${fields}}))])
+$x = 1`, [manifest])
+  for (const fields of ['mode:$x, row:{id:1}', 'ids:[$x, 1, 2]', 'mode:"both", row:$x, ids:$x']) {
+    assert.ok(validate(fields).ok, fields)
+  }
+  for (const [fields, path] of [
+    ['row:{id:0}', '/row/id'], ['mode:"both", ids:$x', '/row'], ['mode:$x', '/row'], ['ids:[$x, 1, 1]', '/ids'],
+  ] as const) assert.equal(validate(fields).issues[0]?.path, `/root/input${path}`, fields)
+})
+
+test('长键名下的数组按需定位，动态项不会耗尽底层校验器的错误上限', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'save', description: 'Save', outputSchema: {},
+    inputSchema: { type: 'object', additionalProperties: { type: 'array', items: { type: 'integer' } } },
+  }
+  const validate = (items: string, key = 'a/~'.repeat(2600)) => validateOpenUi(`root = Card([Button("Go", @Call("test.save", {"${key}":rows}))])
+rows = [${items}]
+$x = 1`, [manifest])
+  const emptyKey = validate('1,"bad"', '').issues[0]!
+  assert.equal(emptyKey.path, '/root/input//1')
+  assert.equal(emptyKey.column, 'rows = [1,'.length + 1)
+  for (const item of ['1', '$x']) {
+    const prefix = `${item},`.repeat(1999)
+    assert.ok(validate(`${prefix}1`).ok)
+    const issue = validate(`${prefix}"bad"`).issues[0]!
+    assert.ok(issue?.path === `/root/input/${'a~1~0'.repeat(2600)}/1999`, item)
+    assert.deepEqual([issue.line, issue.column], [2, `rows = [${prefix}`.length + 1])
+  }
+})
+
+test('导航、机密与动作错误定位真实源码，忽略注释、转义文本与同名调用', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'write', description: 'Write', outputSchema: {},
+    inputSchema: { type: 'object', properties: { token: { type: 'string', 'x-helmx': { secret: true } } } },
+  }
+  for (const [expr, token, reason] of [
+    ['Button("x", @Call("test.unknown", {}))', '"test.unknown"', 'invalid_action'],
+    ['Button("x", @Open("conversation:invalid"))', '"conversation:invalid"', 'invalid_target'],
+    ['Button("x", @Send("go", 9007199254740992))', '9007199254740992', 'invalid_target'],
+    ['Button("x", @Call("test.write", {token:"do-not-echo"}))', '"do-not-echo"', 'invalid_secret'],
+    ['Unknown("x")', 'Unknown', 'unknown-component'],
+  ] as const) {
+    const line = `  true ? Text("abc\\"${reason}") : ${expr}`
+    const code = [`# ${expr}`, 'root = Card([Button("go", @Call("test.write", {})),', line, '])'].join('\r\n')
+    const result = validateOpenUi(code, [manifest])
+    const issue = result.issues[0]!
+    assert.equal(issue.code, reason)
+    assert.deepEqual([issue.line, issue.column], [3, line.indexOf(token) + 1])
+    assert.ok(issue.suggestion.length)
+    assert.doesNotMatch(JSON.stringify(result), /do-not-echo/)
+  }
+})
+
+test('validate_spec 在动作启停后读取实时目录，校验成功也不调用处理器', async () => {
+  let calls = 0
+  await app.kernel.plugins.register({
+    id: 'test:openui-probe', name: 'OpenUI probe',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'run', description: 'Probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+        handler() { calls++; return {} },
+      })
+    },
+  })
+  const input = { code: 'root = Card([Button("Run", @Call("test:openui-probe.run", {}))])' }
+  assert.ok((await invoke(app, input)).ok)
+  await app.kernel.plugins.disable('test:openui-probe')
+  assert.equal((await invoke(app, input)).issues[0]?.code, 'invalid_action')
+  await app.kernel.plugins.enable('test:openui-probe')
+  assert.ok((await invoke(app, input)).ok)
+  assert.equal(calls, 0)
+})
+
+test('直接交付只返回短确认与警告，拒绝跳过校验，失败诊断不重复整份源码', async t => {
+  const plugins = app.kernel.plugins
+  const secret = 'card-redaction-test-key'
+  t.onTestFinished(app.kernel.stash.addRedaction(secret))
+  const ui = { language: 'ui', code: `root = Card([Text("${'x'.repeat(17000)}")])` }
+  const svg = { language: 'svg', code: '<svg viewBox="0 0 560 100"><text font-size="11">Hello</text></svg>' }
+  for (const [id, source, tool] of [['builtin:openui', ui, 'present_ui'], ['builtin:visual', svg, 'present_visual']] as const) {
+    const invoke = (input: unknown) => plugins.invokeAction(id, 'present', input)
+    const manifest = plugins.listActions().find(a => a.pluginId === id && a.id === 'present')
+    assert.ok(manifest?.readOnly && manifest.toolName === tool)
+    const receipt = await invoke(source) as { accepted: boolean; language: string; inputSha256: string; warnings: string[] }
+    assert.ok(receipt.accepted && receipt.language === source.language && !('code' in receipt))
+    assert.equal(receipt.inputSha256, createHash('sha256').update(JSON.stringify({ code: source.code, language: source.language })).digest('hex'))
+    assert.ok(!JSON.stringify(receipt).includes(source.code))
+    assert.deepEqual(await plugins.executeTool(tool, { code: source.code, language: source.language }, { conversationId: 1 }), receipt)
+    if (source === svg) assert.match(receipt.warnings[0]!, /small_text/)
+    const sensitive = { ...source, code: source.code.replace(source === svg ? 'Hello' : 'xxx', secret) }
+    await assert.rejects(() => invoke(sensitive), (e: Error) => /Remove secrets/.test(e.message) && !e.message.includes(secret))
+    await assert.rejects(() => invoke({ ...source, checkActions: false }))
+    await assert.rejects(() => invoke({ ...source, code: 'bogus' }), /Card rejected.*L1:/)
+  }
+  await assert.rejects(() => plugins.invokeAction('builtin:openui', 'present', {
+    language: 'ui', code: 'root = Card([Text("Hello")])\nunused = @Call("test.missing",{})',
+  }), /L2:.*invalid_action/)
 })

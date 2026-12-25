@@ -406,6 +406,10 @@ test('Progress: 0..1 与 value/max 比例、多段、越界钳制与 aria-valuet
   assert.match(multi.getAttribute('aria-valuetext')!, /4 \/ 4.*clamped/)
   assert.deepEqual([...container.querySelectorAll('.openui-chart-legend-value')].map((n) => n.textContent), ['3', '4'])
 
+  render('Progress', { value: 12, max: 4, config: { segments: [{ value: 9 }, { value: 3 }] } })
+  assert.deepEqual([...container.querySelectorAll<HTMLElement>('.openui-chart-progress-fill')].map(node => node.style.width), ['75%', '25%'])
+  assert.match(container.querySelector('.openui-chart-data-table')!.textContent!, /75.0%.*25.0%/)
+
   render('Progress', { value: -1 })
   assert.match(container.textContent ?? '', /1 negative value\(s\)/)
   assert.equal(container.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow'), '0')
