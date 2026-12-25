@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol/browser'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps } from '@helmx/protocol/browser'
+import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
@@ -18,7 +19,7 @@ const pluginId = 'builtin:projects'
 const module = 'composer.tsx'
 const alpha = { id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'build', cwd: '/src', mainConversationId: 1 }
 const directory: ProjectDirectory = {
-  revision: 1, groups: [alpha, { id: 'beta', label: 'Beta' }, { id: 'old', label: 'Archived', archived: true }],
+  revision: 1, groups: [alpha, { id: 'beta', label: 'Beta' }, { id: 'old', label: 'Legacy', archived: true }],
   byConversation: { 1: 'alpha', 2: 'alpha', 3: 'alpha' },
 }
 const conversations = ['Design', 'Review', 'Recent notes', 'Unassigned'].map((title, i) => makeConversation(i + 1, { title }))
@@ -30,7 +31,7 @@ beforeAll(async () => {
 afterEach(() => { resetPluginClientCache(); resetHappyDom() })
 
 function setup(loading = false) {
-  const calls: unknown[] = [], targets: unknown[] = [], workbench: unknown[] = []
+  const calls: unknown[] = [], targets: unknown[] = []
   const subscriptions = new Set<number>()
   const membership = { connected: true, hasValue: true, deleted: false, value: { projectId: 'alpha', tracking: 'open' } }
   const store = makeTestStore({
@@ -44,14 +45,13 @@ function setup(loading = false) {
     actionOverrides: {
       ensurePluginDoc: async () => undefined,
       openTarget: (target, opts) => { targets.push([target, opts]) },
-      openRightWorkbench: opts => { workbench.push(opts) },
       invokePluginAction: async (_plugin, action, input, id) => { calls.push([action, input, id]); return {} },
       subscribeSessionDoc: key => { subscriptions.add(key.conversationId); return () => { subscriptions.delete(key.conversationId) } },
       getSessionDocState: () => membership,
     },
   })
   seedPluginClientModule(pluginId, module, client)
-  return { store, calls, targets, workbench, subscriptions }
+  return { store, calls, targets, subscriptions }
 }
 const button = (text: string | RegExp) => buttonByText(document.body, text)
 const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === text)
@@ -62,40 +62,21 @@ async function openMenu(root: ParentNode) {
   await waitForCondition(() => !!menuItem('New topic (/new)'))
 }
 
-test('project breadcrumb keeps title details separate, sends links, scoped drafts and workbench to the originating pane', async () => {
-  const { store, targets, workbench } = setup()
+test('project breadcrumb opens the project home in its own pane and marks the main conversation', async () => {
+  const { store, targets } = setup()
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
-    assert.ok(!host.querySelector('.project-composer-trigger'))
-    assert.equal(primary!.querySelector('.project-title-trigger')?.getAttribute('aria-label'), 'Alpha · Main conversation')
-    const trigger = mustQuery<HTMLButtonElement>(split!, '.project-title-trigger')
-    assert.equal(trigger.getAttribute('aria-label'), 'Alpha')
+    const main = mustQuery<HTMLButtonElement>(primary!, '.project-title-trigger')
+    const review = mustQuery<HTMLButtonElement>(split!, '.project-title-trigger')
+    assert.equal(main.getAttribute('aria-label'), 'Alpha · Main conversation')
+    assert.ok(main.querySelector('svg'))
+    assert.equal(review.getAttribute('aria-label'), 'Alpha')
+    assert.equal(split!.querySelector('.project-title-prefix')?.textContent, 'Alpha/')
     assert.equal(split!.querySelector('.pane-title-btn')?.textContent, 'Review')
-    await actClick(trigger)
-    assert.ok(document.querySelector('.helmx-popover-content') && !document.querySelector('.helmx-mobile-sheet'))
-    assert.ok(button('Open main conversation') && button('Recent notes'))
-    await actKey(button('New project conversation'), 'ArrowDown')
-    assert.ok(document.activeElement === button('Open main conversation'))
-    await actKey(document.activeElement, 'Escape')
-    await waitForCondition(() => document.activeElement === trigger)
-    for (const label of ['Open main conversation', 'View project', 'Resources and memory', 'Recent notes', 'Open in workbench', 'New project conversation']) {
-      await actClick(trigger)
-      await actClick(button(label))
-    }
-    assert.deepEqual(targets.slice(0, 4), ['conversation:1', 'screen:builtin:projects/projects?projectId=alpha', 'screen:builtin:projects/projects?projectId=alpha&tab=resources', 'conversation:3'].map(target => [target, { split: true }]))
-    assert.deepEqual(workbench, [{ tab: 'plugin:builtin:projects/projects', conversationId: 2 }])
-    assert.deepEqual(targets[4], [{ kind: 'agent', profileId: 'design', nodeId: 'build', cwd: '/src', draftScope: { pluginId, id: 'alpha' } }, { split: true }])
-  })
-})
-
-test('header blocks new drafts on an offline project node and still allows opening a discussion', async () => {
-  const { store, targets } = setup()
-  store.updateLive(s => ({ ...s, nodes: s.nodes.map(node => ({ ...node, online: false })) }))
-  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
-    await actClick(mustQuery(host, '.project-title-trigger'))
-    assert.ok(button(/New project conversation.*Offline · build/).disabled)
-    await actClick(button('Review'))
-    assert.deepEqual(targets, [['conversation:2', undefined]])
+    await actClick(main)
+    await actClick(review)
+    const target = 'screen:builtin:projects/projects?projectId=alpha'
+    assert.deepEqual(targets, [[target, undefined], [target, { split: true }]])
   })
 })
 
@@ -118,7 +99,7 @@ test('more menu binds tracking and membership changes to its own conversation an
     await actKey(move, 'Enter')
     assert.ok(!document.querySelector('[role="menu"]'))
     const picker = mustQuery<HTMLElement>(document.body, '[role="dialog"]')
-    assert.doesNotMatch(picker.textContent!, /Alpha|Archived/)
+    assert.doesNotMatch(picker.textContent!, /Alpha|Legacy/)
     await actClick(button('Beta'))
     assert.match(mustQuery(document.body, '[role="alertdialog"]').textContent!, /entire history/)
     await actClick(button('Cancel'))
@@ -167,32 +148,10 @@ test('follow-up waits for the matching session document and disappears from an o
   })
 })
 
-test('mobile project sheet returns focus on Escape and leaves the new draft editor focused after navigation', async () => {
-  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
-  try {
-    const { store, targets } = setup()
-    await withStoreRoot(store, <><ConversationPane conversationId={1}/><textarea aria-label="New draft"/></>, async ({ host }) => {
-      const trigger = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
-      const editor = mustQuery<HTMLTextAreaElement>(host, '[aria-label="New draft"]')
-      await act(async () => trigger.focus())
-      await actClick(trigger)
-      await actKey(button('New project conversation'), 'Escape')
-      await waitForCondition(() => document.activeElement === trigger)
-      await actClick(trigger)
-      await actClick(button('New project conversation'))
-      assert.equal(targets.length, 1)
-      // The destination mounts before Radix dispatches its deferred close autofocus event.
-      editor.focus()
-      await flushMacrotask()
-      assert.ok(document.activeElement === editor)
-    })
-  } finally { viewport.restore() }
-})
-
 test('loading, unassigned and disabled states keep the original title and clean up open project surfaces on mobile', async () => {
   const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 360 })
   try {
-    const { store, calls } = setup(true)
+    const { store, calls, targets } = setup(true)
     await withStoreRoot(store, <ConversationPane conversationId={4}/>, async ({ host }) => {
       const prefix = () => host.querySelector<HTMLButtonElement>('.project-title-trigger')
       assert.ok(!prefix())
@@ -206,9 +165,10 @@ test('loading, unassigned and disabled states keep the original title and clean 
       assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
       await setDirectory({ ...directory, byConversation: { ...directory.byConversation, 4: 'alpha' } })
       await actClick(prefix())
-      const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
-      assert.match(sheet.textContent!, /Open main conversation/)
-      assert.doesNotMatch(sheet.textContent!, /workbench|Move to another project/)
+      assert.deepEqual(targets, [['screen:builtin:projects/projects?projectId=alpha', undefined]])
+      await openMenu(host)
+      await actClick(menuItem('Move to another project'))
+      assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
       await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
       assert.ok(!prefix() && !document.querySelector('.helmx-mobile-sheet'))
       assert.equal(host.querySelector('.pane-title-btn')?.textContent, 'Unassigned')
@@ -218,22 +178,157 @@ test('loading, unassigned and disabled states keep the original title and clean 
   } finally { viewport.restore() }
 })
 
-test('standby project picker selects project defaults, alternate working directories and profile defaults', async () => {
+const scope = { pluginId, id: 'alpha' }
+function standby(onAction: () => unknown = () => ({ resources: [{ id: 'doc', kind: 'workspace', nodeId: 'local', cwd: '/docs', name: 'Docs' }] })) {
   const Picker = client.ProjectComposer as ComponentType<ComposerToolbarSlotProps>
-  const h = createBuiltinHostHarness({ pluginId, onAction: () => ({ resources: [{ id: 'doc', kind: 'workspace', nodeId: 'local', cwd: '/docs', name: 'Docs' }] }) })
+  const h = createBuiltinHostHarness({ pluginId, onAction })
   h.port.getPluginDocValue = () => directory
   const changes: unknown[] = []
   const setDraftScope: ComposerToolbarSlotProps['setDraftScope'] = (scope, env) => changes.push([scope, env])
-  const scope = { pluginId, id: 'alpha' }
-  await h.withMount(<Picker setDraftScope={setDraftScope}/>, async ({ container, rerender }) => {
-    await actClick(mustQuery(container, '.project-composer-trigger'))
-    await actClick(button('Alpha'))
-    await rerender(<Picker setDraftScope={setDraftScope} draftScope={scope}/>)
-    for (const label of ['Docs', 'Use profile defaults', 'No project']) {
-      await actClick(mustQuery(container, '.project-composer-trigger'))
+  const picker = (draftScope?: typeof scope) => <Picker setDraftScope={setDraftScope} draftScope={draftScope}/>
+  return { h, changes, picker }
+}
+
+test('standby with only archived projects offers creation in the composer menu', async () => {
+  const { h, picker } = standby()
+  const MenuItem = client.ProjectMenuItem as ComponentType<ComposerMenuSlotProps>
+  const archived = { ...directory, groups: directory.groups.filter(group => group.archived) }
+  h.port.getPluginDocValue = () => archived
+  await h.withMount(<>{picker()}<DropdownMenu defaultOpen><DropdownMenuContent><MenuItem/></DropdownMenuContent></DropdownMenu></>, async ({ container }) => {
+    assert.ok(!container.querySelector('.project-composer-trigger'))
+    await actClick(menuItem('New project'))
+    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create'])
+  })
+})
+
+test('standby picker shows a text label, searches with the keyboard and creates a project', async () => {
+  const { h, changes, picker } = standby()
+  await h.withMount(picker(), async ({ container }) => {
+    const trigger = buttonByText(container, 'Choose project')
+    await actClick(trigger)
+    const search = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
+    assert.ok(document.activeElement === search)
+    assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['Alpha', 'Beta', 'New project'])
+    await actKey(search, 'ArrowDown')
+    assert.equal(document.getElementById(search.getAttribute('aria-activedescendant')!)?.textContent, 'Beta')
+    await actType(search, 'no match')
+    assert.match(document.body.textContent!, /No matches/)
+    await actKey(search, 'Escape')
+    assert.equal(search.value, '')
+    await actKey(search, 'Escape')
+    await waitForCondition(() => document.activeElement === trigger)
+    await actClick(trigger)
+    const input = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
+    await actType(input, 'ALP')
+    await actKey(input, 'Enter', { isComposing: true })
+    assert.deepEqual(changes, [])
+    await actKey(input, 'Enter')
+    assert.deepEqual(changes, [[scope, { nodeId: 'build', cwd: '/src' }]])
+    await actClick(trigger)
+    await actClick(button('New project'))
+    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create'])
+  })
+})
+
+test('scoped standby offers another project, working directories, profile defaults and an independent draft together', async () => {
+  const { h, changes, picker } = standby()
+  await h.withMount(picker(scope), async ({ container }) => {
+    const trigger = buttonByText(container, 'Alpha')
+    assert.equal(h.logs.actions.length, 0)
+    await actClick(trigger)
+    const search = mustQuery<HTMLInputElement>(document.body, '[role="combobox"]')
+    await actType(search, '/docs')
+    await actKey(search, 'Enter')
+    for (const label of ['Use profile defaults', 'No project', 'Beta']) {
+      await actClick(trigger)
       await actClick(button(label))
     }
-    assert.deepEqual(changes, [[scope, { nodeId: 'build', cwd: '/src' }], [scope, { nodeId: 'local', cwd: '/docs' }],
-      [scope, { nodeId: undefined, cwd: undefined }], [undefined, { nodeId: undefined, cwd: undefined }]])
+    const defaults = { nodeId: undefined, cwd: undefined }
+    assert.deepEqual(changes, [[scope, { nodeId: 'local', cwd: '/docs' }], [scope, defaults], [undefined, defaults], [{ pluginId, id: 'beta' }, defaults]])
+  })
+})
+
+test('mobile project sheet returns focus on Escape and preserves the destination editor focus after switching', async () => {
+  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
+  try {
+    const { h, changes, picker } = standby()
+    await h.withMount(<>{picker(scope)}<textarea aria-label="New draft"/></>, async ({ container }) => {
+      const trigger = buttonByText(container, 'Alpha')
+      const editor = mustQuery<HTMLTextAreaElement>(container, 'textarea')
+      await act(async () => trigger.focus())
+      await actClick(trigger)
+      const sheet = mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+      assert.ok(document.activeElement === sheet)
+      const search = mustQuery<HTMLInputElement>(sheet, '[role="combobox"]')
+      await actType(search, 'bet')
+      await actKey(search, 'Escape')
+      assert.equal(search.value, '')
+      await actKey(sheet, 'Escape')
+      await waitForCondition(() => document.activeElement === trigger)
+      await actClick(trigger)
+      await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
+      assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
+      editor.focus()
+      await flushMacrotask()
+      assert.ok(document.activeElement === editor)
+    })
+  } finally { viewport.restore() }
+})
+
+test('loading, archived and missing project scopes can return to an independent draft without fetching stale directories', async () => {
+  const { h, changes, picker } = standby()
+  let data: ProjectDirectory | undefined
+  h.port.getPluginDocValue = () => data
+  await h.withMount(picker(scope), async ({ container, rerender }) => {
+    await actClick(buttonByText(container, 'Loading project…'))
+    await actClick(button('No project'))
+    data = directory
+    await rerender(picker({ pluginId, id: 'old' }))
+    await actClick(buttonByText(container, 'Archived · Legacy'))
+    await actClick(button('No project'))
+    await rerender(picker({ pluginId, id: 'deleted' }))
+    await actClick(buttonByText(container, 'Project unavailable'))
+    await actClick(button('No project'))
+    assert.deepEqual(changes, Array(3).fill([undefined, { nodeId: undefined, cwd: undefined }]))
+    assert.equal(h.logs.actions.length, 0)
+  })
+})
+
+test('standby can retry missing directory data and choose profile defaults for a project with no workspaces', async () => {
+  let retries = 0, requests = 0
+  const { h, picker, changes } = standby(() => {
+    if (++requests === 1) throw new Error('Could not load workspaces')
+    return { resources: [] }
+  })
+  h.port.hasPluginDoc = () => true
+  h.port.getPluginDocValue = () => retries ? directory : undefined
+  h.port.retryPluginDoc = async () => { retries++ }
+  await h.withMount(picker(scope), async ({ container, rerender }) => {
+    await actClick(buttonByText(container, 'Project unavailable'))
+    assert.match(document.body.textContent!, /Projects unavailable/)
+    await actClick(button('Retry'))
+    await rerender(picker(scope))
+    assert.equal(retries, 1)
+    assert.match(document.body.textContent!, /Could not load workspaces/)
+    await actClick(button('Retry'))
+    await actClick(button('Use profile defaults'))
+    assert.deepEqual(changes, [[scope, { nodeId: undefined, cwd: undefined }]])
+  })
+})
+
+test('archiving a project while the picker is open discards late workspace results and keeps other projects selectable', async () => {
+  const request = deferred<unknown>()
+  const { h, picker, changes } = standby(() => request.promise)
+  await h.withMount(picker(scope), async ({ container, rerender }) => {
+    await actClick(buttonByText(container, 'Alpha'))
+    assert.equal(h.logs.actions.length, 1)
+    const archived = { ...directory, revision: 2, groups: directory.groups.map(g => g === alpha ? { ...alpha, archived: true } : g) }
+    h.port.getPluginDocValue = () => archived
+    await rerender(picker(scope))
+    await act(async () => request.resolve({ resources: [{ kind: 'workspace', id: 'late', name: 'Stale', cwd: '/late', nodeId: 'local' }] }))
+    assert.equal(buttonByText(container, 'Archived · Alpha').getAttribute('aria-expanded'), 'true')
+    assert.deepEqual([...document.querySelectorAll('[role="option"]')].map(row => row.textContent), ['No project', 'Beta', 'New project'])
+    await actClick(button('Beta'))
+    assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
   })
 })
