@@ -9,6 +9,8 @@ interface AskDraft {
   json?: string
   submitting: AskSubmitting
   locked: boolean
+  error: string | null
+  fieldErrors: Record<string, string>
 }
 
 // A new CAS watermark must never inherit answers or a conflict lock from the old request.
@@ -22,7 +24,7 @@ export class AskDrafts {
     const key = askDraftKey(ask)
     let draft = this.drafts.get(key)
     if (!draft) {
-      draft = createStore<AskDraft>(() => ({ answers: ask.initialValues, submitting: null, locked: false }))
+      draft = createStore<AskDraft>(() => ({ answers: ask.initialValues, submitting: null, locked: false, error: null, fieldErrors: {} }))
       this.drafts.set(key, draft)
     }
     return draft

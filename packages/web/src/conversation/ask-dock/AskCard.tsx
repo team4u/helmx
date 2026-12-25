@@ -7,7 +7,6 @@ import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import {
-  type AskCardAnswers,
   areAskAnswersEqual,
   extractTerminalSnapshot,
   isMultiChoiceField,
@@ -75,7 +74,8 @@ function AskCardForm({
   const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
   const drafts = useHelmxExternalStore()!.askDrafts
   const draftStore = drafts.get(ask)
-  const { answers, form, json: jsonDraft, submitting, locked } = useStore(draftStore)
+  const form = useStore(draftStore, state => state.form)
+  const jsonDraft = useStore(draftStore, state => state.json)
   const draft = form ?? (layout.kind === 'form' ? layout.initial : undefined)
   const initialJson = useMemo(() => JSON.stringify(ask.initialValues, null, 2), [ask.initialValues])
   const json = jsonDraft ?? initialJson
@@ -107,26 +107,15 @@ function AskCardForm({
   const { isWindowShortcutOwner, focusStepPrimaryControl } = useAskCardFocus({
     askId: ask.id, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive: shortcutActive && !collapsed, hostConversationId, autoFocus,
   })
-  const submission = useAskCardSubmission({
-    ask, formRef, hasNextPendingAsk, onFocusReturn,
+  const { submitting, submitLocked, submittingRef, submitLockedRef, error, fieldErrors, cancel, submitAnswers } = useAskCardSubmission({
+    ask, drafts, formRef, hasNextPendingAsk, onFocusReturn,
     onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
   })
-  const { submittingRef, submitLockedRef, error, fieldErrors } = submission
-  const submitLocked = locked || submission.submitLocked
-  const runSubmission = async (kind: 'answer' | 'cancel', send: () => Promise<void>): Promise<void> => {
-    const current = draftStore.getState()
-    if (!drafts.isCurrent(ask, draftStore) || current.submitting !== null || (kind === 'answer' && current.locked)) return
-    draftStore.setState({ submitting: kind })
-    try { await send() } finally {
-      draftStore.setState({ submitting: null, locked: current.locked || submitLockedRef.current })
-    }
-  }
-  const cancel = () => runSubmission('cancel', submission.cancel)
   const submitDraft = async (simple: AskAnswers, option = defaultDecision): Promise<void> => {
     if (ask.decisions !== undefined && option === undefined) return
     // A sibling card may have edited the draft before React committed this view.
     const current = draftStore.getState()
-    if (current.answers !== answers && current.answers !== simple) return
+    if (layout.kind === 'simple' && !isSingleConfirm && current.answers !== simple) return
     const validate = option?.validateAnswers !== false
     let payload = simple
     setLocalErrors({})
@@ -154,22 +143,12 @@ function AskCardForm({
         payload = {}
       }
     }
-    await runSubmission('answer', () => submission.submitAnswers(payload, option?.value))
+    await submitAnswers(payload, option?.value)
   }
-  const { answersRef, applyFieldPatch: patchField, advanceOrSubmitFromStep, enterNextOrSubmit, submitForm } = useAskCardAnswers({
-    ask: displayAsk, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef,
+  const { answers, answersRef, applyFieldPatch, advanceOrSubmitFromStep, submitSingleOption, enterNextOrSubmit, submitForm } = useAskCardAnswers({
+    ask: displayAsk, drafts, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef,
     submitAnswers: submitDraft, focusStepPrimaryControl, setActiveStep,
   })
-  // The stepper and keyboard read this ref synchronously, including on the same event as a patch.
-  answersRef.current = answers
-  const applyFieldPatch: AskCardAnswers['applyFieldPatch'] = (index, patch, meta) => {
-    const current = draftStore.getState()
-    if (current.submitting !== null) return current.answers
-    answersRef.current = current.answers
-    const next = patchField(index, patch, meta)
-    draftStore.setState({ answers: next })
-    return next
-  }
   const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
     ask: displayAsk, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
     isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers: submitDraft, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
@@ -253,7 +232,7 @@ function AskCardForm({
                 focusOptionReq={optionFocusReqs[field.name]}
                 disabled={submitting !== null || (submitLocked && isSingleConfirm)}
                 onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
-                onSingleOptionEnter={(optValue) => advanceOrSubmitFromStep(index, applyFieldPatch(index, { [field.name]: optValue }))}
+                onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
                 onEnterNextOrSubmit={() => enterNextOrSubmit(index)}
                 onExitTextToCard={() => formRef.current?.focus()}
               />
