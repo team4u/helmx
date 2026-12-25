@@ -12,16 +12,20 @@ type Node = TreeSelectNode<Device>
 const serial = (device: Device) => device.serial
 const device = (label: string, disabledReason?: string): Node => ({ label, value: { serial: label }, disabledReason })
 const rack = (label: string, children: Node[], defaultExpanded = false): Node => ({ id: label, label, children, defaultExpanded })
+const group = (label: string, children: Node[], disabledReason?: string): Node => ({
+  id: `rack:${label}`, label, children, value: { serial: label }, disabledReason,
+})
 const retired = device('Modem', 'Retired')
 const lab = rack('Lab', [retired, device('Monitor'), rack('Audio', [device('Speaker'), device('Mixer')])])
 const inventory = [lab, device('Tablet')]
 
-function Inventory({ nodes = inventory, initial = [], filterKey, multiple = true }: {
-  nodes?: Node[]; initial?: string[]; filterKey?: string; multiple?: boolean
+function Inventory({ nodes = inventory, initial = [], filterKey, multiple = true, selectionMode }: {
+  nodes?: Node[]; initial?: string[]; filterKey?: string; multiple?: boolean; selectionMode?: 'leaves' | 'nodes'
 }) {
   const [devices, setDevices] = useState(() => initial.map(serial => ({ serial })))
   return <>
-    <TreeSelect aria-label="Devices" nodes={nodes} value={devices} onChange={setDevices} getId={serial} multiple={multiple} filterKey={filterKey} />
+    <TreeSelect aria-label="Devices" nodes={nodes} value={devices} onChange={setDevices} getId={serial}
+      multiple={multiple} selectionMode={selectionMode} filterKey={filterKey} />
     <output>{devices.map(serial).join(',')}</output>
   </>
 }
@@ -226,5 +230,155 @@ test('deep, wide inventories batch collapsed devices without mounting descendant
     await actClick(button('Level 1'))
     assert.deepEqual(names(), ['Level 1', 'Level 2'])
     assert.ok(lookups <= devices.length * 2)
+  })
+})
+
+test('nodes mode replaces selected descendants by value, keeps unrelated selections and locks only covered items', async () => {
+  const audio = group('Audio', [device('Speaker'), device('Mixer')])
+  const nodes = [group('Lab', [retired, device('Monitor'), audio]), device('Tablet')]
+  await withMountedRoot(<Inventory nodes={nodes} selectionMode="nodes" initial={['External', 'Tablet', 'Modem', 'Mixer']} />, async ({ host }) => {
+    const { item, button, checked, selection, focused } = controls(host)
+    assert.equal(item('Lab').getAttribute('aria-checked'), 'mixed')
+    await actClick(button('Lab'))
+    assert.equal(checked('Select Audio'), 'mixed')
+    await actClick(button('Select Audio'))
+    assert.equal(selection(), 'External,Tablet,Modem,Audio')
+    assert.equal(checked('Select Lab'), 'mixed')
+    await actClick(button('Select Lab'))
+    assert.equal(selection(), 'External,Tablet,Lab')
+    assert.equal(checked('Select Lab'), 'true')
+    assert.equal(checked('Monitor'), 'true')
+    assert.ok(button('Monitor').disabled && button('Select Audio').disabled)
+    assert.equal(item('Monitor').getAttribute('aria-disabled'), 'true')
+    assert.equal(item('Audio').getAttribute('aria-checked'), 'true')
+    assert.match(document.getElementById(button('Select Audio').getAttribute('aria-describedby')!)!.textContent!, /Included/)
+    await actClick(button('Monitor'))
+    await actRender(() => item('Lab').focus())
+    await actKey(item('Lab'), 'ArrowRight')
+    focused('Audio')
+    await actKey(item('Audio'), ' ')
+    await actKey(item('Audio'), 'Enter')
+    assert.equal(item('Audio').getAttribute('aria-expanded'), 'true')
+    assert.ok(button('Mixer').disabled && checked('Mixer') === 'true')
+    await actKey(item('Audio'), 'ArrowDown')
+    focused('Tablet')
+    assert.equal(selection(), 'External,Tablet,Lab')
+    await actClick(button('Select Lab'))
+    assert.equal(selection(), 'External,Tablet')
+    assert.equal(checked('Select Audio'), 'false')
+    assert.ok(!button('Mixer').disabled && button('Modem').disabled)
+    await actClick(button('Mixer'))
+    assert.equal(selection(), 'External,Tablet,Mixer')
+  })
+})
+
+test('selecting every child stays mixed until the branch itself is chosen, including after new children arrive', async () => {
+  const view = (...names: string[]) => <Inventory selectionMode="nodes" nodes={[group('Lab', names.map(name => device(name)))]} />
+  await withMountedRoot(view('A', 'B'), async ({ host, rerender }) => {
+    const { button, item, selection, checked } = controls(host)
+    await actClick(button('Lab'))
+    await actClick(button('A'))
+    assert.equal(checked('Select Lab'), 'mixed')
+    await actClick(button('B'))
+    assert.equal(selection(), 'A,B')
+    assert.equal(item('Lab').getAttribute('aria-checked'), 'mixed')
+    await rerender(view('A', 'B', 'C'))
+    assert.ok(!button('C').disabled && checked('C') === 'false')
+    await actKey(item('Lab'), ' ')
+    assert.equal(selection(), 'Lab')
+    await rerender(view('A', 'B', 'C', 'D'))
+    assert.ok(button('D').disabled && checked('D') === 'true')
+    assert.equal(selection(), 'Lab')
+  })
+})
+
+test('single node selection supports disclosure, replacement and clearing even on a branch without children', async () => {
+  const nodes = [group('Lab', [device('Monitor')]), group('Empty', [])]
+  await withMountedRoot(<Inventory nodes={nodes} selectionMode="nodes" multiple={false} initial={['Empty']} />, async ({ host }) => {
+    const { item, button, checked, selection, stops } = controls(host)
+    assert.ok(stops()[0] === item('Empty'))
+    assert.equal(item('Empty').getAttribute('aria-selected'), 'true')
+    assert.ok(!item('Empty').hasAttribute('aria-expanded'))
+    await actKey(item('Empty'), 'Enter')
+    assert.equal(selection(), '')
+    await actClick(button('Select Empty'))
+    assert.equal(selection(), 'Empty')
+    await actKey(item('Lab'), 'Enter')
+    assert.equal(selection(), 'Empty')
+    await actClick(button('Monitor'))
+    assert.equal(selection(), 'Monitor')
+    assert.equal(checked('Select Lab'), 'mixed')
+    assert.match(document.getElementById(item('Lab').getAttribute('aria-describedby')!)!.textContent!, /Contains the selected item.*Space/)
+    await actKey(item('Lab'), ' ')
+    assert.equal(selection(), 'Lab')
+    assert.equal(item('Lab').getAttribute('aria-selected'), 'true')
+    assert.equal(item('Monitor').getAttribute('aria-selected'), 'false')
+    assert.ok(button('Monitor').disabled)
+    await actClick(button('Select Lab'))
+    assert.equal(selection(), '')
+    assert.ok(!button('Monitor').disabled)
+  })
+})
+
+test('nodes without values only disclose matches and disabled branches can still be inspected', async () => {
+  const matches = [rack('Lab', [group('Audio', [device('Mixer', 'Unavailable')], 'Locked'), device('Monitor')])]
+  await withMountedRoot(<Inventory selectionMode="nodes" nodes={matches} initial={['External']} filterKey="m" />, async ({ host }) => {
+    const { item, button, selection, names } = controls(host)
+    assert.ok(!item('Lab').querySelector('[role="checkbox"]') && !item('Lab').hasAttribute('aria-checked'))
+    await actKey(item('Lab'), ' ')
+    assert.deepEqual(names(), ['Lab'])
+    await actKey(item('Lab'), 'Enter')
+    assert.ok(button('Select Audio').disabled && !button('Audio').disabled)
+    assert.equal(document.getElementById(item('Audio').getAttribute('aria-describedby')!)?.textContent, 'Locked')
+    await actKey(item('Audio'), ' ')
+    await actClick(button('Audio'))
+    assert.deepEqual(names(), ['Lab', 'Audio', 'Monitor'])
+    await actClick(button('Audio'))
+    assert.equal(document.getElementById(button('Mixer').getAttribute('aria-describedby')!)?.textContent, 'Unavailable')
+    await actClick(button('Mixer'))
+    assert.equal(selection(), 'External')
+    await actClick(button('Monitor'))
+    assert.equal(selection(), 'External,Monitor')
+  })
+})
+
+test('omitting filtered branch values preserves the selection and restores its coverage when browsing', async () => {
+  const browse = <Inventory selectionMode="nodes" nodes={[group('Lab', [device('Monitor')]), device('Mouse')]} />
+  const matches = [rack('Lab', [device('Monitor', 'Already included')]), device('Mouse')]
+  await withMountedRoot(browse, async ({ host, rerender }) => {
+    const { item, button, selection, checked } = controls(host)
+    await actClick(button('Select Lab'))
+    await rerender(<Inventory selectionMode="nodes" nodes={matches} filterKey="mo" />)
+    assert.ok(!item('Lab').querySelector('[role="checkbox"]'))
+    assert.ok(button('Monitor').disabled)
+    await actClick(button('Mouse'))
+    assert.equal(selection(), 'Lab,Mouse')
+    await rerender(browse)
+    assert.equal(item('Lab').getAttribute('aria-expanded'), 'false')
+    await actClick(button('Lab'))
+    assert.ok(button('Monitor').disabled && checked('Monitor') === 'true')
+    await actClick(button('Select Lab'))
+    assert.equal(selection(), 'Mouse')
+    assert.ok(!button('Monitor').disabled)
+  })
+})
+
+test('default leaf batches ignore branch values', async () => {
+  const nodes = [group('Lab', [device('Monitor'), retired])]
+  await withMountedRoot(<Inventory nodes={nodes} initial={['Lab']} />, async ({ host }) => {
+    const { checked, selection, button } = controls(host)
+    assert.equal(checked('Select Lab'), 'false')
+    await actClick(button('Select Lab'))
+    assert.equal(selection(), 'Lab,Monitor')
+  })
+})
+
+test('an empty branch with a zero value supports multi-selection', async () => {
+  const changes: number[][] = []
+  await withMountedRoot(<TreeSelect aria-label="Groups" selectionMode="nodes" multiple nodes={[
+    { id: 'empty', label: 'Empty', value: 0, children: [] },
+  ]} value={[]} getId={String} onChange={value => changes.push(value)} />, async ({ host }) => {
+    await actClick(controls(host).button('Select Empty'))
+    assert.deepEqual(changes, [[0]])
   })
 })
