@@ -67,7 +67,7 @@ import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
 import { conversationRootFilter, type ConversationDirectory } from '../overview/conversation-groups.js'
 import { sidebarOverviewTarget, type SidebarScope } from '../overview/sidebar-conversation-groups.js'
-import { useSidebarTracking } from '../overview/use-sidebar-tracking.js'
+import { useConversationTracking } from '../overview/use-conversation-tracking.js'
 import { useSidebarPosition } from './use-sidebar-navigation.js'
 import { NewTopicButton } from './NewTopicButton.js'
 import { formatModShortcut } from './shortcuts-model.js'
@@ -700,7 +700,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const [search, setSearch] = usePersistedState('sidebar-filter', '', { scopeKey, tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
   const [searchOpen, setSearchOpen] = useState(false)
-  const tracking = useSidebarTracking()
+  const tracking = useConversationTracking()
   const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>('sidebar-expanded-trees', EMPTY_EXPANDED_IDS, { tier: 'session', scopeKey, parse: parsePositiveIntArray })
   const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
 

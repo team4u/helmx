@@ -15,6 +15,7 @@ import {
 import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
+import { useConversationTracking } from './use-conversation-tracking.js'
 import { useOverviewBatch } from './use-overview-batch.js'
 import { useArchivedOverview } from './use-archived-overview.js'
 import { useConversationGrouping, type ScopeIssue } from './use-conversation-grouping.js'
@@ -500,6 +501,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 
   const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
   const groupingDay = useGroupingDay(groupBy === 'date')
+  const tracking = useConversationTracking()
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
   const sections = useMemo(() => {
     const list: OverviewSection[] = []
@@ -507,12 +509,12 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       if (isArchivedView || humanVisibleCards.length) list.push({ key: 'flat', items: humanVisibleCards, rows: isArchivedView ? archivePage.matching : humanVisibleCards })
     } else if (isArchivedView) {
       const loaded = new Map(humanVisibleCards.map(card => [card.root.id, card]))
-      for (const group of groupOverviewCards(archivePage.matching, groupBy, t, groupingDirectory, groupingDay)) {
+      for (const group of groupOverviewCards(archivePage.matching, groupBy, t, { directory: groupingDirectory, nowMs: groupingDay })) {
         const items = group.cards.map(({ root }) => loaded.get(root.id)).filter(card => card !== undefined)
         list.push({ key: group.key, group, items, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
       }
     } else {
-      for (const group of groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory, groupingDay)) {
+      for (const group of groupOverviewCards(humanVisibleCards, groupBy, t, { directory: groupingDirectory, nowMs: groupingDay, tracking })) {
         list.push({ key: group.key, group, items: group.cards, rows: group.cards, collapsed: activeCollapsedKeys.has(group.key) })
       }
     }
@@ -521,7 +523,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       list.push({ key, items: partitionAutomatedCards, rows: partitionAutomatedCards, collapsed: activeCollapsedKeys.has(key) })
     }
     return list
-  }, [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, partitionAutomatedCards, activeCollapsedKeys])
+  }, [showSectionHeaders, isArchivedView, humanVisibleCards, archivePage.matching, groupBy, t, groupingDirectory, groupingDay, tracking, partitionAutomatedCards, activeCollapsedKeys])
   const renderedCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items), [sections])
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
@@ -657,7 +659,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
       <IconButton
         size="xs" className="overview-group-batch-check" disabled={batch.busy}
         icon={<HelmxIcon name={allSelected ? 'check-square' : 'square'} size={12} />}
-        aria-label={t(allSelected ? 'shell.sidebar.deselectGroup' : 'shell.sidebar.selectGroup', { label })}
+        aria-label={t(allSelected ? 'shell.overview.deselectGroup' : 'shell.overview.selectGroup', { label })}
         aria-pressed={allSelected} onClick={() => batch.setRangeSelected(groupIds, !allSelected)}
       />
     )
@@ -889,7 +891,7 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
             <>
               {batch.pinTargets.length > 0 && (
                 <Button size="sm" icon={batch.pin ? 'pin' : 'pin-off'} disabled={batch.busy} pending={batch.patching === 'pin'} onClick={() => void batch.patch('pin')}>
-                  {t(batch.pin ? 'shell.sidebar.batchPin' : 'shell.sidebar.batchUnpin', { count: batch.pinTargets.length })}
+                  {t(batch.pin ? 'shell.overview.batchPin' : 'shell.overview.batchUnpin', { count: batch.pinTargets.length })}
                 </Button>
               )}
               {batch.unread.length > 0 && (

@@ -3,7 +3,7 @@ import { useEffect, useMemo } from 'react'
 import { useAuthenticated, useGroupedUi, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 
-export function useSidebarTracking(): ReadonlyMap<number, ConversationTracking> {
+export function useConversationTracking(): ReadonlyMap<number, ConversationTracking> {
   const { pluginSlots } = useGroupedUi()
   const plugins = usePlugins()
   const authenticated = useAuthenticated()

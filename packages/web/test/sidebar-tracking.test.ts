@@ -4,14 +4,14 @@ import { act, createElement } from 'react'
 import { test } from 'vitest'
 import { OVERVIEW_CARD_META_SLOT, type HelmxEventFrame } from '@helmx/protocol/browser'
 import { applyEventFrame, applySnapshot } from '../src/lib/live-state.js'
-import { useSidebarTracking } from '../src/overview/use-sidebar-tracking.js'
+import { useConversationTracking } from '../src/overview/use-conversation-tracking.js'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 
 ensureHappyDom()
 
-test('sidebar consumes declared tracking docs once per provider and drops disabled providers', async t => {
+test('conversation groups consume declared tracking docs once per provider and drops disabled providers', async t => {
   const plugin = makePlugin({ id: 'ext:tasks' })
   const other = makePlugin({ id: 'ext:issues' })
   const slot = (pluginId: string, id: string) => ({ pluginId, surface: 'plugin.slot', spec: {
@@ -28,8 +28,8 @@ test('sidebar consumes declared tracking docs once per provider and drops disabl
     pluginDocs: [{ pluginId: other.id, name: 'index', value: { byConversation: { 1: 'resolved', 2: 'open' } } }],
   }))
   const { mountStoreRoot } = await import('./helpers/host-store.js')
-  let tracking: ReturnType<typeof useSidebarTracking> = new Map()
-  function Probe() { tracking = useSidebarTracking(); return null }
+  let tracking: ReturnType<typeof useConversationTracking> = new Map()
+  function Probe() { tracking = useConversationTracking(); return null }
   const mounted = await mountStoreRoot(store, createElement(Probe))
   t.onTestFinished(mounted.unmount)
   const apply = (event: HelmxEventFrame['event']) => act(() => store.updateLive(prev => applyEventFrame(prev, { seq: prev.seq + 1, event })))

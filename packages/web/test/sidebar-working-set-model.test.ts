@@ -83,6 +83,8 @@ test('quiet caps retain opened roots and nested children, while search and all a
   assert.deepEqual(groups.at(-2)?.cards.map(c => c.root.id), [36, 35, 34, 33, 32, 31, 30, 29, 25])
   assert.deepEqual(groups.at(-1)?.cards.map(c => c.root.id), [12, 11, 10, 9, 8, 1])
   assert.deepEqual(list('会话').groups.map(g => g.cards.length), Array(7).fill(12))
+  const overview = groupOverviewCards(cards, 'status', zhT, { tracking })
+  assert.deepEqual(overview.slice(-3).map(g => [g.label, g.cards.length]), [['跟进中', 12], ['空闲', 24], ['已解决', 12]])
   assert.deepEqual(list('#26').groups.flatMap(g => g.cards.map(c => c.root.id)), [26])
 })
 
@@ -118,7 +120,7 @@ test('project and date grouping: path normalization, basename disambiguation, an
 
   const labels = groupOverviewCards(cards, 'project', enT).map(g => g.label)
   assert.deepEqual(labels.sort(), ['work/app', 'personal/app', 'No directory', '/', 'C:', 'play/app', 'pinned'].sort())
-  const dates = (time: number) => groupOverviewCards(cards, 'date', enT, undefined, time)
+  const dates = (time: number) => groupOverviewCards(cards, 'date', enT, { nowMs: time })
     .map(g => [g.label, g.cards.map(c => c.root.id).sort()])
   assert.deepEqual(dates(now), [['Today', [1]], ['Yesterday', [2]], ['Earlier', [3, 4, 5, 6, 7]]])
   assert.deepEqual(dates(now + 86_400_000), [['Yesterday', [1]], ['Earlier', [2, 3, 4, 5, 6, 7]]])

@@ -44,9 +44,9 @@ export function useOverviewBatch(roots: readonly ConversationSummary[], archived
       const result = await (action === 'read' ? markConversationsRead(unread) : setConversationsPinned(pinTargets, pin))
       if (!result.attempted) return
       pushNotice(action === 'read' ? markReadBatchNotice(result, t) : batchResultNotice(t, result, {
-        success: t(pin ? 'shell.sidebar.batchPinCompleted' : 'shell.sidebar.batchUnpinCompleted', { count: result.fulfilled }),
-        partial: t('shell.sidebar.batchPinPartial'),
-        failure: t('shell.sidebar.batchPinFailed'),
+        success: t(pin ? 'shell.overview.batchPinCompleted' : 'shell.overview.batchUnpinCompleted', { count: result.fulfilled }),
+        partial: t('shell.overview.batchPinPartial'),
+        failure: t('shell.overview.batchPinFailed'),
       }))
       if (!result.rejected) batch.exitBatchMode()
     } finally { setPatching(undefined) }
