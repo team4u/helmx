@@ -61,7 +61,10 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
     throw new HelmxError('validation_error', '请提供非空搜索词，搜索和读取单篇笔记不能同时进行', 400)
   }
   if (resource.kind === 'noteScope') {
-    content = await notesScopeReader(ctx).read(resource, { query, path, signal: caller.signal })
+    const result = await notesScopeReader(ctx).read(resource, { query, path, signal: caller.signal })
+    content = result.content
+    sourceTruncated = result.truncated
+    readMoreHint = result.readMoreHint
   } else if (query !== undefined || path !== undefined) {
     throw new HelmxError('validation_error', '只有笔记库和笔记目录支持 query 或 path', 400)
   } else if (resource.kind === 'workspace') {

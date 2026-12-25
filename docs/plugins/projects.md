@@ -55,6 +55,8 @@
 
 `noteScope` 资料记录 `id`、`name`、`vault`、`nodeId`、`vaultPath` 和 `folder`。用 `helmx notes vaults --json` 查询库的 `id`、`nodeId` 和 `path`，分别填入 `vault`、`nodeId` 和 `vaultPath`。`folder` 为库内相对路径，空字符串表示整库。`read_resource` 默认列出最新目录和笔记，传 `query` 在该范围内检索，传 `path` 读取一篇笔记。路径从库根算起，`query` 和 `path` 互斥。
 
+范围检索最多返回 100 条命中，扫描遵循 Notes 的 2,000 项上限。`nextOffset` 表示当前结果还有下一页。如果没有 `nextOffset` 且 `truncated` 为真，请按 `readMoreHint` 缩小目录或搜索范围。笔记库离线、撤销挂载或切换来源时，读取会返回错误。校验期间暂时无法保存，可以移除失效的选择，保留其他库的勾选。
+
 ## 可选的主会话与委托
 
 在会话详情或顶栏「更多会话操作」中可以指定、更换或取消主会话。主会话和其他项目会话都是独立顶层会话，删除主会话不删除其他成员。换主后可以先查看项目活动、委托记录和历史原文，再决定接手哪些工作。
