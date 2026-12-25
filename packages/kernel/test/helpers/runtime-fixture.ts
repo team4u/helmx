@@ -8,6 +8,7 @@ import { HelmxError } from '@helmx/protocol'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { createPlatform } from '@helmx/platform'
+import { seedCoreSkills } from '../../src/testing/core-skills.js'
 import { KernelRuntime, type KernelRuntimeOptions } from '../../src/runtime/index.js'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor, type CleanupRegistrar } from '../helpers.js'
 
@@ -80,6 +81,7 @@ export async function openTestRuntime(
   const dir = explicitDir ?? (await makeTempDir(prefix ?? 'helmx-rt-'))
   let runtime: TestRuntime
   try {
+    if (ownedDir && !runtimeOpts.platform) seedCoreSkills(dir)
     runtime = await openRuntime(dir, runtimeOpts)
   } catch (err) {
     if (ownedDir) await cleanupDir(dir).catch(() => {})
@@ -113,6 +115,7 @@ export async function withTempRuntime<T>(
   const dir = await makeTempDir(prefix ?? 'helmx-rt-')
   let runtime: TestRuntime | undefined
   try {
+    if (!runtimeOpts.platform) seedCoreSkills(dir)
     runtime = await openRuntime(dir, runtimeOpts)
     return await fn({ runtime, dir, faux: runtime.__faux, fabric: runtime.__fabric })
   } finally {

@@ -42,6 +42,7 @@ import {
   type FauxProviderHandle,
   type RegisterFauxProviderOptions,
   hostBackendStub,
+  seedCoreSkills,
 } from '@helmx/kernel/testing'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -371,6 +372,7 @@ export async function openMinimalRuntime(
   }
   const close = () => closing ??= dispose()
   try {
+    if (ownedTempDir) seedCoreSkills(dataDir)
     runtime = await KernelRuntime.open({
       execution: options.execution ?? ((ports) => withLocalSkillHome(createEnvFabric(ports), dataDir)),
       platform: createPlatform,

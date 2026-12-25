@@ -87,7 +87,7 @@ test('真实组合：关闭时停止插件服务并结束 SSE；SecretStash 直�
   await credentials.setPluginSecret(pluginId, 'webhook:demo', dynamicSecret)
   await credentials.setPluginSecret(pluginId, 'apiKey', configSecret)
   for (let i = 0; i < 2; i += 1) {
-    const { app } = await createHubTestApp({ dataDir, cwd: dataDir })
+    const { app } = await createHubTestApp({ builtinFactories: [], dataDir, cwd: dataDir })
     try {
       await app.kernel.plugins.register({ id: pluginId, definePlugin(ctx) { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { apiKey: { type: 'string', 'x-helmx': { secret: true } }, retries: { type: 'number', default: 3 } } }) } }, { enabled: false })
       const cred = app.kernel.processTokens.createProcessToken()

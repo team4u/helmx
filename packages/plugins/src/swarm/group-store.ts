@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS, COORDINATOR_BATCH_WINDOW_MS, COORDINATOR_ESCALATION_KINDS, MAX_INDEX_CLOSED_GROUPS,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_BATCH_WINDOW_MS, COORDINATOR_ESCALATION_KINDS,
   assertBoardPost, assertCollabGroupRecord, assertGroupId, groupClosedError, groupNotFoundError,
   findActiveMember, hasPendingDeliverableWakeup, isLifecycleTeardownError, isStateSeqConflictError, isStatusActiveRun,
   memberRuntimeKeyOf, normalizeThinkingLevel, swarmError,
@@ -382,7 +382,8 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
 
   const projections = createBoardProjections({
     getCoordinator, isStopping: () => stopping,
-    getAllGroups: () => [...groupsById.values(), ...Array.from(groupCatalog().recentClosedIds(MAX_INDEX_CLOSED_GROUPS), (id) => groupCatalog().getClosedProjection(id)!)],
+    getActiveGroups: () => groupsById.values(),
+    getRecentClosedGroups: (limit) => groupCatalog().recentClosedProjections(limit),
     getPosts: (id) => { const g = groupsById.get(id); return g && projectPosts(g) },
     getArchivedMembers: (g) => groupCatalog().page(g), resolveMemberLive,
   })
@@ -426,6 +427,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   }
 
   const projectPosts = (group: CollabGroupRecord): BoardPost[] => {
+    if (group.headSeq === 0) return []
     const posts = new Map<number, BoardPost>()
     const keep = (post: BoardPost | undefined) => { if (post) posts.set(post.seq, post) }
     const first = (query: Parameters<ScanPosts>[1], match: (post: BoardPost) => boolean = () => true) => {

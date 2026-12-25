@@ -6,8 +6,7 @@ import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { TurnSettledPayload } from '@helmx/protocol'
 import { deferred, fauxToolMsg, openMinimalRuntime, useTempDir, waitFor, type Deferred } from './helpers/plugin-test-env.js'
-import { openHelmxApp } from './helpers/hub-app-harness.js'
-import { makeWorkflowServiceEnv } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceEnv, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 
 const SLOW_SCRIPT = 'export const meta = { name: "slow-link", description: "t" }\nreturn await agent("s1", { prompt: "慢任务" })'
 const FAST_SCRIPT = 'export const meta = { name: "fast-link", description: "t" }\nreturn 7'
@@ -19,7 +18,7 @@ const listRunsOf = (kernel: { plugins: { invokeAction: (p: string, a: string, i:
 
 test('parentToolCallId 经受信 context 注入 run（运行期精准命中、双并行不串扰、重启保留）且 HTTP/CLI 不允许伪造', async (t) => {
   const dir = useTempDir(t, 'helmx-wf-calllink-')
-  const h1 = await openHelmxApp({ t, dataDir: dir })
+  const h1 = await openWorkflowRuntime({ t, autoStart: true, dataDir: dir })
 
   // 1) schema 拒绝外部注入 parentToolCallId
   const manifest = h1.kernel.plugins.listActions().find((m) => m.pluginId === 'builtin:workflow' && m.id === 'run')!
@@ -52,7 +51,7 @@ test('parentToolCallId 经受信 context 注入 run（运行期精准命中、�
   await h1.close()
 
   // 3) 重启保留
-  const h2 = await openHelmxApp({ t, dataDir: dir })
+  const h2 = await openWorkflowRuntime({ t, autoStart: true, dataDir: dir })
   const reopened = await listRunsOf(h2.kernel)
   assert.equal(reopened.find((r) => r.name === 'fast-link')?.parentToolCallId, 'call-fast-1')
   const slow = reopened.find((r) => r.name === 'slow-link')

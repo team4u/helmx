@@ -30,7 +30,7 @@ import { createHubHandler, startHub } from '@helmx/hub-http'
 import { createEnvFabric, sha256hex } from '@helmx/envfabric'
 import { withLocalSkillHome } from '@helmx/envfabric/testing'
 import { HelmxError, type HubActivityCounts, type PluginManagementPort } from '@helmx/protocol'
-import { createHelmx, type HelmxOptions } from '../../src/app.js'
+import { assembleHub, createHelmx, type HelmxOptions } from '../../src/app.js'
 
 export function emptyCounts(): HubActivityCounts {
   return { activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 }
@@ -87,6 +87,7 @@ export function makeFauxModels(options?: FauxProviderOptions): {
 export type HubTestApp = Awaited<ReturnType<typeof createHelmx>>
 
 export interface CreateHubTestAppOptions extends HelmxOptions {
+  builtinFactories?: Parameters<typeof assembleHub>[1]
   fauxOptions?: FauxProviderOptions
   /** 默认关闭后台 `builtin:title` 首轮自动命名，避免抢占共享 `faux` 响应队列；需要测自动命名时传 `true` 或直调 `createHelmx`。 */
   enableAutoTitle?: boolean
@@ -100,6 +101,7 @@ export async function createHubTestApp(options: CreateHubTestAppOptions = {}): P
   models?: ModelsRegistry
 }> {
   const {
+    builtinFactories,
     fauxOptions,
     models: providedModels,
     providers: providedProviders,
@@ -109,7 +111,7 @@ export async function createHubTestApp(options: CreateHubTestAppOptions = {}): P
     ...rest
   } = options
   const faux = makeFauxProvider(fauxOptions)
-  const app = await createHelmx({
+  const hubOptions: HelmxOptions = {
     buildProvider: buildProvider ?? createPluginBuildProvider(),
     model: model ?? 'faux/faux-1',
     ...(providedModels !== undefined
@@ -117,7 +119,8 @@ export async function createHubTestApp(options: CreateHubTestAppOptions = {}): P
       : { providers: providedProviders ?? [faux.provider] }),
     ...(providedModels !== undefined && providedProviders !== undefined ? { providers: providedProviders } : {}),
     ...rest,
-  })
+  }
+  const app = await (builtinFactories ? assembleHub(hubOptions, builtinFactories) : createHelmx(hubOptions))
   if (!enableAutoTitle && app.kernel.plugins.get('builtin:title')?.enabled) {
     await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
   }

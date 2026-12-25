@@ -6,8 +6,8 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService } from '../src/workflow/runs/index.js'
-import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { assertRejectsCode, openMinimalRuntime, waitFor } from './helpers/plugin-test-env.js'
+import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 const isProcessAlive = (pid: number): boolean => {
@@ -53,7 +53,7 @@ describe('workflow real-SDK integration (faux provider)', () => {
   })
 
   it('real env.exec child processes are cancelled on early return and script failure', async (t) => {
-    const { dataDir, kernel } = await openHelmxApp({ t, prefix: 'wf-exec-cleanup-' })
+    const { dataDir, kernel } = await openWorkflowRuntime({ t, autoStart: true, prefix: 'wf-exec-cleanup-' })
     const convId = kernel.conversations.listConversations()[0]!.id
     const sentinels: Array<{ sentinel: string; pid: number }> = []
     for (const [index, ending] of ['return "early"', 'throw new Error("early failure")'].entries()) {

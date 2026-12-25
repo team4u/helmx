@@ -17,8 +17,7 @@ import {
   assertRejectsCode, cleanupDir, deferred,
   MemoryDocStore, MemoryKvStore, MemorySessionDocStore, useTempDir,
 } from './helpers/plugin-test-env.js'
-import { openHelmxApp } from './helpers/hub-app-harness.js'
-import { makeWorkflowServiceHost, runDetailPath, WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, runDetailPath, WorkflowPluginBackendStub, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { nodeInvocation, repoRoot } from './helpers/plugin-seeder.js'
 import { runCli, workflowCliInvocation } from './helpers/workflow-recovery-harness.js'
 
@@ -197,7 +196,7 @@ describe('workflow listRuns failure visibility over HTTP', () => {
 
 test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错误码', async (t) => {
   const dataDir = useTempDir(t, 'helmx-wf-cli-int-')
-  const h1 = await openHelmxApp({ t, dataDir })
+  const h1 = await openWorkflowRuntime({ t, autoStart: true, dataDir })
   const conversationId = h1.kernel.conversations.listConversations()[0]!.id
   await h1.kernel.plugins.invokeAction('builtin:workflow', 'run', { script: `${META('cli-int-1')}return 1`, wait: true }, { conversationId })
   await h1.kernel.plugins.invokeAction('builtin:workflow', 'run', { script: `${META('cli-int-2')}return 2`, wait: true }, { conversationId })
@@ -217,7 +216,7 @@ test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错�
   assert.ok(detailFile !== '')
   writeFileSync(detailFile, '{corrupt', 'utf8')
 
-  const h2 = await openHelmxApp({ t, dataDir })
+  const h2 = await openWorkflowRuntime({ t, autoStart: true, dataDir })
   const hub = await startHub({ kernel: h2.kernel as never, port: 0 })
   const procToken = h2.kernel.processTokens.createProcessToken()
   t.onTestFinished(async () => { procToken.dispose(); await hub.close().catch(() => {}) })

@@ -156,7 +156,8 @@ describe('runShell and runGate real process behavior', () => {
     const gFail = await runGate(deps, `head -c 1500000 /dev/zero | tr '\\0' 'B'; echo; echo gate-fail-marker >&2; exit 3`)
     assert.equal(gFail.ok, false); assert.equal(gFail.exitCode, 3); assert.ok(gFail.output.includes('gate-fail-marker') && !gFail.output.includes('output_limit_exceeded') && gFail.output.length < 70_000)
 
-    const gSec = await runGate(deps, `head -c 1000 /dev/zero | tr '\\0' 'A'; i=0; while [ $i -lt 8000 ]; do printf '%s' '${s3}'; i=$((i + 1)); done | dd bs=1 2>/dev/null; echo; echo gate-end-marker`)
+    // Keep 8,000 secrets across the tail boundary, with unaligned blocks and a byte-wise final secret.
+    const gSec = await runGate(deps, `head -c 1000 /dev/zero | tr '\\0' 'A'; python3 -c "print('${s3}' * 7999, end='')" | dd bs=4093 2>/dev/null; printf '%s' '${s3}' | dd bs=1 2>/dev/null; echo; echo gate-end-marker`)
     assert.equal(gSec.ok, true); assert.ok(gSec.output.includes('\n\n[Output truncated (bytes):'))
     const body = gSec.output.slice(0, gSec.output.indexOf('\n\n[Output truncated'))
     assert.equal(body.replaceAll('[REDACTED]', '').replace(/[A-Z[\]]+/g, '').trim(), 'gate-end-marker')

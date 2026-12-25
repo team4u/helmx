@@ -5,7 +5,7 @@
  * 3) 动态 nodeId/forkFrom/restrictToCwd、skills 白名单、有界索引懒加载与工具 presentationMeta 信封。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +27,7 @@ import {
 } from './helpers/swarm-integration-env.js'
 import {
   COORDINATOR_TAG, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES, WORKER_TAG,
-  type BoardPost, type BoardViewDoc, type SwarmIndexDoc,
+  type BoardPost, type BoardViewDoc, type CollabGroupRecord, type SwarmIndexDoc,
 } from '../src/swarm.js'
 import { swarmToolPresentationMetaSchema } from '../src/swarm/action-schemas.js'
 
@@ -599,16 +599,24 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await waitSwarmIdle(kernel, evictedWorker.workerConversationId, evictedCoord.id)
       await env.closeGroup({ groupId: evictedGroup.groupId }, evictedCoord.id)
 
-      for (let i = 0; i < 51; i += 1) {
-        const c = await env.createCoord(`Hist ${i}`)
-        const g = await env.createGroup(c.id, `Hist Group ${i}`)
-        await env.closeGroup({ groupId: g.groupId }, c.id)
-      }
-
+      // Only the newer history is filler. Reload from the same on-disk records used in recovery.
       await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
+      const historyCoord = await env.createCoord('Historical coordinator')
+      const now = Date.now() + 1
+      for (let i = 0; i < 51; i += 1) {
+        const record: CollabGroupRecord = {
+          id: `history-${i}`, title: `Hist Group ${i}`, coordinatorConversationId: historyCoord.id,
+          status: 'closed', headSeq: 0, members: [], coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0,
+          createdAt: now + i, updatedAt: now + i, closedAt: now + i,
+        }
+        const dir = join(env.dataDir, 'plugins', encodeURIComponent(SWARM_PLUGIN_ID), 'groups', record.id)
+        mkdirSync(dir)
+        writeFileSync(join(dir, 'meta.json'), JSON.stringify(record))
+      }
       await kernel.plugins.enable(SWARM_PLUGIN_ID)
       const idxAfterReload = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc
       assert.ok(idxAfterReload.groups.length <= 50, `closed groups must be bounded to <= 50 (got ${idxAfterReload.groups.length})`)
+      assert.deepEqual(idxAfterReload.groups.map((g) => g.id), Array.from({ length: 50 }, (_, i) => `history-${50 - i}`))
       assert.equal(idxAfterReload.groups.some((g) => g.id === evictedGroup.groupId), false)
 
       const byArchivedCoord = await env.invoke<BoardViewDoc>('board_status', {}, evictedCoord.id)

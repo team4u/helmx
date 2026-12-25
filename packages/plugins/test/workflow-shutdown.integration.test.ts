@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { createTempDir, openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { readPersistedDetail, readPersistedHeader } from './helpers/workflow-recovery-harness.js'
 
 test.for([
@@ -11,7 +11,7 @@ test.for([
   { label: 'autoRecoverOnRestart=false 回退：落盘 aborted + phase=settled', autoRecover: false, expectedStatus: 'aborted', expectedPhase: 'settled' },
 ])('真实 SQLite（$label）与最终投影', async ({ autoRecover, expectedStatus, expectedPhase }, t) => {
   const dataDir = createTempDir(t, 'helmx-workflow-shutdown-')
-  const h1 = await openHelmxApp({ t, dataDir })
+  const h1 = await openWorkflowRuntime({ t, autoStart: true, dataDir })
   if (!autoRecover) await h1.kernel.plugins.setConfig('builtin:workflow', { autoRecoverOnRestart: false })
   const { run } = (await h1.kernel.plugins.invokeAction('builtin:workflow', 'run', {
     conversationId: 1,
@@ -40,7 +40,7 @@ test.for([
     await db.close()
   }
 
-  const h2 = await openHelmxApp({ t, dataDir })
+  const h2 = await openWorkflowRuntime({ t, autoStart: true, dataDir })
   const proj = h2.kernel.plugins.getPublicSessionDoc('builtin:workflow', 'runs', 1).value as { runs: Array<{ id: string; status: string }> }
   assert.equal(proj.runs.find((item) => item.id === run.id)?.status, expectedStatus)
   const badgeEntry = (h2.kernel.plugins.getPublicDoc('builtin:workflow', 'run-badges').value as { byConversation: Record<string, Record<string, unknown>> }).byConversation['1']

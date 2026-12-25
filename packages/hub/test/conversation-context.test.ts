@@ -41,7 +41,7 @@ async function registerFakeNode(hubUrl: string, nodeId: string, token: string, p
 }
 
 beforeAll(async () => {
-  env = await openHubHttpEnv({ prefix: 'helmx-conv-ctx-', swallowCloseError: true, hubPlatform: () => 'linux' })
+  env = await openHubHttpEnv({ builtinFactories: [], prefix: 'helmx-conv-ctx-', swallowCloseError: true, hubPlatform: () => 'linux' })
   for (const [id, plat] of [['win-build', 'win32'], ['silent-node', '']] as const) {
     const { token } = await env.kernel.nodes.issueNodeToken(id)
     nodeClosers.push(await registerFakeNode(env.hubUrl, id, token, plat))
