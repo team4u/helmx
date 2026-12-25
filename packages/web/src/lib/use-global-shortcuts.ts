@@ -20,6 +20,7 @@ import {
   resolveAdjacentConversationId, resolveShortcutKeyLower,
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
+import { resolveCommandFocus } from './command-focus.js'
 import { commandActionPluginId } from './commands-model.js'
 import { hasVisibleOverlayElement, isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
@@ -253,16 +254,18 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           : hasNonProfilePickerDialogOpen()
         if (blocked) return
         if (claimScreenShortcut('toggle-profile-picker')) { consume(); return }
-        if (overlayRightOpen || (activeTarget.kind !== 'agent' && hasDialogOpen())) return
+        const focus = resolveCommandFocus(store)
+        const { frame } = focus
+        if (overlayRightOpen ? frame.kind === 'screen' : frame.kind !== 'agent' && hasDialogOpen()) return
         consume()
         const profiles = store.getProfilesSlice().profiles
         const plugins = store.getPlugins()
-        const standbyProfile = activeTarget.kind === 'agent' ? profiles.find((profile) => profile.id === activeTarget.profileId) : undefined
+        const standbyProfile = frame.kind === 'agent' ? profiles.find(profile => profile.id === frame.profileId) : undefined
         if (standbyProfile && isHumanSelectableProfile(standbyProfile, collectEnabledPluginIds(plugins))) {
-          dispatch({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer' })
+          dispatch({ panel: focus.panel, action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer' })
           return
         }
-        void startNewTopic(store, { panel })
+        void startNewTopic(store, { source: focus.target, panel: focus.panel })
         return
       }
 

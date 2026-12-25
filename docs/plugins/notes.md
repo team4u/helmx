@@ -21,12 +21,12 @@ Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔�
 
 ```tsx
 <PluginSlot name="builtin:notes/picker" mode="single" fallback={<span>笔记选择器不可用</span>}
-  slotProps={{ value: choices, onChange: setChoices, multiple: true, disabledIds }} />
+  slotProps={{ value: choices, onChange: setChoices, multiple: true, disabledIds, onValidityChange: setValid }} />
 ```
 
-`mode="single"` 表示只挂载一个选择器。`multiple` 控制笔记多选，默认单选。`value` 保存选中项，`onChange` 返回包含整篇笔记引用 `reference` 和所在节点 `nodeId` 的数组。`disabledIds` 可传入不可选的引用 ID，用 `disabledReason` 说明原因。保存、命名和数量限制由调用方负责。
+`mode="single"` 表示只挂载一个选择器。`multiple` 控制笔记多选，默认单选。`value` 保存选中项，`onChange` 返回包含整篇笔记引用 `reference` 和所在节点 `nodeId` 的数组。`disabledIds` 可传入不可选的引用 ID，用 `disabledReason` 说明原因。通过 `onValidityChange` 同步选择是否可用。刷新中、选择失效或选择器卸载时，该回调返回 `false`。保存时还需检查数量与命名。
 
-展开笔记库和目录勾选笔记。多选时目录支持全选与半选。搜索会保留已有选择，目录勾选只作用于当前匹配项。搜索结果最多展示前 100 条，有更多结果时会提示缩小范围。离线库和不可用目录不能勾选。
+展开笔记库和目录勾选笔记。多选时目录支持全选与半选。搜索会保留已有选择，目录勾选只作用于当前匹配项。搜索结果最多展示前 100 条，有更多结果时会提示缩小范围。离线库和不可用目录不能勾选。笔记库被移除、改换目录或离线时，可点「移除不可用项」保留其他库的选择。节点重新上线后会自动重新检查。
 
 ## 快速上手
 

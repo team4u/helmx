@@ -788,6 +788,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
+  test('Mod+Shift+O on a narrow deep link follows the visible conversation even before focus moves', async () => {
+    cleanups.push(mockMatchMedia(query => query.includes('max-width'), { innerWidth: 375 }).restore)
+    const store = topicStore()
+    store.actions.openTarget(convT(1), { split: true })
+    store.actions.setFocusedPanel('primary')
+    await withMountedRoot(<><Shortcuts store={store} /><div role="dialog" className="right-stage-overlay-dialog" /></>, () => {
+      assert.ok(dispatchWindowKey({ ...modInit('o'), shiftKey: true }).defaultPrevented)
+      assert.deepEqual(store.getRightTarget(), alphaTopic)
+      assert.deepEqual(store.getPrimaryTarget(), convT(2))
+    })
+  })
+
   test('Mod+Shift+O on a tiled workbench uses its bound conversation and opens a primary tab', async () => {
     const store = topicStore()
     store.actions.createSplitGroup([workbench, convT(2)])

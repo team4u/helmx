@@ -12,6 +12,7 @@ import { createComposerCommandRegistry, type ComposerCommandInvokeMeta, type Com
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
+import { resolveVisiblePanel } from '../../lib/panel-focus.js'
 import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
 import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
 import { errorText } from '../../lib/error-text.js'
@@ -366,7 +367,7 @@ export function useStandbySend(input: {
         if (!active || generation.current !== started || !isSameResolvedTarget(origin.primaryTarget, nav.primaryTarget)) return null
         if (!isElementVisibleInDocument(paneRef?.current ?? null, { checkInert: true, checkVisibilityStyle: true })) return null
         if (focusedPaneShortcutScope(store)?.id !== paneId) return null
-        const rightFocused = nav.rightOpen && (nav.focusedPanel === 'split' || nav.rightMaximized || !isInlineRightStageViewport())
+        const rightFocused = resolveVisiblePanel(nav) === 'split'
         if (isSplit) return rightFocused && isSameResolvedTarget(origin.rightTarget, nav.rightTarget) ? 'split' : null
         return rightFocused ? null : 'primary'
       }
