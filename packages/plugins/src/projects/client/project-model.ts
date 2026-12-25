@@ -1,4 +1,4 @@
-import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
+import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams, useWorkbenchNavigation } from '@helmx/plugin-client'
 import type { HostNodesSlice } from '@helmx/plugin-client'
 import type { Project, ProjectResource } from '../contracts.ts'
 
@@ -35,6 +35,16 @@ export function useProjectEnvironmentCheck() {
 export function useProjectLink() {
   const ctx = usePluginContext()
   return useScreenParams()?.isSplit ? ctx.openSplitScreen : ctx.openScreen
+}
+
+export function useProjectComparison() {
+  return useWorkbenchNavigation('projects').canCompare
+}
+
+/** Project activity and timeline links keep the current conversation in view when there is space. */
+export function useProjectConversationLink() {
+  const ctx = usePluginContext()
+  return useProjectComparison() ? ctx.openSplitScreen : ctx.openScreen
 }
 
 export function useProjectStandby(project: Project | undefined, selected?: Workspace) {
