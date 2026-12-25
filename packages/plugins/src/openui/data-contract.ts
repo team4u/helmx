@@ -48,3 +48,8 @@ export const mimeTypeFor = (format: ExportFormat): string =>
 
 // A private marker keeps event values out of ordinary strings and model-authored data.
 export const EVENT = Symbol('card-event')
+
+// The action key returned by run_action discovery has a single dot. Colons belong to the plugin ID.
+export const ACTION_KEY = /^([\w-]+(?::[\w-]+)*)\.([\w-]+)$/
+export const ACTION_KEY_HINT = 'Use pluginId.actionId as in run_action (for example, core:nodes.list)'
+export const actionKey = (manifest: { pluginId: string; id: string }) => `${manifest.pluginId}.${manifest.id}`

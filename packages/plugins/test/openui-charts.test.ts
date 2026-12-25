@@ -210,7 +210,7 @@ test('LineChart 点击与键盘选择派发 @Event，窄屏标签抽稀', async 
   const data = Array.from({ length: 20 }, (_, i) => ({ day: `D${i + 1}`, v: i }))
   const { container, calls } = await mount(t, `root = Card([trend])
 $source = "history"
-trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {showDots:false,onSelect:@Call("test:charts:pick",{day:@Event("category"),value:@Event("value"),series:@Event("series"),item:@Event("item"),index:@Event("index"),source:$source})})`)
+trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {showDots:false,onSelect:@Call("test:charts.pick",{day:@Event("category"),value:@Event("value"),series:@Event("series"),item:@Event("item"),index:@Event("index"),source:$source})})`)
 
   const plot = container.querySelector('.openui-chart-plot')!
   assert.equal(plot.getAttribute('tabindex'), '0')
@@ -257,7 +257,7 @@ trend = LineChart(${JSON.stringify(data)}, "day", [{field:"v",label:"V"}], {show
 test('BarChart 按类别命中，多系列只传完整行，单个可见系列返回字段名及实际数值', async (t) => {
   const data = [{ day: 'Mon', a: 1, b: 0 }, { day: 'Tue', a: 2, b: -5 }, { day: 'Wed', a: 3, b: null }]
   const { container, calls } = await mount(t, `root = Card([bars])
-bars = BarChart(${JSON.stringify(data)}, "day", [{field:"a"},{field:"b",label:"B"}], {onSelect:@Call("test:charts:pick",{category:@Event("category"),series:@Event("series"),value:@Event("value"),item:@Event("item"),index:@Event("index")})})`)
+bars = BarChart(${JSON.stringify(data)}, "day", [{field:"a"},{field:"b",label:"B"}], {onSelect:@Call("test:charts.pick",{category:@Event("category"),series:@Event("series"),value:@Event("value"),item:@Event("item"),index:@Event("index")})})`)
   const hits = container.querySelectorAll('button.openui-chart-hit')
   await dom.actClick(hits[0])
   assert.deepEqual(calls[0]?.input, { category: 'Mon', series: null, value: null, item: data[0], index: 0 })
@@ -271,7 +271,7 @@ bars = BarChart(${JSON.stringify(data)}, "day", [{field:"a"},{field:"b",label:"B
 test('图表按数据点独立防重，在途期间仍能选择其他数据点', async (t) => {
   const pending = deferred<void>()
   const { container, calls } = await mount(t, `root = Card([trend])
-trend = LineChart([{day:"Mon",v:1},{day:"Tue",v:2}], "day", [{field:"v"}], {onSelect:@Call("test:charts:pick",{day:@Event("category")})})`, {
+trend = LineChart([{day:"Mon",v:1},{day:"Tue",v:2}], "day", [{field:"v"}], {onSelect:@Call("test:charts.pick",{day:@Event("category")})})`, {
     invoke: () => pending.promise,
   })
   const hits = container.querySelectorAll('button.openui-chart-hit')
@@ -321,7 +321,7 @@ test('DonutChart: 占比标签仅在足够宽的扇区显示、负值/空值显�
   const { container, calls, render } = await mount(t, `root = Card([donut])
 $total = 97
 parts = [{name:"a",n:60},{name:"b",n:30},{name:"c",n:5},{name:"d",n:5},{name:"neg",n:-3},{name:"empty",n:null}]
-donut = DonutChart(parts, "name", "n", {innerLabel:"总计",innerValue:$total,format:"number",onSelect:@Call("test:charts:pick",{name:@Event("category"),n:@Event("value"),series:@Event("series"),row:@Event("item")})})`)
+donut = DonutChart(parts, "name", "n", {innerLabel:"总计",innerValue:$total,format:"number",onSelect:@Call("test:charts.pick",{name:@Event("category"),n:@Event("value"),series:@Event("series"),row:@Event("item")})})`)
   const donutSvg = container.querySelector('svg.openui-chart-donut-svg')!
   assert.equal(donutSvg.getAttribute('width'), '140')
   assert.equal(donutSvg.getAttribute('height'), '140')
@@ -417,7 +417,7 @@ test('Heatmap: 网格与色阶、重复单元合并提示、sequential 负值跳
     { day: 'Mon', hour: '08', load: 9 }, { day: 'Tue', hour: '09', load: -1 }, { day: 'Tue', hour: '10', load: null },
   ]
   const { container, calls, render } = await mount(t, `root = Card([grid])
-grid = Heatmap(${JSON.stringify(data)}, "day", "hour", "load", {colorScale:"sequential",cellSize:20,onSelect:@Call("test:charts:pick",{day:@Event("category"),hour:@Event("series"),load:@Event("value"),item:@Event("item")})})`)
+grid = Heatmap(${JSON.stringify(data)}, "day", "hour", "load", {colorScale:"sequential",cellSize:20,onSelect:@Call("test:charts.pick",{day:@Event("category"),hour:@Event("series"),load:@Event("value"),item:@Event("item")})})`)
   const heatSvg = container.querySelector('svg.openui-chart-heatmap-svg')!
   assert.ok(heatSvg !== null)
   const heatW = Number(heatSvg.getAttribute('width'))
@@ -498,7 +498,7 @@ test('Trend: 涨跌与 invert 语义、auto/显式 tone、基线为零显示绝�
 })
 
 test('只读图表保留图例，禁用点击和键盘选择', async (t) => {
-  const { container, calls, render } = await mount(t, `root = Card([LineChart(${JSON.stringify(SALES)}, "month", [{field:"revenue"},{field:"cost"}], {onSelect:@Call("test:charts:pick",{month:@Event("category")})})])`, { readOnlyPreview: true })
+  const { container, calls, render } = await mount(t, `root = Card([LineChart(${JSON.stringify(SALES)}, "month", [{field:"revenue"},{field:"cost"}], {onSelect:@Call("test:charts.pick",{month:@Event("category")})})])`, { readOnlyPreview: true })
   assert.ok(container.querySelector(".openui-chart-hit[tabindex=\"0\"]") === null)
   assert.ok(container.querySelector('.openui-chart-hit') === null, 'read-only charts expose no selection buttons at all')
   const plot = container.querySelector('.openui-chart-plot')!
@@ -511,7 +511,7 @@ test('只读图表保留图例，禁用点击和键盘选择', async (t) => {
   assert.ok(container.querySelector('.openui-chart-legend button') === null, 'no toggle buttons in read-only')
   assert.equal(container.querySelectorAll('.openui-chart svg path[fill="none"]').length, 2)
 
-  await render('root = Card([DonutChart([{n:"a",v:1},{n:"b",v:2}], "n", "v", {onSelect:@Call("test:charts:pick",{n:@Event("category")})})])')
+  await render('root = Card([DonutChart([{n:"a",v:1},{n:"b",v:2}], "n", "v", {onSelect:@Call("test:charts.pick",{n:@Event("category")})})])')
   assert.ok(container.querySelector("path[role=\"button\"]") === null)
   React.act(() => container.querySelector('path.openui-chart-slice')!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
   assert.equal(calls.length, 0)

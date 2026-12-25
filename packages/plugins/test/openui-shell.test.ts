@@ -19,7 +19,7 @@ beforeEach(() => resetHappyDom())
 const plain = 'root = Card([Text("Hello")], "Welcome")'
 const editable = `root = Card([TextInput("Region", $region)], "Settings")
 $region = "west"`
-const refreshable = `root = Card([Text($quota)], "Quota", @Refresh("builtin:nodes:quota", {}, "quota"))
+const refreshable = `root = Card([Text($quota)], "Quota", @Refresh("builtin:nodes.quota", {}, "quota"))
 $quota = "Original"`
 
 test('bound scalar parameters only, including on restore from untrusted storage', () => {
@@ -218,7 +218,6 @@ test('a credential literal cannot persist or navigate to an unsaved entry', asyn
   assert.equal(local.length, 0)
   assert.deepEqual(opened, [])
 })
-
 
 test('only the outer title hosts the menu, and untitled or invalid cards keep it outside the clipped body', async t => {
   const { host, update } = await mount(t, 'root = Card([Card([Text("Body")], "Nested")], "Outer")')

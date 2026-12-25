@@ -7,10 +7,10 @@ import { measureData } from '../src/openui/state-data.js'
 import { setupOpenUiFixtures } from './helpers/openui-fixtures.js'
 
 const { mount, dom } = await setupOpenUiFixtures()
-const program = `root = Card([a,b,Text($result)], "Status", @Refresh("test:jobs:read", {}, "result"))
+const program = `root = Card([a,b,Text($result)], "Status", @Refresh("test:jobs.read", {}, "result"))
 $result = "initial"
-a = Button("First", @Call("test:jobs:one", {}, "result"))
-b = Button("Second", @Call("test:jobs:two", {}, "result"))`
+a = Button("First", @Call("test:jobs.one", {}, "result"))
+b = Button("Second", @Call("test:jobs.two", {}, "result"))`
 
 test('the same button is locked and a stale reply never overwrites a newer result', async t => {
   const first = deferred<string>()
@@ -100,7 +100,7 @@ test('a collapsed branch and a hidden conversation keep the same pending request
   const source = `root = Card([Switch("Show", $visible), $visible ? run : null, Text($status)])
 $visible = true
 $status = "idle"
-run = Button("Start", @Call("test:jobs:start", {}, "status"))`
+run = Button("Start", @Call("test:jobs.start", {}, "status"))`
   const h = await mount(t, source, { invoke: async () => job.promise })
   const toggle = () => dom.actClick(mustQuery(h.container, '[role="switch"]'))
   await dom.actClick(buttonByText(h.container, 'Start'))
@@ -125,9 +125,9 @@ test('a stale rejection cannot roll back a newer edit or pin a value copied from
     `root = Card([load, copy, field, newer, Text("current=" + $name)])
 $name = "initial"
 $result = ""
-load = Button("Load", @Call("test:jobs:get", {}, "result"))
+load = Button("Load", @Call("test:jobs.get", {}, "result"))
 copy = Button("Copy", @Set($name, $result))
-field = TextInput("Name", $name, @Call("test:jobs:save", {name:@Event("value")}))
+field = TextInput("Name", $name, @Call("test:jobs.save", {name:@Event("value")}))
 newer = Button("Newer", @Set($name, "newer"))`,
     {
       onStateChange: s => states.push(s),

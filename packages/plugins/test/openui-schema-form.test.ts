@@ -35,7 +35,7 @@ test('SchemaForm 校验、宿主选择器、草稿保留与初值重置，提交
 $tick = 0
 $seed = {env:"prod",retries:2,scopes:["lint","test"]}
 schema = ${JSON.stringify(deploySchema)}
-form = SchemaForm(schema, @Call("builtin:workflow:run", {args:@Event("form"),value:@Event("value"),retries:@Event("form.retries"),dryRun:@Event("form.dryRun")}), {title:"Deploy Release",description:"Confirm target parameters",submitLabel:"Launch Deploy",browseNodeId:"gpu-1",initialValues:$seed})
+form = SchemaForm(schema, @Call("builtin:workflow.run", {args:@Event("form"),value:@Event("value"),retries:@Event("form.retries"),dryRun:@Event("form.dryRun")}), {title:"Deploy Release",description:"Confirm target parameters",submitLabel:"Launch Deploy",browseNodeId:"gpu-1",initialValues:$seed})
 reset = Button("Change defaults", @Set($seed, {env:"staging",retries:4,scopes:["build"]}))`, {
     host: {
       getModels: () => models, subscribeModels: () => () => {},
@@ -93,7 +93,7 @@ reset = Button("Change defaults", @Set($seed, {env:"staging",retries:4,scopes:["
 
 test('SchemaForm 诊断无效类型和空字段，动态 schema 更新后可提交', async (t) => {
   for (const locale of ['en', 'zh-CN'] as const) {
-    const h = await mount(t, `root = Card([SchemaForm($schema, @Call("my-plugin:run",{payload:@Event("form"),name:@Event("form.name")})), empty, load])
+    const h = await mount(t, `root = Card([SchemaForm($schema, @Call("my-plugin.run",{payload:@Event("form"),name:@Event("form.name")})), empty, load])
 $schema = {type:"array",items:{type:"string"}}
 empty = Button("Clear", @Set($schema, {type:"object",properties:{}}))
 load = Button("Load", @Set($schema, {type:"object",required:["name"],properties:{name:{type:"string",default:"alpha"}}}))`, { locale })
@@ -134,7 +134,7 @@ test('SchemaForm 校验通过后写入 $deploy，失败时显示原位错误，�
   const h = await mount(t, `root = Card([form, Text("submitted=" + $deploy.env)])
 $deploy = {env:"none"}
 schema = {type:"object",required:["env"],properties:{env:{type:"string",title:"Env"},retries:{type:"integer",default:2}}}
-form = SchemaForm(schema, @Call("builtin:workflow:run",{args:@Event("form")}), {title:"Deploy",bind:"deploy"})`, {
+form = SchemaForm(schema, @Call("builtin:workflow.run",{args:@Event("form")}), {title:"Deploy",bind:"deploy"})`, {
     invoke: async () => {
       if (++attempts === 1) throw new Error('cluster unreachable')
       return { ok: true }
@@ -176,7 +176,7 @@ schema = {type:"object",required:["message"],properties:{message:{type:"string",
 })
 
 test('缺失表单字段时阻止派发，补齐后重试读取新值并保留连字符字段名', async (t) => {
-  const h = await mount(t, `root = Card([SchemaForm(schema, @Call("test:deploy:check", {dir:@Event("form.target-dir")}))])
+  const h = await mount(t, `root = Card([SchemaForm(schema, @Call("test:deploy.check", {dir:@Event("form.target-dir")}))])
 schema = {type:"object",properties:{"target-dir":{type:"string",title:"Target dir"}}}`)
   await dom.actClick(submit(h.container))
   assert.equal(h.calls.length, 0)

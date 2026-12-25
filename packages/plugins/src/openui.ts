@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseNavigationTarget, s, type Infer, type JsonSchema, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { actionKey } from './openui/data-contract.js'
 import { secretFields } from './openui/secret.js'
 import { library } from './openui/library.js'
 import { OPENUI_LIMITS } from './openui/preflight.js'
@@ -95,7 +96,7 @@ export function createOpenUiPlugin(): PluginDefinition {
           const actionReadOnly = new Map<string, boolean>()
           const secrets = new Map<string, ReadonlySet<string>>()
           for (const manifest of ctx.host.listActions()) {
-            const name = `${manifest.pluginId}:${manifest.id}`
+            const name = actionKey(manifest)
             const fields = secretFields(manifest)
             if (fields.size) secrets.set(name, fields)
             if (manifest.visibility === 'internal') forbiddenActions.add(name)

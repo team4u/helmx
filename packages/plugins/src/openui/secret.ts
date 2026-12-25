@@ -1,6 +1,6 @@
 import type { ActionManifest } from '@helmx/protocol/browser'
 import type { ActionStep } from '@openuidev/lang-core'
-import { EVENT } from './data-contract.js'
+import { actionKey, EVENT } from './data-contract.js'
 
 type SecretCatalog = { secretFields?: ReadonlyMap<string, ReadonlySet<string>> }
 
@@ -39,6 +39,6 @@ export function checkSecretAction(step: ActionStep, catalog?: SecretCatalog): vo
 
 export function checkSecretDestination(step: ActionStep, manifest: ActionManifest | undefined) {
   const secretFieldsById = new Map<string, ReadonlySet<string>>()
-  if (manifest) secretFieldsById.set(`${manifest.pluginId}:${manifest.id}`, secretFields(manifest))
+  if (manifest) secretFieldsById.set(actionKey(manifest), secretFields(manifest))
   checkSecretAction(step, { secretFields: secretFieldsById })
 }

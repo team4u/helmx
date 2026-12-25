@@ -40,7 +40,7 @@ test('行操作读取点击行并写入 $result，批量操作收到选中行和
 $picked = []
 $result = {id:"none"}
 ${rows}
-details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount"}], {rowKey:"id",selectable:true,onSelectionChange:@Set($picked,@Event("selection.keys")),rowActions:[{label:"Open",action:@Call("test:rows:open",{id:@Event("row.id"),amount:@Event("row.amount")},"result")}],batchActions:[{label:"Export",action:@Call("test:rows:export",{ids:@Event("selection.keys"),rows:@Event("selection.rows"),saved:$picked})}]})`, {
+details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount"}], {rowKey:"id",selectable:true,onSelectionChange:@Set($picked,@Event("selection.keys")),rowActions:[{label:"Open",action:@Call("test:rows.open",{id:@Event("row.id"),amount:@Event("row.amount")},"result")}],batchActions:[{label:"Export",action:@Call("test:rows.export",{ids:@Event("selection.keys"),rows:@Event("selection.rows"),saved:$picked})}]})`, {
     invoke: async (_plugin, _action, input) => input,
   })
   assert.deepEqual(h.calls, [])
@@ -66,7 +66,7 @@ test('无行键的表格重算数据时，同行保持在途，其他行可独�
   const h = await mount(t, `root = Card([Button("Recompute", @Set($region,"none")), Button("Filter", @Set($region,"west")), details])
 $region = "all"
 items = [{name:"west",region:"west"},{name:"east",region:"east"}]
-details = Table(@Filter(items,"region","!=",$region), [{key:"name"}], {rowActions:[{label:"Open",action:@Call("test:rows:open",{name:@Event("row.name")})}]})`, {
+details = Table(@Filter(items,"region","!=",$region), [{key:"name"}], {rowActions:[{label:"Open",action:@Call("test:rows.open",{name:@Event("row.name")})}]})`, {
     invoke: () => pending.promise,
   })
   const open = (index: number) => tableOf(h.container).querySelectorAll<HTMLButtonElement>('.openui-row-action button')[index]!
@@ -87,7 +87,7 @@ details = Table(@Filter(items,"region","!=",$region), [{key:"name"}], {rowAction
 test('需确认的行和批量动作失败后只能通过原按钮再次确认', async (t) => {
   const h = await mount(t, `root = Card([details])
 ${rows}
-details = Table(rows, [{key:"id"}], {selectable:true,selectedKeys:["e1"],rowActions:[{label:"Delete",variant:"danger",action:@Call("test:rows:delete",{id:@Event("row.id")})}],batchActions:[{label:"Purge",confirm:"Purge?",action:@Call("test:rows:purge",{ids:@Event("selection.keys")})}]})`, {
+details = Table(rows, [{key:"id"}], {selectable:true,selectedKeys:["e1"],rowActions:[{label:"Delete",variant:"danger",action:@Call("test:rows.delete",{id:@Event("row.id")})}],batchActions:[{label:"Purge",confirm:"Purge?",action:@Call("test:rows.purge",{ids:@Event("selection.keys")})}]})`, {
     invoke: async () => { throw new Error('Rejected') },
   })
   for (const label of [/^Delete$/, /^Purge$/]) {
@@ -107,7 +107,7 @@ test('只读预览禁用表格排序、选择、搜索、行操作与输入控�
 $name = ""
 $region = "west"
 ${rows}
-details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount"}], {rowKey:"id",selectable:true,searchable:true,sortable:true,exportable:true,rowActions:[{label:"Open",action:@Call("test:rows:open",{id:@Event("row.id")})}],batchActions:[{label:"Export",action:@Call("test:rows:export",{ids:@Event("selection.keys")})}]})`, { readOnlyPreview: true })
+details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount"}], {rowKey:"id",selectable:true,searchable:true,sortable:true,exportable:true,rowActions:[{label:"Open",action:@Call("test:rows.open",{id:@Event("row.id")})}],batchActions:[{label:"Export",action:@Call("test:rows.export",{ids:@Event("selection.keys")})}]})`, { readOnlyPreview: true })
   const table = tableOf(h.container)
   const controls = [...table.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input, [role="combobox"]')]
   assert.ok(controls.length > 0)
@@ -123,7 +123,7 @@ details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount"}], {ro
 test('危险行操作和批量操作等待确认，取消不派发，确认后保留原行与选中键', async (t) => {
   const h = await mount(t, `root = Card([details])
 ${rows}
-details = Table(rows, [{key:"id",label:"ID"}], {rowKey:"id",selectable:true,rowActions:[{label:"Delete",variant:"danger",confirm:"Delete this row?",action:@Call("test:rows:delete",{id:@Event("row.id")})}],batchActions:[{label:"Purge",variant:"danger",confirm:"Purge the selected rows?",action:@Call("test:rows:purge",{ids:@Event("selection.keys")})}]})`)
+details = Table(rows, [{key:"id",label:"ID"}], {rowKey:"id",selectable:true,rowActions:[{label:"Delete",variant:"danger",confirm:"Delete this row?",action:@Call("test:rows.delete",{id:@Event("row.id")})}],batchActions:[{label:"Purge",variant:"danger",confirm:"Purge the selected rows?",action:@Call("test:rows.purge",{ids:@Event("selection.keys")})}]})`)
   const del = buttonByText(h.container, /^Delete$/)
   await dom.actClick(del)
   assert.match(document.body.textContent, /Delete this row\?/)
@@ -182,7 +182,7 @@ details = Table(@Filter(models,"active","==",true), [{key:"model",label:"Model"}
 })
 
 test('Card 手动刷新以 query 调用只读动作并更新声明的 $result', async (t) => {
-  const h = await mount(t, `root = Card([Text("rows=" + @Count($result))], "Orders", @Refresh("test:rows:list",{},"result"))
+  const h = await mount(t, `root = Card([Text("rows=" + @Count($result))], "Orders", @Refresh("test:rows.list",{},"result"))
 $result = []`, { invoke: async () => REGIONS })
   assert.match(h.container.textContent, /rows=0/)
   assert.deepEqual(h.calls, [])
