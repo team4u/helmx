@@ -1,10 +1,10 @@
 /** Display copy for builtin:openui client (plugin chrome only; spec strings pass through verbatim). */
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 
-export const jrTr = (locale: HelmxLocale, en: string, zhCN: string): string =>
+export const cardTr = (locale: HelmxLocale, en: string, zhCN: string): string =>
   resolveLocalizedText({ en, 'zh-CN': zhCN }, locale)
 
-export const JR_COPY = {
+export const CARD_COPY = {
   viewLabel: { en: 'Interactive card', 'zh-CN': '交互卡片' },
   previewReadonly: { en: 'Preview only: interactive actions are disabled while editing.', 'zh-CN': '仅预览模式：编辑文档期间已禁用真实动作提交。' },
   tableEmpty: { en: 'No data', 'zh-CN': '暂无数据' },
@@ -38,8 +38,8 @@ export const JR_COPY = {
   secretValuePlaceholder: { en: 'Hidden', 'zh-CN': '已隐藏' },
 } as const satisfies Record<string, LocalizedText>
 
-export const jrCopy = (key: keyof typeof JR_COPY, locale: HelmxLocale): string => resolveLocalizedText(JR_COPY[key], locale)
+export const cardCopy = (key: keyof typeof CARD_COPY, locale: HelmxLocale): string => resolveLocalizedText(CARD_COPY[key], locale)
 /** Fill `{name}` placeholders in a localized template with the given values. */
-export const jrFormat = (template: string, values: Record<string, string | number>): string =>
+export const cardFormat = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (full, name: string) => (Object.hasOwn(values, name) ? String(values[name]) : full))
-export const stepFallbackTitle = (index: number, locale: HelmxLocale): string => jrTr(locale, `Step ${index}`, `步骤 ${index}`)
+export const stepFallbackTitle = (index: number, locale: HelmxLocale): string => cardTr(locale, `Step ${index}`, `步骤 ${index}`)

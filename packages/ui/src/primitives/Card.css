@@ -73,3 +73,16 @@
 .helmx-card-grid-gap-sm { gap: var(--space-2); }
 .helmx-card-grid-gap-md { gap: var(--card-gap, var(--space-3)); }
 .helmx-card-grid-gap-lg { gap: var(--space-4); }
+
+.helmx-card-surface { position: relative; min-width: 0; }
+.helmx-card-surface-actions { display: flex; justify-content: flex-end; align-items: center; color: var(--fg-muted); }
+@media (hover: hover) and (pointer: fine) {
+  .helmx-card-surface-actions {
+    position: absolute; inset-block-start: var(--space-2); inset-inline-end: var(--space-2); z-index: var(--z-base);
+    background: var(--bg-elevated); border-radius: var(--control-radius-sm); box-shadow: 0 0 0 1px var(--border);
+    opacity: 0; pointer-events: none;
+  }
+  .helmx-card-surface:hover > .helmx-card-surface-actions,
+  .helmx-card-surface-actions:focus-within,
+  .helmx-card-surface-actions:has([aria-expanded='true']) { opacity: 1; pointer-events: auto; }
+}

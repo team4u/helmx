@@ -40,7 +40,7 @@ export async function setupOpenUiFixtures() {
         getLocale: () => options.locale ?? 'en',
         subscribePrefs: () => () => {},
         getActionManifest: id =>
-          id === 'test:settings:save'
+          id === 'test:settings.save'
             ? {
                 pluginId: 'test:settings',
                 id: 'save',

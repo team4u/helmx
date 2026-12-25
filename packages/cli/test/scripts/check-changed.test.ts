@@ -565,7 +565,7 @@ export function LegacyBad({ active }: { active: boolean }) {
     <div className="modal-header custom-header" /><div className="modal-footer" /><div className="modal-backdrop custom-backdrop" />
     <div className="modal modal-confirm" /><h2 className="modal-title">Title</h2><div className="modal-body" /><div className="modal modal-fullscreen" />
     <div className="dropdown-panel" /><kbd className="kbd-hint">Esc</kbd>
-    <div className="card jr-accordion" /><div className={\`card\${active ? ' is-selected' : ''}\`} /><div className={\`\${active ? 'card ' : ''}extra\`} />
+    <div className="card openui-accordion" /><div className={\`card\${active ? ' is-selected' : ''}\`} /><div className={\`\${active ? 'card ' : ''}extra\`} />
     <Card className="card">Ok</Card><TabsList className="tabs-bar"><TabsTrigger value="a" className="tab-btn">Ok</TabsTrigger></TabsList>
     <ModalDialog open={false} onClose={() => {}} title="Ok" className="modal-header">Body</ModalDialog>
   </div>)

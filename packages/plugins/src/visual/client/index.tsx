@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  Callout, ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, LoadingState, ModalDialog,
+  Callout, CardSurface, ConfirmDialog, CopyButton, DropdownMenu, EmptyState, IconButton, LoadingState, ModalDialog,
   PaneToolbar, Select, ZoomPanStage, copyToClipboard,
 } from '@helmx/ui'
 import { copy as C } from './copy.ts'
@@ -55,25 +55,27 @@ function Card({ language, code, conversationId, readOnly, panel }: CardSource & 
     }
     ctx.openWorkbench('visual-cards', { entryId: entry.id })
   }
+  const actions = (
+    <DropdownMenu>
+      <DropdownMenu.Trigger asChild>
+        <IconButton className="visual-more" size="xs" icon="more-horizontal" label={t(C.more)} />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content portalled>
+        <DropdownMenu.Item icon="maximize" onSelect={() => setView('expanded')}>{t(C.expand)}</DropdownMenu.Item>
+        {canPin && <DropdownMenu.Item icon="pin" onSelect={pin}>{t(existing ? C.open : C.pin)}</DropdownMenu.Item>}
+        <DropdownMenu.Item icon="code" onSelect={() => setView('source')}>{t(C.source)}</DropdownMenu.Item>
+        <DropdownMenu.Item icon="copy" onSelect={() => {
+          void copyToClipboard(code).then((ok) => ctx.notify(t(ok ? C.copied : C.copyError), ok ? 'success' : 'error'))
+        }}>{t(C.copy)}</DropdownMenu.Item>
+        {!readOnly && <DropdownMenu.Item icon="download" onSelect={() => {
+          try { downloadCard(card, ctx.theme) } catch { ctx.notify(t(C.downloadError), 'error') }
+        }}>{t(C.download)} {language === 'svg' ? 'SVG' : 'HTML'}</DropdownMenu.Item>}
+      </DropdownMenu.Content>
+    </DropdownMenu>
+  )
   return (
-    <div className="visual-card" data-swipe-ignore="">
+    <CardSurface className="visual-card" data-swipe-ignore="" actions={actions}>
       <Frame card={card} onFailure={onFailure} />
-      <DropdownMenu>
-        <DropdownMenu.Trigger asChild>
-          <IconButton size="xs" icon="more-horizontal" label={t(C.more)} />
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content portalled>
-          <DropdownMenu.Item icon="maximize" onSelect={() => setView('expanded')}>{t(C.expand)}</DropdownMenu.Item>
-          {canPin && <DropdownMenu.Item icon="pin" onSelect={pin}>{t(existing ? C.open : C.pin)}</DropdownMenu.Item>}
-          <DropdownMenu.Item icon="code" onSelect={() => setView('source')}>{t(C.source)}</DropdownMenu.Item>
-          <DropdownMenu.Item icon="copy" onSelect={() => {
-            void copyToClipboard(code).then((ok) => ctx.notify(t(ok ? C.copied : C.copyError), ok ? 'success' : 'error'))
-          }}>{t(C.copy)}</DropdownMenu.Item>
-          {!readOnly && <DropdownMenu.Item icon="download" onSelect={() => {
-            try { downloadCard(card, ctx.theme) } catch { ctx.notify(t(C.downloadError), 'error') }
-          }}>{t(C.download)} {language === 'svg' ? 'SVG' : 'HTML'}</DropdownMenu.Item>}
-        </DropdownMenu.Content>
-      </DropdownMenu>
       {view && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
           size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody
@@ -85,7 +87,7 @@ function Card({ language, code, conversationId, readOnly, panel }: CardSource & 
           ) : <Frame card={card} expanded onFailure={onFailure} />}
         </ModalDialog>
       )}
-    </div>
+    </CardSurface>
   )
 }
 

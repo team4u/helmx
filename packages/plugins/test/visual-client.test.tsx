@@ -87,6 +87,7 @@ test('streaming is inert, interrupted and rejected sources remain literal, close
     <VisualCodeBlock language="css" code="div{display:flex}" />
   </>)
   assert.equal(container.querySelectorAll('.visual-frame').length, 2)
+  assert.equal(container.querySelectorAll('.visual-frame + .helmx-card-surface-actions button[aria-label="Card options"]').length, 2)
   assert.ok(!container.querySelector('img,#unique-point'))
   assert.match(container.textContent!, /Blocked element/)
   assert.deepEqual([...container.querySelectorAll('pre code')].map((n) => n.textContent), [unsafe, code, 'div{display:flex}'])

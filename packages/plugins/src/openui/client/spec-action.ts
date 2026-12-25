@@ -1,4 +1,5 @@
 import { evaluate } from '@openuidev/lang-core'
+import { ACTION_KEY, ACTION_KEY_HINT } from '../data-contract.js'
 import { checkSecretDestination } from '../secret.js'
 import { parseNavigationTarget, type PluginClientActionPort, type usePluginContext } from '@helmx/plugin-client'
 import type { EvalScope, SpecRenderContext } from './primitive-context.ts'
@@ -59,15 +60,17 @@ export async function executeAction(
   switch (step.name) {
     case 'Call':
     case 'Refresh': {
-      const id = String(p['actionId'])
-      const split = id.lastIndexOf(':')
+      const id = p['actionId']
+      const match = typeof id === 'string' && ACTION_KEY.exec(id)
+      if (!match || !match[1] || !match[2]) throw new Error(ACTION_KEY_HINT)
+      const [, pluginId, actionId] = match
       const input = p['input'] === undefined ? {} : p['input']
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Action input must be an object')
       measureData(input)
       const key = p['resultKey']
       if (key !== undefined) gate.claim(`$${key}`, seq)
-      const output = await host.callAction(id.slice(split + 1), input as Record<string, unknown>, {
-        pluginId: id.slice(0, split),
+      const output = await host.callAction(actionId, input as Record<string, unknown>, {
+        pluginId,
         conversationId,
         ...(step.name === 'Refresh' ? { intent: 'query' as const } : {}),
       })

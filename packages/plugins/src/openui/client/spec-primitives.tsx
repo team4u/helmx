@@ -44,7 +44,7 @@ const components: Record<BusinessName, ComponentType<SpecImplProps>> = {
   Trend: TrendImpl,
 }
 
-function ElementView({ node, ctx }: { node: ElementNode; ctx: SpecRenderContext }): ReactNode {
+function ElementView({ node, ctx, headerActions }: { node: ElementNode; ctx: SpecRenderContext; headerActions?: ReactNode }): ReactNode {
   const name = node.typeName
   const control = controlProps(node, key => ctx.getState?.(key))
   const props = ctx.scope['$row'] ? (eventValues(control.props, ctx.scope) as Record<string, unknown>) : control.props
@@ -54,6 +54,7 @@ function ElementView({ node, ctx }: { node: ElementNode; ctx: SpecRenderContext 
       <Content
         name={name as ContentName}
         props={props}
+        headerActions={headerActions}
         render={nodes => ctx.renderChildren(nodes)}
         readOnly={!!ctx.readOnly}
         setValue={value => {
@@ -78,7 +79,7 @@ function ElementView({ node, ctx }: { node: ElementNode; ctx: SpecRenderContext 
   return <Impl key={identity} node={{ props: resolved }} ctx={ctx} resolved={resolved} />
 }
 
-export function SpecNodeList({ nodes, ctx }: { nodes: unknown; ctx: SpecRenderContext }): ReactNode {
+export function SpecNodeList({ nodes, ctx, headerActions }: { nodes: unknown; ctx: SpecRenderContext; headerActions?: ReactNode }): ReactNode {
   const list = Array.isArray(nodes) ? nodes.flat() : [nodes]
   return list.map((node, index) => {
     if (!isElementNode(node)) return null
@@ -95,7 +96,7 @@ export function SpecNodeList({ nodes, ctx }: { nodes: unknown; ctx: SpecRenderCo
     }
     return (
       <ViewBoundary label={node.typeName} key={path}>
-        <ElementView node={node} ctx={child} />
+        <ElementView node={node} ctx={child} headerActions={headerActions} />
       </ViewBoundary>
     )
   })

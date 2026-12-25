@@ -23,7 +23,7 @@ detail = Table(rows, [{key:"day",label:"日期"},{key:"seconds",label:"耗时",f
 ## Reopen a snapshot, then refresh explicitly
 
 ```ui
-root = Card([summary], "节点", @Refresh("core:nodes:list", {}, "snapshot"))
+root = Card([summary], "节点", @Refresh("core:nodes.list", {}, "snapshot"))
 $snapshot = []
 summary = Table($snapshot, [{key:"id",label:"节点"}], {empty:"点击刷新获取节点"})
 ```

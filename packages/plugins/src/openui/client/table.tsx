@@ -10,7 +10,7 @@ import {
   type BadgeTone,
 } from '@helmx/ui'
 import type { EvalScope } from './primitive-context.ts'
-import { JR_COPY, jrCopy, jrTr } from './copy.ts'
+import { CARD_COPY, cardCopy, cardTr } from './copy.ts'
 import { ActionConfirmation, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import { resolveActionDescriptor } from './prop-resolver.ts'
 import type { ActionPlan } from '@openuidev/lang-core'
@@ -112,16 +112,16 @@ function HeaderCell({ column, ctx, sort, onSort, filterActive, filterOpen, onOpe
   const sortLabel = `${tc(ctx, 'sortBy')} ${label}`
   return (
     <th scope="col" aria-sort={order === 'asc' ? 'ascending' : order === 'desc' ? 'descending' : undefined} style={column.width ? { width: column.width } : undefined}>
-      <span className={`jr-th-inner jr-align-${column.align}`}>
+      <span className={`openui-th-inner openui-align-${column.align}`}>
         {onSort ? (
-          <Button size="sm" variant="ghost" className="jr-th-btn" onClick={onSort} aria-label={sortLabel} title={sortLabel}>
+          <Button size="sm" variant="ghost" className="openui-th-btn" onClick={onSort} aria-label={sortLabel} title={sortLabel}>
             <span>{label}</span>
-            <HelmxIcon name={icon} size={13} className="jr-th-icon" />
+            <HelmxIcon name={icon} size={13} className="openui-th-icon" />
           </Button>
         ) : <span>{label}</span>}
         {onOpenFilter && (
           <IconButton
-            size="sm" icon="list-filter" className="jr-th-filter" active={filterActive}
+            size="sm" icon="list-filter" className="openui-th-filter" active={filterActive}
             label={`${tc(ctx, 'filterLabel')} ${label}`} aria-expanded={filterOpen} onClick={(e) => onOpenFilter(e.currentTarget)}
           />
         )}
@@ -158,11 +158,11 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
     else onApply({ op: 'eq', value: { from: fromRaw.trim() === '' ? undefined : fromRaw.trim(), to: toRaw.trim() === '' ? undefined : toRaw.trim() } })
   }
   return (
-    <div ref={panel} tabIndex={-1} className="jr-filter-panel" role="group" aria-label={`${tc(copyCtx, 'filterLabel')} ${column.label}`}>
-      <span className="jr-filter-title">{tc(copyCtx, 'filterLabel')} · {column.label}</span>
+    <div ref={panel} tabIndex={-1} className="openui-filter-panel" role="group" aria-label={`${tc(copyCtx, 'filterLabel')} ${column.label}`}>
+      <span className="openui-filter-title">{tc(copyCtx, 'filterLabel')} · {column.label}</span>
       {!numeric && !date && (
-        enumInfo.values.length === 0 ? <div className="jr-muted">{tc(copyCtx, 'filterNoOptions')}</div> : (
-          <div className="jr-filter-options">
+        enumInfo.values.length === 0 ? <div className="openui-table-muted">{tc(copyCtx, 'filterNoOptions')}</div> : (
+          <div className="openui-filter-options">
             {enumInfo.values.map((value) => (
               <Checkbox
                 key={value} checked={checked.has(value)} label={value}
@@ -173,22 +173,22 @@ function FilterPanel({ column, rows, initial, locale, onApply }: {
         )
       )}
       {numeric && (
-        <div className="jr-filter-range">
+        <div className="openui-filter-range">
           <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMin')} placeholder={tc(copyCtx, 'filterMin')} value={minRaw} onChange={(e) => setMinRaw(e.target.value)} />
-          <span className="jr-muted">–</span>
+          <span className="openui-table-muted">–</span>
           <Input size="sm" type="number" aria-label={tc(copyCtx, 'filterMax')} placeholder={tc(copyCtx, 'filterMax')} value={maxRaw} onChange={(e) => setMaxRaw(e.target.value)} />
         </div>
       )}
       {date && (
-        <div className="jr-filter-range jr-filter-dates">
+        <div className="openui-filter-range openui-filter-dates">
           <label>{tc(copyCtx, 'filterFrom')}<Input size="sm" type="date" value={fromRaw} onChange={(e) => setFromRaw(e.target.value)} /></label>
           <label>{tc(copyCtx, 'filterTo')}<Input size="sm" type="date" value={toRaw} onChange={(e) => setToRaw(e.target.value)} /></label>
         </div>
       )}
-      {enumInfo.truncated && <div className="jr-muted jr-filter-hint">{tc(copyCtx, 'filterTooMany')}</div>}
-      {invalidNumber && <div className="jr-filter-error" role="alert">{tc(copyCtx, 'filterInvalidNumber')}</div>}
-      {invalidDate && <div className="jr-filter-error" role="alert">{tc(copyCtx, 'filterInvalidDate')}</div>}
-      <div className="jr-filter-actions">
+      {enumInfo.truncated && <div className="openui-table-muted openui-filter-hint">{tc(copyCtx, 'filterTooMany')}</div>}
+      {invalidNumber && <div className="openui-filter-error" role="alert">{tc(copyCtx, 'filterInvalidNumber')}</div>}
+      {invalidDate && <div className="openui-filter-error" role="alert">{tc(copyCtx, 'filterInvalidDate')}</div>}
+      <div className="openui-filter-actions">
         <Button size="sm" variant="ghost" onClick={() => onApply(null)}>{tc(copyCtx, 'filterClear')}</Button>
         <Button size="sm" variant="secondary" disabled={invalidNumber || invalidDate || empty} onClick={apply}>{tc(copyCtx, 'filterApply')}</Button>
       </div>
@@ -224,9 +224,9 @@ function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; loca
     const ratio = Number.isNaN(n) || max === 0 ? 0 : Math.max(0, Math.min(1, max === 1 && Math.abs(n) > 1 ? n / 100 : n / max))
     const pct = Math.round(ratio * 1000) / 10
     return (
-      <span className="jr-cell-progress" role="img" aria-label={`${pct}%`}>
-        <span className="jr-progress-track"><span className="jr-progress-fill" style={{ width: `${ratio * 100}%` }} /></span>
-        <span className="jr-progress-value tabular-nums">{pct}%</span>
+      <span className="openui-cell-progress" role="img" aria-label={`${pct}%`}>
+        <span className="openui-progress-track"><span className="openui-progress-fill" style={{ width: `${ratio * 100}%` }} /></span>
+        <span className="openui-progress-value tabular-nums">{pct}%</span>
       </span>
     )
   }
@@ -237,7 +237,7 @@ function TableCell({ column, row, locale }: { column: ColumnSpec; row: Row; loca
 /** Expanded row content: display-only spec children rendered with `$row` scope, else the declared/remaining row fields as a KvGrid. */
 function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNode: unknown; detailFields: Array<{ key: string; label: string }>; ctx: SpecRenderContext }): ReactNode {
   if (expandNode) {
-    return <div className="jr-row-details-body">{ctx.renderChildren(expandNode, { $row: row })}</div>
+    return <div className="openui-row-details-body">{ctx.renderChildren(expandNode, { $row: row })}</div>
   }
   const items = detailFields.map(({ key, label }) => {
     const v = readRowPath(row, key)
@@ -375,7 +375,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const dispatchLocal = useCallback((rawAction: unknown, extra: Record<string, unknown>, pendingKey: string) => {
     const directive = (rawAction as ActionPlan | null)?.steps?.[0]
     if (!directive || !LOCAL_DIRECTIVE_TYPES.has(str(directive['type']))) {
-      ctx.notify?.(jrTr(locale, 'Table filter/selection callbacks only support local @Set / @Reset directives', '表格筛选/选中回调仅支持本地 @Set / @Reset 指令'), 'warning')
+      ctx.notify?.(cardTr(locale, 'Table filter/selection callbacks only support local @Set / @Reset directives', '表格筛选/选中回调仅支持本地 @Set / @Reset 指令'), 'warning')
       return
     }
     void ctx.runAction(rawAction, { ...ctx.scope, ...extra }, pendingKey)
@@ -511,8 +511,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
     setExportPending(true)
     setExportErrorText(null)
     try {
-      if (await copyToClipboard(text)) ctx.notify?.(jrTr(locale, 'Table data copied', '已复制表格数据'), 'success')
-      else setExportErrorText(jrTr(locale, 'Copy failed', '复制失败'))
+      if (await copyToClipboard(text)) ctx.notify?.(cardTr(locale, 'Table data copied', '已复制表格数据'), 'success')
+      else setExportErrorText(cardTr(locale, 'Copy failed', '复制失败'))
     } finally {
       exportInFlight.current = false
       setExportPending(false)
@@ -537,29 +537,29 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const summaryByColumn = new Map(summary.cells.filter((c) => columns.some((col) => col.key === c.key)).map((c) => [c.key, c]))
 
   return (
-    <div className={dense ? 'jr-table-wrap jr-table-dense' : 'jr-table-wrap'} data-table-id={tableId}>
+    <div className={dense ? 'openui-table-wrap openui-table-dense' : 'openui-table-wrap'} data-table-id={tableId}>
       <LimitNotices notices={[...rowNotices, ...colNotices]} />
       {(duplicate || !stableKeys) && (
-        <div className="jr-muted jr-table-hint" role="status">{tc(copyCtx, duplicate ? 'duplicateRowKey' : 'unstableRowKey')}</div>
+        <div className="openui-table-muted openui-table-hint" role="status">{tc(copyCtx, duplicate ? 'duplicateRowKey' : 'unstableRowKey')}</div>
       )}
       {showToolbar && (
-        <div className="jr-table-toolbar" role="toolbar" aria-label={tableLabel ?? 'Table'}>
+        <div className="openui-table-toolbar" role="toolbar" aria-label={tableLabel ?? 'Table'}>
           {searchable && (
             <SearchBox size="sm" value={search} onChange={onSearchChange} disabled={readOnly} placeholder={str(resolved['searchPlaceholder']) || tc(copyCtx, 'searchPlaceholder')} ariaLabel={tc(copyCtx, 'searchPlaceholder')} />
           )}
           {columns.some((c) => c.filterable) && (
-            <span className="jr-toolbar-meta">
+            <span className="openui-toolbar-meta">
               {activeFilterCount > 0 && <Badge tone="accent">{tc(copyCtx, 'filterLabel')} · {activeFilterCount}</Badge>}
             </span>
           )}
           {exportErrorText !== null && !readOnly && (
-            <span className="jr-export-error" role="status">
+            <span className="openui-export-error" role="status">
               <HelmxIcon name="alert-triangle" size={12} />
               <span className="selectable">{exportErrorText}</span>
             </span>
           )}
           {exportOptions.length > 0 && !readOnly && (
-            <span className="jr-toolbar-actions">
+            <span className="openui-toolbar-actions">
               {exportOptions.length === 1 ? (
                 <Button size="sm" variant="secondary" icon="download" aria-label={exportLabel} title={exportLabel} pending={exportPending} onClick={() => void copyExport(exportOptions[0]!.format)}>
                   <span className="pane-action-label">{exportLabel}</span>
@@ -585,12 +585,12 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
         </div>
       )}
       {loading ? <LoadingState /> : (
-        <div className="helmx-table-wrap jr-table-scroll">
-          <table className="helmx-table jr-table" aria-label={tableLabel} aria-busy={loading || undefined}>
+        <div className="helmx-table-wrap openui-table-scroll">
+          <table className="helmx-table openui-table" aria-label={tableLabel} aria-busy={loading || undefined}>
             <thead>
-              <tr className="jr-head-row">
+              <tr className="openui-head-row">
                 {selectable && (
-                  <th scope="col" className="jr-table-select-col">
+                  <th scope="col" className="openui-table-select-col">
                     <Checkbox
                       checked={allVisibleSelected} indeterminate={!allVisibleSelected && someVisibleSelected} disabled={readOnly || visibleKeys.length === 0}
                       label={tc(copyCtx, 'selectAll')} onChange={toggleAllVisible}
@@ -608,11 +608,11 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                     }}
                   />
                 ))}
-                {expandable && <th scope="col" className="jr-table-expand-col"><span className="helmx-sr-only">{tc(copyCtx, 'details')}</span></th>}
-                {rowActions.length > 0 && <th scope="col" className="jr-table-actions-col">{tc(copyCtx, 'actions')}</th>}
+                {expandable && <th scope="col" className="openui-table-expand-col"><span className="helmx-sr-only">{tc(copyCtx, 'details')}</span></th>}
+                {rowActions.length > 0 && <th scope="col" className="openui-table-actions-col">{tc(copyCtx, 'actions')}</th>}
               </tr>
               {filterColumn && (
-                <tr className="jr-filter-row" onKeyDown={(e) => {
+                <tr className="openui-filter-row" onKeyDown={(e) => {
                   if (e.key !== 'Escape' || e.defaultPrevented || isImeComposingEvent(e)) return
                   e.preventDefault()
                   closeFilter()
@@ -628,8 +628,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
             </thead>
             <tbody>
               {visible.length === 0 && (
-                <tr><td colSpan={colSpan} className="jr-table-empty">
-                  <EmptyState compact title={empty || (search || columnFilters.size > 0 ? tc(copyCtx, 'noRowsAfterFilter') : tr(copyCtx, JR_COPY.tableEmpty))} />
+                <tr><td colSpan={colSpan} className="openui-table-empty">
+                  <EmptyState compact title={empty || (search || columnFilters.size > 0 ? tc(copyCtx, 'noRowsAfterFilter') : tr(copyCtx, CARD_COPY.tableEmpty))} />
                 </td></tr>
               )}
               {visible.map(({ row, key, identity }) => {
@@ -642,19 +642,19 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                 const expandNodeForRow = expandSpec.node
                 return (
                   <RowGroup key={key}>
-                    <tr className={isExpanded ? 'jr-row jr-row-expanded' : selected.has(key) ? 'jr-row jr-row-selected' : 'jr-row'} data-row-key={key}>
+                    <tr className={isExpanded ? 'openui-row openui-row-expanded' : selected.has(key) ? 'openui-row openui-row-selected' : 'openui-row'} data-row-key={key}>
                       {selectable && (
-                        <td className="jr-table-select-col">
+                        <td className="openui-table-select-col">
                           <Checkbox checked={selected.has(key)} disabled={readOnly} aria-label={`${tc(copyCtx, 'selectRow')} ${key}`} onChange={() => toggleRow(key)} />
                         </td>
                       )}
                       {columns.map((column) => (
-                        <td key={column.key} className={`jr-align-${column.align}`} data-label={column.label}>
+                        <td key={column.key} className={`openui-align-${column.align}`} data-label={column.label}>
                           <TableCell column={column} row={row} locale={locale} />
                         </td>
                       ))}
                       {expandable && (
-                        <td className="jr-table-expand-col">
+                        <td className="openui-table-expand-col">
                           <IconButton
                             size="sm" variant="ghost" icon={isExpanded ? 'chevron-down' : 'chevron-right'} disabled={readOnly}
                             label={isExpanded ? tc(copyCtx, 'collapseRow') : tc(copyCtx, 'expandRow')} aria-expanded={isExpanded}
@@ -663,20 +663,20 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                         </td>
                       )}
                       {rowActions.length > 0 && (
-                        <td className="jr-table-actions-cell">
-                          <div className="jr-row-actions">
+                        <td className="openui-table-actions-cell">
+                          <div className="openui-row-actions">
                             {rowActions.slice(0, rowActionsExpanded ? rowActions.length : 3).map((ra, k) => {
                               const pendingKey = `${tableId}-${identity}-${k}`
                               const desc = resolveActionDescriptor(ra, rowScope, {
-                                fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
-                                confirmFallbackTitle: jrCopy('confirmTitle', locale),
+                                fallbackLabel: tr(copyCtx, CARD_COPY.actionFallback),
+                                confirmFallbackTitle: cardCopy('confirmTitle', locale),
                                 allowToneAlias: true,
                               })
                               if (!desc.visible) return null
                               const error = ctx.actionError?.(pendingKey)
                               const run = () => gateDanger(desc.confirm, identity, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))
                               return (
-                                <span key={k} className="jr-row-action">
+                                <span key={k} className="openui-row-action">
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
                                     variant={desc.variant}
@@ -696,7 +696,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                       )}
                     </tr>
                     {expandable && isExpanded && (
-                      <tr className="jr-row-details" data-row-key={`${key}::details`}>
+                      <tr className="openui-row-details" data-row-key={`${key}::details`}>
                         <td colSpan={colSpan}>
                           <RowDetails row={row} expandNode={expandNodeForRow} detailFields={detailFields} ctx={rowCtx} />
                         </td>
@@ -708,19 +708,19 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
             </tbody>
             {summary.cells.length > 0 && (
               <tfoot>
-                <tr className="jr-table-summary">
+                <tr className="openui-table-summary">
                   {selectable && <td />}
                   {columns.map((column) => {
                     const cell = summaryByColumn.get(column.key)
                     const aggLabel = tc(copyCtx, cell?.kind === 'avg' ? 'aggAvg' : cell?.kind === 'count' ? 'aggCount' : cell?.kind === 'min' ? 'aggMin' : cell?.kind === 'max' ? 'aggMax' : 'aggSum')
                     return (
-                      <td key={column.key} className={`jr-align-${column.align}`} data-label={cell ? column.label : undefined}>
+                      <td key={column.key} className={`openui-align-${column.align}`} data-label={cell ? column.label : undefined}>
                         {cell ? (
-                          <span className="jr-summary-cell">
-                            <span className="jr-muted jr-summary-label">{cell.label || aggLabel}</span>
+                          <span className="openui-summary-cell">
+                            <span className="openui-table-muted openui-summary-label">{cell.label || aggLabel}</span>
                             <span className="tabular-nums">{cell.value === undefined ? '—' : formatSpecValue(cell.value, { format: cell.kind === 'count' ? 'integer' : column.format, locale, ...(cell.kind === 'count' ? { decimals: 0 } : column.decimals !== undefined ? { decimals: column.decimals } : {}) })}</span>
                           </span>
-                        ) : column.key === summaryLabelCell ? <span className="jr-muted jr-summary-label">{tc(copyCtx, 'summaryLabel')}</span> : null}
+                        ) : column.key === summaryLabelCell ? <span className="openui-table-muted openui-summary-label">{tc(copyCtx, 'summaryLabel')}</span> : null}
                     </td>
                     )
                   })}
@@ -735,7 +735,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       )}
       {selectable && selectedCount > 0 && batchActions.length > 0 && (
         <BatchBar
-          className="jr-table-batch" selectedCount={selectedCount}
+          className="openui-table-batch" selectedCount={selectedCount}
           selectedLabel={fill(tc(copyCtx, 'selectedCount'), { count: selectedCount })}
           exitLabel={tc(copyCtx, 'clearSelection')} exitDisabled={readOnly} onExit={readOnly ? undefined : () => { const next = new Set<string>(); setSelected(next); emitSelection(next) }}
           actions={
@@ -743,8 +743,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
               {batchActions.map((a, i) => {
                 const pendingKey = `${tableId}-batch-${i}`
                 const desc = resolveActionDescriptor(a, batchScope, {
-                  fallbackLabel: tr(copyCtx, JR_COPY.actionFallback),
-                  confirmFallbackTitle: jrCopy('confirmTitle', locale),
+                  fallbackLabel: tr(copyCtx, CARD_COPY.actionFallback),
+                  confirmFallbackTitle: cardCopy('confirmTitle', locale),
                 })
                 if (!desc.visible) return null
                 return (
@@ -768,8 +768,8 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
         onCancel={() => setConfirmState(null)}
       />
       {pagination && (
-        <div className="jr-table-pagination" role="group" aria-label={tc(copyCtx, 'pageSize')}>
-          <span className="jr-muted tabular-nums">
+        <div className="openui-table-pagination" role="group" aria-label={tc(copyCtx, 'pageSize')}>
+          <span className="openui-table-muted tabular-nums">
             {filtered.length === 0 ? fill(tc(copyCtx, 'pageEmpty'), { total: total }) : fill(tc(copyCtx, 'pageRange'), { start: (paged!.start + 1), end: paged!.end, total: filtered.length })}
           </span>
           <Select
@@ -777,7 +777,7 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
             options={pagination.pageSizeOptions.map((n) => ({ label: String(n), value: String(n) }))}
             onChange={(e) => { const n = Number(e.target.value); if (Number.isFinite(n)) { setPageSize(n); setPage(1) } }}
           />
-          <span className="jr-page-controls">
+          <span className="openui-page-controls">
             <IconButton size="sm" variant="ghost" icon="chevron-left" label={tc(copyCtx, 'previousPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} />
             <span className="tabular-nums" aria-live="polite">{fill(tc(copyCtx, 'pageLabel'), { page: paged!.page, count: paged!.pageCount })}</span>
             <IconButton size="sm" variant="ghost" icon="chevron-right" label={tc(copyCtx, 'nextPage')} title={readOnly ? readOnlyTitle(ctx) : undefined} disabled={readOnly || paged!.page >= paged!.pageCount} onClick={() => setPage((p) => Math.min(paged!.pageCount, p + 1))} />

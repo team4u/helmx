@@ -800,7 +800,7 @@ export const UI_SHARED_EXPORTS = [
   'Button', 'IconButton', 'SplitButton', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
   'MarkdownEditor', 'MarkdownFrontmatterCard', 'extractMarkdownFrontmatter', 'composeMarkdownWithFrontmatter',
   'TemplateSlotBuilderPopover', 'preloadMarkdownEditorRuntime', 'createMarkdownEditorLoader',
-  'Field', 'HelperText', 'ErrorText', 'Card', 'SelectCard', 'CardGrid',
+  'Field', 'HelperText', 'ErrorText', 'Card', 'CardSurface', 'SelectCard', 'CardGrid',
   'TriageCard', 'TriageCardGrid', 'TriageProjectPill', 'TRIAGE_CARD_SELECTOR', 'TRIAGE_CARD_TRIGGER_SELECTOR', 'TRIAGE_CARD_ACTION_SELECTOR',
   'List', 'ListRow',
   'OutlineTreeRow', 'getOutlineHeadingParents', 'useOutlineTree', 'findOutlineReadingIndex', 'getOutlineReadingLine', 'listenForOutlineScrollInput',

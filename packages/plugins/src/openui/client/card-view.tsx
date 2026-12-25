@@ -10,17 +10,18 @@ import {
   type ReactNode,
 } from 'react'
 import type { UiNoticeLevel } from '@helmx/protocol/browser'
-import { Callout, LoadingState, useKeepAliveCleanup } from '@helmx/ui'
+import { Callout, LoadingState, useIsomorphicLayoutEffect, useKeepAliveCleanup } from '@helmx/ui'
 import { usePluginClientHost, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { checkTree, prepareProgram, type ReadyProgram } from '../program.js'
 import { CardModalFeedbackContext, type EvalScope, type SpecActionOutcome, type SpecRenderContext } from './primitive-context.ts'
 import { SequenceGate, setStatus, type StateMap, type StatusMap } from './card-runtime.ts'
-import { jrCopy, jrTr } from './copy.ts'
+import { cardCopy, cardTr } from './copy.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
 import { executeAction } from './spec-action.ts'
 import { pickPinnableParams } from './workspace/pinned-model.ts'
 
-export interface CardRefreshState {
+export interface CardViewState {
+  hasTitle: boolean
   available: boolean
   refreshing: boolean
   error?: string
@@ -33,7 +34,8 @@ export interface OpenUiCardViewProps {
   streaming?: boolean
   initialState?: Record<string, unknown>
   onStateChange?: (state: StateMap) => void
-  onRefreshStateChange?: (state: CardRefreshState) => void
+  headerActions?: ReactNode
+  onViewStateChange?: (state: CardViewState) => void
   refreshHandleRef?: MutableRefObject<(() => Promise<boolean>) | null>
 }
 
@@ -52,10 +54,10 @@ export function OpenUiCardView(props: OpenUiCardViewProps): ReactNode {
     return parsed
   }, [code, streaming, initialState, props.conversationId])
   if (!ready) {
-    if (streaming) return <LoadingState label={jrTr(locale, 'Generating card…', '正在生成卡片…')} />
+    if (streaming) return <LoadingState label={cardTr(locale, 'Generating card…', '正在生成卡片…')} />
     return (
-      <Callout tone="err" title={jrTr(locale, 'Invalid OpenUI program', '交互卡片校验失败')}>
-        <span role="alert">{issues[0]?.message ?? jrTr(locale, 'Missing root', '缺少根组件')}</span>
+      <Callout tone="err" title={cardTr(locale, 'Invalid OpenUI program', '交互卡片校验失败')}>
+        <span role="alert">{issues[0]?.message ?? cardTr(locale, 'Missing root', '缺少根组件')}</span>
       </Callout>
     )
   }
@@ -69,7 +71,8 @@ function ActiveCard({
   readOnlyPreview,
   chrome,
   onStateChange,
-  onRefreshStateChange,
+  onViewStateChange,
+  headerActions,
   refreshHandleRef,
 }: OpenUiCardViewProps & { program: ReadyProgram }) {
   const host = usePluginContext()
@@ -146,7 +149,7 @@ function ActiveCard({
   }
   const dispatch = useCallback(
     async (raw: unknown, scope: EvalScope, key: string, feedback = true): Promise<SpecActionOutcome> => {
-      if (blocked.current || !active.current) return { ok: false, error: jrCopy('previewReadonly', locale) }
+      if (blocked.current || !active.current) return { ok: false, error: cardCopy('previewReadonly', locale) }
       if (pending.has(key)) return { ok: false, error: 'inflight' }
       pending.add(key)
       clearTimeout(timers.get(key))
@@ -177,7 +180,7 @@ function ActiveCard({
       } catch (error) {
         const secret = scope['$secret'] === true
         const message = secret
-          ? jrTr(locale, 'Secret submission failed', '机密提交失败')
+          ? cardTr(locale, 'Secret submission failed', '机密提交失败')
           : error instanceof Error
             ? error.message
             : String(error)
@@ -204,9 +207,10 @@ function ActiveCard({
       refreshHandleRef.current = null
     }
   }, [refresh, available, refreshHandleRef, dispatch])
-  useEffect(() => {
-    onRefreshStateChange?.({ available, refreshing, error: refreshError })
-  }, [onRefreshStateChange, available, refreshing, refreshError])
+  const hasTitle = !!frame.root?.props['title']
+  useIsomorphicLayoutEffect(() => {
+    onViewStateChange?.({ hasTitle, available, refreshing, error: refreshError })
+  }, [onViewStateChange, hasTitle, available, refreshing, refreshError])
 
   const ctx: SpecRenderContext = {
     locale,
@@ -239,13 +243,13 @@ function ActiveCard({
     )
   return (
     <div
-      className={chrome === 'embedded' ? 'jr-card-wrap jr-card-wrap--embedded' : 'jr-card-wrap'}
+      className={chrome === 'embedded' ? 'openui-card-wrap openui-card-wrap--embedded' : 'openui-card-wrap'}
       inert={streaming || undefined}
-      data-jr-refreshing={refreshing || undefined}
+      data-openui-refreshing={refreshing || undefined}
     >
       {notice && <Callout tone={notice.tone === 'error' ? 'err' : 'info'}>{notice.message}</Callout>}
       {refreshError && <Callout tone="err">{refreshError}</Callout>}
-      <SpecNodeList nodes={[frame.root]} ctx={ctx} />
+      <SpecNodeList nodes={[frame.root]} ctx={ctx} headerActions={headerActions} />
     </div>
   )
 }

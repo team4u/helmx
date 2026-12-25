@@ -68,15 +68,15 @@ test('matchMarkdownCodeBlock 与未命中回退普通代码块', async () => {
 })
 
 test('openui & mermaid 真实编译、合法/非法 OpenUI 渲染与 deps.json 清单', { timeout: 120_000 }, async () => {
-  const jrMod = await importCompiled(OPENUI_ROOT, 'builtin:openui')
-  assert.equal(typeof jrMod['OpenUiCodeBlock'], 'function')
-  assert.ok(typeof jrMod['__helmxClientCss'] === 'string' && jrMod['__helmxClientCss'].includes('.jr-card') && jrMod['__helmxClientCss'].includes('.jr-metric-card'))
+  const cardMod = await importCompiled(OPENUI_ROOT, 'builtin:openui')
+  assert.equal(typeof cardMod['OpenUiCodeBlock'], 'function')
+  assert.ok(typeof cardMod['__helmxClientCss'] === 'string' && cardMod['__helmxClientCss'].includes('.openui-card') && cardMod['__helmxClientCss'].includes('.openui-metric-card'))
 
   ;(globalThis as Record<string, unknown>).__helmx_shared_mermaid = undefined
   const mmdMod = await importCompiled(MERMAID_ROOT, 'builtin:mermaid', [{ specifiers: ['mermaid/dist/mermaid.esm.min.mjs'], packageRoot: PLUGINS_ROOT }])
   assert.equal(typeof mmdMod['MermaidCodeBlock'], 'function')
 
-  seedPluginClientModule('builtin:openui', 'index.tsx', jrMod)
+  seedPluginClientModule('builtin:openui', 'index.tsx', cardMod)
   const spec = 'root = Card([Grid([Metric("在线", 3), Metric("离线", 1)], 2), Text("hello-spec")], "指标")'
   await withStoreRoot(makeTestStore({ uiContributions: openUiContribs }), e(CodeBlockRenderer, { language: 'ui', code: spec, conversationId: 1 }), ({ host }) => {
     const t = host.textContent ?? ''

@@ -1,5 +1,5 @@
 import { isReactiveSchema, walkAST, type ASTNode, type Library } from '@openuidev/lang-core'
-import { isSafeStateKey } from './data-contract.js'
+import { ACTION_KEY, ACTION_KEY_HINT, isSafeStateKey } from './data-contract.js'
 import { Rejection } from './preflight-source.js'
 
 type Call = Extract<ASTNode, { k: 'Comp' }>
@@ -14,6 +14,11 @@ export interface ActionCatalog {
 }
 
 export function checkDestination(name: string, actionId: string, catalog?: ActionCatalog) {
+  if (!ACTION_KEY.test(actionId)) {
+    const candidate = actionId.replace(/:([\w-]+)$/, '.$1')
+    const hint = catalog?.knownActions.has(candidate) ? `Use ${candidate} (pluginId.actionId)` : ACTION_KEY_HINT
+    throw new Error(`Invalid action ID ${actionId}. ${hint}`)
+  }
   if (!catalog || catalog.checkReferences === false) return
   if (catalog.forbiddenActions.has(actionId)) throw new Error(`Internal action ${actionId}`)
   if (!catalog.knownActions.has(actionId)) throw new Error(`Unknown action ${actionId}`)

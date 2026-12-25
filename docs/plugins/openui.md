@@ -19,7 +19,7 @@ reset = Button("重置", @Reset($budget))
 ## 点击刷新后读取真实数据
 
 ```ui
-root = Card([table], "节点状态", @Refresh("core:nodes:list", {}, "nodes"))
+root = Card([table], "节点状态", @Refresh("core:nodes.list", {}, "nodes"))
 $nodes = []
 table = Table($nodes, [{key:"id",label:"节点"},{key:"online",label:"在线"}], {searchable:true,sortable:true,rowKey:"id",empty:"请从更多菜单刷新"})
 ```
@@ -51,7 +51,9 @@ helmx openui validate 'root = Card([Text("Hello")])' --json
 
 ## 动作与数据边界
 
-- `@Call("插件标识:动作名", 输入对象, "结果变量名")` 在用户操作后调用已注册的动作。结果变量要预先声明。输入与授权由宿主再次检查。危险按钮会请求确认，同一控件在途防重，迟到回复不能覆盖较新的结果。
+`@Call` 和 `@Refresh` 使用与 `run_action` 相同的 `pluginId.actionId`。直接复制动作发现结果的 `actionId`，例如 `core:nodes.list` 或 `builtin:openui.validate_spec`。插件标识中的冒号保留，插件和动作之间用点号分隔。校验失败时不会尝试其他写法或自动派发。
+
+- `@Call("插件标识.动作名", 输入对象, "结果变量名")` 在用户操作后调用已注册的动作。结果变量要预先声明。输入与授权由宿主再次检查。危险按钮会请求确认，同一控件在途防重，迟到回复不能覆盖较新的结果。
 - `@Open` 打开 Helmx 目标，`@Send` 向当前会话或指定会话发送文本，`@Export` 在本地导出 CSV、JSON 或 Markdown。`@Set` 和 `@Reset` 只更新当前卡片。
 - 用 `@Event("row.id")`、`@Event("selection.keys")`、`@Event("form")` 或 `@Event("value")` 读取本次操作的数据。字段缺失时停止派发。表格筛选、选择变化只允许本地动作。
 - 用 `TextInput` 的 `secret:true` 收集机密。接收动作的输入 Schema 必须在顶层字符串字段上声明 `x-helmx.secret: true`。只能在 `@Call` 的输入对象中直接用一次 `@Event("value")` 给该字段赋值，不能有预填值、状态绑定或结果变量。未声明接收字段时，请使用凭据设置页。不要把凭据放入源码。`SchemaForm` 拒绝声明机密的字段。
@@ -59,6 +61,6 @@ helmx openui validate 'root = Card([Text("Hello")])' --json
 
 ## 固定与重开
 
-在更多菜单中可以查看源码、复制、放大、固定或取消固定。固定后在当前会话的「交互卡片」工作台重开，支持改名、编辑参数和删除。只保存源码、标题、必要元数据及允许恢复的标量输入，排除机密和动作结果。每个会话最多 20 张卡片，总预算 28 KiB。固定新卡时按最近使用顺序保留能容纳的条目。
+有标题的卡片在标题行右侧显示更多菜单。无标题时，桌面端移入卡片或用键盘聚焦即可显示，触屏设备在卡片下方靠右显示。在菜单中可以查看源码、复制、放大、固定或取消固定。固定后在当前会话的「交互卡片」工作台重开，支持改名、编辑参数和删除。只保存源码、标题、必要元数据及允许恢复的标量输入，排除机密和动作结果。每个会话最多 20 张卡片，总预算 28 KiB。固定新卡时按最近使用顺序保留能容纳的条目。
 
 `ui` 围栏只读取 OpenUI Lang。旧 JSON 声明和旧固定记录不再加载。停用插件后，渲染入口、工作台、校验动作、CLI 子命令和技能一并撤下，普通代码块仍可阅读。

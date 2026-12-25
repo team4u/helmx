@@ -6,7 +6,7 @@ import {
   type SchemaFormDraftValue, type SchemaFormValues,
 } from '@helmx/plugin-client'
 import { inspectSchemaFieldTree, SPEC_LIMITS } from '../spec-contract.js'
-import { JR_COPY } from './copy.ts'
+import { CARD_COPY } from './copy.ts'
 import { asPlainObject, isComposingKey, isSafeStateKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import type { ControlNode } from './primitive-context.ts'
@@ -60,8 +60,8 @@ export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRend
   const bindKey = isSafeStateKey(bindRaw) ? bindRaw : undefined
 
   if (!extracted.supported || draft.invalidSeed) {
-    const reason = tr(ctx, draft.invalidSeed ? JR_COPY.schemaFormInvalidSeed : extracted.issue ? JR_COPY.schemaFormUnsupported : schemaRecord?.['type'] === 'object' ? JR_COPY.schemaFormNoFields : JR_COPY.schemaFormInvalid)
-    return <Callout tone="err" title={title || tr(ctx, JR_COPY.schemaFormErrorTitle)}><span>{reason}</span></Callout>
+    const reason = tr(ctx, draft.invalidSeed ? CARD_COPY.schemaFormInvalidSeed : extracted.issue ? CARD_COPY.schemaFormUnsupported : schemaRecord?.['type'] === 'object' ? CARD_COPY.schemaFormNoFields : CARD_COPY.schemaFormInvalid)
+    return <Callout tone="err" title={title || tr(ctx, CARD_COPY.schemaFormErrorTitle)}><span>{reason}</span></Callout>
   }
 
   const handleFieldChange = (key: string, nextValue: SchemaFormDraftValue | undefined): void => {
@@ -104,10 +104,10 @@ export function SchemaFormImpl({ node, ctx }: { node: ControlNode; ctx: SpecRend
       />
       {draft.summaryError !== undefined ? <Callout tone="err">{draft.summaryError}</Callout> : null}
       {actionError !== undefined && <InlineActionError message={actionError} ctx={ctx} pending={pending} onRetry={readOnly ? undefined : submitForm} />}
-      <div className="jr-schema-form-actions flex-row-md">
-        {readOnly && <span className="jr-metric-label flex-1">{readOnlyTitle(ctx)}</span>}
+      <div className="openui-schema-form-actions flex-row-md">
+        {readOnly && <span className="openui-metric-label flex-1">{readOnlyTitle(ctx)}</span>}
         <Button type="submit" variant="primary" size="sm" pending={pending} disabled={!hasAction || readOnly} icon={succeeded ? 'check' : undefined}>
-          {pending ? tr(ctx, JR_COPY.inputSubmitting) : succeeded ? tr(ctx, JR_COPY.inputSubmitted) : submitLabel || tr(ctx, JR_COPY.inputSubmit)}
+          {pending ? tr(ctx, CARD_COPY.inputSubmitting) : succeeded ? tr(ctx, CARD_COPY.inputSubmitted) : submitLabel || tr(ctx, CARD_COPY.inputSubmit)}
         </Button>
       </div>
     </form>
