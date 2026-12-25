@@ -4,6 +4,7 @@ import {
   membershipSchema, projectConversationIdSchema, projectFields, projectIdSchema, projectSchema,
   type Project, type ProjectMembership,
 } from './contracts.js'
+import { projectAction } from './write.js'
 import type { ProjectStore } from './ports.js'
 
 const project = { projectId: projectIdSchema }
@@ -60,7 +61,7 @@ export function registerProjectActions(ctx: HelmxPluginContext, store: ProjectSt
   function write<I, O>(id: string, description: string, inputSchema: Schema<I>, outputSchema: Schema<O>, fn: (input: I) => Promise<O>) {
     ctx.action<I, O>({
       id, description, inputSchema, outputSchema, visibility: 'public', exposeToPrompt: false,
-      handler: input => store.exclusive(() => fn(input)),
+      handler: input => projectAction(store, () => fn(input)),
     })
   }
   write('create', 'Create a project with a unique name and client-assigned resource IDs.', create, projectSchema, manage.create)

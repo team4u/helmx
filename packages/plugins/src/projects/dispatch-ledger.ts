@@ -6,10 +6,12 @@ import type { ProjectReport } from './contracts.js'
 
 export const keyOf = (...fields: unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 32)
 export const submissionKey = (task: DispatchIdentity) => `projects:dispatch:${task.dispatchId}`
-export type Report = ReportOutput & ProjectReport
+export type Report = ReportOutput & ProjectReport & { askKey?: string }
 export type Dispatch = Omit<DispatchList['dispatches'][number], 'reports' | 'status'> & {
   fingerprint: string
-  state: 'preparing' | 'sending' | 'failed' | 'pending'
+  state: 'preparing' | 'sending' | 'failed' | 'pending' | 'closed'
+  environment?: { profileId: string; nodeId: string; cwd: string }
+  autoTracked?: boolean
   reports: Report[]
 }
 type Row = Omit<Dispatch, 'reports'>
@@ -19,9 +21,9 @@ export function identity(task: DispatchIdentity): DispatchIdentity {
   const { dispatchId, projectId, sourceConversationId, targetConversationId } = task
   return { dispatchId, projectId, sourceConversationId, targetConversationId, ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}) }
 }
-export const status = (task: Dispatch) => task.reports.at(-1)?.kind ?? task.state
+export const status = (task: Dispatch) => task.state === 'closed' ? 'closed' : task.reports.at(-1)?.kind ?? task.state
 export const active = (task: Dispatch) => task.state === 'pending' && status(task) !== 'result'
-export function reportView({ summary: _summary, createdAt: _createdAt, ...view }: Report): ReportOutput { return view }
+export function reportView({ summary: _summary, createdAt: _createdAt, askKey: _askKey, ...view }: Report): ReportOutput { return view }
 
 // Separate rows keep a long series of blockers below the per-value KV limit. The report
 // itself is the state transition and the delivery intent, so neither can be lost alone.

@@ -194,3 +194,43 @@ test('结算完成前不能移动归属，停用 Projects 时独立会话仍能�
   const result = await plugins.invokeAction('builtin:memory', 'dream_status', { profileId: 'assistant' }) as { profiles: { candidateCount: number }[] }
   assert.equal(result.profiles[0]?.candidateCount, 1)
 })
+
+test('真实排队委托主动撤回与解除跟进均不开始新回合，输入钩子重入写入明确拒绝', async t => {
+  let nested = false
+  const hook: PluginDefinition = { id: 'test:recursive', definePlugin(ctx) {
+    ctx.hook.onInput(async ({ conversationId, input }) => {
+      if (input.meta?.renderer !== 'projects:dispatch') return
+      await assertRejectsCode(() => ctx.host.invokeAction(pluginId, 'track', {
+        projectId: input.meta?.projectId, conversationId, tracking: 'open',
+      }), 'project_write_reentrant', 409)
+      nested = true
+    })
+  } }
+  const { kernel, faux } = await openMinimalRuntime([hook, createProjectsPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const act = <T>(name: string, args: object) => plugins.invokeAction(pluginId, name, args) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Queue' })
+  const { id: sourceConversationId } = await conversations.createConversation({ title: 'Source' })
+  const { id: targetConversationId } = await conversations.createConversation({ title: 'Target' })
+  for (const conversationId of [sourceConversationId, targetConversationId]) await act('attach', { projectId, conversationId })
+  const started = deferred(), release = deferred()
+  faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('Only turn') }])
+  await conversations.submitInput(targetConversationId, 'hold')
+  await started.promise
+  try {
+    const input = { projectId, sourceConversationId, targetConversationId, text: 'Handle this later' }
+    const first = await act<DispatchIdentity>('dispatch', input)
+    assert.ok(nested)
+    const submission = await conversations.getConversationSubmission(targetConversationId, `projects:dispatch:${first.dispatchId}`)
+    assert.ok(submission?.status === 'queued')
+    await conversations.withdrawQueuedInput(targetConversationId, { submissionId: submission.id })
+    const withdrawn = await conversations.getConversationSubmission(targetConversationId, submission.requestId)
+    assert.ok(withdrawn?.unplaced)
+    const second = await act<DispatchIdentity>('dispatch', input)
+    await act('close_dispatch', { projectId, dispatchId: second.dispatchId })
+  } finally { release.resolve() }
+  await conversations.waitForIdle(targetConversationId)
+  await waitFor(async () => (await act<{ dispatches: { status: string }[] }>('dispatches', { projectId })).dispatches.every(d => d.status === 'closed'))
+  await act('detach', { projectId, conversationId: targetConversationId })
+  assert.equal(conversations.getConversation(targetConversationId).completionSeq, 1)
+})

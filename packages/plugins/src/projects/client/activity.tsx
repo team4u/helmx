@@ -5,6 +5,7 @@ import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, KvGrid, List, ListRow, ModalDialog,
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
+import type { DispatchList } from '../dispatch-actions.ts'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
 import { useQuery, useText, type Text } from './project-model.ts'
 import { QueryState } from './shared.tsx'
@@ -79,8 +80,42 @@ export function AttachConversation({ project, directory, close, saved }: {
   </ModalDialog>
 }
 
-function ConversationDialog({ project, item, compact, close, saved }: {
-  project: Project; item: ProjectActivityItem; compact: boolean; close: () => void; saved: () => void
+function DispatchHistory({ projectId, targetConversationId, revision, saved }: {
+  projectId: string; targetConversationId: number; revision: string; saved: () => void
+}) {
+  const t = useText()
+  const ctx = usePluginContext()
+  const [offset, setOffset] = useState(0)
+  const [closing, setClosing] = useState<string>()
+  const action = usePluginAction({ onSuccess: saved })
+  const limit = 10
+  const history = useQuery<DispatchList>('dispatches', { projectId, targetConversationId, limit, offset }, { revision })
+  if (!history.data) return <QueryState query={history} />
+  if (!history.data.total) return null
+  const labels = {
+    preparing: t('Preparing', '准备中'), sending: t('Sending', '投递中'), failed: t('Failed', '投递失败'),
+    pending: t('Awaiting report', '等待回报'), blocked: t('Blocked', '遇到阻塞'), result: t('Reported', '已回报'), closed: t('Closed', '已结束'),
+  }
+  const close = t('Close request', '结束委托')
+  return <ScreenSection title={t('Requests', '委托记录')} count={history.data.total} rule>
+    {action.error && <Callout tone="err">{action.error}</Callout>}
+    <List density="compact" label={t('Requests', '委托记录')}>{history.data.dispatches.map(d => {
+      const report = d.reports.at(-1)
+      const pending = report?.delivery === 'pending'
+      const status = pending ? t('Report delivery pending', '回报待投递') : labels[d.status]
+      return <ListRow key={d.dispatchId} title={d.text} meta={status} description={d.error ?? report?.error ?? report?.summary}
+        leading={<span className="mono">#{d.sourceConversationId}</span>} onSelect={() => ctx.openScreen(target(d.sourceConversationId))}
+        trailing={(d.status === 'pending' || d.status === 'blocked') && <Button size="xs" disabled={action.pending} onClick={() => setClosing(d.dispatchId)}>{close}</Button>} />
+    })}</List>
+    <Pager offset={offset} size={limit} more={offset + limit < history.data.total} change={setOffset} />
+    <ConfirmDialog open={!!closing} title={close} confirmText={close} onOpenChange={open => { if (!open) setClosing(undefined) }}
+      description={t('Stop waiting for a report and withdraw this request if still queued. Running work will continue.', '停止等待回报，并撤回仍在排队的委托。已经开始的工作会继续。')}
+      onConfirm={() => { if (closing) void action.run('close_dispatch', { projectId, dispatchId: closing }); setClosing(undefined) }} />
+  </ScreenSection>
+}
+
+function ConversationDialog({ project, item, compact, close, saved, revision }: {
+  project: Project; item: ProjectActivityItem; compact: boolean; revision: string; close: () => void; saved: () => void
 }) {
   const t = useText()
   const ctx = usePluginContext()
@@ -121,6 +156,7 @@ function ConversationDialog({ project, item, compact, close, saved }: {
         {t(`Review #${targetConversationId}`, `前往处理 #${targetConversationId}`)}</Button>}
       {report && <Callout tone={report.kind === 'blocked' ? 'warn' : 'info'}>{report.summary} {report.entryId &&
         <Button variant="inline" size="xs" onClick={() => jump(target(c.id, report.entryId))}>{t('View source', '查看原文')}</Button>}</Callout>}
+      <DispatchHistory projectId={project.id} targetConversationId={c.id} revision={revision} saved={saved} />
       {!!executions.length && <List density="compact" label={t('Executions', '执行详情')}>{executions.map(e => <ListRow key={`${e.kind}:${e.id}`}
         title={e.title} meta={e.kind} description={e.status} onSelect={e.target ? () => jump(e.target!) : undefined} />)}</List>}
     </Stack>
@@ -145,7 +181,17 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   // Runtime updates don't necessarily change project membership. Re-fetch server-owned buckets
   // on member or approval-target changes, without polling or refreshing for unrelated sessions.
   const targets = new Set(data?.items.flatMap(i => [i.conversation.id, i.targetConversationId]))
-  const changes = conversations.filter(c => directory?.byConversation[c.id] === project.id || targets.has(c.id))
+  const byId = new Map(conversations.map(c => [c.id, c]))
+  const changes = conversations.filter(c => {
+    const seen = new Set<number>()
+    let current: ConversationSummary | undefined = c
+    while (current && !seen.has(current.id)) {
+      if (directory?.byConversation[current.id] === project.id || targets.has(current.id)) return true
+      seen.add(current.id)
+      current = current.parentConversationId === undefined ? undefined : byId.get(current.parentConversationId)
+    }
+    return false
+  })
     .map(c => [c.id, c.updatedAt, c.stateChangeSeq, c.status, c.pendingAskCount].join(':')).sort().join(',')
   const [seen, setSeen] = useState(changes)
   useEffect(() => {
@@ -156,7 +202,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
   useEffect(() => { if (data && offset > 0 && offset >= data.total) setOffset(0) }, [data, offset])
   if (!data) return <QueryState query={activity} />
   const labels = bucketLabels(t)
-  const latest = new Map(conversations.map(c => [c.id, c]))
+  const latest = byId
   const items = data.items.map(item => {
     const current = item.conversation
     const live = latest.get(current.id)
@@ -190,7 +236,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
       </ScreenSection>
     })}
     <Pager offset={offset} size={limit} more={offset + limit < data.total} change={setOffset} />
-    {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} compact={compact} close={() => select()}
+    {selected && <ConversationDialog key={selected.conversation.id} project={project} item={selected} revision={revision} compact={compact} close={() => select()}
       saved={() => { select(); retry(); refresh() }} />}
   </Stack>
 }

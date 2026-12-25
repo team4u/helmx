@@ -10,9 +10,10 @@ import {
 } from './contracts.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 import { collectTrees } from './activity.js'
+import { withProjectWrite } from './write.js'
 import { validateProject } from './store-fields.js'
 
-const inputScope = s.object({ scopeId: projectIdSchema })
+const inputScope = s.object({ scopeId: s.nullable(projectIdSchema) })
 
 function group(project: Project): ProjectDirectory['groups'][number] {
   const workspace = project.resources.find(r => r.id === project.defaultWorkspaceId)
@@ -32,7 +33,8 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
   const projects = ctx.kv<Project | 'deleting'>('projects')
   const memberships = ctx.sessionDoc<ProjectMembership | null>(PROJECT_MEMBERSHIP_DOC, null, { public: true, durable: true })
   const directory = ctx.doc<ProjectDirectory>(PROJECT_DIRECTORY_DOC, { revision: 0, groups: [], byConversation: {} }, { public: true, durable: false })
-  const { enqueue: exclusive, drain } = createSerialQueue()
+  const { enqueue, drain } = createSerialQueue()
+  const exclusive = <T>(fn: () => Promise<T>) => enqueue(() => withProjectWrite(store, fn))
 
   function get(id: string): Project | undefined {
     const row = projects.get(id)
@@ -255,18 +257,23 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     try {
       // Dispatch can submit the input while holding exclusive after attaching the target.
       const existing = membership(conversationId)
+      const { scopeId } = scope
+      if (scopeId === null) {
+        if (existing) return { action: 'block', reason: 'Project membership changed. Review the draft before sending.' }
+        return
+      }
       if (existing) {
-        if (existing.projectId !== scope.scopeId) return { action: 'block', reason: 'Use projects.attach to move an existing conversation.' }
-        if (requireProject(scope.scopeId).archivedAt !== undefined) return { action: 'block', reason: 'Restore the archived project before using its scope.' }
+        if (existing.projectId !== scopeId) return { action: 'block', reason: 'Use projects.attach to move an existing conversation.' }
+        if (requireProject(scopeId).archivedAt !== undefined && !topLevel(conversationId).lastEntryId) return { action: 'block', reason: 'Restore the archived project before using its scope.' }
         return
       }
       await exclusive(async () => {
         const conversation = topLevel(conversationId)
         const used = conversation.lastEntryId || conversation.completionSeq || conversation.status !== 'idle' || conversation.pendingAskCount
-        if (used && membership(conversationId)?.projectId !== scope.scopeId) {
+        if (used && membership(conversationId)?.projectId !== scopeId) {
           throw new HelmxError('project_membership_conflict', 'Project scope is only accepted on the first input. Use projects.attach to change membership.', 409)
         }
-        await join(scope.scopeId, conversationId)
+        await join(scopeId, conversationId)
       })
     } catch (error) {
       if (error instanceof HelmxError && error.status < 500) return { action: 'block', reason: error.message }

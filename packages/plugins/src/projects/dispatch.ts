@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { HelmxError, errorMessageOf, type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload } from '@helmx/protocol'
+import { HelmxError, errorMessageOf, type ConversationSummary, type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload } from '@helmx/protocol'
 import { getConversationOrUndefined, reportPluginError, resolveTargetConversationId } from '../shared-helpers.js'
 import { PROJECT_DIRECTORY_DOC, type ProjectReport } from './contracts.js'
 import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, createLedger, identity, keyOf, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
 import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, member, resolvePeer } from './dispatch-target.js'
+import { projectAction } from './write.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 
 const guidance = 'Use projects_report (builtin:projects.report) with dispatchId, kind and summary. Use blocked for obstacles, result only for the verified final outcome. Never report back on a report.'
@@ -23,15 +24,45 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
   const belongs = (projectId: string, id: number) => store.membership(id)?.projectId === projectId && getConversationOrUndefined(host, id) !== undefined
   const recipient = (task: Dispatch) => task.route === 'main' ? store.get(task.projectId)?.mainConversationId : task.sourceConversationId
 
+  const queued = new Set<Dispatch>()
+  const environment = (c: ConversationSummary) => ({ profileId: c.profileId, nodeId: c.nodeId ?? 'local', cwd: c.cwd })
+  function verifyEnvironment(task: Dispatch, c: ConversationSummary) {
+    const expected = task.environment
+    if (expected && (expected.profileId !== c.profileId || expected.nodeId !== (c.nodeId ?? 'local') || expected.cwd !== c.cwd)) {
+      throw new HelmxError('dispatch_target_changed', `The environment of conversation #${c.id} changed. Review it before starting a new request.`, 409)
+    }
+  }
+
   async function track(task: Dispatch) {
     const id = task.targetConversationId
-    const state = outstanding(id).length ? 'open' : 'resolved'
-    if (store.membership(id)?.tracking !== state) await store.track(task.projectId, id, state)
+    if (!belongs(task.projectId, id)) return
+    const previous = store.membership(id)?.tracking
+    const state = outstanding(id).length ? 'open' : task.state === 'closed' ? null : 'resolved'
+    if (state !== 'open' && (!task.autoTracked || previous !== 'open')) return
+    if ((previous ?? null) !== state) await store.track(task.projectId, id, state)
+  }
+
+  async function closeTask(task: Dispatch) {
+    if (task.state === 'closed') return
+    const sub = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+    if (sub?.status === 'queued') {
+      await host.invokeAction('core:conversations', 'withdraw', { conversationId: task.targetConversationId, submissionId: sub.id })
+    }
+    task.state = 'closed'
+    queued.delete(task)
+    await ledger.save(task)
+    await track(task)
+    await drain(task)
+    store.changed()
   }
 
   async function confirm(task: Dispatch) {
     const submission = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
     if (!submission) return false
+    if (submission.unplaced) { await closeTask(task); return true }
+    if (submission.status === 'queued') queued.add(task)
+    const others = outstanding(task.targetConversationId)
+    task.autoTracked ??= store.membership(task.targetConversationId)?.tracking !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
     delete task.error
     await ledger.save(task)
@@ -49,23 +80,30 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
     const fingerprint = keyOf(requested, input.title, input.workspaceId, input.profileId, input.text, whenBusy, isolation)
     const previous = ledger.records.get(dispatchId)
     if (previous && previous.fingerprint !== fingerprint) throw conflict()
+    if (previous?.state === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
     if (project.archivedAt !== undefined) throw new HelmxError('project_archived', `Project ${projectId} is archived`, 409)
     assertCanDispatch(ctx, source.id)
     const targetId = previous?.targetConversationId ?? requested
     if (previous?.state === 'preparing' && !store.membership(previous.targetConversationId)) {
-      await store.attach(projectId, previous.targetConversationId, 'open')
+      await store.attach(projectId, previous.targetConversationId)
     }
     const existing = targetId === undefined ? undefined : member(ctx, store, projectId, targetId)
-    if (previous && (previous.state === 'pending' || await confirm(previous))) return identity(previous)
+    if (previous && (previous.state === 'pending' || await confirm(previous))) {
+      if (status(previous) === 'closed') throw new HelmxError('dispatch_closed', 'This request has already been closed', 409)
+      return identity(previous)
+    }
+    if (existing && previous) verifyEnvironment(previous, existing)
     const draft: Draft = {
       projectId, dispatchId, fingerprint, sourceConversationId, route: project.mainConversationId === source.id ? 'main' : 'source',
       createdAt: Date.now(), text: host.redact(input.text), state: 'preparing',
     }
-    const peer = await resolvePeer(ctx, project, source, input, existing, init => ledger.createPeer(draft, init), context.signal)
-    const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, reports: [] }
+    const peer = await resolvePeer(ctx, project, source, input, existing, init => ledger.createPeer({
+      ...draft, environment: { profileId: init.profileId!, nodeId: init.nodeId!, cwd: init.cwd! },
+    }, init), context.signal)
+    const task: Dispatch = previous ?? { ...draft, targetConversationId: peer.id, environment: environment(peer), reports: [] }
     if (!existing) {
       await ledger.save(task)
-      await store.attach(projectId, peer.id, 'open')
+      await store.attach(projectId, peer.id)
     }
     try {
       let target = peer
@@ -73,6 +111,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
         const isolated = await isolatePeer(ctx, peer, context.signal)
         task.worktreeId = isolated.worktreeId
         target = isolated.target
+        task.environment = environment(target)
       }
       task.state = 'sending'
       delete task.error
@@ -83,6 +122,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
         throw new HelmxError('conversation_state_conflict', 'Conversation changed during dispatch preparation', 409)
       }
       assertCanDispatch(ctx, source.id)
+      verifyEnvironment(task, current)
       assertAvailable(current, whenBusy === 'reject')
       assertOnline(ctx, current.nodeId ?? 'local')
       const opts = {
@@ -93,7 +133,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
       if (!await confirm(task)) throw new HelmxError('dispatch_not_admitted', `No submission recorded for dispatch ${dispatchId}`, 409)
     } catch (error) {
       if (task.state === 'sending' && await confirm(task)) return identity(task)
-      if (task.state !== 'pending') {
+      if (task.state !== 'pending' && status(task) !== 'closed') {
         task.state = 'failed'
         task.error = diagnostic(error)
         await ledger.save(task)
@@ -111,28 +151,40 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
     try {
       const prior = report.recipientConversationId
       const id = recipient(task)
-      if (prior !== undefined && await received(prior)) {
-        report.delivery = 'delivered'
+      const receipt = prior !== undefined ? await received(prior) : undefined
+      if (receipt) {
+        if (receipt.status !== 'queued') report.delivery = receipt.unplaced ? 'stored' : 'delivered'
+      } else if (report.kind === 'blocked' && (!active(task) || task.reports.at(-1) !== report || !currentBlocker(task, report))) {
+        report.delivery = 'stored'
       } else if (id === undefined || !belongs(task.projectId, id)) {
         delete report.recipientConversationId
-        report.error = 'No project recipient available'
+        if (task.route === 'source') report.delivery = 'stored'
+        else report.error = 'No project recipient available'
       } else if (id === task.targetConversationId) {
         report.delivery = 'stored'
         delete report.recipientConversationId
       } else {
         const target = member(ctx, store, task.projectId, id)
-        assertAvailable(target, false)
+        assertAvailable(target, true)
         assertOnline(ctx, target.nodeId ?? 'local')
         report.recipientConversationId = id
         await ledger.saveReport(task, report)
-        const opts = { requestId, meta: reportMeta(report), whenPendingAsk: 'reject' as const, expectedStateSeq: target.stateChangeSeq }
+        const opts = { requestId, meta: reportMeta(report), whenBusy: 'reject' as const, whenPendingAsk: 'reject' as const, expectedStateSeq: target.stateChangeSeq }
         await host.deliverAgentReport(id, `[Project ${report.kind} from #${task.targetConversationId}]\n${report.summary}\n\nReport for dispatch ${task.dispatchId}. No reply required.`, opts)
-        if (!await received(id)) throw new HelmxError('report_not_admitted', `No submission recorded for report ${report.reportId}`, 409)
-        report.delivery = 'delivered'
+        const accepted = await received(id)
+        if (!accepted) throw new HelmxError('report_not_admitted', `No submission recorded for report ${report.reportId}`, 409)
+        if (accepted.status !== 'queued') report.delivery = accepted.unplaced ? 'stored' : 'delivered'
       }
     } catch (error) { report.error = diagnostic(error) }
     if (report.delivery !== 'pending') delete report.error
     await ledger.saveReport(task, report)
+    if (report.delivery !== 'pending') store.changed()
+  }
+
+  function currentBlocker(task: Dispatch, report: Report) {
+    if (!report.askKey) return true
+    const target = getConversationOrUndefined(host, task.targetConversationId)
+    return !!target?.pendingAskCount && report.askKey === keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq)
   }
 
   async function drain(task: Dispatch) {
@@ -143,7 +195,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
     }
   }
 
-  async function record(task: Dispatch, input: ReportInput, requestId: string) {
+  async function record(task: Dispatch, input: ReportInput, requestId: string, askKey?: string) {
     const reportId = keyOf(task.dispatchId, requestId)
     const summary = host.redact(input.summary)
     let report = task.reports.find(r => r.reportId === reportId)
@@ -156,6 +208,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
       report = {
         projectId, dispatchId, sourceConversationId, targetConversationId, reportId, kind: input.kind, summary,
         createdAt: Math.max(Date.now(), (last?.createdAt ?? 0) + 1), delivery: 'pending',
+        ...(askKey && { askKey }),
         ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
       }
       await ledger.saveReport(task, report)
@@ -167,8 +220,15 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
   }
 
   registerDispatchActions(ctx, {
-    dispatch: (input, context) => store.exclusive(() => dispatch(input, context)),
-    report: (input, context) => store.exclusive(async () => {
+    dispatch: (input, context) => projectAction(store, () => dispatch(input, context)),
+    close: ({ projectId, dispatchId }) => projectAction(store, async () => {
+      const task = ledger.records.get(dispatchId)
+      if (!task || task.projectId !== projectId) throw new HelmxError('not_found', 'Unknown project dispatch', 404)
+      if (active(task)) await closeTask(task)
+      else if (task.state !== 'closed') throw new HelmxError('dispatch_not_pending', 'This request is not awaiting a report', 409)
+      return { closed: true as const }
+    }),
+    report: (input, context) => projectAction(store, async () => {
       const id = caller(input.conversationId, context)
       const task = ledger.records.get(input.dispatchId)
       if (!task) throw new HelmxError('not_found', `Unknown project dispatch ${input.dispatchId}`, 404)
@@ -183,8 +243,8 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
         && (!sourceConversationId || t.sourceConversationId === sourceConversationId) && (!targetConversationId || t.targetConversationId === targetConversationId))
         .sort((a, b) => b.createdAt - a.createdAt)
       return { total: matches.length, dispatches: matches.slice(offset, offset + limit).map(task => {
-        const { state: _, fingerprint: _fingerprint, ...view } = task
-        return { ...view, status: status(task) }
+        const { state: _, fingerprint: _fingerprint, autoTracked: _auto, environment: _env, reports, ...view } = task
+        return { ...view, status: status(task), reports: reports.map(({ askKey: _ask, ...r }) => r) }
       }) }
     },
   })
@@ -206,13 +266,23 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
     const target = getConversationOrUndefined(host, task.targetConversationId)
     if (!target) return
     const submission = await host.getConversationSubmission(target.id, submissionKey(task))
+    if (submission?.unplaced) { await closeTask(task); return }
+    if (submission?.status === 'queued') queued.add(task)
+    else queued.delete(task)
     const waiting = target.pendingAskCount > 0 && submission?.status === 'placed'
     const failed = (recovering || target.status === 'error') && submission?.status === 'unanswered' && !task.reports.length
     if (!waiting && !failed) return
     const requestId = waiting ? keyOf('ask', target.pendingAskSince ?? target.stateChangeSeq) : 'interrupted'
     if (task.reports.some(r => r.reportId === keyOf(task.dispatchId, requestId))) return
     const summary = waiting ? `Conversation #${target.id} is waiting for an answer.` : target.lastError || `Dispatch to #${target.id} was interrupted without an answer.`
-    await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: summary.slice(0, 8000), entryId: target.lastEntryId }, requestId)
+    await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: summary.slice(0, 8000), entryId: target.lastEntryId || undefined }, requestId, waiting ? requestId : undefined)
+  }
+
+  async function handleMissingSource(task: Dispatch) {
+    if (!belongs(task.projectId, task.targetConversationId)) return
+    const sub = await host.getConversationSubmission(task.targetConversationId, submissionKey(task))
+    if (sub?.status === 'queued' || sub?.unplaced) await closeTask(task)
+    else if (ledger.outbox.has(task)) await drain(task)
   }
 
   const live = new Set<Promise<void>>()
@@ -242,10 +312,17 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
       running = true
       unsub.push(host.onEvent('conversation.upsert', ({ conversation }) => {
         const { id, pendingAskCount, status } = conversation
-        if ((pendingAskCount || status === 'error') && outstanding(id).length) return background(async () => {
+        if ((pendingAskCount || status === 'error' || queued.size) && outstanding(id).length) return background(async () => {
           for (const task of outstanding(id)) await checkBlocker(task)
+          if (!pendingAskCount) for (const task of ledger.outbox) if (recipient(task) === id) await drain(task)
         })
         if (!pendingAskCount) return retry(id)
+      }), host.onEvent('conversation.live', ({ live }) => {
+        if (!queued.size) return
+        const removed = [...queued].filter(t => t.targetConversationId === live.conversationId && !live.queuedInputs?.some(i => i.meta?.dispatchId === t.dispatchId))
+        if (removed.length) return background(async () => {
+          for (const task of removed) if (queued.has(task)) await checkBlocker(task)
+        })
       }), host.onEvent('node.changed', ({ node }) => { if (node.online) return retry() }),
       host.onEvent('plugin.doc.updated', ({ doc }) => {
         if (doc.pluginId === ctx.pluginId && doc.name === PROJECT_DIRECTORY_DOC) return retry()
@@ -260,7 +337,7 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
   })
 
   return {
-    pending: id => tasks().some(t => (active(t) || t.state === 'sending') && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id)),
+    pending: id => tasks().some(t => (ledger.outbox.has(t) || active(t) || t.state === 'sending') && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id)),
     instruction(id) {
       const open = outstanding(id)
       if (!open.length) return undefined
@@ -268,29 +345,47 @@ export function createProjectCoordination(ctx: HelmxPluginContext, store: Projec
     },
     latest(projectId, id) {
       let latest: ProjectReport | undefined
+      let blocker: ProjectReport | undefined
       for (const task of ledger.byTarget.get(id) ?? []) {
         if (task.projectId !== projectId) continue
         const last = task.reports.at(-1)
+        if (task.state === 'closed') continue
+        if (last?.kind === 'blocked') {
+          if (!active(task) || !currentBlocker(task, last)) continue
+          if (!blocker || last.createdAt > blocker.createdAt) blocker = last
+        }
         if (last && (!latest || last.createdAt >= latest.createdAt)) latest = last
       }
+      latest = blocker ?? latest
       if (!latest) return undefined
       const { kind, summary, createdAt, entryId } = latest
       return { kind, summary, createdAt, ...(entryId !== undefined ? { entryId } : {}) }
     },
     removeProject: projectId => ledger.removeIf(t => t.projectId === projectId),
-    removeConversation: id => ledger.removeIf(t => t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id),
+    async removeConversation(id) {
+      for (const task of tasks()) {
+        if (task.targetConversationId === id) queued.delete(task)
+        if (task.route === 'source' && task.sourceConversationId === id && active(task)) await handleMissingSource(task)
+      }
+      await ledger.removeIf(t => !ledger.outbox.has(t) && (t.targetConversationId === id || t.route === 'source' && t.sourceConversationId === id && !active(t)))
+    },
     async reconcile() {
       for (const task of ledger.records.values()) {
         if (task.state !== 'preparing' || store.membership(task.targetConversationId)) continue
         const project = store.get(task.projectId)
         if (project && !project.archivedAt && getConversationOrUndefined(host, task.targetConversationId)
           && (task.route === 'main' || belongs(task.projectId, task.sourceConversationId))) {
-          await store.attach(task.projectId, task.targetConversationId, 'open')
+          await store.attach(task.projectId, task.targetConversationId)
         }
       }
-      await ledger.removeIf(t => !store.get(t.projectId) || !belongs(t.projectId, t.targetConversationId)
-        || t.route === 'source' && !belongs(t.projectId, t.sourceConversationId))
+      await ledger.removeIf(t => !store.get(t.projectId) || !ledger.outbox.has(t) && !belongs(t.projectId, t.targetConversationId))
       for (const task of ledger.records.values()) {
+        if (task.state === 'closed') continue
+        if (!belongs(task.projectId, task.targetConversationId)) { await drain(task); continue }
+        if (task.route === 'source' && !belongs(task.projectId, task.sourceConversationId)) {
+          await handleMissingSource(task)
+          if (!active(task)) continue
+        }
         if (task.state !== 'pending' && !await confirm(task)) {
           // Missing evidence is not authorization to dispatch again after a restart.
           task.state = 'failed'

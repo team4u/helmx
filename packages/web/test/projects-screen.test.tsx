@@ -76,6 +76,10 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
         case 'create': return { ...project, name: args.name }
         case 'current': return state.assigned ? { project: state.project, membership: member } : { project: null, membership: null }
         case 'attach': state.assigned = true; return {}
+        case 'close_dispatch': return { closed: true }
+        case 'dispatches': return args.targetConversationId === 4
+          ? { total: 1, dispatches: [{ dispatchId: 'review', text: 'Review code', status: 'pending', sourceConversationId: 1, reports: [] }] }
+          : { total: 0, dispatches: [] }
         case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
         case 'complete_notes': return { items: [{ reference: note }] }
@@ -238,6 +242,9 @@ test('conversation details support replacing or clearing main, tracking, resolvi
       { ...detail, conversationId: 2, tracking: 'open' }, { ...detail, conversationId: 4, tracking: 'resolved' },
       { ...detail, conversationId: 4, tracking: null }, { ...detail, conversationId: 5, tracking: null },
     ])
+    await manage(4, 'Close request')
+    await click('Close request', confirm())
+    assert.deepEqual(h.last('close_dispatch'), { ...detail, dispatchId: 'review' })
     await manage(4, 'Remove from project')
     assert.ok(!h.last('detach'))
     await click('Remove', confirm())

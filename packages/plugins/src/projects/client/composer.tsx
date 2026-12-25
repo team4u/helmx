@@ -53,7 +53,7 @@ export function ProjectComposer(props: ComposerToolbarSlotProps) {
   const [open, setOpen] = useState(false)
   const [picker, setPicker] = useState(false)
   const [query, setQuery] = useState('')
-  const [moving, setMoving] = useState<Group>()
+  const [moving, setMoving] = useState<{ target: Group; fromProjectId: string; conversationId: number }>()
   const [mobile, setMobile] = useState(false)
   const act = usePluginAction({ notifyError: true })
   const scopeId = conversation ? data?.byConversation[conversation.id] : draftScope?.pluginId === ctx.pluginId ? draftScope.id : undefined
@@ -81,7 +81,7 @@ export function ProjectComposer(props: ComposerToolbarSlotProps) {
   }
   const choose = (target?: Group) => {
     if (conversation) {
-      if (target && group) { setMoving(target); change(false); return }
+      if (target && group) { setMoving({ target, fromProjectId: group.id, conversationId: conversation.id }); change(false); return }
       if (target) action('attach', { projectId: target.id, conversationId: conversation.id })
       else if (group) action('detach', { projectId: group.id, conversationId: conversation.id })
     } else {
@@ -137,10 +137,10 @@ export function ProjectComposer(props: ComposerToolbarSlotProps) {
       <PopoverContent className="project-composer-picker" side="top" align="start" portalled><PopoverHeader title={title} divider/>{body}</PopoverContent>
     </Popover>}
     <ConfirmDialog open={!!moving} onOpenChange={(next) => { if (!next) setMoving(undefined) }} pending={act.pending}
-      title={zh ? `移动到「${moving?.label}」？` : `Move to ${moving?.label}?`}
+      title={zh ? `移动到「${moving?.target.label}」？` : `Move to ${moving?.target.label}?`}
       description={zh ? '新项目可检索本会话的全部历史。角色、节点和工作目录保持原样，后续使用新项目的指令和记忆。' : 'The new project can search this entire history. Profile, node and directory stay unchanged. Future turns use the new project instructions and memory.'}
       confirmText={zh ? '移动' : 'Move'} onConfirm={() => {
-        if (conversation && group && moving) action('attach', { projectId: moving.id, conversationId: conversation.id, fromProjectId: group.id })
+        if (moving) action('attach', { projectId: moving.target.id, conversationId: moving.conversationId, fromProjectId: moving.fromProjectId })
       }}/>
   </>
 }

@@ -202,10 +202,11 @@ test('reports are durable before delivery and move to the new main across deleti
   await resumed.upsert(3, { pendingAskCount: 1 })
   const c = await resumed.report(dispatchId, 'ready', { entryId: 23 })
   assert.equal(c.delivery, 'pending')
-  assert.equal(resumed.coordination.pending(2), false)
+  assert.equal(resumed.coordination.pending(2), true)
   assert.equal(f.sent.length, 3)
   await resumed.upsert(3, { pendingAskCount: 0 })
   assert.equal(f.sent.length, 4)
+  assert.equal(resumed.coordination.pending(2), false)
   assert.deepEqual(f.sent.at(-1)?.opts.meta, {
     renderer: 'projects:report', projectId, dispatchId, sourceConversationId: 1, targetConversationId: 2,
     reportId: c.reportId, kind: 'result', entryId: 23, recipientConversationId: 3,
@@ -388,4 +389,72 @@ test('derived tools project only timeline metadata and do not leak text or re-di
   const receipt = await h.host.executeTool(report.name, reply, { conversationId: 2, callId: 'b' })
   assert.deepEqual(report.projectPresentationMeta?.(reply, receipt), { ...f.sent[1]?.opts.meta, delivery: 'delivered' })
   assert.equal(f.sent.length, 2)
+})
+
+test('保留未投递成果直至换主，跳过已失效阻塞，重启后不要求原目标仍在', async t => {
+  const f = fixture(t), h = await f.boot()
+  const { dispatchId } = await h.dispatch()
+  delete f.project.mainConversationId
+  await h.report(dispatchId, 'wait', { kind: 'blocked' })
+  await h.report(dispatchId, 'done')
+  assert.ok(h.coordination.pending(2))
+  f.members.delete(2)
+  h.conversations.delete(2)
+  await f.store.exclusive(() => h.coordination.removeConversation(2))
+  await h.host.dispose()
+  f.project.mainConversationId = 3
+  const resumed = await f.boot()
+  assert.deepEqual(f.sent.map(d => d.id), [2, 3])
+  assert.match(f.sent[1]!.text, /done/)
+  assert.equal(resumed.coordination.pending(2), false)
+})
+
+test('重试时拒绝更换过角色或目录的目标，首次投递失败不会创建跟进', async t => {
+  const f = fixture(t), h = await f.boot()
+  f.options.before = async () => { throw new HelmxError('node_offline', 'Node went offline', 409) }
+  const input = { projectId, text: 'New', requestId: 'never-accepted' }
+  await assertRejectsCode(() => h.dispatch(input), 'node_offline')
+  const target = (await h.list()).dispatches[0]!.targetConversationId
+  assert.equal(f.members.get(target)?.tracking, undefined)
+  f.options.before = async () => {}
+  await h.upsert(target, { cwd: '/other' })
+  await assertRejectsCode(() => h.dispatch(input), 'dispatch_target_changed')
+  assert.equal(f.sent.length, 0)
+})
+
+test('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请求并保留手动跟进', async t => {
+  const f = fixture(t), h = await f.boot()
+  f.members.get(2)!.tracking = 'open'
+  const first = await h.dispatch(), second = await h.dispatch({ ...request, requestId: 'also', text: 'two' })
+  await h.report(first.dispatchId, 'Need help', { kind: 'blocked' })
+  await h.report(second.dispatchId, 'Done')
+  assert.equal(h.coordination.latest(projectId, 2)?.summary, 'Need help')
+  await h.host.invokeAction(PROJECTS_PLUGIN_ID, 'close_dispatch', { projectId, dispatchId: first.dispatchId })
+  assert.equal(h.coordination.pending(2), false)
+  assert.equal(f.members.get(2)?.tracking, 'open')
+  await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
+})
+
+test('用户撤回排队输入后解除占用；忙碌主会话的回报保留在项目中直至可送达', async t => {
+  const f = fixture(t), h = await f.boot()
+  f.options.after = async d => {
+    const key = `${d.id}/${d.opts.requestId}`
+    f.submissions.set(key, { ...f.submissions.get(key)!, status: 'queued' })
+  }
+  await h.dispatch()
+  const key = `2/${f.sent[0]!.opts.requestId}`
+  f.submissions.set(key, { ...f.submissions.get(key)!, status: 'unanswered', unplaced: true })
+  await h.upsert(2, { status: 'idle' })
+  assert.equal((await h.list()).dispatches[0]!.status, 'closed')
+  assert.equal(h.coordination.pending(2), false)
+  assert.equal(f.members.get(2)?.tracking, undefined)
+  f.options.after = async () => {}
+  const next = await h.dispatch({ ...request, requestId: 'second' })
+  await h.upsert(1, { status: 'working' })
+  assert.equal((await h.report(next.dispatchId, 'Done')).delivery, 'pending')
+  assert.equal(f.sent.length, 2)
+  f.project.mainConversationId = 3
+  await h.upsert(3, { status: 'idle' })
+  assert.equal(f.sent.at(-1)?.id, 3)
+  assert.equal(f.sent.at(-1)?.opts.whenBusy, 'reject')
 })

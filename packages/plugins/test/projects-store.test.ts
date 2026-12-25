@@ -269,7 +269,10 @@ test('first input accepts only a strict scope for the receiving root, stays idem
   assert.deepEqual(h.store.resolve(3), archived)
   assert.deepEqual(await h.act('list', {}), { projects: [b] })
   assert.deepEqual(await h.act('list', { includeArchived: true }), { projects: h.store.list() })
-  assert.equal((await input(1, scope)).action, 'block')
+  // Existing conversations may continue, but new drafts cannot join an archive.
+  assert.equal((await input(1, scope)).action, 'transform')
+  assert.equal((await input(1, { scopeId: null })).action, 'block')
+  assert.equal((await input(5, { scopeId: null })).action, 'transform')
   assert.equal((await input(5, scope)).action, 'block')
   await assertRejectsCode(() => h.act('attach', { projectId: a.id, conversationId: 5 }), 'project_archived')
   const restored = await h.act('restore', { projectId: a.id })

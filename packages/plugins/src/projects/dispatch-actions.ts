@@ -27,7 +27,7 @@ const reportOutput = s.object(reportFields)
 const dispatchOutput = s.object({ ...identity, worktreeId: s.optional(s.string()) })
 const listOutput = s.object({ total: s.integer(), dispatches: s.array(s.object({
   ...identity, createdAt: s.number(), text: s.string(), route: s.enum(['main', 'source']), worktreeId: s.optional(s.string()),
-  status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result']), error: s.optional(s.string()),
+  status: s.enum(['preparing', 'sending', 'failed', 'pending', 'blocked', 'result', 'closed']), error: s.optional(s.string()),
   reports: s.array(s.object({ ...reportFields, createdAt: s.number(), summary: s.string() })),
 })) })
 export type DispatchInput = Infer<typeof dispatchInput>
@@ -48,6 +48,7 @@ export function reportMeta(report: ReportOutput) {
 export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
   dispatch(input: DispatchInput, context: PluginActionContext): Promise<DispatchIdentity>
   report(input: ReportInput, context: PluginActionContext): Promise<ReportOutput>
+  close(input: { projectId: string; dispatchId: string }): Promise<{ closed: true }>
   list(input: Infer<typeof listInput>): DispatchList
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['projects_dispatch'] })
@@ -62,6 +63,10 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
     inputSchema: reportInput, outputSchema: reportOutput, exposeAsTool: { name: 'projects_report' }, scope: { topLevelOnly: true },
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('projects:report'), delivery: reportFields.delivery, reportId: id, kind, entryId, recipientConversationId: s.optional(cid) }),
     projectPresentationMeta: (_, out) => ({ ...reportMeta(out), delivery: out.delivery }), handler: handlers.report,
+  })
+  ctx.action({
+    id: 'close_dispatch', exposeToPrompt: false, description: 'Close a pending project request without reporting success. Withdraw an unplaced request. Already running conversations continue.',
+    inputSchema: s.object({ projectId: id, dispatchId: id }), outputSchema: s.object({ closed: s.literal(true) }), handler: handlers.close,
   })
   ctx.action<Infer<typeof listInput>, DispatchList>({
     id: 'dispatches', exposeToPrompt: false, description: 'List project dispatches and their reports, newest dispatch first, including undelivered reports.',
