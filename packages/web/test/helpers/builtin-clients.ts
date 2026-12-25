@@ -68,7 +68,7 @@ const NOOP_RETRY = (): void => {}
 
 const sharedPluginClientNamespace = {
   ...HelmxPluginClient,
-  usePluginDoc: (name: string) => (realHooks ? HelmxPluginClient.usePluginDoc(name) : stub.docs?.[name]),
+  usePluginDoc: (name: string, pluginId?: string) => (realHooks ? HelmxPluginClient.usePluginDoc(name, pluginId) : stub.docs?.[name]),
   usePluginDocState: (name: string, pluginId?: string) =>
     realHooks
       ? HelmxPluginClient.usePluginDocState(name, pluginId)

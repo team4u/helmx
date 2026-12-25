@@ -1310,6 +1310,7 @@
     "builtin:acp",
     "builtin:btw",
     "builtin:changes",
+    "builtin:collaboration",
     "builtin:context-receipt",
     "builtin:json-render",
     "builtin:magpie",
@@ -1460,6 +1461,105 @@
         "oldPath",
         "scope",
         "terminalId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:activity",
+      "visibility": "public",
+      "inputFields": [
+        "conversationIds",
+        "limit",
+        "offset",
+        "previewLimit",
+        "rootId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:artifacts",
+      "visibility": "public",
+      "inputFields": [
+        "conversationIds",
+        "limit",
+        "offset",
+        "q"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:close_dispatch",
+      "visibility": "public",
+      "inputFields": [
+        "dispatchId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:dispatch",
+      "visibility": "public",
+      "inputFields": [
+        "isolation",
+        "profileId",
+        "requestId",
+        "sourceConversationId",
+        "targetConversationId",
+        "text",
+        "title",
+        "whenBusy",
+        "workspaceId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:dispatches",
+      "visibility": "public",
+      "inputFields": [
+        "dispatchId",
+        "limit",
+        "offset",
+        "scope",
+        "sourceConversationId",
+        "targetConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:list_tracking",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "offset",
+        "tracking"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:report",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "dispatchId",
+        "entryId",
+        "kind",
+        "requestId",
+        "summary"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:suggest_discussion",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "suggestions"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:track",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "tracking"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:collaboration:tracking",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
       ]
     },
     {
@@ -2034,14 +2134,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:projects:close_dispatch",
-      "visibility": "public",
-      "inputFields": [
-        "dispatchId",
-        "projectId"
-      ]
-    },
-    {
       "qualifiedId": "builtin:projects:conversations",
       "visibility": "public",
       "inputFields": [
@@ -2087,34 +2179,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:projects:dispatch",
-      "visibility": "public",
-      "inputFields": [
-        "isolation",
-        "profileId",
-        "projectId",
-        "requestId",
-        "sourceConversationId",
-        "targetConversationId",
-        "text",
-        "title",
-        "whenBusy",
-        "workspaceId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:projects:dispatches",
-      "visibility": "public",
-      "inputFields": [
-        "dispatchId",
-        "limit",
-        "offset",
-        "projectId",
-        "sourceConversationId",
-        "targetConversationId"
-      ]
-    },
-    {
       "qualifiedId": "builtin:projects:get",
       "visibility": "public",
       "inputFields": [
@@ -2142,18 +2206,6 @@
       ]
     },
     {
-      "qualifiedId": "builtin:projects:report",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "dispatchId",
-        "entryId",
-        "kind",
-        "requestId",
-        "summary"
-      ]
-    },
-    {
       "qualifiedId": "builtin:projects:restore",
       "visibility": "public",
       "inputFields": [
@@ -2176,24 +2228,6 @@
       "inputFields": [
         "conversationId",
         "projectId"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:projects:suggest_discussion",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "projectId",
-        "suggestions"
-      ]
-    },
-    {
-      "qualifiedId": "builtin:projects:track",
-      "visibility": "public",
-      "inputFields": [
-        "conversationId",
-        "projectId",
-        "tracking"
       ]
     },
     {
@@ -3721,6 +3755,9 @@
     "ask_user",
     "bash",
     "cleanup_worktree",
+    "collaboration_dispatch",
+    "collaboration_report",
+    "collaboration_suggest_discussion",
     "edit",
     "load_skill",
     "read",
@@ -3752,6 +3789,15 @@
     "builtin:changes:plugin.slot:workflow-worktree-inspect",
     "builtin:changes:screen:inspector",
     "builtin:changes:workbench.panel:changes",
+    "builtin:collaboration:plugin.slot:follow-up-badge",
+    "builtin:collaboration:plugin.slot:follow-up-menu",
+    "builtin:collaboration:plugin.slot:requests",
+    "builtin:collaboration:plugin.slot:tracking",
+    "builtin:collaboration:timeline.renderer:dispatch",
+    "builtin:collaboration:timeline.renderer:report",
+    "builtin:collaboration:tool.view:discussion",
+    "builtin:collaboration:tool.view:dispatch",
+    "builtin:collaboration:tool.view:report",
     "builtin:context-receipt:plugin.slot:context-receipt-pill",
     "builtin:json-render:markdown.codeBlock:json-cards",
     "builtin:json-render:workbench.panel:pinned-cards",
@@ -3799,11 +3845,6 @@
     "builtin:projects:plugin.slot:project-picker",
     "builtin:projects:screen:projects",
     "builtin:projects:sidebar.item:projects",
-    "builtin:projects:timeline.renderer:project-dispatch",
-    "builtin:projects:timeline.renderer:project-report",
-    "builtin:projects:tool.view:project-coordination-dispatch",
-    "builtin:projects:tool.view:project-coordination-report",
-    "builtin:projects:tool.view:project-discussion",
     "builtin:projects:workbench.panel:projects",
     "builtin:steps:plugin.slot:steps-active-tray",
     "builtin:steps:tool.view:steps-tool-row",

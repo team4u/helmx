@@ -8,7 +8,7 @@ import type { PluginDefinition } from '@helmx/protocol'
 import {
   PROJECTS_PLUGIN_ID as pluginId, PROJECT_MEMBERSHIP_DOC, PROJECT_DIRECTORY_DOC, type ProjectDirectory, type Project,
 } from '../src/projects/contracts.js'
-import { createWorktreePlugin } from '../src/worktree.js'
+import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
 import type { DispatchIdentity, ReportOutput } from '../src/collaboration/dispatch-actions.js'
 import { createNotesPlugin } from '../src/notes.js'
 import { createMemoryPlugin } from '../src/memory.js'
@@ -148,6 +148,7 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   await waitFor(async () => !(await act<Project>('get', { projectId })).mainConversationId)
   const report = { dispatchId, kind: 'result', summary: 'Verified release', requestId: 'report-test' }
   assert.equal((await work<ReportOutput>('report', report, peerId)).delivery, 'pending')
+  await assertRejectsCode(() => act('delete', { projectId }), 'project_conversation_busy', 409)
   faux.setResponses([fauxAssistantMessage('Read')])
   await act('set_main', { projectId, conversationId: next.id })
   await waitFor(async () => (await conversations.getConversationDetail(next.id)).entries.some(e => e.kind === 'helmx.input'))
@@ -404,14 +405,14 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   const entries = (await conversations.getConversationDetail(id)).entries
   const last = entries.find(e => e.kind === 'pi.tool-result')?.model?.[0] as { details?: unknown; isError?: boolean }
   assert.ok(last && !last.isError)
-  assert.deepEqual(last.details, proposed)
+  assert.deepEqual(last.details, { ...proposed, scope: { pluginId, id: projectId }, directory: { pluginId, doc: PROJECT_DIRECTORY_DOC } })
   const next = await commands(id) as DiscussionDestination
   assert.equal(next.reference.provider, collaboration)
   assert.equal(next.reference.target, `conversation:${id}`)
   assert.equal(next.reference.label, 'Planning')
   assert.deepEqual([next.profileId, next.nodeId, next.cwd], ['assistant', 'local', '/web'])
   assert.deepEqual(next.suggestions, [topic])
-  const batch = await work<DiscussionDestination>('suggest_discussion', last.details)
+  const batch = await work<DiscussionDestination>('suggest_discussion', proposed)
   assert.deepEqual(batch.suggestions, proposed.suggestions)
   assert.deepEqual(batch.reference, next.reference)
   assert.deepEqual(conversations.listConversations().map(c => c.id), before)
@@ -435,7 +436,7 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   await act('detach', { projectId, conversationId: targetConversationId })
   await assertRejectsCode(() => propose({ targetConversationId }), 'conversation_scope_violation')
   await act('archive', { projectId })
-  await assertRejectsCode(() => commands(id), 'project_archived')
+  await assertRejectsCode(() => commands(id), 'scope_archived')
   for (const cid of [id, other.id]) {
     faux.setResponses([ctx => {
       toolVisibility.push(getCurrentTools(ctx.messages as never).some(tool => tool.name === 'collaboration_suggest_discussion'))
@@ -475,4 +476,14 @@ test('discussion references bind both conversations to the original project and 
   await send(receiver.id, { ...draft, references: [] })
   await conversations.waitForIdle(receiver.id)
   assert.equal((await act<{ project: Project }>('current', { conversationId: receiver.id })).project.id, projectId)
+})
+
+test('a disabled profile owner cannot supply a project default', async t => {
+  const { kernel } = await openMinimalRuntime([createWorktreePlugin(), createProjectsPlugin()], { t })
+  const defaultProfileId = 'managed-reviewer'
+  await kernel.profiles.save({ id: defaultProfileId, name: 'Reviewer', managedByPlugin: WORKTREE_PLUGIN_ID })
+  const project = await kernel.plugins.invokeAction(pluginId, 'create', { name: 'Review' }) as Project
+  const change = () => kernel.plugins.invokeAction(pluginId, 'update', { projectId: project.id, defaultProfileId })
+  await kernel.plugins.disable(WORKTREE_PLUGIN_ID)
+  await assertRejectsCode(change, 'profile_inactive', 400)
 })

@@ -19,6 +19,7 @@ The timeline lets the user choose. Starting a discussion opens an unsent draft w
 ## Follow up and inspect results
 
 - Use `builtin:collaboration.track` with `conversationId` and `tracking` set to `open`, `resolved`, or `null` to stop tracking. Follow-up belongs to the conversation. A finished turn alone says nothing about resolution.
+- Read `builtin:collaboration.tracking` for a conversation or `builtin:collaboration.list_tracking` for all tracked conversations, optionally filtering by `tracking`.
 - Use `builtin:collaboration.activity` with `conversationIds` to review approvals, running executions, follow-ups and reports. Supply 1–500 explicit top-level IDs. Execution descendants are included. Independent forks must be selected separately. `rootId` narrows the selected roots. `previewLimit` caps each of the attention and recent unresolved groups before paging.
 - Use `builtin:collaboration.artifacts` with `conversationIds` to find registered files. Use `q`, `limit` and `offset` to narrow or page results. Follow the source conversation and entry when available. Use `read_artifact` with the artifact ID for text. A later reference alone does not establish authorship.
 

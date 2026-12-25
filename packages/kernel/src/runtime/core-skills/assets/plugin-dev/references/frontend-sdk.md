@@ -54,7 +54,7 @@ export function CounterScreen(): ReactNode {
 }
 ```
 
-Open a document with `ctx.openArtifact(id, { conversationId, mode })` (omit options for the current conversation) or `ctx.openWorkspaceFile({ path })`. The host selects a dialog from conversations and the preview tab from Workbench. Pass `mode` to override the default (`'modal'`, `'preview'`, or `'pinned'`). Use `useWorkbenchNavigation(panelId)` for `active`, `toggle()` on user intent, and `openIfEmpty()` to request an empty right pane without moving focus. It returns true only when it opens the panel. When `canCompare` is true, `ctx.openSplitScreen('conversation:42?entry=7')` opens the source on the right. Otherwise use `ctx.openScreen` for the same target.
+Open a document with `ctx.openArtifact(id, { conversationId, mode })` (omit options for the current conversation) or `ctx.openWorkspaceFile({ path })`. The host selects a dialog from conversations and the preview tab from Workbench. Pass `mode` to override the default (`'modal'`, `'preview'`, or `'pinned'`). Use `useWorkbenchNavigation(panelId)` for `active`, `toggle()` on user intent, and `openIfEmpty()` to request an empty right pane without moving focus. It returns true only when it opens the panel. For conversation links, call `const jump = useConversationLink()` and `jump('conversation:42?entry=7')`. The host checks layout, locks and drafts at click time. `useConversationComparison()` reports whether a side-by-side view is available. Neither hook needs a panel.
 
 ## Frontend 10 ctx.ui registration methods
 

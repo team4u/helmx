@@ -1,12 +1,13 @@
 import { posix, win32 } from 'node:path'
 import {
-  FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, deriveConversationTitle, isPluginSummaryActive, isProfileOwnerActive,
+  FORK_CWD_RESOLVER_CAPABILITY_ID, HelmxError, assertProfileId, deriveConversationTitle,
   type ConversationInit, type ConversationSummary, type ForkCwdResolverCapability, type HelmxPluginContext, type Profile,
 } from '@helmx/protocol'
 import {
   CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, WORKTREE_PLUGIN_ID,
   type AcquireWorktreeResult, type ConversationSpawnGuardCapability,
 } from '../contracts.js'
+import { assertProfileActive } from '../shared-helpers.js'
 import type { CollaborationScope } from './contracts.js'
 import type { DispatchInput } from './dispatch-actions.js'
 
@@ -56,11 +57,7 @@ export async function resolvePeer(
   const { host } = ctx
   const profile = await host.profiles.get(profileId)
   if (!profile) throw new HelmxError('not_found', `Profile ${profileId} not found`, 404)
-  if (profile.managedByPlugin && !isProfileOwnerActive(profile.managedByPlugin, new Set(host.listPlugins().filter(isPluginSummaryActive).map(p => p.id)))) {
-    throw new HelmxError('profile_inactive', `Profile '${profileId}' is unavailable because plugin '${profile.managedByPlugin}' is inactive`, 400, {
-      profileId, managedByPlugin: profile.managedByPlugin,
-    })
-  }
+  assertProfileActive(host, profile)
   const parent = profileId === source.profileId ? profile : await host.profiles.get(source.profileId)
   if (!parent) throw new HelmxError('not_found', `Profile ${source.profileId} not found`, 404)
   if (input.isolation === 'worktree') {

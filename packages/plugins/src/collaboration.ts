@@ -7,7 +7,7 @@ import { registerConversationQueries } from './collaboration/activity.js'
 import {
   COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, scopeProvider, type Collaboration, type Coordination,
 } from './collaboration/contracts.js'
-import { registerDiscussion } from './collaboration/discussion.js'
+import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './collaboration/discussion.js'
 import { registerCoordination } from './collaboration/dispatch.js'
 import { registerTracking } from './collaboration/tracking.js'
 
@@ -27,7 +27,7 @@ function registerGuidance(ctx: HelmxPluginContext, work: Coordination) {
     const { id, parentConversationId } = turn.conversation
     if (parentConversationId !== undefined) return { action: 'continue' }
     const archived = scopeProvider(ctx)?.impl.resolve(id)?.archived
-    const tools = archived ? turn.tools.filter(t => t.name !== 'collaboration_suggest_discussion' && t.name !== 'collaboration_dispatch') : turn.tools
+    const tools = archived ? turn.tools.filter(t => t.name !== DISCUSSION_TOOL && t.name !== 'collaboration_dispatch') : turn.tools
     const text = instructions(id, action => tools.find(t => t.name === `collaboration_${action}`)?.name)
     if (!text && tools === turn.tools) return { action: 'continue' }
     const sections = text ? [...turn.sections, { id: 'collaboration.context', text }] : turn.sections
@@ -78,7 +78,7 @@ export function createCollaborationPlugin(): PluginDefinition {
       ctx.ui.slot({ id: 'tracking', target: `${ctx.pluginId}/tracking`, client: { module: 'tracking.tsx', export: 'TrackingActions' } })
       ctx.ui.slot({ id: 'requests', target: `${ctx.pluginId}/requests`, client: { module: 'history.tsx', export: 'DispatchHistory' } })
       ctx.ui.toolView({
-        id: 'discussion', actionId: 'suggest_discussion', toolNames: ['collaboration_suggest_discussion'], replaceRow: true,
+        id: 'discussion', actionId: DISCUSSION_ACTION, toolNames: [DISCUSSION_TOOL], replaceRow: true,
         client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
       for (const kind of ['dispatch', 'report']) {

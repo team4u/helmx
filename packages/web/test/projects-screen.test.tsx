@@ -933,7 +933,7 @@ test('workbench compares conversations, approval targets and anchored messages w
   let nav = { active: true, canCompare: true, toggle() {}, openIfEmpty: () => false }
   const listeners = new Set<() => void>()
   h.port.workbenchNavigation = source => {
-    assert.equal(source.tab, 'plugin:builtin:projects/projects')
+    assert.equal(source.tab, undefined)
     return {
       getSnapshot: () => nav,
       subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },

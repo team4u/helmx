@@ -38,6 +38,8 @@
 ```bash
 helmx collaboration suggest_discussion --conversation-id 12 --suggestions '[{"title":"远程缓存","draft":"缓存在哪个节点失效？"},{"title":"依赖治理","draft":"继续上次的依赖分析。","targetConversationId":18}]' --json
 helmx collaboration track --conversation-id 12 --tracking open --json
+helmx collaboration tracking --conversation-id 12 --json
+helmx collaboration list_tracking --tracking open --json
 helmx collaboration activity --conversation-ids '[12,18]' --json
 helmx collaboration artifacts --conversation-ids '[12,18]' --q '设计' --limit 10 --json
 helmx collaboration dispatch --source-conversation-id 12 --target-conversation-id 18 --text '核对设计与实现，回报差异' --request-id review-1 --json

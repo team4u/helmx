@@ -354,8 +354,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     live.add(job)
     if (!writer.getStore()?.running) return job
   }
+  const hasPendingReports = () => running && !host.isClosing && ledger.outbox.size > 0
   function retry(id?: number) {
-    if (!ledger.outbox.size) return
+    if (!hasPendingReports()) return
     const relevant = (task: Dispatch) => id === undefined || recipient(task) === id
     if ([...ledger.outbox].some(relevant)) return background(async () => {
       for (const task of ledger.outbox) if (relevant(task)) await drain(task)
@@ -385,9 +386,9 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }), host.onEvent('node.changed', ({ node }) => { if (node.online) return retry() }),
       host.onEvent('plugin.doc.updated', ({ doc }) => {
         // Directory notifications can be awaited by the scope writer that owns the queue.
-        if (doc.name === scopeProvider(ctx, doc.pluginId)?.impl.directoryDoc) void retry()
+        if (hasPendingReports() && doc.name === scopeProvider(ctx, doc.pluginId)?.impl.directoryDoc) void retry()
       }), host.onEvent('plugin.changed', ({ plugin }) => {
-        if (scopeProvider(ctx, plugin.id)) return retry()
+        if (hasPendingReports() && scopeProvider(ctx, plugin.id)) return retry()
       }), host.onEvent('conversation.deleted', payload => {
         const id = asDeletedConversationId(payload)
         if (id !== undefined) return background(() => removeConversation(id))
