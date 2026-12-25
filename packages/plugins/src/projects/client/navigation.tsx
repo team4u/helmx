@@ -7,7 +7,7 @@ import {
 } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.js'
 import { ProjectOverview } from './overview.tsx'
-import { projectsTarget, projectTarget, useProjectSummaries, useText } from './project-model.ts'
+import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectSummaries, useText } from './project-model.ts'
 
 type Group = ProjectDirectory['groups'][number]
 
@@ -62,7 +62,7 @@ function ProjectNavigation({ group, main, count, conversation, isSplit, mobile }
   const openScreen = isSplit ? ctx.openSplitScreen : ctx.openScreen
   const open = () => {
     if (mobile) { setSheet(true); return }
-    if (navigateHome) { openScreen(`${projectTarget(group.id)}&tab=home`); return }
+    if (navigateHome) { openScreen(projectHomeTarget(group.id)); return }
     toggle()
   }
   return <>
@@ -114,10 +114,10 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
       add('create', 'plus', t('New project', '新建项目'), () => openScreen(`${projectsTarget}?dialog=create`))
     } else {
       if (group) {
-        const target = projectTarget(group.id)
         if (mainId && mainId !== conversationId) add('open-main', 'star', t('Open main conversation', '打开主会话'), () => openScreen(`conversation:${mainId}`))
-        add('home', 'home', t('Project home', '项目首页'), () => openScreen(`${target}&tab=home`))
-        add('manage', 'folder', t('Manage project', '管理项目'), () => openScreen(`${target}&tab=overview`))
+        add('home', 'home', t('Project home', '项目首页'), () => openScreen(projectHomeTarget(group.id)))
+        add('conversations', 'list', t('View all conversations', '查看全部会话'), () => openScreen(projectConversationsTarget(group.id)))
+        add('details', 'info', t('Project conversation details', '项目会话详情'), () => openScreen(projectHomeTarget(group.id, `conversation-${conversationId}`)))
       }
       add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker({ fromProjectId: projectId }))
       if (group && !group.archived) {

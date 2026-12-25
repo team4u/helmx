@@ -5,6 +5,10 @@ import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts
 
 export const projectsTarget = 'screen:builtin:projects/projects'
 export const projectTarget = (id: string) => `${projectsTarget}?projectId=${encodeURIComponent(id)}`
+export const projectHomeTarget = (id: string, dialog?: 'settings' | 'attach' | `conversation-${number}`) =>
+  `${projectTarget(id)}&tab=home${dialog ? `&dialog=${dialog}` : ''}`
+export const projectConversationsTarget = (id: string) => `overview?scope=${encodeURIComponent(`groups:builtin:projects/directory/${id}`)}&fixed=1`
+
 export type Workspace = Extract<ProjectResource, { kind: 'workspace' }>
 export type Text = (en: string, zh: string) => string
 

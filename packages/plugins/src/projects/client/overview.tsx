@@ -9,7 +9,7 @@ import {
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { ProjectHistory } from './activity.tsx'
-import { projectTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
+import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
 type OverviewProps = { conversation: ConversationSummary; onNavigate?: () => void }
@@ -53,13 +53,11 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
   const search = t('Search project history', '搜索项目历史')
   const q = query?.trim()
   const archived = project.archivedAt !== undefined
-  const target = projectTarget(project.id)
-  const manage = `${target}&tab=overview`
   const openConversation = (target: string) => { onNavigate?.(); link(target) }
   const closeSearch = () => { setQuery(undefined); searchButton.current?.focus() }
   return <>
     <PaneToolbar label={t('Project overview', '项目总览')} density="compact"
-      start={<Button size="sm" variant="ghost" icon="home" onClick={() => open(`${target}&tab=home`)}>
+      start={<Button size="sm" variant="ghost" icon="home" onClick={() => open(projectHomeTarget(project.id))}>
         {t('Project home', '项目首页')}
       </Button>}
       actions={<>
@@ -73,10 +71,10 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
         <DropdownMenu>
           <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem icon="info" onSelect={() => open(`${manage}&dialog=conversation-${conversation.id}`)}>{t('Conversation details', '会话详情')}</DropdownMenuItem>
-            <DropdownMenuItem icon="settings" onSelect={() => open(`${manage}&dialog=settings`)}>{t('Project settings', '项目设置')}</DropdownMenuItem>
-            {!archived && <DropdownMenuItem icon="link" onSelect={() => open(`${manage}&dialog=attach`)}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
-            <DropdownMenuItem icon="message-square" onSelect={() => open(manage)}>{t('Manage conversations', '管理会话')}</DropdownMenuItem>
+            <DropdownMenuItem icon="list" onSelect={() => open(projectConversationsTarget(project.id))}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>
+            <DropdownMenuItem icon="info" onSelect={() => open(projectHomeTarget(project.id, `conversation-${conversation.id}`))}>{t('Project conversation details', '项目会话详情')}</DropdownMenuItem>
+            <DropdownMenuItem icon="settings" onSelect={() => open(projectHomeTarget(project.id, 'settings'))}>{t('Project settings', '项目设置')}</DropdownMenuItem>
+            {!archived && <DropdownMenuItem icon="link" onSelect={() => open(projectHomeTarget(project.id, 'attach'))}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
       </>} />

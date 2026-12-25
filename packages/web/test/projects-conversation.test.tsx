@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps } from '@helmx/protocol/browser'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import { PaneShortcutContext } from '@helmx/plugin-client'
 import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
@@ -240,16 +240,37 @@ test('more menu binds tracking and membership changes to its own conversation an
   })
 })
 
-test('conversation menus open the explicit project home and management in their own pane', async () => {
+test('conversation menus open project home, scoped conversations and member details in their own pane', async () => {
   const { store, targets } = setup()
   await withStoreRoot(store, <><ConversationPane conversationId={1}/><ConversationPane conversationId={2} isSplit/></>, async ({ host }) => {
     const [primary, split] = host.querySelectorAll<HTMLElement>('.conversation-topbar')
     await openMenu(primary!)
     await clickMenuItem(menuItem('Project home'), more(primary!))
     await openMenu(split!)
-    await clickMenuItem(menuItem('Manage project'), more(split!))
-    const target = 'screen:builtin:projects/projects?projectId=alpha'
-    assert.deepEqual(targets, [[`${target}&tab=home`, undefined], [`${target}&tab=overview`, { split: true }]])
+    await clickMenuItem(menuItem('View all conversations'), more(split!))
+    await openMenu(split!)
+    await clickMenuItem(menuItem('Project conversation details'), more(split!))
+    const home = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
+    assert.deepEqual(targets, [
+      [home, undefined],
+      ['overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1', { split: true }],
+      [`${home}&dialog=conversation-2`, { split: true }],
+    ])
+  })
+})
+
+test('a member row offers its own project details without loading a project panel', async () => {
+  const Header = client.ProjectHeader as ComponentType<ConversationHeaderSlotProps>
+  const h = createBuiltinHostHarness({ pluginId })
+  h.port.getPluginDocValue = () => directory
+  let items: readonly ConversationMenuItem[] = []
+  const register = (next: readonly ConversationMenuItem[]) => { items = next; return () => { items = [] } }
+  await h.withMount(<Header conversation={conversations[2]!} menuOnly menuOpen mobile={false} isSplit registerMenuItems={register} />, async () => {
+    const details = items.find(item => item.label === 'Project conversation details')
+    assert.ok(details && !details.disabled)
+    details.onSelect()
+    assert.deepEqual(h.logs.splitScreens, ['screen:builtin:projects/projects?projectId=alpha&tab=home&dialog=conversation-3'])
+    assert.deepEqual(h.logs.actions, [])
   })
 })
 

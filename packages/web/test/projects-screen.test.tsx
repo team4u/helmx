@@ -201,7 +201,7 @@ async function projectAction(label: string, menu = 'Project actions') {
 }
 const detail = { projectId: 'alpha' }
 const resources = { ...detail, tab: 'resources' }
-const overview = { ...detail, tab: 'overview' }
+const allConversations = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1'
 const home = { ...detail, tab: 'home' }
 
 function SplitProjects() {
@@ -219,7 +219,7 @@ test('new conversations and pending links stay in the project screen’s split p
     await click('Review approval')
     assert.deepEqual(h.logs.splitScreens, ['conversation:2', 'conversation:9'])
     await projectAction('View all conversations')
-    assert.deepEqual(resolveTargetString(h.logs.splitScreens.at(-1)!, []), { kind: 'overview', params: { scope: 'groups:builtin:projects/directory/alpha' } })
+    assert.deepEqual(resolveTargetString(h.logs.splitScreens.at(-1)!, []), { kind: 'overview', params: { scope: 'groups:builtin:projects/directory/alpha', fixed: '1' } })
     await click('Shared resources')
     await actClick(labeled('New conversation in Documents'))
     const draftScope = { pluginId, id: 'alpha' }
@@ -319,22 +319,22 @@ test('archiving the main conversation keeps the catalog and direct project link 
   })
 })
 
-test('project links to settings, attachment, conversation details and search stay in management after closing', async () => {
+test('closing project dialogs and clearing history search stay on home even with a main conversation', async () => {
   const h = setup()
   await h.withMount(<Page />, async ({ container, setParams }) => {
     for (const id of ['settings', 'attach', 'conversation-2']) {
       await setParams({ ...detail, dialog: id })
       await actKey(dialog(), 'Escape')
       assert.ok(!document.querySelector('[role="dialog"]'))
-      assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'overview')
+      assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
     }
     await setParams({ ...detail, q: 'words' })
     await waitForCondition(() => !!container.textContent?.includes('matching words'))
     await actType(mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]'), '')
-    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'overview')
-    assert.ok(container.querySelector('[data-conversation-id="4"]'))
+    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
+    assert.ok(container.querySelector('[data-group-composer]'))
     assert.deepEqual(h.logs.screens, [])
-  }, overview)
+  }, home)
 })
 
 test('home embeds the scoped editor, expands history on demand and keeps resource search and management reachable', async () => {
@@ -357,10 +357,8 @@ test('home embeds the scoped editor, expands history on demand and keeps resourc
     assert.equal(h.last('search')?.q, 'more')
     await actClick(labeled('Project home'))
     assert.ok(container.querySelector('[data-group-composer]'))
-    await projectAction('Manage conversations')
-    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'overview')
-    assert.ok(container.querySelector('[data-conversation-id="4"]'))
-    assert.deepEqual(h.logs.screens, [])
+    await projectAction('View all conversations')
+    assert.deepEqual(h.logs.screens, [allConversations])
   }, detail)
 })
 
@@ -437,7 +435,7 @@ test('settings preserve edit revision during external changes, clear optional fi
     assert.deepEqual(h.last('update'), { projectId: 'alpha', expectedUpdatedAt: 12, name: 'Alpha', description: null, instructions: 'Check changes', defaultProfileId: 'editor', defaultWorkspaceId: null })
     assert.match(dialog().textContent!, /project_conflict/)
     assert.equal(instructions!.value, 'Check changes')
-  }, overview)
+  }, home)
 })
 
 test('archive, restore and confirmed deletion use the project identity and leave conversations intact', async () => {
@@ -458,13 +456,13 @@ test('archive, restore and confirmed deletion use the project identity and leave
   }, { ...detail, dialog: 'settings' })
 })
 
-test('activity uses real update order and server buckets, opens approval targets, source entries and executions', async () => {
+test('pending preview opens approvals, source entries and executions and follows live updates', async () => {
   const h = setup()
   h.state.items = initialItems
   h.state.unavailable = ['workflow']
   await h.withMount(<Page />, async ({ container }) => {
     const rows = () => [...container.querySelectorAll('[data-conversation-id]')].map(el => el.getAttribute('data-conversation-id'))
-    assert.deepEqual(rows(), ['1', '2', '3', '4', '6', '5'])
+    assert.deepEqual(rows(), ['2'])
     assert.match(container.textContent!, /Unavailable · workflow/)
     await click(/Check tests/)
     await click('Review approval')
@@ -473,12 +471,13 @@ test('activity uses real update order and server buckets, opens approval targets
     await actClick(labeled('Conversation details #2'))
     await click('View source', dialog())
     assert.deepEqual(h.logs.screens, ['conversation:2', 'conversation:9', 'screen:builtin:workflow/library?run=job', 'conversation:2?entry=25'])
-    const working = { ...conversation, status: 'working' as const, updatedAt: 120, title: 'Revised' }
-    h.state.items = [item(working, 'running'), ...initialItems.slice(1)]
-    await h.updateConversation(working)
+    const revised = { ...review, updatedAt: 120, title: 'Revised' }
+    h.state.items = [item(conversation, 'attention'), item(revised, 'attention')]
+    await h.updateConversation(revised)
     assert.match(container.textContent!, /Revised/)
     await waitForCondition(() => h.logs.actions.filter(a => a.actionId === 'activity').length >= 2)
-    assert.ok(rows().indexOf('1') < rows().indexOf('4'))
+    assert.deepEqual(rows(), ['2', '1'])
+    await actClick(labeled('Search project history'))
     const search = mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]')
     await typePluginSearch(search, 'words')
     assert.ok(container.textContent?.includes('matching words'))
@@ -486,15 +485,15 @@ test('activity uses real update order and server buckets, opens approval targets
     assert.deepEqual(h.last('search'), { ...detail, q: 'words', limit: 30, offset: 0 })
     await click(/Indexed result/)
     assert.equal(h.logs.screens.at(-1), 'conversation:2?entry=33')
-  }, overview)
+  }, home)
 })
 
 test('conversation details support replacing or clearing main, tracking, resolving, reopening and detaching', async () => {
   const h = setup()
   h.state.items = initialItems
-  await h.withMount(<Page />, async () => {
+  await h.withMount(<Page />, async ({ setParams }) => {
     const manage = async (id: number, text: string) => {
-      await actClick(labeled(`Conversation details #${id}`))
+      await setParams({ ...home, dialog: `conversation-${id}` })
       await click(text, dialog())
     }
     await manage(2, 'Replace main conversation #1')
@@ -516,7 +515,7 @@ test('conversation details support replacing or clearing main, tracking, resolvi
     assert.ok(!h.last('detach'))
     await click('Remove', confirm())
     assert.deepEqual(h.last('detach'), { ...detail, conversationId: 4 })
-  }, overview)
+  }, home)
 })
 
 test('link picker excludes members and requires explicit confirmation before moving from another project', async () => {
@@ -532,7 +531,7 @@ test('link picker excludes members and requires explicit confirmation before mov
     await projectAction('Link conversation')
     await click(/Unassigned/, dialog())
     assert.deepEqual(h.last('attach'), { ...detail, conversationId: 8 })
-  }, overview)
+  }, home)
 })
 
 test('resource links use the right node, preserve note targets, expose memory, and page non-member files from line one', async () => {
@@ -937,7 +936,7 @@ test('editing a note replaces one reference and preserves the resource ID and cu
   }, resources)
 })
 
-const projectManagement = 'screen:builtin:projects/projects?projectId=alpha&tab=overview'
+const projectHome = 'screen:builtin:projects/projects?projectId=alpha&tab=home'
 const projectClient = (module: string) => importCompiledPluginClient(pluginId,
   fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url)), module)
 
@@ -990,13 +989,13 @@ test('workbench links an unassigned conversation and keeps settings, linking and
     assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
     assert.match(container.textContent!, /最近成果/)
     const { flushMacrotask } = await import('./helpers/dom-harness.js')
-    for (const label of ['项目设置', '关联已有会话', '管理会话', '会话详情']) {
+    for (const label of ['项目设置', '关联已有会话', '查看全部会话', '项目会话详情']) {
       await projectAction(label, '项目操作')
       await waitForCondition(() => !dropdownMenuItems().length && labeled('项目操作').getAttribute('aria-expanded') === 'false')
       await flushMacrotask()
     }
-    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create', `${projectManagement}&dialog=settings`,
-      `${projectManagement}&dialog=attach`, projectManagement, `${projectManagement}&dialog=conversation-1`])
+    assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create', `${projectHome}&dialog=settings`,
+      `${projectHome}&dialog=attach`, allConversations, `${projectHome}&dialog=conversation-1`])
     assert.equal(h.logs.paramUpdates.length, 0)
     h.state.project = { ...project, defaultWorkspaceId: 'src', resources: [{ kind: 'workspace', id: 'src', name: 'Blocked', nodeId: 'away', cwd: '/work' }] }
     await h.revise()
@@ -1032,9 +1031,9 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
       await click('Project memory', dialog())
       closed()
       await rerender(<Sheet key="details" />)
-      await projectAction('Conversation details')
+      await projectAction('Project conversation details')
       closed()
-      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=alpha&tab=resources', `${projectManagement}&dialog=conversation-1`])
+      assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?projectId=alpha&tab=resources', `${projectHome}&dialog=conversation-1`])
       assert.deepEqual(h.logs.splitScreens, [])
       await rerender(<Sheet key="resources" />)
       assert.ok(!dialog().querySelector('[data-conversation-id]'))
@@ -1055,22 +1054,22 @@ test('mobile overview dismisses its sheet on navigation and hands details off to
   } finally { viewport.restore() }
 })
 
-test('project activity shows the actual question, live progress and report without promoting tool errors', async () => {
+test('pending preview shows the actual question, progress and report of attention items without promoting tool errors', async () => {
   const h = setup()
   const { makeAsk } = await import('./helpers/fixtures.js')
   const questions = [makeAsk({ conversationId: 9, kind: 'question', title: 'Clarifying Questions',
     inputSchema: { type: 'object', properties: { q1: { type: 'string', title: 'Which branch should we merge?' } } } })]
   const getAsks = h.port.getConversationPendingAsks
   h.port.getConversationPendingAsks = id => id === 9 ? questions : getAsks(id)
-  h.port.loadConversationDetail = async () => { assert.fail('The roster must not fetch conversation details') }
-  h.state.items = [initialItems[1]!, item(makeConversation(3, { title: 'Build', profileId: 'editor', status: 'working', doing: 'Checking types', lastError: 'Tool failed' }), 'running'),
-    { ...initialItems[3]!, report: { kind: 'result', summary: 'Shipped the fix', createdAt: 9 } }]
+  h.port.loadConversationDetail = async () => { assert.fail('The preview must not fetch conversation details') }
+  h.state.items = [initialItems[1]!, item(makeConversation(3, { title: 'Build', profileId: 'editor', status: 'working', doing: 'Checking types', lastError: 'Tool failed' }), 'attention'),
+    { ...initialItems[3]!, bucket: 'attention', report: { kind: 'result', summary: 'Shipped the fix', createdAt: 9 } }]
   await h.withMount(<Page />, async ({ container }) => {
     assert.match(container.textContent!, /Which branch should we merge\?/)
     assert.match(container.textContent!, /Checking types · editor/)
     assert.match(container.textContent!, /Shipped the fix/)
     assert.doesNotMatch(container.textContent!, /Tool failed/)
-    assert.equal(container.querySelectorAll('[aria-label="Needs attention"] [data-conversation-id]').length, 1)
+    assert.equal(container.querySelectorAll('[aria-label="Needs attention"] [data-conversation-id]').length, 3)
     await click('Answer')
     assert.equal(h.logs.screens.at(-1), 'conversation:9')
     const activityCount = () => h.logs.actions.filter(a => a.actionId === 'activity').length
@@ -1078,7 +1077,7 @@ test('project activity shows the actual question, live progress and report witho
     await h.updateConversation(makeConversation(11, { parentConversationId: 3, status: 'blocked', pendingAskCount: 1 }))
     await waitForCondition(() => activityCount() > 1)
     assert.equal(activityCount(), 2)
-  }, overview)
+  }, home)
 })
 
 test('explicit home with a main conversation keeps the scoped composer, pending work and recent artifacts', async () => {
@@ -1103,7 +1102,7 @@ test('explicit home with a main conversation keeps the scoped composer, pending 
   }, home)
 })
 
-test('home limits pending rows and resolves a linked detail outside the preview without expanding the roster', async () => {
+test('home limits pending rows and resolves a linked detail outside the preview', async () => {
   const h = setup()
   h.state.items = [conversation, review, makeConversation(11), makeConversation(12)].map(c => item(c, 'attention'))
   await h.withMount(<Page />, async ({ container }) => {
@@ -1113,15 +1112,29 @@ test('home limits pending rows and resolves a linked detail outside the preview 
     assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
     assert.equal(container.querySelectorAll('[data-conversation-id]').length, 3)
     assert.ok(container.querySelector('[data-conversation-id="1"]'))
-    await projectAction('Manage conversations')
-    assert.ok(labeled('Conversation details #12'))
-    await actClick(labeled('New topic'))
-    assert.deepEqual(h.standby, [{ profileId: 'design', opts: { nodeId: 'build', cwd: '/code', draftScope: { pluginId, id: 'alpha' } } }])
-    await projectAction('Project home')
-    assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
-    assert.ok(container.querySelector('[data-group-composer]'))
-    assert.deepEqual(h.logs.screens, [])
+    await projectAction('View all conversations')
+    assert.deepEqual(h.logs.screens, [allConversations])
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'activity').map(a => a.input), [
+      { ...detail, previewLimit: 3 }, { ...detail, rootId: 12 },
+    ])
   }, { ...home, dialog: 'conversation-12' })
+})
+
+test('a detail link in resources loads only the member and can be dismissed after a transfer', async () => {
+  const h = setup()
+  await h.withMount(<SplitProjects />, async ({ container }) => {
+    assert.match(dialog().textContent!, /Monitor/)
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'activity').map(a => a.input), [{ ...detail, rootId: 4 }])
+    h.state.items = h.state.items.filter(item => item.conversation.id !== 4)
+    await h.revise({ byConversation: { 1: 'alpha', 2: 'alpha', 4: 'other' } })
+    assert.ok(!document.querySelector('[role="dialog"]'))
+    assert.match(container.textContent!, /Conversation unavailable/)
+    await click('Close', container)
+    assert.deepEqual(h.logs.paramUpdates.at(-1)?.patch, { tab: 'resources', dialog: undefined })
+    assert.match(container.textContent!, /Memory for alpha/)
+    await projectAction('View all conversations')
+    assert.deepEqual(h.logs.splitScreens, [allConversations])
+  }, { ...resources, dialog: 'conversation-4' })
 })
 
 test('empty project uses host defaults without creating a conversation, and failed reads can be retried', async () => {
@@ -1141,8 +1154,8 @@ test('empty project uses host defaults without creating a conversation, and fail
     await click(/Unassigned/, dialog())
     assert.deepEqual(h.last('attach'), { projectId: 'alpha', conversationId: 8 })
     assert.doesNotMatch(container.textContent!, /Linked just now/)
-    await projectAction('Manage conversations')
-    assert.match(container.textContent!, /Linked just now/)
+    await projectAction('View all conversations')
+    assert.deepEqual(h.logs.screens, [allConversations])
   }, detail)
 })
 
@@ -1190,11 +1203,11 @@ test('a pending membership refresh removes stale project commands and a late res
 test('request history retains a transferred sender number without linking outside the project', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
-    await actClick(labeled('Conversation details #4'))
+    assert.deepEqual(h.last('activity'), { ...detail, rootId: 4 })
     const requests = () => mustQuery<HTMLElement>(dialog(), '[aria-label="Requests"]')
     assert.ok(requests().querySelector('.helmx-list-row-trigger'))
     await h.revise({ byConversation: { 1: 'other', 4: 'alpha' } })
     assert.match(requests().textContent!, /#1/)
     assert.ok(!requests().querySelector('.helmx-list-row-trigger'))
-  }, overview)
+  }, { ...home, dialog: 'conversation-4' })
 })
