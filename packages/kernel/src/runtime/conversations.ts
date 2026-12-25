@@ -864,6 +864,10 @@ export class ConversationTracker {
       runtimeModelOverride: this.o.hasRuntimeModelOverride?.(conversationId),
       forkedFrom: this.o.forkSourceOf?.(conversationId),
     })
+    // The active run, unlike the request's busy policy or paged history, includes promoted steers.
+    const mirror = this.mirrors.get(conversationId)
+    const inputs = mirror?.live?.run?.inputs
+    if (doing !== undefined && inputs?.length === 1 && (mirror?.consumedInputs?.size ?? 0) <= 1) summary.runSubmissionId = inputs[0]
     const usage = this.usage.peek(conversationId)
     return usage === undefined ? summary : { ...summary, contextUsage: usage }
   }

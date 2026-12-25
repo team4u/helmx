@@ -116,8 +116,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     const others = outstanding(task.targetConversationId)
     task.autoTracked ??= followUps.get(task.targetConversationId) !== 'open' || others.some(t => t.autoTracked)
     task.state = 'pending'
+    task.submissionId = submission.id
+    if (submission.status === 'done') task.turnEnded = true
     delete task.error
     await ledger.save(task)
+    changed(task.dispatchId)
     await track(task, true)
     return true
   }
@@ -149,8 +152,8 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (origin?.archived || targetScope?.archived) throw new HelmxError('scope_archived', 'Restore the archived scope before dispatching', 409)
     if (previous?.state === 'preparing' && provider && shared && !targetScope) await provider.impl.attach(shared.id, previous.targetConversationId)
     if (existing && requested === undefined && provider?.impl.resolve(existing.id)?.id !== shared?.id) throw scopeChanged()
-    // No shared scope also covers cross-group requests. Preserve the distinction across provider deactivation.
-    const independent = !origin && !targetScope
+    // A disabled directory may still own both conversations. Only an active provider can rule that out.
+    const independent = !!provider && !origin && !targetScope
     const draft: Draft = {
       ...(independent && { independent: true }),
       ...(scope && { scope }), dispatchId, fingerprint, sourceConversationId, route: shared?.mainConversationId === source.id ? 'main' : 'source',
@@ -201,7 +204,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
         await ledger.save(task)
       }
       throw error
-    } finally { changed(task.dispatchId) }
+    } finally { if (task.state === 'failed' || task.state === 'sending') changed(task.dispatchId) }
     return identity(task)
   }
 
@@ -380,13 +383,22 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     },
   })
 
+  async function markTurnEnded(task: Dispatch) {
+    if (task.turnEnded) return
+    task.turnEnded = true
+    await ledger.save(task)
+    changed(task.dispatchId)
+  }
+
   // A completed turn can be just a progress update. Only the assignee can declare a result.
   async function settle({ conversation, inputs, outcome }: TurnSettledPayload) {
     for (const input of inputs) {
       if (input.origin !== 'agent' || input.meta?.['renderer'] !== 'collaboration:dispatch') continue
       const id = input.meta['dispatchId']
       const task = typeof id === 'string' && ledger.records.get(id)
-      if (!task || !active(task) || task.targetConversationId !== conversation.id || task.reports.length || input.id !== submissionKey(task)) continue
+      if (!task || !active(task) || task.targetConversationId !== conversation.id || input.id !== submissionKey(task)) continue
+      if (outcome === 'completed') { await markTurnEnded(task); continue }
+      if (task.reports.length) continue
       // A turn may contain other inputs. Only explicit reports can cite private text and evidence.
       await record(task, { dispatchId: task.dispatchId, kind: 'blocked', summary: `Turn ${outcome}` }, 'interrupted')
     }
@@ -398,6 +410,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     if (!target) return
     const submission = await host.getConversationSubmission(target.id, submissionKey(task))
     if (submission?.unplaced) { await closeTask(task); return }
+    if (submission?.status === 'done') await markTurnEnded(task)
     if (submission?.status === 'queued') queued.add(task)
     else queued.delete(task)
     const waiting = target.pendingAskCount > 0 && submission?.status === 'placed'
@@ -446,7 +459,7 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
     })
   }
   ctx.hook.onTurnSettled(payload => {
-    if (payload.outcome !== 'completed' && payload.inputs.some(input => input.meta?.['renderer'] === 'collaboration:dispatch')) return background(() => settle(payload))
+    if (payload.inputs.some(input => input.meta?.['renderer'] === 'collaboration:dispatch')) return background(() => settle(payload))
   })
   const unsub: Array<() => void> = []
   ctx.service({
@@ -566,9 +579,11 @@ export function registerCoordination(ctx: HelmxPluginContext, followUps: FollowU
       }
       if (task.state !== 'pending' && !await confirm(task)) {
         // Missing evidence is not authorization to dispatch again after a restart.
+        const failed = task.state === 'failed' && !!task.error
         task.state = 'failed'
         task.error ??= 'No recorded submission. Retry the original request explicitly.'
         await ledger.save(task)
+        if (!failed) changed(task.dispatchId)
         continue
       }
       if (active(task) && leftScope(task)) {

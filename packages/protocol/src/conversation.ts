@@ -76,6 +76,8 @@ export interface ConversationSummary {
   pinned: boolean
   pendingAskCount: number
   runDurationMs?: number
+  /** The sole submission of the current run. Omitted when there is no single active submission. */
+  runSubmissionId?: number
   runStartedAt?: number
   pendingAskSince?: number
   createdAt: number

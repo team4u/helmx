@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import type { ConversationDetail, ConversationSummary, DraftScope, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
+import { useCallback, useState, useSyncExternalStore } from 'react'
+import type { DraftScope, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import { truncateText, useConversation, usePluginClientHost, usePluginDocState, usePluginLocale } from '@helmx/plugin-client'
 import { Button, IconButton, resolveLocalizedText, StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, ToolDetailText } from '@helmx/ui'
 import type { CollaborationRevision } from '../../collaboration.ts'
@@ -133,40 +133,20 @@ function DirectoryCard({ binding, ...row }: VerifiedProps & { binding: ScopeDire
   return <VerifiedCard {...row} members={byConversation} />
 }
 
-function currentTurn(task: Task, worker: ConversationSummary, history?: ConversationDetail) {
-  if (!history || history.id !== worker.id || history.newerCursor || !worker.lastEntryId
-    || (history.lastEntryId ?? 0) > worker.lastEntryId
-    || history.entries.at(-1)?.id !== worker.lastEntryId) return false
-  const entries = history.entries
-  const index = entries.findLastIndex(e => ['helmx.input', 'pi.user', 'pi.reset', 'helmx.rewind'].includes(e.kind))
-  const input = entries[index]
-  if (input?.kind !== 'helmx.input' || input.id <= (history.latestResetEntryId ?? 0) || ['pi.user', 'helmx.input'].includes(entries[index - 1]?.kind ?? '')) return false
-  const data = record(input.data), meta = record(data.meta)
-  return data.whenBusy !== 'steer' && data.origin === 'agent' && data.id === `collaboration:dispatch:${task.dispatchId}`
-    && meta.renderer === 'collaboration:dispatch' && matches(task, meta)
-}
-
 function useProgress(task: Task, enabled: boolean) {
   const t = useText()
   const locale = usePluginLocale()
-  const { summary: worker, detail, pendingAsks, loadError } = useConversation(enabled ? task.targetConversationId : undefined, {
+  const { summary: worker, pendingAsks } = useConversation(enabled ? task.targetConversationId : undefined, {
     includeDetail: false, includeLive: false,
   })
-  // Host deduplicates detail loads. Never replace the user's paged window or poll an inactive target.
-  const host = usePluginClientHost()
-  const activeId = worker?.status === 'working' || worker?.status === 'blocked' ? worker.id : undefined
-  useEffect(() => {
-    if (activeId && !detail && !loadError) void host.loadConversationDetail(activeId)
-  }, [activeId, detail, loadError, host])
-  if (!worker || loadError || !currentTurn(task, worker, detail)) return
-  if (worker.status === 'done') return { label: t('Turn ended', '本轮结束') }
+  if (!worker || !task.submissionId || task.submissionId !== worker.runSubmissionId) return
   if (worker.pendingAskCount) {
-    if (!worker.runStartedAt || !worker.pendingAskSince || worker.pendingAskSince < worker.runStartedAt) return
-    const ask = pendingAsks.find(a => a.conversationId === worker.id && a.status === 'pending' && a.createdAt === worker.pendingAskSince)
-    const text = ask && truncateText(questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale), 100)
-    const label = !ask ? t('Waiting for input', '等待答复')
-      : ask.kind === 'approval' ? t('Review approval', '前往审批') : t('Answer', '前往回答')
-    return { label, text, light: 'blocked', askId: ask?.id }
+    // Other actions may independently request approval in the same conversation during this run.
+    const ask = pendingAsks.find(a => a.conversationId === worker.id && a.status === 'pending' && a.kind === 'question'
+      && a.ownerPluginId === 'core:ask_user' && worker.runStartedAt !== undefined && a.createdAt >= worker.runStartedAt)
+    if (!ask) return { label: t('Waiting for input', '等待答复'), light: 'blocked' }
+    const text = truncateText(questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale), 100)
+    return { label: t('Answer', '前往回答'), text, light: 'blocked', askId: ask.id }
   }
   if (worker.status === 'working') {
     const doing = worker.doing?.trim()
@@ -195,7 +175,7 @@ function rowStatus(row: VerifiedProps, progress: ReturnType<typeof useProgress>,
     case 'failed': return t('Dispatch failed', '委托失败')
     case 'preparing': return t('Preparing', '准备中')
     case 'sending': return t('Sending', '投递中')
-    default: return progress?.label ?? t('Awaiting report', '等待回报')
+    default: return progress?.label ?? (task.turnEnded ? t('Turn ended · Awaiting report', '本轮结束 · 等待回报') : t('Awaiting report', '等待回报'))
   }
 }
 
@@ -207,8 +187,8 @@ function VerifiedCard(row: VerifiedProps & { members?: Record<string, string> })
   const worker = useRootTitle(target)
   const latest = task.status === 'result' || task.status === 'blocked' ? task.reports.at(-1) : undefined
   // A direct request may cross groups. Only independent peers or verified members share progress.
-  const monitor = !report && !incoming && (!!task.scope || !!task.independent) && (task.status === 'pending' || latest?.automaticAsk === true)
-    && members?.[source] === task.scope?.id && members?.[target] === task.scope?.id
+  const monitor = !!members && !report && !incoming && !task.turnEnded && (!!task.scope || !!task.independent) && (task.status === 'pending' || latest?.automaticAsk === true)
+    && members[source] === task.scope?.id && members[target] === task.scope?.id
   const progress = useProgress(task, worker !== undefined && monitor)
   const inactiveAsk = latest?.automaticAsk && progress?.light !== 'blocked'
   const receipt = report ? row.receipt : incoming || inactiveAsk ? undefined : latest

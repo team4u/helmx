@@ -26,8 +26,8 @@ const identity = { sourceConversationId: 1, targetConversationId: 2, dispatchId:
 const request = { ...identity, renderer: 'collaboration:dispatch' }
 const blocker = { ...identity, recipientConversationId: 1, kind: 'blocked', reportId: 'b'.repeat(32), delivery: 'delivered', summary: 'Missing test device', entryId: 17 }
 const result = { ...blocker, kind: 'result', reportId: 'a'.repeat(32), entryId: 26, summary: 'Passed on tablet' }
-const dispatch = { ...identity, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true })[] }
-const second = { ...dispatch, dispatchId: '2'.repeat(32), text: 'Verify billing' }
+const dispatch = { ...identity, submissionId: 21, turnEnded: false, independent: true, text: 'Check release', status: 'pending', reports: [] as (typeof blocker & { automaticAsk?: true })[] }
+const second = { ...dispatch, submissionId: 23, dispatchId: '2'.repeat(32), text: 'Verify billing' }
 const input = (meta: typeof request & { scope?: { pluginId: string; id: string } }, id = 1) => ({ id, kind: 'helmx.input', data: { id: `collaboration:dispatch:${meta.dispatchId}`, origin: 'agent', meta } })
 
 function fixture(canCompare = false) {
@@ -73,13 +73,12 @@ test('work updates from the assigned conversation and the matching dispatch, wit
   const h = fixture(true)
   const scope = { pluginId: 'test:groups', id: 'team' }
   await h.group(scope)
-  const detailData = makeConversationDetail(2, { lastEntryId: 1, entries: [input({ ...request, scope })] })
-  h.port.getConversationDetail = id => id === 2 ? detailData : undefined
+  h.port.loadConversationDetail = async () => assert.fail('No history query is necessary for dispatch status')
   h.state.task = { ...dispatch, scope }
   let opened = false
   const detail = { label: 'Tool details', onOpen() { opened = true } }
   await h.withMount(<Work {...props} toolName="collaboration_dispatch" presentationMeta={{ ...request, scope }} detail={detail} />, async ({ container }) => {
-    await h.updateConversation(makeConversation(2, { status: 'working', lastEntryId: 1, title: 'Tablet', doing: 'Running device tests' }))
+    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, title: 'Tablet', doing: 'Running device tests' }))
     assert.match(container.textContent!, /Tablet.*已委托.*Running device tests.*Check release.*进行中/)
     assert.doesNotMatch(container.textContent!, /查看原文/)
     await actClick(buttonByText(container, /已委托/))
@@ -88,11 +87,15 @@ test('work updates from the assigned conversation and the matching dispatch, wit
     assert.deepEqual(h.logs.splitScreens, ['conversation:2'])
     const live = { conversationId: 2, text: 'Three browsers passed', tools: [], updatedAt: 1 }
     h.port.getConversationLive = id => id === 2 ? live : undefined
-    await h.updateConversation(makeConversation(2, { status: 'working', lastEntryId: 1, doing: 'Running tests' }))
+    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Running tests' }))
     assert.match(container.textContent!, /Running tests/)
     assert.doesNotMatch(container.textContent!, /Three browsers passed/)
-    await h.updateConversation(makeConversation(2, { status: 'done', lastEntryId: 1 }))
-    assert.match(container.textContent!, /本轮结束/)
+    h.state.task = { ...dispatch, scope, turnEnded: true }
+    await h.revise()
+    for (const status of ['done', 'idle'] as const) {
+      await h.updateConversation(makeConversation(2, { status, lastEntryId: 1 }))
+      assert.match(container.textContent!, /本轮结束 · 等待回报/)
+    }
     assert.doesNotMatch(container.textContent!, /工作回报/)
     h.state.task = { ...dispatch, scope, status: 'blocked', reports: [{ ...blocker, delivery: 'pending' }] }
     await h.revise()
@@ -291,12 +294,13 @@ test('replayed requests, report and receipt share one query, ignore unrelated re
 test('only the verified latest independent request gets progress and its current question, even on the same target', async () => {
   const h = fixture()
   const meta = { ...request, dispatchId: second.dispatchId }
-  let detail = makeConversationDetail(2, { lastEntryId: 3, entries: [input(request), { id: 2, kind: 'pi.assistant' }, input(meta, 3)] })
+  await h.group({ pluginId: 'test:scope', id: 'elsewhere' }, [])
+  const detail = makeConversationDetail(2, { lastEntryId: 3, nextCursor: 'older', entries: [input(meta, 3)] })
   h.port.getConversationDetail = () => detail
-  const question: AskSpec = { conversationId: 2, title: 'Approve the plan?', kind: 'approval', id: 'q', createdAt: 10, status: 'pending', inputSchema: {}, initialValues: {} }
+  const question: AskSpec = { conversationId: 2, title: 'Which plan?', kind: 'question', ownerPluginId: 'core:ask_user', id: 'q', createdAt: 10, status: 'pending', inputSchema: {}, initialValues: {} }
   const asks = [question]
   h.port.getConversationPendingAsks = () => asks
-  const working = makeConversation(2, { lastEntryId: 3, runStartedAt: 5, status: 'working', doing: 'Checking invoices' })
+  const working = makeConversation(2, { lastEntryId: 3, runSubmissionId: 23, runStartedAt: 5, status: 'working', doing: 'Checking invoices' })
   const blocked = { ...working, status: 'blocked' as const, pendingAskCount: 1, pendingAskSince: 10 }
   await h.withMount(<>
     <section><Work {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section>
@@ -307,23 +311,25 @@ test('only the verified latest independent request gets progress and its current
     assert.match(current!.textContent!, /Checking invoices.*Verify billing.*进行中/)
     assert.match(old!.textContent!, /Check release.*等待回报/)
     await h.updateConversation(blocked)
-    assert.match(current!.textContent!, /Approve the plan\?.*前往审批/)
-    await actClick(buttonByText(current!, /前往审批/))
+    assert.match(current!.textContent!, /Which plan\?.*前往回答/)
+    await actClick(buttonByText(current!, /前往回答/))
     assert.deepEqual(h.logs.screens, ['conversation:2'])
-    assert.doesNotMatch(old!.textContent!, /Checking invoices|Approve|等待答复|进行中/)
+    assert.doesNotMatch(old!.textContent!, /Checking invoices|Which plan|等待答复|进行中/)
     assert.ok(!old!.querySelector('[data-tone]'))
-    await h.updateConversation({ ...blocked, pendingAskSince: 11 })
-    assert.doesNotMatch(current!.textContent!, /Approve|前往审批/)
-    for (const stale of [
-      { newerCursor: 'later' }, { entries: [input(meta, 1)] }, { entries: [input(request, 2), input(meta, 3)] },
-      { entries: [input(meta, 2), { kind: 'pi.reset', id: 3 }] }, { entries: [input(meta, 2), { kind: 'pi.user', id: 3 }] },
-      { entries: [{ ...input(meta, 3), data: { ...input(meta).data, origin: 'human' } }] },
-    ]) {
-      detail = makeConversationDetail(2, { lastEntryId: 3, entries: [input(meta, 3)], ...stale })
-      await h.updateConversation({ ...blocked })
-      assert.doesNotMatch(container.textContent!, /Approve|等待答复|进行中/)
+    const approval = [{ ...question, kind: 'approval' as const, ownerPluginId: 'builtin:workflow', title: 'Separate job' }]
+    h.port.getConversationPendingAsks = () => approval
+    await h.updateConversation({ ...blocked })
+    assert.doesNotMatch(current!.textContent!, /Which plan|Separate job|前往审批|前往回答/)
+    h.port.getConversationPendingAsks = () => asks
+    // A paged or stale detail that still ends in this input is not proof of the active run.
+    for (const runSubmissionId of [undefined, 77]) {
+      await h.updateConversation({ ...blocked, runSubmissionId })
+      assert.doesNotMatch(container.textContent!, /Which plan|等待答复|进行中|前往回答/)
       assert.ok(!container.querySelector('[data-tone]'))
     }
+    await h.updateConversation(working)
+    await h.group(null)
+    assert.doesNotMatch(container.textContent!, /Checking invoices|进行中/)
     assert.equal(h.logs.actions.length, 2)
     await h.revise(second.dispatchId)
     assert.equal(h.logs.actions.length, 3)
@@ -333,16 +339,15 @@ test('only the verified latest independent request gets progress and its current
 
 test('an answered automatic blocker remains a historical report and closing the request ends monitoring', async () => {
   const h = fixture()
+  await h.group({ pluginId: 'test:scope', id: 'elsewhere' }, [])
   const auto = { ...blocker, automaticAsk: true as const }
   h.state.task = { ...dispatch, status: 'blocked', reports: [auto] }
-  const detail = makeConversationDetail(2, { lastEntryId: 1, entries: [input(request)] })
-  h.port.getConversationDetail = () => detail
   const entry = { id: 4, kind: 'helmx.input', data: { id: `collaboration:report:${auto.reportId}`, origin: 'agent', meta: { ...auto, renderer: 'collaboration:report' } } }
   await h.withMount(<><section><Work {...props} toolName="collaboration_dispatch" presentationMeta={request} /></section><Message entry={entry} conversationId={1} /></>, async ({ container }) => {
     const row = container.querySelector('section')!
-    await h.updateConversation(makeConversation(2, { status: 'blocked', lastEntryId: 1, runStartedAt: 3, pendingAskCount: 1, pendingAskSince: 5 }))
+    await h.updateConversation(makeConversation(2, { status: 'blocked', runSubmissionId: 21, lastEntryId: 1, runStartedAt: 3, pendingAskCount: 1, pendingAskSince: 5 }))
     assert.match(row.textContent!, /等待答复/)
-    await h.updateConversation(makeConversation(2, { status: 'working', lastEntryId: 1, doing: 'Testing again' }))
+    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Testing again' }))
     assert.match(row.textContent!, /Testing again.*进行中/)
     h.state.task = { ...h.state.task, status: 'pending' }
     await h.revise()
@@ -394,11 +399,9 @@ test('a changed directory, lost identity or outdated response cannot restore a s
 test('direct requests across scopes never expose live work when the directory goes away', async () => {
   const h = fixture()
   h.state.task = { ...dispatch, independent: false }
-  const detail = makeConversationDetail(2, { lastEntryId: 1, entries: [input(request)] })
-  h.port.getConversationDetail = () => detail
   await h.group({ pluginId: 'test:scope', id: 'target' }, [2])
   await h.withMount(<Work {...props} toolName="collaboration_dispatch" presentationMeta={request} />, async ({ container }) => {
-    await h.updateConversation(makeConversation(2, { status: 'working', lastEntryId: 1, doing: 'Other project' }))
+    await h.updateConversation(makeConversation(2, { status: 'working', runSubmissionId: 21, lastEntryId: 1, doing: 'Other project' }))
     assert.match(container.textContent!, /等待回报/)
     await h.group(null)
     assert.match(container.textContent!, /Check release.*等待回报/)
