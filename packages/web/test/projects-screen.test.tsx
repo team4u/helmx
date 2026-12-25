@@ -378,6 +378,48 @@ test('resource editor saves named remote paths and canonical Notes completions a
   }, resources)
 })
 
+test('desktop workbench promotes main once and compares roots without redirecting approval or detail links', async () => {
+  let desktop = true
+  const viewport = mockMatchMedia(q => desktop && q.includes('min-width'), { innerWidth: 1280 })
+  try {
+    const h = setup()
+    const splits: number[] = []
+    h.ctx.openConversationInSplit = id => splits.push(id)
+    const current = initialItems[2]!.conversation
+    await h.withMount(<Panel conversation={current} />, async ({ container }) => {
+      const rows = () => [...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId)
+      assert.deepEqual(rows(), ['1', '2', '3', '4', '6'])
+      assert.ok(!container.querySelector('button[aria-label="Open #3 in split view"]'))
+      await click(/Design/)
+      await actClick(labeled('Open #1 in split view'))
+      await actClick(labeled('Open #2 in split view'))
+      assert.deepEqual(splits, [1, 2])
+      await click('Review approval')
+      await actClick(labeled('Conversation details #2'))
+      await click('View source', dialog())
+      await actClick(labeled('Conversation details #2'))
+      await click('Build details', dialog())
+      assert.deepEqual(h.logs.screens, ['conversation:1', 'conversation:9', 'conversation:2?entry=25', 'screen:builtin:workflow/library?run=job'])
+      await click(/Resolved/)
+      assert.ok(rows().includes('5'))
+      desktop = false
+      await act(async () => { await viewport.notify() })
+      assert.ok(!container.querySelector('button[aria-label$="in split view"]'))
+      h.state.items = initialItems.slice(1)
+      await h.revise()
+      assert.equal(rows()[0], '1')
+      await click(/Design/)
+      assert.equal(h.logs.screens.at(-1), 'conversation:1')
+      h.state.project = { ...project, mainConversationId: 2 }
+      await h.revise()
+      assert.equal(rows()[0], '2')
+      assert.ok(!rows().includes('1'))
+      await click('Review approval')
+      assert.equal(h.logs.screens.at(-1), 'conversation:9')
+    })
+  } finally { viewport.restore() }
+})
+
 test('compact mobile workbench joins an unassigned conversation and reuses the live project roster', async () => {
   const viewport = mockMatchMedia(q => /max-width|coarse/.test(q), { innerWidth: 390 })
   try {
@@ -389,6 +431,7 @@ test('compact mobile workbench joins an unassigned conversation and reuses the l
       await click(/Alpha/)
       assert.deepEqual(h.last('attach'), { projectId: project.id, conversationId: 1 })
       assert.ok(container.querySelector('.helmx-list-compact [data-conversation-id="1"] button[aria-pressed="true"]'))
+      assert.ok(!container.querySelector('button[aria-label^="分屏对照"]'))
       await actClick(labeled('打开项目'))
       await actClick(labeled('资料'))
       await click('前往审批')
