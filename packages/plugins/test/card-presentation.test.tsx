@@ -48,14 +48,13 @@ test('answer renderer checks native metadata and wrapped JSON receipts before mo
   })
 })
 
-test('missing browser digest support leaves the card unavailable', async t => {
+test('receipt verification works without a secure browser context', async t => {
   const input = { language: 'ui', code: 'root = Card([Text("checked")])' }
   const call: ToolViewProps = { callId: 'a', conversationId: 12, toolName: 'present_ui', status: 'done', input, result: receiptFor(input) }
   vi.stubGlobal('crypto', {})
   t.onTestFinished(() => vi.unstubAllGlobals())
   await dom.withMountedRoot(<PresentedCard call={call} languages={['ui']} render={() => <div>checked</div>} />, async ({ container }) => {
-    await dom.waitForCondition(() => container.textContent!.includes('Web Crypto'))
-    assert.ok(!container.textContent!.includes('checked'))
+    assert.equal(container.textContent, 'checked')
   })
 })
 
