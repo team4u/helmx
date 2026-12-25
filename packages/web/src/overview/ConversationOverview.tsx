@@ -1,5 +1,5 @@
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
@@ -12,7 +12,6 @@ import {
   VirtualGrid, type VirtualGridRow, type VirtualGridSection, useContextMenuTrigger, usePersistedState,
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
-import { EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty } from '../conversation/conversation-stores.js'
 import { OverviewAskCards, OverviewAskList } from '../conversation/ask-dock/OverviewAskCards.js'
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
@@ -463,7 +462,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     return list
   }, [showSectionHeaders, cardGroups, humanVisibleCards, partitionAutomatedCards, activeCollapsedKeys])
   const renderedCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items), [sections])
-  const dirty = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
 
   const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
     !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
@@ -871,7 +869,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             sections={sections}
             getItemKey={cardKey}
             isDisabled={batch.batchMode ? batchDisabled : undefined}
-            pinnedKeys={dirty.conversationIds}
             anchorKey={JSON.stringify([overviewParams, searchDraft])}
             minColumnWidth={360}
             columnGap={12}

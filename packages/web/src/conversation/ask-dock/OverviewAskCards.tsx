@@ -59,18 +59,11 @@ interface Actions {
   onOpenSource: (conversationId: number) => void
 }
 
-// The grid owns only the destination. The pending request owns the React tree and portal container.
-const OverviewAskPortal = memo(function OverviewAskPortal({ slot, ...props }: Actions & { ask: AskSpec; slot?: Slot }) {
-  // Scrolling past untouched requests must not keep every form and its listeners alive.
-  const [retainedHostId, setRetainedHostId] = useState<number>()
-  const hostConversationId = slot?.hostConversationId ?? retainedHostId
-  if (hostConversationId === undefined) return null
-  return <MountedAskCard {...props} slot={slot} hostConversationId={hostConversationId} retain={() => setRetainedHostId(hostConversationId)} />
-})
-
-function MountedAskCard({ ask, slot, hostConversationId, isSplit, onOpenSource, retain }: Actions & {
-  ask: AskSpec; slot?: Slot; hostConversationId: number; retain: () => void
+// The grid owns only the destination. The pending request owns the form and portal container.
+const MountedAskCard = memo(function MountedAskCard({ ask, slot, hostConversationId, isSplit, onOpenSource, retain }: Actions & {
+  ask: AskSpec; slot?: Slot; hostConversationId: number; retain: (id: string, host: number) => void
 }) {
+  const keep = () => retain(ask.id, hostConversationId)
   // A slot ref is attached before the first mount, so no DOM is allocated during SSR.
   const [container] = useState(() => document.createElement('div'))
   const node = slot?.node
@@ -82,7 +75,7 @@ function MountedAskCard({ ask, slot, hostConversationId, isSplit, onOpenSource, 
 
   return createPortal(
     <div
-      onClickCapture={retain} onKeyDownCapture={retain} onChangeCapture={retain}
+      onClickCapture={keep} onKeyDownCapture={keep} onChangeCapture={keep}
       onClick={event => event.stopPropagation()}
     >
       <AskCard
@@ -98,16 +91,20 @@ function MountedAskCard({ ask, slot, hostConversationId, isSplit, onOpenSource, 
       />
     </div>, container,
   )
-}
+})
 
 export function OverviewAskCards({ pendingAsks, children, ...actions }: Actions & { pendingAsks: readonly AskSpec[]; children: ReactNode }) {
-  const pending = useMemo(() => pendingAsks.filter(ask => ask.status === 'pending'), [pendingAsks])
+  const pending = useMemo(() => new Map(pendingAsks.filter(ask => ask.status === 'pending').map(ask => [ask.id, ask])), [pendingAsks])
+  // Visiting a viewport should not retain untouched forms or mount components for offscreen asks.
+  const [retained, setRetained] = useState(() => new Map<string, number>())
+  const retain = useCallback((id: string, host: number) => {
+    setRetained(prev => prev.get(id) === host ? prev : new Map(prev).set(id, host))
+  }, [])
   const [expanded, setExpanded] = useState(() => new Set<string>())
   useEffect(() => {
-    if (!expanded.size) return
-    const remaining = pending.filter(ask => expanded.has(ask.id))
-    if (remaining.length !== expanded.size) setExpanded(new Set(remaining.map(ask => ask.id)))
-  }, [pending, expanded])
+    if ([...expanded].some(id => !pending.has(id))) setExpanded(new Set([...expanded].filter(id => pending.has(id))))
+    if ([...retained.keys()].some(id => !pending.has(id))) setRetained(new Map([...retained].filter(([id]) => pending.has(id))))
+  }, [pending, expanded, retained])
   const toggle = useCallback((asks: readonly AskSpec[]) => setExpanded(prev => {
     const next = new Set(prev)
     const open = asks.some(ask => prev.has(ask.id))
@@ -131,9 +128,12 @@ export function OverviewAskCards({ pendingAsks, children, ...actions }: Actions 
   return (
     <OverviewAskContext.Provider value={context}>
       {children}
-      {pending.map(ask => (
-        <OverviewAskPortal key={ask.id} ask={ask} slot={slots.get(ask.id)} {...actions} />
-      ))}
+      {[...new Set([...slots.keys(), ...retained.keys()])].map(id => {
+        const ask = pending.get(id)
+        const slot = slots.get(id)
+        return ask && <MountedAskCard key={id} ask={ask} slot={slot} hostConversationId={slot?.hostConversationId ?? retained.get(id)!}
+          retain={retain} {...actions} />
+      })}
     </OverviewAskContext.Provider>
   )
 }
