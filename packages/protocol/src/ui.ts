@@ -170,6 +170,8 @@ export interface MarkdownCodeBlockProps {
   interrupted?: boolean
 }
 
+export const TOOL_VIEW_PLACEMENTS = ['process', 'answer'] as const
+
 export interface ToolViewSpec extends UiSpecBase {
   priority?: number
   toolNames: string[]
@@ -177,6 +179,8 @@ export interface ToolViewSpec extends UiSpecBase {
   actionId?: string
   replaceRow?: boolean
   foldable?: boolean
+  /** Successful answer views follow the reply outside process folds. Requires a non-foldable replacement client. */
+  placement?: (typeof TOOL_VIEW_PLACEMENTS)[number]
   /** Optional content inside the host-owned tool detail dialog. */
   detailClient?: ClientComponentRef
 }

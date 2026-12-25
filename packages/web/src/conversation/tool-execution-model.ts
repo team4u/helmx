@@ -107,7 +107,7 @@ export type TurnRenderBlock =
   | Extract<AssistantSegment, { kind: 'failure' }>
   | { readonly kind: 'text'; readonly key: string; readonly text: string; readonly segmentIndex: number; readonly interim?: true }
   | { readonly kind: 'step-group'; readonly key: string; readonly segment: Extract<AssistantSegment, { kind: 'step-group' }> }
-  | { readonly kind: 'tool'; readonly key: string; readonly tool: ToolTrace }
+  | Extract<AssistantSegment, { kind: 'tool' }>
   | { readonly kind: 'tool-batch'; readonly key: string; readonly batchKind: StandaloneTaskBatchKind; readonly tools: ReadonlyArray<ToolTrace>; readonly summary: ToolCollectionSummary }
 
 const SUBAGENT_TOOLS = new Set(['subagent', 'SubagentWorkflow'])
@@ -115,7 +115,8 @@ const SWARM_TOOLS = new Set(['swarm_dispatch_worker'])
 export const resolveBatchableTaskKind = (tool: ToolTrace): StandaloneTaskBatchKind | undefined =>
   !tool.toolView ? undefined : SUBAGENT_TOOLS.has(tool.toolName) ? 'subagent' : SWARM_TOOLS.has(tool.toolName) ? 'swarm-dispatch' : undefined
 
-export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment>): TurnRenderBlock[] {
+export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment>) {
+  const attachments: Extract<AssistantSegment, { kind: 'tool' }>[] = []
   const blocks: TurnRenderBlock[] = []
   let batchKind: StandaloneTaskBatchKind | undefined
   let batchTools: ToolTrace[] = []
@@ -125,6 +126,11 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
     batchTools = []; batchKind = undefined
   }
   segments.forEach((seg, i) => {
+    // Keep successful answer views out of both task batches and the trailing-text boundary.
+    if (seg.kind === 'tool' && seg.tool.toolView?.spec.placement === 'answer' && seg.tool.status === 'done' && !seg.tool.isError) {
+      attachments.push(seg)
+      return
+    }
     const nextKind = seg.kind === 'tool' ? resolveBatchableTaskKind(seg.tool) : undefined
     if (seg.kind === 'tool' && nextKind) {
       if (batchKind && batchKind !== nextKind) flush()
@@ -133,17 +139,17 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
     flush()
     if (seg.kind === 'text') blocks.push({ ...seg, segmentIndex: i })
     else if (seg.kind === 'step-group') blocks.push({ kind: 'step-group', key: seg.key, segment: seg })
-    else if (seg.kind === 'failure') blocks.push(seg)
-    else blocks.push({ kind: 'tool', key: seg.key, tool: seg.tool })
+    else blocks.push(seg)
   })
   flush()
-  return blocks
+  return { blocks, attachments }
 }
 
 export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
 export interface AssistantTurnPresentation {
   readonly processBlocks: ReadonlyArray<TurnRenderBlock>
   readonly answerBlocks: ReadonlyArray<Extract<TurnRenderBlock, { kind: 'text' }>>
+  readonly attachments: ReadonlyArray<Extract<TurnRenderBlock, { kind: 'tool' }>>
   readonly hasProcess: boolean
   readonly hasOpenProcess: boolean
   readonly answerState: AssistantTurnAnswerState
@@ -159,11 +165,11 @@ function hasRunningTool(block: TurnRenderBlock): boolean {
 }
 
 /**
- * Projects one assistant turn into a compact execution section and a readable answer section.
+ * Projects a turn into process, reply text and actionable results.
  * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
  */
 export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean; waitingForReport?: boolean } = {}): AssistantTurnPresentation {
-  const blocks = groupTurnRenderSegments(turn.segments)
+  const { blocks, attachments } = groupTurnRenderSegments(turn.segments)
   const hasOpenProcess = blocks.some(hasRunningTool)
   const canPresentAnswer =
     !turn.followedByReport && !options.waitingForReport &&
@@ -180,12 +186,12 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
   const hasProcess = processBlocks.length > 0
   const answerState: AssistantTurnAnswerState = turn.interrupted === true
     ? 'interrupted'
-    : answerBlocks.length === 0
+    : !canPresentAnswer || (answerBlocks.length === 0 && attachments.length === 0)
       ? 'empty'
       : turn.live
         ? 'provisional'
         : 'complete'
-  return { processBlocks, answerBlocks, hasProcess, hasOpenProcess: hasOpenProcess || options.blocked === true, answerState }
+  return { processBlocks, answerBlocks, attachments, hasProcess, hasOpenProcess: hasOpenProcess || options.blocked === true, answerState }
 }
 
 export function toolLinePresentation(tool: ToolTrace) {

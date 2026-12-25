@@ -358,6 +358,48 @@ const jobs: ConversationEntry[] = [
   reply(5, '浏览器复测已通过'), report(6, 'a'), reply(7, '重连修复已集成'), report(8, 'b'), reply(9, '已合入主干'),
 ]
 
+test('回答卡片在正文后只展示一次，实时结算、手动折叠与历史回放均可见', async () => {
+  const pluginId = 'ext:reports'
+  const plugin = makePlugin({ id: pluginId, status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const uiContributions: PluginUiContribution[] = [{ pluginId, surface: 'tool.view', spec: {
+    id: 'offer', actionId: 'offer', toolNames: ['suggest'], placement: 'answer', replaceRow: true, client: { module: 'index.tsx', export: 'Offer' },
+  } }]
+  const entries: ConversationEntry[] = [
+    jobs[0]!,
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'thinking', thinking: '考虑选项' }, { type: 'text', text: '检查中' },
+      { type: 'toolCall', name: 'run_action', id: 'offer1', arguments: { actionId: 'ext:reports.offer', input: {} } },
+    ] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'run_action', toolCallId: 'offer1', content: 'ok' }] },
+    reply(4, '正文'),
+  ]
+  seedPluginClientModule(pluginId, 'index.tsx', { Offer: () => e('button', { 'data-offer': true }, '选择') })
+  try {
+    const storeOpts = { plugins: [plugin], uiContributions }
+    for (const live of [makeLive([]), undefined]) {
+      await withTimeline({ entries, live, storeOpts }, async ({ host, renderConv }) => {
+        await waitForCondition(() => !!host.querySelector('[data-offer]'))
+        const card = mustQuery(host, '[data-offer]')
+        const process = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
+        if (live) {
+          assert.ok(!process.hidden)
+          await renderConv(makeConv({ status: 'idle' }), null)
+        }
+        assert.ok(process.hidden && process.textContent?.includes('检查中'))
+        const body = mustQuery(host, '.msg-ai-block > .msg-ai-body')
+        assert.equal(body.textContent, '正文')
+        assert.ok(body.nextElementSibling?.contains(card))
+        for (const hidden of [false, true]) {
+          if (live) await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel: 'primary' } })) })
+          else await actClick(mustQuery(host, '[data-process-toggle="shell"]'))
+          assert.equal(process.hidden, hidden)
+          assert.ok(host.querySelectorAll('[data-offer]').length === 1 && host.contains(card) && !card.closest('[hidden], .msg-ai-process'))
+        }
+      })
+    }
+  } finally { resetPluginClientCache() }
+})
+
 test('等待回传的文字留在执行中，连续汇报后各回合独立收起且汇报卡和最终正文留在外面', async () => {
   const conversation = makeConv({ status: 'idle' })
   const plugin = makePlugin({ id: 'ext:reports', name: 'Reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })

@@ -103,9 +103,9 @@ function AssistantTurnContent({
   const inherited = conversation.forkedFrom?.entryId !== undefined && isInheritedTimelineItem(turn, conversation.forkedFrom.entryId)
   const waitingForReport = isCurrentTurn && !inherited && backgroundCalls.some((id) => activeToolCallIds?.has(id))
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport }), [turn, isBlocked, waitingForReport])
-  const renderBlocks = useMemo(() => [...presentation.processBlocks, ...presentation.answerBlocks], [presentation])
+  const { processBlocks } = presentation
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
-  const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
+  const replyText = useMemo(() => presentation.answerBlocks.map(block => block.text).join('\n\n'), [presentation.answerBlocks])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
@@ -147,7 +147,7 @@ function AssistantTurnContent({
   const baseTooltip = fullTimestamp && durationText ? t('conv.turn.completedAtTook', { time: fullTimestamp, duration: durationText }) : fullTimestamp ? t('conv.turn.completedAt', { time: fullTimestamp }) : durationText ? t('conv.turn.took', { duration: durationText }) : ''
   const tooltipText = [baseTooltip, breakdownParts.join(' · ')].filter(Boolean).join('\n')
 
-  const showHoverBar = !isGenerating && (lastText !== '' || turn.entryIds.length > 0)
+  const showHoverBar = !isGenerating && (replyText !== '' || turn.entryIds.length > 0)
   const displayModel = useModelDisplay()
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t, displayModel) : ''
   const modelShort = turn.model ? assistantModelShortLabel(turn.model, displayModel) : ''
@@ -155,9 +155,9 @@ function AssistantTurnContent({
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const hasLiveProgress = liveStatus !== undefined
   const liveGroup = useMemo(() => hasLiveProgress
-    ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
-      ?? renderBlocks.findLast((block) => block.kind === 'step-group')
-    : undefined, [hasLiveProgress, renderBlocks])
+    ? processBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
+      ?? processBlocks.findLast((block) => block.kind === 'step-group')
+    : undefined, [hasLiveProgress, processBlocks])
   const processBodyId = useId()
   const processRunning = turn.live || waitingForReport
   const defaultProcessOpen = processRunning || presentation.hasOpenProcess || activeFailure !== undefined ||
@@ -168,7 +168,7 @@ function AssistantTurnContent({
     if (processShortcut !== undefined) setProcessOverride(processShortcut.open)
   }, [processShortcut?.seq])
   const processOpen = processOverride ?? defaultProcessOpen
-  const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
+  const hasOnlyPluginRows = processBlocks.length > 0 && processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
   // Keep activity reporters mounted under the same parent when a pending reply moves into the process.
   const showProcessShell = presentation.hasProcess && (!hasOnlyPluginRows || (backgroundCalls.length > 0 && lastTextSegIndex >= 0))
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
@@ -202,7 +202,7 @@ function AssistantTurnContent({
 
   const historyMenuItems = historyMenuActive ? (
     <>
-      {lastText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(lastText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
+      {replyText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(replyText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
       <DropdownMenuItem icon="git-fork" disabled={forking || turn.entryIds.length === 0} onSelect={() => void forkFromTail()}>{t('conv.turn.forkFromHere')}</DropdownMenuItem>
     </>
   ) : null
@@ -239,12 +239,13 @@ function AssistantTurnContent({
               }}
             />
             <div id={processBodyId} hidden={!processOpen} className="msg-ai-process-body">
-              {presentation.processBlocks.map(renderBlock)}
+              {processBlocks.map(renderBlock)}
             </div>
           </div>
         ) : null}
-        {presentation.hasProcess && !showProcessShell ? presentation.processBlocks.map(renderBlock) : null}
+        {presentation.hasProcess && !showProcessShell ? processBlocks.map(renderBlock) : null}
         {presentation.answerBlocks.map(renderBlock)}
+        {presentation.attachments.map(renderBlock)}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
         {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
@@ -280,7 +281,7 @@ function AssistantTurnContent({
                   <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={contextMenu.menuProps} />
                 ) : (
                   <>
-                    {lastText ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
+                    {replyText ? <CopyButton text={replyText} className="btn btn-ghost btn-icon-xs" /> : null}
                     {isLatestTurn && onRegenerate && !hasBgActivity ? (
                       <IconButton
                         icon={<HelmxIcon name="rotate-cw" size={12} />}
