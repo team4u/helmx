@@ -64,8 +64,7 @@ import {
   saveWorkspaceScene,
   serializeWorkspaceSceneSnapshot,
 } from '../src/lib/workspace-scene-model.js'
-import { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import { emptyLiveState } from '../src/lib/live-state.js'
+import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { UiStateStore, UiStateProvider, type ScreenTabMetaUpdate, type StatusLightTone } from '@helmx/ui'
 import {
@@ -181,47 +180,26 @@ const menuLabels = (items = Array.from(document.body.querySelectorAll<HTMLElemen
   items.map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
 
 function makeMultiDocUi(
-  pluginId: string,
-  screenId: string,
-  label: string | { en: string; 'zh-CN': string },
-  opts: {
-    icon?: string
-    keyParams?: string[]
-    requiredKeyParams?: string[]
-    itemIcon?: string
-    titleParam?: string
-    itemStatus?: Record<string, unknown>
-    clientExport?: string
-    sidebar?: { id: string; quickEntry?: boolean }
+  pluginId: string, screenId: string, label: string | { en: string; 'zh-CN': string },
+  { icon = 'book-open', titleParam = 'path', keyParams = [titleParam], itemIcon, itemStatus, clientExport, sidebar }: {
+    icon?: string; titleParam?: string; keyParams?: string[]; itemIcon?: string; itemStatus?: Record<string, unknown>
+    clientExport?: string; sidebar?: { id: string; quickEntry?: boolean }
   } = {},
 ): HelmxStoreValue['uiContributions'] {
-  const icon = opts.icon ?? 'book-open'
-  const out: HelmxStoreValue['uiContributions'] = []
-  if (opts.sidebar) {
-    out.push({
-      pluginId,
-      surface: 'sidebar.item',
-      spec: { id: opts.sidebar.id, label, icon, target: `screen:${pluginId}/${screenId}`, ...(opts.sidebar.quickEntry ? { quickEntry: true } : {}) },
-    })
-  }
-  out.push({
-    pluginId,
-    surface: 'screen',
+  const ui: HelmxStoreValue['uiContributions'] = []
+  if (sidebar) ui.push({
+    pluginId, surface: 'sidebar.item',
+    spec: { ...sidebar, label, icon, target: `screen:${pluginId}/${screenId}` },
+  })
+  ui.push({
+    pluginId, surface: 'screen',
     spec: {
-      id: screenId,
-      label,
-      icon,
-      workspaceTabs: {
-        keyParams: opts.keyParams ?? ['path'],
-        requiredKeyParams: opts.requiredKeyParams ?? ['path'],
-        ...(opts.itemIcon ? { itemIcon: opts.itemIcon } : {}),
-        titleParam: opts.titleParam ?? 'path',
-        ...(opts.itemStatus ? { itemStatus: opts.itemStatus } : {}),
-      },
-      ...(opts.clientExport ? { client: { module: 'client.tsx', export: opts.clientExport } } : {}),
+      id: screenId, label, icon,
+      workspaceTabs: { keyParams, requiredKeyParams: [titleParam], titleParam, ...(itemIcon && { itemIcon }), ...(itemStatus && { itemStatus }) },
+      ...(clientExport && { client: { module: 'client.tsx', export: clientExport } }),
     },
   })
-  return out
+  return ui
 }
 
 const cleanups: Array<() => void> = []
@@ -921,7 +899,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
       // Repeating [+] on that very standby, even with its own unsent draft: same target, one tab,
       // draft untouched, nothing displaced and no notice.
-      updateStandbyDraft(defaultKey, { text: 'unsent draft' })
+      act(() => { updateStandbyDraft(defaultKey, { text: 'unsent draft' }) })
       const tabsBefore = tabKeys(store)
       const noticeBefore = lastNotice()?.id
       await addBtn()
@@ -932,13 +910,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       // re-targeting: [+] from that page moves the tab to the default environment and the notice
       // leads back to the draft on its exact page.
       await actDo(() => store.actions.openTarget(agentT('coder', env)))
-      updateStandbyDraft(envKey, { text: 'env draft' })
+      act(() => { updateStandbyDraft(envKey, { text: 'env draft' }) })
       await addBtn()
       const notice = lastNotice()!
       assert.deepEqual([store.getPrimaryTarget(), getStandbyDraft(envKey).text, notice.id !== noticeBefore, notice.body], [agentT('coder'), 'env draft', true, 'coder still has an unsent draft on the standby page for remote-box · /srv/app. It was not brought into this new topic.'])
       await actDo(() => { void notice.action!.onAction() })
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env))
-      resetStandbyDrafts()
+      act(() => { resetStandbyDrafts() })
 
       // An overview in the right pane has its own restore control, independent of Workbench.
       await actDo(() => { store.actions.openTarget(convT(1)); store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
@@ -976,7 +954,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       // /srv/review-1: opened explicitly, receives draft A.
       await openEnv('/srv/review-1')
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-1')))
-      updateStandbyDraft(draftAt('/srv/review-1'), { text: 'A' })
+      act(() => { updateStandbyDraft(draftAt('/srv/review-1'), { text: 'A' }) })
       // /srv/review-2: the only standby tab is re-targeted, so A is the displaced draft; the notice
       // names its page and the action leads exactly there.
       let previous = lastNotice()
@@ -990,7 +968,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
       // Draft B on /srv/review-2, then /srv/review-3: the tab just left B, so the notice points at
       // /srv/review-2 (not at the older A, which had its own notice when it was displaced).
-      updateStandbyDraft(draftAt('/srv/review-2'), { text: 'B' })
+      act(() => { updateStandbyDraft(draftAt('/srv/review-2'), { text: 'B' }) })
       await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-2'))))
       previous = lastNotice()
       await openEnv('/srv/review-3')
@@ -1017,14 +995,14 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       // Without an open standby tab nothing is displaced right now (the orphaned draft is untouched
       // and simply shows up again when its page is reopened).
       await openConv(3)
-      updateStandbyDraft(draftAt('/srv/review-3'), { text: 'C' })
+      act(() => { updateStandbyDraft(draftAt('/srv/review-3'), { text: 'C' }) })
       await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-3'))))
       await actDo(() => store.actions.closeWorkspaceTab('agent:coder'))
       previous = lastNotice()
       await addBtn()
       assert.deepEqual([store.getPrimaryTarget(), getStandbyDraft(draftAt('/srv/review-3')).text, lastNotice()?.id], [agentT('coder'), 'C', previous?.id])
       // A clean open standby (no text) is not reported either.
-      resetStandbyDrafts()
+      act(() => { resetStandbyDrafts() })
       await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-1'))))
       await openConv(1)
       await addBtn()
@@ -1034,7 +1012,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       // stays on its own /srv/review-1 standby; the split moves from /srv/review-2 to /srv/review-3).
       await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-1'))))
       await actDo(() => { store.actions.openTarget(agentT('coder', env('/srv/review-2')), { split: true }) })
-      updateStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder', ...env('/srv/review-2') }), { text: 'split draft' })
+      act(() => { updateStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder', ...env('/srv/review-2') }), { text: 'split draft' }) })
       previous = lastNotice()
       await actDo(() => openNewTopic({ target: agentT('coder', env('/srv/review-3')), panel: 'split', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, store }))
       notice = lastNotice()!
@@ -1042,33 +1020,28 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'agent' && f.cwd === '/srv/review-3'))
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-1')))
       await actDo(() => store.actions.closeRightStage())
-      resetStandbyDrafts()
+      act(() => { resetStandbyDrafts() })
 
       // C → B → C round trip through the notices: a recovery action must read the live slot, so the
       // draft it displaces on the way back gets its own notice instead of vanishing.
       const textAt = (cwd: string) => getStandbyDraft(draftAt(cwd)).text
-      const actionOf = () => lastNotice()!.action!
-      // A, B and C were each written while their own page was current (C last).
-      updateStandbyDraft(draftAt('/srv/review-1'), { text: 'A' })
-      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-1'))))
-      updateStandbyDraft(draftAt('/srv/review-2'), { text: 'B' })
-      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-2'))))
-      updateStandbyDraft(draftAt('/srv/review-3'), { text: 'C' })
-      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-3'))))
-      // Opening /srv/review-2 again, the slot just left C: the notice is C's.
-      previous = lastNotice()
-      await openEnv('/srv/review-2')
-      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-2'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-2')), 'B', bodyFor('/srv/review-3'), true])
-      // Opening C's draft displaces B *now* (not the C the notice was created against): B gets a fresh notice.
-      previous = lastNotice()
-      await actDo(() => { void actionOf().onAction() })
-      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-3'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-3')), 'C', bodyFor('/srv/review-2'), true])
-      // And back once more: C is reported again while B returns.
-      previous = lastNotice()
-      await actDo(() => { void actionOf().onAction() })
-      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-2'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-2')), 'B', bodyFor('/srv/review-3'), true])
+      for (const [cwd, text] of [['/srv/review-1', 'A'], ['/srv/review-2', 'B'], ['/srv/review-3', 'C']] as const) {
+        act(() => { updateStandbyDraft(draftAt(cwd), { text }) })
+        await actDo(() => store.actions.openTarget(agentT('coder', env(cwd))))
+      }
+      const recover = () => actDo(() => { void lastNotice()!.action!.onAction() })
+      // Opening B displaces C. Each subsequent recovery reports the draft displaced by that action.
+      for (const [open, cwd, text, displaced] of [
+        [() => openEnv('/srv/review-2'), '/srv/review-2', 'B', '/srv/review-3'],
+        [recover, '/srv/review-3', 'C', '/srv/review-2'],
+        [recover, '/srv/review-2', 'B', '/srv/review-3'],
+      ] as const) {
+        previous = lastNotice()
+        await open()
+        assert.deepEqual([store.getPrimaryTarget(), textAt(cwd), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env(cwd)), text, bodyFor(displaced), true])
+      }
       assert.deepEqual([textAt('/srv/review-1'), textAt('/srv/review-3')], ['A', 'C'])
-      resetStandbyDrafts()
+      act(() => { resetStandbyDrafts() })
 
       // An environment changed on the standby page itself is described as chosen, not as the route it was opened with.
       assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder' }, { envCustomized: true, envNodeId: 'gpu', envCwd: '/srv/picked' }, en), 'gpu · /srv/picked')
@@ -1386,7 +1359,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
   test('document locations reuse the primary tab and never prune a pre-existing dirty split draft', () => {
     const pluginId = 'builtin:notes'
-    const ui = makeMultiDocUi(pluginId, 'library', 'Notes', { keyParams: ['vault', 'path'], requiredKeyParams: ['path'] })
+    const ui = makeMultiDocUi(pluginId, 'library', 'Notes', { keyParams: ['vault', 'path'] })
     const target = screenT(pluginId, 'library', { path: 'a.md' })
     const anchored = screenT(pluginId, 'library', { path: 'a.md', anchor: 'detail' })
     const uiState = { uiContributions: ui, plugins: [mkPlugin(pluginId)] }
@@ -1408,7 +1381,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
   test('multi-doc screen workspaceTabs: keys, cold-boot rekey, hostPort, Activity Rail MRU, and base-directory replacement', async () => {
     const multiDocUi = makeMultiDocUi('builtin:notes', 'library', { en: 'Notes Library', 'zh-CN': '笔记库' }, {
-      keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path', clientExport: 'NotesScreen',
+      keyParams: ['vault', 'path'], itemIcon: 'file-text', titleParam: 'path', clientExport: 'NotesScreen',
       sidebar: { id: 'notes-library', quickEntry: true },
     })
     const groupedUi = groupUiContributions(multiDocUi)
@@ -1515,7 +1488,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
   test('dynamic statusTone/statusLabel & declarative workspaceTabs.itemStatus / sidebarItem.badge / pruneMissing', async () => {
     // 1. Dynamic statusTone on WorkspaceTabs + RightStageShell (including hidden Activity)
     const termUi = makeMultiDocUi('ext:term', 'workspace', { en: 'Terminal', 'zh-CN': '终端' }, {
-      icon: 'terminal', keyParams: ['session'], requiredKeyParams: ['session'], itemIcon: 'terminal', titleParam: 'session', clientExport: 'TerminalScreen',
+      icon: 'terminal', itemIcon: 'terminal', titleParam: 'session', clientExport: 'TerminalScreen',
     })
     const groupedUi = groupUiContributions(termUi)
     const catalog = makeCatalog({ conversations: [], plugins: [mkPlugin('ext:term')], groupedUi, locale: 'zh-CN' })
@@ -1567,7 +1540,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     // 2. Declarative itemStatus + directory aggregation + sidebarItem.badge + collectMissingWorkspaceTabStatusDocs
     const mixedUi: HelmxStoreValue['uiContributions'] = [
       ...makeMultiDocUi('ext:runner', 'workspace', { en: 'Runner', 'zh-CN': '运行器' }, {
-        icon: 'terminal', keyParams: ['id'], requiredKeyParams: ['id'], itemIcon: 'terminal', titleParam: 'id',
+        icon: 'terminal', itemIcon: 'terminal', titleParam: 'id',
         itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id' }, sidebar: { id: 'runner', quickEntry: true },
       }),
       { pluginId: 'ext:monitor', surface: 'sidebar.item', spec: { id: 'monitor', label: { en: 'Monitor', 'zh-CN': '监控' }, icon: 'activity', target: 'screen:ext:monitor/dashboard', badge: { doc: 'alerts', countField: 'count', toneField: 'tone', dotField: 'running', summaryField: 'summary' } } },
@@ -1669,7 +1642,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
     const twoPluginsUi: HelmxStoreValue['uiContributions'] = [
       ...makeMultiDocUi('builtin:notes', 'library', 'Notes', { clientExport: 'NotesScreen' }),
-      ...makeMultiDocUi('builtin:terminal', 'main', 'Terminal', { icon: 'terminal', keyParams: ['id'], requiredKeyParams: ['id'], titleParam: 'id', clientExport: 'TerminalScreen' }),
+      ...makeMultiDocUi('builtin:terminal', 'main', 'Terminal', { icon: 'terminal', titleParam: 'id', clientExport: 'TerminalScreen' }),
     ]
     const mdStore = makeTestStore({ locale: 'en', primaryTarget: screenT('builtin:notes', 'library'), conversations: [makeConv(1)], profiles: DEFAULT_PROFILES, plugins: [mkPlugin('builtin:notes'), mkPlugin('builtin:terminal')], uiContributions: [] })
     assert.deepEqual(tabPairs(mdStore), [['screen:builtin:notes/library', false]])
@@ -1740,11 +1713,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
   test('pruneMissing (live + cold-boot hydration) and deleted profile pruning with dirty/error protection', () => {
     const pruneUi: HelmxStoreValue['uiContributions'] = [
       ...makeMultiDocUi('ext:term', 'workspace', { en: 'Terminals', 'zh-CN': '终端' }, {
-        icon: 'terminal', keyParams: ['id'], requiredKeyParams: ['id'], itemIcon: 'terminal', titleParam: 'id',
+        icon: 'terminal', itemIcon: 'terminal', titleParam: 'id',
         itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id', pruneMissing: true },
       }),
       ...makeMultiDocUi('ext:statusonly', 'board', { en: 'Board', 'zh-CN': '看板' }, {
-        icon: 'layers', keyParams: ['id'], requiredKeyParams: ['id'], titleParam: 'id',
+        icon: 'layers', titleParam: 'id',
         itemStatus: { doc: 'summary', itemsField: 'items', keyParam: 'id' },
       }),
     ]
@@ -1805,14 +1778,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const bootCold = (hash: string, bootId: string, pluginDocs?: Record<string, unknown>, seed?: () => UiStateStore): HelmxExternalStore => {
       clearWindowUiStateStorage()
       const uiState = seed ? seed() : new UiStateStore({ autoBindUnload: false })
-      const s = new HelmxExternalStore(parseLocationHash(hash), { uiState, needsHomeLanding: false })
-      const internal = s as unknown as { patchAuth: (p: Record<string, unknown>) => void; patchCatalog: (p: Record<string, unknown>) => void }
-      s.runInBatch(() => {
-        internal.patchAuth({ authReady: true, authConfigured: true, authenticated: true, sseConnected: true, kernelBootId: bootId })
-        internal.patchCatalog({ profiles: DEFAULT_PROFILES, profilesLoaded: true, assetsLoaded: true })
-        s.updateLive(() => ({ ...emptyLiveState(), conversations: [makeConv(1)], plugins: [mkPlugin('ext:term')], uiContributions: termOnlyUi, ...(pluginDocs ? { pluginDocs } : {}), nodesLoaded: true }))
+      return makeTestStore({
+        uiState, primaryTarget: parseLocationHash(hash).primaryTarget, kernelBootId: bootId,
+        profiles: DEFAULT_PROFILES, conversations: [makeConv(1)], plugins: [mkPlugin('ext:term')],
+        uiContributions: termOnlyUi, pluginDocs,
       })
-      return s
     }
     const storeA = bootCold('#/views/ext:term/workspace?sp.id=dead-active', 'boot-1', undefined, () => {
       const uiState = new UiStateStore({ autoBindUnload: false })
