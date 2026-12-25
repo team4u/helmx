@@ -1,22 +1,18 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
+import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
 import type { TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makeConversationDetail } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
-const pluginId = 'builtin:collaboration'
 let Work: ComponentType<ToolViewProps>
 let Message: ComponentType<TimelineRendererProps>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
-  const timeline = await importCompiledPluginClient(pluginId, root, 'timeline.tsx')
+  const timeline = await loadCollaborationClient('timeline.tsx')
   Work = timeline.DispatchRow as typeof Work
   Message = timeline.CollaborationMessage as typeof Message
 })

@@ -53,11 +53,12 @@ function installFetch(status = 200, gate?: Promise<void>): void {
 }
 const posts = () => (fetchStub?.calls ?? []).filter((c) => c.method === 'POST')
 
-async function renderAskDock(store: HelmxExternalStore, conversationId: number, onFocusReturn?: () => void): Promise<void> {
+async function renderAskDock(store: HelmxExternalStore, conversationId = 1, onFocusReturn?: () => void): Promise<void> {
   mounted?.unmount()
   mounted = await mountDomRoot(e(TestStoreProvider, { value: store }, e(AskDock, { conversationId, ...(onFocusReturn ? { onFocusReturn } : {}) })))
   await settle(10)
 }
+const renderRequests = (...pendingAsks: AskSpec[]) => renderAskDock(makeStore({ pendingAsks }))
 const cardTitles = () => [...document.querySelectorAll('.ask-dock-title')].map((n) => n.textContent ?? '')
 const tabs = () => [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
 const panels = () => [...document.querySelectorAll<HTMLElement>('[role="tabpanel"]')]
@@ -84,7 +85,7 @@ describe('ask-dock', () => {
   test('descendant aggregation, source badges & drawer open, CAS answer/cancel, instance-unique labels, live removal & minimalist header', async () => {
     installFetch()
     const store = makeStore()
-    await renderAskDock(store, 1)
+    await renderAskDock(store)
     assert.deepEqual(cardTitles(), ['审批 ask-root', '审批 ask-child', '审批 ask-grand'])
     assert.equal(document.querySelectorAll('.ask-dock-header .helmx-status-light').length, 0)
     assert.deepEqual(sourceButtons().map((b) => b.textContent ?? '').sort(), ['From #11', 'From #111'])
@@ -128,13 +129,13 @@ describe('ask-dock', () => {
     // Leaf conversation shows only own ask; minimalist header hides ownerPluginId/seq/meta chrome
     await renderAskDock(makeStore(), 111)
     assert.deepEqual(cardTitles(), ['审批 ask-grand'])
-    await renderAskDock(makeStore({ pendingAsks: [{ ...ask('ask-meta', 1, 7), ownerPluginId: 'builtin:triggers' }] }), 1)
+    await renderRequests({ ...ask('ask-meta', 1, 7), ownerPluginId: 'builtin:triggers' })
     const header = document.querySelector<HTMLElement>('.ask-dock-header')!
     assert.ok(!header.textContent?.includes('seq') && !header.textContent?.includes('builtin:triggers') && !header.querySelector('.badge-warn') && !header.querySelector('.ask-dock-meta-btn'))
 
     // Shared ask mounted in ancestor & child drawer keeps unique label htmlFor/input id
     const sharedStore = makeStore({ pendingAsks: [ask('shared-ask', 11, 42)] })
-    await renderAskDock(sharedStore, 1)
+    await renderAskDock(sharedStore)
     await mounted!.rerender(e(TestStoreProvider, { value: sharedStore }, e(React.Fragment, null, e(AskDock, { conversationId: 1 }), e(AskDock, { conversationId: 11 }))))
     const inputs = [...document.querySelectorAll<HTMLInputElement>('.ask-dock input')]
     assert.equal(inputs.length, 2)
@@ -236,7 +237,7 @@ describe('ask-dock', () => {
       await reply.promise
       return jsonOk({ error: { code: 'ask_state_conflict', message: 'Stale state', details: { status: 'superseded' } } }, 409)
     } }], { fallback: [] })
-    await renderAskDock(store, 1)
+    await renderAskDock(store)
     await actType(activeCard().querySelector<HTMLInputElement>('input.input'), 'an answer')
     await actClick(activeCard().querySelector('.ask-dock-submit-btn'))
     assert.equal(posts().length, 1)
@@ -265,7 +266,7 @@ describe('ask-dock', () => {
       } },
       decisions: [{ value: 'launch', label: 'Launch', validateAnswers: true }, { value: 'decline', label: 'Decline', validateAnswers: false }],
     })
-    await renderAskDock(makeStore({ pendingAsks: [schema] }), 1)
+    await renderRequests(schema)
     const card = activeCard()
     await actClick(buttonByText(card, 'Decline'))
     assert.deepEqual(posts().at(-1)?.json, { decision: 'decline', answers: { enabled: false, metadata: { region: 'west' } } })
@@ -291,7 +292,7 @@ describe('ask-dock', () => {
       empty: { type: 'string', title: 'Empty', maxLength: 0 },
       choice: { type: 'string', title: 'Choice', anyOf: [{ const: 'preset' }, { type: 'string', pattern: '\\S' }] },
     } }, initialValues: { empty: '' }, decisions: [{ value: 'confirm', label: 'Confirm choice', validateAnswers: true }] })
-    await renderAskDock(makeStore({ pendingAsks: [spec] }), 1)
+    await renderRequests(spec)
     const card = activeCard()
     await actClick(card.querySelector('.ask-dock-choice-btn--custom'))
     await actType(card.querySelector<HTMLInputElement>('.ask-dock-choice-custom input'), 'Proposed by the user')
@@ -306,7 +307,7 @@ describe('ask-dock', () => {
       const spec = makeAsk({ id: 'mobile-form', title: 'Node settings', inputSchema: {
         type: 'object', additionalProperties: false, properties: { count: { type: 'integer', title: 'Count' } },
       }, initialValues: { count: 2 }, decisions: [{ value: 'apply', label: 'Apply settings', validateAnswers: true }] })
-      await renderAskDock(makeStore({ pendingAsks: [spec] }), 1)
+      await renderRequests(spec)
       assert.ok(activeCard().querySelector('input') === null)
       await actClick(buttonByText(activeCard(), 'Open form'))
       const sheet = () => document.querySelector<HTMLElement>('.helmx-mobile-sheet')!
@@ -324,7 +325,7 @@ describe('ask-dock', () => {
   test('JSON mode round-trips open and conditional values, a JSON widget accepts any wrapped value, and an empty request confirms', async () => {
     installFetch()
     const open = makeAsk({ id: 'open', inputSchema: { type: 'object' }, initialValues: { arbitrary: [false, null, { name: '' }] } })
-    await renderAskDock(makeStore({ pendingAsks: [open] }), 1)
+    await renderRequests(open)
     const json = activeCard().querySelector<HTMLTextAreaElement>('textarea')!
     assert.deepEqual(JSON.parse(json.value), open.initialValues)
     await actType(json, '[1, 2]')
@@ -337,14 +338,14 @@ describe('ask-dock', () => {
 
     const wrapped = makeAsk({ id: 'wrapped', inputSchema: { type: 'object', additionalProperties: false,
       properties: { args: { title: 'Arguments', 'x-helmx': { widget: 'json' } } } }, initialValues: { args: [1, false] } })
-    await renderAskDock(makeStore({ pendingAsks: [wrapped] }), 1)
+    await renderRequests(wrapped)
     assert.equal(activeCard().querySelector('textarea')?.getAttribute('aria-label'), 'Arguments')
     await actClick(buttonByText(activeCard(), 'Submit'))
     assert.deepEqual(posts().at(-1)?.json, { answers: { args: [1, false] } })
 
     const empty = makeAsk({ id: 'empty', inputSchema: { type: 'object', additionalProperties: false },
       decisions: [{ value: 'confirm', label: 'Confirm', validateAnswers: true }] })
-    await renderAskDock(makeStore({ pendingAsks: [empty] }), 1)
+    await renderRequests(empty)
     assert.ok(activeCard().querySelector('textarea, input') === null)
     await actClick(buttonByText(activeCard(), 'Confirm'))
     assert.deepEqual(posts().at(-1)?.json, { decision: 'confirm', answers: {} })
@@ -389,7 +390,7 @@ describe('ask-dock', () => {
       })],
       models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', available: true, contextWindow: 200_000, thinkingLevels: ['off', 'low', 'medium', 'high'] }],
     })
-    await renderAskDock(richStore, 1)
+    await renderAskDock(richStore)
     assert.deepEqual(checkedOf(radiosIn()), ['true', 'false'])
     assert.equal(document.querySelector('.ask-dock-hint')?.textContent, 'Reply directly in composer to skip.')
     await actClick(radiosIn()[1])
@@ -410,14 +411,14 @@ describe('ask-dock', () => {
     assert.deepEqual(posts()[1]?.json, { answers: { strategy: 'same', executionModel: '', executionThinkingLevel: '' } })
 
     // Select-field AskCard auto-focuses .helmx-select-trigger
-    await renderAskDock(makeStore({ pendingAsks: [makeAsk({ id: 'ask-sel', kind: 'approval', title: 'Region', inputSchema: { type: 'object', additionalProperties: false, properties: { region: { type: 'string', enum: ['us', 'eu'], title: 'Region' } }, required: ['region'] }, initialValues: {} })] }), 1)
+    await renderRequests(makeAsk({ id: 'ask-sel', kind: 'approval', title: 'Region', inputSchema: { type: 'object', additionalProperties: false, properties: { region: { type: 'string', enum: ['us', 'eu'], title: 'Region' } }, required: ['region'] }, initialValues: {} }))
     assert.ok(document.activeElement === document.querySelector('.ask-dock .helmx-select-trigger'))
   })
 
   test('roving tabIndex radiogroup, disabled-while-submitting, minimalist question 1-click, multi-select Other+IME, digits 1-9, and Other arrows/Esc', async () => {
     // 1. WAI-ARIA roving tabIndex + Arrow/Home/End + Alt+Arrow ignore
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [makeAsk({ id: 'ask-kbd', title: 'Mode', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { mode: { type: 'string', oneOf: [{ const: 'alpha', title: 'Alpha' }, { const: 'beta', title: 'Beta' }, { const: 'gamma', title: 'Gamma' }], title: 'Mode' } }, required: ['mode'] }, initialValues: {} })] }), 1)
+    await renderRequests(makeAsk({ id: 'ask-kbd', title: 'Mode', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { mode: { type: 'string', oneOf: [{ const: 'alpha', title: 'Alpha' }, { const: 'beta', title: 'Beta' }, { const: 'gamma', title: 'Gamma' }], title: 'Mode' } }, required: ['mode'] }, initialValues: {} }))
     const radios = radiosIn(document.querySelector('[role="radiogroup"]')!)
     assert.deepEqual([tabIndexesOf(radios), checkedOf(radios)], [[0, -1, -1], ['false', 'false', 'false']])
     radios[0]!.focus()
@@ -436,7 +437,7 @@ describe('ask-dock', () => {
     // 2. Preselected defaultValue tabIndex=0 & ignores arrows while disabled during submit
     const gate = deferred<void>()
     installFetch(200, gate.promise)
-    await renderAskDock(makeStore({ pendingAsks: [makeAsk({ id: 'ask-def', title: 'Target', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { target: { type: 'string', oneOf: [{ const: 'first', title: 'First' }, { const: 'second', title: 'Second' }], title: 'Target' } }, required: ['target'] }, initialValues: { target: 'second' } })] }), 1)
+    await renderRequests(makeAsk({ id: 'ask-def', title: 'Target', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { target: { type: 'string', oneOf: [{ const: 'first', title: 'First' }, { const: 'second', title: 'Second' }], title: 'Target' } }, required: ['target'] }, initialValues: { target: 'second' } }))
     const defRadios = radiosIn()
     assert.deepEqual([tabIndexesOf(defRadios), checkedOf(defRadios)], [[-1, 0], ['false', 'true']])
     await actClick(document.querySelector<HTMLButtonElement>('button[type="submit"]'))
@@ -446,7 +447,7 @@ describe('ask-dock', () => {
 
     // 3. Minimalist question card: promotes generic single-question label & submits immediately on click / Enter
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [qAsk('ask-q', { en: 'Clarifying Questions', 'zh-CN': '问题确认' }, { inputSchema: { type: 'object', additionalProperties: false, properties: { framework: { type: 'string', oneOf: [{ const: 'react', title: 'React', 'x-helmx': { recommended: true } }, { const: 'vue', title: 'Vue' }], title: 'Which framework?' } }, required: ['framework'] }, initialValues: {} }, { ownerPluginId: 'core:ask_user' })] }), 1)
+    await renderRequests(qAsk('ask-q', { en: 'Clarifying Questions', 'zh-CN': '问题确认' }, { inputSchema: { type: 'object', additionalProperties: false, properties: { framework: { type: 'string', oneOf: [{ const: 'react', title: 'React', 'x-helmx': { recommended: true } }, { const: 'vue', title: 'Vue' }], title: 'Which framework?' } }, required: ['framework'] }, initialValues: {} }, { ownerPluginId: 'core:ask_user' }))
     const qCard = document.querySelector<HTMLFormElement>('form.ask-dock')!
     assert.ok(qCard.classList.contains('ask-dock--question') && qCard.querySelectorAll('.ask-dock-choice-radio').length === 0 && qCard.querySelector('.ask-dock-title')?.textContent === 'Which framework?')
     assert.deepEqual([...qCard.querySelectorAll('.ask-dock-choice-key')].map((x) => x.textContent), ['1', '2'])
@@ -458,7 +459,7 @@ describe('ask-dock', () => {
 
     // 4. Multi-select role=checkbox, arrow nav without toggling, Other custom input + IME Enter guard -> string[]
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [qAsk('ask-multi', 'Capabilities', { inputSchema: { type: 'object', additionalProperties: false, properties: { features: { type: 'array', items: { type: 'string', anyOf: [{ const: 'auth', title: 'Auth' }, { const: 'db', title: 'DB' }, { type: 'string', pattern: '\\S' }] }, uniqueItems: true, minItems: 1, title: 'Features', 'x-helmx': { placeholder: 'Add custom...' } } }, required: ['features'] }, initialValues: {} })] }), 1)
+    await renderRequests(qAsk('ask-multi', 'Capabilities', { inputSchema: { type: 'object', additionalProperties: false, properties: { features: { type: 'array', items: { type: 'string', anyOf: [{ const: 'auth', title: 'Auth' }, { const: 'db', title: 'DB' }, { type: 'string', pattern: '\\S' }] }, uniqueItems: true, minItems: 1, title: 'Features', 'x-helmx': { placeholder: 'Add custom...' } } }, required: ['features'] }, initialValues: {} }))
     const boxes = boxesIn()
     assert.deepEqual([boxes.length, tabIndexesOf(boxes)], [3, [0, -1, -1]])
     await actKey(boxes[0], 'ArrowDown')
@@ -474,33 +475,34 @@ describe('ask-dock', () => {
 
     // 5. Digit shortcuts 1-9, Other clears preset, Esc returns to Other button, ArrowUp/Down escapes Other smoothly
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [qAsk('ask-other', 'Runtime', { inputSchema: { type: 'object', additionalProperties: false, properties: { runtime: { type: 'string', anyOf: [{ const: 'vite', title: 'Vite' }, { const: 'esbuild', title: 'esbuild' }, { type: 'string', pattern: '\\S' }], title: 'Runtime' } }, required: ['runtime'] }, initialValues: { runtime: 'vite' } })] }), 1)
+    await renderRequests(qAsk('ask-other', 'Runtime', { inputSchema: { type: 'object', additionalProperties: false, properties: { runtime: { type: 'string', anyOf: [{ const: 'vite', title: 'Vite' }, { const: 'esbuild', title: 'esbuild' }, { type: 'string', pattern: '\\S' }], title: 'Runtime' } }, required: ['runtime'] }, initialValues: { runtime: 'vite' } }))
     const oCard = document.querySelector<HTMLFormElement>('form.ask-dock')!
     const oRadios = radiosIn(oCard)
+    const customInput = () => oCard.querySelector<HTMLInputElement>('.ask-dock-choice-custom input.input')!
     await actKey(oRadios[0], '3')
     assert.deepEqual([oRadios[0]?.getAttribute('aria-checked'), oRadios[2]?.getAttribute('aria-checked'), oCard.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled], ['false', 'true', true])
-    const oIn = oCard.querySelector<HTMLInputElement>('.ask-dock-choice-custom input.input')!
+    const oIn = customInput()
     assert.ok(document.activeElement === oIn)
     await actKey(oIn, '1') // digit inside input does not steal selection
     assert.equal(oRadios[0]?.getAttribute('aria-checked'), 'false')
     await actKey(oIn, 'Escape'); assert.ok(document.activeElement === oRadios[2])
 
     await actKey(oRadios[0], '3')
-    await actKey(oCard.querySelector<HTMLInputElement>('.ask-dock-choice-custom input.input')!, 'ArrowUp')
+    await actKey(customInput(), 'ArrowUp')
     assert.ok(document.activeElement === oRadios[1] && !oCard.querySelector('.ask-dock-choice-custom'))
 
     await actKey(oRadios[1], '3')
-    const oIn2 = oCard.querySelector<HTMLInputElement>('.ask-dock-choice-custom input.input')!
+    const oIn2 = customInput()
     await actType(oIn2, 'rolldown')
     await actKey(oIn2, 'ArrowUp')
     assert.ok(document.activeElement === oRadios[2])
-    const retained = oCard.querySelector<HTMLInputElement>('.ask-dock-choice-custom input.input')!
+    const retained = customInput()
     assert.equal(retained.value, 'rolldown')
     retained.focus()
     await actKey(retained, 'ArrowDown')
     assert.ok(document.activeElement === oRadios[0] && oRadios[0]?.getAttribute('aria-checked') === 'true')
     await actKey(oRadios[0], '3')
-    const oIn3 = oCard.querySelector<HTMLInputElement>('.ask-dock-choice-custom input.input')!
+    const oIn3 = customInput()
     await actType(oIn3, 'bun'); await actKey(oIn3, 'Enter')
     assert.deepEqual(posts()[0]?.json, { answers: { runtime: 'bun' } })
   })
@@ -508,7 +510,7 @@ describe('ask-dock', () => {
   test('multi-question stepper (click auto-advance, Prev/Next, pure keyboard digits/Enter/PgUp/PgDn/ArrowLeft/ArrowRight)', async () => {
     installFetch()
     const wizardAsk = qAsk('ask-wiz', 'Service Wizard', { inputSchema: { type: 'object', additionalProperties: false, properties: { transport: { type: 'string', oneOf: [{ const: 'http', title: 'HTTP' }, { const: 'grpc', title: 'gRPC' }], title: 'Transport' }, addons: { type: 'array', items: { type: 'string', oneOf: [{ const: 'metrics', title: 'Metrics' }, { const: 'tracing', title: 'Tracing' }] }, uniqueItems: true, minItems: 1, title: 'Add-ons' }, notes: { type: 'string', title: 'Notes', 'x-helmx': { placeholder: 'Optional notes', widget: 'textarea' } } }, required: ['transport', 'addons'] }, initialValues: {} })
-    await renderAskDock(makeStore({ pendingAsks: [wizardAsk] }), 1)
+    await renderRequests(wizardAsk)
     const card = document.querySelector<HTMLFormElement>('form.ask-dock')!
     const counter = () => card.querySelector('.ask-dock-step-counter')?.textContent?.trim()
     const panels = [...card.querySelectorAll<HTMLElement>('.ask-dock-step-panel')]
@@ -527,7 +529,7 @@ describe('ask-dock', () => {
     // Pure keyboard flow: digit advance, Enter on multi-select, Esc->card, PageUp/PageDown, ArrowLeft/ArrowRight
     installFetch()
     const kbdWiz = qAsk('ask-wiz-2', 'Kbd Wiz', { inputSchema: { type: 'object', additionalProperties: false, properties: { framework: { type: 'string', oneOf: [{ const: 'react', title: 'React' }, { const: 'vue', title: 'Vue' }], title: 'Framework' }, addons: { type: 'array', items: { type: 'string', oneOf: [{ const: 'lint', title: 'Lint' }, { const: 'test', title: 'Tests' }] }, uniqueItems: true, minItems: 1, title: 'Add-ons' }, extra: { type: 'string', title: 'Extra' } }, required: ['framework', 'addons'] }, initialValues: {} })
-    await renderAskDock(makeStore({ pendingAsks: [kbdWiz] }), 1)
+    await renderRequests(kbdWiz)
     const c2 = document.querySelector<HTMLFormElement>('form.ask-dock')!
     const p2 = [...c2.querySelectorAll<HTMLElement>('.ask-dock-step-panel')]
     const ctr2 = () => c2.querySelector('.ask-dock-step-counter')?.textContent?.trim()
@@ -549,9 +551,9 @@ describe('ask-dock', () => {
 
   test('auto-focus rules, window keyboard yielding, confirm Ask kbd, Esc-to-Skip/Cancel, stacked focus handoff, dirty bridge & ask_user TraceRow', async () => {
     installFetch()
-    const baseAsk = qAsk('ask-af-1', 'AutoFocus', { inputSchema: { type: 'object', additionalProperties: false, properties: { pick: { type: 'string', oneOf: [{ const: 'a', title: 'A' }, { const: 'b', title: 'B' }], title: 'Pick' } }, required: ['pick'] }, initialValues: {} })
+    const baseAsk = { ...choiceAsk('ask-af-1'), title: 'AutoFocus' }
     document.body.focus()
-    await renderAskDock(makeStore({ pendingAsks: [baseAsk] }), 1)
+    await renderRequests(baseAsk)
     assert.ok(document.activeElement === radiosIn()[0])
 
     for (const [id, tag, cls, val, steals] of [
@@ -566,14 +568,14 @@ describe('ask-dock', () => {
       if (tag === 'textarea') (el as HTMLTextAreaElement).value = val
       else { el.setAttribute('contenteditable', 'true'); el.tabIndex = 0; el.innerHTML = val }
       document.body.appendChild(el); el.focus()
-      await renderAskDock(makeStore({ pendingAsks: [{ ...baseAsk, id }] }), 1)
+      await renderRequests({ ...baseAsk, id })
       assert.ok(document.activeElement === (steals ? radiosIn()[0] : el))
       el.remove()
     }
 
     // Window-level kbd yields to timeline-scroll / activeModal / split focus, operates from body
     const winStore = makeStore({ pendingAsks: [qAsk('ask-win', 'Win', { inputSchema: { type: 'object', additionalProperties: false, properties: { env: { type: 'string', oneOf: [{ const: 'dev', title: 'Dev' }, { const: 'prod', title: 'Prod' }], title: 'Env' } }, required: ['env'] }, initialValues: {} })] })
-    await renderAskDock(winStore, 1)
+    await renderAskDock(winStore)
     const scroll = document.createElement('div'); scroll.className = 'timeline-scroll'; scroll.tabIndex = 0; document.body.appendChild(scroll); scroll.focus()
     for (const k of ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', '2']) assert.equal((await actKey(scroll, k)).defaultPrevented, false)
     scroll.blur(); scroll.remove()
@@ -589,7 +591,7 @@ describe('ask-dock', () => {
 
     // Confirm Ask kbd (ArrowDown / ArrowLeft / ArrowRight / 1-2) + Esc to Skip/Cancel + IME 229 guard
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [makeAsk({ id: 'ask-cnf', kind: 'approval', title: 'Confirm', inputSchema: { type: 'object', additionalProperties: false, properties: { approved: { type: 'boolean', title: 'Allow' } }, required: ['approved'] }, initialValues: {} })] }), 1)
+    await renderRequests(makeAsk({ id: 'ask-cnf', kind: 'approval', title: 'Confirm', inputSchema: { type: 'object', additionalProperties: false, properties: { approved: { type: 'boolean', title: 'Allow' } }, required: ['approved'] }, initialValues: {} }))
     const cBtns = [...document.querySelectorAll<HTMLButtonElement>('.ask-dock-confirm-actions button')]
     assert.ok(document.activeElement === cBtns[0])
     cBtns[0]!.blur(); await actKey(window, 'ArrowDown'); assert.ok(document.activeElement === cBtns[0])
@@ -599,7 +601,7 @@ describe('ask-dock', () => {
     await actClick(cBtns[1]); assert.deepEqual(posts()[0]?.json, { answers: { approved: false } })
 
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [makeAsk({ id: 'ask-esc', conversationId: 11, kind: 'approval', title: 'Run', description: 'Check\n```sh\nls\n```', inputSchema: { type: 'object', additionalProperties: false, properties: { note: { type: 'string', title: 'Note' } } }, initialValues: {} })] }), 1)
+    await renderRequests(makeAsk({ id: 'ask-esc', conversationId: 11, kind: 'approval', title: 'Run', description: 'Check\n```sh\nls\n```', inputSchema: { type: 'object', additionalProperties: false, properties: { note: { type: 'string', title: 'Note' } } }, initialValues: {} }))
     const cancelBtn = document.querySelector<HTMLButtonElement>('.ask-dock-actions-left > button')!
     const textIn = document.querySelector<HTMLInputElement>('.ask-dock-field input')!
     textIn.focus(); await actKey(textIn, 'Enter', { keyCode: 229 }); assert.equal(posts().length, 0)
@@ -623,7 +625,7 @@ describe('ask-dock', () => {
 
     // Dirty state bridge
     const { getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
-    await renderAskDock(makeStore({ pendingAsks: [qAsk('ask-dirty', 'Note', { inputSchema: { type: 'object', additionalProperties: false, properties: { note: { type: 'string', title: 'Note' } }, required: ['note'] }, initialValues: {} })] }), 1)
+    await renderRequests(qAsk('ask-dirty', 'Note', { inputSchema: { type: 'object', additionalProperties: false, properties: { note: { type: 'string', title: 'Note' } }, required: ['note'] }, initialValues: {} }))
     const dIn = document.querySelector<HTMLInputElement>('.ask-dock-field input')!
     await actType(dIn, 'halfway'); await act(async () => dIn.blur())
     assert.deepEqual(getComposerDirtySummary(), { anyDirty: true, conversationIds: [1], hasUnscopedDirty: false })
@@ -653,7 +655,7 @@ describe('ask-dock', () => {
 
   test('parallel cards keep their own answers, conflict lock and focus across switching; a folded card yields shortcuts and never sends a request', async () => {
     installFetch()
-    await renderAskDock(makeStore({ pendingAsks: [choiceAsk('ask-root'), ask('ask-child', 11, 42), ask('ask-grand', 111)] }), 1)
+    await renderRequests(choiceAsk('ask-root'), ask('ask-child', 11, 42), ask('ask-grand', 111))
     // Answer the first card, type into the second, then come back: both keep their state
     await actKey(radiosIn(activeCard())[0], 'ArrowDown')
     await actClick(tabs()[1])
@@ -736,47 +738,41 @@ describe('ask-dock', () => {
   test('a tab strip removed by a remote settlement hands focus to the remaining card (fold button on coarse pointers); later selected cards never replay it; external focus is left alone', async () => {
     installFetch()
     const [a, b] = [ask('ask-a', 1), ask('ask-b', 11, 42)]
-    // Fine pointer: focus goes to the remaining card's first control.
-    const fine = makeStore({ pendingAsks: [a, b] })
-    await renderAskDock(fine, 1)
-    await act(async () => tabs()[0]!.focus())
-    assert.ok(document.activeElement === tabs()[0] && tabs()[0]!.getAttribute('aria-selected') === 'true')
-    await act(async () => fine.updateLive((p) => ({ ...p, pendingAsks: [a] }))); await settle(10)
-    assert.deepEqual([tabs().length, activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], [0, '审批 ask-a', activeCard().querySelector('input.input')])
-    assert.equal(posts().length, 0)
-    // Continuation: a new request restores the strip; selecting it by keyboard or pointer must not replay the hand-off that
-    // was bound to ask-a (its request counter is history for every other card).
-    const c = ask('ask-c', 111)
-    await act(async () => fine.updateLive((p) => ({ ...p, pendingAsks: [a, c] }))); await settle(10)
-    assert.equal(tabs().length, 2)
-    await act(async () => tabs()[0]!.focus())
-    await tabKey(tabs()[0]!, 'ArrowRight')
-    assert.deepEqual([activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], ['审批 ask-c', tabs()[1]])
-    await tabKey(tabs()[1]!, 'ArrowLeft')
-    assert.ok(document.activeElement === tabs()[0] && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-a')
-    await actClick(tabs()[1])
-    assert.ok(activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-c' && tabs().includes(document.activeElement as HTMLButtonElement) && !activeCard().contains(document.activeElement))
-
-    // Coarse pointer: the fold button takes focus so no soft keyboard opens; a later selected card still never replays it.
-    const coarse = mockMatchMedia((query) => query.includes('coarse'))
-    try {
-      const touch = makeStore({ pendingAsks: [a, b] })
-      await renderAskDock(touch, 1)
-      await act(async () => tabs()[1]!.focus())
-      await act(async () => touch.updateLive((p) => ({ ...p, pendingAsks: [b] }))); await settle(10)
-      assert.ok(tabs().length === 0 && document.activeElement === activeCard().querySelector('.ask-dock-collapse-btn') && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-b')
-      const d = ask('ask-d', 111)
-      await act(async () => touch.updateLive((p) => ({ ...p, pendingAsks: [b, d] }))); await settle(10)
-      await act(async () => tabs()[0]!.focus())
-      await tabKey(tabs()[0]!, 'ArrowRight')
-      assert.deepEqual([activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], ['审批 ask-d', tabs()[1]])
-    } finally {
-      coarse.restore()
+    // A touch handoff focuses the fold button to avoid the soft keyboard. Neither handoff may replay on a new tab.
+    for (const [index, remaining, nextId, focus] of [
+      [0, a, 'ask-c', 'input.input'], [1, b, 'ask-d', '.ask-dock-collapse-btn'],
+    ] as const) {
+      const coarse = index === 1 ? mockMatchMedia(query => query.includes('coarse')) : undefined
+      try {
+        const store = makeStore({ pendingAsks: [a, b] })
+        const update = async (...pendingAsks: AskSpec[]) => {
+          await act(async () => store.updateLive(p => ({ ...p, pendingAsks })))
+          await settle(10)
+        }
+        await renderAskDock(store)
+        await act(async () => tabs()[index]!.focus())
+        if (!coarse) assert.ok(document.activeElement === tabs()[0] && tabs()[0]!.getAttribute('aria-selected') === 'true')
+        await update(remaining)
+        const title = () => activeCard().querySelector('.ask-dock-title')?.textContent
+        assert.deepEqual([tabs().length, title()], [0, remaining.title])
+        assert.ok(document.activeElement === activeCard().querySelector(focus))
+        assert.equal(posts().length, 0)
+        await update(remaining, ask(nextId, 111))
+        assert.equal(tabs().length, 2)
+        await act(async () => tabs()[0]!.focus())
+        await tabKey(tabs()[0]!, 'ArrowRight')
+        assert.ok(title() === `审批 ${nextId}` && document.activeElement === tabs()[1])
+        if (coarse) continue
+        await tabKey(tabs()[1]!, 'ArrowLeft')
+        assert.ok(document.activeElement === tabs()[0] && title() === '审批 ask-a')
+        await actClick(tabs()[1])
+        assert.ok(title() === '审批 ask-c' && tabs().includes(document.activeElement as HTMLButtonElement) && !activeCard().contains(document.activeElement))
+      } finally { coarse?.restore() }
     }
 
     // Focus that lives outside the strip is never stolen.
     const outside = makeStore({ pendingAsks: [a, b] })
-    await renderAskDock(outside, 1)
+    await renderAskDock(outside)
     const external = Object.assign(document.createElement('button'), { type: 'button', className: 'external-probe' }, {})
     document.body.appendChild(external)
     try {

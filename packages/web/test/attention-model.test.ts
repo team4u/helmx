@@ -10,7 +10,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary, PluginUiContribution, ScreenSpec, SidebarItemBadgeSpec, SidebarItemSpec, WorkbenchPanelSpec } from '@helmx/protocol'
-import { STATUS_LIGHT_PRIORITY, type StatusLightTone, type TabStripItem } from '@helmx/ui'
+import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { resolveBackgroundTabsStatusLight } from '../src/shell/workspace-tabs-model.js'
@@ -218,14 +218,29 @@ test('buildAttentionModel, composeAttentionSummary, palette sorting, background 
   assert.deepEqual(selectRecentConversationsForPalette([conv(10, 'idle', { updatedAt: 1000 }), conv(11, 'done', { ownedBy: 'helmx', unread: true, updatedAt: 9999 }), conv(12, 'working', { ownedBy: 'helmx', updatedAt: 9998 }), conv(13, 'error', { ownedBy: 'helmx', updatedAt: 9500 }), conv(14, 'blocked', { ownedBy: 'helmx', pendingAskCount: 1, updatedAt: 9600 })], undefined, 10).map((c) => c.id), [14, 13, 10])
 
   assert.ok(STATUS_LIGHT_PRIORITY.failed > STATUS_LIGHT_PRIORITY.blocked && STATUS_LIGHT_PRIORITY.blocked > STATUS_LIGHT_PRIORITY.done && STATUS_LIGHT_PRIORITY.done > STATUS_LIGHT_PRIORITY.working && STATUS_LIGHT_PRIORITY.working > STATUS_LIGHT_PRIORITY.background && STATUS_LIGHT_PRIORITY.aborted === 0 && STATUS_LIGHT_PRIORITY.pending === 0 && STATUS_LIGHT_PRIORITY.idle === 0)
-  const tab = (key: string, statusTone: StatusLightTone): TabStripItem => ({ key, label: key, statusTone })
-  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'working'), tab('b', 'done')], 'active')?.statusTone, 'done')
-  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'background'), tab('b', 'working')], 'active')?.statusTone, 'working')
-  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'working'), tab('b', 'blocked'), tab('c', 'done')], 'active')?.statusTone, 'blocked')
-  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'failed'), tab('b', 'blocked')], 'active')?.statusTone, 'failed')
-  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'done'), tab('b', 'failed')], 'b')?.statusTone, 'done')
-  assert.equal(resolveBackgroundTabsStatusLight([tab('a', 'idle'), tab('b', 'pending')], 'active'), null)
   assert.equal(indicator([conv(1, 'working'), conv(2, 'blocked'), conv(3, 'error')]).tone, 'failed')
+})
+
+test('background tab light prioritizes unviewed work and preserves the winning status label', () => {
+  for (const [tones, active, expected] of [
+    [['working', 'done'], -1, 'done'],
+    [['background', 'working'], -1, 'working'],
+    [['working', 'blocked', 'done'], -1, 'blocked'],
+    [['failed', 'blocked'], -1, 'failed'],
+    [['blocked', 'failed'], -1, 'failed'],
+    [['done', 'failed'], 1, 'done'],
+    [['idle', 'pending'], -1, null],
+    [['working'], 0, null],
+  ] as const) {
+    const tabs = tones.map((statusTone, i) => ({ key: `c/${i}`, label: statusTone, statusTone }))
+    assert.deepEqual(resolveBackgroundTabsStatusLight(tabs, `c/${active}`), expected ? { statusTone: expected } : null, tones.join(', '))
+  }
+  const tab = (key: string, statusTone: StatusLightTone, statusLabel: string) => ({ key, label: key, statusTone, statusLabel })
+  const running = tab('c/2', 'working', 'Running'), done = tab('c/3', 'done', 'Done')
+  assert.deepEqual(resolveBackgroundTabsStatusLight([tab('c/1', 'failed', 'Error'), done, running, tab('c/4', 'blocked', 'Blocked')], 'c/1'),
+    { statusTone: 'blocked', statusLabel: 'Blocked' })
+  assert.deepEqual(resolveBackgroundTabsStatusLight([running, done, tab('c/4', 'background', 'Idle · background task')], 'c/1'),
+    { statusTone: 'done', statusLabel: 'Done' })
 })
 
 test('Sidebar rail attention StatusLight, overview restore click, workbench doc hydration, and OmniboxModal attention/view search', async () => {

@@ -26,7 +26,7 @@ import {
   type ToolTrace,
 } from '../src/conversation/timeline-model.js'
 import { formatBytes, formatDurationMs } from '../src/lib/format.js'
-import { jsonOk, stubFetch, withFetchStub } from './helpers/fetch-stub.js'
+import { jsonOk, stubFetch, stubFetchJson, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')
@@ -72,15 +72,6 @@ const firstStepGroup = (items: ReturnType<typeof buildTimelineItems>) => {
   const g = turn.segments[0]!
   assert.ok(g.kind === 'step-group')
   return { turn, g }
-}
-
-function stubFetchCapture(t: { onTestFinished: (fn: () => void) => void }, reply: () => object) {
-  const captured: Array<{ path: string; body: unknown }> = []
-  t.onTestFinished(stubFetch(async (input, init) => {
-    captured.push({ path: String(input), body: init?.body !== undefined ? (JSON.parse(String(init.body)) as unknown) : undefined })
-    return jsonOk(reply(), 201)
-  }))
-  return captured
 }
 
 test('helmx.input 归一化、裸 pi.user 兜底、agent/trigger origin 与 parseHelmxInputData 校验', () => {
@@ -409,69 +400,59 @@ test('timeline reads explicitly request full view and numeric entry backfill', a
 })
 
 test('fork / withdraw / promote / submitInput / coreRpc / refreshModels 契约与非法 ID 校验', async (t) => {
-  const captured = stubFetchCapture(t, () => makeConversation(42, { title: '分叉', model: 'zhipu/glm-4.6', completionSeq: 1 }))
-  await conversationsApi.fork(7, 3)
-  await conversationsApi.fork(7, 5, '自定义标题')
-  await conversationsApi.fork(7, 5, '  ')
-  await conversationsApi.fork(7)
-  await conversationsApi.fork(7, undefined, '无锚点分叉')
-  assert.equal(captured[0]!.path, '/api/conversations/7/fork')
-  assert.equal(typeof (captured[0]!.body as { entryId: number }).entryId, 'number')
-  assert.deepEqual(captured.slice(0, 5).map((c) => c.body), [{ entryId: 3 }, { entryId: 5, title: '自定义标题' }, { entryId: 5 }, undefined, { title: '无锚点分叉' }])
+  const { calls, restore } = stubFetchJson({ '/api/*': () => jsonOk(makeConversation(42, { title: '分叉', model: 'zhipu/glm-4.6', completionSeq: 1 }), 201) })
+  t.onTestFinished(restore)
+  const takeRequests = () => calls.splice(0).map(({ url, bodyText }) => [url, bodyText === undefined ? undefined : JSON.parse(bodyText)])
+  for (const [entryId, title] of [[3], [5, '自定义标题'], [5, '  '], [], [undefined, '无锚点分叉']] as const) {
+    await conversationsApi.fork(7, entryId, title)
+  }
+  assert.deepEqual(takeRequests(), [
+    { entryId: 3 }, { entryId: 5, title: '自定义标题' }, { entryId: 5 }, undefined, { title: '无锚点分叉' },
+  ].map(body => ['/api/conversations/7/fork', body]))
 
   await conversationsApi.withdraw(7, 3)
   await conversationsApi.withdraw(7, 12)
   await conversationsApi.promote(7, 15)
-  assert.deepEqual(captured.slice(5, 8), [
-    { path: '/api/conversations/7/withdraw', body: { submissionId: 3 } },
-    { path: '/api/conversations/7/withdraw', body: { submissionId: 12 } },
-    { path: '/api/conversations/7/promote', body: { submissionId: 15 } },
+  assert.deepEqual(takeRequests(), [
+    ['/api/conversations/7/withdraw', { submissionId: 3 }],
+    ['/api/conversations/7/withdraw', { submissionId: 12 }],
+    ['/api/conversations/7/promote', { submissionId: 15 }],
   ])
-  assert.equal(typeof (captured[5]!.body as { submissionId: number }).submissionId, 'number')
 
   const badIds = ['abc', '0', '-3', '', Number.NaN, '3oops', '1.5', '1e2', ' 3', '3 ', String(Number.MAX_SAFE_INTEGER + 1), Number.MAX_SAFE_INTEGER + 1]
   for (const bad of badIds) {
-    for (const fn of [
-      async () => conversationsApi.fork(7, bad as number),
-    ]) {
-      await assert.rejects(fn, (err: unknown) => err instanceof ApiClientError && err.code === 'validation_error' && err.status === 400)
-    }
+    await assert.rejects(async () => conversationsApi.fork(7, bad as number),
+      (err: unknown) => err instanceof ApiClientError && err.code === 'validation_error' && err.status === 400)
   }
-  assert.equal(captured.length, 8)
+  assert.equal(calls.length, 0)
 
   await conversationsApi.rewrite(7, { text: '改写后', entryId: 2, expectedStateSeq: 1 })
   await conversationsApi.submitInput(7, { text: '普通' })
   await conversationsApi.submitInput(7, { text: '询问策略', whenPendingAsk: 'reject' })
-  assert.deepEqual(captured.slice(8, 11), [
-    { path: '/api/conversations/7/rewrite', body: { text: '改写后', entryId: 2, expectedStateSeq: 1 } },
-    { path: '/api/conversations/7/input', body: { text: '普通' } },
-    { path: '/api/conversations/7/input', body: { text: '询问策略', whenPendingAsk: 'reject' } },
+  assert.deepEqual(takeRequests(), [
+    ['/api/conversations/7/rewrite', { text: '改写后', entryId: 2, expectedStateSeq: 1 }],
+    ['/api/conversations/7/input', { text: '普通' }],
+    ['/api/conversations/7/input', { text: '询问策略', whenPendingAsk: 'reject' }],
   ])
 
-  await coreRpc.call('conversations.list', { profileId: 'assistant', status: 'working', ownedBy: 'helmx', level: 'all' })
-  await coreRpc.call('conversations.list', { parentConversationId: 7, tag: 'review', ownedBy: 'human' })
-  await coreRpc.call('conversations.list', { ownedBy: 'all' })
-  await coreRpc.call('conversations.list')
-  await coreRpc.call('conversations.list', { level: 'top' })
-  await coreRpc.call('conversations.list', { level: 'all', cursor: 'page2' })
-  assert.deepEqual(captured.slice(11, 17).map((c) => c.path), [
-    '/api/conversations?profileId=assistant&status=working&ownedBy=helmx&level=all',
-    '/api/conversations?tag=review&ownedBy=human&parentConversationId=7',
-    '/api/conversations?ownedBy=all',
-    '/api/conversations',
-    '/api/conversations?level=top',
-    '/api/conversations?level=all&cursor=page2',
-  ])
+  for (const [query, suffix] of [
+    [{ profileId: 'assistant', status: 'working', ownedBy: 'helmx', level: 'all' }, '?profileId=assistant&status=working&ownedBy=helmx&level=all'],
+    [{ parentConversationId: 7, tag: 'review', ownedBy: 'human' }, '?tag=review&ownedBy=human&parentConversationId=7'],
+    [{ ownedBy: 'all' }, '?ownedBy=all'], [undefined, ''], [{ level: 'top' }, '?level=top'],
+    [{ level: 'all', cursor: 'page2' }, '?level=all&cursor=page2'],
+  ] as const) {
+    await coreRpc.call('conversations.list', query)
+    assert.deepEqual(takeRequests(), [[`/api/conversations${suffix}`, undefined]])
+  }
 
   await assetsApi.refreshModels()
   await assetsApi.refreshModels(['magpie'])
   await assetsApi.refreshModels(undefined, { force: true })
   await assetsApi.refreshModels(['magpie', 'openrouter'], { force: true })
   await assetsApi.refreshModels(['magpie'], { force: false })
-  assert.equal(captured[17]!.path, '/api/models/refresh')
-  assert.deepEqual(captured.slice(17).map((c) => c.body), [
+  assert.deepEqual(takeRequests(), [
     undefined, { providers: ['magpie'] }, { force: true }, { providers: ['magpie', 'openrouter'], force: true }, { providers: ['magpie'], force: false },
-  ])
+  ].map(body => ['/api/models/refresh', body]))
 })
 
 test('collectToolCallsByName、createTimelineToolCallsStore 与大批量/重复 callId 配对', () => {
