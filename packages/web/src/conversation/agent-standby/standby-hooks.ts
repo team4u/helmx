@@ -377,6 +377,7 @@ export function useStandbySend(input: {
       return null
     }
     return executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
+      isProviderActive: id => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
       isScopeAvailable: scope => {
         if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
         const items = store.getGroupedUi().sidebarItems

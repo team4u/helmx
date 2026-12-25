@@ -494,7 +494,7 @@ test('conversation details support replacing or clearing main, tracking, resolvi
     await manage(5, 'Reopen')
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'track').map(a => a.input), [
       { conversationId: 2, tracking: 'open' }, { conversationId: 4, tracking: 'resolved' },
-      { conversationId: 4, tracking: null }, { conversationId: 5, tracking: null },
+      { conversationId: 4, tracking: null }, { conversationId: 5, tracking: 'open' },
     ])
     await manage(4, 'Close request')
     await click('Close request', confirm())

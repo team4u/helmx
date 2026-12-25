@@ -45,10 +45,10 @@ export function TrackingActions({ conversationId, tracking, saved }: {
   const { run, pending, error } = usePluginAction({ onSuccess: saved })
   const track = (next: Tracking | null) => void run('track', { conversationId, tracking: next })
   return <>
-    {tracking !== 'open' && <Button size="sm" icon="bookmark-plus" disabled={pending} onClick={() => track('open')}>{t('Follow up', '跟进')}</Button>}
+    {tracking !== 'open' && <Button size="sm" icon="bookmark-plus" disabled={pending} onClick={() => track('open')}>{tracking === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '跟进')}</Button>}
     {tracking !== 'resolved' && <Button size="sm" icon="check" disabled={pending} onClick={() => track('resolved')}>{t('Resolve', '标为已解决')}</Button>}
     {tracking && <Button size="sm" disabled={pending} onClick={() => track(null)}>
-      {tracking === 'open' ? t('Stop following', '取消跟进') : t('Reopen', '取消已解决')}
+      {t('Stop following', '取消跟进')}
     </Button>}
     {error && <Callout tone="err">{error}</Callout>}
   </>

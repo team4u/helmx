@@ -5,7 +5,7 @@
  */
 import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
-  isCoreNamespace, isPluginSummaryActive,
+  CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER,
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
   MODEL_REF_PATTERN,
@@ -34,7 +34,6 @@ import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { AgentTarget } from '../lib/target-path-model.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'
 import { hasDialogOpen, type HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -429,7 +428,7 @@ interface StandbyEditor {
 }
 
 interface StandbyStoreState {
-  readonly editors: readonly (StandbyEditor & { isProviderActive: (id: string) => boolean })[]
+  readonly editors: readonly StandbyEditor[]
   readonly drafts: ReadonlyMap<string, StandbyDraftState>
   readonly focus: StandbyFocusRequest | null
   readonly focusSeq: number
@@ -515,21 +514,16 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
 }
 
 // A visible full page takes precedence over an embed. Activity disconnects the registration on hide.
-const standbyEditorFor = (key: string) => standbyStore.getState().editors.find(entry => entry.key === key)
 const subscribeEditors = (listener: () => void) => standbyStore.subscribe(state => state.editors, listener)
 export function useOtherStandbyEditor({ key, panel, embedded, focus }: StandbyEditor, active: boolean): StandbyEditor | null {
-  const store = useHelmxExternalStore()
-  const editor = useMemo(() => ({
-    key, panel, embedded, focus,
-    isProviderActive: (id: string) => !!store?.getPlugins().some(p => p.id === id && isPluginSummaryActive(p)),
-  }), [key, panel, embedded, focus, store])
+  const editor = useMemo(() => ({ key, panel, embedded, focus }), [key, panel, embedded, focus])
   useIsomorphicLayoutEffect(() => {
     if (!active) return
     standbyStore.setState(({ editors }) => ({ editors: [...editors, editor].sort((a, b) =>
       Number(a.embedded) - Number(b.embedded) || Number(a.panel === 'split') - Number(b.panel === 'split')) }))
     return () => standbyStore.setState(({ editors }) => ({ editors: editors.filter(entry => entry !== editor) }))
   }, [active, editor])
-  const owner = useSyncExternalStore(subscribeEditors, () => standbyEditorFor(key), () => undefined)
+  const owner = useSyncExternalStore(subscribeEditors, () => standbyStore.getState().editors.find(entry => entry.key === key), () => undefined)
   return owner && owner !== editor ? owner : null
 }
 
@@ -879,6 +873,7 @@ export function buildStandbyCreateInit(
 }
 
 export interface StandbySendDeps {
+  isProviderActive: (pluginId: string) => boolean
   isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
@@ -941,10 +936,9 @@ export async function executeStandbySend(
   const epoch = currentStandbyDraftEpoch()
   const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
-  // Keep the live getter even if the editor moves or closes during an upload.
-  const editor = standbyEditorFor(key)
   const checkProviders = (draft: StandbyDraftState, references: readonly ContextReference[]): void => {
-    const missing = editor && references.find(ref => !isCoreNamespace(ref.provider) && !editor.isProviderActive(ref.provider))
+    const missing = references.find(({ provider }) => provider !== CORE_WORKSPACE_REF_PROVIDER
+      && provider !== CORE_CONVERSATION_REF_PROVIDER && !deps.isProviderActive(provider))
     if (missing) throw new Error(t('conv.attachment.targetUnavailable', { target: `${missing.label} · ${missing.provider}` }))
     if (!scope) return
     if (!deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
