@@ -300,6 +300,20 @@ test('a changed description on revalidation cannot open a different suggestion',
   })
 })
 
+test('native suggestions count Unicode characters and reject inconsistent replay inputs', async () => {
+  const h = fixture()
+  const item = { title: '题'.repeat(119) + '𠮷', description: '摘'.repeat(239) + '𠮷', draft: '文'.repeat(1999) + '𠮷' }
+  const input = { ...suggestion, suggestions: [item] }
+  const row = { ...props, input, presentationMeta: { ...input, ...binding } }
+  await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
+    assert.match(container.textContent!, /开始讨论/)
+    for (const patch of [{ draft: 'Different' }, { description: 'Different' }, { title: 'Different' }]) {
+      await rerender(<Row {...row} input={{ ...input, suggestions: [{ ...item, ...patch }] }} />)
+      assert.doesNotMatch(container.textContent!, /开始讨论/)
+    }
+  })
+})
+
 test('wrapped proposals compare trimmed descriptions and reject additions, omissions and substitutions', async () => {
   const h = fixture()
   const input = { ...suggestion, suggestions: [{ ...described, description: ` ${described.description} ` }] }

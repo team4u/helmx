@@ -9,7 +9,7 @@ import './discussion.css'
 type Topic = DiscussionSuggestion['suggestions'][number]
 
 function isSingleLine(value: unknown, maxLength: number) {
-  return typeof value === 'string' && !!value.trim() && value.length <= maxLength && !/[\x00-\x1f\x7f]/.test(value)
+  return typeof value === 'string' && !!value.trim() && Array.from(value).length <= maxLength && !/[\x00-\x1f\x7f]/.test(value)
 }
 
 function isSuggestion(value: unknown): value is DiscussionSuggestion {
@@ -21,7 +21,7 @@ function isSuggestion(value: unknown): value is DiscussionSuggestion {
     && meta.suggestions.every(item => item && typeof item === 'object'
       && Object.keys(item).every(k => ['title', 'description', 'draft', 'targetConversationId'].includes(k))
       && isSingleLine(item.title, 120) && (item.description === undefined || isSingleLine(item.description, 240))
-      && typeof item.draft === 'string' && !!item.draft.trim() && item.draft.length <= 2000 && !item.draft.trimStart().startsWith('/')
+      && typeof item.draft === 'string' && !!item.draft.trim() && Array.from(item.draft).length <= 2000 && !item.draft.trimStart().startsWith('/')
       && (item.targetConversationId === undefined || (Number.isSafeInteger(item.targetConversationId)
         && item.targetConversationId > 0 && item.targetConversationId !== meta.conversationId)))
 }
@@ -42,7 +42,7 @@ function readProposal({ conversationId, presentationMeta, input, result }: ToolV
   const proposal = { conversationId: source, suggestions }
   if (!isSuggestion(proposal) || source !== conversationId) return
   if (scope !== null && (!scope || typeof scope.pluginId !== 'string' || !scope.pluginId || typeof scope.id !== 'string' || !scope.id.trim() || scope.id.length > 128)) return
-  if (!presentationMeta) {
+  if (!presentationMeta || input !== undefined) {
     const args = input && typeof input === 'object' && 'input' in input ? input.input : input
     if (!isSuggestion(args) || args.conversationId !== source || args.suggestions.length !== proposal.suggestions.length
       || !args.suggestions.every((choice, i) => sameTopic(proposal.suggestions[i]!, choice))) return

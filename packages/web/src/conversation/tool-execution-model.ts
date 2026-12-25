@@ -126,6 +126,8 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
     batchTools = []; batchKind = undefined
   }
   segments.forEach((seg, i) => {
+    // External traces can leave a newline in a separate segment after the final tool.
+    if (seg.kind === 'text' && !seg.text.trim()) return
     // Keep successful answer views out of both task batches and the trailing-text boundary.
     if (seg.kind === 'tool' && seg.tool.toolView?.spec.placement === 'answer' && seg.tool.status === 'done' && !seg.tool.isError) {
       attachments.push(seg)
@@ -179,7 +181,7 @@ export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: b
     !hasOpenProcess &&
     options.blocked !== true
   const answerStart = canPresentAnswer
-    ? blocks.findLastIndex((block) => block.kind !== 'text' || block.interim || !block.text.trim()) + 1
+    ? blocks.findLastIndex((block) => block.kind !== 'text' || block.interim) + 1
     : blocks.length
   const processBlocks = blocks.slice(0, answerStart)
   const answerBlocks = blocks.slice(answerStart).filter((block) => block.kind === 'text')

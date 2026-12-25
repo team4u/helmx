@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution, ToolViewProps } from '@helmx/protocol'
 import { useToolActivity } from '@helmx/plugin-client'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
@@ -373,9 +373,22 @@ test('回答卡片在正文后只展示一次，实时结算、手动折叠与�
     { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'run_action', toolCallId: 'offer1', content: 'ok' }] },
     reply(4, '正文'),
   ]
-  seedPluginClientModule(pluginId, 'index.tsx', { Offer: () => e('button', { 'data-offer': true }, '选择') })
+  seedPluginClientModule(pluginId, 'index.tsx', { Offer: ({ detail }: ToolViewProps) =>
+    e('button', { 'data-offer': true, onClick: (event: React.MouseEvent<HTMLButtonElement>) => detail?.onOpen(event.currentTarget) }, '选择') })
   try {
     const storeOpts = { plugins: [plugin], uiContributions }
+    const conversation = makeConv({ status: 'idle' })
+    const store = makeTestStore({ ...storeOpts, conversations: [conversation] })
+    const timeline = (pending: boolean) => e(ConversationTimeline, {
+      conversation: pending ? { ...conversation, status: 'working' } : conversation,
+      detailEntries: pending ? entries.slice(0, 2) : entries, live: pending ? makeLive([]) : undefined, onRequestEdit: () => {},
+    })
+    await withStoreRoot(store, timeline(true), async ({ host, rerender }) => {
+      await actClick(mustQuery(host, '[data-offer]'))
+      const detail = mustQuery(document.body, '.helmx-timeline-detail')
+      await rerender(timeline(false))
+      assert.ok(document.body.contains(detail) && detail.textContent?.includes('ok'))
+    })
     for (const live of [makeLive([]), undefined]) {
       await withTimeline({ entries, live, storeOpts }, async ({ host, renderConv }) => {
         await waitForCondition(() => !!host.querySelector('[data-offer]'))

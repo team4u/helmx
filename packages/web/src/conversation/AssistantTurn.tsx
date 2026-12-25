@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
@@ -15,7 +15,7 @@ import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useTouchContextMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
+import { StepGroup, SubtaskBatchGroup, TraceDetails, TraceRow, type DetailSelection } from './TimelineRows.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
@@ -104,6 +104,10 @@ function AssistantTurnContent({
   const waitingForReport = isCurrentTurn && !inherited && backgroundCalls.some((id) => activeToolCallIds?.has(id))
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport }), [turn, isBlocked, waitingForReport])
   const { processBlocks } = presentation
+  // A running tool can move from the process into the reply while its dialog is open.
+  const [selected, setSelected] = useState<DetailSelection | null>(null)
+  const openDetail = useCallback((key: string, trigger: HTMLButtonElement) => setSelected({ key, trigger }), [])
+  const selectedStep = selected && turn.segments.find(seg => seg.kind === 'tool' && seg.tool.key === selected.key)
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
   const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
@@ -220,7 +224,7 @@ function AssistantTurnContent({
     if (block.kind === 'tool-batch') {
       return <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
     }
-    return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} />
+    return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} onOpenDetail={openDetail} />
   }
 
   return (
@@ -313,6 +317,7 @@ function AssistantTurnContent({
         ) : null}
         {liveStatus ? <TurnLiveIndicator status={liveStatus} elapsedMs={liveStatus === 'awaitingApproval' ? liveTiming?.waitingMs : liveTiming?.currentRunMs} /> : null}
       </div>
+      {selected && <TraceDetails steps={selectedStep?.kind === 'tool' ? [selectedStep] : []} selected={selected} onSelect={setSelected} conversationId={conversation.id} />}
     </TurnTouchedFilesContext.Provider>
   )
 }
