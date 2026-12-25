@@ -136,19 +136,24 @@ export async function actSwipe(target: EventTarget, points: readonly [[number, n
   await actTouch(target, 'touchend', [{ clientX: points[2][0], clientY: points[2][1] }], startTimeMs !== undefined ? startTimeMs + 110 : undefined)
 }
 
-/** Radix 菜单项选中后，焦点归还与关闭收尾都经 `setTimeout(0)` 延后：点击后必须等触发器回到闭合态
- * 并让出一次宏任务，紧接着的再次打开（含其它菜单的 `pointerdown`）才不会被仍在收尾的关闭流程吞掉，
- * 否则后续 `findByRole` 会一直等到超时。只认触发器状态而非菜单项卸载——选中导航类菜单项
- * （如「新建话题」）后菜单内容会按现有行为留在文档里。 */
+/** 点击已打开的菜单项并等菜单收尾。Radix 选中后的焦点归还与关闭都经 `setTimeout(0)` 延后：等到触发器
+ * 闭合或离档（选中项也可能直接卸载触发器，如「在右侧打开」移走标签、「重命名」让行进入编辑态，此时
+ * 属性不再更新），再让出一次宏任务，紧接着的再次打开才不会被仍在收尾的关闭流程吞掉。只认触发器状态
+ * 而非菜单项卸载——选中导航类菜单项（如「新建话题」）后菜单内容会按现有行为留在文档里。
+ * 没有触发器可传时，以菜单项离档或所属菜单进入 `data-state="closed"` 为准。 */
+export async function clickMenuItem(item: Element | null | undefined, trigger?: Element | null): Promise<void> {
+  await actClick(item)
+  const el = item!
+  await waitForCondition(() => !el.isConnected || (trigger ? !trigger.isConnected || trigger.getAttribute('aria-expanded') !== 'true' : el.closest('[role="menu"]')?.getAttribute('data-state') === 'closed'))
+  await flushMacrotask(20)
+}
+
 export async function openMenuAndClick(trigger: Element | null | undefined, matcher: TextMatcher, options: { scope?: ParentNode; exact?: boolean; clickTrigger?: boolean } = {}): Promise<HTMLElement> {
   if (!trigger) throw new Error('openMenuAndClick: trigger element not found')
   await actPointerDown(trigger)
   if (options.clickTrigger) await actClick(trigger)
   const item = await findByRole(options.scope ?? document.body, 'menuitem', { name: matcher, exact: options.exact })
-  await actClick(item)
-  // 触发器被选中项卸载（如「在右侧打开」移走标签、「重命名」让行进入编辑态）时属性不再更新，故闭合或离档都算收尾。
-  await waitForCondition(() => !trigger.isConnected || trigger.getAttribute('aria-expanded') !== 'true')
-  await flushMacrotask(20)
+  await clickMenuItem(item, trigger)
   return item
 }
 

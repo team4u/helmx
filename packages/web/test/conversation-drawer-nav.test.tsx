@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import { actClick, actKey, actType, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../src/lib/types.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
@@ -104,7 +105,7 @@ describe('conversation-right-stage-nav', () => {
 
     await act(async () => { q('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })) })
     await waitForCondition(() => qa('[role="menuitem"]').some((item) => item.textContent?.trim() === 'Move to main'))
-    await actClick(qa('[role="menuitem"]').find((item) => item.textContent?.trim() === 'Move to main')!); await settle()
+    await clickMenuItem(qa('[role="menuitem"]').find((item) => item.textContent?.trim() === 'Move to main')!); await settle()
     assert.deepEqual([observed?.primary, observed?.rightStage.tabs], [{ kind: 'conversation', conversationId: 11 }, []])
     await doAndSettle(() => storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 }))
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', conversationId: 11, tab: 'plugin:sample/drawer-only' }])

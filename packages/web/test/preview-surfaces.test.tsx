@@ -5,6 +5,7 @@ import * as React from 'react'
 import { StrictMode, act } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, type PreviewToolbarSlotProps } from '@helmx/protocol'
 import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withPreviewFetch } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
@@ -38,7 +39,7 @@ const openPreviewMore = async () => {
 const refreshViaMenu = async () => {
   await openPreviewMore()
   assert.deepEqual(menuItemLabels(), ['Refresh file'])
-  await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')][0]!); await flush()
+  await clickMenuItem([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')][0]!); await flush()
 }
 
 async function withObjectUrlShim<T>(fn: (shim: { active: () => string[] }) => Promise<T>): Promise<T> {

@@ -11,6 +11,7 @@ import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugi
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
@@ -159,12 +160,12 @@ test('more menu binds tracking and membership changes to its own conversation an
     assert.equal(subscriptions.size, 0)
     await openMenu(split!)
     assert.deepEqual([...subscriptions], [2])
-    await actClick(menuItem('Mark resolved'))
+    await clickMenuItem(menuItem('Mark resolved'), more(split!))
     assert.equal(subscriptions.size, 0)
     await openMenu(primary!)
-    await actClick(menuItem('Unset main conversation'))
+    await clickMenuItem(menuItem('Unset main conversation'), more(primary!))
     await openMenu(split!)
-    await actClick(menuItem('Set as main conversation'))
+    await clickMenuItem(menuItem('Set as main conversation'), more(split!))
     await openMenu(split!)
     const move = menuItem('Move to another project')!
     await act(async () => move.focus())
@@ -181,7 +182,7 @@ test('more menu binds tracking and membership changes to its own conversation an
     await waitForCondition(() => !document.querySelector('[role="dialog"], [role="alertdialog"]'))
     await waitForCondition(() => document.activeElement === more(split!))
     await openMenu(split!)
-    await actClick(menuItem('Remove from project'))
+    await clickMenuItem(menuItem('Remove from project'), more(split!))
     assert.deepEqual(calls, [
       ['track', { conversationId: 2, tracking: 'resolved' }, 2],
       ['set_main', { projectId: 'alpha', conversationId: null }, 1],
@@ -200,7 +201,7 @@ test('disabling Projects leaves the independent follow-up menu active', async ()
     await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== pluginId),
       uiContributions: s.uiContributions.filter(item => item.pluginId !== pluginId) })))
     assert.ok(!menuItem('Remove from project') && menuItem('Mark resolved'))
-    await actClick(menuItem('Mark resolved'))
+    await clickMenuItem(menuItem('Mark resolved'), more(host))
     assert.deepEqual(calls, [['track', { conversationId: 1, tracking: 'resolved' }, 1]])
     await openMenu(host)
     await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
@@ -220,7 +221,7 @@ test('loading, unassigned and disabled states keep the original title and clean 
       const setDirectory = (data: ProjectDirectory) => act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: data } })))
       await setDirectory(directory)
       assert.ok(!prefix() && !menuItem('Move to another project'))
-      await actClick(menuItem('Link to project'))
+      await clickMenuItem(menuItem('Link to project'), more(host))
       await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha'))
       await waitForCondition(() => !document.querySelector('.helmx-mobile-sheet'))
       await flushMacrotask(0)
@@ -229,7 +230,7 @@ test('loading, unassigned and disabled states keep the original title and clean 
       await actClick(prefix())
       assert.deepEqual(targets, [['conversation:1', undefined]])
       await openMenu(host)
-      await actClick(menuItem('Move to another project'))
+      await clickMenuItem(menuItem('Move to another project'), more(host))
       assert.ok(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Beta'))
       await act(async () => store.updateLive(s => ({ ...s, plugins: [], uiContributions: [] })))
       assert.ok(!prefix() && !document.querySelector('.helmx-mobile-sheet'))
@@ -258,7 +259,7 @@ test('standby with only archived projects offers creation in the composer menu',
   h.port.getPluginDocValue = () => archived
   await h.withMount(<>{picker()}<DropdownMenu defaultOpen><DropdownMenuContent><MenuItem/></DropdownMenuContent></DropdownMenu></>, async ({ container }) => {
     assert.ok(!container.querySelector('.project-composer-trigger'))
-    await actClick(menuItem('New project'))
+    await clickMenuItem(menuItem('New project'))
     assert.deepEqual(h.logs.screens, ['screen:builtin:projects/projects?dialog=create'])
   })
 })

@@ -16,7 +16,8 @@ import {
   insertAtCaret, isValidPluginSlash, matchPluginSlash, pluginSlashCommandsFor, removeTokenBeforeCaret, replaceSlashToken,
 } from '../src/lib/commands-model.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { actClick, actKey, flushAct } from './helpers/dom-harness.js'
+import { actKey, flushAct } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -252,7 +253,7 @@ test('plugin slash UX (optimistic banner/spinner, rollback vs edit, working abor
     await typeDraft(ta, '')
     const plus = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
     await act(async () => { plus.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })); plus.click() })
-    await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Search workspace'))!)
+    await clickMenuItem([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Search workspace'))!)
     assert.ok(readComposerText(ta) === '/grep ' && document.activeElement === ta && store.actionCalls.length === 0)
 
     await typeDraft(ta, '/grep'); await fireGrep(); assert.equal(readComposerText(ta), '/grep ')

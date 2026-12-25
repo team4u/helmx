@@ -10,6 +10,7 @@ import { OVERVIEW_BATCH_PATCH_CONCURRENCY, clearErrorBatchNotice, markConversati
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk } from './helpers/fixtures.js'
 import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
@@ -176,7 +177,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
   await withOverview(archTabStore, async ({ container }) => {
     assert.ok(!container.textContent?.includes('Archived') && container.querySelector('.overview-card-peek-btn') === null && container.querySelectorAll('.overview-card-actions button').length === 1)
     await openDropdownTrigger(container.querySelector<HTMLButtonElement>(menuSel)!)
-    await actClick([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!)
+    await clickMenuItem([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!)
     assert.equal(archTabStore.getPrimaryTarget().kind, 'overview')
     assert.deepEqual(archTabStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 1 }])
 

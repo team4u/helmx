@@ -8,6 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { actClick, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { HelmxExternalStoreContext, makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
@@ -112,7 +113,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
   await withMountedRoot(<HarnessPane />, async ({ host }) => {
     const moreBtn = host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!
     await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
-    await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Rename conversation'))!)
+    await clickMenuItem([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Rename conversation'))!)
     await flushMacrotask(20)
     assert.ok(document.activeElement === host.querySelector<HTMLInputElement>('.pane-title-rename-input'))
   })
