@@ -42,7 +42,8 @@ export interface ConversationPromoteQueuedResponse {
   entryId?: number
 }
 
-export interface ConversationBulkDeleteRequest { ids: number[] }
+export const MAX_CONVERSATION_BULK_DELETE_IDS = 1000
+export interface ConversationBulkDeleteRequest { ids: number[]; expectedArchived?: boolean }
 export interface ConversationBulkDeleteFailure { id: number; code: string; message: string }
 export interface ConversationBulkDeleteResponse { deleted: number[]; failures: ConversationBulkDeleteFailure[] }
 export interface SearchHighlightRange { start: number; end: number }

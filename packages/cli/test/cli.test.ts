@@ -9,6 +9,7 @@ import {
   makeConversationSummary,
   makePluginSummary,
   openMockHubCli,
+  openOfflineCli,
 } from './helpers/cli-harness.js'
 
 test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {
@@ -130,6 +131,18 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
 
   assert.deepEqual(await json(['conversations', 'delete', '7']), { deleted: [7], failures: [] })
   assert.deepEqual(lastHit()?.body, { ids: [7] })
+
+  await json(['conversations', 'delete', '--current', '--expected-archived=false'], cur7)
+  assert.deepEqual(lastHit()?.body, { ids: [7], expectedArchived: false })
+  await fail(['conversations', 'delete', '7', '--expected-archived=no'], 'invalid_flag_value')
+  const ids = Array.from({ length: 1001 }, (_, i) => i + 1)
+  const many = await run(['conversations', 'delete', ...ids.map(String), '--expected-archived', '--json'])
+  assert.equal(many.code, 1)
+  assert.deepEqual(hub.hits.slice(-2).map(hit => hit.body), [
+    { ids: ids.slice(0, 1000), expectedArchived: true }, { ids: [1001], expectedArchived: true },
+  ])
+  assert.deepEqual(JSON.parse(many.out).deleted, ids.slice(1))
+  assert.equal(JSON.parse(many.out).failures[0].id, 1)
 
   const partial = await run(['conversations', 'delete', '1', '7', '--json'])
   assert.equal(partial.code, 1)
@@ -355,4 +368,20 @@ test('search, models list/providers/refresh/test/filter, plugins, status, and st
   assert.deepEqual(filterCli.lastHit()?.body, { disabledModels: [] })
   assert.notEqual((await filterCli.run(['models', 'filter', '--disable', 'faux-1'])).code, 0)
   assert.notEqual((await filterCli.run(['models', 'filter', '--provider', 'faux', '--clear', '--disable', 'faux-1'])).code, 0)
+})
+
+
+test('conversations delete stops after a lost response and preserves previously confirmed IDs', async (t) => {
+  const { fail } = openOfflineCli(t)
+  const ids = Array.from({ length: 2001 }, (_, i) => i + 1)
+  let calls = 0
+  const { err } = await fail(['conversations', 'delete', ...ids.map(String)], 'hub_unreachable', {
+    fetch: async () => {
+      calls += 1
+      if (calls === 2) throw new Error('connection lost')
+      return Response.json({ deleted: ids.slice(0, 1000), failures: [] })
+    },
+  })
+  assert.equal(calls, 2)
+  assert.deepEqual(err.details, { deleted: ids.slice(0, 1000), failures: [], unknownIds: ids.slice(1000, 2000), skippedIds: [2001] })
 })

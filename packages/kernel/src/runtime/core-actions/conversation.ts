@@ -201,7 +201,7 @@ export function createConversationCommands(
       return { ok: true }
     },
 
-    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids as number[], caller.conversationId),
+    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids as number[], caller.conversationId, input.expectedArchived as boolean | undefined),
 
     'conversations.artifacts_list': async (input) => {
       const artifacts = await deps.artifacts.list(input.conversationId as number)

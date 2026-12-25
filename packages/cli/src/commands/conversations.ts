@@ -4,6 +4,7 @@ import {
   isConversationFileWatchFrame,
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
+  runConversationBulkDelete,
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
   type ConversationBulkDeleteResponse,
@@ -13,11 +14,11 @@ import {
 } from '@helmx/protocol'
 import { booleanPositionalHint, flagValue } from '../args.js'
 import { runWithSignalAbort } from '../stream.js'
-import { CliError } from '../errors.js'
+import { CliError, describeError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { formatConversationTiming, projectConversationForHuman } from '../timing.js'
 import { conversationsWatchCommand, eventsWatchCommand } from './conversations-watch.js'
-import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
+import { commandsFromOperations, requestCoreRoute, schemaFlagsForOperation } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -327,7 +328,7 @@ const CONVERSATIONS_CONFIG = {
   customHandlers: {
     'conversations delete': {
       description: 'Delete one or more conversations (POST /api/conversations/bulk-delete)',
-      flags: [CURRENT_CONVERSATION_FLAG],
+      flags: [CURRENT_CONVERSATION_FLAG, ...schemaFlagsForOperation(CRUD_OPS.find(op => op.key === 'conversations.bulk_delete')!)],
       positional: '[id...]',
       async run(ctx: CommandContext) {
         const ids = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
@@ -338,7 +339,16 @@ const CONVERSATIONS_CONFIG = {
           (selfId) =>
             `refusing to delete conversation #${selfId}: it is the conversation executing this command (the turn would be aborted mid-delete); delete it from the Web UI or a human terminal, or unset HELMX_ENV if this really is an interactive terminal`,
         )
-        const result = await requestCoreRoute<ConversationBulkDeleteResponse>(await ctx.hub(), 'conversations.bulk_delete', { ids })
+        const expectedArchived = flagValue<boolean>(ctx.flags, 'expected-archived')
+        const hub = await ctx.hub()
+        const result = await runConversationBulkDelete(ids, batch =>
+          requestCoreRoute<ConversationBulkDeleteResponse>(hub, 'conversations.bulk_delete', { ids: batch, expectedArchived }))
+        if (result.interruption) {
+          const { unknownIds, skippedIds, cause } = result.interruption
+          const { message, code, exitCode, details } = describeError(cause)
+          throw new CliError(`${message} (deleted ${result.deleted.length}, failed ${result.failures.length}, unknown ${unknownIds.length}, skipped ${skippedIds.length})`,
+            code, exitCode, { deleted: result.deleted, failures: result.failures, unknownIds, skippedIds, details })
+        }
         if (ctx.json) ctx.io.out(`${JSON.stringify(result)}\n`)
         else {
           for (const id of result.deleted) ctx.io.out(`#${id} deleted\n`)

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { HelmxError } from '@helmx/protocol'
+import { ARCHIVED_TAG, HelmxError } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
@@ -269,6 +269,28 @@ test('guarded rejection matrices, success paths, serial gate, untitled CAS, bulk
   assert.equal(rt2.conversations.listConversations().find((c) => c.id === cid)?.ownedBy, 'human')
 })
 
+test('批量删除在变更锁内核验归档状态，先提交的恢复保留整棵子树，其他目标继续级联', async (t) => {
+  const k = await openTestRuntime(t)
+  const service = k.conversations
+  const restored = await service.createConversation({ tags: [ARCHIVED_TAG] })
+  const child = await service.createConversation({ parentConversationId: restored.id })
+  const archived = await service.createConversation({ tags: [ARCHIVED_TAG] })
+  const cascade = await service.createConversation({ parentConversationId: archived.id })
+  const gate = barrierLookup(t, k, 'conversation', true)
+  const restore = service.updateConversation(restored.id, { tags: ['keep'] })
+  await flushToBarrier()
+  const deletion = service.deleteConversations([restored.id, archived.id], undefined, true)
+  await flushToBarrier()
+  gate.release()
+  await restore
+  const result = await deletion
+  assert.deepEqual(result.deleted, [archived.id])
+  assert.deepEqual(result.failures.map(f => [f.id, f.code]), [[restored.id, 'archive_state_conflict']])
+  assert.deepEqual(service.getConversation(restored.id).tags, ['keep'])
+  assert.equal(service.getConversation(child.id).parentConversationId, restored.id)
+  assert.throws(() => service.getConversation(cascade.id), isErr('not_found', 404))
+})
+
 test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval guard, and cascade delete races/deadlock immunity', async (t) => {
   // 1. HTTP process token parity & self-mutation/self-approval 409
   const k = await openTestRuntime(t)
@@ -314,7 +336,18 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
     const r = await req(selfScoped, m, p, b)
     assert.equal(r.status, 409); assert.equal(r.body.error.code, 'self_mutation_forbidden')
   }
-  const sb = await req(selfScoped, 'POST', '/api/conversations/bulk-delete', { ids: [fId, hId] })
+  const path = '/api/conversations/bulk-delete'
+  const extra = await k.conversations.createConversation({ tags: [ARCHIVED_TAG] })
+  const ids = [extra.id, hId]
+  for (const expectedArchived of ['true', null, 1]) {
+    assert.equal((await req(userTok, 'POST', path, { ids, expectedArchived })).status, 400)
+  }
+  const guarded = await req(userTok, 'POST', path, { ids, expectedArchived: true })
+  assert.equal(guarded.status, 200)
+  assert.deepEqual(guarded.body.deleted, [extra.id])
+  assert.equal(guarded.body.failures[0].id, hId)
+  assert.equal(guarded.body.failures[0].code, 'archive_state_conflict')
+  const sb = await req(selfScoped, 'POST', path, { ids: [fId, hId], expectedArchived: false })
   assert.equal(sb.status, 409); assert.equal(sb.body.error.code, 'self_mutation_forbidden'); assert.ok(k.conversations.getConversation(fId))
 
   const askP = k.asks.createAsk({ id: 'ask-proc-self', conversationId: hId, title: 'Ok?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })

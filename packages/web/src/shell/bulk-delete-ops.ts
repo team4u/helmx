@@ -1,11 +1,12 @@
-import type {
-  PublicArtifactMetadata,
-  AskSpec,
-  ConversationBulkDeleteResponse,
-  ConversationSummary,
+import {
+  runConversationBulkDelete,
+  type PublicArtifactMetadata,
+  type AskSpec,
+  type ConversationSummary,
 } from '@helmx/protocol/browser'
 import { coreRpc } from '../lib/api.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
+import { errorText } from '../lib/error-text.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
 export interface DeletionImpactSummary {
@@ -22,6 +23,7 @@ export interface BulkDeleteOutcome {
   deleted: number
   failed: number
   firstError?: string
+  interruption?: { unknown: number; skipped: number; error?: string }
 }
 
 export function computeDeletionImpact(
@@ -75,18 +77,41 @@ export function computeDeletionImpact(
   }
 }
 
-export async function bulkDeleteConversations(ids: readonly number[]): Promise<BulkDeleteOutcome> {
-  const res: ConversationBulkDeleteResponse = await coreRpc.call('conversations.bulk_delete', { ids: [...ids] })
-  const first = res.failures[0]
+export async function bulkDeleteConversations(
+  ids: readonly number[], expectedArchived?: boolean, canSend?: () => boolean,
+): Promise<BulkDeleteOutcome> {
+  const { deleted, failures, interruption } = await runConversationBulkDelete(ids,
+    batch => coreRpc.call('conversations.bulk_delete', { ids: batch, expectedArchived }), canSend)
+  const first = failures[0]
+  const unknown = interruption?.unknownIds.length ?? 0
   return {
-    attempted: ids.length,
-    deleted: res.deleted.length,
-    failed: res.failures.length,
+    attempted: deleted.length + failures.length + unknown,
+    deleted: deleted.length,
+    failed: failures.length,
     firstError: first !== undefined ? `${first.code}: ${first.message}` : undefined,
+    ...(interruption && { interruption: {
+      unknown, skipped: interruption.skippedIds.length,
+      error: unknown ? errorText(interruption.cause) : undefined,
+    } }),
   }
 }
 
-export function bulkDeleteNotice(outcome: BulkDeleteOutcome, t: WebMessageTranslator) {
+export function bulkDeleteNotice(outcome: BulkDeleteOutcome, t: WebMessageTranslator): ReturnType<typeof batchResultNotice> {
+  if (outcome.interruption) {
+    const { unknown, skipped, error } = outcome.interruption
+    return {
+      type: 'notification',
+      level: outcome.deleted > 0 ? 'warning' : 'error',
+      title: t('shell.batch.bulkDeleteError'),
+      body: [
+        t('shell.batch.resultPartial', { fulfilled: outcome.deleted, rejected: outcome.failed }),
+        unknown > 0 && `${t('conv.edit.resultUnknown', { path: '' })} (${unknown})`,
+        skipped > 0 && `${t('conv.ask.skipped')} (${skipped})`,
+        outcome.firstError,
+        error ?? t('shell.connection.cannotConnect'),
+      ].filter(Boolean).join('\n'),
+    }
+  }
   return batchResultNotice(t, { fulfilled: outcome.deleted, rejected: outcome.failed, firstError: outcome.firstError }, {
     success: t('shell.batch.bulkDeleteCompleted', { count: outcome.deleted }),
     partial: t('shell.batch.bulkDeletePartial'),

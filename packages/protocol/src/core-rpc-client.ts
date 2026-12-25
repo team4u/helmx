@@ -1,5 +1,6 @@
 /** Zero-dependency browser-safe typed Core RPC client driven by `CORE_HTTP_ROUTES`. */
 import { CORE_HTTP_ROUTES, type CoreHttpRouteDescriptor, type CoreHttpRouteKey, type CoreRpcContract } from './core-rpc-routes.js'
+import { MAX_CONVERSATION_BULK_DELETE_IDS, type ConversationBulkDeleteResponse } from './http.js'
 
 export class CoreRpcError extends Error {
   readonly code: string
@@ -178,4 +179,33 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
       )
     },
   }
+}
+
+/** An interrupted request may have committed. Keep it separate from confirmed failures and unsent IDs. */
+export async function runConversationBulkDelete(
+  ids: readonly number[],
+  send: (batch: number[]) => Promise<ConversationBulkDeleteResponse>,
+  canSend?: () => boolean,
+): Promise<ConversationBulkDeleteResponse & { interruption?: { unknownIds: number[]; skippedIds: number[]; cause?: unknown } }> {
+  const targets = [...new Set(ids)]
+  const result: ConversationBulkDeleteResponse = { deleted: [], failures: [] }
+  for (let offset = 0; offset < targets.length; offset += MAX_CONVERSATION_BULK_DELETE_IDS) {
+    if (canSend && !canSend()) return { ...result, interruption: { unknownIds: [], skippedIds: targets.slice(offset) } }
+    const batch = targets.slice(offset, offset + MAX_CONVERSATION_BULK_DELETE_IDS)
+    try {
+      const { deleted, failures } = await send(batch)
+      const pending = new Set(batch)
+      if (!Array.isArray(deleted) || !Array.isArray(failures) ||
+          deleted.some(id => !pending.delete(id)) ||
+          failures.some(f => !f || !pending.delete(f.id) || typeof f.code !== 'string' || typeof f.message !== 'string') ||
+          pending.size !== 0) {
+        throw new CoreRpcError('invalid_response', 'Incomplete or inconsistent bulk delete response', 502)
+      }
+      result.deleted.push(...deleted)
+      result.failures.push(...failures)
+    } catch (cause) {
+      return { ...result, interruption: { cause, unknownIds: batch, skippedIds: targets.slice(offset + batch.length) } }
+    }
+  }
+  return result
 }

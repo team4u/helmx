@@ -13,7 +13,7 @@ import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForConditi
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk } from './helpers/fixtures.js'
-import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
+import { archiveListFixture, batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -105,6 +105,47 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
       assert.deepEqual(stub.patches.map((p) => p.id), [2])
     })
   })
+})
+
+test('归档全选覆盖未加载页，确认时断线或恢复使确认失效，滞后 SSE 由逐批服务端条件保护', async () => {
+  const conversations = Array.from({ length: 1002 }, (_, i) => conv({ id: i + 1, tags: [ARCHIVED_TAG] }))
+  const store = overviewStore({ conversations, primaryTarget: { kind: 'overview', params: { bucket: 'archived' } } })
+  const requests: Array<{ ids: number[]; expectedArchived?: boolean }> = []
+  await withFetchJson({
+    'GET /api/conversations': (call: RecordedFetchCall) => archiveListFixture(store.getConversations(), call.search),
+    'POST /api/conversations/bulk-delete': ({ json }: RecordedFetchCall) => {
+      const body = json as typeof requests[number]
+      requests.push(body)
+      const failures = body.ids.includes(2) ? [{ id: 2, code: 'archive_state_conflict', message: 'restored' }] : []
+      return { deleted: body.ids.filter(id => id !== 2), failures }
+    },
+  }, () => withOverview(store, async ({ container }) => {
+    await enterBatchSelectAll(container)
+    const dialog = () => document.querySelector('[role="alertdialog"]')
+    const request = () => actClick(batchBarBtn(container, /^Delete/)!)
+    await request()
+    assert.ok(dialog()?.textContent?.includes('Delete 1002 selected conversations?'))
+    await runAct(() => store.setSseConnected(false))
+    assert.ok(dialog() === null)
+    await request()
+    assert.ok(dialog() === null)
+    await runAct(() => store.setSseConnected(true))
+    assert.ok(dialog() === null)
+    await request()
+    assert.ok(dialog() !== null)
+    await runAct(() => store.updateLive(prev => ({ ...prev, conversations: [conv({ id: 1 }), ...conversations.slice(1)] })))
+    assert.ok(dialog() === null)
+    assert.equal(requests.length, 0)
+    await request()
+    assert.ok(dialog()?.textContent?.includes('Delete 1001 selected conversations?'))
+    await actClick(buttonByText(dialog()!, 'Delete conversation')!)
+    await overviewSettle()
+    assert.deepEqual(requests.map(r => [r.ids.length, r.expectedArchived]), [[1000, true], [1, true]])
+    assert.deepEqual(requests.flatMap(r => r.ids), conversations.slice(1).reverse().map(c => c.id))
+    const notice = store.getNotices().at(-1)
+    assert.equal(notice?.level, 'warning')
+    assert.match(notice?.body ?? '', /1000 succeeded, 1 failed.*archive_state_conflict/s)
+  }))
 })
 
 test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分节折叠搜索', async () => {

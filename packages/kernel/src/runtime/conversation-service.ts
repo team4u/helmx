@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   DEFAULT_CONVERSATION_LIST_LIMIT,
   HelmxError,
+  isConversationArchived,
   splitSearchTerms,
   type ArtifactMetadata,
   type ConversationAttachmentRef,
@@ -334,7 +335,8 @@ export class ConversationService {
       id,
       extra,
       () => this.ctx.withConversationChange(id, () => updateConversationConfiguration(this.ctx, id, patch, undefined, extra?.assertBeforeCommit)),
-      false,
+      // Tag writes must serialize with deletion even without an expectedStateSeq.
+      patch.tags !== undefined,
     )
   }
   updateConversationGuarded(id: number, patch: ConversationPatch, guard: GuardedMutationExpectation = {}): Promise<ConversationSummary> {
@@ -349,10 +351,18 @@ export class ConversationService {
     assertGuardShape(guard)
     return deleteConversationGuarded(this.ctx, id, guard, opts)
   }
-  async deleteConversations(ids: readonly number[], callerId?: number): Promise<ConversationBulkDeleteResponse> {
+  async deleteConversations(ids: readonly number[], callerId?: number, expectedArchived?: boolean): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
     assertDeletionExcludesCaller(this.ctx, ids, callerId)
-    return bulkDeleteConversations(ids, (id, settled) => deleteConversation(this.ctx, id, undefined, settled, callerId))
+    return bulkDeleteConversations(ids, (id, settled) => {
+      // reserveDeletionSubtree runs this check under the subtree mutation gates before marking any node.
+      const assertArchiveState = expectedArchived === undefined ? undefined : () => {
+        if (isConversationArchived(requireConv(this.ctx.store, id)) !== expectedArchived) {
+          throw new HelmxError('archive_state_conflict', `Conversation ${id} is ${expectedArchived ? 'no longer archived' : 'archived'}`, 409)
+        }
+      }
+      return deleteConversation(this.ctx, id, assertArchiveState, settled, callerId)
+    })
   }
   async deleteConversationsGuarded(
     ids: readonly number[],
