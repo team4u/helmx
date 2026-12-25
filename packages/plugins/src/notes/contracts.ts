@@ -12,15 +12,32 @@ export interface NoteChoice {
   /** Picker-only coordinates. A vault ID can be reused for another directory. */
   vaultPath?: string
 }
-export interface NotesPickerProps {
-  value: readonly NoteChoice[]
-  onChange: (choices: NoteChoice[]) => void
+export interface NoteScopeChoice {
+  kind: 'noteScope'
+  vault: string
+  /** Vault-relative POSIX path, or an empty string for the whole vault. */
+  folder: string
+  nodeId: string
+  vaultPath: string
+  label: string
+}
+export type NoteSelection = NoteChoice | NoteScopeChoice
+export type NotesPickerProps = {
   /** False while refreshing, when a selection is unavailable, or when the picker unmounts. */
   onValidityChange?: (valid: boolean) => void
   multiple?: boolean
   disabledIds?: readonly string[]
   disabledReason?: string
-}
+} & ({
+  includeScopes?: false
+  value: readonly NoteChoice[]
+  onChange: (choices: NoteChoice[]) => void
+} | {
+  includeScopes: true
+  value: readonly NoteSelection[]
+  onChange: (choices: NoteSelection[]) => void
+  disabledScopes?: readonly NoteScopeChoice[]
+})
 
 export const NOTES_SKILL_ID = 'notes' as const
 export const NOTES_VAULT_LABEL_MAX_LENGTH = 80 as const
