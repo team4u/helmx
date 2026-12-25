@@ -1,3 +1,4 @@
+import { readGroupDirectory, type ConversationGroup } from '../lib/conversation-directory.js'
 import { parseNavigationTarget, resolveLocalizedText, type HelmxLocale, type SidebarItemSpec } from '@helmx/protocol/browser'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { summarizeAttentionTrees, type AttentionTreeAggregate } from '../shell/attention-model.js'
@@ -5,16 +6,6 @@ import type { ConversationBackgroundIndex } from '../shell/conversation-status-m
 import type { OverviewCard } from './overview-model.js'
 
 export type ConversationGroupKey = `groups:${string}/${string}`
-
-interface ConversationGroup {
-  id: string
-  label: string
-  profileId?: string
-  nodeId?: string
-  cwd?: string
-  archived?: boolean
-  mainConversationId?: number
-}
 
 export interface ConversationDirectory {
   key: ConversationGroupKey
@@ -33,30 +24,14 @@ export interface ConversationScope {
   group?: ConversationGroup
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-const nonBlank = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
-const isGroup = (value: unknown): value is ConversationGroup => isRecord(value) && nonBlank(value.id) && nonBlank(value.label)
-  && ['profileId', 'nodeId', 'cwd'].every((field) => value[field] === undefined || nonBlank(value[field]))
-  && (value.archived === undefined || typeof value.archived === 'boolean')
-  && (value.mainConversationId === undefined || (Number.isSafeInteger(value.mainConversationId) && Number(value.mainConversationId) > 0))
-
 export function readConversationDirectory(
   { pluginId, spec }: QualifiedUiSpec<SidebarItemSpec>, doc: unknown, locale: HelmxLocale,
 ): ConversationDirectory | undefined {
   const source = spec.conversationGroups
   const target = parseNavigationTarget(spec.target)
-  if (!source || target?.kind !== 'screen' || !isRecord(doc) || !Number.isFinite(doc.revision) || !Array.isArray(doc.groups) || !isRecord(doc.byConversation)) return
-  const groups = new Map<string, ConversationGroup>()
-  for (const group of doc.groups) {
-    if (!isGroup(group) || groups.has(group.id)) return
-    groups.set(group.id, group)
-  }
-  const byConversation = new Map<number, ConversationGroup>()
-  for (const [key, id] of Object.entries(doc.byConversation)) {
-    if (typeof id !== 'string' || !/^[1-9]\d*$/.test(key) || !Number.isSafeInteger(Number(key))) return
-    const group = groups.get(id)
-    if (group) byConversation.set(Number(key), group)
-  }
+  const data = readGroupDirectory(doc)
+  if (!source || target?.kind !== 'screen' || !data) return
+  const { groups, byConversation } = data
   return {
     key: `groups:${pluginId}/${source.doc}`, pluginId, target, groupParam: source.groupParam,
     label: resolveLocalizedText(source.label, locale), icon: spec.icon ?? 'layers', groups, byConversation,

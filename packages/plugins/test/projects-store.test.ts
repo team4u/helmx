@@ -179,6 +179,9 @@ test('tree activity, approvals, coordination and external providers guard every 
   const member = { projectId: a.id, conversationId: 1 }
   await h.act('attach', member)
   await h.act('set_main', member)
+  h.conversations.get(5)!.status = 'working'
+  await assertRejectsCode(() => h.act('attach', { projectId: a.id, conversationId: 5 }), 'project_conversation_busy', 409)
+  assert.equal(h.membership(5), null)
   const rejectChanges = async () => {
     await assertRejectsCode(() => h.act('attach', { fromProjectId: a.id, projectId: b.id, conversationId: 1 }), 'project_conversation_busy', 409)
     await assertRejectsCode(() => h.act('detach', member), 'project_conversation_busy', 409)

@@ -506,6 +506,8 @@ export interface HelmxHostConversationApi {
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
   searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   getConversation(id: number): ConversationSummary
+  /** Includes in-flight turn_settled hooks even when the conversation already displays as done. */
+  isConversationBusy(id: number): boolean
   getConversationDetail(
     id: number,
     options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' },
@@ -557,6 +559,8 @@ export interface HelmxHostActionApi {
   prepareAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): { idempotent: boolean; readOnly: boolean }
   invokeAction(pluginId: string, actionId: string, input: unknown, context?: PluginActionContext): Promise<unknown>
   listActions(): ActionManifest[]
+  /** Presence only, even while the owner is inactive. Undefined if durable session storage is unavailable. */
+  hasStoredSessionDoc(pluginId: string, name: string, conversationId: number): boolean | undefined
   listPlugins(): PluginSummary[]
   listUi(): PluginUiContribution[]
 }

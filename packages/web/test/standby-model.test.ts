@@ -61,7 +61,7 @@ const makeLog = (): DepLog => ({ creates: [], patches: [], uploads: [], submits:
 
 function makeDeps(log: DepLog, nextId = { value: 9 }): StandbySendDeps {
   return {
-    isPluginActive: () => true,
+    isScopeAvailable: () => true,
     create: async (init) => {
       log.creates.push(init)
       if (log.failures.create) { const err = log.failures.create; log.failures.create = undefined; throw err }

@@ -11,7 +11,7 @@ import type { DispatchIdentity, ReportOutput } from '../src/projects/dispatch-ac
 import { createMemoryPlugin } from '../src/memory.js'
 import { createProjectsPlugin } from '../src/projects.js'
 import { createProjectStore } from '../src/projects/store.js'
-import { assertRejectsCode, createGitTemplate, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, createGitTemplate, deferred, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
 test('real first input, durable project and membership, disabled cascade and reactivation repair', async t => {
   const dataDir = await useTempDir(t, 'helmx-project-store-')
@@ -159,4 +159,37 @@ test('真实 Worktree 委托创建独立顶层会话，旧主会话删除后保�
   assert.match(data.text, /Verified release/)
   assert.equal((await act<{ membership: { tracking: string } }>('current', { conversationId: peerId })).membership.tracking, 'resolved')
   await plugins.invokeAction('builtin:worktree', 'worktree_detach_current', { cleanup: true, deleteBranch: true }, { conversationId: peerId })
+})
+
+test('结算完成前不能移动归属，停用 Projects 时独立会话仍能写入角色记忆且项目成员不会串写', async t => {
+  const started = deferred(), release = deferred()
+  const barrier: PluginDefinition = { id: 'test:barrier', definePlugin(ctx) {
+    ctx.hook.onTurnSettled(async () => { started.resolve(); await release.promise }, { priority: 1000 })
+  } }
+  const { kernel, faux } = await openMinimalRuntime([barrier, createProjectsPlugin(), createMemoryPlugin()], { t })
+  const { plugins, conversations } = kernel
+  const { id: projectId } = await plugins.invokeAction(pluginId, 'create', { name: 'Scope' }) as Project
+  const { id } = await conversations.createConversation({ title: 'Assigned' })
+  const { id: other } = await conversations.createConversation({ title: 'Independent' })
+  const assignment = { projectId, conversationId: id }
+  await plugins.invokeAction(pluginId, 'attach', assignment)
+  faux.setResponses(Array.from({ length: 3 }, () => fauxAssistantMessage('Received.')))
+  await conversations.submitInput(id, '此项目每次发版都需要验证文档。')
+  await started.promise
+  try {
+    assert.equal(conversations.getConversation(id).status, 'done')
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'detach', assignment), 'project_conversation_busy')
+    await assertRejectsCode(() => plugins.invokeAction(pluginId, 'delete', { projectId }), 'project_conversation_busy')
+  } finally { release.resolve() }
+  await conversations.waitForIdle(id)
+  await plugins.disable(pluginId)
+  const update = (conversationId: number) => plugins.executeTool('update_memory', { mode: 'replace', text: 'Scoped' }, { conversationId })
+  await assertRejectsCode(() => update(id), 'project_context_unavailable')
+  assert.ok((await update(other) as { profileId: string }).profileId === 'assistant')
+  await conversations.submitInput(id, '这条项目经验不能进入角色记忆。')
+  await conversations.waitForIdle(id)
+  await conversations.submitInput(other, '请长期记住我喜欢简洁的中文回复。')
+  await conversations.waitForIdle(other)
+  const result = await plugins.invokeAction('builtin:memory', 'dream_status', { profileId: 'assistant' }) as { profiles: { candidateCount: number }[] }
+  assert.equal(result.profiles[0]?.candidateCount, 1)
 })

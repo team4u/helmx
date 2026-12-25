@@ -155,6 +155,9 @@ Supported mount points: input、before_turn、agent_spawn、turn_settled. Each h
 
 ### `ctx.sessionDoc`
 
+- `ctx.host.hasStoredSessionDoc(pluginId, name, conversationId)` checks for a persisted row without exposing its value, including when the owner is disabled. An unavailable storage port returns `undefined`, distinct from confirmed absence.
+- `ctx.host.isConversationBusy(id)` includes active work, compaction and pending settlement hooks. Also check pending asks before changing a conversation's scope.
+
 - `ctx.sessionDoc(name, initial, { public: true, durable? })` shards state per `conversationId` (`get/set/update/delete(conversationId, ...)`; `durable: false` keeps state in process memory and clears on disable, deletion, or restart).
 - Never enters global first frame or broadcasts; when `public: true`, a dedicated SSE (`GET /api/plugins/:id/docs/:name/events?conversationId=N`) pushes only to subscribers of that conversation. Deleting a conversation cascades cleanup and rejects subsequent writes.
 - Use `sessionDoc` instead of `doc` for per-conversation task lists or run details to prevent global write amplification. `doc` and `sessionDoc` cannot share a name.

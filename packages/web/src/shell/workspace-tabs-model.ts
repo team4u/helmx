@@ -38,6 +38,7 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../lib/right-stage-model.js'
+import { draftGroup } from '../lib/conversation-directory.js'
 import { agentSlot, parseAgentSlot } from '../lib/target-path-model.js'
 import { normalizeTabMru } from '../lib/tab-mru.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
@@ -437,6 +438,7 @@ export function collectScreenItemStatusDocKeys(screens: ScreenEntries, sidebarIt
     if (src) keys.add(`${e.pluginId}/${src.doc}`)
   }
   for (const item of sidebarItems) {
+    if (item.spec.conversationGroups) keys.add(`${item.pluginId}/${item.spec.conversationGroups.doc}`)
     if (item.spec.badge?.doc && item.spec.target?.startsWith('screen:')) keys.add(`${item.pluginId}/${item.spec.badge.doc}`)
   }
   return keys
@@ -491,6 +493,13 @@ export function collectMissingWorkspaceTabStatusDocs(
     if (!pluginDocs || !Object.hasOwn(pluginDocs, docKey)) missing.push({ pluginId, doc })
   }
   const considerKey = (key: string, includeBadge: boolean): void => {
+    if (key.startsWith('agent:')) {
+      const scope = parseAgentSlot(key.slice(6))?.draftScope
+      if (scope) for (const { pluginId, spec } of sidebarItems) {
+        if (pluginId === scope.pluginId && spec.conversationGroups) considerDoc(pluginId, spec.conversationGroups.doc)
+      }
+      return
+    }
     const parsed = parseScreenTabKey(key)
     if (!parsed) return
     const matched = sourceByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
@@ -563,7 +572,9 @@ export function buildWorkspaceTabItem(
   if (key.startsWith('agent:')) {
     const agent = parseAgentSlot(key.slice(6))
     const topic = catalog.t('shell.tabs.newTopicWithProfile', { profile: resolveAgentProfileLabel(agent?.profileId ?? key, catalog) })
-    const label = agent?.draftScope ? `${topic} · ${agent.draftScope.id}` : topic
+    const scope = agent?.draftScope
+    const group = scope && draftGroup(scope, catalog.groupedUi.sidebarItems, key => catalog.pluginDocs?.[key])
+    const label = group ? `${group.label} · ${topic}` : topic
     return { key, label, icon: 'plus', title: label }
   }
   if (key.startsWith('group:')) {

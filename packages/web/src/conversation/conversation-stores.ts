@@ -835,7 +835,7 @@ export function buildStandbyCreateInit(
 }
 
 export interface StandbySendDeps {
-  isPluginActive: (pluginId: string) => boolean
+  isScopeAvailable: (scope: DraftScope) => boolean
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
   upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
@@ -898,7 +898,7 @@ export async function executeStandbySend(
   const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
   const checkScope = (): void => {
-    if (scope && !deps.isPluginActive(scope.pluginId)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
+    if (scope && !deps.isScopeAvailable(scope)) throw new Error(`${t('shell.nav.targetNotReady')} · ${scope.pluginId}`)
   }
   try {
     checkScope()

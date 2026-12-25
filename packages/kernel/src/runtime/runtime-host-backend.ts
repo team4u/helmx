@@ -69,6 +69,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
     listConversations: (filter) => conversations.listConversations(filter),
     searchConversations: (query, options) => conversations.search(query, options),
     getConversation: (id) => conversations.getConversation(id),
+    isConversationBusy: (id) => conversations.isConversationBusy(id),
     getConversationDetail: (id, options) => conversations.getConversationDetail(id, options),
     getConversationSubmission: (id, requestId) => conversations.getConversationSubmission(id, requestId),
     updateConversation: (id, patch) => conversations.updateConversation(id, patch),

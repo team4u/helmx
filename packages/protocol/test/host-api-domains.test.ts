@@ -32,13 +32,13 @@ type SliceOwnership = [
   Equal<keyof HelmxHostTriggerApi, 'dispatchTrigger'>,
   Equal<keyof HelmxHostConversationApi,
     | 'deliverAgentReport' | 'submitInputGuarded' | 'createConversation' | 'forkConversation'
-    | 'listConversations' | 'searchConversations' | 'getConversation' | 'getConversationDetail'
+    | 'listConversations' | 'isConversationBusy' | 'searchConversations' | 'getConversation' | 'getConversationDetail'
     | 'getConversationSubmission' | 'updateConversation' | 'updateConversationGuarded' | 'setConversationRuntimeModel'
     | 'abortConversationGuarded' | 'deleteConversationGuarded' | 'resetConversationGuarded' | 'compactConversationGuarded'
     | 'getConversationOwnership' | 'manageConversation' | 'markConversationOwnership'>,
   Equal<keyof HelmxHostAskApi, 'createAsk' | 'cancelAsk'>,
   Equal<keyof HelmxHostAgentApi, 'spawnAgent' | 'runGate' | 'execEnv' | 'resolveSpawnTarget' | 'listActiveSpawnExecutions'>,
-  Equal<keyof HelmxHostActionApi, 'prepareAction' | 'invokeAction' | 'listActions' | 'listPlugins' | 'listUi'>,
+  Equal<keyof HelmxHostActionApi, 'prepareAction' | 'invokeAction' | 'listActions' | 'listPlugins' | 'listUi' | 'hasStoredSessionDoc'>,
   Equal<keyof HelmxHostAssetApi, 'profiles' | 'skills' | 'secrets' | 'listArtifacts' | 'createArtifact' | 'readArtifact' | 'kitSync'>,
   Equal<keyof HelmxHostEnvApi,
     | 'nodeIpc' | 'openTunnel' | 'openPipeProcess' | 'executionEnv' | 'withFileLock'

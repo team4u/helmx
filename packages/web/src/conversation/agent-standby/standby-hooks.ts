@@ -14,6 +14,7 @@ import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
 import { focusedPaneShortcutScope, PaneShortcutContext } from '../../lib/pane-shortcuts.js'
 import { errorText } from '../../lib/error-text.js'
+import { draftGroup } from '../../lib/conversation-directory.js'
 import { useActiveModal, useHelmxExternalStore, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { agentSlot, agentStandbyTarget, type AgentTarget } from '../../lib/target-path-model.js'
@@ -345,7 +346,13 @@ export function useStandbySend(input: {
   const scopeKey = standbyDraftScopeKey(draftKey)
   const send = useCallback((): Promise<StandbySendResult> =>
     executeStandbySend({ panel: isSplit ? 'split' : 'primary', ...target }, {
-      isPluginActive: (id) => store?.getPlugins().some((plugin) => plugin.id === id && isPluginSummaryActive(plugin)) === true,
+      isScopeAvailable: scope => {
+        if (!store?.getPlugins().some(p => p.id === scope.pluginId && isPluginSummaryActive(p))) return false
+        const items = store.getGroupedUi().sidebarItems
+        if (!items.some(i => i.pluginId === scope.pluginId && i.spec.conversationGroups)) return true
+        const group = draftGroup(scope, items, store.getPluginDoc)
+        return !!group && !group.archived
+      },
       create: (init) => conversationsApi.create(init),
       patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel: thinkingLevel || null }).then(() => undefined),
       upload: (id, file) => conversationsApi.uploadArtifact(id, file),

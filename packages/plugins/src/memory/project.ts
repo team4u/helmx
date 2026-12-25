@@ -2,6 +2,7 @@ import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
 import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
+import { PROJECT_MEMBERSHIP_DOC } from '../projects/contracts.js'
 import type { DreamProfileRunRecord } from './dream.js'
 
 // Profile IDs cannot contain ':'. Never use the composite key as a path component.
@@ -49,7 +50,9 @@ export class ProjectMemory {
   resolve(conversationId: number): string | undefined | null {
     const provider = this.provider
     if (provider) return provider.resolve(conversationId)?.id
-    return this.ctx.host.listPlugins().some((p) => p.id === PROJECTS_PLUGIN_ID) ? null : undefined
+    // When the owner is disabled, only a confirmed absence permits automatic Profile writes.
+    if (!this.ctx.host.listPlugins().some((p) => p.id === PROJECTS_PLUGIN_ID)) return undefined
+    return this.ctx.host.hasStoredSessionDoc(PROJECTS_PLUGIN_ID, PROJECT_MEMBERSHIP_DOC, conversationId) === false ? undefined : null
   }
 
   require(id?: string | null): string {

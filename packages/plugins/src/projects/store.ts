@@ -168,7 +168,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
     const { ids, trees } = collectTrees(ctx, roots)
     for (const { members } of trees) {
       for (const c of members) {
-        if (c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || deps.coordination().pending(c.id)) busy(c.id)
+        if (ctx.host.isConversationBusy(c.id) || c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0 || c.contextUsage?.compacting || deps.coordination().pending(c.id)) busy(c.id)
       }
     }
     if (deps.busy(ids)) busy(roots[0]!)
@@ -187,10 +187,7 @@ export function createProjectStore(ctx: HelmxPluginContext, deps: {
       throw new HelmxError('project_membership_conflict', `fromProjectId must match the current project of conversation #${id}`, 409, { projectId: previous?.projectId ?? null })
     }
     const source = previous && requireProject(previous.projectId)
-    if (previous) {
-      assertMovable([id])
-      requireMember(previous.projectId, id)
-    }
+    assertMovable([id])
     const record = { projectId, joinedAt: Date.now(), ...(tracking ? { tracking } : {}) }
     memberships.set(id, record)
     if (source) clearMain(source, id)

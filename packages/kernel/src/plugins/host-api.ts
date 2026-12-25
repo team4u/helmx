@@ -51,7 +51,7 @@ import {
 export interface HostApiDependencies {
   backend: PluginHostBackend;
   tracker: PluginTaskTracker;
-  options: Pick<PluginHostOptions, 'redactText'>;
+  options: Pick<PluginHostOptions, 'redactText' | 'sessionDocs'>;
   plugins: Map<string, PluginState>;
   list(): PluginSummary[];
   listUi(): PluginUiContribution[];
@@ -374,7 +374,7 @@ const READ_ONLY_GIT_HISTORY_MEMBERS: { [K in keyof NonNullable<PluginHostBackend
 };
 
 const SYNC_BACKEND_PORTS = [
-  'redact', 'emitEvent', 'listConversations', 'getConversation',
+  'redact', 'emitEvent', 'listConversations', 'getConversation', 'isConversationBusy',
   'getConversationOwnership', 'markConversationOwnership', 'listActiveSpawnExecutions',
 ] as const;
 
@@ -551,6 +551,11 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
         Promise.resolve(deps.invokeAction(targetPluginId, actionId, input, context)),
       );
       return deps.options.redactText ? redactJsonValue(raw, deps.options.redactText) : raw;
+    },
+    hasStoredSessionDoc(owner: string, name: string, conversationId: number) {
+      guard('host.hasStoredSessionDoc');
+      const store = deps.options.sessionDocs;
+      return store && store.get(owner, name, conversationId) !== undefined;
     },
     listActions: () => { guard('host.listActions'); return deps.listActions(); },
     listPlugins: () => { guard('host.listPlugins'); return deps.list(); },

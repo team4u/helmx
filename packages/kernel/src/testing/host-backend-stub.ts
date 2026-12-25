@@ -31,6 +31,7 @@ export function hostBackendStub(): PluginHostBackend {
       addRedaction: () => () => {},
     },
     listConversations: () => [],
+    isConversationBusy: () => false,
     getConversationOwnership: () => 'human',
     listArtifacts: () => Promise.resolve([]),
     withFileLock: <T,>(_path: string, fn: () => Promise<T>) => fn(),
