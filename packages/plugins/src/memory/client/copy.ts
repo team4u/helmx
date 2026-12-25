@@ -61,6 +61,8 @@ export const MEMORY_COPY = {
   dreamPausedNotice: { en: 'Daily auto-organize paused.', 'zh-CN': '已暂停每日自动整理。' },
   dreamResumedNotice: { en: 'Daily auto-organize resumed.', 'zh-CN': '已恢复每日自动整理。' },
   projectDreamHint: { en: 'Pausing only affects this project. You can still organize it manually.', 'zh-CN': '暂停仅对本项目生效，仍可手动整理。' },
+  projectDreamWaiting: { en: 'The global schedule is paused. This project will organize automatically when the global schedule resumes.', 'zh-CN': '本项目已开启自动整理。全局调度已暂停，恢复后本项目将按计划整理。' },
+  projectDreamGlobalPaused: { en: 'Auto-organize is paused both globally and for this project.', 'zh-CN': '全局调度和本项目的自动整理均已暂停。' },
   dreamRefresh: { en: 'Refresh Dream status', 'zh-CN': '刷新整理状态' },
   dreamChanges: { en: 'Latest Dream changes', 'zh-CN': '最近一次整理改动' },
   dreamNoChanges: { en: 'No text changes', 'zh-CN': '没有文本改动' },

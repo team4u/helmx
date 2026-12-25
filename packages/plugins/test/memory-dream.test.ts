@@ -1,11 +1,11 @@
 /**
  * builtin:memory 每日 Dream（记忆整理）测试。
  */
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import { pluginConfigProperties, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability, createExternalMcpActionToolResolver } from '@helmx/protocol'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { HelmxError, type ConversationSummary, type ModelCatalog, type PluginDocHandle, type TurnSettledPayload } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
@@ -110,6 +110,7 @@ async function makeHarness(t: TestContext, options: { startMs?: number } = {}) {
 
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   const backend = {
+    lockRequests: [] as string[],
     completeTextCalls: [] as CompleteTextCall[],
     completeTextImpl: async (_input: CompleteTextCall) => '{"memory":"# Memory"}',
     conversations: new Map<number, ConversationSummary>(),
@@ -119,13 +120,18 @@ async function makeHarness(t: TestContext, options: { startMs?: number } = {}) {
       for (const l of listeners.get(type) ?? []) await l(payload)
     },
   }
+  const files = createProfileFileHost(dataDir, profiles)
   const kv = new MemoryKvStore()
   const host = new PluginHost({
     kv, buildProvider: createPluginBuildProvider(),
     dataDir,
     docs,
     host: {
-      ...createProfileFileHost(dataDir, profiles),
+      ...files,
+      withFileLock<T>(path: string, fn: () => Promise<T>, opts?: { signal?: AbortSignal }) {
+        backend.lockRequests.push(path)
+        return files.withFileLock(path, fn, opts)
+      },
       redact: (text: string) => text.replaceAll('sk-secret-123', '[redacted]'),
       atomicWriteFile: async (path: string, content: string) =>
         backend.atomicWriteImpl ? backend.atomicWriteImpl(path, content) : writeFileSync(path, content, 'utf8'),
@@ -1093,11 +1099,12 @@ const projectA = '39131589-247d-45d3-86df-4b467696f150'
 const projectB = '81ee55c6-2f5f-401d-a937-72422bc12cf6'
 interface ProjectStatus {
   projectId: string
+  globalEnabled: boolean
   config: { enabled: boolean; hour: number }
   nextRunAt?: number
   projects: Array<{
-    projectId: string; candidateCount: number; enabled: boolean; lastRun?: { applied?: boolean; trigger: string; reason?: string }
-    lastChange?: { before: string; after: string; at: number }
+    projectId: string; candidateCount: number; enabled: boolean; autoEnabled: boolean; lastRun?: { applied?: boolean; trigger: string; reason?: string }
+    lastChange?: { before: string; after: string; truncated: boolean; at: number }
   }>
   running: string[]
 }
@@ -1173,6 +1180,88 @@ test('项目 Memory 共用 CRUD、配额和工具，原生与 ACP 顶层按来�
   assert.equal((await h.read()).content, '新的项目约定')
 })
 
+test('关闭项目记忆后等锁中的 set、delete 与 update_memory 拒写，Dream 仍按 CAS 返回受阻原因', async (t) => {
+  const h = await projectHarness(t)
+  const projectId = projectA
+  await seedCandidate(h, 'assistant')
+  await act(h, 'set', { projectId, topic: 'policy', text: '原约定' })
+  const path = join(h.dir(projectId), 'MEMORY.md')
+  const tool = (input: Record<string, unknown>) => h.host.executeTool('update_memory', input, { conversationId: 1 })
+  h.backend.lockRequests.length = 0
+  const pending: Promise<void>[] = []
+  await withFileLock(path, async () => {
+    const edits = [
+      act(h, 'set', { projectId, text: '覆盖' }),
+      act(h, 'set', { projectId, topic: 'policy', text: '改写' }),
+      act(h, 'delete', { projectId, topic: 'policy' }),
+      tool({ mode: 'append', text: '追加' }),
+      tool({ mode: 'replace', target: 'policy', text: '修改' }),
+      tool({ mode: 'delete', target: 'policy' }),
+    ]
+    for (const edit of edits) pending.push(assert.rejects(edit, isHelmxErr('memory_disabled_for_project', { status: 403 })))
+    pending.push(act<{ reason?: string }>(h, 'dream', { projectId }).then(({ reason }) => assert.equal(reason, 'memory_disabled')))
+    await waitFor(() => h.backend.lockRequests.filter((p) => p === path).length === pending.length)
+    await act(h, 'configure', { projectId, enabled: false })
+  })
+  await Promise.all(pending)
+  assert.equal((await h.read()).content, MEMORY_DEFAULT)
+  assert.equal((await act<{ content: string }>(h, 'get', { projectId, topic: 'policy' })).content, '原约定')
+  assert.equal((await h.status()).projects[0]!.candidateCount, 1)
+  await act(h, 'configure', { projectId, enabled: true, text: '启用时写入' })
+  assert.equal((await h.read()).content, '启用时写入')
+  await act(h, 'configure', { projectId: projectB, enabled: false })
+  await act(h, 'configure', { projectId: projectB, enabled: true })
+  assert.equal((await h.read(projectB)).content, MEMORY_DEFAULT)
+})
+
+test('项目 configure 和 dream_configure 等待 KV 刷盘并向调用方传递失败', async (t) => {
+  const h = await projectHarness(t)
+  const flush = vi.spyOn(h.kv, 'flush')
+  for (const action of ['configure', 'dream_configure']) {
+    const gate = deferred<void>()
+    let flushing = false
+    let settled = false
+    flush.mockImplementationOnce(async () => { flushing = true; await gate.promise })
+    const pending = act(h, action, { projectId: projectA, enabled: false }).finally(() => { settled = true })
+    await waitFor(() => flushing || settled)
+    assert.ok(flushing && !settled)
+    gate.resolve()
+    await pending
+    flush.mockRejectedValueOnce(new Error('KV flush failed'))
+    await assert.rejects(() => act(h, action, { projectId: projectA, enabled: true }), /KV flush failed/)
+  }
+})
+
+test('每日项目目录扫描失败单独上报，已排期的 Profile 仍整理并消耗候选', async (t) => {
+  const h = await projectHarness(t)
+  await act(h, 'dream_configure', { timezone: 'UTC' })
+  await h.store.updateMemory('assistant', '旧版本', 'replace')
+  await seedCandidate(h, 'assistant', '今后请使用简体中文', 4)
+  writeFileSync(dirname(h.dir(projectA)), 'not a directory')
+  await h.clock.advance(3 * 3600_000 + 1)
+  await waitFor(() => h.clock.activeTimers() >= 1)
+  assert.equal(await h.store.getMemory('assistant'), '# Memory')
+  assert.equal(readCandidates(h.dataDir, 'assistant').length, 0)
+  assert.equal(h.backend.events.length, 1)
+  assert.match(h.backend.events[0]!.title, /project directory scan failed/)
+})
+
+test('Profile Dream 优先用最近的非项目会话，避开更新的项目 ACP 会话', async (t) => {
+  const h = await projectHarness(t)
+  const profileId = 'assistant'
+  await h.store.updateMemory(profileId, '旧版本', 'replace')
+  await seedCandidate(h, profileId, '以后请用简体中文', 4)
+  h.backend.conversations.set(5, makeConversationSummary({ id: 5, profileId, updatedAt: 10 }))
+  h.backend.conversations.set(1, makeConversationSummary({ id: 1, profileId, updatedAt: 20, model: 'acp/fake/m1' }))
+  h.backend.completeTextImpl = async ({ conversationId }) => {
+    if (conversationId === 1) throw new HelmxError('acp_stateless_completion_unsupported', 'unsupported', 409)
+    return '{"memory":"简体中文"}'
+  }
+  assert.ok((await act<{ applied: boolean }>(h, 'dream', { profileId })).applied)
+  assert.deepEqual(h.backend.completeTextCalls.map((call) => call.conversationId), [5])
+  assert.equal(await h.store.getMemory(profileId), '简体中文')
+})
+
 test('项目 Dream 固定候选归属，跨角色合并，暂停后仍可手动整理，最近变更含 L1 且不被空跑覆盖', async (t) => {
   const h = await projectHarness(t)
   const projectId = projectA
@@ -1203,6 +1292,7 @@ test('项目 Dream 固定候选归属，跨角色合并，暂停后仍可手动�
   const first = (await h.status()).projects[0]!.lastChange!
   assert.ok(first.before.includes('原有约定') && first.after.includes('发布约定') && first.after.includes('memory/policy.md') && first.after.includes('两人复核'))
   assert.equal(first.at, T0)
+  assert.equal(first.truncated, false)
   await seedCandidate(h, 'coder', '再检查发布约定是否明确', 2)
   await act(h, 'dream', { projectId })
   assert.deepEqual((await h.status()).projects[0]!.lastChange, first)
@@ -1220,10 +1310,20 @@ test('项目 Dream 定时、积满、全局与局部开关，等待写锁时暂�
   const projectId = projectA
   for (const input of [{ projectId }, { projectId, enabled: true, hour: 5 }]) await assert.rejects(() => act(h, 'dream_configure', input), isHelmxErr('validation_error'))
   await act(h, 'dream_configure', { timezone: 'UTC', enabled: false })
+  const flags = async () => {
+    const { config, globalEnabled, projects, nextRunAt } = await h.status()
+    return [globalEnabled, projects[0]!.autoEnabled, config.enabled, nextRunAt !== undefined]
+  }
   await h.pause(false)
-  assert.equal((await h.status()).config.enabled, false)
-  await act(h, 'dream_configure', { enabled: true })
+  assert.deepEqual(await flags(), [false, true, false, false])
   await h.pause(true)
+  assert.deepEqual(await flags(), [false, false, false, false])
+  await h.pause(false)
+  assert.deepEqual(await flags(), [false, true, false, false])
+  await act(h, 'dream_configure', { enabled: true })
+  assert.deepEqual(await flags(), [true, true, true, true])
+  await h.pause(true)
+  assert.deepEqual(await flags(), [true, false, false, false])
   await seedCandidate(h, 'coder', '另一个项目需要独立整理', 3)
   for (let i = 0; i < DREAM_AUTO_TRIGGER_CANDIDATES; i++) await seedCandidate(h, 'assistant', `项目持久偏好第 ${i} 条`, 1)
   assert.equal(h.backend.completeTextCalls.length, 0)
@@ -1280,6 +1380,25 @@ test('Projects 不可用时未知归属不采集，删除事件、能力恢复�
   assert.ok(!existsSync(h.dir(projectB)) && !h.kv.get('builtin:memory', 'projects', projectB))
   await seedCandidate(h, 'assistant', '独立会话的角色记忆', 4)
   assert.equal(readCandidates(h.dataDir, 'assistant').length, 1)
+})
+
+test('项目 Dream 的 16k 对比预览保留每篇长主题中间的实际变化并标明截断', async (t) => {
+  const h = await projectHarness(t)
+  await seedCandidate(h, 'assistant')
+  const topics = ['one', 'two', 'three']
+  const content = (value: string) => 'a'.repeat(3900) + value + 'b'.repeat(3900)
+  for (const topic of topics) {
+    await act(h, 'set', { projectId: projectA, topic, description: '规则', text: content(`old-${topic}`) })
+  }
+  h.backend.completeTextImpl = async () => JSON.stringify({
+    memory: MEMORY_DEFAULT, topics: topics.map((topic) => ({ op: 'upsert', topic, description: '规则', content: content(`new-${topic}`) })),
+  })
+  await act(h, 'dream', { projectId: projectA })
+  const change = (await h.status()).projects[0]!.lastChange!
+  assert.ok(change.truncated && change.before.length <= 16_000 && change.after.length <= 16_000)
+  for (const topic of topics) {
+    assert.ok(change.before.includes(`old-${topic}`) && change.after.includes(`new-${topic}`))
+  }
 })
 
 test('项目 Dream 联合 CAS 保留并发编辑，预览限制前后文本，项目删除终止在途整理', async (t) => {

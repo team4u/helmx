@@ -60,10 +60,10 @@ export function DreamChanges({ change }: { change: DreamChange }): ReactNode {
   const diff = useMemo(() => {
     if (!open) return null
     const { before, after } = change
-    if (before === after) return { changed: false, partial: false, hunks: [] }
+    if (before === after) return { changed: false, partial: change.truncated, hunks: [] }
     let left = excerpt(before)
     let right = excerpt(after)
-    const partial = left !== before || right !== after
+    const partial = change.truncated || left !== before || right !== after
     // A long unchanged preamble should not consume the entire preview.
     if (partial && left === right) {
       let start = left.length
