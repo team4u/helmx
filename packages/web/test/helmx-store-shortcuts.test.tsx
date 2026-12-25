@@ -550,10 +550,10 @@ describe('helmx-store-shortcuts', () => {
         assert.deepEqual([dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, fired.length], [false, n])
       })
 
-      // The recently updated Coder conversation still opens the fallback Assistant standby.
+      // The focused Coder conversation supplies the role, but its transient environment stays behind.
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'assistant' })
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
       let n = fired.length
       assert.equal(dispatchWindowKey({ key: '。', code: 'Period', ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired.slice(n), [{ action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' }])

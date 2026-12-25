@@ -38,7 +38,7 @@ export function createProjectsPlugin(): PluginDefinition {
       registerDiscussion(ctx, store)
 
       ctx.ui.sidebarItem({
-        id: 'projects', label, icon: 'folder', order: 15, quickEntry: true,
+        id: 'projects', label, icon: 'folder', order: 15,
         target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`,
         conversationGroups: { doc: PROJECT_DIRECTORY_DOC, label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId' },
       })

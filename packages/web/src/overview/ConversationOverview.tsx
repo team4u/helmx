@@ -13,11 +13,10 @@ import {
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
-import { conversationScopeKey, scopedAgentTarget } from './conversation-groups.js'
+import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import {
@@ -528,12 +527,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   })
   const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
-  const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
-    openNewTopic({
-      target: scopedAgentTarget(profileId, scope), panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
-      store: externalStore,
-    }, opts)
-  }, [isSplit, openTarget, scope, t, pushNotice, externalStore])
 
   const statsSubtitle = isArchivedView
     ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length }) : t('shell.overview.statsArchived', { count: visibleCards.length })
@@ -624,7 +617,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openStandby} />}
+      actions={<NewTopicButton variant="toolbar" scope={scope} className={scope?.group ? 'overview-scoped-newtopic-btn' : 'overview-newtopic-btn'} candidates={newTopicCandidates} profiles={profiles} panel={isSplit ? 'split' : 'primary'} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"

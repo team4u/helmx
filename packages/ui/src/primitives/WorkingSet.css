@@ -1,6 +1,7 @@
 /* WorkingSet — Shared Sidebar Working-Set Primitives */
 .helmx-working-set-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; flex-shrink: 0; }
 .helmx-working-set-actions > * { flex: 1 0 auto; }
+.helmx-working-set-actions .helmx-split-btn-main { flex: 1; }
 .helmx-working-set-actions [aria-current='page']:not(:focus-visible) {
   color: var(--fg); background: var(--nav-list-active-bg); border-color: var(--border-strong);
 }

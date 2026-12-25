@@ -5,7 +5,7 @@ import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/
 import { useVisibleWorkbenchPanels } from '../conversation/workbench-hooks.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
-import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
+import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -116,7 +116,6 @@ export function useOmniboxCatalog({
   const plugins = usePlugins()
   const { badgeDocs, pendingBadgeDocs, snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const { profiles } = useProfilesSlice()
-  const lastCreatedProfileId = useLastCreatedProfileId()
   const providers = useProviders()
   const credentials = useCredentials()
   const models = useModels()
@@ -255,7 +254,7 @@ export function useOmniboxCatalog({
     activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     ...(paneActions ? { paneActions, convertPaneTargets } : {}),
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
-    localePref, quietNotifyEnabled, conversations, background, lastCreatedProfileId, profiles, templates, providers, credentials,
+    localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
     models, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi: { ...groupedUi, workbenchPanels },
     scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
     locale, t, setWorkbenchOpen, closeRightStage: actions.closeRightStage,
@@ -267,7 +266,7 @@ export function useOmniboxCatalog({
   }), [
     activeTarget, activePanel, activePaneId, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
-    background, lastCreatedProfileId, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
+    background, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, workbenchPanels, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
     openShortcutsModal, openActivityModal, setWorkbenchOpen, paneActions, convertPaneTargets,
@@ -362,6 +361,12 @@ export function useOmniboxCatalog({
       return
     }
 
+    if (intent.type === 'new-topic') {
+      skipCloseAutoFocusRef.current = true
+      close()
+      void startNewTopic(externalStore, { source: activeTarget, panel: forceSplit || !groupActive && activePanel === 'split' ? 'split' : 'primary' })
+      return
+    }
     const nav = resolveIntentNavigation(intent, groupActive ? 'primary' : activePanel, forceSplit)
     if (nav !== null) {
       skipCloseAutoFocusRef.current = true
@@ -380,7 +385,7 @@ export function useOmniboxCatalog({
     if (intent.type === 'activate-tab') { skipCloseAutoFocusRef.current = true; close(); actions.activateWorkspaceTab(intent.tabKey) }
     else if (intent.type === 'reopen-closed-tab') { skipCloseAutoFocusRef.current = true; close(); actions.reopenClosedWorkspaceTab(intent.tabKey) }
     else if (intent.type === 'run') { if (intent.skipCloseAutoFocus) skipCloseAutoFocusRef.current = true; close(); intent.run() }
-  }, [actions, activePanel, close, groupActive, query, runPluginSecondaryAction, t])
+  }, [actions, activePanel, activeTarget, close, externalStore, groupActive, query, runPluginSecondaryAction, t])
 
   useEffect(() => {
     const activeKey = workspaceTabs.strip.activeKey

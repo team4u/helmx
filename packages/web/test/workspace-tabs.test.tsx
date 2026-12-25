@@ -14,6 +14,8 @@ import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightSta
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { deferred } from '@helmx/test-kit'
+import { contextualTopicTarget, startNewTopic } from '../src/shell/contextual-new-topic.js'
 import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
@@ -741,7 +743,42 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
-  test('trailing [+] opens the last created role in its default environment, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
+  test('new topics follow the focused pane, explicit group membership and live directory without crossing tabs', async () => {
+    const pluginId = 'team'
+    const home = (team: string) => screenT(pluginId, 'list', { team })
+    const groups = [{ id: 'alpha', label: 'Alpha', nodeId: 'build', cwd: '/base' }, { id: 'beta', label: 'Beta', profileId: 'coder' }]
+    const directory = { revision: 1, byConversation: { '1': 'alpha' }, groups }
+    const load = deferred()
+    const store = makeTestStore({
+      primaryTarget: home('beta'), rightTarget: convT(3), focusedPanel: 'split',
+      profiles: [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder' }], plugins: [mkPlugin(pluginId, { enabled: true })],
+      conversations: [makeConv(1), makeConv(2, { parentConversationId: 1 }), makeConv(3, { profileId: 'assistant', parentConversationId: 2, cwd: '/temp-worktree' })],
+      uiContributions: [{ pluginId, surface: 'sidebar.item', spec: {
+        id: 'team-nav', label: 'Teams', target: 'screen:team/list', conversationGroups: { doc: 'groups', label: 'Team', groupParam: 'team' },
+      } }],
+      pluginDocs: { 'team/groups': directory }, actionOverrides: { ensurePluginDoc: () => load.promise },
+    })
+    const alpha = { draftScope: { pluginId, id: 'alpha' }, nodeId: 'build', cwd: '/base' }
+    try {
+      assert.deepEqual(contextualTopicTarget(store), agentT('assistant', alpha))
+      assert.deepEqual(contextualTopicTarget(store, { scope: null }), agentT('assistant'))
+      assert.deepEqual(contextualTopicTarget(store, { profileId: 'coder' }), agentT('coder', alpha))
+      assert.deepEqual(contextualTopicTarget(store, { source: home('beta') }), agentT('coder', { draftScope: { pluginId, id: 'beta' } }))
+      assert.deepEqual(contextualTopicTarget(store, { source: home('missing') }), undefined)
+      store.updateLive(s => ({ ...s, pluginDocs: {} }))
+      assert.equal(contextualTopicTarget(store), undefined)
+      const late = startNewTopic(store)
+      store.actions.openTarget({ kind: 'overview' })
+      store.updateLive(s => ({ ...s, pluginDocs: { 'team/groups': directory } }))
+      load.resolve()
+      await late
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
+      await startNewTopic(store, { source: home('alpha') })
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant', alpha))
+    } finally { store.dispose() }
+  })
+
+  test('trailing [+] opens the active or last created role in its default environment, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
     const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
     const remote = makeConv(1, { title: 'Remote Work', profileId: 'assistant', nodeId: 'remote-box', cwd: '/srv/app' })
     const automated = makeConv(2, { title: 'Automation', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/auto', ownedBy: 'helmx', updatedAt: 9_000 })
@@ -759,8 +796,11 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
       assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
 
-      // A human conversation with a different role and environment uses the same stored default.
+      // An existing conversation supplies the role, but never a transient working directory.
       await actDo(() => store.actions.openTarget(convT(1)))
+      await addBtn()
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      await actDo(() => store.actions.openTarget({ kind: 'overview' }))
       await addBtn()
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
 
@@ -1136,8 +1176,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       setWorkbenchOpen: () => {}, closeRightStage: () => {}, reopenLastClosedWorkspaceTab: () => {},
       onInvokePluginCommand: () => {}, openTargetRaw: () => {}, openShortcuts: () => {}, toggleTheme: () => {}, setLocale: () => {}, setQuietNotify: async () => {},
     }
-    const catalog = collectOmniboxDomainCatalog({ ...ctx, lastCreatedProfileId: 'coder', profiles: [...ctx.profiles, { id: 'coder', name: 'Coder' }] })
-    assert.deepEqual(catalog.contextItems.find((item) => item.id === 'builtin:new-conversation')?.intent, { type: 'navigate', target: agentT('coder') })
+    const catalog = collectOmniboxDomainCatalog(ctx)
+    assert.deepEqual(catalog.contextItems.find((item) => item.id === 'builtin:new-conversation')?.intent, { type: 'new-topic' })
     const OPEN = { label: 'Open', tone: 'neutral' }
     assert.deepEqual(catalog.conversationItems.find((i) => i.id === 'conv:1')?.statusBadge, OPEN)
     assert.equal(catalog.conversationItems.find((i) => i.id === 'conv:2')?.statusBadge, undefined)

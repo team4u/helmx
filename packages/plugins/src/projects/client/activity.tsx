@@ -226,7 +226,7 @@ export function ProjectConversations({ project, directory, refresh, revision, cu
     return item
   }).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt)
   const selected = items.find(i => i.conversation.id === selectedId)
-  const mainId = compact ? project.mainConversationId : undefined
+  const mainId = project.mainConversationId
   // The main conversation can be outside this page. Only show review and details from a real activity item.
   const row = (id: number, item?: ProjectActivityItem) => {
     const c = item?.conversation ?? byId.get(id)

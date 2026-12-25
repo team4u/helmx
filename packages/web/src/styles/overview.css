@@ -51,10 +51,10 @@
 /* 总览「新话题」与可见的同义直达入口去重：单角色时标签栏 + / 底栏新建即同义；多角色时只有侧栏会话列表的「新话题」同样可选角色，
    侧栏收起或移动端底栏只剩默认角色入口，总览的选角色入口保留。分屏、专注模式与底栏隐藏时一律保留。 */
 @media (min-width: 861px) {
-  .helmx-shell:not(.is-focus-mode) .conversation-overview:not(.is-split) .overview-newtopic-btn:not([aria-haspopup='menu']) { display: none; }
-  .helmx-shell:not(.is-focus-mode):not(.sidebar-collapsed):has(.sidebar-new-topic-btn) .conversation-overview:not(.is-split) .overview-newtopic-btn { display: none; }
+  .helmx-shell:not(.is-focus-mode) .conversation-overview:not(.is-split) .btn.overview-newtopic-btn { display: none; }
+  .helmx-shell:not(.is-focus-mode):not(.sidebar-collapsed):has(.sidebar-new-topic-btn) .conversation-overview:not(.is-split) :is(.btn.overview-newtopic-btn, .helmx-split-btn:has(.overview-newtopic-btn)) { display: none; }
 }
-@media (max-width: 860px) { .helmx-shell.has-mobile-bottom-nav .conversation-overview:not(.is-split) .overview-newtopic-btn:not([aria-haspopup='menu']) { display: none; } }
+@media (max-width: 860px) { .helmx-shell.has-mobile-bottom-nav .conversation-overview:not(.is-split) .btn.overview-newtopic-btn { display: none; } }
 /* 窄容器：入口与状态分段同排，空间不足才换行；搜索展开占满入口行，收起时只留图标入口 */
 @container (max-width: 680px) {
   .overview-toolbar { gap: 8px; }

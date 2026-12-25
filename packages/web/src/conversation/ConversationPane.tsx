@@ -13,10 +13,9 @@ import { activeRightStageFrame, findRightWorkbenchFrame, findRightWorkbenchRetur
 import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { openNewTopic } from '../shell/new-topic-navigation.js'
-import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
+import { startNewTopic } from '../shell/contextual-new-topic.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
-import { conversationDraftProviders, conversationNewTopicTarget } from './agent-standby/conversation-draft-scope.js'
+import { conversationDraftProviders } from './agent-standby/conversation-draft-scope.js'
 import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
 import type { ComposerPrefill } from './composer-send.js'
@@ -58,7 +57,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const focusMode = useFocusMode()
   const { profiles } = useProfilesSlice()
   const workbenchTab = useHelmxSelector((s) => s.workbench.workbenchTab)
-  const { loadConversationDetail, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage, pushNotice } = useStoreActions()
+  const { loadConversationDetail, openTarget, openRightWorkbench, activateRightTab, collapseRightStage, expandRightStage } = useStoreActions()
   const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
   const hostNavigation = useScreenTopbarNavigation()
@@ -152,26 +151,9 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
     }
   }, [externalStore, sidebarItems, staged])
 
-  const startNewThread = useStableCallback(async () => {
-    if (!conversation || !externalStore) return
-    const providers = conversationDraftProviders(externalStore)
-    const missing = providers.filter(({ pluginId, doc }) => !externalStore.hasPluginDoc(`${pluginId}/${doc}`))
-    if (missing.length > 0) {
-      const nav = externalStore.getNavSlice()
-      await Promise.all(missing.map(({ pluginId, doc }) => externalStore.actions.ensurePluginDoc(pluginId, doc)))
-      if (nav !== externalStore.getNavSlice()) return
-      if (missing.some(({ pluginId, doc }) => !externalStore.hasPluginDoc(`${pluginId}/${doc}`))) {
-        pushNotice({ type: 'notification', level: 'error', title: t('shell.assets.pluginStateLoadFailed') })
-        return
-      }
-    }
-    const rootId = resolveNotificationRootId(externalStore.zustand.getState().summaryById, parentConversationId ?? conversation.id)
-    openNewTopic({
-      target: conversationNewTopicTarget({ id: rootId, profileId: conversation.profileId }, providers, externalStore.getPluginDoc),
-      panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
-      store: externalStore,
-    })
-  })
+  const startNewThread = useStableCallback(() => startNewTopic(externalStore, {
+    source: { kind: 'conversation', conversationId }, panel: isSplit ? 'split' : 'primary',
+  }))
 
   const headerRef = useWindowHeader<HTMLElement>()
   const workbenchTabs = useWorkbenchTabs(conversationId, conversation)

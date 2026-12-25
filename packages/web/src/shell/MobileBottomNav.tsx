@@ -14,7 +14,7 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
-import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
+import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useActiveModal,
   useConversations,
@@ -31,7 +31,7 @@ import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
 import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
-import { openNewTopic } from './new-topic-navigation.js'
+import { startNewTopic } from './contextual-new-topic.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
 import { resolveSidebarBadgeStatusTone, type SidebarViewItem } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
@@ -71,7 +71,7 @@ export function MobileBottomNav({
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
   const { profiles } = useProfilesSlice()
-  const { openTarget, openSpace, setActiveModal, toggleFocusMode, pushNotice } = useStoreActions()
+  const { openTarget, openSpace, setActiveModal, toggleFocusMode } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
   const activitySummary = useGlobalActivity()
@@ -87,7 +87,7 @@ export function MobileBottomNav({
   useEffect(() => { if (tabSwitcherOpen || activeModal !== null) setMenu(null) }, [tabSwitcherOpen, activeModal])
   useEffect(() => { if (!hasCreateMenu) setMenu((current) => current === 'new' ? null : current) }, [hasCreateMenu])
 
-  const activeTab = activeMobileBottomNavTab(primaryTarget)
+  const activeTab = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems) ? 'conversations' : activeMobileBottomNavTab(primaryTarget)
   const tabCount = workspaceTabs.strip.tabs.length
   const tabCountMeta = formatMobileNavTabCount(tabCount)
   const tabBgStatus = useMemo(
@@ -117,7 +117,7 @@ export function MobileBottomNav({
     const lastCreatedProfileId = externalStore ? getLastCreatedProfileId(externalStore.uiState) : undefined
     const standby = resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId)
     if (standby.kind === 'agent') {
-      openNewTopic({ target: standby, panel: 'primary', openTarget, t, pushNotice, store: externalStore })
+      void startNewTopic(externalStore)
       return
     }
     openSpace('conversations')

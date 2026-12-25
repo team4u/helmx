@@ -127,6 +127,7 @@ export type {
 
 export { MarkdownText } from './markdown.js'
 export type { MarkdownTextProps } from './markdown.js'
+export { GroupComposer } from './group-composer.js'
 export { ConversationActivityLine } from './conversation-activity-host.js'
 export type { ConversationActivityLineProps } from './host-port.js'
 export { MarkdownView, CodeBlockView } from './markdown-host.js'

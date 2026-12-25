@@ -154,7 +154,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     primaryTarget: { kind: 'overview' },
   })
   await withOverview(multiStore, async ({ container }) => {
-    const trigger = container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!
+    const trigger = container.querySelector<HTMLButtonElement>('.new-topic-profile-trigger')!
     assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog')
     await actClick(trigger)
     const picker = document.querySelector('.profile-picker-popover')!

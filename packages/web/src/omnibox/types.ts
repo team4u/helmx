@@ -46,6 +46,7 @@ export interface OmniboxPluginActionIntent {
   noticeLevel?: 'info' | 'success'
 }
 export type OmniboxIntent =
+  | { type: 'new-topic' }
   | { type: 'activate-tab'; tabKey: string; splitTarget?: ResolvedTarget }
   | { type: 'reopen-closed-tab'; tabKey: string; splitTarget?: ResolvedTarget }
   | { type: 'navigate'; target: ResolvedTarget; focusAnchor?: string; highlightEntryId?: number }

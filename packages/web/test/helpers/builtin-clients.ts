@@ -368,6 +368,7 @@ export function createBuiltinHostHarness(options: {
     notify: (message, tone) => { logs.notices.push({ message, tone }) },
     loadConversationDetail: () => undefined,
     slots: { collectItems: () => [], renderItem: () => null },
+    groupComposer: () => null,
     conversationActivityLine: () => null,
     markdown: {
       view: ({ text }: { text: string }) => e('div', null, text),

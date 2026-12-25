@@ -32,7 +32,7 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
-import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
+import { isConversationGroupScreen, matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
@@ -468,8 +468,9 @@ export function Sidebar({
     [partitionedViews.pinned],
   )
   const activeQuickEntry = useMemo(() => railQuickEntries.find((e) => matchesScreenEntryTarget(primaryTarget, e.target)) ?? null, [railQuickEntries, primaryTarget])
-  const isQuickEntrySpace = activeQuickEntry !== null
-  const baseSpace: SidebarSpace | null = isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
+  const groupScreen = isConversationGroupScreen(primaryTarget, groupedUi.sidebarItems)
+  const isQuickEntrySpace = !groupScreen && activeQuickEntry !== null
+  const baseSpace: SidebarSpace | null = groupScreen ? 'conversations' : isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
@@ -510,7 +511,7 @@ export function Sidebar({
   useEffect(() => { if (!canResizeSidebar) { setDragSidebarWidth(null); setResizingSidebar(false) } }, [canResizeSidebar])
   useEffect(() => { onResizingChange?.(canResizeSidebar && resizingSidebar); return () => onResizingChange?.(false) }, [canResizeSidebar, resizingSidebar, onResizingChange])
 
-  const useQuickHeader = !effectiveViewsOverride && !mobileViewsFallback && activeQuickEntry !== null
+  const useQuickHeader = !groupScreen && !effectiveViewsOverride && !mobileViewsFallback && activeQuickEntry !== null
   const spaceHeaderLabel = useQuickHeader ? activeQuickEntry.label : t(SPACE_META[contextSpace ?? 'settings'].headerKey)
   const headerIconName = useQuickHeader ? activeQuickEntry.icon : SPACE_META[contextSpace ?? 'settings'].icon
 
@@ -586,7 +587,7 @@ export function Sidebar({
                 setViewsPanelOverride(true); setManagingViews(true)
                 return
               }
-              if (mobileViewsFallback) { setViewsPanelOverride(true); return }
+              if (mobileViewsFallback || groupScreen) { setViewsPanelOverride(true); return }
               if (baseSpace === 'views') {
                 if (sidebarClaim !== null) {
                   if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); setShowViewsCatalog(true) }

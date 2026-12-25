@@ -6,9 +6,8 @@ import { flushSync } from 'react-dom'
 import { isOmniboxSurfaceKind, matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
 import { matchesPaneShortcut } from '@helmx/plugin-client'
 import { createWebTranslator } from '../i18n/catalog.js'
-import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
-import { openNewTopic } from '../shell/new-topic-navigation.js'
+import { startNewTopic } from '../shell/contextual-new-topic.js'
 import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, findFocusRegionIndex, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen, hasMultipleNewTopicProfiles,
@@ -18,7 +17,7 @@ import {
   isAltShiftReopenTabKey, isAltTabStepKey, isBareSlashSearchKey, isConversationAbortable,
   isDockedWindowEscapeTarget, isEditableShortcutTarget, isFocusRegionCycleKey, isInlineInputEscapeTarget,
   isModModifier, isRightStageEditableTarget, isSemicolonShortcutKey, isSlashShortcutKey,
-  resolveAdjacentConversationId, resolveNewTopicTarget, resolveShortcutKeyLower,
+  resolveAdjacentConversationId, resolveShortcutKeyLower,
   type HelmxShortcutDetail,
 } from '../shell/shortcuts-model.js'
 import { commandActionPluginId } from './commands-model.js'
@@ -248,7 +247,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       }
 
       if (isModShift && keyLower === 'o') {
-        if ((scope && activeTarget.kind !== 'agent') || (activeTarget.kind === 'agent' ? hasNonProfilePickerDialogOpen() : hasDialogOpen())) return
+        if (activeTarget.kind === 'agent' ? hasNonProfilePickerDialogOpen() : hasDialogOpen()) return
         consume()
         const profiles = store.getProfilesSlice().profiles
         const plugins = store.getPlugins()
@@ -257,9 +256,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           dispatch({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer' })
           return
         }
-        if (scope) return
-        const target = resolveNewTopicTarget({ conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() }, getLastCreatedProfileId(store.uiState))
-        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, store })
+        void startNewTopic(store, { panel })
         return
       }
 

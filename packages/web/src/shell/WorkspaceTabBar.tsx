@@ -29,7 +29,7 @@ import {
 } from '../lib/store-context.js'
 import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
-import { openNewTopic } from './new-topic-navigation.js'
+import { startNewTopic } from './contextual-new-topic.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, isModModifier, resolveNewTopicTarget } from './shortcuts-model.js'
 import { GroupMenuItems, PaneTargetMenuItems } from './PanePicker.js'
@@ -118,11 +118,8 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
 
   const handleNewTopic = useCallback(() => {
     if (!hasNewTopic) return
-    openNewTopic({
-      target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget, t, pushNotice: actions.pushNotice,
-      store: externalStore,
-    })
-  }, [hasNewTopic, newTopicTarget, actions.openTarget, actions.pushNotice, t, externalStore])
+    void startNewTopic(externalStore)
+  }, [hasNewTopic, externalStore])
 
   const closeShortcut = !rightOpen || focusedPanel === 'primary' ? formatShortcutDisplay('Alt+W') : undefined
 

@@ -204,12 +204,12 @@ describe('helmx-store-shortcuts-e2e', () => {
     } finally { window.removeEventListener('helmx:shortcut', onShortcut) }
 
     // Sidebar & Overview dropdowns + Cmd+K Open agent
-    await openListboxAndClick(host.querySelector('button.sidebar-new-topic-btn'), 'Coder')
+    await openListboxAndClick(host.querySelector('.sidebar-topic-actions .new-topic-profile-trigger'), 'Coder')
     await waitStandbyFocus('coder')
 
     await actHashChange('#/overview')
     await waitForCondition(() => primaryPane.querySelector('button.overview-newtopic-btn') !== null)
-    await openListboxAndClick(primaryPane.querySelector('button.overview-newtopic-btn'), 'Assistant')
+    await openListboxAndClick(primaryPane.querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitStandbyFocus('assistant')
 
     await actHashChange('#/overview')

@@ -6,7 +6,7 @@ import { createContext, useContext, type ComponentType, type MouseEvent, type Re
 import type { CardVariant } from '@helmx/ui'
 import type {
   AskSpec, CloseScreenOptions, ComposerController, ConversationDetail, ConversationLive,
-  ConversationScopeTarget, ConversationSummary, HelmxLocale, HostModelsSlice, HostNodesSlice,
+  ConversationScopeTarget, ConversationSummary, DraftScope, HelmxLocale, HostModelsSlice, HostNodesSlice,
   HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
   OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
 } from '@helmx/protocol/browser'
@@ -134,6 +134,7 @@ export interface ConversationActivityLineProps {
 }
 
 export interface PluginClientRenderPort {
+  groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean }>
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>

@@ -57,6 +57,14 @@ export function collectQuickEntryScreenKeys(
 export const isQuickEntryScreenTarget = (target: ResolvedTarget, quickKeys: ReadonlySet<string>): boolean =>
   target.kind === 'screen' && quickKeys.has(`${target.pluginId}/${target.screenId}`)
 
+export function isConversationGroupScreen(target: ResolvedTarget, items: SpaceTargetInput['grouped']['sidebarItems']): boolean {
+  return target.kind === 'screen' && items.some(({ spec }) => {
+    if (!spec.conversationGroups || !spec.target) return false
+    const screen = resolveTargetString(spec.target, [])
+    return screen?.kind === 'screen' && screen.pluginId === target.pluginId && screen.screenId === target.screenId
+  })
+}
+
 export const activeBaseSpaceForTarget = (target: ResolvedTarget, quickKeys: ReadonlySet<string>): SidebarSpace | null =>
   target.kind === 'group' || isQuickEntryScreenTarget(target, quickKeys) ? null : spaceForTarget(target)
 
@@ -98,8 +106,9 @@ export function defaultSpaceTarget(space: SidebarSpace, input: SpaceTargetInput)
 
 export function resolveSpaceSwitch(space: SidebarSpace, currentPrimary: ResolvedTarget, openTargets: ReadonlyArray<ResolvedTarget>, input: SpaceTargetInput): SpaceSwitchResolution {
   const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins, input.sidebarViews)
-  if (activeBaseSpaceForTarget(currentPrimary, quickKeys) === space) return { kind: 'already-in-space' }
-  const hit = openTargets.find((t) => activeBaseSpaceForTarget(t, quickKeys) === space && isSpaceTargetAvailable(t, input))
+  const baseSpace = (target: ResolvedTarget) => isConversationGroupScreen(target, input.grouped.sidebarItems) ? 'conversations' : activeBaseSpaceForTarget(target, quickKeys)
+  if (baseSpace(currentPrimary) === space) return { kind: 'already-in-space' }
+  const hit = openTargets.find((t) => baseSpace(t) === space && isSpaceTargetAvailable(t, input))
   if (hit) return { kind: 'navigate', target: hit }
   const fallback = defaultSpaceTarget(space, input)
   return fallback ? { kind: 'navigate', target: fallback } : { kind: 'unavailable' }

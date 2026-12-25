@@ -638,7 +638,7 @@ describe('mobile-bottom-nav', () => {
     // 弹窗关闭后的焦点归还排在后续宏任务里（Windows runner 上更慢），等它真正落回汉堡按钮再断言。
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null && document.activeElement === navToggle)
   })
-  test('mobile New opens the last created role in its default environment, and each notice leads back to the environment draft just displaced (three directories)', async () => {
+  test('mobile New inherits the active role in its default environment, and each notice leads back to the environment draft just displaced (three directories)', async () => {
     setMobileViewport(390, 844, true)
     const review = (id: number): ReturnType<typeof makeConversation> =>
       makeConversation({ id, title: `Review ${id}`, profileId: id === 1 ? 'assistant' : 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
@@ -662,7 +662,9 @@ describe('mobile-bottom-nav', () => {
       await waitForCondition(() => window.location.hash.startsWith(`#/c/${id}`) && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
     }
 
-    // 新建不继承会话的 gpu · /srv/review-1：待命页落在角色默认环境（没有自定义目录输入框），并留下草稿 D。
+    await actClick(newBtn())
+    await waitForCondition(() => window.location.hash === '#/a/assistant')
+    await openConversation(2)
     await actClick(newBtn())
     await waitForCondition(() => onDefault())
     assert.ok(host.querySelector('input[aria-label="New conversation working directory"]') === null)
