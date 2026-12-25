@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, afterEach, describe, test } from 'vitest'
+import { afterAll, describe, test } from 'vitest'
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
@@ -55,7 +55,6 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
   describe('shared worktree runtime', { sequential: true }, () => {
     const getEnv = useSharedSwarmEnv(gitTemplate, 'helmx-swarm-wt-shared-')
-    afterEach(() => getEnv().faux.setResponses([]))
 
     test('swarm-int2: Author(worktree) + Verifier(readonly) handoff, hold blocks workflow disable & cleanup_worktree, two-mode close_group retain & merge, and coordinator-tree deletion purges closed groups', async (t) => {
       const env = getEnv()

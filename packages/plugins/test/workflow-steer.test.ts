@@ -3,20 +3,17 @@
  * 纯逻辑授权链/状态守卫、isAncestorOrSelf、插件端到端与真实内核挂起纠偏。
  */
 import { strict as assert } from 'node:assert'
-import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
+import { describe, it, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
 import type { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary } from '../src/contracts.js'
-import { createWorkflowPlugin } from '../src/workflow.js'
 import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
 import { isAncestorOrSelf } from '../src/workflow/lineage.js'
 import { steerBackgroundSubagent } from '../src/workflow/steer.js'
 import {
-  MemoryDocStore, MemoryKvStore, MemorySessionDocStore,
-  assertRejectsCode, cleanupDir, fauxToolMsg, makeConversationSummary, makeTempDir, waitFor,
+  assertRejectsCode, fauxToolMsg, makeConversationSummary, waitFor,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 
@@ -213,18 +210,9 @@ class SteerFakeBackend extends WorkflowPluginBackendStub {
 }
 
 describe('workflow 插件 steer 动作（端到端）', () => {
-  let dataDir = ''
-  beforeAll(async () => { dataDir = await makeTempDir('wf-steer-e2e-') })
-  afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
-
   async function setup(t: TestContext, spawnBg = true) {
     const backend = new SteerFakeBackend()
-    const host = new PluginHost({
-      buildProvider: createPluginBuildProvider(), dataDir, host: backend,
-      docs: new MemoryDocStore(), sessionDocs: new MemorySessionDocStore(), kv: new MemoryKvStore(),
-    })
-    t.onTestFinished(() => host.dispose())
-    await host.register(createWorkflowPlugin())
+    const host = await workflowPluginFixture(t, 'wf-steer-e2e-', backend).open()
     let runId = ''
     if (spawnBg) {
       const res = (await host.executeTool('subagent', { prompt: '后台慢任务', background: true }, { conversationId: 1, callId: 'call-1' })) as { structuredOutput?: { runId?: string } }

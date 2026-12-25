@@ -4,12 +4,11 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
 import { HELMX_SEARCH_CAPABILITY_ID, HelmxError, type PluginSearchItem, type PluginSearchProvider } from '@helmx/protocol'
-import { PluginHost } from '@helmx/kernel'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, assertRejectsCode, createTempDir } from './helpers/plugin-test-env.js'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
+import { assertRejectsCode, createTempDir } from './helpers/plugin-test-env.js'
 import { makeWorkflowServiceHost, WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 import type { WorkflowPreset } from '../src/contracts.js'
-import { createWorkflowPlugin, WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
+import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import { createWorkflowSearchProvider } from '../src/workflow/search.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 
@@ -37,19 +36,8 @@ class PresetPluginBackend extends WorkflowPluginBackendStub {
   nodeIpc = { isOnline: () => true, listNodes: () => [] }
 }
 
-async function openPluginHost(t: TestContext, prefix: string) {
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir: createTempDir(t, prefix),
-    host: new PresetPluginBackend({ initialConversations: [] }),
-    docs: new MemoryDocStore(),
-    sessionDocs: new MemorySessionDocStore(),
-    kv: new MemoryKvStore(),
-  })
-  await host.register(createWorkflowPlugin())
-  t.onTestFinished(() => host.dispose())
-  return host
-}
+const openPluginHost = (t: TestContext, prefix: string) =>
+  workflowPluginFixture(t, prefix, new PresetPluginBackend({ initialConversations: [] })).open()
 
 test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严格隔离的 lastRun 聚合', async (t) => {
   const dataDir = createTempDir(t, 'helmx-wf-presets-crud-')

@@ -155,45 +155,30 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     return { tmp, pool, agent, openSlot }
   }
 
-  test('fast session/cancel settles within cancelDrainMs, keeps warm slot alive, and supports continuation prompt', async () => {
-    const stateFile = join(await makeTempDir('acp-pool-fast-'), 'state.json')
+  test.each([
+    { mode: 'fast', id: 1, text: 'initial slow task', cancelDrainMs: 1000, survives: true },
+    { mode: 'hang', id: 2, text: 'hung task', cancelDrainMs: 150, survives: false },
+  ])('session/cancel ($mode) leaves slotSurvived=$survives', async ({ mode, id, text, cancelDrainMs, survives }) => {
+    const stateFile = join(await makeTempDir(`acp-pool-${mode}-`), 'state.json')
     cleanups.push(() => cleanupDir(join(stateFile, '..')))
-    const { pool, agent, openSlot } = await makePool({ cancelDrainMs: 1000, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast' } })
-    const slot = await openSlot(1)
-
+    const { pool, agent, openSlot } = await makePool({ cancelDrainMs, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: mode } })
+    const slot = await openSlot(id)
+    const turn = { slot, agent, parentConversationId: id }
     const steerCancel = new AbortController()
-    const run1 = pool.runSessionPrompt({ slot, agent, promptBlocks: [{ type: 'text', text: 'initial slow task' }], parentConversationId: 1, steerCancelSignal: steerCancel.signal })
-    await waitEvent(stateFile, 'session/prompt')
-    steerCancel.abort()
-
-    const res1 = await run1
-    assert.equal(res1.cancelledForSteer, true)
-    assert.equal(res1.slotSurvived, true)
-    assert.ok(res1.text.includes('PRE_STEER_PARTIAL_1'))
-    assert.equal(slot.transport.isClosed, false)
-    assert.equal(slot.status, 'idle')
-
-    const res2 = await pool.runSessionPrompt({ slot, agent, promptBlocks: [{ type: 'text', text: 'steered follow-on instruction' }], parentConversationId: 1 })
-    assert.equal(res2.cancelledForSteer, undefined)
-    assert.ok(res2.text.includes('turn=2') && res2.text.includes('steered follow-on instruction'))
-  })
-
-  test('hung session/cancel exceeds cancelDrainMs -> destroys slot and returns slotSurvived=false', async () => {
-    const stateFile = join(await makeTempDir('acp-pool-hang-'), 'state.json')
-    cleanups.push(() => cleanupDir(join(stateFile, '..')))
-    const { pool, agent, openSlot } = await makePool({ cancelDrainMs: 150, env: { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'hang' } })
-    const slot = await openSlot(2)
-
-    const steerCancel = new AbortController()
-    const run = pool.runSessionPrompt({ slot, agent, promptBlocks: [{ type: 'text', text: 'hung task' }], parentConversationId: 2, steerCancelSignal: steerCancel.signal })
+    const run = pool.runSessionPrompt({ ...turn, promptBlocks: [{ type: 'text', text }], steerCancelSignal: steerCancel.signal })
     await waitEvent(stateFile, 'session/prompt')
     steerCancel.abort()
 
     const res = await run
     assert.equal(res.cancelledForSteer, true)
-    assert.equal(res.slotSurvived, false)
-    assert.equal(slot.transport.isClosed, true)
-    assert.equal(pool.getSlot('conv_2'), undefined)
+    assert.equal(res.slotSurvived, survives)
+    assert.equal(slot.transport.isClosed, !survives)
+    if (!survives) return assert.equal(pool.getSlot(`conv_${id}`), undefined)
+    assert.ok(res.text.includes('PRE_STEER_PARTIAL_1'))
+    assert.equal(slot.status, 'idle')
+    const next = await pool.runSessionPrompt({ ...turn, promptBlocks: [{ type: 'text', text: 'steered follow-on instruction' }] })
+    assert.equal(next.cancelledForSteer, undefined)
+    assert.ok(next.text.includes('turn=2') && next.text.includes('steered follow-on instruction'))
   })
 
   test('a pre-aborted turn never dispatches an ACP prompt', async () => {
@@ -282,7 +267,15 @@ describe('builtin:acp provider in-run steer relay loop', () => {
       reasoning: input.reasoning, syncConversationModel: input.syncConversationModel !== false,
     })
 
-    return { ...h, save, startTurn }
+    async function startSteeredTurn(agentId: string, entryId: number, content: string, env: Record<string, string> = {}) {
+      const stateFile = join(h.tmp, `${agentId}.json`)
+      await save(agentId, { FAKE_ACP_STATE_FILE: stateFile, FAKE_ACP_STEER_GATE_MODE: 'fast', ...env })
+      const steerSim = createSteerQueueSim(entryId)
+      const turn = startTurn({ agentId, messages: [{ role: 'user', content, timestamp: 1000 }], steerSim })
+      await waitEvent(stateFile, 'session/prompt')
+      return { ...turn, stateFile, steerSim }
+    }
+    return { ...h, save, startTurn, startSteeredTurn }
   }
 
   test('mid-turn steer keeps warm slot, anchors live+archived steeredInputs, preserves cumulative tools, and next turn hits incremental_warm', async () => {
@@ -349,64 +342,47 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.equal(prompts2[2]!['promptText'], 'third normal turn')
   })
 
-  test('rapid multi-steer batches into one continuation prompt; withdraw during cancel drain settles cleanly without swallowing', async () => {
-    // 1) Rapid multi-steer batching
-    const h1 = await setupHarness({ cancelDrainMs: 3_000 })
-    const f1 = join(h1.tmp, 'batch.json')
-    const r1 = join(h1.tmp, 'batch-rel.txt')
-    await h1.save('batch', { FAKE_ACP_STATE_FILE: f1, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_CANCEL_RELEASE_FILE: r1 })
-    const s1 = createSteerQueueSim(401)
-    const { stream: st1 } = h1.startTurn({ agentId: 'batch', messages: [{ role: 'user', content: 'initial batch task', timestamp: 1000 }], steerSim: s1 })
-    await waitEvent(f1, 'session/prompt')
-    s1.enqueue('steer one')
-    await waitEvent(f1, 'session/cancel')
-    s1.enqueue('steer two')
-    writeFileSync(r1, 'RELEASE', 'utf8')
+  test.each([
+    { agentId: 'batch', entryId: 401, text: 'initial batch task', steer: 'steer one' },
+    { agentId: 'withdraw', entryId: 501, text: 'task before withdraw', steer: 'actually never mind' },
+  ])('$agentId during cancel drain consumes only outstanding steers', async ({ agentId, entryId, text, steer }) => {
+    const h = await setupHarness({ cancelDrainMs: 3_000 })
+    const release = join(h.tmp, 'cancel-release.txt')
+    const { stream, stateFile, steerSim } = await h.startSteeredTurn(agentId, entryId, text, { FAKE_ACP_CANCEL_RELEASE_FILE: release })
+    const queued = steerSim.enqueue(steer)
+    await waitEvent(stateFile, 'session/cancel')
+    if (agentId === 'batch') steerSim.enqueue('steer two')
+    else assert.equal(steerSim.withdraw(queued.submissionId), true)
+    writeFileSync(release, 'RELEASE', 'utf8')
 
-    assert.equal((await st1.result()).stopReason, 'stop')
-    const evs1 = readAcpTrace(f1)
-    assert.equal(countEvent(evs1, 'session/cancel'), 1)
-    const p1 = evs1.filter((e) => e['event'] === 'session/prompt')
-    assert.equal(p1.length, 2)
-    assert.ok(String(p1[1]!['promptText']).includes('steer one') && String(p1[1]!['promptText']).includes('steer two'))
-    const a1 = h1.getTurns()!.turns[0]!
-    assert.deepEqual(a1.steeredInputs?.map((x) => x.entryId), [401, 402])
-    assert.equal(a1.steeredInputs![0]!.afterContentIndex, a1.steeredInputs![1]!.afterContentIndex)
-
-    // 2) Withdraw during cancel drain
-    const h2 = await setupHarness({ cancelDrainMs: 3_000 })
-    const f2 = join(h2.tmp, 'withdraw.json')
-    const r2 = join(h2.tmp, 'withdraw-rel.txt')
-    await h2.save('withdraw', { FAKE_ACP_STATE_FILE: f2, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_CANCEL_RELEASE_FILE: r2 })
-    const s2 = createSteerQueueSim(501)
-    const { stream: st2 } = h2.startTurn({ agentId: 'withdraw', messages: [{ role: 'user', content: 'task before withdraw', timestamp: 1000 }], steerSim: s2 })
-    await waitEvent(f2, 'session/prompt')
-    const queued = s2.enqueue('actually never mind')
-    await waitEvent(f2, 'session/cancel')
-    assert.equal(s2.withdraw(queued.submissionId), true)
-    writeFileSync(r2, 'RELEASE', 'utf8')
-
-    const msg2 = await st2.result()
-    assert.equal(msg2.stopReason, 'stop')
-    assert.ok(assistantTextOf(msg2).includes('PRE_STEER_PARTIAL_1') && !assistantTextOf(msg2).includes('actually never mind'))
-    assert.equal(s2.consumedAll.length, 0)
-    assert.equal(countEvent(readAcpTrace(f2), 'session/prompt'), 1)
-    assert.equal(h2.getTurns()!.turns[0]!.steeredInputs, undefined)
-    assert.equal(h2.getRuntime()?.processState, 'warm')
+    const result = await stream.result()
+    assert.equal(result.stopReason, 'stop')
+    const events = readAcpTrace(stateFile)
+    assert.equal(countEvent(events, 'session/cancel'), 1)
+    const prompts = events.filter((e) => e['event'] === 'session/prompt')
+    const inputs = h.getTurns()!.turns[0]!.steeredInputs
+    if (agentId === 'batch') {
+      assert.equal(prompts.length, 2)
+      for (const expected of [steer, 'steer two']) assert.ok(String(prompts[1]!['promptText']).includes(expected))
+      assert.deepEqual(inputs?.map((x) => x.entryId), [401, 402])
+      assert.equal(inputs![0]!.afterContentIndex, inputs![1]!.afterContentIndex)
+    } else {
+      assert.ok(assistantTextOf(result).includes('PRE_STEER_PARTIAL_1') && !assistantTextOf(result).includes(steer))
+      assert.equal(steerSim.consumedAll.length, 0)
+      assert.equal(prompts.length, 1)
+      assert.equal(inputs, undefined)
+      assert.equal(h.getRuntime()?.processState, 'warm')
+    }
   })
 
   test('hung session/cancel falls back to fresh slot + 32 KiB handoff; explicit external abort settles aborted', async () => {
     // 1) Hung cancel fallback
     const h1 = await setupHarness({ cancelDrainMs: 180 })
-    const f1 = join(h1.tmp, 'hung.json')
     const replacementGate = join(h1.tmp, 'replacement-open.flag')
-    await h1.save('hung', {
-      FAKE_ACP_STATE_FILE: f1, FAKE_ACP_STEER_GATE_MODE: 'hang', FAKE_ACP_HANG_ONCE_FILE: join(h1.tmp, 'hang.flag'),
+    const { stream: st1, stateFile: f1, steerSim: s1 } = await h1.startSteeredTurn('hung', 601, 'hung original task', {
+      FAKE_ACP_STEER_GATE_MODE: 'hang', FAKE_ACP_HANG_ONCE_FILE: join(h1.tmp, 'hang.flag'),
       FAKE_ACP_USAGE_NEW_USED: '80', FAKE_ACP_USAGE_WINDOW: '100', FAKE_ACP_REPLACEMENT_OPEN_GATE_FILE: replacementGate,
     })
-    const s1 = createSteerQueueSim(601)
-    const { stream: st1 } = h1.startTurn({ agentId: 'hung', messages: [{ role: 'user', content: 'hung original task', timestamp: 1000 }], steerSim: s1 })
-    await waitEvent(f1, 'session/prompt')
     assert.equal(h1.getRuntime()?.contextUsed, 80)
     assert.equal(h1.getRuntime()?.contextSize, 100)
     s1.enqueue('recover on fresh slot')
@@ -433,11 +409,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
 
     // 2) Explicit external abort during steer relay
     const h2 = await setupHarness({ cancelDrainMs: 250 })
-    const f2 = join(h2.tmp, 'abort.json')
-    await h2.save('abort-steer', { FAKE_ACP_STATE_FILE: f2, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_CANCEL_RELEASE_FILE: join(h2.tmp, 'abort-rel.txt') })
-    const s2 = createSteerQueueSim(901)
-    const { stream: st2, controller } = h2.startTurn({ agentId: 'abort-steer', messages: [{ role: 'user', content: 'abort me mid-relay', timestamp: 1000 }], steerSim: s2 })
-    await waitEvent(f2, 'session/prompt')
+    const { stream: st2, stateFile: f2, steerSim: s2, controller } = await h2.startSteeredTurn('abort-steer', 901, 'abort me mid-relay', { FAKE_ACP_CANCEL_RELEASE_FILE: join(h2.tmp, 'abort-rel.txt') })
     s2.enqueue('queued steer before hard abort')
     await waitEvent(f2, 'session/cancel')
     controller.abort()
@@ -469,11 +441,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     // 2) Plan Mode toggled ON mid-turn
     let readOnly = false
     const h2 = await setupHarness({ isReadOnly: () => readOnly })
-    const f2 = join(h2.tmp, 'plan.json')
-    await h2.save('plan-steer', { FAKE_ACP_STATE_FILE: f2, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_MODES: '1' })
-    const s2 = createSteerQueueSim(801)
-    const { stream: st2 } = h2.startTurn({ agentId: 'plan-steer', messages: [{ role: 'user', content: 'start coding', timestamp: 1000 }], steerSim: s2 })
-    await waitEvent(f2, 'session/prompt')
+    const { stream: st2, stateFile: f2, steerSim: s2 } = await h2.startSteeredTurn('plan-steer', 801, 'start coding', { FAKE_ACP_MODES: '1' })
     readOnly = true
     s2.enqueue('switch to read-only review only')
 
@@ -528,50 +496,35 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     }
   })
 
-  test('mid-turn thinkingLevel change applies in warm run AND propagates to fresh fallback slot on hung cancel', async () => {
-    // 1) Warm slot thinkingLevel switch
-    const h1 = await setupHarness()
-    const f1 = join(h1.tmp, 'think-warm.json')
-    await h1.save('think-warm', { FAKE_ACP_STATE_FILE: f1, FAKE_ACP_STEER_GATE_MODE: 'fast' }, 'auto', THINK_MODELS)
-    const s1 = createSteerQueueSim(1201)
-    const { stream: st1 } = h1.startTurn({ agentId: 'think-warm', messages: [{ role: 'user', content: 'initial low thinking', timestamp: 1000 }], steerSim: s1, reasoning: 'low' })
-    await waitEvent(f1, 'session/prompt')
-    h1.setConversation({ model: 'acp/think-warm/fake-model-1', thinkingLevel: 'high' })
-    s1.enqueue('now reason deeply on high')
+  test.each([
+    { id: 'think-warm', mode: 'fast', entryId: 1201, text: 'initial low thinking', steer: 'now reason deeply on high', sessions: 1 },
+    { id: 'think-hung', mode: 'hang', entryId: 1301, text: 'hung low thinking', steer: 'recover on fresh slot with high thinking', sessions: 2 },
+  ])('mid-turn thinkingLevel change applies on $id', async ({ id, mode, entryId, text, steer, sessions }) => {
+    const h = await setupHarness(mode === 'hang' ? { cancelDrainMs: 180 } : {})
+    const file = join(h.tmp, `${id}.json`)
+    const env: Record<string, string> = { FAKE_ACP_STATE_FILE: file, FAKE_ACP_STEER_GATE_MODE: mode }
+    if (mode === 'hang') env['FAKE_ACP_HANG_ONCE_FILE'] = join(h.tmp, 'th-hang.flag')
+    await h.save(id, env, 'auto', THINK_MODELS)
+    const steerSim = createSteerQueueSim(entryId)
+    const { stream } = h.startTurn({ agentId: id, messages: [{ role: 'user', content: text, timestamp: 1000 }], steerSim, reasoning: 'low' })
+    await waitEvent(file, 'session/prompt')
+    h.setConversation({ model: `acp/${id}/fake-model-1`, thinkingLevel: 'high' })
+    steerSim.enqueue(steer)
 
-    const msg1 = await st1.result()
-    assert.equal(msg1.stopReason, 'stop')
-    assert.equal(msg1.providerThinkingLevel, 'high')
-    assert.ok(assistantTextOf(msg1).includes('PRE_STEER_PARTIAL_1') && assistantTextOf(msg1).includes('thinking=high') && assistantTextOf(msg1).includes('now reason deeply on high'))
-    assert.equal(s1.consumedAll.length, 1)
-    const evs1 = readAcpTrace(f1)
-    assert.equal(countEvent(evs1, 'session/new'), 1)
-    assert.deepEqual(evs1.filter((e) => e['event'] === 'session/prompt').map((e) => e['thinking']), ['low', 'high'])
-    assert.deepEqual(
-      evs1.filter((e) => e['event'] === 'session/set_config_option').map((e) => e['params'] as { configId?: string; value?: string }).filter((p) => p?.configId === 'thought_level').map((p) => p?.value),
+    const result = await stream.result()
+    assert.equal(result.stopReason, 'stop')
+    assert.equal(result.providerThinkingLevel, 'high')
+    for (const expected of ['PRE_STEER_PARTIAL_1', 'thinking=high', steer]) assert.ok(assistantTextOf(result).includes(expected))
+    assert.equal(steerSim.consumedAll.length, 1)
+    const events = readAcpTrace(file)
+    assert.equal(countEvent(events, 'session/new'), sessions)
+    assert.deepEqual(events.filter((e) => e['event'] === 'session/prompt').map((e) => e['thinking']), ['low', 'high'])
+    if (mode === 'fast') assert.deepEqual(
+      events.filter((e) => e['event'] === 'session/set_config_option').map((e) => e['params'] as { configId?: string; value?: string }).filter((p) => p?.configId === 'thought_level').map((p) => p?.value),
       ['low', 'high'],
     )
-    assert.equal(h1.getTurns()!.turns[0]!.thinkingLevel, 'high')
-    assert.equal(h1.getTurns()!.turns[0]!.steeredInputs?.length, 1)
-
-    // 2) Hung cancel fallback slot inherits updated thinkingLevel
-    const h2 = await setupHarness({ cancelDrainMs: 180 })
-    const f2 = join(h2.tmp, 'think-hung.json')
-    await h2.save('think-hung', { FAKE_ACP_STATE_FILE: f2, FAKE_ACP_STEER_GATE_MODE: 'hang', FAKE_ACP_HANG_ONCE_FILE: join(h2.tmp, 'th-hang.flag') }, 'auto', THINK_MODELS)
-    const s2 = createSteerQueueSim(1301)
-    const { stream: st2 } = h2.startTurn({ agentId: 'think-hung', messages: [{ role: 'user', content: 'hung low thinking', timestamp: 1000 }], steerSim: s2, reasoning: 'low' })
-    await waitEvent(f2, 'session/prompt')
-    h2.setConversation({ model: 'acp/think-hung/fake-model-1', thinkingLevel: 'high' })
-    s2.enqueue('recover on fresh slot with high thinking')
-
-    const msg2 = await st2.result()
-    assert.equal(msg2.stopReason, 'stop')
-    assert.equal(msg2.providerThinkingLevel, 'high')
-    assert.ok(assistantTextOf(msg2).includes('thinking=high'))
-    const evs2 = readAcpTrace(f2)
-    assert.equal(countEvent(evs2, 'session/new'), 2)
-    assert.deepEqual(evs2.filter((e) => e['event'] === 'session/prompt').map((e) => e['thinking']), ['low', 'high'])
-    assert.equal(h2.getTurns()!.turns[0]!.thinkingLevel, 'high')
+    assert.equal(h.getTurns()!.turns[0]!.thinkingLevel, 'high')
+    assert.equal(h.getTurns()!.turns[0]!.steeredInputs?.length, 1)
   })
 
   test('a changed session_open during steer replaces the live slot and persists the new context for subsequent turns', async () => {
@@ -649,11 +602,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     }
 
     const h2 = await setupHarness({ isReadOnly: () => readOnly, extraPlugins: [dynamicPlugin] })
-    const f2 = join(h2.tmp, 'steer-ctx.json')
-    await h2.save('steer-ctx', { FAKE_ACP_STATE_FILE: f2, FAKE_ACP_STEER_GATE_MODE: 'fast', FAKE_ACP_MODES: '1' })
-    const s2 = createSteerQueueSim(1501)
-    const { stream: st2 } = h2.startTurn({ agentId: 'steer-ctx', messages: [{ role: 'user', content: 'start normal work', timestamp: 1000 }], steerSim: s2 })
-    await waitEvent(f2, 'session/prompt')
+    const { stream: st2, stateFile: f2, steerSim: s2 } = await h2.startSteeredTurn('steer-ctx', 1501, 'start normal work', { FAKE_ACP_MODES: '1' })
     readOnly = true
     dynamicRuleActive = true
     s2.enqueue('review only and coordinate')

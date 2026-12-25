@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict'
 import { test, vi, type TestContext } from 'vitest'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
-import { PluginHost } from '@helmx/kernel'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { createWorkflowPlugin, WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
+import { workflowPluginFixture } from './helpers/workflow-plugin-fixture.js'
+import { WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import type { WorkflowDateRule, WorkflowPreset, WorkflowRunSummary } from '../src/contracts.js'
 import { materializeWorkflowDateRules } from '../src/workflow/date-rules.js'
 import { readJournal } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader } from '../src/workflow/runs/index.js'
 import {
-  MemoryDocStore, MemoryKvStore, MemorySessionDocStore, assertRejectsCode, createTempDir, waitFor,
+  assertRejectsCode, createTempDir, waitFor,
 } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
 const dateField = { type: 'string', format: 'date' }
 const rangeSchema = {
@@ -39,6 +38,14 @@ const today: WorkflowDateRule = { preset: 'today', timezone: 'UTC', start: '/sta
 const firstDay = '2024-12-31'
 const fixedArgs = { start: '2001-01-01', range: { 'to/~': '2001-01-05', note: 'kept' } }
 const effectiveArgs = (start: string, end = start) => ({ start, range: { 'to/~': end }, tag: 'default-tag' })
+
+function dateService(t: TestContext, options: ConstructorParameters<typeof WorkflowService>[0] = {
+  dataDir: createTempDir(t, 'helmx-wf-date-'), host: makeWorkflowServiceHost(),
+}) {
+  const service = new WorkflowService(options)
+  t.onTestFinished(() => service.close())
+  return service
+}
 
 function mockClock(t: TestContext, instant: string) {
   const systemTime = Date.now.bind(Date)
@@ -70,8 +77,7 @@ test.each([
 
 test('materializing a date through a default object preserves its other properties', async (t) => {
   mockClock(t, '2024-12-31T12:00:00Z')
-  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-object-default-'), host: makeWorkflowServiceHost() })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t)
   const schema = { ...rangeSchema, properties: { ...rangeSchema.properties, range: { ...rangeSchema.properties.range,
     default: { 'to/~': '2000-01-01', note: 'default note' },
   } } }
@@ -84,16 +90,14 @@ test('preset saves unexpanded rules, projects them from KV and validates health 
   const dataDir = createTempDir(t, 'helmx-wf-date-preset-')
   const presetsKv = createMemoryKvStore<WorkflowPreset>()
   const host = makeWorkflowServiceHost()
-  const first = new WorkflowService({ dataDir, host, presetsKv })
-  t.onTestFinished(() => first.close())
+  const first = dateService(t, { dataDir, host, presetsKv })
   await first.save({ script })
   const storedArgs = { range: { note: 'kept' } }
   const { preset } = await first.savePreset({ name: '日期规则', workflowName, args: storedArgs, dateRules: [today] })
   assert.deepEqual([preset.health.status, presetsKv.get(preset.id)?.args, presetsKv.get(preset.id)?.dateRules], ['ok', storedArgs, [today]])
   await first.close()
 
-  const service = new WorkflowService({ dataDir, host, presetsKv })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t, { dataDir, host, presetsKv })
   const [listed] = service.listPresets()
   assert.deepEqual([listed?.dateRules, service.getPreset(preset.id).dateRules], [[today], [today]])
 
@@ -120,8 +124,7 @@ test('preset saves unexpanded rules, projects them from KV and validates health 
 
 test('launch replaces a preset rule group or overrides both inherited endpoints atomically', async (t) => {
   mockClock(t, '2024-12-31T12:00:00Z')
-  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-overrides-'), host: makeWorkflowServiceHost() })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t)
   await service.save({ script })
   const extraRule: WorkflowDateRule = { ...today, start: '/extraStart', end: '/extraEnd' }
   await service.savePreset({ id: 'relative', name: '规则', workflowName, dateRules: [today, extraRule] })
@@ -145,8 +148,7 @@ test('switching a preset branch discards inherited dates and rejects explicit in
     // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
     if: { properties: { mode: { const: 'manual' } }, required: ['mode'] }, then: { required: ['start', 'end'] },
     else: { properties: { start: false, end: false } } }
-  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-condition-'), host: makeWorkflowServiceHost() })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t)
   await service.save({ script: workflowScript(schema) })
   const dateRules: WorkflowDateRule[] = [{ ...today, end: '/end' }]
   await service.savePreset({ id: 'calendar', name: 'Calendar', workflowName, dateRules, args: { mode: 'manual' } })
@@ -159,8 +161,7 @@ test('all date rules use the same timestamp recorded for the launch', async (t) 
   let tick = 0
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => Date.UTC(2025, 0, ++tick, 1))
   t.onTestFinished(() => { clock.mockRestore() })
-  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-clock-'), host: makeWorkflowServiceHost() })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t)
   const run = await service.run({ script, dateRules: [today, { ...today, timezone: 'US/Pacific', start: '/extraStart', end: '/extraEnd' }] })
   const utcDate = new Date(run.createdAt).toISOString().slice(0, 10)
   const pacificDate = new Date(run.createdAt - 86_400_000).toISOString().slice(0, 10)
@@ -168,8 +169,7 @@ test('all date rules use the same timestamp recorded for the launch', async (t) 
 })
 
 test('invalid rule definitions fail before execution', async (t) => {
-  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-invalid-'), host: makeWorkflowServiceHost() })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t)
   const invalidRules: Array<[WorkflowDateRule[], RegExp]> = [
     [[{ ...today, timezone: 'Mars/Olympus' }], /IANA time zone/],
     [[{ ...today, timezone: '+01:00' }], /IANA time zone/],
@@ -194,13 +194,8 @@ test('invalid rule definitions fail before execution', async (t) => {
 
 test('date rules pass through preset_save, run, run_graph and target-native execution', async (t) => {
   mockClock(t, '2024-12-31T12:00:00Z')
-  const dataDir = createTempDir(t, 'helmx-wf-date-entrypoints-')
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(), dataDir, host: new WorkflowPluginBackendStub(),
-    docs: new MemoryDocStore(), sessionDocs: new MemorySessionDocStore(), kv: new MemoryKvStore(),
-  })
-  await host.register(createWorkflowPlugin())
-  t.onTestFinished(() => host.dispose())
+  const { dataDir, open } = workflowPluginFixture(t, 'helmx-wf-date-entrypoints-')
+  const host = await open()
   await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script })
   await host.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_save', { id: 'relative', name: '规则', workflowName, dateRules: [today] })
   const { presets } = await host.invokeAction(WORKFLOW_PLUGIN_ID, 'preset_list', {}) as { presets: WorkflowPreset[] }
@@ -210,8 +205,7 @@ test('date rules pass through preset_save, run, run_graph and target-native exec
   const { summary } = await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run_graph', { name: workflowName, dateRules: [today], conversationId: 1, background: false }) as { summary: WorkflowRunSummary }
   assert.deepEqual(summary.result, run.result)
 
-  const service = new WorkflowService({ dataDir, host: makeWorkflowServiceHost({ executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }) }) })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t, { dataDir, host: makeWorkflowServiceHost({ executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }) }) })
   const nodeScript = `export const meta = ${JSON.stringify({ ...meta, runtime: 'node' })}\nexport default async function ({ args }) { return args }`
   const nativeRun = await service.run({ script: nodeScript, cwd: dataDir, dateRules: [today] })
   assert.deepEqual(await service.wait(nativeRun.id), run.args)
@@ -219,8 +213,7 @@ test('date rules pass through preset_save, run, run_graph and target-native exec
 
 test('rerun and resume preserve resolved dates and missing defaults while accepting explicit args replacements', async (t) => {
   const setClock = mockClock(t, '2024-12-31T12:00:00Z')
-  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-replay-'), host: makeWorkflowServiceHost() })
-  t.onTestFinished(() => service.close())
+  const service = dateService(t)
   await service.save({ script })
   const first = await service.run({ name: workflowName, dateRules: [today] })
   const snapshot = await service.wait(first.id)
@@ -249,8 +242,7 @@ test('restart reattaches a suspended run with its recorded calendar dates and ar
   const dataDir = createTempDir(t, 'helmx-wf-date-reattach-')
   const kv = createMemoryKvStore<RunHeader>()
   const options = { dataDir, kv, host: makeWorkflowServiceHost(), autoRecoverOnRestart: true }
-  const service = new WorkflowService(options)
-  t.onTestFinished(() => service.close())
+  const service = dateService(t, options)
   const sleepAndReturn = 'await sleep(60000)\nreturn args'
   await service.save({ script: workflowScript(rangeSchema, sleepAndReturn) })
   const first = await service.run({ name: workflowName, dateRules: [today] })
@@ -262,8 +254,7 @@ test('restart reattaches a suspended run with its recorded calendar dates and ar
   await service.save({ script: workflowScript(schemaWithNewDefault, sleepAndReturn), overwrite: true })
 
   setClock('2025-01-03T12:00:00Z')
-  const restarted = new WorkflowService(options)
-  t.onTestFinished(() => restarted.close())
+  const restarted = dateService(t, options)
   await restarted.init()
   assert.deepEqual(await restarted.wait(first.id), effectiveArgs(firstDay))
   assert.deepEqual(restarted.getRun(first.id).args, effectiveArgs(firstDay))

@@ -55,7 +55,7 @@ export const makeGroup = (over: Partial<CollabGroupRecord> = {}): CollabGroupRec
 })
 
 export const makePost = (seq: number, over: Partial<BoardPost> = {}): BoardPost => ({
-  seq, groupId: 'grp_test_1', from: 'coordinator', to: ['author'], resolvedTargets: ['author'],
+  seq, groupId: 'grp_test_1', from: 'coordinator', to: ['author'], resolvedTargets: over.to?.slice() ?? ['author'],
   wake: true, kind: 'brief', refs: [], body: `Task #${seq}`, createdAt: 1_000 + seq, ...over,
 })
 
@@ -258,18 +258,19 @@ export function makeFakeHealingPair(
     if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()
     return applyMemberUpdate(...args)
   }
+  const shared = { ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true }
+  const store = { getGroup: (id: string) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember }
   const dispatcher = createWakeDispatcher({
-    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
+    ...shared, ...store,
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
     ...(opts.onWakeupRecoveryFailed ? { onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed } : {}),
   })
   const healing = createMemberHealing({
-    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
+    ...shared,
     store: {
-      getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
+      ...store,
       appendPost: async (_id, draft) => {
         const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
         posts.push(p)
@@ -286,6 +287,7 @@ export function makeFakeHealingPair(
 export function makeMockCollabRuntime(
   dataDir: string,
   opts: {
+    settlingWorkers?: Map<string, number>
     isActive?: () => boolean; locks?: Map<string, Promise<unknown>>; host?: Record<string, unknown>
     reportError?: (title: string, detail: unknown) => void; readConv?: (id: number) => unknown; onBoardViewSet?: (cid: number, val: unknown) => void
   } = {},
@@ -297,7 +299,7 @@ export function makeMockCollabRuntime(
   const fakeCoordinator = {
     isActive: opts.isActive ?? (() => true), isShutdown: () => false, getConfig: () => resolveSwarmConfig({}), writeIndex: () => {},
     getDocs: () => ({ boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} }, boardState: boardViewDoc }),
-    settlingWorkers: new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
+    settlingWorkers: opts.settlingWorkers ?? new Map<string, number>(), reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
   } as never
