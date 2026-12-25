@@ -13,7 +13,7 @@ import { actClick, actKey, actType, buttonByText, flushMacrotask, waitForConditi
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeAsk } from './helpers/fixtures.js'
-import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { batchScenarioStore, cardById, conv, disposeOverviewTestEnv, dropdownMenuItems, installConversationMutationStub, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withArchiveOverview, withOverview } from './helpers/overview-harness.js'
 
 afterEach(disposeOverviewTestEnv)
 
@@ -174,7 +174,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
 
   // 归档 Tab 条件出现 + 统一菜单右屏打开
   const archTabStore = overviewStore({ conversations: [conv({ id: 1, title: '进行中任务', profileId: 'coder', status: 'working', createdAt: 9000 })], primaryTarget: { kind: 'overview' } })
-  await withOverview(archTabStore, async ({ container }) => {
+  await withArchiveOverview(archTabStore, async ({ container }) => {
     assert.ok(!container.textContent?.includes('Archived') && container.querySelector('.overview-card-peek-btn') === null && container.querySelectorAll('.overview-card-actions button').length === 1)
     await openDropdownTrigger(container.querySelector<HTMLButtonElement>(menuSel)!)
     await clickMenuItem([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Open in right panel'))!)

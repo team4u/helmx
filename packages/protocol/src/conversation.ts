@@ -32,7 +32,7 @@ export type ConversationSubmissionStatus = 'queued' | 'placed' | 'done' | 'unans
 export const MODEL_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ModelThinkingLevel = (typeof MODEL_THINKING_LEVELS)[number]
 
-export const CONVERSATION_LIST_SORTS = ['id', 'updatedAt'] as const
+export const CONVERSATION_LIST_SORTS = ['id', 'updatedAt', 'createdAt'] as const
 export type ConversationListSort = (typeof CONVERSATION_LIST_SORTS)[number]
 
 export interface ConversationContextUsage {
@@ -134,6 +134,7 @@ export interface ConversationListFilter {
 }
 
 export interface ConversationListQuery extends ConversationListFilter {
+  conversationIds?: number[]
   cursor?: string
 }
 

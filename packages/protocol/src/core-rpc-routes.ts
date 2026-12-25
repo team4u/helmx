@@ -134,7 +134,7 @@ export const CORE_HTTP_ROUTES = {
     queryParams: ['q', 'conversationId', 'conversationIds', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'] as const,
   }),
   'conversations.list': get('/api/conversations', {
-    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'sort', 'limit', 'cursor'] as const,
+    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'conversationIds', 'sort', 'limit', 'cursor'] as const,
   }),
   'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view'] as const }),
   'conversations.entry': get('/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } as const }),

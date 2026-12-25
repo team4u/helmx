@@ -198,7 +198,11 @@ export const REQUEST_SCHEMAS = Object.freeze({
     q: TB.opt(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source, description: 'Optional case-insensitive whitespace-tokenized AND filter matching title, cwd, profileId, or tags' })),
     nodeId: TB.opt(Type.String({ pattern: NODE_ID_PATTERN, description: 'Optional compute node ID filter (exact match; unset conversation nodeId defaults to local)' })),
     cwd: TB.opt(Type.String({ pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source, description: 'Optional workspace directory filter (exact match or directory prefix)' })),
-    sort: TB.opt(Type.Enum(CONVERSATION_LIST_SORTS, { description: 'Order by updatedAt (default) or id, descending' })),
+    conversationIds: TB.opt(TB.arr(TB.safePosInt, {
+      maxItems: MAX_CONVERSATION_LIST_LIMIT,
+      description: `Restrict to a JSON array of up to ${MAX_CONVERSATION_LIST_LIMIT} positive conversation IDs. Duplicates count once. [] matches nothing.`,
+    })),
+    sort: TB.opt(Type.Enum(CONVERSATION_LIST_SORTS, { description: 'Order by updatedAt (default), createdAt or id, descending' })),
     limit: TB.opt(Type.Integer({ minimum: 1, maximum: MAX_CONVERSATION_LIST_LIMIT, description: 'Maximum rows per page (default 50)' })),
     cursor: TB.opt(Type.String({ minLength: 1, maxLength: 256, description: 'nextCursor from the previous page with the same sort and filters' })),
   }),

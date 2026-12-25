@@ -16,6 +16,7 @@ import { EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeCompose
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
 import { conversationScopeKey } from './conversation-groups.js'
 import { ConversationScopeStatus } from './ConversationScopeStatus.js'
+import { useArchivedOverview } from './use-archived-overview.js'
 import { useConversationGrouping } from './use-conversation-grouping.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -36,7 +37,7 @@ import { ConversationRowMenuHost } from '../ui/ConversationRowMenuPlugins.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
-  buildArchivedOverviewCards, buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewActiveFilters, buildOverviewCards,
+  buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewActiveFilters, buildOverviewCards,
   clearErrorBatchNotice, conversationGroupOptions, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
   hasConversationRowActions, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
   markReadBatchNotice, overviewBucketCounts, overviewFilterAvailability, overviewFilterParamsRepair, overviewNodeOptions,
@@ -57,7 +58,7 @@ const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, Statu
 }
 
 interface OverviewSection extends VirtualGridSection<OverviewCard> {
-  group?: OverviewCardGroup
+  group?: OverviewCardGroup & { count: number }
 }
 
 const cardKey = (card: OverviewCard) => card.root.id
@@ -429,9 +430,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }, [overviewParams, isSplit, setScreenParams, scopeIssue?.status])
 
   const allCards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }), [conversations, background, profiles, plugins, viewedConversationIds, t])
-  const allArchivedCards = useMemo(() => buildArchivedOverviewCards({ conversations, background, profiles, plugins }), [conversations, background, profiles, plugins])
   const cards = useMemo(() => filterCards(allCards), [allCards, filterCards])
-  const archivedCards = useMemo(() => filterCards(allArchivedCards), [allArchivedCards, filterCards])
   const pendingAsksByConv = useMemo(() => {
     const map = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
@@ -444,20 +443,34 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }, [pendingAsks])
 
   const isArchivedView = bucketFilter === 'archived'
-  const activePoolCards = isArchivedView ? archivedCards : cards
   const filters = useMemo(() => ({
     profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft, directories,
   }), [profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft, directories])
+  const searchPending = searchDraft.trim() !== routeQueryFilter.trim()
+  const archivePage = useArchivedOverview({
+    conversations, background, profiles, plugins, filters, scope, independent, enabled: isArchivedView && !scopeIssue && !searchPending,
+  })
   const visibleCards = useMemo(
-    () => filterOverviewCards(activePoolCards, { ...filters, bucket: isArchivedView ? 'all' : bucketFilter, source: isArchivedView ? 'all' : filters.source }),
-    [activePoolCards, isArchivedView, bucketFilter, filters],
+    () => isArchivedView ? archivePage.cards : filterOverviewCards(cards, { ...filters, bucket: bucketFilter }),
+    [cards, archivePage.cards, isArchivedView, bucketFilter, filters],
   )
   const splitAuto = !isArchivedView && sourceFilter === 'all'
   const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
   const humanVisibleCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => !c.automated) : visibleCards), [visibleCards, splitAuto])
 
   const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
-  const cardGroups = useMemo(() => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory) : []), [showSectionHeaders, humanVisibleCards, groupBy, t, groupingDirectory])
+  const archiveGroups = useMemo(() => isArchivedView && showSectionHeaders
+    ? groupOverviewCards(archivePage.matching, groupBy, t, groupingDirectory) : [],
+  [isArchivedView, showSectionHeaders, archivePage.matching, groupBy, t, groupingDirectory])
+  const cardGroups = useMemo(() => {
+    if (!showSectionHeaders) return []
+    if (!isArchivedView) return groupOverviewCards(humanVisibleCards, groupBy, t, groupingDirectory).map(g => ({ ...g, count: g.cards.length }))
+    const loaded = new Map(humanVisibleCards.map(card => [card.root.id, card]))
+    return archiveGroups.map(group => ({
+      ...group, count: group.cards.length,
+      cards: group.cards.map(({ root }) => loaded.get(root.id)).filter(card => card !== undefined),
+    }))
+  }, [showSectionHeaders, isArchivedView, humanVisibleCards, groupBy, t, groupingDirectory, archiveGroups])
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', tier: 'local' })
 
   // Selection and menus use every expanded card, independently of the mounted window.
@@ -474,15 +487,16 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const renderedCards = useMemo(() => sections.flatMap(section => section.collapsed ? [] : section.items), [sections])
   const dirty = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
 
-  const dataReady = conversations.length > 0 || (assetsLoaded && sseConnected)
-  const allKnownCards = useMemo(() => [...cards, ...archivedCards], [cards, archivedCards])
+  const dataReady = (conversations.length > 0 || (assetsLoaded && sseConnected)) &&
+    !(isArchivedView && (searchPending || (archivePage.loading && !visibleCards.length)))
+  const allKnownCards = useMemo(() => [...cards, ...archivePage.roots], [cards, archivePage.roots])
   const profileOptions = useMemo(() => overviewProfileOptions(allKnownCards), [allKnownCards])
   const nodeOptions = useMemo(() => overviewNodeOptions(allKnownCards), [allKnownCards])
   const projectOptions = useMemo(() => overviewProjectOptions(allKnownCards), [allKnownCards])
   const projectLabelByKey = useMemo(() => new Map(projectOptions.map((o) => [o.id, o.label] as const)), [projectOptions])
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
-  const sourcePoolTotal = isArchivedView ? archivedCards.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
+  const sourcePoolTotal = isArchivedView ? archivePage.roots.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
   const activeFilters = useMemo(
     () => buildOverviewActiveFilters({ scope, independent, project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
     [scope, independent, projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
@@ -503,13 +517,18 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const bucketCounts = useMemo(() => overviewBucketCounts(cards, filters, archivedCards), [cards, filters, archivedCards])
+  const bucketCounts = useMemo(() => ({ ...overviewBucketCounts(cards, filters), archived: archivePage.matching.length }), [cards, filters, archivePage.matching])
   const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
-  const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])
-  const batch = useBulkArchive({ renderedRoots, archiveSourceRoots, targetArchived: !isArchivedView, pushNotice, t })
+  // Select all covers every matching root across pages, excluding collapsed sections just as in the active view.
+  const batchRoots = useMemo(() => {
+    if (!isArchivedView) return renderedRoots
+    const rows = showSectionHeaders ? archiveGroups.flatMap(g => activeCollapsedKeys.has(g.key) ? [] : g.cards) : archivePage.matching
+    return rows.map(row => row.root)
+  }, [isArchivedView, renderedRoots, showSectionHeaders, archiveGroups, activeCollapsedKeys, archivePage.matching])
+  const batch = useBulkArchive({ renderedRoots: batchRoots, targetArchived: !isArchivedView, pushNotice, t })
   useEffect(() => { if (scopeIssue && batch.batchMode) batch.exitBatchMode() }, [scopeIssue, batch.batchMode, batch.exitBatchMode])
-  const selectedUnreadRoots = useMemo(() => renderedRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread), [renderedRoots, batch.selectedIds])
+  const selectedUnreadRoots = useMemo(() => batchRoots.filter((r) => batch.selectedIds.has(r.id) && r.unread), [batchRoots, batch.selectedIds])
 
   const toggleCardExpanded = useCallback((id: number) => setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])), [setExpandedCardIdList])
   const openConversation = useCallback((id: number) => openTarget({ kind: 'conversation', conversationId: id }, isSplit ? { split: true } : undefined), [openTarget, isSplit])
@@ -548,7 +567,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
 
   const statsSubtitle = isArchivedView
-    ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: visibleCards.length, total: archivedCards.length }) : t('shell.overview.statsArchived', { count: visibleCards.length })
+    ? anySubFilterActive ? t('shell.overview.statsArchivedFiltered', { count: bucketCounts.archived, total: sourcePoolTotal }) : t('shell.overview.statsArchived', { count: bucketCounts.archived })
     : anyFilterActive ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal }) : t('shell.overview.stats', { count: visibleCards.length })
 
   const cardCtx = useMemo<OverviewCardCtx>(() => ({
@@ -632,7 +651,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         }
         title={group?.label ?? t('shell.overview.automationPartition')}
         titleClassName={group?.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-        count={section.items.length}
+        count={group?.count ?? section.items.length}
         titleExtra={automation ? (
           <>
             {showSectionHeaders && markAllReadButton && !cardGroups.some(g => g.bucket === 'unread_done') && markAllReadButton}
@@ -801,7 +820,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               { value: 'needs_attention', label: t('status.needsAttention'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
               { value: 'unread_done', label: t('shell.overview.filterUnread'), badge: <TabCount>{bucketCounts.unread_done}</TabCount> },
               { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
-              ...(archivedCards.length > 0 || isArchivedView ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }] : []),
+              ...(archivePage.roots.length > 0 || isArchivedView ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }] : []),
             ]}
           />
           {activeFilters.length > 0 && (
@@ -854,13 +873,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           <div className="overview-empty overview-loading"><LoadingState label={t('shell.overview.loading')} iconSize={13} /></div>
         </TriageCardGrid>
-      ) : visibleCards.length === 0 ? (
+      ) : isArchivedView && archivePage.hasMore && !visibleCards.length ? null : visibleCards.length === 0 ? (
         <TriageCardGrid className="overview-grid" keyboardNav={false}>
           {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
             <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
           ) : (
             <div className="overview-empty">
-              <span>{t(isArchivedView && archivedCards.length === 0 ? 'shell.overview.emptyArchived' : 'shell.overview.emptyFiltered')}</span>
+              <span>{t(isArchivedView && archivePage.roots.length === 0 ? 'shell.overview.emptyArchived' : 'shell.overview.emptyFiltered')}</span>
               <Button variant="secondary" size="sm" icon="rotate-ccw" className="overview-clear-filters" onClick={clearAllFilters}>{t('shell.overview.clearFilters')}</Button>
             </div>
           )}
@@ -884,6 +903,14 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             renderRow={renderRow}
           />
         </>
+      )}
+      {isArchivedView && archivePage.hasMore && dataReady && (
+        <div className="overview-empty">
+          {archivePage.error && <span role="alert">{archivePage.error}</span>}
+          <Button size="sm" pending={archivePage.loading} onClick={archivePage.load}>
+            {archivePage.error ? t('common.retry') : t('shell.overview.loadMoreArchived', { count: visibleCards.length, total: bucketCounts.archived })}
+          </Button>
+        </div>
       )}
     </Screen>
     </ConversationRowMenuHost>

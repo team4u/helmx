@@ -82,7 +82,7 @@
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx events watch` | 订阅全局 SSE 事件流（`/api/events`，快照与增量事件，`--json` 按帧输出 NDJSON） |
-| `helmx conversations list` | 默认列出所有层级与归属的会话，每页 50 条，按更新时间降序排列。`--level <top\|all>`、`--owned-by <human\|helmx\|all>` 与 `--parent <id>` 独立取交集。支持 `--profile <id>`、`--status <working\|idle\|done\|blocked\|error>`、`--tag <tag>`、`--q <keywords>`、`--node <nodeId>`、`--cwd <dir>`、`--sort <updatedAt\|id>`、`--limit <1-500>`。用上一页的 `nextCursor` 作为 `--cursor` 继续读取 |
+| `helmx conversations list` | 默认列出所有层级与归属的会话，每页 50 条，按更新时间降序排列。`--level <top\|all>`、`--owned-by <human\|helmx\|all>` 与 `--parent <id>` 独立取交集。支持 `--profile <id>`、`--status <working\|idle\|done\|blocked\|error>`、`--tag <tag>`、`--q <keywords>`、`--node <nodeId>`、`--cwd <dir>`、`--conversation-ids '[1,2]'`（最多 500 个正整数，去重后与其他条件取交集，空数组无结果）、`--sort <updatedAt\|createdAt\|id>`（降序，同值按 ID 降序）、`--limit <1-500>`。用上一页的 `nextCursor` 作为 `--cursor` 继续读取 |
 | `helmx conversations get [id]` | `--current`、`--view <summary\|compact\|full>`。`summary` 只返回会话摘要。`compact` 为默认视图，每页默认 30 条并省略思考内容和供应商元数据。`full` 返回时间线展示数据。时间线支持 `--limit <1-500>` 或 `--turns <1-50>`，用 `--around-entry-id <entryId>` 读取条目附近的历史，将返回的 `nextCursor` 或 `newerCursor` 作为 `--cursor` 可继续读更早或更新的条目 |
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |
 | `helmx conversations grep [id...]` | `--current`、`--pattern <text>`、`--roles <json>`、`--tool-name <name>`、`--tool-phase <call\|result>`、`--tool-call-id <id>`、`--is-error`、`--after-reset-only`、`--limit <1-100>`、`--cursor <str>`。`--current` 默认只查最近一次 `/clear` 之后的记录，传 `--after-reset-only=false` 可查更早记录。显式传入会话 ID 时默认搜索全部可见历史。在最多 20 个会话中查找脱敏的可见条目。文本按字面匹配，支持单独筛选工具调用或结果 |
