@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import {
   PluginQueryState, PluginSlot, usePluginQuery,
   DirectoryInput, DirectoryPickerModal, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
-  useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDocState, usePlugins, type UseScreenDialogResult,
+  useHostNodes, useHostProfiles, usePluginAction, usePluginClientHost, usePluginContext, usePluginDoc, usePluginDocState, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, ConfirmDialog, EmptyState, Field, HelmxIcon, IconButton, Input, List, ListRow,
@@ -11,7 +11,8 @@ import {
 import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 import { nameKey, suggestResourceNames } from '../resource-names.js'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesSourcesDoc, NotesVaultsResult } from '../../notes/contracts.js'
-import { nodeIssue, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { nodeIssue, projectTarget, useProjectLink, useProjectStandby, useText, type Workspace } from './project-model.ts'
+import { ProjectArtifacts } from './artifacts.tsx'
 import { SaveButtons } from './shared.tsx'
 
 type FileResource = Extract<ProjectResource, { kind: 'file' }>
@@ -156,32 +157,45 @@ function FileReader({ projectId, file, close }: { projectId: string; file: FileR
   </ModalDialog>
 }
 
-function DirectoryRow({ resource, project, edit }: { resource: Workspace; project: Project; edit: React.ReactNode }) {
+interface RowOptions { edit?: React.ReactNode; onNavigate?: () => void }
+
+function DirectoryRow({ resource, project, edit, quick, onNavigate }: RowOptions & { resource: Workspace; project: Project; quick: boolean }) {
   const t = useText()
+  const ctx = usePluginContext()
   const standby = useProjectStandby(project, resource)
   const [browsing, setBrowsing] = useState(false)
   const here = t('New conversation here', '在此新建会话')
+  const create = t(`New conversation in ${resource.name}`, `在「${resource.name}」新建会话`)
+  const start = () => {
+    if (!onNavigate) return standby.open()
+    // The mobile sheet must stay open if the host rejects the standby target.
+    try {
+      ctx.openAgentStandby(project.defaultProfileId, {
+        nodeId: resource.nodeId, cwd: resource.cwd, draftScope: { pluginId: ctx.pluginId, id: project.id },
+      })
+      onNavigate()
+    } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
+  }
   return <>
-    <ListRow leading={<HelmxIcon name="folder" size={15} />}
+    <ListRow leading={<HelmxIcon name={quick ? 'plus' : 'folder'} size={15} />}
       title={<>{resource.name} {project.defaultWorkspaceId === resource.id && <Badge tone="accent">{t('Default', '默认')}</Badge>}</>}
       meta={standby.issue ? <Badge tone="warn">{standby.issue}</Badge> : resource.nodeId} description={<span className="mono">{resource.cwd}</span>}
-      disabled={!!standby.issue} onSelect={() => setBrowsing(true)} aria-label={t(`Browse ${resource.name}`, `浏览「${resource.name}」`)}
-      trailing={<IconButton size="xs" label={t(`New conversation in ${resource.name}`, `在「${resource.name}」新建会话`)} icon="plus"
-        disabled={!!standby.issue} onClick={() => standby.open()} />} actions={edit} />
+      disabled={!!standby.issue} onSelect={quick ? start : () => setBrowsing(true)} aria-label={quick ? create : t(`Browse ${resource.name}`, `浏览「${resource.name}」`)}
+      trailing={!quick && <IconButton size="xs" label={create} icon="plus" disabled={!!standby.issue} onClick={start} />} actions={edit} />
     {browsing && !standby.issue && <DirectoryPickerModal open nodeId={resource.nodeId} initialPath={resource.cwd}
       copy={{ title: `${resource.name} · ${resource.nodeId}`, confirm: here, pickRow: t('New conversation', '新建会话') }}
       onClose={() => setBrowsing(false)} onSelect={cwd => { setBrowsing(false); standby.open(cwd) }} />}
   </>
 }
 
-function ScopeRow({ resource, active, edit }: { resource: ScopeResource; active: boolean; edit: React.ReactNode }) {
+function ScopeRow({ resource, active, edit, onNavigate }: RowOptions & { resource: ScopeResource; active: boolean }) {
   const t = useText()
   if (!active) return <ListRow title={resource.name} disabled description={scopeLabel(resource)} actions={edit}
     meta={<Badge tone="warn">{t('Notes is unavailable.', '笔记插件不可用。')}</Badge>} />
-  return <ActiveScopeRow resource={resource} edit={edit} />
+  return <ActiveScopeRow resource={resource} edit={edit} onNavigate={onNavigate} />
 }
 
-function ActiveScopeRow({ resource, edit }: { resource: ScopeResource; edit: React.ReactNode }) {
+function ActiveScopeRow({ resource, edit, onNavigate }: RowOptions & { resource: ScopeResource }) {
   const t = useText()
   const { notify } = usePluginContext()
   const openLink = useProjectLink()
@@ -205,6 +219,7 @@ function ActiveScopeRow({ resource, edit }: { resource: ScopeResource; edit: Rea
     }
     const target = `screen:${notesId}/library?vault=${encodeURIComponent(vault)}`
     openLink(folder ? `${target}&folder=${encodeURIComponent(folder)}` : target)
+    onNavigate?.()
   } })
   return <ListRow leading={<HelmxIcon name={folder ? 'folder' : 'book-open'} size={15} />} title={resource.name}
     description={<span className="mono">{nodeId} · {scopeLabel(resource)}</span>} actions={edit}
@@ -212,48 +227,89 @@ function ActiveScopeRow({ resource, edit }: { resource: ScopeResource; edit: Rea
     disabled={!!issue || open.pending} onSelect={() => void open.run('vaults', {}, { pluginId: notesId })} />
 }
 
-export function ProjectResources({ project, directory, dialog, refresh }: {
-  project: Project; directory?: ProjectDirectory; dialog: UseScreenDialogResult; refresh: () => void
+function ResourceRows({ project, directory, plugins, quick = false, preview, editResource, onNavigate }: {
+  project: Project; directory?: ProjectDirectory; plugins: ReturnType<typeof usePlugins>['plugins']; quick?: boolean; preview: (file: FileResource) => void
+  editResource?: (item: ProjectResource) => void; onNavigate?: () => void
 }) {
   const t = useText()
   const ctx = usePluginContext()
   const nodes = useHostNodes()
   const conversations = useConversations()
+  const openLink = useProjectLink()
+  const projectId = project.id
+  const openFile = async (file: FileResource) => {
+    // Relative files cannot be resolved from another conversation's working directory.
+    const absolute = /^(\/|[a-z]:[\\/]|\\\\)/i.test(file.path)
+    const member = absolute && conversations.find(c => (directory ? directory.byConversation[c.id] === projectId : c.id === project.mainConversationId)
+      && (c.nodeId ?? 'local') === file.nodeId)
+    if (!member || !ctx.openWorkspaceFile) { preview(file); return }
+    try {
+      if (await ctx.openWorkspaceFile({ conversationId: member.id, path: file.path, ...(onNavigate && { mode: 'modal' }) })) onNavigate?.()
+    } catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
+  }
+  const labels = { workspace: t('Working directories', '工作目录'), file: t('Files', '文件'), reference: t('Notes and references', '笔记与引用'),
+    allReferences: t('Reference materials', '参考资料') }
+  const groups = quick ? ['workspace', 'allReferences'] as const : ['workspace', 'file', 'reference'] as const
+  return <>
+    {!project.resources.length && <EmptyState compact icon="folder" title={t('No resources yet', '还没有资料')} hint={t('Keep working directories, files and notes here.', '在这里集中管理工作目录、文件和笔记。')} />}
+    {groups.map(kind => {
+      const resources = project.resources.filter(r => kind === 'allReferences' ? r.kind !== 'workspace' : editorKind(r) === kind)
+      if (!resources.length) return null
+      return <ScreenSection key={kind} title={labels[kind]} count={resources.length} rule>
+        <List label={labels[kind]} density={quick ? 'compact' : 'default'}>{resources.map(r => {
+          const edit = editResource && <IconButton size="xs" icon="edit" label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => editResource(r)} />
+          if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={plugins.some(p => p.id === notesId && p.enabled)} edit={edit} onNavigate={onNavigate} />
+          if (r.kind === 'workspace') return <DirectoryRow key={r.id} project={project} resource={r} edit={edit} quick={quick} onNavigate={onNavigate} />
+          const issue = r.kind === 'file' ? nodeIssue(nodes, r.nodeId, t)
+            : !r.reference.target || !plugins.some(p => p.id === r.reference.provider && p.enabled) ? t('Reference unavailable', '引用不可用') : undefined
+          return <ListRow key={r.id} leading={<HelmxIcon name={r.kind === 'file' ? 'file' : 'file-text'} size={15} />} title={r.name}
+            meta={issue ? <Badge tone="warn">{issue}</Badge> : r.kind === 'file' ? r.nodeId : undefined}
+            description={<span className="mono">{r.kind === 'file' ? r.path : r.reference.hint ?? r.reference.id}</span>}
+            disabled={!!issue} onSelect={() => {
+              if (r.kind === 'file') return void openFile(r)
+              openLink(r.reference.target!)
+              onNavigate?.()
+            }} actions={edit} />
+        })}</List>
+      </ScreenSection>
+    })}
+  </>
+}
+
+export function ProjectQuickResources({ project, onNavigate }: { project: Project; onNavigate?: () => void }) {
+  const t = useText()
+  const directory = usePluginDoc<ProjectDirectory>('directory')
+  const openLink = useProjectLink()
+  const { plugins } = usePlugins()
+  const { slots } = usePluginClientHost()
+  const manage = (file?: FileResource) => {
+    const target = `${projectTarget(project.id)}&tab=resources`
+    openLink(file ? `${target}&dialog=file-${encodeURIComponent(file.id)}` : target)
+    onNavigate?.()
+  }
+  return <Stack gap="sm">
+    <ResourceRows plugins={plugins} quick project={project} directory={directory} preview={manage} onNavigate={onNavigate} />
+    <ProjectArtifacts compact projectId={project.id} onNavigate={onNavigate} />
+    <Stack direction="horizontal" wrap gap="sm">
+      {!!slots.collectItems('builtin:projects/memory', undefined).length &&
+        <Button size="sm" icon="book-open" onClick={() => manage()}>{t('Project memory', '项目记忆')}</Button>}
+      <Button size="sm" icon="settings" onClick={() => manage()}>{t('Manage resources', '集中管理资料')}</Button>
+    </Stack>
+  </Stack>
+}
+
+export function ProjectResources({ project, directory, dialog, refresh }: {
+  project: Project; directory?: ProjectDirectory; dialog: UseScreenDialogResult; refresh: () => void
+}) {
   const { plugins } = usePlugins()
   const notesEnabled = plugins.some(p => p.id === notesId && p.enabled)
   const projectId = project.id
   const canEdit = project.archivedAt === undefined
   const editing = project.resources.find(r => dialog.itemId === `edit-${r.id}`)
   const preview = project.resources.find(r => dialog.itemId === `file-${r.id}`)
-  const openFile = async (file: FileResource) => {
-    // Relative files cannot be resolved from another conversation's working directory.
-    const absolute = /^(\/|[a-z]:[\\/]|\\\\)/i.test(file.path)
-    const member = absolute && conversations.find(c => (c.id === project.mainConversationId || directory?.byConversation[c.id] === projectId)
-      && (c.nodeId ?? 'local') === file.nodeId)
-    if (!member || !ctx.openWorkspaceFile) { dialog.openItem(`file-${file.id}`); return }
-    try { await ctx.openWorkspaceFile({ conversationId: member.id, path: file.path }) }
-    catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
-  }
-  const labels = { workspace: t('Working directories', '工作目录'), file: t('Files', '文件'), reference: t('Notes and references', '笔记与引用') }
   return <Stack gap="md">
-    {!project.resources.length && <EmptyState compact icon="folder" title={t('No resources yet', '还没有资料')} hint={t('Keep working directories, files and notes here.', '在这里集中管理工作目录、文件和笔记。')} />}
-    {(['workspace', 'file', 'reference'] as const).map(kind => {
-      const resources = project.resources.filter(r => editorKind(r) === kind)
-      if (!resources.length) return null
-      return <ScreenSection key={kind} title={labels[kind]} count={resources.length} rule>
-        <List label={labels[kind]}>{resources.map(r => {
-          const edit = canEdit && <IconButton size="xs" icon="edit" label={t(`Edit ${r.name}`, `编辑「${r.name}」`)} onClick={() => dialog.openItem(`edit-${r.id}`)} />
-          if (r.kind === 'noteScope') return <ScopeRow key={r.id} resource={r} active={notesEnabled} edit={edit} />
-          if (r.kind === 'workspace') return <DirectoryRow key={r.id} project={project} resource={r} edit={edit} />
-          const issue = r.kind === 'file' ? nodeIssue(nodes, r.nodeId, t)
-            : !r.reference.target || !plugins.some(p => p.id === r.reference.provider && p.enabled) ? t('Reference unavailable', '引用不可用') : undefined
-          return <ListRow key={r.id} leading={<HelmxIcon name={r.kind === 'file' ? 'file' : 'file-text'} size={15} />} title={r.name}
-            meta={issue ? <Badge tone="warn">{issue}</Badge> : r.kind === 'file' ? r.nodeId : undefined}
-            description={<span className="mono">{r.kind === 'file' ? r.path : r.reference.hint ?? r.reference.id}</span>}
-            disabled={!!issue} onSelect={() => r.kind === 'file' ? void openFile(r) : ctx.openScreen(r.reference.target!)} actions={edit} />
-        })}</List>
-      </ScreenSection>
-    })}
+    <ResourceRows plugins={plugins} project={project} directory={directory} preview={file => dialog.openItem(`file-${file.id}`)}
+      editResource={canEdit ? r => dialog.openItem(`edit-${r.id}`) : undefined} />
     {canEdit && (dialog.itemId === 'add-resource' || editing) && <ResourceEditor key={dialog.itemId} project={project} item={editing}
       notesEnabled={notesEnabled} close={() => dialog.close()} saved={() => { dialog.close(); refresh() }} />}
     {preview?.kind === 'file' && <FileReader key={preview.id} projectId={projectId} file={preview} close={() => dialog.close()} />}
