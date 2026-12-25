@@ -5,7 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -38,14 +38,10 @@ export function initGitRepo(
   files: Record<string, string> = { 'README.md': '# repo\n' },
 ): string {
   mkdirSync(dir, { recursive: true })
-  runGit(dir, ['init', '-q', '-b', 'main'])
-  // `git commit` 派生分离的 `git maintenance run --auto`，它即使无事可做也会在 `.git/objects/` 下创建并释放
-  // `maintenance.lock`；该锁文件与 `cloneTo` 的 `cpSync` 目录遍历竞争导致 ENOENT（CI 高并发下偶发）。
-  // 关闭后不再派生后台进程；本配置写入 `.git/config`，模板 `setup` 回调中的后续 commit 与 `cloneTo`
-  // 副本一并覆盖。
-  runGit(dir, ['config', 'maintenance.auto', 'false'])
-  runGit(dir, ['config', 'user.email', 'test@helmx.local'])
-  runGit(dir, ['config', 'user.name', 'helmx-test'])
+  runGit(dir, ['init', '--template=', '-q', '-b', 'main'])
+  // Persist these together in the freshly initialized repo. Background maintenance can race
+  // template copies by creating and removing .git/objects/maintenance.lock during traversal.
+  appendFileSync(join(dir, '.git', 'config'), '\n[maintenance]\n\tauto = false\n[user]\n\temail = test@helmx.local\n\tname = helmx-test\n')
   const entries = Object.entries(files)
   for (const [relPath, content] of entries) {
     const absPath = join(dir, relPath)
