@@ -37,6 +37,26 @@ const select = async (index: number, option: string) => {
   await actClick([...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes(option)))
 }
 const note = { provider: 'builtin:notes', id: 'work:plan.md', label: 'Roadmap', hint: 'Work / plan.md', target: 'screen:builtin:notes/library?vault=work&path=plan.md' }
+const vaults = [
+  { id: 'default', label: 'Personal', path: '/notes', nodeId: 'local', isDefault: true, online: true, exists: true },
+  { id: 'work', label: 'Work', path: '/work', nodeId: 'build', isDefault: false, online: true, exists: true },
+  { id: 'away', label: 'Travel', path: '/travel', nodeId: 'away', isDefault: false, online: false, exists: false },
+]
+const library = 'screen:builtin:notes/library'
+const noteIndex = {
+  default: { vault: 'default', target: library, tree: [{
+    kind: 'dir', name: 'Research', path: 'Research', children: [
+      { kind: 'dir', name: 'Interviews', path: 'Research/Interviews', children: [
+        { kind: 'file', name: 'one & two.md', path: 'Research/Interviews/one & two.md', title: 'Guide' },
+      ] },
+      { kind: 'file', name: 'draft.md', path: 'Research/draft.md', title: 'guide' },
+    ],
+  }] },
+  work: { vault: 'work', target: `${library}?vault=work`, tree: [
+    { kind: 'file', name: 'plan.md', path: 'plan.md', title: 'Roadmap' },
+    { kind: 'file', name: 'plan 2.md', path: 'plan 2.md', title: 'Guide' },
+  ] },
+}
 const nodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }, { id: 'build', kind: 'byom', online: true }, { id: 'away', kind: 'byom', online: false }]
 const profiles: HostProfilesSlice = [{ id: 'design' }, { id: 'editor' }]
 const project: Project = {
@@ -72,6 +92,14 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
   const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
     plugins: [makePlugin({ id: 'builtin:notes' })], onAction: (_id, action, args) => {
       if (action === state.failure) throw new Error('project_conflict')
+      if (_id === note.provider) {
+        if (action === 'vaults') return { vaults }
+        if (action === 'index') return noteIndex[args.vault as keyof typeof noteIndex]
+        if (action === 'search') return { hits: args.query === 'body only' ? [
+          { vault: 'default', path: 'Research/Interviews/one & two.md', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md&anchor=L12` },
+        ] : [], hasMore: false }
+        throw new Error(`Unexpected Notes action ${action}`)
+      }
       switch (action) {
         case 'get': return args.projectId === 'old' ? archive : state.project
         case 'list': return { projects: [archive, state.project] }
@@ -84,7 +112,6 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
           : { total: 0, dispatches: [] }
         case 'activity': return { items: state.items, total: state.items.length, unavailable: state.unavailable }
         case 'search': return { hits: [{ title: 'Indexed result', snippet: 'matching words', conversationId: 2, entryId: 33 }], hasMore: false }
-        case 'complete_notes': return { items: [{ reference: note }] }
         case 'read_resource': return { content: `Page from ${args.offset}`, totalLines: 242, truncated: args.offset === 1, nextOffset: args.offset === 1 ? 77 : undefined }
         case 'archive': case 'restore': case 'delete': case 'update': case 'set_main': case 'track': case 'detach': return {}
         default: throw new Error(`Unexpected action ${action}`)
@@ -354,7 +381,7 @@ test('project resources keep the Memory draft through collapse, view changes and
   }, resources)
 })
 
-test('resource editor saves named remote paths and canonical Notes completions and clears a removed default atomically', async () => {
+test('resource editor saves named remote paths and clears a removed default atomically', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
     for (const kind of ['workspace', 'file'] as const) {
@@ -373,20 +400,136 @@ test('resource editor saves named remote paths and canonical Notes completions a
       assert.match(last.id, /^[a-zA-Z0-9-]+$/)
       assert.deepEqual(last, { kind, id: last.id, name: 'Plan', nodeId: 'build', [kind === 'file' ? 'path' : 'cwd']: '/code/plan' })
     }
-    await actClick(labeled('Add resource'))
-    await click('Note', dialog())
-    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]'), 'plan')
-    await waitForCondition(() => h.last('complete_notes')?.query === 'plan')
-    assert.equal(h.logs.actions.at(-1)?.pluginId, note.provider)
-    await click(/Roadmap/, dialog())
-    await click('Save', dialog())
-    const added = (h.last('update')?.resources as Project['resources']).at(-1)
-    assert.ok(added?.kind === 'reference')
-    assert.deepEqual(added.reference, note)
     await actClick(labeled('Edit Source'))
     await click('Remove resource', dialog())
     await click('Remove', confirm())
     assert.deepEqual(h.last('update'), { ...detail, expectedUpdatedAt: 12, resources: project.resources.slice(1), defaultWorkspaceId: null })
+  }, resources)
+})
+
+const openNotes = async () => {
+  await actClick(labeled('Add resource'))
+  await click('Note', dialog())
+}
+const checked = (label: string) => labeled(label).getAttribute('aria-checked')
+const draft = 'guide · Personal · Research/draft.md'
+const interview = 'Guide · Personal · Research/Interviews/one & two.md'
+const workGuide = 'Guide · Work · plan 2.md'
+const folder = 'Select Personal · Research'
+
+test('project note tree selects across vaults and folders, filters by body, and writes one guarded batch of whole notes', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    assert.ok(labeled('Travel').disabled)
+    assert.match(dialog().textContent!, /Offline/)
+    assert.equal(labeled('Research').getAttribute('aria-expanded'), 'false')
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    assert.equal(checked(folder), 'mixed')
+    await actClick(labeled(folder))
+    assert.equal(checked(folder), 'true')
+    await actClick(labeled(folder))
+    assert.equal(checked(draft), 'false')
+    await actClick(labeled(draft))
+    await click('Research', dialog())
+    await click('Work', dialog())
+    assert.ok(labeled('Roadmap · Work · plan.md').disabled)
+    assert.match(dialog().textContent!, /Already added/)
+    await actClick(labeled(workGuide))
+    const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]')
+    await actType(search, 'body only')
+    await waitForCondition(() => !!dialog().querySelector(`[aria-label="${interview}"]`))
+    assert.deepEqual(h.last('search'), { query: 'body only', limit: 100 })
+    assert.equal(checked(folder), 'false')
+    await actClick(labeled(folder))
+    assert.equal(checked(interview), 'true')
+    await actType(search, '')
+    assert.equal(labeled('Research').getAttribute('aria-expanded'), 'false')
+    assert.equal(checked(folder), 'true')
+    assert.equal(checked(workGuide), 'true')
+    assert.match(dialog().textContent!, /3 selected/)
+    assert.ok(!h.logs.actions.some(a => a.actionId === 'index' && a.input.vault === 'away'))
+    await click('Save', dialog())
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'update').length, 1)
+    const update = h.last('update')!
+    assert.equal(update.projectId, project.id)
+    assert.equal(update.expectedUpdatedAt, project.updatedAt)
+    const all = update.resources as Project['resources']
+    assert.deepEqual(all.slice(0, -3), project.resources)
+    assert.equal(new Set(all.map(r => r.id)).size, all.length)
+    const added = all.slice(-3)
+    assert.deepEqual(added.map(r => r.name), ['guide (2)', 'Guide (3)', 'Guide (4)'])
+    assert.deepEqual(added.map(r => r.kind === 'reference' && r.reference), [
+      { provider: note.provider, id: 'Research/draft.md', label: 'guide', hint: 'Research/draft.md', icon: 'file-text', target: `${library}?path=Research%2Fdraft.md` },
+      { provider: note.provider, id: 'work:plan 2.md', label: 'Guide', hint: 'Work · plan 2.md', icon: 'file-text', target: `${library}?vault=work&path=plan%202.md` },
+      { provider: note.provider, id: 'Research/Interviews/one & two.md', label: 'Guide', hint: 'Research/Interviews/one & two.md', icon: 'file-text', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md` },
+    ])
+  }, resources)
+})
+
+test('empty search keeps selected notes, avoids unrelated vault scans and restores expanded folders', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]')
+    await actType(search, 'missing')
+    await waitForCondition(() => !!dialog().textContent?.includes('No notes found'))
+    assert.match(dialog().textContent!, /1 selected/)
+    await actType(search, '')
+    assert.equal(checked(draft), 'true')
+    assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'index').map(a => a.input.vault), ['default'])
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="guide (2)"]'), 'New title')
+    await click('Save', dialog())
+    const added = (h.last('update')!.resources as Project['resources']).at(-1)
+    assert.ok(added?.kind === 'reference' && added.name === 'New title' && added.reference.label === 'guide')
+  }, resources)
+})
+
+test('note batches respect the combined 64 resource cap and keep the selection on conflicts', async () => {
+  const h = setup()
+  const extra = Array.from({ length: 63 - project.resources.length }, (_, i) => ({ kind: 'file' as const, nodeId: 'local', path: `/file${i}`, name: `File ${i}`, id: `file${i}` }))
+  h.state.project = { ...project, resources: [...project.resources, ...extra] }
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    await actClick(labeled(folder))
+    assert.match(dialog().textContent!, /Limit of 64 resources. You can add 1 more/)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    assert.equal(h.last('update'), undefined)
+    await click('Clear selection', dialog())
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    const name = mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="guide (2)"]')
+    await actType(name, 'GUIDE')
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actType(name, 'Outline')
+    h.state.failure = 'update'
+    await click('Save', dialog())
+    assert.match(dialog().textContent!, /project_conflict/)
+    assert.equal(checked(draft), 'true')
+    assert.equal(name.value, 'Outline')
+    const all = h.last('update')!.resources as Project['resources']
+    assert.equal(all.length, 64)
+    assert.equal(all.at(-1)?.name, 'Outline')
+  }, resources)
+})
+
+test('editing a note replaces one reference and preserves the resource ID and custom name', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    assert.equal(checked('Roadmap · Work · plan.md'), 'true')
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actClick(labeled(workGuide))
+    assert.equal(checked('Roadmap · Work · plan.md'), 'false')
+    await click('Save', dialog())
+    const all = h.last('update')!.resources as Project['resources']
+    assert.deepEqual(all.slice(0, -1), project.resources.slice(0, -1))
+    const edited = all.at(-1)
+    assert.ok(edited?.kind === 'reference' && edited.id === 'note' && edited.name === 'Milestones')
+    assert.equal(edited.reference.id, 'work:plan 2.md')
   }, resources)
 })
 

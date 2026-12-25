@@ -22,16 +22,17 @@ export interface Query<T> {
 // A new identity (including search text and page) must never render the previous result.
 // Refreshing the same identity keeps the list and any in-progress edits mounted.
 export function useQuery<T>(action: string, input: object, options: {
-  revision?: string | number; pluginId?: string; delay?: number
+  revision?: string | number; pluginId?: string; delay?: number; enabled?: boolean
 } = {}): Query<T> {
   const { callAction } = usePluginContext()
-  const { revision, pluginId, delay = 0 } = options
+  const { revision, pluginId, delay = 0, enabled = true } = options
   const body = JSON.stringify(input)
   const key = `${pluginId}/${action}/${body}`
   const [result, setResult] = useState<{ key: string; data?: T; error?: string }>()
   const [attempt, setAttempt] = useState(0)
   const retry = useCallback(() => setAttempt(n => n + 1), [])
   useEffect(() => {
+    if (!enabled) return
     let active = true
     const load = async () => {
       try {
@@ -44,7 +45,7 @@ export function useQuery<T>(action: string, input: object, options: {
     const timeout = delay ? setTimeout(load, delay) : undefined
     if (!delay) void load()
     return () => { active = false; clearTimeout(timeout) }
-  }, [action, body, key, callAction, pluginId, revision, attempt, delay])
+  }, [action, body, key, callAction, pluginId, revision, attempt, delay, enabled])
   return { ...(result?.key === key ? result : {}), retry }
 }
 
