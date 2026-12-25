@@ -30,6 +30,7 @@ import { extractNoteLinkOccurrences, type NoteLinkOccurrence } from './link-occu
 import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
 import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
+import type { VaultRegistry } from './vault-registry.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency, scanVaultTreeEntriesWithFs } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
@@ -739,9 +740,9 @@ function makeSyncTargetFromFs(fs: ScopedNodeFs, vaultId: string, signal?: AbortS
   return target
 }
 
-export type NotesIndexSyncHost = Pick<HelmxHostApi, 'scopedFs'>
-export interface NotesIndexSyncDeps {
-  readonly dataDir: string; readonly host: NotesIndexSyncHost; readonly listAllVaults: (signal?: AbortSignal) => Promise<NotesVaultInfo[]>
+export type NotesIndexSyncHost = Pick<HelmxHostApi, 'scopedFs' | 'isClosing'>
+export interface NotesIndexSyncDeps extends Pick<VaultRegistry, 'listAllVaults' | 'resolveDefaultVaultCoordinates'> {
+  readonly dataDir: string; readonly host: NotesIndexSyncHost
 }
 export interface NotesIndexSync {
   run<T>(fn: (index: NotesSearchIndex) => Promise<T>): Promise<T>
@@ -763,8 +764,11 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
     if (stopped) throw new HelmxError('notes_index_closed', 'Notes search index has been closed', 500)
     return searchIndex ??= new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
   }
-  const makeTarget = (v: { id: string; nodeId: string; path: string }, signal?: AbortSignal) =>
-    makeSyncTargetFromFs(host.scopedFs({ nodeId: v.nodeId, rootPath: v.path }), v.id, signal)
+  const makeTarget = (v: { id: string; nodeId: string; path: string }, signal?: AbortSignal) => {
+    // A failed or incomplete refresh must not inherit a previous successful scan's TTL.
+    lastSync.delete(v.id)
+    return makeSyncTargetFromFs(host.scopedFs({ nodeId: v.nodeId, rootPath: v.path }), v.id, signal)
+  }
 
   return {
     isWatched: () => false,
@@ -791,13 +795,21 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
         return vaults
       })
     },
-    syncVault: (vault, signal) =>
-      syncQueue.enqueue(async () => {
-        if (signal?.aborted || stopped) return { updatedPaths: [], removedPaths: [] }
-        const diff = await get().syncVaultWithChanges(vault.id, makeTarget(vault, signal))
-        lastSync.set(vault.id, Date.now())
+    syncVault(vault, signal) {
+      return syncQueue.enqueue(async () => {
+        const unchanged = { updatedPaths: [], removedPaths: [] }
+        if (signal?.aborted || stopped || host.isClosing) return unchanged
+        if (vault.id === NOTES_DEFAULT_VAULT_ID) {
+          // The profile can already be persisted while profile.changed is still being delivered.
+          const current = await deps.resolveDefaultVaultCoordinates()
+          if (signal?.aborted || stopped || host.isClosing || current.nodeId !== vault.nodeId || current.vaultDir !== vault.path) return unchanged
+        }
+        const target = makeTarget(vault, signal)
+        const diff = await get().syncVaultWithChanges(vault.id, target)
+        if (target.complete) this.markSynced(vault.id)
         return { updatedPaths: diff.updatedPaths, removedPaths: diff.removedPaths }
-      }),
+      })
+    },
     markSynced(id) { lastSync.set(id, Date.now()) },
     invalidateSyncTtl(ids) { for (const id of ids) lastSync.delete(id) },
     stop() { lastSync.clear(); stopped = true; searchIndex?.close(); searchIndex = null },

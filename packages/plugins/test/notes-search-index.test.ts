@@ -324,9 +324,13 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
     if (failed) throw new Error('transient read failure')
     return originalRead(p, opts)
   }
-  const index = createNotesIndexSync({ dataDir, host: { scopedFs: () => fs }, listAllVaults: async () => [{
-    id: 'default', label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true,
-  }] })
+  const index = createNotesIndexSync({
+    dataDir, host: { scopedFs: () => fs, isClosing: false },
+    resolveDefaultVaultCoordinates: async () => ({ nodeId: 'local', vaultDir: root }),
+    listAllVaults: async () => [{
+      id: 'default', label: 'Notes', path: root, nodeId: 'local', online: true, exists: true, isDefault: true,
+    }],
+  })
   t.onTestFinished(() => index.stop())
   let watched = true
   const sync = createNotesVaultSync(index, () => watched)
@@ -392,4 +396,36 @@ test('vault sync reconciles explicit paths, empty directories, equal metadata, p
   assert.equal(sync.snapshot(target)?.notes.length, 2)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(sync.snapshot(target), undefined)
+})
+
+test('incomplete single and forced scans discard a previously fresh remote TTL', async t => {
+  const dataDir = await openNotesTestDir(t)
+  const root = await openNotesTestDir(t, 'notes-ttl-', { 'a.md': '# Alpha' })
+  const fs = (await openNotesFsHost(t)).fsFor(root)
+  const vault = { id: 'default', label: 'Notes', path: root, nodeId: 'remote', online: true, exists: true, isDefault: true }
+  const index = createNotesIndexSync({
+    dataDir, host: { scopedFs: () => fs, isClosing: false },
+    resolveDefaultVaultCoordinates: async () => ({ nodeId: vault.nodeId, vaultDir: root }),
+    listAllVaults: async () => [vault],
+  })
+  t.onTestFinished(() => index.stop())
+  const scan = fs.scanTree.bind(fs)
+  let scans = 0
+  let truncated = false
+  fs.scanTree = async (...args) => {
+    scans++
+    const tree = await scan(...args)
+    return truncated ? { ...tree, entries: [], truncated: true } : tree
+  }
+  await index.syncVault(vault)
+  await index.syncAllVaults()
+  assert.equal(scans, 1)
+  for (const sync of [() => index.syncVault(vault), () => index.syncAllVaults(undefined, { force: true })]) {
+    const before: number = scans
+    truncated = true
+    await sync()
+    truncated = false
+    await index.syncAllVaults()
+    assert.equal(scans, before + 2)
+  }
 })
