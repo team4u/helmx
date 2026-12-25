@@ -156,7 +156,7 @@ function TopicRow({ item, detail, showTarget, canResume, pending, pendingKey, op
     ? `${t('Original conversation', '原会话')} · ${targetTitle || `#${targetConversationId}`}`
     : t('Original conversation unavailable', '原会话不可用'))
   const text = <>
-    <span>{title}</span>
+    <span className="collaboration-topic-title">{title}</span>
     {description && <span className="collaboration-description line-clamp-2">{description}</span>}
     {destination && <span className="text-muted truncate" title={destination}>{destination}</span>}
   </>

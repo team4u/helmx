@@ -1,5 +1,5 @@
 .collaboration-discussion {
-  --card-pad-y: var(--space-2);
+  --card-pad-y: var(--space-3);
   --card-pad-x: var(--space-2);
   container-type: inline-size;
   width: 100%;
@@ -18,7 +18,6 @@
 .collaboration-topic-text {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
   justify-content: center;
   flex: 1;
   min-width: 0;
@@ -45,6 +44,7 @@ button.collaboration-topic-text {
 @media (hover: hover) {
   button.collaboration-topic-text:hover { background: var(--bg-hover); }
 }
+.collaboration-topic-title { font-weight: 500; }
 .collaboration-description {
   font-size: var(--reading-secondary-font-size);
   color: var(--fg-secondary);
