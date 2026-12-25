@@ -11,7 +11,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_DESCENDANT_LIMIT } from '../src/overview/overview-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { actClick, actKey, actType, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
+import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, groupDirectoryFixture, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -29,6 +29,42 @@ const sectionGroupKeys = (scope: ParentNode) => [...scope.querySelectorAll<HTMLE
 const runAct = (fn: () => void | Promise<void>) => act(async () => { await fn() })
 const applyHash = async (store: ReturnType<typeof overviewStore>, hash: string) => { await runAct(() => store.navActions.applyExternalLocation(parseLocationHash(hash))); await overviewSettle() }
 const cardsCount = (root: ParentNode) => root.querySelectorAll('.overview-card').length
+
+test('contributed overview groups, URL scope and bucket totals track directory changes independently of cwd', async () => {
+  const fixture = groupDirectoryFixture()
+  const store = overviewStore({
+    ...fixture, primaryTarget: { kind: 'overview' },
+    conversations: [conv({ id: 1, status: 'working' }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, tags: [ARCHIVED_TAG] })],
+  })
+  await withOverview(store, async ({ container }) => {
+    await clickOverviewViewMenuItem(container, '[data-group-by-option="groups:demo:teams/roster"]')
+    assert.deepEqual(sectionGroupKeys(container).sort(), ['groups:demo:teams/roster/', 'groups:demo:teams/roster/a', 'groups:demo:teams/roster/b'])
+    assert.ok(container.textContent?.includes('Alpha') && container.textContent.includes('Unlinked'))
+    const filters = await openOverviewFilters(container)
+    await actClick(filters.querySelector<HTMLButtonElement>('button[aria-label="Team"]')!)
+    const unlinked = [...filters.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent === 'Unlinked')!
+    await actClick(unlinked)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'groups:demo:teams/roster', scope: 'groups:demo:teams/roster/' } })
+    assert.ok(cardsCount(container) === 1 && cardById(container, 3))
+    await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-trigger')!)
+    await applyHash(store, '#/overview?sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa&sp.group=groups%3Ademo%3Ateams%2Froster')
+    assert.equal(cardsCount(container), 1)
+    assert.ok(cardById(container, 1) && segTab(container, 'Running')?.textContent?.includes('1'))
+    assert.deepEqual(sectionGroupKeys(container), [])
+    assert.equal(container.querySelector('.overview-filter-chip')?.textContent, 'Team Alpha')
+    assert.ok(container.querySelector('.overview-scoped-newtopic-btn'))
+    const doc = fixture.pluginDocs['demo:teams/roster']
+    await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, revision: 3, byConversation: { 2: 'a', 4: 'a' } } } })))
+    assert.ok(cardById(container, 2) && !cardById(container, 1))
+    await actClick(segTab(container, 'Archived')!)
+    assert.ok(cardById(container, 4) && !cardById(container, 5))
+    await actClick(container.querySelector<HTMLButtonElement>('.overview-filter-chip')!)
+    assert.equal(cardsCount(container), 2)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'groups:demo:teams/roster', bucket: 'archived' } })
+    await runAct(() => store.updateLive((prev) => ({ ...prev, uiContributions: [] })))
+    assert.ok(!container.textContent?.includes('Alpha'))
+  })
+})
 
 test('ConversationOverview：背景空心环状态灯、网格渲染、主/分屏打开与未读已看清零', async () => {
   await withOverview(overviewStore({
@@ -120,7 +156,7 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
   await withOverview(overviewStore({ conversations: [conv({ id: 2, cwd: '/work/alpha', createdAt: 9000 }), conv({ id: 3, createdAt: 8000 })], primaryTarget: { kind: 'overview' } }), async ({ container }) => {
     // 仅一个项目但仍有未指定目录的会话：项目筛选保留
     const popover = await openOverviewFilters(container)
-    assert.deepEqual([...popover.querySelectorAll<HTMLElement>('.overview-filter-select .helmx-select-trigger')].map((el) => el.getAttribute('aria-label')), ['Filter by project'])
+    assert.deepEqual([...popover.querySelectorAll<HTMLElement>('.overview-filter-select .helmx-select-trigger')].map((el) => el.getAttribute('aria-label')), ['Filter by directory'])
   })
 
   const mixed = overviewStore({
@@ -149,7 +185,7 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
     // 芯片移除后焦点落到仍可见的「筛选」入口而不是 body
     assert.ok(document.activeElement === container.querySelector<HTMLButtonElement>('.overview-filter-trigger'))
     await runAct(() => mixed.actions.openTarget({ kind: 'overview', params: { project: '/tmp', profile: 'assistant', node: 'local' } }))
-    assert.deepEqual([...container.querySelectorAll<HTMLElement>('.overview-filter-chip')].map((el) => el.textContent), ['Project tmp', 'Agent 个人助理', 'Node Local'])
+    assert.deepEqual([...container.querySelectorAll<HTMLElement>('.overview-filter-chip')].map((el) => el.textContent), ['Directory tmp', 'Agent 个人助理', 'Node Local'])
     assert.ok(container.querySelector<HTMLElement>('[aria-label="Active filters"]') !== null && cardsCount(container) === 1)
     await actClick(container.querySelector<HTMLButtonElement>('.overview-clear-filters-inline')!)
     assert.deepEqual(mixed.getNavSlice().primaryTarget, { kind: 'overview' })

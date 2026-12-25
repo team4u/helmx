@@ -7,6 +7,7 @@ import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket }
 import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
 import { resolveDateBucket, type AgentStanding, type SidebarDateBucket } from '../shell/sidebar-model.js'
+import { conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
 
 export { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
@@ -17,12 +18,26 @@ export * from './overview-actions-model.js'
 export type OverviewCardBucket = AttentionBucket | 'quiet' | 'archived'
 export type OverviewBucketFilter = 'all' | AttentionBucket | 'archived'
 export type OverviewSourceFilter = 'human' | 'automated' | 'all'
-export type OverviewGroupBy = 'status' | 'profile' | 'node' | 'project'
+export type OverviewGroupBy = ConversationGroupKey | 'status' | 'profile' | 'node' | 'project'
 export type SidebarGroupBy = OverviewGroupBy | 'date'
+
+export function conversationGroupOptions(directories: readonly ConversationDirectory[], t: WebMessageTranslator, sidebar = false) {
+  const options: Array<{ value: SidebarGroupBy; label: string; icon: string }> = [
+    { value: 'status', label: t('shell.overview.groupByStatus'), icon: 'activity' },
+    ...directories.map((d) => ({ value: d.key, label: t('shell.scope.by', { name: d.label }), icon: d.icon })),
+    { value: 'project', label: t('shell.overview.groupByProject'), icon: 'folder' },
+  ]
+  if (sidebar) options.push({ value: 'date', label: t('shell.sidebar.groupByDate'), icon: 'clock' })
+  options.push(
+    { value: 'profile', label: t('shell.overview.groupByProfile'), icon: 'bot' },
+    { value: 'node', label: t('shell.overview.groupByNode'), icon: 'server' },
+  )
+  return options
+}
 
 export interface OverviewCardGroup {
   key: string
-  kind: 'bucket' | 'profile' | 'node' | 'project'
+  kind: 'bucket' | 'profile' | 'node' | 'project' | 'linked'
   bucket?: OverviewCardBucket
   nodeId?: string
   projectKey?: string
@@ -107,7 +122,7 @@ export const SIDEBAR_DESCENDANT_AUTO_LIMIT = 3
 export const SIDEBAR_RECENT_QUIET_LIMIT = 8
 export const SIDEBAR_PER_GROUP_QUIET_LIMIT = 5
 export const SIDEBAR_GROUP_BY_STORAGE_KEY = 'helmx:sidebar-group-by'
-export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group'] as const
+export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope'] as const
 export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
 const ORDERED_BUCKETS: readonly OverviewCardBucket[] = ['needs_attention', 'unread_done', 'running', 'quiet', 'archived']
@@ -123,9 +138,9 @@ const OVERVIEW_DEFAULT_FILTER: OverviewFilterState = { bucket: 'all', profileId:
 const VALID_PARAM_SETS = {
   bucket: new Set(['needs_attention', 'unread_done', 'running', 'archived']),
   source: new Set(['automated', 'all']),
-  group: new Set(['profile', 'node', 'project']),
 }
-const SIDEBAR_GROUP_BY_SET: ReadonlySet<string> = new Set(['status', 'profile', 'node', 'project', 'date'])
+const isOverviewGrouping = (value: string): value is OverviewGroupBy =>
+  value === 'profile' || value === 'node' || value === 'project' || isConversationGroupKey(value)
 const DATE_BUCKET_ORDER: readonly SidebarDateBucket[] = ['today', 'yesterday', 'earlier']
 const DATE_BUCKET_LABEL_KEYS: Record<SidebarDateBucket, WebMessageKey> = {
   today: 'shell.sidebar.dateToday',
@@ -389,9 +404,9 @@ export function overviewFilterAvailability(
 export type OverviewActiveFilterKind = 'project' | 'profile' | 'node' | 'source'
 
 export interface OverviewActiveFilter {
-  kind: OverviewActiveFilterKind
+  kind: OverviewActiveFilterKind | 'scope'
   param: OverviewFilterParamKey
-  icon: 'folder' | 'bot' | 'server' | 'cpu'
+  icon: 'folder' | 'bot' | 'server' | 'cpu' | 'layers'
   label: string
   clearLabel: string
 }
@@ -410,6 +425,7 @@ export function buildOverviewActiveFilters(input: {
   nodeId: string
   source: OverviewSourceFilter
   archivedView: boolean
+  scope?: ConversationScope
   profileOptions: ReadonlyArray<{ id: string; label: string }>
   t: WebMessageTranslator
 }): OverviewActiveFilter[] {
@@ -420,6 +436,11 @@ export function buildOverviewActiveFilters(input: {
     const name = t(meta.nameKey)
     out.push({ kind, param: meta.param, icon: meta.icon, label: `${name} ${valueLabel}`, clearLabel: t('shell.overview.clearFilterChip', { name, value: valueLabel }) })
   }
+  if (input.scope) {
+    const name = input.scope.directory.label
+    const value = input.scope.group?.label ?? t('shell.scope.unlinked')
+    out.push({ kind: 'scope', param: 'scope', icon: 'layers', label: `${name} ${value}`, clearLabel: t('shell.overview.clearFilterChip', { name, value }) })
+  }
   if (input.project !== '') push('project', overviewProjectLabel(input.project) || input.project)
   if (input.profileId !== '') push('profile', input.profileOptions.find((o) => o.id === input.profileId)?.label ?? input.profileId)
   if (input.nodeId !== '') push('node', input.nodeId === 'local' ? t('common.localMachine') : input.nodeId)
@@ -427,8 +448,9 @@ export function buildOverviewActiveFilters(input: {
   return out
 }
 
-export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: OverviewGroupBy, t: WebMessageTranslator): OverviewCardGroup[] {
+export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: OverviewGroupBy, t: WebMessageTranslator, directory?: ConversationDirectory): OverviewCardGroup[] {
   if (cards.length === 0) return []
+  if (isConversationGroupKey(groupBy) && directory?.key !== groupBy) groupBy = 'status'
   const byKey = new Map<string, OverviewCardGroup>()
   const allProjects = groupBy === 'project' ? [...new Set(cards.map((c) => overviewProjectKey(c.root)).filter(Boolean))] : undefined
   for (const card of cards) {
@@ -443,6 +465,10 @@ export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: 
     } else if (groupBy === 'project') {
       id = overviewProjectKey(card.root)
       init = () => ({ key: `project:${id || 'none'}`, kind: 'project', projectKey: id, label: id ? overviewProjectLabel(id, allProjects) : t('shell.overview.noProject'), cards: [] })
+    } else if (groupBy === directory?.key) {
+      const group = directory.byConversation.get(card.root.id)
+      id = group?.id ?? ''
+      init = () => ({ key: conversationScopeKey(directory, id), kind: 'linked', label: group?.label ?? t('shell.scope.unlinked'), cards: [] })
     } else {
       id = overviewNodeKey(card.root)
       init = () => ({ key: `node:${id}`, kind: 'node', nodeId: id, label: id === 'local' ? t('common.localMachine') : id, cards: [] })
@@ -476,7 +502,7 @@ export function parseOverviewFilterParams(params: Record<string, string> | undef
     project: params.project ?? '',
     source: VALID_PARAM_SETS.source.has(params.source ?? '') ? (params.source as OverviewSourceFilter) : 'human',
     query: params.q ?? '',
-    groupBy: VALID_PARAM_SETS.group.has(params.group ?? '') ? (params.group as OverviewGroupBy) : 'status',
+    groupBy: params.group && isOverviewGrouping(params.group) ? params.group : 'status',
   }
 }
 
@@ -486,7 +512,9 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   let needed = false
   for (const key of Object.keys(params)) {
     const known = (OVERVIEW_FILTER_PARAM_KEYS as readonly string[]).includes(key)
-    const invalid = key in VALID_PARAM_SETS && !VALID_PARAM_SETS[key as keyof typeof VALID_PARAM_SETS].has(params[key] ?? '')
+    const value = params[key] ?? ''
+    const invalid = key === 'group' ? !isOverviewGrouping(value)
+      : (key === 'bucket' || key === 'source') && !VALID_PARAM_SETS[key].has(value)
     if (!known || invalid) {
       deletions[key] = undefined
       needed = true
@@ -497,7 +525,7 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
 
 export function loadSidebarGroupBy(storage?: StorageReader | null): SidebarGroupBy {
   const raw = readStorageItem(SIDEBAR_GROUP_BY_STORAGE_KEY, storage)
-  return raw !== null && SIDEBAR_GROUP_BY_SET.has(raw) ? (raw as SidebarGroupBy) : 'status'
+  return raw && (raw === 'date' || isOverviewGrouping(raw)) ? raw : 'status'
 }
 
 export function saveSidebarGroupBy(groupBy: SidebarGroupBy, storage?: StorageWriter | null): SidebarGroupBy {
@@ -530,6 +558,7 @@ const sortSidebarCards = (cards: ReadonlyArray<OverviewCard>): OverviewCard[] =>
 
 export function buildSidebarGroupedWorkingSet(input: {
   groupBy: SidebarGroupBy
+  directory?: ConversationDirectory
   cards: ReadonlyArray<OverviewCard>
   activeConversationIds: ReadonlySet<number>
   agentStandings?: ReadonlyArray<AgentStanding>
@@ -540,9 +569,10 @@ export function buildSidebarGroupedWorkingSet(input: {
   t: WebMessageTranslator
 }): SidebarGroupedWorkingSet {
   const {
-    groupBy, cards, activeConversationIds, agentStandings, query = '',
+    directory, cards, activeConversationIds, agentStandings, query = '',
     recentLimit = SIDEBAR_RECENT_QUIET_LIMIT, perGroupQuietLimit = SIDEBAR_PER_GROUP_QUIET_LIMIT, nowMs, t,
   } = input
+  const groupBy = isConversationGroupKey(input.groupBy) && directory?.key !== input.groupBy ? 'status' : input.groupBy
   const human = cards.filter((c) => !c.automated)
   const totalRootCount = human.length
   const trimmed = query.trim()
@@ -606,7 +636,7 @@ export function buildSidebarGroupedWorkingSet(input: {
 
   const standingByProfile = new Map((agentStandings ?? []).map((s) => [s.profileId, s] as const))
   if (searchActive) {
-    const groups = groupOverviewCards(searchHumanCards(human, trimmed), groupBy, t).map((g) => {
+    const groups = groupOverviewCards(searchHumanCards(human, trimmed), groupBy, t, directory).map((g) => {
       const sorted = sortSidebarCards(g.cards)
       if (groupBy !== 'profile') return { ...g, cards: sorted, totalGroupCount: g.cards.length }
       const profileId = g.cards[0]!.root.profileId
@@ -617,8 +647,8 @@ export function buildSidebarGroupedWorkingSet(input: {
   }
 
   let omittedQuietCount = 0
-  if (groupBy === 'node') {
-    const groups = groupOverviewCards(human, 'node', t).map((g) => {
+  if (groupBy === 'node' || isConversationGroupKey(groupBy)) {
+    const groups = groupOverviewCards(human, groupBy, t, directory).map((g) => {
       const sliced = sliceQuietGroup(g.cards, activeConversationIds, perGroupQuietLimit)
       omittedQuietCount += sliced.omittedQuietCount
       return { ...g, cards: sliced.cards, totalGroupCount: g.cards.length }

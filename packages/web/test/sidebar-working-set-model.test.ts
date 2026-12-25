@@ -79,7 +79,7 @@ test('project and date grouping: storage, path normalization, basename disambigu
 
   assert.deepEqual(
     buildSidebarGroupedWorkingSet({ groupBy: 'project', cards, activeConversationIds: new Set(), t: enT }).groups.map((g) => [g.key, g.label, g.cards.map((c) => c.root.id)]),
-    [['pinned', 'Pinned', [7]], ['project:/work/app', 'work/app', [1]], ['project:/personal/app', 'personal/app', [2]], ['project:/', '/', [4]], ['project:C:\\', 'C:', [5]], ['project:D:\\play\\app', 'play/app', [6]], ['project:none', 'No project', [3]]],
+    [['pinned', 'Pinned', [7]], ['project:/work/app', 'work/app', [1]], ['project:/personal/app', 'personal/app', [2]], ['project:/', '/', [4]], ['project:C:\\', 'C:', [5]], ['project:D:\\play\\app', 'play/app', [6]], ['project:none', 'No directory', [3]]],
   )
   assert.deepEqual(
     buildSidebarGroupedWorkingSet({ groupBy: 'date', cards, activeConversationIds: new Set(), nowMs: now, t: enT }).groups.map((g) => [g.dateBucket ?? g.kind, g.label, g.cards.map((c) => c.root.id)]),
