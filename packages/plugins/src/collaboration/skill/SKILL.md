@@ -24,8 +24,11 @@ The timeline lets the user choose. Starting a discussion opens an unsent draft w
 - Read `builtin:collaboration.tracking` for a conversation or `builtin:collaboration.list_tracking` for all tracked conversations, optionally filtering by `tracking`.
 - Use `builtin:collaboration.activity` with `conversationIds` to review approvals, running executions, follow-ups and reports. Supply 1–500 explicit top-level IDs. Execution descendants are included. Independent forks must be selected separately. `rootId` narrows the selected roots. `previewLimit` caps each of the attention and recent unresolved groups before paging.
 - Use `builtin:collaboration.artifacts` with `conversationIds` to find registered files. Use `q`, `limit` and `offset` to narrow or page results. Follow the source conversation and entry when available. Use `read_artifact` with the artifact ID for text. A later reference alone does not establish authorship.
+- Use `builtin:collaboration.dispatches` with `orderBy: "resultAt"` for explicit results, newest report first. Pass `scope` for the current group. Page using `limit` and `offset`. Check the default request list separately for pending or blocked work. An idle turn or resolved follow-up alone cannot establish that a request succeeded.
 
 ## Delegate long-lived work
+
+Before delegating, check existing requests for the same work. Resume a matching conversation when requested. For multiple explicitly requested assignments, send each independent brief once with its own stable request ID. Keep admitted requests separate from failures and retry only the affected requests with the original arguments. Report uncertainty when delivery cannot be verified.
 
 When the user asks you to delegate independent work and receive results, use `collaboration_dispatch` (`builtin:collaboration.dispatch`) with `text` and a stable `requestId`. Specify `targetConversationId` for an existing conversation. Verify its identity first, especially across projects. Send only the work brief and explicitly intended material. The target retains its own environment and instructions.
 

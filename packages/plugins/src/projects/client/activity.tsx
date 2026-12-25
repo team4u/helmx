@@ -6,11 +6,19 @@ import {
   MonoId, ScreenSection, SearchBox, Stack, StatusLight, formatTime,
 } from '@helmx/ui'
 import type { Project, ProjectActivity, ProjectActivityItem, ProjectDirectory } from '../contracts.ts'
-import { useProjectLink, useText, type Text } from './project-model.ts'
+import { projectConversationsTarget, useProjectLink, useText, type Text } from './project-model.ts'
+
+export function ProjectResults({ projectId, compact = false, jump }: {
+  projectId: string; compact?: boolean; jump: (target: string) => void
+}) {
+  return <PluginSlot name="builtin:collaboration/results" slotProps={{
+    scope: { pluginId: 'builtin:projects', id: projectId }, directoryDoc: 'directory', compact, jump,
+  }} />
+}
 
 const previewLimit = 3
 const bucketLabels = (t: Text) => ({
-  attention: t('Needs attention', '待处理'), running: t('Running', '进行中'), tracking: t('Following', '跟进中'),
+  attention: t('Needs attention', '需处理'), running: t('Running', '进行中'), tracking: t('Following', '跟进中'),
   recent: t('Recent', '最近'), resolved: t('Resolved', '已解决'),
 })
 const target = (id: number, entry?: number) => `conversation:${id}${entry ? `?entry=${entry}` : ''}`
@@ -193,7 +201,7 @@ function AttentionRow({ item, byId, main, multipleProfiles, select }: {
     onSelect={() => jump(target(c.id))}
     trailing={<Button size="xs" variant="inline" onClick={() => jump(target(targetConversationId))}>{review}</Button>}
     actions={<IconButton size="xs" icon="info" label={t(`Conversation details #${c.id}`, `会话详情 #${c.id}`)} onClick={select} />}
-    status={<StatusLight status={ask || pending ? 'blocked' : subject.status} label={bucketLabels(t).attention} />} />
+    status={<StatusLight status={!ask && !pending && subject.status === 'error' ? 'error' : 'blocked'} label={bucketLabels(t).attention} />} />
 }
 
 interface ActivityProps {
@@ -215,6 +223,7 @@ function CollaborativeActivity(props: ActivityProps) {
 function Activity({ project, directory, refresh, revision, selectedId, select, preview }: ActivityProps) {
   const t = useText()
   const projectId = project.id
+  const open = useProjectLink()
   const activity = usePluginQuery<ProjectActivity>('activity', { projectId, previewLimit }, { enabled: preview, revision })
   const { data, retry } = activity
   const visible = data?.items.find(i => i.conversation.id === selectedId)
@@ -240,7 +249,8 @@ function Activity({ project, directory, refresh, revision, selectedId, select, p
   return <>
     {preview && <PluginQueryState query={activity} />}
     {!!data?.unavailable.length && <Callout tone="warn">{t('Unavailable', '暂不可用')} · {data.unavailable.join(', ')} <Button variant="inline" size="xs" onClick={retry}>{t('Retry', '重试')}</Button></Callout>}
-    {!!rows.length && <ScreenSection rule title={attention}>
+    {!!rows.length && <ScreenSection rule title={attention} titleExtra={rows.length === previewLimit &&
+      <Button size="sm" variant="inline" onClick={() => open(projectConversationsTarget(projectId, 'needs_attention'))}>{t('View all', '查看全部')}</Button>}>
       <List density="compact" label={attention}>{rows.map(item => <AttentionRow key={item.conversation.id} item={item}
         byId={byId} main={project.mainConversationId === item.conversation.id}
         multipleProfiles={multipleProfiles} select={() => select(item.conversation.id)} />)}</List>

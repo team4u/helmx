@@ -1,14 +1,14 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
+  GroupActivity, PluginQueryState, useConversationLink, usePluginAction, usePluginContext, usePluginDocState, usePluginQuery, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
-import { ProjectHistory } from './activity.tsx'
+import { ProjectHistory, ProjectResults } from './activity.tsx'
 import { projectConversationsTarget, projectHomeTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
@@ -87,7 +87,20 @@ function OverviewBody({ conversation, project, revision, open, onNavigate }: Ove
         closeSearch()
       }} />}
     {q ? <ProjectHistory key={q} projectId={project.id} q={q} revision={revision} openConversation={openConversation} />
-      : <ProjectQuickResources project={project} onNavigate={onNavigate} />}
+      : <>
+        <Stack direction="horizontal" gap="xs" align="center" wrap>
+          <GroupActivity groupId={project.id} directoryDoc="directory">{counts => counts && <>
+            <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(project.id, 'needs_attention'))}>
+              {t('Needs attention', '需处理')} <span className="tabular-nums">{counts.needsAttention}</span>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => open(projectConversationsTarget(project.id, 'running'))}>
+              {t('Running', '进行中')} <span className="tabular-nums">{counts.running}</span>
+            </Button>
+          </>}</GroupActivity>
+          <ProjectResults compact projectId={project.id} jump={openConversation} />
+        </Stack>
+        <ProjectQuickResources project={project} onNavigate={onNavigate} />
+      </>}
   </>
 }
 

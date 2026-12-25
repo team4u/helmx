@@ -6,10 +6,11 @@ import './styles.css'
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
+import { WORKTREE_PLUGIN_ID } from './inspector-helpers.ts'
 import type { GitDiffFileEntry } from '../../contracts-types.js'
 import { CHG_COPY, chgInspectTitle, chgPreviewGitDiffTitle } from './copy.ts'
-import { buildChangesScreenTarget, parseWorkspaceInspectResult, resolveRepoRelativeFilePath } from './diff-model.ts'
+import { buildChangesScreenTarget, parseWorkspaceInspectResult, parseWorktreeListResult, resolveRepoRelativeFilePath } from './diff-model.ts'
 
 const CHANGES_WORKBENCH_TAB_ID = 'plugin:builtin:changes/changes'
 
@@ -48,6 +49,32 @@ export function WorktreeTraceInspectSlot({ worktree, nodeId }: WorktreeTraceInsp
 export function SwarmWorktreeActionsSlot({ worktreeId, path, branch, nodeId }: SwarmWorktreeActionsSlotProps): ReactNode {
   const resolvedWtId = worktreeId ?? (path ? `${nodeId || 'local'}:${path}` : undefined)
   return resolvedWtId ? <WorktreeInspectButton worktreeId={resolvedWtId} targetLabel={branch ?? resolvedWtId} className="chg-compact-slot-btn" /> : null
+}
+
+interface ReportChangesProps {
+  worktreeId: string; targetConversationId: number; reportedAt: number; jump: (target: string) => void
+}
+
+export function ReportChangesSlot(props: ReportChangesProps) {
+  const { plugins } = usePlugins()
+  const provider = plugins.find(p => p.id === WORKTREE_PLUGIN_ID && p.enabled && !p.error && (!p.status || p.status === 'active'))
+  return provider?.actions.includes('inspect_worktree') && provider.actions.includes('list_worktrees')
+    ? <ReportChanges key={props.worktreeId} {...props} /> : null
+}
+
+function ReportChanges({ worktreeId, targetConversationId, reportedAt, jump }: ReportChangesProps) {
+  const locale = usePluginLocale()
+  const { run } = usePluginAction({ notifyError: true })
+  const [verified, setVerified] = useState(false)
+  // The current conversation directory may have changed since delivery. Only use the recorded registration.
+  useEffect(() => {
+    void run('list_worktrees', {}, { pluginId: WORKTREE_PLUGIN_ID, onSuccess: raw => {
+      setVerified(parseWorktreeListResult(raw).some(w => w.id === worktreeId && w.status === 'active'
+        && w.parentConversationId === targetConversationId && w.createdAt > 0 && w.createdAt <= reportedAt))
+    } })
+  }, [run, worktreeId, targetConversationId, reportedAt])
+  return verified ? <Button size="sm" title={locale === 'zh-CN' ? '当前改动可能包含回报后的变更' : 'Current changes may include later work'}
+    onClick={() => jump(buildChangesScreenTarget({ wt: worktreeId }))}>{resolveLocalizedText(CHG_COPY.viewChanges, locale)}</Button> : null
 }
 
 /** Preview toolbar action (`PREVIEW_TOOLBAR_SLOT`): renders only for uncommitted changed files inside the repo. */

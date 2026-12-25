@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { afterEach, beforeAll, test } from 'vitest'
-import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
+import { COMPOSER_TOOLBAR_SLOT, CONVERSATION_HEADER_SLOT, OVERVIEW_CARD_META_SLOT, type ComposerMenuSlotProps, type ComposerToolbarSlotProps, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
 import { PaneShortcutContext } from '@helmx/plugin-client'
 import { DropdownMenu, DropdownMenuContent } from '@helmx/ui'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
@@ -45,6 +45,7 @@ function setup(loading = false, followUps = false) {
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
     plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } }), ...(followUps ? [makePlugin({ id: collaboration, clientHashes: { 'tracking.tsx': 'seeded' } })] : [])], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
     uiContributions: [
+      { pluginId, surface: 'sidebar.item', spec: { id: 'projects', label: 'Projects', target: `screen:${pluginId}/projects`, conversationGroups: { doc: 'directory', label: 'Project', groupParam: 'projectId' } } },
       ...(followUps ? [{ pluginId: collaboration, surface: 'plugin.slot' as const, spec: { id: 'follow-up-menu', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module: 'tracking.tsx', export: 'TrackingHeader' } } }] : []),
       { pluginId, surface: 'workbench.panel', spec: { id: 'projects', label: 'Project', client: { module: 'index.tsx', export: 'ProjectsPanel' } } },
       { pluginId, surface: 'plugin.slot', spec: { id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, client: { module, export: 'ProjectHeader' } } },
@@ -191,6 +192,7 @@ test('project header counts waiting trees once and opens a single mobile sheet w
       assert.match(sheet.textContent!, /Alpha/)
       assert.match(sheet.textContent!, /Recent artifacts/)
       assert.ok(buttonByText(sheet, 'Project home'))
+      assert.ok(buttonByText(sheet, 'Needs attention 1'))
       assert.equal(document.querySelectorAll('[role="dialog"]').length, 1)
       assert.ok(!store.getNavSlice().rightOpen)
       await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { ...directory, byConversation: {} } } })))
@@ -479,4 +481,44 @@ test('archiving a project while the picker is open discards late workspace resul
     await actClick(button('Beta'))
     assert.deepEqual(changes, [[{ pluginId, id: 'beta' }, { nodeId: undefined, cwd: undefined }]])
   })
+})
+
+test('mobile project shortcuts count the same roots as the scoped overview and navigate with their filters', async () => {
+  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
+  try {
+    const { store, targets } = setup(false, true)
+    const project = { ...alpha, name: 'Alpha', createdAt: 1, updatedAt: 1, resources: [] }
+    stubStoreActions(store, { invokePluginAction: async (_, id) => {
+      if (id === 'current') return { project, membership: { projectId: 'alpha', joinedAt: 1 } }
+      if (id === 'artifacts') return { total: 0, items: [] }
+      throw new Error(`Unexpected action ${id}`)
+    } })
+    const scope = { pluginId, id: alpha.id }
+    store.updateLive(s => ({ ...s, conversations: [
+      ...conversations, makeConversation(5, { parentConversationId: 2, status: 'working' }),
+      makeConversation(6, { parentConversationId: 2, status: 'working' }), makeConversation(7, { parentConversationId: 4, status: 'blocked' }),
+      makeConversation(8, { status: 'working', tags: ['helmx:archived'] }), makeConversation(9, { status: 'working', ownedBy: 'helmx' }),
+    ], uiContributions: [...s.uiContributions, {
+      pluginId: collaboration, surface: 'plugin.slot', spec: { id: 'follow-up-badge', target: OVERVIEW_CARD_META_SLOT, trackingDoc: 'tracking-index', client: { module: 'tracking.tsx', export: 'TrackingBadge' } },
+    }], pluginDocs: {
+      [`${pluginId}/directory`]: { ...directory, byConversation: { ...directory.byConversation, 8: 'alpha', 9: 'alpha' } },
+      [`${collaboration}/tracking-index`]: { byConversation: { 1: 'open', 2: 'open', 3: 'open' }, attentionScopes: { 1: [null], 2: [scope], 3: [scope] } },
+    } }))
+    await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+      const overview = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+      const sheet = () => mustQuery<HTMLElement>(document.body, '.helmx-mobile-sheet')
+      assert.equal(overview.querySelector('.project-attention-count')?.textContent, '1')
+      await actClick(overview)
+      assert.ok(buttonByText(sheet(), 'Running 1'))
+      await actClick(buttonByText(sheet(), 'Needs attention 1'))
+      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+      await actClick(overview)
+      await act(async () => store.updateLive(s => ({ ...s, plugins: s.plugins.filter(p => p.id !== collaboration) })))
+      assert.ok(buttonByText(sheet(), 'Needs attention 0'))
+      await actClick(buttonByText(sheet(), 'Running 1'))
+      assert.ok(!document.querySelector('.helmx-mobile-sheet'))
+      const url = 'overview?scope=groups%3Abuiltin%3Aprojects%2Fdirectory%2Falpha&fixed=1&bucket='
+      assert.deepEqual(targets, [[url + 'needs_attention', undefined], [url + 'running', undefined]])
+    })
+  } finally { viewport.restore() }
 })

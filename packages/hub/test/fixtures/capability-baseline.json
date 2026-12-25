@@ -1516,6 +1516,7 @@
         "dispatchId",
         "limit",
         "offset",
+        "orderBy",
         "scope",
         "sourceConversationId",
         "targetConversationId"
@@ -3790,6 +3791,7 @@
     "builtin:btw:plugin.slot:btw-dock",
     "builtin:btw:timeline.renderer:btw-join-report",
     "builtin:changes:plugin.slot:preview-file-diff",
+    "builtin:changes:plugin.slot:report-changes",
     "builtin:changes:plugin.slot:swarm-worktree-actions",
     "builtin:changes:plugin.slot:workflow-trace-inspect",
     "builtin:changes:plugin.slot:workflow-worktree-inspect",
@@ -3798,6 +3800,7 @@
     "builtin:collaboration:plugin.slot:follow-up-badge",
     "builtin:collaboration:plugin.slot:follow-up-menu",
     "builtin:collaboration:plugin.slot:requests",
+    "builtin:collaboration:plugin.slot:results",
     "builtin:collaboration:plugin.slot:tracking",
     "builtin:collaboration:timeline.renderer:dispatch",
     "builtin:collaboration:timeline.renderer:report",

@@ -5,11 +5,11 @@ import {
   useScreenDialog, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
-  Badge, Button, Callout, ConfirmDialog, IconButton, Screen, ScreenToolbar,
+  Badge, Button, Callout, ConfirmDialog, IconButton, Screen, ScreenSection, ScreenToolbar,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, SearchBox, Stack, useScreenTabHost,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory } from '../contracts.ts'
-import { AttachConversation, ProjectConversationActivity, ProjectHistory } from './activity.tsx'
+import { AttachConversation, ProjectConversationActivity, ProjectHistory, ProjectResults } from './activity.tsx'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { NewMainConversation } from './main.tsx'
 import { ProjectList } from './catalog.tsx'
@@ -114,7 +114,7 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
       <DropdownMenu>
         <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
         <DropdownMenuContent portalled align="end">
-          {main && <DropdownMenuItem icon="star" onSelect={() => openLink(main)}>{t('Open main conversation', '打开主会话')}</DropdownMenuItem>}
+          {main && !showHome && <DropdownMenuItem icon="star" onSelect={() => openLink(main)}>{t('Open main conversation', '打开主会话')}</DropdownMenuItem>}
           <DropdownMenuItem icon="list" onSelect={() => openLink(projectConversationsTarget(projectId))}>{t('View all conversations', '查看全部会话')}</DropdownMenuItem>
           {!archived && <DropdownMenuItem icon="link" onSelect={() => dialog.openItem('attach', { tab })}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
           <DropdownMenuItem icon="settings" onSelect={() => dialog.openItem('settings', { tab })}>{t('Project settings', '项目设置')}</DropdownMenuItem>
@@ -138,8 +138,10 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
       </Stack> : directory && <NewMainConversation groupId={project.id} cancel={() => setParams({ tab: 'home', q: undefined })} />)}
       {project && showHome && <>
         {project.description && <span className="text-muted line-clamp-2" title={project.description}>{project.description}</span>}
-        {!archived && (standby.issue ? <Callout tone="warn">{standby.issue}</Callout>
-          : directory && <GroupComposer groupId={project.id} />)}
+        {!archived && <ScreenSection title={t('New topic', '新话题')} titleExtra={main &&
+          <Button size="sm" variant="inline" icon="arrow-up-right" onClick={() => openLink(main)}>{t('Continue main conversation', '继续主会话')}</Button>}>
+          {standby.issue ? <Callout tone="warn">{standby.issue}</Callout> : directory && <GroupComposer groupId={project.id} />}
+        </ScreenSection>}
         <ProjectResourceLinks home open={() => navigate('resources')} />
       </>}
       {project && term && <ProjectHistory key={term} projectId={projectId} q={term} revision={revision} />}
@@ -153,7 +155,10 @@ function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps
       {project && (showHome || selectedId !== undefined) && <ProjectConversationActivity
         preview={showHome} project={project} directory={directory} refresh={retry} revision={revision}
         selectedId={selectedId} select={id => id ? dialog.openItem(`conversation-${id}`, { tab }) : closeDialog()} />}
-      {project && showHome && <ProjectArtifacts compact projectId={project.id} />}
+      {project && showHome && <>
+        <ProjectResults projectId={project.id} jump={openLink} />
+        <ProjectArtifacts compact projectId={project.id} />
+      </>}
     </Stack>
     <ConfirmDialog open={!!discard} danger onOpenChange={open => { if (!open) setDiscard(undefined) }}
       title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}

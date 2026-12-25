@@ -32,7 +32,7 @@ beforeAll(async () => {
 })
 afterEach(() => resetStandbyHarness(true))
 
-function setup(empty = false) {
+function setup(empty = false, mainConversationId?: number) {
   installStandbyFetch()
   for (const [module, client] of modules) seedPluginClientModule(pluginId, module, client)
   const conversations = [
@@ -40,7 +40,7 @@ function setup(empty = false) {
     makeConversation(3, { title: 'Child', parentConversationId: 2 }), makeConversation(4, { title: 'Elsewhere' }),
     makeConversation(5, { title: 'Archive', tags: ['helmx:archived'] }), makeConversation(6, { title: 'Automated', ownedBy: 'helmx' }),
   ]
-  const group = { id: projectId, label: 'Alpha', profileId: 'assistant', nodeId: coordinate.nodeId, cwd: coordinate.cwd }
+  const group = { id: projectId, label: 'Alpha', mainConversationId, profileId: 'assistant', nodeId: coordinate.nodeId, cwd: coordinate.cwd }
   const doc = { revision: 1, groups: [group], byConversation: empty ? {} : { 1: projectId, 2: projectId, 3: projectId, 5: projectId, 6: projectId } }
   const changes: unknown[] = []
   const flags = { conflict: false, navigated: 0, gate: undefined as Promise<void> | undefined }
@@ -56,7 +56,7 @@ function setup(empty = false) {
     ],
     actionOverrides: {
       invokePluginAction: async (_, action, input) => {
-        if (action === 'get') return { id: projectId, name: 'Alpha', resources: [], createdAt: 1, updatedAt: 1 }
+        if (action === 'get') return { id: projectId, mainConversationId, name: 'Alpha', resources: [], createdAt: 1, updatedAt: 1 }
         if (action === 'activity') return { items: [], unavailable: [], total: 0 }
         if (action === 'artifacts') return { items: [], total: 0 }
         if (action !== 'set_main') throw new Error(`Unexpected ${action}`)
@@ -217,5 +217,17 @@ test('clearing the main draft releases its old project directory on the next ope
     const newKey = standbyDraftKey({ ...coordinate, cwd: '/updated', purpose: 'main' })
     assert.equal(getStandbyDraft(newKey).text, 'updated workspace')
     assert.equal(getStandbyDraft(mainKey).text, '')
+  })
+})
+
+test('continuing the main conversation preserves the unsent new topic and does not submit any message', async () => {
+  const { store, changes } = setup(false, 1)
+  await withStoreRoot(store, page, async ({ host }) => {
+    await actType(await waitForComposerEditor(host), 'keep this new topic')
+    assert.equal(getStandbyDraft(ordinary).text, 'keep this new topic')
+    await click('Continue main conversation')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.equal(getStandbyDraft(ordinary).text, 'keep this new topic')
+    assert.deepEqual([state.createCalls, state.submitCalls, changes], [[], [], []])
   })
 })

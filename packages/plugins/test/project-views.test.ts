@@ -4,7 +4,7 @@ import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HELMX_SEARCH_CAPABILITY_ID, type ExternalAgentContextCapability,
   type HelmxPluginContext, type PluginSearchProvider,
 } from '@helmx/protocol'
-import { COLLABORATION_CAPABILITY_ID, type Collaboration } from '../src/collaboration/contracts.js'
+import { COLLABORATION_CAPABILITY_ID, COLLABORATION_PLUGIN_ID, type Collaboration } from '../src/collaboration/contracts.js'
 import { CONVERSATION_ACTIVITY_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, type ConversationActivityCapability } from '../src/contracts.js'
 import { NOTES_SCOPE_CAPABILITY_ID, type NotesScopeReader } from '../src/notes/scope-contract.js'
 import { collectTrees } from '../src/collaboration/query-scope.js'
@@ -42,7 +42,7 @@ async function fixture(t: TestContext) {
     seedConversations: seed, seedProfiles: [makeProfile({ restrictToCwd: true })],
     backend: { async searchConversations(_, options) { queries.push(options); return { hits: [{ conversationId: 5, entryId: 12, snippet: 'original' }], hasMore: false } } },
     plugins: [
-      { id: 'test:collaboration', definePlugin(ctx) {
+      { id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
         ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, {
           tracking: id => id === 1 ? 'resolved' : undefined, latest: () => undefined, instruction: () => undefined,
           pending: () => false, pendingMain: () => false,
@@ -155,4 +155,33 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }), { code: 'node_offline' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'n' }, 1), { code: 'reference_provider_unavailable' })
+})
+
+test('只有当前主会话收到协调指引，回报查询随协作插件和实际 MCP 工具可用性变化', async t => {
+  const f = await fixture(t)
+  const native = async (id: number) => {
+    const before = await f.host.runHook('before_turn', {
+      conversation: f.conversations.get(id)!, messages: [], sections: [], inputs: [],
+      tools: [{ name: 'run_action', description: 'Run an action', inputSchema: { type: 'object' }, execute: () => ({}) }],
+    })
+    assert.ok(before.action === 'transform')
+    return before.value.sections[0]!.text
+  }
+  const initial = await native(1)
+  assert.match(initial, /builtin:collaboration.dispatches/)
+  assert.ok(initial.includes(JSON.stringify({ pluginId: PROJECTS_PLUGIN_ID, id: f.project.id })))
+  assert.match(initial, /orderBy="resultAt"/)
+  assert.doesNotMatch(await native(2), /Leave approvals|dispatches/)
+  f.project.mainConversationId = 2
+  assert.doesNotMatch(await native(1), /Leave approvals|dispatches/)
+  assert.match(await native(2), /Leave approvals/)
+  const cap = f.host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)[0]!.impl
+  const external = { conversation: f.conversations.get(2)!, nodeId: 'local', cwd: '/work', isTopLevel: true, readOnly: true }
+  const resolveActionTool = (key: string) => key === 'builtin:collaboration.dispatches' ? { kind: 'direct' as const, toolName: 'prior_requests' } : undefined
+  const prompt = async (connected: boolean) => (await cap.buildContext({ ...external, mcp: { connected, resolveActionTool } }))[0]!.text
+  assert.match(await prompt(true), /prior_requests/)
+  assert.doesNotMatch(await prompt(false), /prior_requests|dispatches|resultAt/)
+  await f.host.disable(COLLABORATION_PLUGIN_ID)
+  assert.doesNotMatch(await native(2), /dispatches|resultAt/)
+  assert.doesNotMatch(await prompt(true), /prior_requests|resultAt/)
 })

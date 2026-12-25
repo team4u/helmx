@@ -1,10 +1,17 @@
 ---
 name: projects
-description: Use when organizing Helmx projects, choosing a main conversation, searching project history, finding project artifacts, or reading shared resources.
+description: Use when organizing Helmx projects, coordinating project work, summarizing progress, verifying earlier decisions, choosing a main conversation, searching project history, finding project artifacts, or reading shared resources.
 managedByPlugin: builtin:projects
 ---
 
 # Helmx projects
+
+## Coordinate from the main conversation
+
+- For a progress question, read project activity without `previewLimit`. Page with `limit` and `offset` as needed. Lead with decisions or approvals the user needs to handle, then running work and recent results. Link each item to its conversation or original entry. Use `targetConversationId` to locate an approval in a child. Mention incomplete coverage and unavailable execution sources. A status check never wakes peers or answers approvals.
+- Use the collaboration skill when available. Look up requests with `scope` set to `{ "pluginId": "builtin:projects", "id": "<projectId>" }`. Recent results can include several requests from a single conversation. Check delivery, source entries and artifacts before claiming a test, merge or acceptance. Keep unresolved blockers visible even if another request succeeded.
+- For an earlier decision, search distinctive terms, read the matching messages and check later corrections in the same project. Cite the deciding entry and distinguish an open proposal from an agreed decision. If several topics match, offer the verified choices. Leave existing drafts intact when continuing a discussion.
+- Answer questions without starting work. A request to implement here authorizes work here. Before explicit delegation, check for outstanding requests and verify the target and environment. For a project spanning directories, check skills only in relevant environments, respecting directory restrictions. Confirm availability in the target conversation before relying on a skill.
 
 ## Resume shared work
 

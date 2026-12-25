@@ -22,7 +22,8 @@ let Screen: ComponentType<ScreenProps>
 let Picker: ComponentType<Record<string, unknown>>
 let Panel: ComponentType<WorkbenchPanelProps>
 const collaborationId = 'builtin:collaboration'
-let Tracking: ComponentType<Record<string, unknown>>, History: ComponentType<Record<string, unknown>>
+type Slot = ComponentType<Record<string, unknown>>
+const collaborationSlots = new Map<string, Slot>()
 beforeAll(async () => {
   mountSharedPluginNamespaces({ realHooks: true })
   const root = fileURLToPath(new URL('../../plugins/src/projects/client', import.meta.url))
@@ -31,8 +32,12 @@ beforeAll(async () => {
   Picker = (await importBuiltinClientModule('builtin:notes', 'notes-picker.tsx')).NotesPicker as typeof Picker
   Panel = client.ProjectsPanel as typeof Panel
   const collaboration = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
-  Tracking = (await importCompiledPluginClient(collaborationId, collaboration, 'tracking.tsx')).TrackingActions as typeof Tracking
-  History = (await importCompiledPluginClient(collaborationId, collaboration, 'history.tsx')).DispatchHistory as typeof History
+  for (const [name, module, component] of [
+    ['tracking', 'tracking.tsx', 'TrackingActions'], ['requests', 'history.tsx', 'DispatchHistory'], ['results', 'results.tsx', 'RecentResults'],
+  ] as const) {
+    const client = await importCompiledPluginClient(collaborationId, collaboration, module)
+    collaborationSlots.set(`${collaborationId}/${name}`, client[component] as Slot)
+  }
 })
 beforeEach(() => resetHappyDom())
 function Page() {
@@ -151,7 +156,9 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
   h.port.getNodes = () => hostNodes
   h.port.getProfiles = () => profiles
   h.port.subscribeProfiles = () => () => {}
-  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory : key === 'builtin:notes/sources' ? sources : undefined
+  const revision = { revision: 1 }
+  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory
+    : key === 'builtin:notes/sources' ? sources : key === `${collaborationId}/revision` ? revision : undefined
   const listeners = new Set<() => void>()
   const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }
   h.port.subscribeNodes = h.port.subscribePlugins = subscribe
@@ -179,18 +186,20 @@ function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
   const notesContext = { ...h.ctx, pluginId: note.provider, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: note.provider }) }
   const collaborationContext = { ...h.ctx, pluginId: collaborationId, callAction: (id: string, input: unknown) => h.ctx.callAction(id, input, { pluginId: collaborationId }) }
   h.port.slots = {
-    collectItems: target => target.startsWith(`${collaborationId}/`) && registry.plugins.some(p => p.id === collaborationId && p.enabled)
+    collectItems: target => collaborationSlots.has(target) && registry.plugins.some(p => p.id === collaborationId && p.enabled)
       ? [{ pluginId: collaborationId, contributionId: target, spec: { id: target, target, client: { module: 'test', export: 'Component' } } }]
       : target === 'builtin:projects/memory'
       ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }]
       : target === 'builtin:notes/picker' && registry.plugins[0]!.enabled
         ? [{ pluginId: note.provider, contributionId: 'notes-picker', spec: { id: 'notes-picker', target, client: { module: 'notes-picker.tsx', export: 'NotesPicker' } } }]
         : [],
-    renderItem: (item, { slotProps }) => item.pluginId === collaborationId
-      ? <PluginClientContext.Provider value={collaborationContext}>{item.spec.target === `${collaborationId}/tracking` ? <Tracking {...slotProps}/> : <History {...slotProps}/>}</PluginClientContext.Provider>
-      : item.pluginId === note.provider
-      ? <PluginClientContext.Provider value={notesContext}><Picker {...slotProps} /></PluginClientContext.Provider>
-      : <div>Memory for {String(slotProps?.projectId)}</div>,
+    renderItem: (item, { slotProps }) => {
+      const Contribution = collaborationSlots.get(item.spec.target)
+      if (Contribution) return <PluginClientContext.Provider value={collaborationContext}><Contribution {...slotProps} /></PluginClientContext.Provider>
+      return item.pluginId === note.provider
+        ? <PluginClientContext.Provider value={notesContext}><Picker {...slotProps} /></PluginClientContext.Provider>
+        : <div>Memory for {String(slotProps?.projectId)}</div>
+    },
   }
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
   return { ...h, standby, revise, state, last, setVaults, setOnline, enableNotes }
@@ -407,7 +416,7 @@ test('mobile deep link opens a name-only create dialog and replaces its hash wit
       await click('创建', dialog())
       assert.deepEqual(h.last('create'), { name: '新项目' })
       assert.ok(h.logs.paramUpdates.at(-1)?.patch.projectId === 'alpha' && !h.logs.paramUpdates.at(-1)?.push)
-      assert.ok(!document.querySelector('[role="dialog"]') && container.textContent?.includes('待处理'))
+      assert.ok(!document.querySelector('[role="dialog"]') && container.textContent?.includes('需处理'))
       await click('共享资料')
       assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'resources')
       assert.ok(labeled('添加资料') && container.textContent?.includes('节点离线'))
@@ -570,7 +579,10 @@ test('project resources keep the Memory draft through collapse, view changes and
       running: [], projects: [{ ...detail, autoEnabled: true, candidateCount: 2 }] }
     throw new Error(`Unexpected memory action ${action}`)
   } }
-  h.port.slots.renderItem = (_, { slotProps }) => <PluginClientContext.Provider value={ctx}><Memory {...slotProps} /></PluginClientContext.Provider>
+  const render = h.port.slots.renderItem
+  h.port.slots.renderItem = (item, options) => item.pluginId === ctx.pluginId
+    ? <PluginClientContext.Provider value={ctx}><Memory {...options.slotProps} /></PluginClientContext.Provider>
+    : render(item, options)
   let guard: ScreenBeforeTabCloseHandler | null = null
   let dirty = false
   let closed = false
@@ -950,6 +962,7 @@ test('workbench shows shared resources and compares anchored history results onl
   }
   await h.withMount(<Panel conversation={conversation} />, async ({ container }) => {
     assert.ok(!h.last('activity') && !container.querySelector('[data-conversation-id]'))
+    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 1 })
     assert.match(container.textContent!, /Working directories/)
     assert.match(container.textContent!, /Reference materials/)
     assert.match(container.textContent!, /Recent artifacts/)
@@ -1086,6 +1099,7 @@ test('explicit home with a main conversation keeps the scoped composer, pending 
     assert.ok(container.querySelector('[data-group-composer="builtin:projects/alpha"]'))
     assert.match(container.textContent!, /First draft/)
     assert.match(container.textContent!, /Recent artifacts/)
+    assert.deepEqual(h.last('dispatches'), { scope: { pluginId, id: 'alpha' }, orderBy: 'resultAt', limit: 3 })
     assert.deepEqual(h.last('artifacts'), { projectId: 'alpha', offset: 0, limit: 3 })
     assert.deepEqual(h.last('activity'), { projectId: 'alpha', previewLimit: 3 })
     assert.deepEqual([...container.querySelectorAll<HTMLElement>('[data-conversation-id]')].map(row => row.dataset.conversationId), ['2'])
@@ -1097,7 +1111,7 @@ test('explicit home with a main conversation keeps the scoped composer, pending 
     await click('Project home')
     assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
     assert.ok(container.querySelector('[data-group-composer]'))
-    await projectAction('Open main conversation')
+    await click('Continue main conversation')
     assert.deepEqual(h.logs.screens, ['conversation:2?entry=25', 'conversation:1'])
   }, home)
 })
@@ -1112,8 +1126,9 @@ test('home limits pending rows and resolves a linked detail outside the preview'
     assert.equal(h.logs.paramUpdates.at(-1)?.patch.tab, 'home')
     assert.equal(container.querySelectorAll('[data-conversation-id]').length, 3)
     assert.ok(container.querySelector('[data-conversation-id="1"]'))
+    await click('View all')
     await projectAction('View all conversations')
-    assert.deepEqual(h.logs.screens, [allConversations])
+    assert.deepEqual(h.logs.screens, [`${allConversations}&bucket=needs_attention`, allConversations])
     assert.deepEqual(h.logs.actions.filter(a => a.actionId === 'activity').map(a => a.input), [
       { ...detail, previewLimit: 3 }, { ...detail, rootId: 12 },
     ])
@@ -1224,4 +1239,26 @@ test('request history retains a transferred sender number without linking outsid
     assert.match(requests().textContent!, /#1/)
     assert.ok(!requests().querySelector('.helmx-list-row-trigger'))
   }, { ...home, dialog: 'conversation-4' })
+})
+
+test('the split home offers only the verified main and follows replacements without changing the topic editor', async () => {
+  const h = setup('zh-CN', noMain)
+  await h.withMount(<SplitProjects />, async ({ container }) => {
+    const editor = mustQuery(container, '[data-group-composer]')
+    assert.match(container.textContent!, /新话题/)
+    assert.doesNotMatch(container.textContent!, /继续主会话/)
+    for (const id of [1, 2]) {
+      h.state.project = { ...project, mainConversationId: id }
+      await h.revise({ groups: [{ id: project.id, label: project.name, mainConversationId: id }] })
+      await click('继续主会话')
+      assert.ok(container.querySelector('[data-group-composer]') === editor)
+    }
+    await h.updateConversation({ ...review, tags: ['helmx:archived'] })
+    assert.doesNotMatch(container.textContent!, /继续主会话/)
+    await h.revise({ byConversation: { 1: 'alpha', 2: 'other' } })
+    await h.updateConversation(review)
+    assert.doesNotMatch(container.textContent!, /继续主会话/)
+    assert.deepEqual(h.logs.splitScreens, ['conversation:1', 'conversation:2'])
+    assert.deepEqual(h.logs.screens, [])
+  }, home)
 })

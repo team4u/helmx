@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { DraftScope } from '@helmx/protocol/browser'
-import { PluginQueryState, useConversation, usePluginAction, usePluginDocState, usePluginQuery, usePlugins } from '@helmx/plugin-client'
+import { PluginQueryState, PluginSlot, useConversation, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, EmptyState, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack, ToolDetailText, formatTime } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
-import type { ManagedWorktreeRecord } from '../../contracts.ts'
 import { DispatchPager } from './history.tsx'
 import { deliveryLabel, useText } from './model.ts'
 
@@ -60,16 +59,20 @@ function Results({ scope, compact, jump, members, revision }: Omit<Props, 'direc
 
 function ResultRows({ data, select }: { data: DispatchList; select: (selection: Selection) => void }) {
   const t = useText()
-  const title = t('Recent results', '最近回报')
-  return <List density="compact" label={title}>
-    {data.dispatches.map(task => {
-      const { dispatchId, targetConversationId } = task
-      const report = task.reports.at(-1)!
-      return <ListRow key={dispatchId} title={report.summary.replace(/\s+/g, ' ').slice(0, 180)} leading={<span className="mono">#{targetConversationId}</span>}
-        meta={<span className="tabular-nums">{formatTime(report.createdAt)}</span>} description={deliveryLabel(report, t)}
-        onSelect={() => select({ dispatchId, targetConversationId })} />
-    })}
+  return <List density="compact" label={t('Recent results', '最近回报')}>
+    {data.dispatches.map(task => <ResultRow key={task.dispatchId} task={task} select={select} />)}
   </List>
+}
+
+function ResultRow({ task, select }: { task: Request; select: (selection: Selection) => void }) {
+  const t = useText()
+  const { dispatchId, targetConversationId } = task
+  const { summary } = useConversation(targetConversationId, { includeDetail: false, includeLive: false })
+  const report = task.reports.at(-1)!
+  return <ListRow title={summary?.title || `#${targetConversationId}`}
+    meta={<span className="truncate">{report.summary.replace(/\s+/g, ' ').slice(0, 180)}</span>}
+    description={<span className="tabular-nums">{formatTime(report.createdAt)} · {deliveryLabel(report, t)}</span>}
+    onSelect={() => select({ dispatchId, targetConversationId })} />
 }
 
 function ResultsDialog({ scope, revision, visible, view, setView, close, jump }: {
@@ -110,40 +113,16 @@ function ResultDetail({ task, jump }: { task: Request; jump: Props['jump'] }) {
   if (!summary || summary.parentConversationId !== undefined) return <EmptyState compact title={t('Conversation unavailable', '会话不可用')} />
   const report = task.reports.at(-1)!
   return <>
-    <div className="text-muted tabular-nums">{formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
+    <div className="text-muted tabular-nums">{summary.title && `${summary.title} · `}{formatTime(report.createdAt)} · {deliveryLabel(report, t)}</div>
     {report.error && <Callout tone="warn">{report.error}</Callout>}
     <ToolDetailText text={report.summary} />
     <Stack direction="horizontal" wrap gap="sm">
       <Button size="sm" onClick={() => jump(`conversation:${id}`)}>{t('Open conversation', '打开目标会话')}</Button>
       {report.entryId && <Button size="sm" onClick={() => jump(`conversation:${id}?entry=${report.entryId}`)}>{t('View source', '查看原文')}</Button>}
-      {task.worktreeId && <ChangesLink task={task} jump={jump} />}
+      {task.worktreeId && <PluginSlot name="result-changes" slotProps={{
+        worktreeId: task.worktreeId, targetConversationId: id, reportedAt: report.createdAt, jump,
+      }} />}
     </Stack>
     <ScreenSection title={t('Request', '委托内容')} rule><ToolDetailText text={task.text} /></ScreenSection>
   </>
-}
-
-function ChangesLink({ task, jump }: { task: Request; jump: Props['jump'] }) {
-  const { plugins, screens } = usePlugins()
-  const active = plugins.filter(p => p.enabled && !p.error && (!p.status || p.status === 'active'))
-  if (!active.some(p => p.id === 'builtin:changes') || !screens.some(s => s.pluginId === 'builtin:changes' && s.spec.id === 'inspector')
-    || !active.some(p => p.id === 'builtin:worktree' && p.actions.includes('inspect_worktree') && p.actions.includes('list_worktrees'))) return null
-  return <VerifiedChanges task={task} jump={jump} />
-}
-
-function VerifiedChanges({ task, jump }: { task: Request; jump: Props['jump'] }) {
-  const t = useText()
-  const [verified, setVerified] = useState(false)
-  const { worktreeId, targetConversationId } = task
-  const reportedAt = task.reports.at(-1)!.createdAt
-  // Only read registration metadata on demand. The conversation's current cwd is not evidence of this dispatch.
-  const { run } = usePluginAction<{ worktrees: ManagedWorktreeRecord[] }>({ notifyError: true })
-  useEffect(() => {
-    void run('list_worktrees', {}, { pluginId: 'builtin:worktree', onSuccess: ({ worktrees }) => {
-      setVerified(worktrees.some(w => w.id === worktreeId && w.status === 'active' && w.parentConversationId === targetConversationId && w.createdAt <= reportedAt))
-    } })
-  }, [run, worktreeId, targetConversationId, reportedAt])
-  if (!verified || !worktreeId) return null
-  return <Button size="sm" title={t('Current changes may include later work', '当前改动可能包含回报后的变更')}
-    onClick={() => jump(`screen:builtin:changes/inspector?wt=${encodeURIComponent(worktreeId)}`)}>
-    {t('View changes', '查看改动')}</Button>
 }

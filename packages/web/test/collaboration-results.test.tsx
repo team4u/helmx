@@ -2,6 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
+import { PluginClientContext } from '@helmx/plugin-client'
 import { beforeAll, beforeEach, test } from 'vitest'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
@@ -13,12 +14,15 @@ const pluginId = 'builtin:collaboration'
 const scope = { pluginId: 'builtin:projects', id: 'alpha' }
 const dialog = () => mustQuery(document.body, '[role="dialog"]')
 const worktreeId = 'node:/repo/review #5'
+let Changes: ComponentType<Record<string, unknown>>
 let Results: ComponentType<{ scope: typeof scope; directoryDoc: string; compact: boolean; jump: (target: string) => void }>
 beforeAll(async () => {
   mountSharedPluginNamespaces({ realHooks: true })
   const root = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
   const client = await importCompiledPluginClient(pluginId, root, 'results.tsx')
   Results = client.RecentResults as typeof Results
+  const changes = fileURLToPath(new URL('../../plugins/src/changes/client', import.meta.url))
+  Changes = (await importCompiledPluginClient('builtin:changes', changes, 'slots.tsx')).ReportChangesSlot as typeof Changes
 })
 beforeEach(() => resetHappyDom())
 
@@ -33,7 +37,7 @@ function fixture() {
     plugins: [makePlugin({ id: 'builtin:changes', enabled: true }), makePlugin({ id: 'builtin:worktree', enabled: true, actions: ['list_worktrees', 'inspect_worktree'] })],
     onAction: async (plugin, action, input) => {
       if (plugin === 'builtin:worktree' && action === 'list_worktrees') return {
-        worktrees: [{ id: worktreeId, status: state.active ? 'active' : 'removed', createdAt: 1, parentConversationId: 2 }],
+        worktrees: [{ id: worktreeId, nodeId: 'node', branch: 'review', path: '/repo/review #5', status: state.active ? 'active' : 'removed', createdAt: 1, parentConversationId: 2 }],
       }
       assert.equal(plugin, pluginId)
       assert.equal(action, 'dispatches')
@@ -51,8 +55,12 @@ function fixture() {
       return { total: tasks.length, dispatches: tasks.slice(offset, offset + Number(input.limit)) }
     },
   })
-  const snapshot = h.port.getPluginsSnapshot()
-  snapshot.screens.push({ pluginId: 'builtin:changes', spec: { id: 'inspector', label: 'Changes' } })
+  const changes = { ...h.ctx, pluginId: 'builtin:changes' }
+  h.port.slots = {
+    collectItems: target => target === `${pluginId}/result-changes` && h.port.getPluginsSnapshot().plugins.some(p => p.id === changes.pluginId)
+      ? [{ pluginId: changes.pluginId, contributionId: 'report-changes', spec: { id: 'report-changes', target, client: { module: 'slots.tsx', export: 'ReportChangesSlot' } } }] : [],
+    renderItem: (_, { slotProps }) => <PluginClientContext.Provider value={changes}><Changes {...slotProps} /></PluginClientContext.Provider>,
+  }
   h.port.getPluginDocValue = key => key === `${scope.pluginId}/directory` ? state.directory : key === `${pluginId}/revision` ? state.revision : undefined
   const listeners = new Set<() => void>()
   h.port.subscribePluginDoc = (_, listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }
@@ -139,7 +147,7 @@ test('只在有证据的详情检查登记状态，改动入口只打开仍有�
     assert.equal(h.logs.actions.length, 1)
     await actClick(buttonByText(container, /结果 1。/))
     await actClick(buttonByText(dialog(), '查看改动'))
-    assert.deepEqual(h.jumps, [`screen:builtin:changes/inspector?wt=${encodeURIComponent(worktreeId)}`])
+    assert.deepEqual(h.jumps, [`screen:builtin:changes/inspector?${new URLSearchParams({ wt: worktreeId })}`])
     h.state.active = false
     await actClick(buttonByText(container, /结果 1。/))
     assert.doesNotMatch(dialog().textContent!, /查看改动/)
@@ -147,7 +155,7 @@ test('只在有证据的详情检查登记状态，改动入口只打开仍有�
     h.state.active = true
     await actClick(buttonByText(container, /结果 1。/))
     assert.match(dialog().textContent!, /查看改动/)
-    const snapshot = { ...h.port.getPluginsSnapshot(), screens: [] }
+    const snapshot = { ...h.port.getPluginsSnapshot(), plugins: [] }
     h.port.getPluginsSnapshot = () => snapshot
     await rerender(<Results {...h.props} />)
     assert.doesNotMatch(dialog().textContent!, /查看改动/)

@@ -131,6 +131,7 @@ function mountWithHarness(
     listNodeDirs: async () => ({ nodeId: 'local', platform: 'posix', home: '/tmp', path: '/tmp', parent: '/', entries: [], truncated: false }),
     slots: { collectItems: () => EMPTY, renderItem: () => null },
     markdown: { view: () => null, codeBlock: () => null },
+    groupActivity: ({ children }) => children(undefined),
     groupComposer: () => null, conversationActivityLine: () => null,
   }
 

@@ -7,7 +7,7 @@
 // ---- Host port ----
 export { PluginClientHostContext, usePluginClientHost } from './host-port.js'
 export type {
-  GroupComposerPurpose, PluginClientActionPort, PluginClientAuthPort, PluginClientClockPort, PluginClientConversationPort,
+  GroupActivityProps, GroupComposerPurpose, PluginClientActionPort, PluginClientAuthPort, PluginClientClockPort, PluginClientConversationPort,
   PluginClientDocsPort, PluginClientHostPort, PluginClientLoadErrorPort, PluginClientModelsPort,
   PluginClientNavigationPort, PluginClientNodesPort, PluginClientPluginsPort, PluginClientPrefsPort,
   PluginClientProfilesPort, PluginClientRenderPort, PluginSessionDocKey, PluginSessionDocState, PluginSlotPortItem, WorkbenchNavigation,
@@ -130,7 +130,7 @@ export type {
 
 export { MarkdownText } from './markdown.js'
 export type { MarkdownTextProps } from './markdown.js'
-export { GroupComposer } from './group-composer.js'
+export { GroupActivity, GroupComposer } from './group-composer.js'
 export { ConversationActivityLine } from './conversation-activity-host.js'
 export type { ConversationActivityLineProps } from './host-port.js'
 export { MarkdownView, CodeBlockView } from './markdown-host.js'

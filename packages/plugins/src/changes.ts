@@ -10,6 +10,7 @@ import {
   SWARM_PLUGIN_ID,
   WORKFLOW_PLUGIN_ID,
 } from './contracts.js'
+import { COLLABORATION_PLUGIN_ID } from './collaboration/contracts.js'
 import { registerChangesActions } from './changes/actions.js'
 
 export { CHANGES_PANEL_ID, CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID }
@@ -54,6 +55,7 @@ export function createChangesPlugin(): PluginDefinition {
         ['workflow-worktree-inspect', `${WORKFLOW_PLUGIN_ID}/worktree-inspect`, 100, 'WorkflowWorktreeInspectSlot'],
         ['workflow-trace-inspect', `${WORKFLOW_PLUGIN_ID}/worktree-trace-inspect`, 100, 'WorktreeTraceInspectSlot'],
         ['swarm-worktree-actions', `${SWARM_PLUGIN_ID}/worktree-actions`, 100, 'SwarmWorktreeActionsSlot'],
+        ['report-changes', `${COLLABORATION_PLUGIN_ID}/result-changes`, 100, 'ReportChangesSlot'],
         ['preview-file-diff', PREVIEW_TOOLBAR_SLOT, 90, 'PreviewFileDiffSlot'],
       ] as const
       for (const [id, target, priority, exportName] of slots) {

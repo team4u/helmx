@@ -152,7 +152,14 @@ export interface GroupComposerPurpose {
   onSendingChange?(sending: boolean): void
 }
 
+export interface GroupActivityProps {
+  groupId: string
+  directoryDoc: string
+  children: (counts: { needsAttention: number; running: number } | undefined) => ReactNode
+}
+
 export interface PluginClientRenderPort {
+  groupActivity: ComponentType<GroupActivityProps & { pluginId: string }>
   groupComposer: ComponentType<{ draftScope: DraftScope; isSplit: boolean; purpose?: GroupComposerPurpose }>
   conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
