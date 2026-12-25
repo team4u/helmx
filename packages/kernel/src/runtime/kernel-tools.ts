@@ -7,6 +7,7 @@
 import type { Context } from '@earendil-works/chord/context'
 import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
 import { bool, obj, opt, str, unsafe } from '@earendil-works/pi-schema'
+import { toolTextError } from './tools/tool-target.js'
 import { safeResultText, type ActionManifest } from '@helmx/protocol'
 
 /** Compact public action summary returned by `run_action({ discover: true })`. */
@@ -67,106 +68,50 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
       'Discover, inspect, or invoke core:* and plugin actions. Always prefer run_action over shelling out to helmx CLI in bash whenever an action exists. When no skill in <available_skills> covers a Helmx host or plugin capability, call run_action({ discover: true, query? }) or run_action({ discover: true, pluginId? }) to discover available actions before falling back to bash; use describe: true with actionId to read full schemas, or pass actionId + input to execute.',
     parameters: runActionParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
+      const fail = (message: string) => toolTextError(`run_action_failed: ${message}`)
+      const success = (text: string) => ({ output: [{ type: 'text' as const, text }] })
+      const failed = (error: unknown) => fail(error instanceof Error ? error.message : String(error))
       if (args.discover === true) {
-        if (args.describe === true) {
-          return {
-            output: [{ type: 'text', text: 'run_action_failed: discover: true cannot be combined with describe: true' }],
-            isError: true,
-          }
-        }
-        if (args.actionId !== undefined) {
-          return {
-            output: [{ type: 'text', text: 'run_action_failed: discover: true cannot be combined with actionId' }],
-            isError: true,
-          }
-        }
-        if (args.input !== undefined) {
-          return {
-            output: [{ type: 'text', text: 'run_action_failed: discover: true cannot be combined with input' }],
-            isError: true,
-          }
-        }
-        if (args.pluginId !== undefined && args.pluginId.trim() === '') {
-          return {
-            output: [{ type: 'text', text: 'run_action_failed: pluginId must be a non-empty string when provided' }],
-            isError: true,
-          }
-        }
-        if (args.query !== undefined && args.query.trim() === '') {
-          return {
-            output: [{ type: 'text', text: 'run_action_failed: query must be a non-empty string when provided' }],
-            isError: true,
-          }
+        if (args.describe === true) return fail('discover: true cannot be combined with describe: true')
+        if (args.actionId !== undefined) return fail('discover: true cannot be combined with actionId')
+        if (args.input !== undefined) return fail('discover: true cannot be combined with input')
+        for (const key of ['pluginId', 'query'] as const) {
+          if (args[key] !== undefined && args[key].trim() === '') return fail(`${key} must be a non-empty string when provided`)
         }
         try {
-          const trimmedQuery = args.query !== undefined ? args.query.trim() : undefined
           const actions = await host.listPluginActions({
             conversationId: api.conversationId,
             ...(args.pluginId !== undefined ? { pluginId: args.pluginId } : {}),
-            ...(trimmedQuery !== undefined ? { query: trimmedQuery } : {}),
+            ...(args.query !== undefined ? { query: args.query.trim() } : {}),
           })
-          return {
-            output: [{ type: 'text', text: host.redact(JSON.stringify(actions)) }],
-          }
+          return success(host.redact(JSON.stringify(actions)))
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          return {
-            output: [{ type: 'text', text: `run_action_failed: ${message}` }],
-            isError: true,
-          }
+          return failed(error)
         }
       }
 
-      if (args.pluginId !== undefined) {
-        return {
-          output: [{ type: 'text', text: 'run_action_failed: pluginId is only valid when discover: true' }],
-          isError: true,
-        }
-      }
-      if (args.query !== undefined) {
-        return {
-          output: [{ type: 'text', text: 'run_action_failed: query is only valid when discover: true' }],
-          isError: true,
-        }
-      }
+      if (args.pluginId !== undefined) return fail('pluginId is only valid when discover: true')
+      if (args.query !== undefined) return fail('query is only valid when discover: true')
       const qualified = args.actionId
       if (typeof qualified !== 'string' || qualified.trim().length === 0) {
-        return {
-          output: [{ type: 'text', text: 'run_action_failed: missing actionId (expected pluginId.actionId, or pass discover: true to discover actions)' }],
-          isError: true,
-        }
+        return fail('missing actionId (expected pluginId.actionId, or pass discover: true to discover actions)')
       }
       const dot = qualified.indexOf('.')
-      if (dot <= 0 || dot === qualified.length - 1) {
-        return {
-          output: [{ type: 'text', text: `run_action_failed: invalid action ID (expected pluginId.actionId): ${qualified}` }],
-          isError: true,
-        }
-      }
+      if (dot <= 0 || dot === qualified.length - 1) return fail(`invalid action ID (expected pluginId.actionId): ${qualified}`)
       const pluginId = qualified.slice(0, dot)
       const actionId = qualified.slice(dot + 1)
       try {
         if (args.describe === true) {
-          const manifest = await host.describePluginAction(pluginId, actionId, {
-            conversationId: api.conversationId,
-          })
-          return {
-            output: [{ type: 'text', text: host.redact(JSON.stringify(manifest, null, 2)) }],
-          }
+          const manifest = await host.describePluginAction(pluginId, actionId, { conversationId: api.conversationId })
+          return success(host.redact(JSON.stringify(manifest, null, 2)))
         }
         const result = await host.invokePluginAction(pluginId, actionId, args.input ?? {}, {
           conversationId: api.conversationId,
           signal: context.abortSignal,
         })
-        return {
-          output: [{ type: 'text', text: safeResultText(result, (text) => host.redact(text)) }],
-        }
+        return success(safeResultText(result, (text) => host.redact(text)))
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        return {
-          output: [{ type: 'text', text: `run_action_failed: ${message}` }],
-          isError: true,
-        }
+        return failed(error)
       }
     },
   })

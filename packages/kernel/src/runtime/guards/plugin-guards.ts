@@ -83,15 +83,7 @@ export async function readSanitizedPluginConfig(
 
 /** Heuristic classifier distinguishing a filesystem path target from a registered plugin ID. */
 function looksLikePluginPathTarget(value: string): boolean {
-  return (
-    value.startsWith('/') ||
-    value.startsWith('\\') ||
-    value.startsWith('.') ||
-    value.startsWith('~') ||
-    /^[A-Za-z]:/.test(value) ||
-    value.includes('/') ||
-    value.includes('\\')
-  )
+  return value.startsWith('.') || value.startsWith('~') || /^[A-Za-z]:/.test(value) || value.includes('/') || value.includes('\\')
 }
 
 /**
@@ -104,55 +96,30 @@ export function resolvePluginDoctorTarget(
   options?: { allowTarget?: boolean },
 ): { dir: string } | { id: string } {
   const allowTarget = options?.allowTarget !== false
+  function invalid(message: string): never {
+    throw new HelmxError('validation_error', message, 400)
+  }
   if (!allowTarget && input.target !== undefined) {
-    throw new HelmxError(
-      'validation_error',
-      'target is not supported here; provide either path (absolute directory path) or id (registered plugin)',
-      400,
-    )
+    invalid('target is not supported here; provide either path (absolute directory path) or id (registered plugin)')
   }
-  const hasTarget = allowTarget && input.target !== undefined
-  const hasPath = input.path !== undefined
-  const hasId = input.id !== undefined
-  const providedCount = (hasTarget ? 1 : 0) + (hasPath ? 1 : 0) + (hasId ? 1 : 0)
-  if (providedCount === 0) {
-    throw new HelmxError(
-      'validation_error',
-      allowTarget
-        ? 'must provide one of target, path (absolute directory), or id (registered plugin)'
-        : 'must provide either path (absolute directory path) or id (registered plugin)',
-      400,
-    )
+  const fields = (['target', 'path', 'id'] as const).filter((key) => input[key] !== undefined)
+  const field = fields[0]
+  if (field === undefined) {
+    invalid(allowTarget
+      ? 'must provide one of target, path (absolute directory), or id (registered plugin)'
+      : 'must provide either path (absolute directory path) or id (registered plugin)')
   }
-  if (providedCount > 1) {
-    throw new HelmxError(
-      'validation_error',
-      allowTarget
-        ? 'target, path, and id are mutually exclusive; provide only one'
-        : 'id and path are mutually exclusive; provide only one',
-      400,
-    )
+  if (fields.length > 1) {
+    invalid(allowTarget
+      ? 'target, path, and id are mutually exclusive; provide only one'
+      : 'id and path are mutually exclusive; provide only one')
   }
-  if (hasPath) {
-    if (typeof input.path !== 'string' || input.path.trim() === '') {
-      throw new HelmxError('validation_error', 'path must be a non-empty directory path', 400)
-    }
-    assertDoctorTargetDir(input.path, 'path')
-    return { dir: input.path }
+  const value = input[field]
+  if (typeof value !== 'string' || value.trim() === '') {
+    const labels = { id: 'registered plugin ID', path: 'directory path', target: 'directory path or plugin ID' }
+    invalid(`${field} must be a non-empty ${labels[field]}`)
   }
-  if (hasId) {
-    if (typeof input.id !== 'string' || input.id.trim() === '') {
-      throw new HelmxError('validation_error', 'id must be a non-empty registered plugin ID', 400)
-    }
-    return { id: input.id }
-  }
-  const target = input.target!
-  if (typeof target !== 'string' || target.trim() === '') {
-    throw new HelmxError('validation_error', 'target must be a non-empty directory path or plugin ID', 400)
-  }
-  if (looksLikePluginPathTarget(target)) {
-    assertDoctorTargetDir(target, 'target')
-    return { dir: target }
-  }
-  return { id: target }
+  if (field === 'id' || (field === 'target' && !looksLikePluginPathTarget(value))) return { id: value }
+  assertDoctorTargetDir(value, field)
+  return { dir: value }
 }

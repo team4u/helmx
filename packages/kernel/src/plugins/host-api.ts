@@ -15,7 +15,6 @@ import {
   type ActionManifest,
   type HelmxAgentReportOptions,
   type HelmxHostApi,
-  type HelmxHostKitSyncApi,
   type HelmxHostOpenPipeProcessPort,
   type HelmxHostOpenTunnelPort,
   type MaybePromise,
@@ -38,7 +37,7 @@ import {
   isPermanentlyForbiddenScopedAction,
 } from '../shared/process-token-authority.js';
 import { parseQualifiedActionId } from './capability-registry/action-registry.js';
-import { idempotentRelease } from './shared.js';
+import { trackHostRelease } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
 import {
   STOP_WINDOW_HOST_CALLS,
@@ -62,6 +61,19 @@ export interface HostApiDependencies {
   assertContextUsable(state: PluginState, epoch: number, what: string): void;
 }
 
+function watchLifetime(state: PluginState, parent?: AbortSignal) {
+  const lifetime = new AbortController();
+  const release = () => lifetime.abort();
+  const signal = parent ? AbortSignal.any([parent, lifetime.signal]) : lifetime.signal;
+  const forget = () => {
+    state.hostReleases.delete(release);
+    signal.removeEventListener('abort', forget);
+  };
+  state.hostReleases.add(release);
+  signal.addEventListener('abort', forget, { once: true });
+  return { signal, forget };
+}
+
 function createControlledExecutionEnv(
   state: PluginState,
   epoch: number,
@@ -76,12 +88,7 @@ function createControlledExecutionEnv(
       if (prop === 'watch') {
         const watch: ExecutionEnv['watch'] = async (targets, listener, context) => {
           deps.assertContextUsable(state, epoch, 'host.executionEnv.watch');
-          const lifetime = new AbortController();
-          const release = () => lifetime.abort();
-          const signal = context.abortSignal ? AbortSignal.any([context.abortSignal, lifetime.signal]) : lifetime.signal;
-          const forget = () => { state.hostReleases.delete(release); signal.removeEventListener('abort', forget); };
-          state.hostReleases.add(release);
-          signal.addEventListener('abort', forget, { once: true });
+          const { signal, forget } = watchLifetime(state, context.abortSignal);
           try {
             const opened = await deps.tracker.withTask(pluginId, 'host.executionEnv.watch', () => target.watch(targets, event => {
               if (signal.aborted) return;
@@ -129,12 +136,7 @@ function createControlledScopedNodeFs(
     nodeId: fs.nodeId,
     rootPath: fs.rootPath,
     watch: (...[target, onChange, signal]: Parameters<ScopedNodeFs['watch']>) => run('watch', async () => {
-      const lifetime = new AbortController();
-      const release = () => lifetime.abort();
-      const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const forget = () => { state.hostReleases.delete(release); combined.removeEventListener('abort', forget); };
-      state.hostReleases.add(release);
-      combined.addEventListener('abort', forget, { once: true });
+      const { signal: combined, forget } = watchLifetime(state, signal);
       try {
         const watcher = await fs.watch(target, (event) => {
           if (combined.aborted) return;
@@ -266,7 +268,6 @@ function normalizeScopedTokenRequest(
   }
 
   const manifestByQualified = new Map(registeredActions.map((m) => [`${m.pluginId}.${m.id}`, m]));
-  const deduped: string[] = [];
   const seen = new Set<string>();
   for (const raw of scope.allowActions) {
     if (typeof raw !== 'string' || raw.length === 0 || /\s/.test(raw) || raw.includes('*') || raw.includes('~')) {
@@ -274,136 +275,79 @@ function normalizeScopedTokenRequest(
     }
     const { pluginId: targetPluginId, actionId: targetActionId } = parseQualifiedActionId(raw);
     const qualified = `${targetPluginId}.${targetActionId}`;
+    const details = { pluginId: callingPluginId, targetPluginId, actionId: targetActionId };
     if (isPermanentlyForbiddenScopedAction(targetPluginId, targetActionId)) {
-      throw new HelmxError('forbidden', `Action ${qualified} is permanently forbidden in scoped process tokens`, 403, {
-        pluginId: callingPluginId,
-        targetPluginId,
-        actionId: targetActionId,
-      });
+      throw new HelmxError('forbidden', `Action ${qualified} is permanently forbidden in scoped process tokens`, 403, details);
     }
     const manifest = manifestByQualified.get(qualified);
     if (manifest !== undefined && manifest.visibility !== 'public') {
       throw new HelmxError('forbidden', `Action ${qualified} has visibility '${manifest.visibility}' and cannot be granted to a scoped process token`, 403, {
-        pluginId: callingPluginId,
-        targetPluginId,
-        actionId: targetActionId,
+        ...details,
         visibility: manifest.visibility,
       });
     }
     if (!isBuiltinCaller) {
       if (targetPluginId !== callingPluginId) {
-        throw new HelmxError('forbidden', `Plugin ${callingPluginId} cannot grant scoped process token access to foreign action ${qualified}`, 403, {
-          pluginId: callingPluginId,
-          targetPluginId,
-          actionId: targetActionId,
-        });
+        throw new HelmxError('forbidden', `Plugin ${callingPluginId} cannot grant scoped process token access to foreign action ${qualified}`, 403, details);
       }
       if (manifest === undefined) {
-        throw new HelmxError('forbidden', `Action ${qualified} is not a registered public action of plugin ${callingPluginId}`, 403, {
-          pluginId: callingPluginId,
-          targetPluginId,
-          actionId: targetActionId,
-        });
+        throw new HelmxError('forbidden', `Action ${qualified} is not a registered public action of plugin ${callingPluginId}`, 403, details);
       }
     }
-    if (!seen.has(qualified)) {
-      seen.add(qualified);
-      deduped.push(qualified);
-    }
+    seen.add(qualified);
   }
 
   return {
     nodeId: scope.nodeId,
     ...(scope.conversationId !== undefined ? { conversationId: scope.conversationId } : {}),
     principal: resolvedPrincipal,
-    allowActions: deduped,
+    allowActions: [...seen],
   };
 }
 
-type OptionalPortMemberMode = 'sync' | 'async';
+const BACKEND_PORTS = {
+  redact: 'sync',
+  emitEvent: 'sync',
+  listConversations: 'sync',
+  getConversation: 'sync',
+  isConversationBusy: 'sync',
+  getConversationOwnership: 'sync',
+  markConversationOwnership: 'sync',
+  listActiveSpawnExecutions: 'sync',
+  completeText: 'async',
+  refreshModels: 'async',
+  dispatchTrigger: 'async',
+  createConversation: 'async',
+  forkConversation: 'async',
+  getConversationDetail: 'async',
+  updateConversation: 'async',
+  createAsk: 'async',
+  cancelAsk: 'async',
+  spawnAgent: 'async',
+  runGate: 'async',
+  execEnv: 'async',
+  resolveSpawnTarget: 'async',
+  listArtifacts: 'async',
+  atomicWriteFile: 'async',
+  inspectNodePathUsage: 'async',
+} as const;
 
-function wrapOptionalPortGroup<TPort extends object>(
-  getPort: () => TPort | undefined,
-  prefix: string,
-  label: string,
-  guard: (what: string) => void,
-  tracked: <T>(what: string, op: () => Promise<T>) => Promise<T>,
-  members: { [K in keyof TPort]: OptionalPortMemberMode },
-  details?: (...args: unknown[]) => Record<string, unknown>,
-): TPort {
-  const wrapped: Record<string, unknown> = {};
-  for (const key of Object.keys(members) as Array<keyof TPort & string>) {
-    const what = `${prefix}.${key}`;
-    const invoke = (args: unknown[]): unknown => {
-      const port = getPort();
-      if (port === undefined) {
-        throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
-      }
-      return Reflect.apply(port[key] as unknown as (...a: unknown[]) => unknown, port, args);
-    };
-    wrapped[key] =
-      members[key] === 'sync'
-        ? (...args: unknown[]) => { guard(what); return invoke(args); }
-        : (...args: unknown[]) => tracked(what, () => Promise.resolve(invoke(args)));
-  }
-  return wrapped as TPort;
-}
-
-const KIT_SYNC_MEMBERS: { [K in keyof HelmxHostKitSyncApi]: OptionalPortMemberMode } = {
-  getKitsStatePath: 'sync',
-  getStagingRoot: 'sync',
-  getInstalledPluginsDir: 'sync',
-  resolveLocalSkillDir: 'sync',
-  listSkills: 'async',
-  readRemoteSkillFile: 'async',
-  listTemplates: 'async',
-  containsSecret: 'sync',
-  assertWritable: 'sync',
-  getRegisteredTiers: 'sync',
-  isModelDisabled: 'sync',
-  getManagedPluginRecord: 'sync',
-  resolvePluginSourceDir: 'async',
-  doctorPluginDir: 'async',
-  buildPluginStandaloneBundle: 'async',
+type PortDetails = (...args: unknown[]) => Record<string, unknown>;
+const convDetails: PortDetails = (id) => ({ conversationId: id });
+const OPTIONAL_BACKEND_PORTS: Record<PluginHostOptionalFunctionPort, [label: string, details?: PortDetails]> = {
+  listModels: ['model catalog reading'],
+  submitInputGuarded: ['guarded input submission', convDetails],
+  searchConversations: ['conversation search'],
+  getConversationSubmission: ['durable submission lookup', convDetails],
+  updateConversationGuarded: ['guarded conversation update', convDetails],
+  setConversationRuntimeModel: ['runtime model switching', convDetails],
+  abortConversationGuarded: ['guarded abort', convDetails],
+  deleteConversationGuarded: ['guarded conversation deletion', convDetails],
+  resetConversationGuarded: ['guarded context reset', convDetails],
+  compactConversationGuarded: ['guarded manual compaction', convDetails],
+  createArtifact: ['artifact creation', convDetails],
+  readArtifact: ['artifact reading', (conversationId, artifactId) => ({ conversationId, artifactId })],
 };
-
-const READ_ONLY_GIT_HISTORY_MEMBERS: { [K in keyof NonNullable<PluginHostBackend['readOnlyGitHistory']>]: OptionalPortMemberMode } = {
-  detectRepo: 'async',
-  listFileHistory: 'async',
-  readFileRevision: 'async',
-  initRepo: 'async',
-};
-
-const SYNC_BACKEND_PORTS = [
-  'redact', 'emitEvent', 'listConversations', 'getConversation', 'isConversationBusy',
-  'getConversationOwnership', 'markConversationOwnership', 'listActiveSpawnExecutions',
-] as const;
-
-const ASYNC_BACKEND_PORTS = [
-  'completeText', 'refreshModels', 'dispatchTrigger', 'createConversation', 'forkConversation',
-  'getConversationDetail', 'updateConversation', 'createAsk', 'cancelAsk', 'spawnAgent',
-  'runGate', 'execEnv', 'resolveSpawnTarget', 'listArtifacts', 'atomicWriteFile', 'inspectNodePathUsage',
-] as const;
-
-const convDetails = (id: unknown): Record<string, unknown> => ({ conversationId: id });
-const OPTIONAL_BACKEND_PORTS: ReadonlyArray<
-  readonly [PluginHostOptionalFunctionPort, string, ((...args: unknown[]) => Record<string, unknown>)?]
-> = [
-  ['listModels', 'model catalog reading'],
-  ['submitInputGuarded', 'guarded input submission', convDetails],
-  ['searchConversations', 'conversation search'],
-  ['getConversationSubmission', 'durable submission lookup', convDetails],
-  ['updateConversationGuarded', 'guarded conversation update', convDetails],
-  ['setConversationRuntimeModel', 'runtime model switching', convDetails],
-  ['abortConversationGuarded', 'guarded abort', convDetails],
-  ['deleteConversationGuarded', 'guarded conversation deletion', convDetails],
-  ['resetConversationGuarded', 'guarded context reset', convDetails],
-  ['compactConversationGuarded', 'guarded manual compaction', convDetails],
-  ['createArtifact', 'artifact creation', convDetails],
-  ['readArtifact', 'artifact reading', (conversationId, artifactId) => ({ conversationId, artifactId })],
-];
-
-const PROFILE_PORTS = ['list', 'get', 'getSystem', 'save', 'directory'] as const;
 
 export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDependencies): HelmxHostApi {
   const pluginId = state.definition.id;
@@ -428,12 +372,7 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
 
   const acquire = (what: string) => (acquireFn: () => () => void): (() => void) => {
     guard(what);
-    const release = idempotentRelease(acquireFn());
-    state.hostReleases.add(release);
-    return () => {
-      state.hostReleases.delete(release);
-      release();
-    };
+    return trackHostRelease(state.hostReleases, acquireFn());
   };
 
   const trackLiveHostResource = async <T>(opts: {
@@ -474,22 +413,37 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
   };
 
   // Descriptor-driven pass-through ports (sync, async, optional, profiles).
-  const api: Record<string, unknown> = {};
-  for (const name of SYNC_BACKEND_PORTS) {
-    const what = `host.${name}`;
-    api[name] = (...args: unknown[]) => {
-      guard(what);
-      return Reflect.apply(backend[name] as (...a: unknown[]) => unknown, backend, args);
-    };
+  function forward<T extends object, K extends keyof T & string>(
+    getPort: () => T | undefined,
+    prefix: string,
+    members: { [P in K]: T[P] extends (...args: never[]) => Promise<unknown> ? 'async' : 'sync' },
+    label = prefix,
+    details?: PortDetails,
+  ): Pick<T, K> {
+    const wrapped: Record<string, unknown> = {};
+    for (const key of Object.keys(members) as K[]) {
+      const what = `${prefix}.${key}`;
+      const invoke = (args: unknown[]) => {
+        const port = getPort();
+        if (port === undefined) {
+          throw new HelmxError('not_supported', `Current host has not wired ${label} (${what})`, 501, details?.(...args));
+        }
+        return Reflect.apply(port[key] as (...a: unknown[]) => unknown, port, args);
+      };
+      wrapped[key] = members[key] === 'sync'
+        ? (...args: unknown[]) => { guard(what); return invoke(args); }
+        : (...args: unknown[]) => tracked(what, () => Promise.resolve(invoke(args)));
+    }
+    return wrapped as Pick<T, K>;
   }
-  for (const name of ASYNC_BACKEND_PORTS) {
+
+  const api = forward(() => backend, 'host', BACKEND_PORTS);
+  const optional: Record<string, unknown> = {};
+  // Individual optional ports report missing wiring synchronously, before task admission.
+  for (const name of Object.keys(OPTIONAL_BACKEND_PORTS) as PluginHostOptionalFunctionPort[]) {
+    const [label, details] = OPTIONAL_BACKEND_PORTS[name];
     const what = `host.${name}`;
-    api[name] = (...args: unknown[]) =>
-      tracked(what, () => Promise.resolve(Reflect.apply(backend[name] as (...a: unknown[]) => unknown, backend, args)));
-  }
-  for (const [name, label, details] of OPTIONAL_BACKEND_PORTS) {
-    const what = `host.${name}`;
-    api[name] = (...args: unknown[]) => {
+    optional[name] = (...args: unknown[]) => {
       guard(what);
       const port = backend[name];
       if (port === undefined) {
@@ -499,17 +453,10 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
     };
   }
 
-  const profiles: Record<string, unknown> = {};
-  for (const key of PROFILE_PORTS) {
-    profiles[key] = (...args: unknown[]) =>
-      tracked(`host.profiles.${key}`, () =>
-        Promise.resolve(Reflect.apply(backend.profiles[key] as (...a: unknown[]) => unknown, backend.profiles, args)),
-      );
-  }
-
   // Explicit security / lifecycle / callback / custom-501 wrappers.
+  Object.assign(api, optional);
   Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
-  Object.assign(api, {
+  return Object.assign(api as typeof api & Pick<HelmxHostApi, PluginHostOptionalFunctionPort | 'isClosing'>, {
     onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
       return acquire(`host.onEvent:${type}`)(() => {
         let subscribed = true;
@@ -528,12 +475,11 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
         throw new HelmxError('not_supported', 'Current host has not wired scoped process token issuance (host.issueScopedProcessToken)', 501);
       }
       const rawHandle = port(normalizeScopedTokenRequest(pluginId, scope, deps.listActions()));
-      const release = idempotentRelease(() => { rawHandle.dispose(); });
-      state.hostReleases.add(release);
+      const dispose = trackHostRelease(state.hostReleases, () => { rawHandle.dispose(); });
       return {
         token: rawHandle.token,
         principal: rawHandle.principal,
-        dispose: () => { state.hostReleases.delete(release); release(); },
+        dispose,
       };
     },
     resolveTurnRequest: (signal?: AbortSignal) => {
@@ -566,7 +512,9 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
     listPlugins: () => { guard('host.listPlugins'); return deps.list(); },
     listUi: () => { guard('host.listUi'); return deps.listUi(); },
 
-    profiles,
+    profiles: forward(() => backend.profiles, 'host.profiles', {
+      list: 'async', get: 'async', getSystem: 'async', save: 'async', directory: 'async',
+    }),
     skills: {
       list: () => tracked('host.skills.list', () => backend.skills.list()),
       readFile: (skillId: string, path?: string, options?: Parameters<PluginHostBackend['skills']['readFile']>[2]) =>
@@ -580,7 +528,23 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
       delete: (key: string) => tracked('host.secrets.delete', () => backend.secrets.delete(pluginId, key)),
       addRedaction: (value: string) => acquire('host.secrets.addRedaction')(() => backend.secrets.addRedaction(value)),
     },
-    kitSync: wrapOptionalPortGroup(() => backend.kitSync, 'host.kitSync', 'companion skill kit support', guard, tracked, KIT_SYNC_MEMBERS),
+    kitSync: forward(() => backend.kitSync, 'host.kitSync', {
+      getKitsStatePath: 'sync',
+      getStagingRoot: 'sync',
+      getInstalledPluginsDir: 'sync',
+      resolveLocalSkillDir: 'sync',
+      listSkills: 'async',
+      readRemoteSkillFile: 'async',
+      listTemplates: 'async',
+      containsSecret: 'sync',
+      assertWritable: 'sync',
+      getRegisteredTiers: 'sync',
+      isModelDisabled: 'sync',
+      getManagedPluginRecord: 'sync',
+      resolvePluginSourceDir: 'async',
+      doctorPluginDir: 'async',
+      buildPluginStandaloneBundle: 'async',
+    }, 'companion skill kit support'),
 
     nodeIpc: backend.nodeIpc === undefined
       ? {
@@ -678,16 +642,11 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
       }
       return createControlledScopedNodeFs(state, epoch, port(target), deps);
     },
-    readOnlyGitHistory: wrapOptionalPortGroup(
-      () => backend.readOnlyGitHistory,
-      'host.readOnlyGitHistory',
-      'read-only Git history',
-      guard,
-      tracked,
-      READ_ONLY_GIT_HISTORY_MEMBERS,
-      (nodeId) => ({ nodeId }),
-    ),
+    readOnlyGitHistory: forward(() => backend.readOnlyGitHistory, 'host.readOnlyGitHistory', {
+      detectRepo: 'async',
+      listFileHistory: 'async',
+      readFileRevision: 'async',
+      initRepo: 'async',
+    }, 'read-only Git history', (nodeId) => ({ nodeId })),
   });
-
-  return api as unknown as HelmxHostApi;
 }

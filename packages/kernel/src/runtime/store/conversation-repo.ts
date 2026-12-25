@@ -1,33 +1,29 @@
-import type { ConversationForkSource, ConversationOwnership, ConversationStatus, ConversationSummary } from '@helmx/protocol'
+import type { ConversationOwnership, ConversationSummary } from '@helmx/protocol'
 import { HelmxError, parseModelTierRef } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { parseStoredStringArray } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
-export interface ConvMeta {
-  id: number
-  title: string
-  profileId: string
-  tags: string[]
-  parentConversationId?: number
-  parentToolCallId?: string
-  ownedBy?: ConversationOwnership
+export interface ConvMeta extends Pick<ConversationSummary,
+  | 'id' | 'title' | 'profileId' | 'tags' | 'parentConversationId' | 'parentToolCallId' | 'ownedBy'
+  | 'cwd' | 'model' | 'modelOverride' | 'thinkingLevel' | 'thinkingLevelOverride' | 'unread' | 'pinned'
+  | 'stateChangeSeq' | 'completionSeq' | 'runStartedAt' | 'lastEntryId' | 'createdAt' | 'updatedAt'
+> {
   nodeId: string
-  cwd: string
-  model: string
-  modelOverride?: string
-  thinkingLevel: string
-  thinkingLevelOverride?: string
-  unread: boolean
-  pinned: boolean
-  stateChangeSeq: number
-  completionSeq: number
   runDurationMs: number
-  runStartedAt?: number
-  lastEntryId?: number
   failureAckTaskId?: number
-  createdAt: number
-  updatedAt: number
+}
+
+export function initialConversationState(now: number) {
+  return {
+    unread: false,
+    pinned: false,
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    runDurationMs: 0,
+    createdAt: now,
+    updatedAt: now,
+  }
 }
 
 export interface ConvTitleFtsBridge {
@@ -36,18 +32,11 @@ export interface ConvTitleFtsBridge {
   updateTitleInTx(tx: SqliteExecutor, conversationId: number, redactedTitle: string): Promise<void>
 }
 
-export interface ConversationSummaryInput {
+export interface ConversationSummaryInput extends Pick<ConversationSummary,
+  | 'status' | 'pendingAskCount' | 'doing' | 'lastError' | 'failureTaskId' | 'lastEntryId'
+  | 'pendingAskSince' | 'effectiveModelRef' | 'runtimeModelOverride' | 'forkedFrom'
+> {
   meta: ConvMeta
-  status: ConversationStatus
-  pendingAskCount: number
-  doing?: string
-  lastError?: string
-  failureTaskId?: number
-  lastEntryId?: number
-  pendingAskSince?: number
-  effectiveModelRef?: string
-  runtimeModelOverride?: boolean
-  forkedFrom?: ConversationForkSource
 }
 
 const UPSERT_CONV_SQL = `INSERT INTO helmx_conversations (id, title, profile_id, tags, parent_conversation_id, parent_tool_call_id, owned_by, node_id, cwd, model, model_override, thinking_level, thinking_level_override, unread, pinned, state_change_seq, completion_seq, run_duration_ms, run_started_at, failure_ack_task_id, created_at, updated_at)

@@ -135,8 +135,6 @@ export class KernelRuntime {
         defaultModel: options.model || process.env['HELMX_MODEL'] || undefined,
         cwd: options.cwd ?? process.cwd(),
         hubUrl: options.hubUrl,
-        ...(boot.publicUrl !== undefined ? { publicUrl: boot.publicUrl } : {}),
-        seedKeyCache: boot.apiKeyCache,
         autoResume: options.autoResume !== false,
         nodeJoinGraceMs: options.nodeJoinGraceMs ?? resolveNodeJoinGraceMs(),
         externalModels: options.models,
@@ -171,7 +169,6 @@ export class KernelRuntime {
     this.sessionDocStore = createPluginSessionDocStore(this.store)
 
     this.svc = assembleRuntimeServices(this, init, {
-      store: this.store,
       stashService: this.stashService,
       assertWritable: this.assertWritable,
       dispatchTurnSettled: (payload, consumed) => this.dispatchTurnSettled(payload, consumed),
@@ -591,16 +588,7 @@ export class KernelRuntime {
   private get tracker() { return this.svc.tracker }
   private get toolDeps() { return this.svc.toolDeps }
 
-  get services(): {
-    profiles: ProfileCatalogPort
-    templates: TemplateStorePort
-    skills: SkillStorePort
-    artifacts: SvcArtifactService
-    auth: AccountPort
-    credentials: ProviderKeyStore
-    providers: ProviderCatalogPort
-    stash: SecretStash
-  } {
+  get services() {
     return {
       profiles: this.svc.profilesSvc,
       templates: this.svc.templatesSvc,

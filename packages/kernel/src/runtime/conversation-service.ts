@@ -3,6 +3,7 @@
  * under `runtime/conversation-service/` (profile-lifecycle, attachments-submissions, input-rewind, guarded-mutations).
  */
 import { createHash } from 'node:crypto'
+import type { ConversationRuntimeModelTarget } from '../shared/request-validation.js'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   DEFAULT_CONVERSATION_LIST_LIMIT,
@@ -25,7 +26,7 @@ import {
   type ConversationListFilter,
   type ConversationListPage,
   type ConversationListQuery,
-  type ConversationOwnership,
+  type ConversationForkOptions,
   type ConversationPatch,
   type ConversationPromoteQueuedResponse,
   type ConversationSearchResponse,
@@ -96,7 +97,7 @@ import {
 import type { SearchOptions } from './fts-search.js'
 import { normalizeConversationSearchInput } from './guards/conversation-guards.js'
 import type { ResolvedModelRef } from './models.js'
-import { getSdkConversation } from './sdk-ids.js'
+import { requireSdkConversation } from './sdk-ids.js'
 import type { ConversationFileContent, ConversationFileReadScope } from './workspace-files.js'
 
 export type { ConversationFileContent, ConversationFileReadScope, ReadConversationFileOptions, SubmitInputOptions }
@@ -138,14 +139,7 @@ export class ConversationService {
   }
 
   async commitChildRegistration(parentId: number, childId: number, onAdmitted: () => void): Promise<void> {
-    await this.ctx.withMutationGate(parentId, async () => {
-      if (this.ctx.isDeleting(parentId) || this.ctx.store.getConv(parentId) === undefined || this.ctx.store.isDeleted(parentId)) {
-        this.ctx.store.deleteConv(childId)
-        await this.ctx.store.flushPublic()
-        throw new HelmxError('not_found', `Parent conversation ${parentId} not found`, 404, { parentConversationId: parentId })
-      }
-      onAdmitted()
-    })
+    await this.ctx.commitChildRegistration(parentId, childId, onAdmitted)
   }
 
   assertMutationGuard(id: number, guard: GuardedMutationExpectation): void {
@@ -289,14 +283,14 @@ export class ConversationService {
   hasAutoResetRuntimeModel(id: number): boolean { return this.ctx.runtimeModelOverrides.get(id)?.resetOnRunEnd === true }
   setConversationRuntimeModel(
     id: number,
-    target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    target: ConversationRuntimeModelTarget,
     extra?: { assertBeforeCommit?: () => void },
   ): Promise<ConversationSummary> {
     return this.runWritable(id, extra, () => applyRuntimeModelOverride(this.ctx, id, target, undefined, extra?.assertBeforeCommit))
   }
   setConversationRuntimeModelGuarded(
     id: number,
-    target: { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null,
+    target: ConversationRuntimeModelTarget,
     guard: GuardedMutationExpectation = {},
   ): Promise<ConversationSummary> {
     return this.runGuarded(id, guard, () => applyRuntimeModelOverride(this.ctx, id, target, guard))
@@ -392,7 +386,7 @@ export class ConversationService {
     if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
       throw new HelmxError('validation_error', `invalid conversationId: ${String(conversationId)}`, 400, { conversationId })
     }
-    const exists = (id: number): boolean => !this.ctx.isDeleting(id) && this.ctx.store.getConv(id) !== undefined && !this.ctx.store.isDeleted(id)
+    const { exists } = this.ctx
     if (!exists(conversationId)) throw new HelmxError('not_found', `conversation not found: ${conversationId}`, 404, { conversationId })
     return this.ctx.artifactsSvc.writeUploaded(conversationId, input, { conversationExists: exists })
   }
@@ -483,15 +477,14 @@ export class ConversationService {
   }
   async forkConversation(
     id: number,
-    opts?: { entryId?: number; title?: string; parentConversationId?: number; ownedBy?: ConversationOwnership; inheritPromptPrefix?: boolean },
+    opts?: ConversationForkOptions,
   ): Promise<ConversationSummary> {
     this.ctx.assertWritable()
     return forkConversation(this.ctx, id, opts)
   }
 
   async waitForIdle(id: number): Promise<void> {
-    const conversation = await getSdkConversation(this.ctx.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    const conversation = await requireSdkConversation(this.ctx.harness, id)
     await conversation.waitForIdle(BACKGROUND_CONTEXT)
     await this.ctx.tracker.waitTurnSettled(id)
   }
@@ -506,14 +499,7 @@ export class ConversationService {
   readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
     return this.ctx.readConversationFile(id, path, options)
   }
-  completeConversationText(input: {
-    conversationId?: number
-    model?: string
-    systemPrompt: string
-    text: string
-    maxTokens?: number
-    signal?: AbortSignal
-  }): Promise<string> {
+  completeConversationText(input: Parameters<typeof completeConversationText>[1]): Promise<string> {
     return completeConversationText(this.ctx, input)
   }
   recover(

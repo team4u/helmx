@@ -4,7 +4,7 @@
  */
 import type { Harness, Storage } from '@earendil-works/pi-durable'
 import type { Models } from '@earendil-works/pi-ai'
-import { createKeyedMutex, type KeyedMutex } from '@helmx/env-io'
+import { createKeyedMutex } from '@helmx/env-io'
 import {
   HelmxError,
   MODEL_TIER_PREFIX,
@@ -22,6 +22,7 @@ import type { ConversationTracker } from '../conversations.js'
 import type { EventHub } from '../events.js'
 import type { ExecutionTargetPort } from '../execution-ports.js'
 import { resolveModelRefWith, type ResolvedModelRef } from '../models.js'
+import type { HelmxToolDeps } from '../tool-deps.js'
 import type { HelmxStore } from '../store.js'
 import type { TrustedNodePlatformSource } from '../target-cwd.js'
 import { readWorkspaceFile, type ReadWorkspaceFileDeps, type ConversationFileContent, type ConversationFileReadScope } from '../workspace-files.js'
@@ -36,13 +37,7 @@ export interface ConversationServiceOptions {
   readonly profiles: ProfileReader
   readonly artifactsSvc: SvcArtifactService
   readonly stash: SecretStash
-  readonly toolDeps: {
-    defaultCwd: string
-    loadSkillForConversation?: (
-      conversationId: number,
-      input: { skillId: string; path?: string },
-    ) => Promise<{ text: string; references?: readonly string[] }>
-  }
+  readonly toolDeps: Pick<HelmxToolDeps, 'defaultCwd' | 'loadSkillForConversation'>
   readonly evictConversationBase: (conversationId: number) => void
   readonly onConversationDeleted?: (conversationId: number) => void
   readonly initializeFork: ForkInitializerCapability['initializeFork']
@@ -89,43 +84,9 @@ interface RuntimeModelOverride {
   readonly effectiveModelRef?: string
 }
 
-export interface ConversationCtx {
-  readonly o: ConversationServiceOptions
-  readonly harness: Harness
-  readonly store: HelmxStore
-  readonly tracker: ConversationTracker
-  readonly events: EventHub
-  readonly artifactsSvc: SvcArtifactService
-  readonly stash: SecretStash
-  readonly mutationMutex: KeyedMutex<number>
-  readonly conversationChanges: KeyedMutex<number>
-  readonly deletingConversations: Map<number, 'guarded' | 'unguarded'>
-  readonly runtimeModelOverrides: Map<number, RuntimeModelOverride>
-  readonly effectiveModelRefs: Map<number, string>
-  readonly forkSources: Map<number, ConversationForkSource>
-  readonly historyEditsInFlight: Set<number>
-  withMutationGate<T>(id: number, op: () => Promise<T>): Promise<T>
-  withMutationGates<T>(ids: readonly number[], op: () => Promise<T>): Promise<T>
-  withConversationChange<T>(id: number, change: () => Promise<T>): Promise<T>
-  assertWritable(): void
-  assertOpen(): void
-  isDeleting(id: number): boolean
-  assertNotDeleting(id: number): void
-  markDeleting(ids: readonly number[], mode: 'guarded' | 'unguarded'): void
-  unmarkDeleting(ids: readonly number[]): void
-  assertMutationGuard(id: number, guard: GuardedMutationExpectation): void
-  summaryWithOwnership(id: number): ConversationSummary
-  withOwnership(summary: ConversationSummary): ConversationSummary
-  forkSourceOf(id: number): ConversationForkSource | undefined
-  recordForkSource(conversationId: number, sourceConversationId: number, entryId?: number): void
-  setEffectiveModelRef(id: number, rawRef: string | undefined): void
-  resolveRef(ref: string): ResolvedModelRef
-  assertResolvedModelEnabled(resolved: ResolvedModelRef): void
-  fileAccess(id: number, path: string, options?: ReadConversationFileOptions): Promise<ReadWorkspaceFileDeps>
-  readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent>
-}
+export type ConversationCtx = ReturnType<typeof createConversationCtx>
 
-export function createConversationCtx(o: ConversationServiceOptions): ConversationCtx {
+export function createConversationCtx(o: ConversationServiceOptions) {
   const mutationMutex = createKeyedMutex<number>()
   const conversationChanges = createKeyedMutex<number>()
   const deletingConversations = new Map<number, 'guarded' | 'unguarded'>()
@@ -134,9 +95,10 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
   const forkSources = new Map<number, ConversationForkSource>()
   const historyEditsInFlight = new Set<number>()
 
-  const ctx: ConversationCtx = {
+  const ctx = {
     o,
-    harness: o.harness,
+    // Keep the public SDK alias in declaration emit instead of its private harness/types path.
+    harness: o.harness as Harness,
     store: o.store,
     tracker: o.tracker,
     events: o.events,
@@ -149,32 +111,48 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
     effectiveModelRefs,
     forkSources,
     historyEditsInFlight,
-    withMutationGate: (id, op) => mutationMutex.run(id, op),
+    withMutationGate: <T>(id: number, op: () => Promise<T>) => mutationMutex.run(id, op),
     withMutationGates: <T>(ids: readonly number[], op: () => Promise<T>): Promise<T> => {
       const sorted = [...new Set(ids)].sort((a, b) => a - b)
       const runAt = (i: number): Promise<T> => (i >= sorted.length ? op() : mutationMutex.run(sorted[i]!, () => runAt(i + 1)))
       return runAt(0)
     },
-    withConversationChange: (id, change) => conversationChanges.run(id, change),
-    assertWritable: () => o.assertWritable?.(),
+    withConversationChange: <T>(id: number, change: () => Promise<T>) => conversationChanges.run(id, change),
+    assertWritable: (): void => o.assertWritable?.(),
     assertOpen: () => {
       if (o.isClosed()) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting new input submission', 503)
     },
-    isDeleting: (id) => deletingConversations.has(id),
-    assertNotDeleting: (id) => {
+    exists: (id: number) => !deletingConversations.has(id) && o.store.getConv(id) !== undefined && !o.store.isDeleted(id),
+    isDeleting: (id: number) => deletingConversations.has(id),
+    assertNotDeleting: (id: number) => {
       if (deletingConversations.has(id)) {
         throw new HelmxError('not_found', `conversation not found: ${id}`, 404, { conversationId: id })
       }
     },
-    markDeleting: (ids, mode) => {
+    markDeleting: (ids: readonly number[], mode: 'guarded' | 'unguarded') => {
       for (const id of ids) deletingConversations.set(id, mode)
     },
-    unmarkDeleting: (ids) => {
+    unmarkDeleting: (ids: readonly number[]) => {
       for (const id of ids) deletingConversations.delete(id)
     },
-    assertMutationGuard: (id, guard) => assertGuardedMutationTarget(o, id, guard, { action: 'mutation' }),
-    summaryWithOwnership: (id) => ctx.withOwnership(o.tracker.summaryOf(id)),
-    withOwnership: (summary) => {
+    commitChildRegistration(parentId: number, childId: number, onAdmitted: () => void): Promise<void> {
+      return ctx.withMutationGate(parentId, async () => {
+        if (!ctx.exists(parentId)) {
+          ctx.store.deleteConv(childId)
+          await ctx.store.flushPublic()
+          throw new HelmxError('not_found', `Parent conversation ${parentId} not found`, 404, { parentConversationId: parentId })
+        }
+        onAdmitted()
+      })
+    },
+    assertMutationGuard: (id: number, guard: GuardedMutationExpectation) => assertGuardedMutationTarget(o, id, guard, { action: 'mutation' }),
+    checkGuards(id: number, guard?: GuardedMutationExpectation, assertBeforeCommit?: () => void): void {
+      ctx.assertNotDeleting(id)
+      if (guard !== undefined) ctx.assertMutationGuard(id, guard)
+      assertBeforeCommit?.()
+    },
+    summaryWithOwnership: (id: number): ConversationSummary => ctx.withOwnership(o.tracker.summaryOf(id)),
+    withOwnership: (summary: ConversationSummary): ConversationSummary => {
       const ownedBy = o.ownershipOf(summary.id)
       const runtimeModel = runtimeModelOverrides.get(summary.id)
       const effectiveModelRef = runtimeModel !== undefined ? runtimeModel.effectiveModelRef : effectiveModelRefs.get(summary.id)
@@ -188,11 +166,11 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
         ...(forkedFrom !== undefined ? { forkedFrom } : {}),
       }
     },
-    forkSourceOf: (id) => {
+    forkSourceOf: (id: number): ConversationForkSource | undefined => {
       const src = forkSources.get(id)
       return src ? { conversationId: src.conversationId, ...(src.entryId !== undefined ? { entryId: src.entryId } : {}) } : undefined
     },
-    recordForkSource: (conversationId, sourceConversationId, entryId) => {
+    recordForkSource: (conversationId: number, sourceConversationId: number, entryId?: number) => {
       if (!Number.isSafeInteger(sourceConversationId) || sourceConversationId <= 0) return
       const validEntryId = entryId !== undefined && Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined
       forkSources.set(conversationId, {
@@ -200,19 +178,19 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
         ...(validEntryId !== undefined ? { entryId: validEntryId } : {}),
       })
     },
-    setEffectiveModelRef: (id, rawRef) => {
+    setEffectiveModelRef: (id: number, rawRef: string | undefined) => {
       if (rawRef !== undefined && parseModelTierRef(rawRef) !== undefined) effectiveModelRefs.set(id, rawRef)
       else effectiveModelRefs.delete(id)
     },
-    resolveRef: (ref) => resolveModelRefWith(ref, o.resolveModelRef, o.parseModelRefOrThrow),
-    assertResolvedModelEnabled: (resolved) => {
+    resolveRef: (ref: string) => resolveModelRefWith(ref, o.resolveModelRef, o.parseModelRefOrThrow),
+    assertResolvedModelEnabled: (resolved: ResolvedModelRef) => {
       if (resolved.tierId !== undefined) o.assertModelEnabled(MODEL_TIER_PREFIX, resolved.tierId)
       else o.assertModelEnabled(resolved.provider, resolved.modelId)
     },
-    async readConversationFile(id, path, options) {
+    async readConversationFile(id: number, path: string, options?: ReadConversationFileOptions): Promise<ConversationFileContent> {
       return readWorkspaceFile(await ctx.fileAccess(id, path, options))
     },
-    async fileAccess(id, path, options) {
+    async fileAccess(id: number, path: string, options?: ReadConversationFileOptions): Promise<ReadWorkspaceFileDeps> {
       if (o.store.getConv(id) === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
       const summary = ctx.summaryWithOwnership(id)
       let effectiveScope: ConversationFileReadScope = options?.scope ?? 'workspace'
@@ -238,6 +216,6 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
         ...(options?.signal !== undefined ? { signal: options.signal } : {}),
       }
     },
-  }
+  } as const
   return ctx
 }

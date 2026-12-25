@@ -2,22 +2,12 @@
  * `ArtifactRepo`: table-scoped mirror and per-conversation index for `helmx_artifacts`.
  */
 
-import type { ArtifactKind } from '@helmx/protocol'
-import { HelmxError, isArtifactKind } from '@helmx/protocol'
+import { HelmxError, isArtifactKind, type ArtifactMetadata } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import { addConvIndex, removeConvIndex } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
-export interface ArtifactRow {
-  id: string
-  conversationId: number
-  kind: ArtifactKind
-  name: string
-  path: string
-  mimeType: string
-  size: number
-  createdAt: number
-}
+export type ArtifactRow = ArtifactMetadata
 
 export class ArtifactRepo {
   private readonly artifacts = new Map<string, ArtifactRow>()

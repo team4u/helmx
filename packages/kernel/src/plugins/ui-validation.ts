@@ -30,61 +30,27 @@ export function assertUiCompleterActionBindings(
     const actionPluginId = source['actionPluginId'];
     const targetPluginId =
       typeof actionPluginId === 'string' && actionPluginId.length > 0 ? actionPluginId : pluginId;
-    if (targetPluginId !== pluginId && !crossPlugin) continue;
-    if (targetPluginId !== pluginId) {
-      const target = plugins.get(targetPluginId);
-      if (!target || !target.enabled) continue; // target not yet registered/enabled: allow deferred registration
-      const binding = capabilityRegistry.getActionBinding(targetPluginId, actionId);
-      if (binding === undefined) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `Plugin ${pluginId} completion source references undeclared action ${actionId} from plugin ${targetPluginId}`,
-          400,
-          { pluginId, id: String((u.spec as { id?: unknown }).id), targetPluginId, actionId },
-        );
-      }
-      if (binding.visibility === 'internal') {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `Plugin ${pluginId} completion source action ${targetPluginId}.${actionId} has visibility 'internal' and cannot be invoked from UI`,
-          400,
-          { pluginId, id: String((u.spec as { id?: unknown }).id), targetPluginId, actionId },
-        );
-      }
-      if (!binding.idempotent) {
-        throw new HelmxError(
-          'invalid_ui_spec',
-          `Plugin ${pluginId} completion source action ${targetPluginId}.${actionId} must declare idempotent: true`,
-          400,
-          { pluginId, id: String((u.spec as { id?: unknown }).id), targetPluginId, actionId },
-        );
-      }
-      continue;
+    const external = targetPluginId !== pluginId;
+    // Cross-plugin bindings can be registered later, and are checked again at runtime.
+    if (external && (!crossPlugin || !plugins.get(targetPluginId)?.enabled)) continue;
+    const binding = capabilityRegistry.getActionBinding(targetPluginId, actionId);
+    function invalid(reason: string): never {
+      throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} completion source ${reason}`, 400, {
+        pluginId,
+        id: String((u.spec as { id?: unknown }).id),
+        ...(external ? { targetPluginId } : {}),
+        actionId,
+      });
     }
-    const binding = capabilityRegistry.getActionBinding(pluginId, actionId);
     if (binding === undefined) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `Plugin ${pluginId} completion source references undeclared action ${actionId}`,
-        400,
-        { pluginId, id: String((u.spec as { id?: unknown }).id), actionId },
-      );
+      const owner = external ? ` from plugin ${targetPluginId}` : '';
+      invalid(`references undeclared action ${actionId}${owner}`);
     }
-    if (binding.visibility === 'internal') {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `Plugin ${pluginId} completion source action ${actionId} has visibility 'internal' and cannot be invoked from UI`,
-        400,
-        { pluginId, id: String((u.spec as { id?: unknown }).id), actionId },
-      );
-    }
+    const name = external ? `${targetPluginId}.${actionId}` : actionId;
+    if (binding.visibility === 'internal') invalid(`action ${name} has visibility 'internal' and cannot be invoked from UI`);
     if (!binding.idempotent) {
-      throw new HelmxError(
-        'invalid_ui_spec',
-        `Plugin ${pluginId} completion source action ${actionId} must declare idempotent: true (completion queries must not trigger non-idempotent side effects)`,
-        400,
-        { pluginId, id: String((u.spec as { id?: unknown }).id), actionId },
-      );
+      const hint = external ? '' : ' (completion queries must not trigger non-idempotent side effects)';
+      invalid(`action ${name} must declare idempotent: true${hint}`);
     }
   }
 }

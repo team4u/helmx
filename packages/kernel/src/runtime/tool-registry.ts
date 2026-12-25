@@ -20,6 +20,7 @@ import {
   type ConversationSummary,
   type JsonSchema,
   type PluginToolAbortFallback,
+  type PluginToolContext,
 } from '@helmx/protocol'
 import { descriptorSchemas, type CapabilityDescriptor, type CapabilitySchemas, type PluginHost } from '../plugins/index.js'
 import { compactActionSignature } from './action-prompts.js'
@@ -192,7 +193,7 @@ export class RuntimeToolRegistry {
       wrapToolRegistration(createReadTool(toolDeps)),
       wrapToolRegistration(createWriteTool(toolDeps)),
       wrapToolRegistration(createEditTool(toolDeps)),
-      wrapToolRegistration(createReadArtifactTool(toolDeps, (cId, aId) => isArtifactAuthorized(cId, aId))),
+      wrapToolRegistration(createReadArtifactTool(toolDeps, isArtifactAuthorized)),
       wrapToolRegistration(createRegisterArtifactTool(toolDeps)),
       wrapToolRegistration(createRunActionTool(toolHost)),
       wrapToolRegistration(createAskUserTool({ asks: this.options.asks, getConversation, redact })),
@@ -200,12 +201,9 @@ export class RuntimeToolRegistry {
     ]
     this.kernelToolSchemas.clear()
     for (const tool of kernelTools) {
-      const structuredOutputSchema = (tool as { structuredOutputSchema?: JsonSchema }).structuredOutputSchema
+      const structuredOutputSchema = tool.structuredOutputSchema as JsonSchema | undefined
       const presentationMetaSchema = Object.hasOwn(KERNEL_TOOL_PRESENTATION_META_SCHEMAS, tool.name) ? KERNEL_TOOL_PRESENTATION_META_SCHEMAS[tool.name] : undefined
-      this.kernelToolSchemas.set(tool.name, {
-        ...(structuredOutputSchema !== undefined ? { structuredOutputSchema } : {}),
-        ...(presentationMetaSchema !== undefined ? { presentationMetaSchema } : {}),
-      })
+      this.kernelToolSchemas.set(tool.name, descriptorSchemas({ structuredOutputSchema, presentationMetaSchema }))
     }
     registry.install(defineExtension({ name: 'helmx-core', tools: kernelTools }))
   }
@@ -225,39 +223,32 @@ export class RuntimeToolRegistry {
           ...(spec.structuredOutputSchema !== undefined ? { structuredOutputSchema: spec.structuredOutputSchema } : {}),
           ...(spec.replay !== undefined ? { replay: spec.replay } : {}),
           async execute(args: unknown, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
-            const toolApi = api as Pick<ToolExecutionApi, 'conversationId'> & { callId?: string; output?: (chunk: string) => void }
-            const callId = typeof toolApi.callId === 'string' && toolApi.callId ? toolApi.callId : undefined
-            const fallbackKey = callId ? abortFallbackKey(toolApi.conversationId, callId) : undefined
-            const abortFallbacks = fallbackKey ? registryAbortFallbacks.get(registry) : undefined
+            const { conversationId } = api
+            const callId = typeof api.callId === 'string' && api.callId ? api.callId : undefined
+            const key = callId && abortFallbackKey(conversationId, callId)
+            const fallbacks = key ? registryAbortFallbacks.get(registry) : undefined
             try {
-              const result = await host.executeTool(spec.name, args, {
-                conversationId: toolApi.conversationId,
-                ...(callId ? { callId } : {}),
-                signal: context.abortSignal,
-                ...(fallbackKey && abortFallbacks
-                  ? {
-                      setAbortFallback: (fallback) => {
-                        if (fallback === undefined) abortFallbacks.delete(fallbackKey)
-                        else abortFallbacks.set(fallbackKey, { toolName: spec.name, fallback })
-                      },
-                    }
-                  : {}),
-                ...(typeof toolApi.output === 'function'
-                  ? {
-                      onUpdate: (partial) => {
-                        const text = typeof partial.output === 'string' ? partial.output : partial.output.map((b) => b.text).join('')
-                        try { toolApi.output!(redact(text)) }
-                        catch (err) { if (!(err instanceof Error && err.message.includes('has settled'))) throw err }
-                      },
-                    }
-                  : {}),
-              })
-              const schemaOpts = { ...descriptorSchemas(spec), toolName: spec.name, ...(callId ? { callId } : {}) }
+              const call: PluginToolContext = { conversationId, ...(callId ? { callId } : {}), signal: context.abortSignal }
+              if (key && fallbacks) {
+                call.setAbortFallback = (fallback) => {
+                  if (fallback === undefined) fallbacks.delete(key)
+                  else fallbacks.set(key, { toolName: spec.name, fallback })
+                }
+              }
+              if (typeof api.output === 'function') {
+                call.onUpdate = (partial) => {
+                  const text = typeof partial.output === 'string' ? partial.output : partial.output.map((b) => b.text).join('')
+                  try { api.output(redact(text)) }
+                  catch (err) { if (!(err instanceof Error && err.message.includes('has settled'))) throw err }
+                }
+              }
+              const result = await host.executeTool(spec.name, args, call)
+              const schemaOpts = { ...descriptorSchemas(spec), toolName: spec.name, callId }
               return (spec.sourceKind === 'action'
                 ? actionToolResult(result, args, redact, { ...schemaOpts, projectPresentationMeta: spec.projectPresentationMeta, formatOutput: spec.formatOutput })
                 : pluginToolResult(result, redact, schemaOpts)) as ToolExecutionResult
             } finally {
-              if (fallbackKey && abortFallbacks && !context.abortSignal?.aborted) abortFallbacks.delete(fallbackKey)
+              if (key && !context.abortSignal?.aborted) fallbacks?.delete(key)
             }
           },
         }),

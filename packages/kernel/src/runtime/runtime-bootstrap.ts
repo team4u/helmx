@@ -27,6 +27,7 @@ import { DEFAULT_CONVERSATION_TITLE } from './runtime-triggers.js'
 import { asSdkThinkingLevel, getSdkConversation, scanSdkEntries, scanSdkEntriesSince } from './sdk-ids.js'
 import { openHelmxDatabase, type HelmxDatabase } from './sqlite.js'
 import { HelmxStore } from './store.js'
+import { initialConversationState } from './store/conversation-repo.js'
 import { purgeUnreferencedTombstones } from './store/pi-gc.js'
 import { wrapModelsForStreamObservation, type ModelStreamObserver } from './stream-observer.js'
 
@@ -298,13 +299,7 @@ export async function ensureInitialConversation(deps: {
       cwd: deps.cwd,
       model: resolved?.canonicalRef ?? '',
       thinkingLevel: thinking ?? '',
-      unread: false,
-      pinned: false,
-      stateChangeSeq: 1,
-      completionSeq: 0,
-      runDurationMs: 0,
-      createdAt: now,
-      updatedAt: now,
+      ...initialConversationState(now),
     })
     await deps.store.flushPublic()
   }

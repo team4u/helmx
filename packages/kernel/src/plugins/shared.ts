@@ -25,75 +25,36 @@ export function assertValidId(kind: string, id: string): void {
  */
 export function assertConversationScope(pluginId: string, what: string, scope: unknown): void {
   if (scope === undefined) return;
-  if (!isPlainObject(scope)) {
-    throw new HelmxError('invalid_plugin_scope', `${what} scope must be a plain object (null, arrays, and Map are rejected)`, 400, {
-      pluginId,
-    });
+  function invalid(suffix: string, details?: Record<string, unknown>): never {
+    throw new HelmxError('invalid_plugin_scope', `${what} scope${suffix}`, 400, { pluginId, ...details });
   }
-  for (const key of Object.keys(scope)) {
-    if (
-      key !== 'conversationIds' &&
-      key !== 'tags' &&
-      key !== 'profileIds' &&
-      key !== 'modelProviders' &&
-      key !== 'ownedBy' &&
-      key !== 'topLevelOnly'
-    ) {
-      throw new HelmxError(
-        'invalid_plugin_scope',
-        `${what} scope only allows conversationIds/tags/profileIds/modelProviders/ownedBy/topLevelOnly; got unknown field '${key}'`,
-        400,
-        {
-          pluginId,
-          field: key,
-        },
-      );
-    }
+  if (!isPlainObject(scope)) invalid(' must be a plain object (null, arrays, and Map are rejected)');
+  const lists = ['conversationIds', 'tags', 'profileIds', 'modelProviders'];
+  const allowed = [...lists, 'ownedBy', 'topLevelOnly'];
+  for (const field of Object.keys(scope)) {
+    if (!allowed.includes(field)) invalid(` only allows ${allowed.join('/')}; got unknown field '${field}'`, { field });
   }
-  const checkList = (key: string, kind: 'id' | 'text'): void => {
-    const value = scope[key];
-    if (value === undefined) return;
-    if (!Array.isArray(value)) {
-      throw new HelmxError('invalid_plugin_scope', `${what} scope.${key} must be an array`, 400, {
-        pluginId,
-        field: key,
-      });
-    }
+  for (const field of lists) {
+    const value = scope[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value)) invalid(`.${field} must be an array`, { field });
     for (const item of value) {
-      if (kind === 'id') {
+      if (field === 'conversationIds') {
         if (typeof item !== 'number' || !Number.isInteger(item) || item < 1) {
-          throw new HelmxError('invalid_plugin_scope', `${what} scope.${key} items must be positive integer conversation IDs`, 400, {
-            pluginId,
-            field: key,
-            item,
-          });
+          invalid(`.${field} items must be positive integer conversation IDs`, { field, item });
         }
       } else if (typeof item !== 'string' || item.length === 0) {
-        throw new HelmxError('invalid_plugin_scope', `${what} scope.${key} items must be non-empty strings`, 400, {
-          pluginId,
-          field: key,
-          item,
-        });
+        invalid(`.${field} items must be non-empty strings`, { field, item });
       }
     }
-  };
-  checkList('conversationIds', 'id');
-  checkList('tags', 'text');
-  checkList('profileIds', 'text');
-  checkList('modelProviders', 'text');
-  if (scope['ownedBy'] !== undefined && scope['ownedBy'] !== 'human' && scope['ownedBy'] !== 'helmx') {
-    throw new HelmxError('invalid_plugin_scope', `${what} scope.ownedBy must be 'human' or 'helmx'`, 400, {
-      pluginId,
-      field: 'ownedBy',
-      value: scope['ownedBy'],
-    });
   }
-  if (scope['topLevelOnly'] !== undefined && typeof scope['topLevelOnly'] !== 'boolean') {
-    throw new HelmxError('invalid_plugin_scope', `${what} scope.topLevelOnly must be a boolean`, 400, {
-      pluginId,
-      field: 'topLevelOnly',
-      value: scope['topLevelOnly'],
-    });
+  const { ownedBy } = scope;
+  if (ownedBy !== undefined && ownedBy !== 'human' && ownedBy !== 'helmx') {
+    invalid(".ownedBy must be 'human' or 'helmx'", { field: 'ownedBy', value: ownedBy });
+  }
+  const { topLevelOnly } = scope;
+  if (topLevelOnly !== undefined && typeof topLevelOnly !== 'boolean') {
+    invalid('.topLevelOnly must be a boolean', { field: 'topLevelOnly', value: topLevelOnly });
   }
 }
 
@@ -103,6 +64,15 @@ export function idempotentRelease(release: () => void): () => void {
   return () => {
     if (done) return;
     done = true;
+    release();
+  };
+}
+
+export function trackHostRelease(releases: Set<() => void>, cleanup: () => void): () => void {
+  const release = idempotentRelease(cleanup);
+  releases.add(release);
+  return () => {
+    releases.delete(release);
     release();
   };
 }

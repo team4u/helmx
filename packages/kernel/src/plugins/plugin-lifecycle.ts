@@ -283,41 +283,29 @@ async function rollbackStartedPlugins(started: PluginState[], err: unknown): Pro
   throw err;
 }
 
-export async function runServicePrepareBarrier(
-  plugins: ReadonlyMap<string, PluginState>, enabledInOrder: PluginState[],
+export async function runServiceBarrier(
+  stage: 'prepare' | 'start' | 'reconcile',
+  plugins: ReadonlyMap<string, PluginState>,
+  ordered: PluginState[],
   onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
 ): Promise<PluginState[]> {
-  const prepared: PluginState[] = [];
-  for (const state of enabledInOrder) {
-    if (!state.enabled) continue;
-    try { assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies); await runServiceHook(state, 'prepare'); prepared.push(state); }
-    catch (err) { if (state.isolateFailure !== true) await rollbackStartedPlugins(prepared, err); await onIsolatedFailure(state, err); }
+  // Start must prepare the entire set before the first service starts, even without an explicit prepare().
+  const states = stage === 'start' ? await runServiceBarrier('prepare', plugins, ordered, onIsolatedFailure) : ordered;
+  const completed: PluginState[] = [];
+  for (const state of states) {
+    if (!state.enabled || (stage === 'reconcile' && state.lastError !== undefined)) continue;
+    try {
+      assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies);
+      if (stage === 'start') await startServices(state);
+      else await runServiceHook(state, stage);
+      completed.push(state);
+    } catch (err) {
+      if (state.isolateFailure === true) await onIsolatedFailure(state, err);
+      else if (stage === 'reconcile') throw err;
+      else await rollbackStartedPlugins(completed, err);
+    }
   }
-  return prepared;
-}
-
-export async function runServiceStartBarrier(
-  plugins: ReadonlyMap<string, PluginState>, enabledInOrder: PluginState[],
-  onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
-): Promise<void> {
-  const prepared = await runServicePrepareBarrier(plugins, enabledInOrder, onIsolatedFailure);
-  const started: PluginState[] = [];
-  for (const state of prepared) {
-    if (!state.enabled) continue;
-    try { assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies); await startServices(state); started.push(state); }
-    catch (err) { if (state.isolateFailure !== true) await rollbackStartedPlugins(started, err); await onIsolatedFailure(state, err); }
-  }
-}
-
-export async function runServiceReconcileBarrier(
-  plugins: ReadonlyMap<string, PluginState>, enabledInReconcileOrder: PluginState[],
-  onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
-): Promise<void> {
-  for (const state of enabledInReconcileOrder) {
-    if (!state.enabled || state.lastError !== undefined) continue;
-    try { assertDependenciesSatisfied(plugins, state.definition.id, state.dependencies); await runServiceHook(state, 'reconcile'); }
-    catch (err) { if (state.isolateFailure !== true) throw err; await onIsolatedFailure(state, err); }
-  }
+  return completed;
 }
 
 export async function stopEnabledPluginServices(enabledInOrder: PluginState[]): Promise<void> {
