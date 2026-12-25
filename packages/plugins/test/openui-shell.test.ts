@@ -100,7 +100,7 @@ async function choose(host: ParentNode, label: string) {
 
 test('only More is permanent, pin preserves verbatim source and opens the scoped workbench, unpin survives a cold restore', async (t) => {
   const first = await mount(t, editable)
-  assert.equal(first.host.querySelectorAll('.openui-aside button').length, 1)
+  assert.equal(first.host.querySelectorAll('.openui-card > .helmx-card-header .openui-more').length, 1)
   assert.ok(first.host.textContent?.includes('Settings'))
   await dom.actType(mustQuery<HTMLInputElement>(first.host, 'input'), 'east')
   await choose(first.host, 'Pin to workbench')
@@ -162,7 +162,7 @@ test('card Markdown never embeds state in media requests during streaming, previ
 $region = "west"`
   const { host, update, actions } = await mount(t, code, { streaming: true })
   const check = (region: string) => {
-    const markdown = mustQuery(host, '.jr-markdown')
+    const markdown = mustQuery(host, '.openui-markdown')
     assert.ok(!markdown.querySelector('img, picture, audio, video, source, iframe, object, embed, link, [src], [srcset]'))
     assert.equal(markdown.querySelector('strong')?.textContent, 'Region')
     assert.ok(markdown.textContent?.includes(`${region} map`))
@@ -217,4 +217,19 @@ test('a credential literal cannot persist or navigate to an unsaved entry', asyn
   await choose(host, 'Pin to workbench')
   assert.equal(local.length, 0)
   assert.deepEqual(opened, [])
+})
+
+
+test('only the outer title hosts the menu, and untitled or invalid cards keep it outside the clipped body', async t => {
+  const { host, update } = await mount(t, 'root = Card([Card([Text("Body")], "Nested")], "Outer")')
+  const shell = mustQuery(host, '.openui-shell')
+  assert.equal(shell.querySelectorAll('button.openui-more').length, 1)
+  assert.ok(shell.querySelector('.openui-card-wrap > .openui-card > .helmx-card-header .openui-more'))
+  for (const code of ['root = Card([Card([Text("Body")], "Nested")])', 'root = Bad()']) {
+    await update({ code })
+    assert.ok(host.querySelector('.openui-shell > .helmx-card-surface-actions .openui-more'))
+    assert.ok(!host.querySelector('.openui-body .openui-more'))
+    assert.ok((await menu(host)).some(item => item.textContent === 'View source'))
+    await dom.actKey(document.activeElement, 'Escape')
+  }
 })

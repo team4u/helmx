@@ -16,7 +16,7 @@ interface ValidateOutput {
 // Catalog and validation are read-only. The authenticated HTTP test owns a separate Hub.
 let app: Awaited<ReturnType<typeof openHelmxApp>>
 beforeAll(async () => {
-  const dataDir = await makeTempDir('helmx-jr-validate-')
+  const dataDir = await makeTempDir('helmx-openui-validate-')
   try {
     app = await openHelmxApp({ dataDir })
   } catch (error) {
@@ -70,7 +70,7 @@ test('校验器拒绝目录中不存在和内部动作，刷新需只读权限',
 })
 
 test('根 refresh 真实传输路径：文档示例 core:nodes.list 经真实 Hub + intent=query 返回节点数组，非法 intent 400', async t => {
-  const app = await openHelmxApp({ t, prefix: 'helmx-jr-refresh-' })
+  const app = await openHelmxApp({ t, prefix: 'helmx-openui-refresh-' })
   const hub = await startHub({ kernel: app.kernel as never, port: 0 })
   t.onTestFinished(() => hub.close().catch(() => {}))
   const setup = await fetch(`${hub.url}/api/auth/setup`, {

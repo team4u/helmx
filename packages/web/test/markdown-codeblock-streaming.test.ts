@@ -354,16 +354,16 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
   const tree = (store: ReturnType<typeof makeTestStore>, text: string, streaming?: boolean, interrupted?: boolean) =>
     e(HostStoreProviders, { value: store }, e(MarkdownView, { text, streaming, interrupted }))
   const isRealCard = (host: HTMLElement): boolean =>
-    host.querySelector('.openui-shell[data-card-id] .jr-card-wrap') !== null && host.querySelector('.jr-stream') === null
+    host.querySelector('.openui-shell[data-card-id] .openui-card-wrap:not([inert])') !== null
 
   test('未闭合流式帧：渐进只读占位、不挂载真实卡片与工具栏', { timeout: 120_000 }, async () => {
     const store = await seedIndex()
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
     const m = await mountDomRoot(tree(store, text, true))
     try {
-      await waitForCondition(() => m.host.querySelector('.jr-card-wrap[inert]') !== null)
+      await waitForCondition(() => m.host.querySelector('.openui-card-wrap[inert]') !== null)
       assert.match(m.host.textContent ?? '', /集成验收/)
-      assert.ok(m.host.querySelector('.jr-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
+      assert.ok(m.host.querySelector('.openui-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
       assert.ok(m.host.querySelector('.openui-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
     } finally { m.unmount(); resetPluginClientCache() }
@@ -377,7 +377,7 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
       await waitForCondition(() => m.host.querySelector('.openui-source, .openui-shell') !== null)
       assert.equal(m.host.querySelector('.openui-source code')?.textContent, card)
       assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
-      assert.ok(!m.host.querySelector('.openui-shell, .jr-card-wrap'))
+      assert.ok(!m.host.querySelector('.openui-shell, .openui-card-wrap'))
       await m.rerender(tree(store, `${text}\n~~~`))
       await waitForCondition(() => isRealCard(m.host))
       assert.ok(!m.host.querySelector('.openui-source'))
@@ -401,7 +401,7 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
     const closed = `概览：\n\n\`\`\`ui\n${card}\n\`\`\`\n\n尾段`
     const m = await mountDomRoot(tree(store, open, true))
     try {
-      await waitForCondition(() => m.host.querySelector('.jr-card-wrap[inert]') !== null)
+      await waitForCondition(() => m.host.querySelector('.openui-card-wrap[inert]') !== null)
       await m.rerender(tree(store, closed, false, false))
       await waitForCondition(() => isRealCard(m.host))
       assert.match(m.host.textContent ?? '', /集成验收/)
@@ -421,7 +421,7 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
         try {
           await waitForCondition(() => isRealCard(m.host)) // 容器内已闭合围栏必须渲染真实卡片
           assert.ok((m.host.textContent ?? '').includes('集成验收'))
-          assert.ok(m.host.querySelector('.jr-stream') === null, '容器内已闭合围栏不得被判为未闭合')
+          assert.ok(m.host.querySelector('.openui-more'), '闭合卡片应提供操作菜单')
         } finally { m.unmount(); resetPluginClientCache() }
       }
     }

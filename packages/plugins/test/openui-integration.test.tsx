@@ -12,7 +12,7 @@ const REGIONS = [
   { id: 'e2', region: 'east', amount: 30 },
 ]
 const rows = `rows = ${JSON.stringify(REGIONS)}`
-const tableOf = (container: HTMLElement) => mustQuery(container, 'table.jr-table')
+const tableOf = (container: HTMLElement) => mustQuery(container, 'table.openui-table')
 
 test('Select 和图表共用 $region，选择与点击都能即时筛选表格', async (t) => {
   const h = await mount(t, `root = Card([selector, Text("region=" + $region), chart, details])
@@ -27,7 +27,7 @@ details = Table(rows, [{key:"id",label:"ID"},{key:"amount",label:"Amount",format
   await pickOption(h.container, 'East')
   assert.match(h.container.textContent, /region=east/)
   assert.deepEqual(ids(), ['e1', 'e2'])
-  await dom.actClick(h.container.querySelector('.jr-chart-hit'))
+  await dom.actClick(h.container.querySelector('.openui-chart-hit'))
   assert.match(h.container.textContent, /region=west/)
   assert.match(mustQuery(h.container, 'button.helmx-select-trigger').textContent, /West/)
   assert.deepEqual(ids(), ['w1'])
@@ -69,7 +69,7 @@ items = [{name:"west",region:"west"},{name:"east",region:"east"}]
 details = Table(@Filter(items,"region","!=",$region), [{key:"name"}], {rowActions:[{label:"Open",action:@Call("test:rows:open",{name:@Event("row.name")})}]})`, {
     invoke: () => pending.promise,
   })
-  const open = (index: number) => tableOf(h.container).querySelectorAll<HTMLButtonElement>('.jr-row-action button')[index]!
+  const open = (index: number) => tableOf(h.container).querySelectorAll<HTMLButtonElement>('.openui-row-action button')[index]!
   await dom.actClick(open(1))
   await dom.actClick(buttonByText(h.container, /^Recompute$/))
   await dom.actClick(open(1))

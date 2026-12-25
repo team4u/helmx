@@ -164,7 +164,7 @@ schema = {type:"object",required:["message"],properties:{message:{type:"string",
   await dom.actClick(submit(h.container))
   assert.deepEqual(h.sends, [{ conversationId: 19, text: 'Inspect branch release' }])
   const preview = await mount(t, code, { chrome: 'embedded', readOnlyPreview: true })
-  assert.ok(preview.container.querySelector('.jr-card-wrap--embedded'))
+  assert.ok(preview.container.querySelector('.openui-card-wrap--embedded'))
   assert.ok(submit(preview.container).disabled)
   assert.ok(mustQuery<HTMLInputElement>(preview.container, 'input').disabled)
   assert.match(preview.container.textContent, /Read-only preview/)

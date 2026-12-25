@@ -121,7 +121,7 @@ export function LineChartImpl(props: SpecImplProps): ReactNode {
 
   if (rows.items.length === 0 || visible.length === 0) {
     return (
-      <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--line">
+      <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--line">
         <ChartEmpty locale={locale} />
         {truncationNotices(locale, rows, series)}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
@@ -145,7 +145,7 @@ export function LineChartImpl(props: SpecImplProps): ReactNode {
   }
 
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--line" footer={
+    <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--line" footer={
       <>
         <ChartLegend items={legend} locale={locale} onToggle={toggle} />
         {truncationNotices(locale, rows, series)}
@@ -153,7 +153,7 @@ export function LineChartImpl(props: SpecImplProps): ReactNode {
       </>
     }>
       <div
-        className="jr-chart-plot" ref={keys.containerRef} onKeyDown={selection.enabled ? keys.onKeyDown : undefined}
+        className="openui-chart-plot" ref={keys.containerRef} onKeyDown={selection.enabled ? keys.onKeyDown : undefined}
         onFocus={selection.enabled ? keys.onFocus : undefined}
         tabIndex={selection.enabled ? 0 : -1} role={selection.enabled ? 'group' : undefined}
         aria-label={selection.enabled ? `${ariaLabel}. ${chartText(locale, 'selectHint')}` : undefined}
@@ -166,18 +166,18 @@ export function LineChartImpl(props: SpecImplProps): ReactNode {
           setHover(Math.max(0, Math.min(rows.items.length - 1, i)))
         }}
       >
-        <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="jr-chart-svg" role="img" aria-hidden="true">
+        <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
           {model.ticks.map((t, i) => (
             <g key={i}>
-              <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(t)} y2={model.y(t)} className="jr-chart-grid" />
-              <text x={model.padLeft - 6} y={model.y(t) + 3} className="jr-chart-axis" textAnchor="end">{axisFmt(t)}</text>
+              <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(t)} y2={model.y(t)} className="openui-chart-grid" />
+              <text x={model.padLeft - 6} y={model.y(t) + 3} className="openui-chart-axis" textAnchor="end">{axisFmt(t)}</text>
             </g>
           ))}
-          {showZeroAxis && <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(0)} y2={model.y(0)} className="jr-chart-axis-line" />}
+          {showZeroAxis && <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(0)} y2={model.y(0)} className="openui-chart-axis-line" />}
           {model.labels.map((label, i) => model.xLabelIndices.has(i) && (
-            <text key={`x${i}`} x={model.x(i)} y={height - 6} className="jr-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
+            <text key={`x${i}`} x={model.x(i)} y={height - 6} className="openui-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
           ))}
-          {hover !== null && <line x1={model.x(hover)} x2={model.x(hover)} y1={PAD_TOP} y2={PAD_TOP + model.innerH} className="jr-chart-cursor" />}
+          {hover !== null && <line x1={model.x(hover)} x2={model.x(hover)} y1={PAD_TOP} y2={PAD_TOP + model.innerH} className="openui-chart-cursor" />}
           {visible.map((s) => {
             const idx = series.items.indexOf(s)
             const color = palette[idx]!.variable
@@ -190,7 +190,7 @@ export function LineChartImpl(props: SpecImplProps): ReactNode {
                 <path d={monotonePath(points, breaks)} fill="none" stroke={color} strokeWidth={1.75} strokeLinejoin="round" strokeLinecap="round" />
                 {(showDots || points.length === 1) && points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={2.4} fill={color} />)}
                 {hover !== null && hoveredVal !== null && (
-                  <circle cx={model.x(hover)} cy={model.y(hoveredVal)} r={3.6} fill={color} className="jr-chart-active-dot" />
+                  <circle cx={model.x(hover)} cy={model.y(hoveredVal)} r={3.6} fill={color} className="openui-chart-active-dot" />
                 )}
               </g>
             )
@@ -200,7 +200,7 @@ export function LineChartImpl(props: SpecImplProps): ReactNode {
           const b = hitBounds(i)
           return (
             <button
-              key={i} type="button" className="jr-chart-hit" data-jr-index={i} tabIndex={keys.active === i ? 0 : -1}
+              key={i} type="button" className="openui-chart-hit" data-openui-index={i} tabIndex={keys.active === i ? 0 : -1}
               data-pending={selection.isPending(i) ? 'true' : undefined}
               style={{ left: `${(b.left / model.width) * 100}%`, top: 0, width: `${(b.width / model.width) * 100}%`, height: '100%' }}
               aria-label={`${truncateLabel(model.labels[i], 24)}: ${visible.map((s) => `${s.label} ${dash(num(r[s.field]), fmt)}`).join(', ')}`}
@@ -287,7 +287,7 @@ export function BarChartImpl(props: SpecImplProps): ReactNode {
 
   if (rows.items.length === 0 || visible.length === 0) {
     return (
-      <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--bar">
+      <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--bar">
         <ChartEmpty locale={locale} />
         {truncationNotices(locale, rows, series)}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
@@ -300,16 +300,16 @@ export function BarChartImpl(props: SpecImplProps): ReactNode {
   const bars: ReactNode = horizontal ? (
     <HorizontalBars model={model} rows={rows.items} visible={visible} palette={palette} seriesItems={series.items} height={height} hover={hover} stacked={stacked} axisFmt={axisFmt} />
   ) : (
-    <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="jr-chart-svg" role="img" aria-hidden="true">
+    <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
       {model.ticks.map((t, i) => (
         <g key={i}>
-          <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(t)} y2={model.y(t)} className="jr-chart-grid" />
-          <text x={model.padLeft - 6} y={model.y(t) + 3} className="jr-chart-axis" textAnchor="end">{axisFmt(t)}</text>
+          <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(t)} y2={model.y(t)} className="openui-chart-grid" />
+          <text x={model.padLeft - 6} y={model.y(t) + 3} className="openui-chart-axis" textAnchor="end">{axisFmt(t)}</text>
         </g>
       ))}
-      <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(0)} y2={model.y(0)} className="jr-chart-axis-line" />
+      <line x1={model.padLeft} x2={model.width - model.padRight} y1={model.y(0)} y2={model.y(0)} className="openui-chart-axis-line" />
       {model.labels.map((label, i) => model.xLabelIndices.has(i) && (
-        <text key={`x${i}`} x={model.padLeft + i * model.band + model.band / 2} y={height - 6} className="jr-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
+        <text key={`x${i}`} x={model.padLeft + i * model.band + model.band / 2} y={height - 6} className="openui-chart-axis" textAnchor="middle">{truncateLabel(label)}</text>
       ))}
       {rows.items.map((r, i) => {
         const cx = model.padLeft + i * model.band + model.band / 2
@@ -354,7 +354,7 @@ export function BarChartImpl(props: SpecImplProps): ReactNode {
   }
 
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--bar" footer={
+    <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--bar" footer={
       <>
         <ChartLegend items={legend} locale={locale} onToggle={toggle} />
         {truncationNotices(locale, rows, series)}
@@ -362,7 +362,7 @@ export function BarChartImpl(props: SpecImplProps): ReactNode {
       </>
     }>
       <div
-        className="jr-chart-plot" ref={keys.containerRef}
+        className="openui-chart-plot" ref={keys.containerRef}
         onKeyDown={selection.enabled ? keys.onKeyDown : undefined}
         onFocus={selection.enabled ? keys.onFocus : undefined}
         tabIndex={selection.enabled ? 0 : -1}
@@ -387,7 +387,7 @@ export function BarChartImpl(props: SpecImplProps): ReactNode {
         {bars}
         {selection.enabled && rows.items.map((_, i) => (
           <button
-            key={i} type="button" className="jr-chart-hit" data-jr-index={i} tabIndex={keys.active === i ? 0 : -1} style={hitStyle(i)}
+            key={i} type="button" className="openui-chart-hit" data-openui-index={i} tabIndex={keys.active === i ? 0 : -1} style={hitStyle(i)}
             aria-label={`${rowText(i)}. ${chartText(locale, 'selectHint')}`}
             data-pending={selection.isPending(i) ? 'true' : undefined}
             onMouseEnter={() => setHover(i)}
@@ -413,7 +413,7 @@ function HorizontalBars({ model, rows, visible, palette, seriesItems, height, ho
   const barH = Math.max(3, Math.min(16, rowH * 0.62))
   const segH = stacked ? barH : barH / Math.max(1, visible.length)
   return (
-    <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="jr-chart-svg" role="img" aria-hidden="true">
+    <svg viewBox={`0 0 ${model.width} ${height}`} height={height} className="openui-chart-svg" role="img" aria-hidden="true">
       {rows.map((r, i) => {
         const cy = PAD_TOP + i * rowH + rowH / 2
         const total = model.rowTotals[i] ?? 0
@@ -421,7 +421,7 @@ function HorizontalBars({ model, rows, visible, palette, seriesItems, height, ho
         let negBase = 0
         return (
           <g key={i} opacity={hover !== null && hover !== i ? 0.45 : 1}>
-            <text x={model.hTrackX - 6} y={cy + 3} className="jr-chart-axis" textAnchor="end">{truncateLabel(model.labels[i], 16)}</text>
+            <text x={model.hTrackX - 6} y={cy + 3} className="openui-chart-axis" textAnchor="end">{truncateLabel(model.labels[i], 16)}</text>
             {visible.map((s, j) => {
               const v = num(r[s.field])
               if (v === null) return null
@@ -436,11 +436,11 @@ function HorizontalBars({ model, rows, visible, palette, seriesItems, height, ho
               const by = stacked ? cy - barH / 2 : cy - barH / 2 + j * segH
               return <rect key={s.field} x={Math.min(x0, x1)} y={by} width={bw} height={Math.max(1, segH - (stacked ? 0 : 1))} fill={palette[seriesItems.indexOf(s)]!.variable} rx={1.5} />
             })}
-            <text x={model.width - 4} y={cy + 3} className="jr-chart-axis" textAnchor="end">{total === 0 ? '' : axisFmt(total)}</text>
+            <text x={model.width - 4} y={cy + 3} className="openui-chart-axis" textAnchor="end">{total === 0 ? '' : axisFmt(total)}</text>
           </g>
         )
       })}
-      <line x1={zeroX} x2={zeroX} y1={PAD_TOP} y2={PAD_TOP + model.innerH} className="jr-chart-axis-line" />
+      <line x1={zeroX} x2={zeroX} y1={PAD_TOP} y2={PAD_TOP + model.innerH} className="openui-chart-axis-line" />
     </svg>
   )
 }
@@ -510,7 +510,7 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
   }
 
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--donut" footer={
+    <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--donut" footer={
       <>
         {truncationNotices(locale, { truncated: rows.truncated, max: 200 })}
         {slices.skippedNeg > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'negativeIgnored', { count: slices.skippedNeg })]} />}
@@ -518,18 +518,18 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
         <ChartDiagnostics locale={locale} messages={diagnostics} />
       </>
     }>
-      <div className="jr-chart-donut-body">
-        <div className="jr-chart-donut" onMouseLeave={() => setHoverIndex(null)}>
-          <svg viewBox={`0 0 ${size} ${size}`} className="jr-chart-svg jr-chart-donut-svg" width={size} height={size} role={selection.enabled ? 'group' : 'img'} aria-label={selection.enabled ? undefined : ariaLabel}>
+      <div className="openui-chart-donut-body">
+        <div className="openui-chart-donut" onMouseLeave={() => setHoverIndex(null)}>
+          <svg viewBox={`0 0 ${size} ${size}`} className="openui-chart-svg openui-chart-donut-svg" width={size} height={size} role={selection.enabled ? 'group' : 'img'} aria-label={selection.enabled ? undefined : ariaLabel}>
             {arcs.length === 0 && <circle cx={cx} cy={cy} r={(r + innerR) / 2} fill="none" stroke="var(--bg-muted)" strokeWidth={r - innerR} />}
             {arcs.map((s) => {
               const single = arcs.length === 1
               const dim = hoverIndex !== null && hoverIndex !== s.index && !single
               const cls = [
-                'jr-chart-slice',
-                single ? 'jr-chart-slice--single' : '',
-                selection.enabled ? 'jr-chart-slice--selectable' : '',
-                dim ? 'jr-chart-slice--dim' : '',
+                'openui-chart-slice',
+                single ? 'openui-chart-slice--single' : '',
+                selection.enabled ? 'openui-chart-slice--selectable' : '',
+                dim ? 'openui-chart-slice--dim' : '',
               ].filter(Boolean).join(' ')
               return (
                 <path
@@ -547,19 +547,19 @@ export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNod
               )
             })}
             {arcs.map((s) => !dominant && showSliceLabel(s.drawShare) && (
-              <text key={`l${s.index}`} x={s.arc.mid.x} y={s.arc.mid.y} className="jr-chart-slice-label" textAnchor="middle" dominantBaseline="middle">{(s.share * 100).toFixed(0)}%</text>
+              <text key={`l${s.index}`} x={s.arc.mid.x} y={s.arc.mid.y} className="openui-chart-slice-label" textAnchor="middle" dominantBaseline="middle">{(s.share * 100).toFixed(0)}%</text>
             ))}
           </svg>
           {(innerLabel || innerValue !== undefined) && (
-            <div className="jr-chart-donut-center" aria-hidden="true">
-              {innerValue !== undefined && <div className="jr-chart-donut-value tabular-nums">{innerValue}</div>}
-              {innerLabel && <div className="jr-chart-donut-label">{innerLabel}</div>}
+            <div className="openui-chart-donut-center" aria-hidden="true">
+              {innerValue !== undefined && <div className="openui-chart-donut-value tabular-nums">{innerValue}</div>}
+              {innerLabel && <div className="openui-chart-donut-label">{innerLabel}</div>}
             </div>
           )}
           <ChartHoverTip point={donutTip} width={size} />
         </div>
         {withShare.length > 0 && (
-          <div className="jr-chart-donut-legend">
+          <div className="openui-chart-donut-legend">
             <ChartLegend
               vertical
               items={withShare.map((s, i) => ({ key: String(s.index), label: s.label, color: colors[i]!, hidden: hidden.has(String(s.index)), value: `${fmt(s.value)} (${(s.share * 100).toFixed(1)}%)` }))}
@@ -605,11 +605,11 @@ export function SparklineImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const color = toneVariable(tone)
 
   return (
-    <ChartFrame ariaLabel={ariaLabel} className="jr-chart--sparkline">
+    <ChartFrame ariaLabel={ariaLabel} className="openui-chart--sparkline">
       {present.length === 0 ? <ChartEmpty locale={locale} /> : (
         <Tooltip content={`${summary}${compare !== null ? `. ${chartText(locale, 'baselineLabel', { value: fmt(compare) })}` : ''}`}>
-          <svg viewBox={`0 0 ${width} ${height}`} className="jr-chart-svg jr-chart-sparkline-svg" width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0}>
-            {compare !== null && <line x1={0} x2={width} y1={y(compare)} y2={y(compare)} className="jr-chart-baseline" strokeDasharray="3 3"><title>{chartText(locale, 'baselineLabel', { value: fmt(compare) })}</title></line>}
+          <svg viewBox={`0 0 ${width} ${height}`} className="openui-chart-svg openui-chart-sparkline-svg" width={width} height={height} role="img" aria-label={ariaLabel} tabIndex={0}>
+            {compare !== null && <line x1={0} x2={width} y1={y(compare)} y2={y(compare)} className="openui-chart-baseline" strokeDasharray="3 3"><title>{chartText(locale, 'baselineLabel', { value: fmt(compare) })}</title></line>}
             <path d={sparklinePath(values, width, height, 2, compare)} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
             {last !== undefined && <circle cx={x(lastIndex)} cy={y(last)} r={2.2} fill={color} />}
           </svg>
@@ -656,16 +656,16 @@ export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const diagnostics = ratio < 0 ? [chartText(locale, 'negativeIgnored', { count: segments.filter((s) => s.value < 0).length })] : []
 
   return (
-    <ChartFrame ariaLabel={ariaLabel} className="jr-chart--progress">
+    <ChartFrame ariaLabel={ariaLabel} className="openui-chart--progress">
       {(label || showValue) && (
-        <div className="jr-chart-progress-meta">
-          {label && <span className="jr-chart-progress-label">{label}</span>}
-          {showValue && <span className="jr-chart-progress-value tabular-nums">{valueText}</span>}
+        <div className="openui-chart-progress-meta">
+          {label && <span className="openui-chart-progress-label">{label}</span>}
+          {showValue && <span className="openui-chart-progress-value tabular-nums">{valueText}</span>}
         </div>
       )}
-      <div className="jr-chart-progress" role="progressbar" aria-valuemin={0} aria-valuemax={safeMax} aria-valuenow={clampedSum} aria-valuetext={valueText} aria-label={label}>
+      <div className="openui-chart-progress" role="progressbar" aria-valuemin={0} aria-valuemax={safeMax} aria-valuenow={clampedSum} aria-valuetext={valueText} aria-label={label}>
         {segments.map((s, i) => (
-          <div key={i} className={striped ? 'jr-chart-progress-fill jr-chart-progress-fill--striped' : 'jr-chart-progress-fill'}
+          <div key={i} className={striped ? 'openui-chart-progress-fill openui-chart-progress-fill--striped' : 'openui-chart-progress-fill'}
             style={{ width: `${Math.min(1, Math.max(0, s.value / safeMax)) * 100}%`, background: s.color }} title={s.label || undefined} />
         ))}
       </div>
@@ -757,29 +757,29 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   })()
 
   return (
-    <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--heatmap" footer={
+    <ChartFrame title={title} ariaLabel={ariaLabel} className="openui-chart--heatmap" footer={
       <>
         {truncation.map((t, i) => t.truncated && <Callout key={i} tone="warn"><span>{chartText(locale, 'truncatedCells', { shown: t.truncated.shown, total: t.truncated.total, max: t.max ?? t.truncated.shown })}</span></Callout>)}
         {grid.duplicates > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'duplicateCells', { count: grid.duplicates })]} />}
         {grid.skippedNeg > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'negativeIgnored', { count: grid.skippedNeg })]} />}
         {grid.empty > 0 && <ChartDiagnostics locale={locale} messages={[chartText(locale, 'emptyValues', { count: grid.empty })]} />}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
-        <div className="jr-chart-heat-legend" aria-hidden="true">
-          <span className="jr-chart-axis">{axisFmt(grid.domain.min)}</span>
-          <span className="jr-chart-heat-ramp" style={{ background: rampGradient }} />
-          <span className="jr-chart-axis">{axisFmt(grid.domain.max)}</span>
+        <div className="openui-chart-heat-legend" aria-hidden="true">
+          <span className="openui-chart-axis">{axisFmt(grid.domain.min)}</span>
+          <span className="openui-chart-heat-ramp" style={{ background: rampGradient }} />
+          <span className="openui-chart-axis">{axisFmt(grid.domain.max)}</span>
         </div>
       </>
     }>
       {grid.cells.length === 0 ? <ChartEmpty locale={locale} /> : (
-        <div className="jr-chart-heatmap-scroll">
-          <div className="jr-chart-heatmap-stage" onMouseLeave={() => setHover(null)}>
-            <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="jr-chart-svg jr-chart-heatmap-svg" role={selection.enabled ? 'group' : 'img'} aria-label={selection.enabled ? `${ariaLabel}. ${chartText(locale, 'selectHint')}` : ariaLabel}>
+        <div className="openui-chart-heatmap-scroll">
+          <div className="openui-chart-heatmap-stage" onMouseLeave={() => setHover(null)}>
+            <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="openui-chart-svg openui-chart-heatmap-svg" role={selection.enabled ? 'group' : 'img'} aria-label={selection.enabled ? `${ariaLabel}. ${chartText(locale, 'selectHint')}` : ariaLabel}>
               {grid.xs.map((x, i) => (
-                <text key={`x${i}`} x={grid.yAxisW + i * cellSize + cellSize / 2} y={14} className="jr-chart-axis" textAnchor="middle">{truncateLabel(x, Math.max(3, Math.floor(cellSize / 5.5)))}</text>
+                <text key={`x${i}`} x={grid.yAxisW + i * cellSize + cellSize / 2} y={14} className="openui-chart-axis" textAnchor="middle">{truncateLabel(x, Math.max(3, Math.floor(cellSize / 5.5)))}</text>
               ))}
               {grid.ys.map((y, j) => (
-                <text key={`y${j}`} x={grid.yAxisW - 6} y={topAxisH + j * cellSize + cellSize / 2 + 3} className="jr-chart-axis" textAnchor="end">{truncateLabel(y, 12)}</text>
+                <text key={`y${j}`} x={grid.yAxisW - 6} y={topAxisH + j * cellSize + cellSize / 2 + 3} className="openui-chart-axis" textAnchor="end">{truncateLabel(y, 12)}</text>
               ))}
               {grid.cells.map((c, k) => {
                 const t = grid.domain.max === grid.domain.min ? 1 : (c.value - grid.domain.min) / (grid.domain.max - grid.domain.min)
@@ -787,9 +787,9 @@ export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                 const j = grid.ys.indexOf(c.y)
                 const active = hover === k
                 const cls = [
-                  'jr-chart-cell',
-                  selection.enabled ? 'jr-chart-cell--selectable' : '',
-                  active ? 'jr-chart-cell--active' : '',
+                  'openui-chart-cell',
+                  selection.enabled ? 'openui-chart-cell--selectable' : '',
+                  active ? 'openui-chart-cell--active' : '',
                 ].filter(Boolean).join(' ')
                 return (
                   <rect key={k} x={grid.yAxisW + i * cellSize + gap} y={topAxisH + j * cellSize + gap} width={cellSize - gap * 2} height={cellSize - gap * 2} rx={2}
@@ -842,18 +842,18 @@ export function TrendImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const ariaLabel = `${label ? `${label} ` : ''}${fmt(value)}, ${t.text}, ${baselineText}`
 
   return (
-    <ChartFrame ariaLabel={chartAriaLabel('trend', undefined, ariaLabel, locale)} className="jr-chart--trend">
-      <div className="jr-chart-trend">
-        <span className="jr-chart-trend-value tabular-nums">{fmt(value)}</span>
+    <ChartFrame ariaLabel={chartAriaLabel('trend', undefined, ariaLabel, locale)} className="openui-chart--trend">
+      <div className="openui-chart-trend">
+        <span className="openui-chart-trend-value tabular-nums">{fmt(value)}</span>
         {showDelta && (
           <Badge tone={effectiveTone ?? 'neutral'} icon={<HelmxIcon name={icon} size={11} />}>
             {t.text}
           </Badge>
         )}
       </div>
-      <div className="jr-chart-trend-meta">
-        {label && <span className="jr-chart-trend-label">{label}</span>}
-        <span className="jr-chart-trend-baseline">{baselineText}</span>
+      <div className="openui-chart-trend-meta">
+        {label && <span className="openui-chart-trend-label">{label}</span>}
+        <span className="openui-chart-trend-baseline">{baselineText}</span>
       </div>
       <span className="sr-only">{chartText(locale, t.direction === 'up' ? 'trendUp' : t.direction === 'down' ? 'trendDown' : 'trendFlat')}</span>
       {(missingRequired || invalidTone) && <ChartDiagnostics locale={locale} messages={[...(missingRequired ? [chartText(locale, 'invalidField', { field: missingRequired && valueRaw === undefined ? 'value' : 'baseline' })] : []), ...(invalidTone ? [chartText(locale, 'invalidTone', { tone: toneProp })] : [])]} />}
