@@ -158,7 +158,7 @@
 .sidebar-overview-desc-time { font-size: 10px; color: var(--fg-muted); }
 .sidebar-overview-desc-time.is-warn { color: var(--warn); }
 .sidebar-overview-empty { align-items: flex-start; text-align: left; padding: 12px 8px; min-height: 0; }
-.sidebar-view-all-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; margin-top: 6px; padding: 6px 8px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); font-size: 12px; font-weight: 500; cursor: pointer; text-align: left; transition: background 120ms ease, color 120ms ease; }
+.sidebar-view-all-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-height: var(--control-h-sm); margin-top: 4px; padding: 4px 8px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); font-size: 12px; font-weight: 500; cursor: pointer; text-align: left; transition: background 120ms ease, color 120ms ease; }
 .sidebar-view-all-btn:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-focus); }
 @media (hover: hover) {
   .sidebar-overview-descendant .nav-item-row-actions { right: 8px; }

@@ -843,8 +843,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
   }, [holdUnreadForDoubleClick, openTarget])
   const openSplit = useCallback((conversationId: number) => { openRightConversation(conversationId); onNavigate?.() }, [openRightConversation, onNavigate])
-  const openOverview = (global = false) => {
-    openTarget(sidebarOverviewTarget(global ? 'all' : scopeKey, global ? '' : normalizedQuery))
+  const openOverview = (scope = scopeKey, query = normalizedQuery) => {
+    openTarget(sidebarOverviewTarget(scope, query))
     onNavigate?.()
   }
 
@@ -982,7 +982,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         aria-label={t('shell.overview.title')}
         aria-current={overviewActive ? 'page' : undefined}
         title={t('shell.overview.title')}
-        onClick={() => openOverview(true)}
+        onClick={() => openOverview('all', '')}
       >
         {t('shell.sidebar.overview')}
       </Button>}
@@ -1142,16 +1142,21 @@ export function SidebarConversationList({ store, background, viewedConversationI
               getKey={listWindow.getKey} pinnedIndices={retained} anchorKey={`${scopeKey}:${normalizedQuery}`}
               gap={2} estimateSize={estimateRow} renderRow={renderEntry} />
           ) : cardGroups.map(group => group.kind === 'main'
-            ? group.cards.map(card => renderCard(card))
+            ? group.cards.map(renderCard)
             : renderSection(group, <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
-                {!activeCollapsedKeys.has(group.key) && group.cards.map(card => renderCard(card))}
+                {!activeCollapsedKeys.has(group.key) && group.cards.map(renderCard)}
               </WorkingSetList>))}
           {!cardGroups.length && (workingSet.searchActive
             ? <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
             : !workingSet.totalRootCount && <EmptyState compact className="sidebar-overview-empty" title={t('shell.sidebar.overviewEmpty')} />)}
         </WorkingSetList>
       )}
-
+    </div>
+  )
+  return <ConversationRowMenuHost roots={renderedRoots}>
+    <div className="sidebar-group sidebar-overview-group">
+      {topicActions}
+      {list}
       {dataReady && (
         <button type="button" className="sidebar-view-all-btn" onClick={() => openOverview()}>
           <span>{t(workingSet.searchActive ? 'shell.sidebar.viewMatchesInOverview' : 'shell.sidebar.viewAll')}</span>
@@ -1159,8 +1164,5 @@ export function SidebarConversationList({ store, background, viewedConversationI
         </button>
       )}
     </div>
-  )
-  return <ConversationRowMenuHost roots={renderedRoots}>
-    <div className="sidebar-group sidebar-overview-group">{topicActions}{list}</div>
   </ConversationRowMenuHost>
 }
