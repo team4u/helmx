@@ -17,7 +17,7 @@ import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -389,6 +389,10 @@ test('回答卡片在正文后只展示一次，实时结算、手动折叠与�
         const body = mustQuery(host, '.msg-ai-block > .msg-ai-body')
         assert.equal(body.textContent, '正文')
         assert.ok(body.nextElementSibling?.contains(card))
+        await withMockClipboard(async ({ copied }) => {
+          await actClick(mustQuery(host, '.msg-ai-footer button[aria-label="Copy"]'))
+          assert.deepEqual(copied, ['正文'])
+        })
         for (const hidden of [false, true]) {
           if (live) await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel: 'primary' } })) })
           else await actClick(mustQuery(host, '[data-process-toggle="shell"]'))

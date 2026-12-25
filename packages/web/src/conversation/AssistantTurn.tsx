@@ -105,7 +105,7 @@ function AssistantTurnContent({
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport }), [turn, isBlocked, waitingForReport])
   const { processBlocks } = presentation
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
-  const replyText = useMemo(() => presentation.answerBlocks.map(block => block.text).join('\n\n'), [presentation.answerBlocks])
+  const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
@@ -147,7 +147,7 @@ function AssistantTurnContent({
   const baseTooltip = fullTimestamp && durationText ? t('conv.turn.completedAtTook', { time: fullTimestamp, duration: durationText }) : fullTimestamp ? t('conv.turn.completedAt', { time: fullTimestamp }) : durationText ? t('conv.turn.took', { duration: durationText }) : ''
   const tooltipText = [baseTooltip, breakdownParts.join(' · ')].filter(Boolean).join('\n')
 
-  const showHoverBar = !isGenerating && (replyText !== '' || turn.entryIds.length > 0)
+  const showHoverBar = !isGenerating && (lastText !== '' || turn.entryIds.length > 0)
   const displayModel = useModelDisplay()
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t, displayModel) : ''
   const modelShort = turn.model ? assistantModelShortLabel(turn.model, displayModel) : ''
@@ -202,7 +202,7 @@ function AssistantTurnContent({
 
   const historyMenuItems = historyMenuActive ? (
     <>
-      {replyText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(replyText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
+      {lastText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(lastText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
       <DropdownMenuItem icon="git-fork" disabled={forking || turn.entryIds.length === 0} onSelect={() => void forkFromTail()}>{t('conv.turn.forkFromHere')}</DropdownMenuItem>
     </>
   ) : null
@@ -281,7 +281,7 @@ function AssistantTurnContent({
                   <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={contextMenu.menuProps} />
                 ) : (
                   <>
-                    {replyText ? <CopyButton text={replyText} className="btn btn-ghost btn-icon-xs" /> : null}
+                    {lastText ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
                     {isLatestTurn && onRegenerate && !hasBgActivity ? (
                       <IconButton
                         icon={<HelmxIcon name="rotate-cw" size={12} />}

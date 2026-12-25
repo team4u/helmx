@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
+import { HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, isJsonObject, type ExternalAgentContextCapability, type PluginContextResolver } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID as work, createCollaborationPlugin } from '../src/collaboration.js'
 import type { ConversationActivity } from '../src/collaboration/activity.js'
 import type { ConversationArtifactPage } from '../src/collaboration/artifacts.js'
@@ -84,6 +84,9 @@ test('停用项目后，独立会话仍可提议讨论、跟进、委托回报�
   const proposal = await call<DiscussionDestination>('suggest_discussion', {
     conversationId: source, suggestions: [{ title: 'Build settings', draft: 'Which profiles?', targetConversationId: target }],
   }, source)
+  const answerViews = plugins.listUi().flatMap(view =>
+    view.pluginId === work && view.surface === 'tool.view' && isJsonObject(view.spec) && view.spec.placement === 'answer' ? [view.spec.actionId] : [])
+  assert.deepEqual(answerViews, ['suggest_discussion'])
   assert.equal(proposal.scope, null)
   assert.equal(proposal.reference.provider, work)
   assert.equal(conversations.getConversation(target).completionSeq, 0)
