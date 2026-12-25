@@ -1114,10 +1114,12 @@ export function useFocusComposerShortcut({ textareaRef, templateComposerRef, pan
     if (!staged || typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
-      if (detail?.action !== 'focus-composer') return
+      if (event.defaultPrevented || detail?.action !== 'focus-composer') return
       const el = textareaRef.current
       if (el !== null && el.isConnected && !el.disabled) {
-        if (matchesVisiblePaneShortcut(el, detail, panel, paneId)) el.focus({ preventScroll: true })
+        if (!matchesVisiblePaneShortcut(el, detail, panel, paneId)) return
+        el.focus({ preventScroll: true })
+        if (el.ownerDocument.activeElement === el) event.preventDefault()
         return
       }
       const handle = templateComposerRef?.current ?? null
@@ -1125,6 +1127,7 @@ export function useFocusComposerShortcut({ textareaRef, templateComposerRef, pan
       const rootEl = handle.getRootElement?.() ?? null
       if (rootEl !== null ? !matchesVisiblePaneShortcut(rootEl, detail, panel, paneId) : !matchesPaneShortcut(null, detail, panel, paneId)) return
       handle.focusFirstSlot()
+      if (rootEl?.contains(rootEl.ownerDocument.activeElement)) event.preventDefault()
     }
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
