@@ -6,8 +6,9 @@
  * - During daily edits or cross-worktree merges, most packages' full input closure (source, test
  *   files, transitive workspace dependencies, scripts, configs, lockfile, Node version, runner mode)
  *   is byte-for-byte identical to a verified passing run.
- * - Each package's cache key is a strict SHA-256 over its complete input closure; any 1-byte edit
- *   anywhere in that closure misses and runs the package. Cross-repo invariant tests that scan all
+ * - A package key covers its production dependency closure, test helpers and file list. Each
+ *   independent test entry is hashed separately within that key, so changing one test need not
+ *   run its siblings. Cross-repo invariant tests that scan all
  *   packages (`REPO_WIDE_GUARD_FILES`) are tracked in a dedicated repo-wide guard unit keyed over
  *   all package sources, helpers and the test file list. Leaf edits still run these guards.
  * - Bypassed unconditionally on `--force` / `HELMX_CLEAN_DIST=1` / `HELMX_TEST_CAS=0` /
@@ -25,7 +26,7 @@ import {
 import { readCasJson, resolveSharedCasRoot, writeCasJson } from './shared-cas.mjs';
 import { loadWorkspacePackages, testFilesOfPackage } from './workspace-meta.mjs';
 
-export const TEST_CAS_SCHEMA_VERSION = 1;
+export const TEST_CAS_SCHEMA_VERSION = 2;
 export const TEST_CAS_NAMESPACE = 'test-pkg-pass';
 export const REPO_GUARDS_UNIT_ID = '__repo-guards';
 const MAX_TEST_CAS_ENTRIES = 128;
@@ -266,7 +267,7 @@ export function planTestCasRun(opts) {
     sourceHashByPkg.set(pkg.dir, h.digest('hex'));
   }
 
-  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[] }>} */
+  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[], entries?: Record<string, string> }>} */
   const units = [];
   /** @type {string[]} */
   const allTestFiles = [];
@@ -296,9 +297,16 @@ export function planTestCasRun(opts) {
       `packages/${pkg.dir}/test`,
       path.join(repoRoot, 'packages', pkg.dir, 'test'),
       `packages/${pkg.dir}/test`,
-      guardSet,
+      new Set(pkgAllTests),
     );
+    h.update(`tests:${pkgTests.join('\0')}\0`);
+    const entries = Object.fromEntries(pkgTests.map((file) => {
+      const digest = createHash('sha256');
+      hashFileInto(digest, file, path.join(repoRoot, file));
+      return [file, digest.digest('hex')];
+    }));
     units.push({
+      entries,
       id: pkg.dir,
       kind: 'package',
       fingerprint: h.digest('hex'),
@@ -335,12 +343,13 @@ export function planTestCasRun(opts) {
   /** @type {typeof units} */
   const missedUnits = [];
 
+  const filesToRun = [];
   for (const unit of units) {
-    let hit = false;
+    let pending = unit.files;
     // Network acceptance must exercise the current registry even after a local pass.
     const networkSmoke = unit.id === 'payload' && env.PAYLOAD_NPM_SMOKE === '1';
     if (!bypassRead && !networkSmoke && casRoot) {
-      const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number } | null} */ (
+      const rec = /** @type {{ schemaVersion?: number, pkg?: string, fingerprint?: string, fileCount?: number, entries?: Record<string, string> } | null} */ (
         readCasJson({
           casRoot,
           namespace: TEST_CAS_NAMESPACE,
@@ -354,16 +363,21 @@ export function planTestCasRun(opts) {
         rec.fingerprint === unit.fingerprint &&
         rec.fileCount === unit.files.length
       ) {
-        hit = true;
+        pending = unit.entries
+          ? unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file])
+          : [];
       }
     }
-    if (hit) cachedUnits.push(unit);
-    else missedUnits.push(unit);
+    if (pending.length === 0) cachedUnits.push(unit);
+    else {
+      missedUnits.push(unit);
+      filesToRun.push(...pending);
+    }
   }
 
-  const filesToRun = missedUnits.flatMap((u) => u.files).sort(compareAscii);
+  filesToRun.sort(compareAscii);
   const runAll =
-    missedUnits.length === units.length ||
+    filesToRun.length === allTestFiles.length ||
     (process.platform === 'win32' && filesToRun.length >= RUN_ALL_FILE_THRESHOLD);
 
   return {
@@ -401,6 +415,7 @@ export function recordTestCasPass(plan) {
         pkg: unit.id,
         fingerprint: unit.fingerprint,
         fileCount: unit.files.length,
+        entries: unit.entries,
         passedAt,
       },
       maxEntries: MAX_TEST_CAS_ENTRIES,

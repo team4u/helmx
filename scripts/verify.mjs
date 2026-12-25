@@ -325,8 +325,8 @@ export async function runVerify(options = {}) {
         timingsMs.tests = Date.now() - testStart;
       } else {
         let effectiveTestsCommand = plan.testsCommand;
-        if (testCasPlan.enabled && !testCasPlan.runAll && testCasPlan.cachedUnits.length > 0) {
-          const cachedFileCount = testCasPlan.cachedUnits.reduce((sum, u) => sum + u.files.length, 0);
+        if (testCasPlan.enabled && !testCasPlan.runAll) {
+          const cachedFileCount = testCasPlan.totalFiles - testCasPlan.filesToRun.length;
           const missedLabels = testCasPlan.missedUnits.map((u) => u.id).join(', ');
           if (!quiet) {
             console.error(

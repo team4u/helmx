@@ -58,7 +58,7 @@ export async function runVitestSupervised({
 
   const child = spawn(
     process.execPath,
-    ['--max-semi-space-size=48', '--v8-pool-size=2', vitestCli, 'run', '--config', path.join(repoRoot, 'vitest.config.ts'), ...argv],
+    ['--max-semi-space-size=48', '--v8-pool-size=3', vitestCli, 'run', '--config', path.join(repoRoot, 'vitest.config.ts'), ...argv],
     {
       cwd: repoRoot,
       env,

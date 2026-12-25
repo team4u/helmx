@@ -14,7 +14,7 @@ interface AcpStackOptions {
 
 async function openAcpRuntime(dataDir: string, cwd: string, fullHub: boolean) {
   const options = { dataDir, cwd, faux: makeFauxProvider() }
-  if (!fullHub) return openMinimalRuntime([createAcpPlugin()], options)
+  if (!fullHub) return openMinimalRuntime([createAcpPlugin()], { ...options, providers: [options.faux.provider] })
   const { openHelmxApp } = await import('./hub-app-harness.js')
   const hub = await openHelmxApp(options)
   await hub.kernel.plugins.disable('builtin:title')

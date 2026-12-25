@@ -15,7 +15,7 @@ const forceIsolate = process.env.VITEST_FORCE_ISOLATE === '1'
 // alongside the Node fork pool instead of running after it. One worker or forced process
 // isolation keeps the single-pool behaviour.
 const domPool = forceIsolate || maxWorkers < 2 ? 'forks' : 'threads'
-const domThreads = Math.ceil(maxWorkers * 0.625)
+const domThreads = Math.ceil(maxWorkers * 0.75)
 
 // Pure-Node / SSR tests living under packages/{web,ui}/test/ (must run without happy-dom globals).
 const NODE_ONLY_FRONTEND_FILES = [
@@ -114,7 +114,7 @@ export default defineConfig({
       forks: {
         isolate: forceIsolate,
         execArgv: [
-          '--max-old-space-size=1536', '--v8-pool-size=1',
+          '--v8-pool-size=1',
           '--experimental-import-meta-resolve',
         ],
       },

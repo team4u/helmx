@@ -123,7 +123,8 @@ test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, buil
   const nodeEnv = buildTestWorkerEnv({ repoRoot, baseEnv, forceIsolate: false })
   assert.deepEqual(Object.keys(nodeEnv).filter((k) => k.startsWith('HELMX_')), [])
   assert.equal(nodeEnv.NODE_COMPILE_CACHE, path.join(repoRoot, 'node_modules', '.cache', 'v8-compile-cache'))
-  assert.ok(nodeEnv.NODE_PATH?.endsWith(`${path.delimiter}/custom/node_path`) && nodeEnv.NODE_OPTIONS?.includes('--max-old-space-size=1536'))
+  assert.ok(nodeEnv.NODE_PATH?.endsWith(`${path.delimiter}/custom/node_path`))
+  assert.equal(nodeEnv.NODE_OPTIONS, undefined)
   assert.deepEqual([nodeEnv.VITEST_FORCE_ISOLATE, nodeEnv.VITEST_USE_DIST], [undefined, undefined])
 
   const distEnv = buildTestWorkerEnv({ repoRoot, baseEnv, useDist: true })
@@ -133,7 +134,7 @@ test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, buil
 
   const isoEnv = buildTestWorkerEnv({ repoRoot, baseEnv: { NODE_COMPILE_CACHE: '/custom/cache', NODE_OPTIONS: '--max-old-space-size=2048 --trace-warnings' }, forceIsolate: true })
   assert.equal(isoEnv.NODE_COMPILE_CACHE, '/custom/cache')
-  assert.ok(isoEnv.NODE_OPTIONS?.includes('--max-old-space-size=2048') && !isoEnv.NODE_OPTIONS.includes('--max-old-space-size=1536'))
+  assert.equal(isoEnv.NODE_OPTIONS, '--max-old-space-size=2048 --trace-warnings')
   assert.equal(isoEnv.VITEST_FORCE_ISOLATE, '1')
   const twiceEnv = buildTestWorkerEnv({ repoRoot, baseEnv: isoEnv, forceIsolate: true })
   assert.deepEqual([twiceEnv.NODE_OPTIONS, twiceEnv.NODE_PATH], [isoEnv.NODE_OPTIONS, isoEnv.NODE_PATH])

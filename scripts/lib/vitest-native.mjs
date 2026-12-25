@@ -1,10 +1,9 @@
 /** Native ESM keeps application modules, dynamically loaded plugins and test helpers in
  * the same module graph. Always leave third-party code and external plugin loaders alone. */
 import { existsSync, readFileSync } from 'node:fs';
-import { createRequire, registerHooks } from 'node:module';
+import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
-const require = createRequire(import.meta.url);
-const { transformSync } = /** @type {typeof import('oxc-transform')} */ (require('oxc-transform'));
+import { transformSync } from 'oxc-transform';
 
 const packages = new URL('../../packages/', import.meta.url).href;
 const useDist = process.env.VITEST_USE_DIST === '1';
@@ -15,6 +14,8 @@ registerHooks({
   resolve(specifier, context, next) {
     const parent = context.parentURL;
     if (!workspace(parent)) return next(specifier, context);
+    // Entry files have independent CAS records. Shared fixtures belong in a helper module.
+    if (/\.test(?:\.[jt]sx?)?$/.test(specifier)) throw new Error(`Test entry imported by ${parent}: ${specifier}`);
     if (specifier.startsWith('@helmx/')) {
       const [, pkg, ...parts] = specifier.split('/');
       // Source-mode tests exercise undeclared client entries that aren't shipped in dist-client.
@@ -26,7 +27,10 @@ registerHooks({
       const url = new URL(specifier, parent).href;
       if (workspace(url)) {
         const rel = url.slice(packages.length);
-        if (useDist && built.test(rel) && !rel.includes('/client/') && !parent.includes('/plugins/src/')) return next(packages + rel.replace('/src/', '/dist/'), context);
+        // An explicit .ts plugin entry requests a source build, including its relative assets.
+        if (useDist && built.test(rel) && !rel.includes('/client/') && !parent.startsWith(`${packages}plugins/src/`)) {
+          return next(packages + rel.replace('/src/', '/dist/'), context);
+        }
         if (!rel.includes('/dist/')) {
           for (const ext of ['ts', 'tsx']) {
             const source = url.slice(0, -2) + ext;

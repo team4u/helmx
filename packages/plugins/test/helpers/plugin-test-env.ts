@@ -8,6 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { realpathSync } from 'node:fs'
+import { createModels } from '@earendil-works/pi-ai/models'
 import type {
   ArtifactMetadata,
   AskCreateSpec,
@@ -373,6 +374,9 @@ export async function openMinimalRuntime(
   const close = () => closing ??= dispose()
   try {
     if (ownedTempDir) seedCoreSkills(dataDir)
+    // Only provider registration tests need the full built-in model catalog and credentials store.
+    const models = options.providers ? undefined : createModels()
+    models?.setProvider(faux.provider)
     runtime = await KernelRuntime.open({
       execution: options.execution ?? ((ports) => withLocalSkillHome(createEnvFabric(ports), dataDir)),
       platform: createPlatform,
@@ -383,7 +387,7 @@ export async function openMinimalRuntime(
       ...(options.hubPlatform !== undefined ? { hubPlatform: options.hubPlatform } : {}),
       ...(options.nodeJoinGraceMs !== undefined ? { nodeJoinGraceMs: options.nodeJoinGraceMs } : {}),
       model: options.model ?? 'faux/faux-1',
-      providers: options.providers ?? [faux.provider],
+      models, providers: options.providers,
       autoResume: options.autoResume ?? false,
     })
     for (const plugin of plugins) await runtime.plugins.register(plugin)

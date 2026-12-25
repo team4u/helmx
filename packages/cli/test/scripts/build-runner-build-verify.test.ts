@@ -46,7 +46,7 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   const unitPlan = plan('unit-deps')
   assert.deepEqual(unitPlan.cleanPackages, ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel'])
   assert.deepEqual(unitPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/platform', 'packages/plugin-build', 'packages/kernel'])
-  assert.deepEqual([unitPlan.webCommand, unitPlan.postTscCommands.length, unitPlan.payloadCommand], [null, 1, null])
+  assert.deepEqual([unitPlan.webCommand, unitPlan.postTscCommands.map((c) => c.label), unitPlan.payloadCommand], [null, ['copy-core-skill-assets', 'generate-sdk-types'], null])
 
   const cliErr = runScriptSync('build.mjs', ['--unknown-flag'])
   assert.equal(cliErr.status, 2)
@@ -342,6 +342,7 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   const fixtureFiles: Record<string, string> = {
     'package.json': '{"name":"fixture-monorepo","private":true}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
     'vitest.config.ts': 'export default {}\n', 'scripts/verify.mjs': 'export const v = 1\n',
+    'packages/core/test/sibling.test.ts': 'export {}',
     'packages/core/package.json': JSON.stringify({ name: '@helmx/core' }),
     'packages/core/src/index.ts': 'export const core = 1\n', 'packages/core/test/core.test.ts': 'export {}\n', 'packages/core/test/repo-guard.test.ts': 'export {}\n',
     'packages/app/package.json': JSON.stringify({ name: '@helmx/app', dependencies: { '@helmx/core': 'workspace:*' } }),
@@ -381,6 +382,7 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   writeTree(dirA, { 'packages/core/test/helpers/fixture.ts': 'export {}' })
   const afterHelper = plan()
   assert.deepEqual(ids(afterHelper.missedUnits), [REPO_GUARDS_UNIT_ID, 'core'])
+  assert.ok(afterHelper.filesToRun.includes('packages/core/test/sibling.test.ts'))
   assert.equal(recordTestCasPass(afterHelper), 2)
 
   writeFileSync(path.join(dirA, 'packages/core/test/core.test.ts'), 'export const edited = true\n', 'utf8')
@@ -388,6 +390,10 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   assert.deepEqual(ids(afterCoreTest.missedUnits), ['core'])
   assert.deepEqual(afterCoreTest.filesToRun, ['packages/core/test/core.test.ts'])
   assert.equal(recordTestCasPass(afterCoreTest), 1)
+  assert.deepEqual(plan().filesToRun, [])
+  writeFileSync(path.join(dirA, 'packages/core/test/sibling.test.ts'), 'export const second = true')
+  assert.deepEqual(plan().filesToRun, ['packages/core/test/sibling.test.ts'])
+  assert.equal(recordTestCasPass(plan()), 1)
 
   writeFileSync(path.join(dirA, 'packages/app/src/index.ts'), 'export const app = 2\n', 'utf8')
   const afterAppSrc = plan()
