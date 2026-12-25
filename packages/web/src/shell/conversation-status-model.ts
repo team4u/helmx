@@ -10,6 +10,15 @@ export interface ConversationBackgroundActivity {
 
 export type ConversationBackgroundIndex = ReadonlyMap<number, ConversationBackgroundActivity>
 
+// Store snapshots support identity checks. Standalone model inputs also accept
+// caller-owned Maps whose contents can change between projections.
+const immutableIndexes = new WeakSet<ConversationBackgroundIndex>()
+export function publishBackgroundIndex(index: ConversationBackgroundIndex): ConversationBackgroundIndex {
+  immutableIndexes.add(index)
+  return index
+}
+export const isPublishedBackgroundIndex = (index: ConversationBackgroundIndex) => immutableIndexes.has(index)
+
 export const collectEnabledPluginIds = (plugins: ReadonlyArray<{ id: string } & PluginActivityLike>): Set<string> =>
   new Set(plugins.filter((p) => isPluginSummaryActive(p)).map((p) => p.id))
 

@@ -1,13 +1,10 @@
-import { summarizeConversationActivity, type ConversationSummary, type HelmxLocale, type Profile, type ScreenSpec, type SidebarItemBadgeSpec } from '@helmx/protocol/browser'
+import type { ConversationSummary, HelmxLocale, ScreenSpec, SidebarItemBadgeSpec } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
-import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import type { PluginActivityLike } from '../lib/live-state.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import { modalConversationId, type ActiveModal, type QualifiedUiSpec, type ResolvedTarget, type RightStageState } from '../lib/types.js'
-import { resolveStandingStatusIndicator } from './background-activity-model.js'
-import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from './conversation-status-model.js'
-import { resolveNotificationRootId } from './quiet-notify-model.js'
+import { collectAttentionTrees, type AttentionTreeInput } from './attention-tree-index.js'
+import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
   resolveScreenActivitySource,
@@ -15,6 +12,7 @@ import {
   resolveScreenBadgeDocStatus,
 } from './screen-status-model.js'
 
+export { collectAttentionTrees }
 export type AttentionBucket = 'needs_attention' | 'running' | 'unread_done'
 
 export interface GlobalAttentionIndicator {
@@ -62,64 +60,6 @@ const EMPTY_VIEWED: ReadonlySet<number> = new Set()
 const isWaitingForHuman = (c: Pick<ConversationSummary, 'status' | 'pendingAskCount'>): boolean => c.status === 'blocked' || c.pendingAskCount > 0
 const isMachineActive = (c: Pick<ConversationSummary, 'id' | 'status'>, bg: ConversationBackgroundIndex): boolean =>
   c.status === 'working' || bg.get(c.id)?.active === true
-
-interface AttentionTreeInput {
-  conversations: ReadonlyArray<ConversationSummary>
-  background: ConversationBackgroundIndex
-  profiles: ReadonlyArray<Profile>
-  plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-}
-
-export function collectAttentionTrees(input: AttentionTreeInput): ReadonlyArray<AttentionTreeAggregate> {
-  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
-  const enabledPluginIds = collectEnabledPluginIds(input.plugins)
-  const trees = new Map<number, ConversationSummary[]>()
-  for (const conv of input.conversations) {
-    const rootId = resolveNotificationRootId(byId, conv.id)
-    const list = trees.get(rootId)
-    if (list) list.push(conv)
-    else trees.set(rootId, [conv])
-  }
-  const rootIds = [...trees.keys()].sort((a, b) => byId.get(b)!.createdAt - byId.get(a)!.createdAt || b - a)
-
-  const out: AttentionTreeAggregate[] = []
-  for (const rootId of rootIds) {
-    const root = byId.get(rootId)
-    const members = trees.get(rootId)
-    if (!root || !members || isConversationArchived(root)) continue
-    const profile = input.profiles.find((p) => p.id === root.profileId)
-    if (profile && !isProfileVisible(profile, enabledPluginIds)) continue
-
-    const { hasError, hasWaiting, hasMachineActive, activeDescendantCount, targetConversationId } =
-      summarizeConversationActivity(root, members, (id) => input.background.get(id)?.active === true)
-    const bucket: AttentionBucket | null =
-      hasError || hasWaiting
-        ? 'needs_attention'
-        : hasMachineActive
-          ? 'running'
-          : root.ownedBy !== 'helmx' && root.status === 'done' && root.unread === true
-            ? 'unread_done'
-            : null
-
-    const standing = resolveStandingStatusIndicator([...members].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id), input.background)
-    if (!standing) continue
-
-    out.push({
-      root,
-      members,
-      hasError,
-      hasWaiting,
-      hasMachineActive,
-      bucket,
-      representative: standing.representative,
-      backgroundActive: standing.backgroundActive,
-      backgroundSummary: standing.backgroundSummary,
-      activeDescendantCount,
-      targetConversationId,
-    })
-  }
-  return out
-}
 
 type AttentionViewInput = AttentionTreeInput & { viewedConversationIds?: ReadonlySet<number> }
 

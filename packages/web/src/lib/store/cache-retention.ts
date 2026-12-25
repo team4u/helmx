@@ -83,6 +83,9 @@ export class StoreCacheRetentionController {
   }
 
   touchDetailAccessOrder(id: number): void {
+    const { live, conversationArtifacts } = this.store.getStateInternal()
+    // Unloaded navigation targets never enter the eviction candidate set.
+    if (!Object.hasOwn(live.conversationDetails, id) && !Object.hasOwn(conversationArtifacts, id)) return
     this.detailAccessOrder.delete(id)
     this.detailAccessOrder.add(id)
   }
@@ -137,6 +140,10 @@ export class StoreCacheRetentionController {
       const next = applyUpdater(prev, update)
       if (shallowEqualObj(prev, next)) return
       this.store.commitInternal({ conversationArtifacts: next })
+      for (const key of Object.keys(prev)) {
+        const id = Number(key)
+        if (!Object.hasOwn(next, id) && !this.store.getConversationDetail(id)) this.detailAccessOrder.delete(id)
+      }
       if (!this.pruningCaches && !this.hasPrimaryWindowStage()) {
         for (const k of Object.keys(next)) { const id = Number(k); if (!Object.hasOwn(prev, id)) this.touchDetailAccessOrder(id) }
         this.pruneUnstagedExcessDetails()
@@ -210,7 +217,10 @@ export class StoreCacheRetentionController {
             else next[numId] = v
           }
           for (const id of evictArtifacts) { this.store.requests.artifactsWatermarks.delete(id); this.store.requests.dirtyArtifacts.delete(id) }
-          if (changed) this.store.commitInternal({ conversationArtifacts: next })
+          if (changed) {
+            this.store.commitInternal({ conversationArtifacts: next })
+            for (const id of evictArtifacts) if (!this.store.getConversationDetail(id)) this.detailAccessOrder.delete(id)
+          }
         }
         let errorsChanged = false
         const nextErrors = { ...loadErrors }

@@ -36,25 +36,30 @@ export interface GlobalAttentionValue {
   background: ConversationBackgroundIndex
 }
 
-type AttentionTreeInput = Parameters<typeof collectAttentionTrees>[0]
-const attentionTreesByCatalog = new WeakMap<AttentionTreeInput['conversations'], {
-  input: AttentionTreeInput
-  trees: ReturnType<typeof collectAttentionTrees>
-}>()
-
-function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeof collectAttentionTrees> {
+export function selectAttentionTrees(state: HelmxZustandState): ReturnType<typeof collectAttentionTrees> {
   const { conversations, plugins } = state.live
   const { profiles } = state.profilesSlice
   const background = state.conversationBackground.snapshot.byConversation
-  const cached = attentionTreesByCatalog.get(conversations)
-  if (cached?.input.background === background && cached.input.profiles === profiles && cached.input.plugins === plugins) return cached.trees
-  const input = { conversations, background, profiles, plugins }
-  const trees = collectAttentionTrees(input)
-  attentionTreesByCatalog.set(conversations, { input, trees })
-  return trees
+  return collectAttentionTrees({ conversations, plugins, profiles, background })
 }
 
 export const useAttentionTrees = () => useHelmxSelector(selectAttentionTrees)
+
+type Trees = ReturnType<typeof collectAttentionTrees>
+const globalByTrees = new WeakMap<Trees, { active: Trees; last?: GlobalAttentionValue }>()
+
+// The rail, sidebar and mobile controls observe the same store. Navigation only
+// affects non-quiet trees and never changes the global activity list itself.
+function globalIndicator(trees: Trees, background: ConversationBackgroundIndex, viewedConversationIds: ReadonlySet<number>) {
+  let entry = globalByTrees.get(trees)
+  if (!entry) globalByTrees.set(trees, entry = { active: trees.filter(tree => tree.bucket !== null) })
+  const last = entry.last
+  if (last?.background === background && last.viewedConversationIds.size === viewedConversationIds.size &&
+      [...viewedConversationIds].every(id => last.viewedConversationIds.has(id))) return last.indicator
+  const indicator = summarizeAttentionTrees(entry.active, background, viewedConversationIds)
+  entry.last = { indicator, background, viewedConversationIds }
+  return indicator
+}
 
 export function useGlobalAttention(): GlobalAttentionValue {
   const { authenticated } = useAuthConnection()
@@ -80,7 +85,7 @@ export function useGlobalAttention(): GlobalAttentionValue {
     [primaryTarget, rightTarget, rightStage, activeModal],
   )
   const indicator = useMemo(
-    () => summarizeAttentionTrees(trees, background, viewedConversationIds),
+    () => globalIndicator(trees, background, viewedConversationIds),
     [trees, background, viewedConversationIds],
   )
   return { indicator, background, viewedConversationIds }

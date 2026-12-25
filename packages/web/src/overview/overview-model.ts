@@ -1,10 +1,8 @@
-import type { ConversationSummary, ConversationTracking, Profile } from '@helmx/protocol/browser'
-import { isConversationArchived } from '../conversation/archive-model.js'
+import type { ConversationSummary, ConversationTracking } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import type { PluginActivityLike } from '../lib/live-state.js'
-import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket } from '../shell/attention-model.js'
-import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
-import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
+import { collectAttentionTrees, composeHonestTreeSummary, type AttentionBucket, type AttentionTreeAggregate } from '../shell/attention-model.js'
+import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
+import { groupVisibleTrees, visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { resolveDateBucket, type AgentStanding, type SidebarDateBucket } from '../shell/sidebar-model.js'
 import { conversationGroupMatchesQuery, conversationScopeKey, isConversationGroupKey, type ConversationDirectory, type ConversationGroupKey, type ConversationScope } from './conversation-groups.js'
 import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
@@ -153,7 +151,7 @@ function sortOverviewDescendants(
   rootId: number,
   background: ConversationBackgroundIndex,
 ): OverviewDescendant[] {
-  const byId = new Map(members.map((m) => [m.id, m] as const))
+  if (members.length === 1 && members[0]!.id === rootId) return []
   const byParent = new Map<number, ConversationSummary[]>()
   for (const m of members) {
     if (m.parentConversationId === undefined) continue
@@ -163,24 +161,21 @@ function sortOverviewDescendants(
   }
   const makeEntry = (conv: ConversationSummary): OverviewDescendant => ({ conv, backgroundActive: background.get(conv.id)?.active === true })
   const directChildren = byParent.get(rootId) ?? []
-  const directIds = new Set(directChildren.map((c) => c.id))
   const directEntries = directChildren.map((member) => {
     const subtree = new Set<number>()
-    const queue = [member.id]
+    const queue = [member]
     let subtreeActiveCount = 0
     let subtreeErrorCount = 0
     let subtreeWaitingCount = 0
     for (let i = 0; i < queue.length; i++) {
-      const id = queue[i]!
+      const c = queue[i]!
+      const id = c.id
       if (subtree.has(id)) continue
       subtree.add(id)
-      const c = byId.get(id)
-      if (c) {
-        if (c.status === 'error') subtreeErrorCount += 1
-        if (c.status === 'blocked' || c.pendingAskCount > 0) subtreeWaitingCount += 1
-        if (c.status === 'working' || c.status === 'blocked' || background.get(c.id)?.active === true) subtreeActiveCount += 1
-      }
-      for (const child of byParent.get(id) ?? []) queue.push(child.id)
+      if (c.status === 'error') subtreeErrorCount += 1
+      if (c.status === 'blocked' || c.pendingAskCount > 0) subtreeWaitingCount += 1
+      if (c.status === 'working' || c.status === 'blocked' || background.get(c.id)?.active === true) subtreeActiveCount += 1
+      for (const child of byParent.get(id) ?? []) queue.push(child)
     }
     return {
       ...makeEntry(member),
@@ -192,7 +187,7 @@ function sortOverviewDescendants(
       subtreeConversationIds: [...subtree],
     }
   })
-  const deeper = members.filter((m) => m.id !== rootId && !directIds.has(m.id)).map(makeEntry)
+  const deeper = members.filter((m) => m.id !== rootId && m.parentConversationId !== rootId).map(makeEntry)
   return [...directEntries, ...deeper].sort(
     (a, b) => Number(isOverviewDescendantActive(b)) - Number(isOverviewDescendantActive(a)) || b.conv.createdAt - a.conv.createdAt || b.conv.id - a.conv.id,
   )
@@ -203,29 +198,49 @@ const compareOverviewCards = (a: OverviewCard, b: OverviewCard): number =>
   Number(Boolean(b.root.pinned)) - Number(Boolean(a.root.pinned)) ||
   b.root.createdAt - a.root.createdAt || b.root.id - a.root.id
 
+const orderedCards = new WeakMap<readonly AttentionTreeAggregate[], {
+  profiles: AttentionTreeInput['profiles']
+  t: WebMessageTranslator
+  cards: OverviewCard[]
+}>()
+const viewedCards = new WeakMap<OverviewCard, OverviewCard>()
+const cardsByTree = new WeakMap<AttentionTreeAggregate, { t: WebMessageTranslator; card: OverviewCard }>()
+
 export function projectViewedOverviewCards(cards: OverviewCard[], viewed: ReadonlySet<number>): OverviewCard[] {
-  if (!cards.some((card) => card.bucket === 'unread_done' && viewed.has(card.root.id))) return cards
-  return cards.map((card): OverviewCard => card.bucket === 'unread_done' && viewed.has(card.root.id) ? { ...card, bucket: 'quiet' } : card).sort(compareOverviewCards)
+  if (!viewed.size || !cards.some((card) => card.bucket === 'unread_done' && viewed.has(card.root.id))) return cards
+  return cards.map((card): OverviewCard => {
+    if (card.bucket !== 'unread_done' || !viewed.has(card.root.id)) return card
+    let quiet = viewedCards.get(card)
+    if (!quiet) viewedCards.set(card, quiet = { ...card, bucket: 'quiet' })
+    return quiet
+  }).sort(compareOverviewCards)
 }
 
-export function buildOverviewCards(input: {
-  conversations: ReadonlyArray<ConversationSummary>
-  background: ConversationBackgroundIndex
-  profiles: ReadonlyArray<Profile>
-  plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
+const byRecency = (a: ConversationSummary, b: ConversationSummary) => b.updatedAt - a.updatedAt || b.id - a.id
+const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
+
+export function buildOverviewCards(input: AttentionTreeInput & {
   viewedConversationIds?: ReadonlySet<number>
   t: WebMessageTranslator
 }): OverviewCard[] {
+  const trees = collectAttentionTrees(input)
+  const previous = orderedCards.get(trees)
+  if (previous?.profiles === input.profiles && previous.t === input.t) {
+    return input.viewedConversationIds ? projectViewedOverviewCards(previous.cards, input.viewedConversationIds) : previous.cards
+  }
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
-  const directRank = (d: OverviewDescendant) => ((d.subtreeErrorCount ?? 0) > 0 || (d.subtreeWaitingCount ?? 0) > 0 ? 1 : (d.subtreeActiveCount ?? 0) > 0 ? 0 : -1)
-  const cards = collectAttentionTrees(input)
-    .map((agg): OverviewCard => {
+  // Trees already arrive in creation order. Stable partitions avoid a full sort.
+  const partitions: OverviewCard[][] = Array.from({ length: ORDERED_BUCKETS.length * 2 }, () => [])
+  for (const agg of trees) {
+    const profileLabel = profileNames.get(agg.root.profileId) ?? agg.root.profileId
+    const cached = cardsByTree.get(agg)
+    let card = cached?.card
+    if (!card || cached?.t !== input.t || card.profileLabel !== profileLabel) {
       const descendants = sortOverviewDescendants(agg.members, agg.root.id, input.background)
       const directDescendants = descendants
         .filter((d) => d.direct === true)
         .sort((a, b) => directRank(b) - directRank(a) || a.conv.createdAt - b.conv.createdAt || a.conv.id - b.conv.id)
-      const byRecency = [...agg.members].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
-      return {
+      card = {
         root: agg.root,
         bucket: agg.bucket ?? 'quiet',
         hasWaiting: agg.hasWaiting,
@@ -235,7 +250,7 @@ export function buildOverviewCards(input: {
         backgroundSummary: agg.backgroundSummary,
         activeDescendantCount: agg.activeDescendantCount,
         targetConversationId: agg.targetConversationId,
-        profileLabel: profileNames.get(agg.root.profileId) ?? agg.root.profileId,
+        profileLabel,
         summaryText: composeHonestTreeSummary({
           representative: agg.representative,
           root: agg.root,
@@ -246,39 +261,33 @@ export function buildOverviewCards(input: {
         }),
         automated: agg.root.ownedBy === 'helmx',
         memberIds: agg.members.map((m) => m.id),
-        errorMembers: byRecency.filter((m) => m.status === 'error'),
-        waitingMembers: byRecency.filter((m) => m.status === 'blocked' || m.pendingAskCount > 0),
+        errorMembers: agg.members.filter((m) => m.status === 'error').sort(byRecency),
+        waitingMembers: agg.members.filter((m) => m.status === 'blocked' || m.pendingAskCount > 0).sort(byRecency),
         descendants,
         directDescendants,
         hiddenDescendantCount: Math.max(0, descendants.length - OVERVIEW_DESCENDANT_LIMIT),
       }
-    })
-    .sort(compareOverviewCards)
+      cardsByTree.set(agg, { t: input.t, card })
+    }
+    partitions[CARD_BUCKET_ORDER[card.bucket] * 2 + (card.root.pinned ? 0 : 1)]!.push(card)
+  }
+  const cards = partitions.flat()
+  if (!input.includeRoot) orderedCards.set(trees, { profiles: input.profiles, t: input.t, cards })
   return input.viewedConversationIds === undefined ? cards : projectViewedOverviewCards(cards, input.viewedConversationIds)
 }
 
-export function buildArchivedOverviewCards(input: {
-  conversations: ReadonlyArray<ConversationSummary>
-  background: ConversationBackgroundIndex
-  profiles: ReadonlyArray<Profile>
-  plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-}): OverviewCard[] {
-  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
-  const enabled = collectEnabledPluginIds(input.plugins)
+export function countArchivedOverviewRoots(input: Omit<AttentionTreeInput, 'background'>): number {
+  const accept = visibleRootFilter(input, true)
+  let count = 0
+  for (const root of input.conversations) if (accept(root)) count++
+  return count
+}
+
+export function buildArchivedOverviewCards(input: AttentionTreeInput): OverviewCard[] {
   const profileNames = new Map(input.profiles.map((p) => [p.id, p.name] as const))
-  const trees = new Map<number, ConversationSummary[]>()
-  for (const c of input.conversations) {
-    const rootId = resolveNotificationRootId(byId, c.id)
-    const list = trees.get(rootId)
-    if (list) list.push(c)
-    else trees.set(rootId, [c])
-  }
   const cards: OverviewCard[] = []
-  for (const [rootId, members] of trees) {
-    const root = byId.get(rootId)
-    if (!root || !isConversationArchived(root) || root.parentConversationId !== undefined || (root.ownedBy ?? 'human') !== 'human') continue
-    const profile = input.profiles.find((p) => p.id === root.profileId)
-    if (profile && !isProfileVisible(profile, enabled)) continue
+  for (const [root, members] of groupVisibleTrees(input, true)) {
+    if (!members) continue
     const descendants = sortOverviewDescendants(members, root.id, input.background)
     cards.push({
       root,
@@ -311,7 +320,7 @@ export function overviewDescendantMatchesQuery(descendant: OverviewDescendant, q
   return /^\d+$/.test(idNeedle) ? descendant.conv.id === Number(idNeedle) : descendant.conv.title.toLowerCase().includes(needle)
 }
 
-function overviewCardMatchesQuery(card: OverviewCard, needle: string, directories?: readonly ConversationDirectory[]): boolean {
+export function overviewCardMatchesQuery(card: Pick<OverviewCard, 'root' | 'profileLabel' | 'summaryText' | 'descendants'>, needle: string, directories?: readonly ConversationDirectory[]): boolean {
   if (!needle) return true
   if (directories?.some(d => conversationGroupMatchesQuery(d.byConversation.get(card.root.id), needle))) return true
   if (
@@ -357,7 +366,9 @@ export function overviewBucketCounts(
   return counts
 }
 
-export function overviewProfileOptions(cards: ReadonlyArray<OverviewCard>): Array<{ id: string; label: string }> {
+type OverviewOptionCard = Pick<OverviewCard, 'root' | 'profileLabel'>
+
+export function overviewProfileOptions(cards: ReadonlyArray<OverviewOptionCard>): Array<{ id: string; label: string }> {
   const seen = new Set<string>()
   const out: Array<{ id: string; label: string }> = []
   for (const c of cards) {
@@ -369,11 +380,31 @@ export function overviewProfileOptions(cards: ReadonlyArray<OverviewCard>): Arra
   return out
 }
 
-export const overviewNodeOptions = (cards: ReadonlyArray<OverviewCard>): string[] => [...new Set(cards.map((c) => overviewNodeKey(c.root)))]
+export const overviewNodeOptions = (cards: ReadonlyArray<OverviewOptionCard>): string[] => [...new Set(cards.map((c) => overviewNodeKey(c.root)))]
 
-export function overviewProjectOptions(cards: ReadonlyArray<OverviewCard>): Array<{ id: string; label: string }> {
-  const keys = [...new Set(cards.map((c) => overviewProjectKey(c.root)).filter(Boolean))]
-  return keys.map((key) => ({ id: key, label: overviewProjectLabel(key, keys) }))
+// The shared formatter only needs one other key with the same leaf name.
+// Passing every project to every call made distinct workspaces quadratic.
+function projectLabels(keys: Iterable<string>): Map<string, string> {
+  const labels = new Map<string, string>()
+  const firstByLeaf = new Map<string, string>()
+  for (const key of keys) {
+    if (!key || labels.has(key)) continue
+    const leaf = overviewProjectLabel(key)
+    const first = firstByLeaf.get(leaf)
+    if (first === undefined) {
+      firstByLeaf.set(leaf, key)
+      labels.set(key, leaf)
+    } else {
+      const pair = [first, key]
+      labels.set(first, overviewProjectLabel(first, pair))
+      labels.set(key, overviewProjectLabel(key, pair))
+    }
+  }
+  return labels
+}
+
+export function overviewProjectOptions(cards: ReadonlyArray<OverviewOptionCard>): Array<{ id: string; label: string }> {
+  return Array.from(projectLabels(cards.map(c => overviewProjectKey(c.root))), ([id, label]) => ({ id, label }))
 }
 
 export interface OverviewFilterAvailability {
@@ -388,13 +419,15 @@ export interface OverviewFilterAvailability {
  * 仅一个项目但仍有未指定目录的会话时，项目筛选照常保留。
  */
 export function overviewFilterAvailability(
-  allKnownCards: ReadonlyArray<OverviewCard>,
+  allKnownCards: ReadonlyArray<OverviewOptionCard>,
   ctx: { automatedCount: number; sourceFilter: OverviewSourceFilter },
 ): OverviewFilterAvailability {
+  const first = allKnownCards[0]?.root
+  const project = first && overviewProjectKey(first), node = first && overviewNodeKey(first)
   return {
-    project: new Set(allKnownCards.map((c) => overviewProjectKey(c.root))).size > 1,
-    profile: new Set(allKnownCards.map((c) => c.root.profileId)).size > 1,
-    node: new Set(allKnownCards.map((c) => overviewNodeKey(c.root))).size > 1,
+    project: allKnownCards.some(c => overviewProjectKey(c.root) !== project),
+    profile: allKnownCards.some(c => c.root.profileId !== first?.profileId),
+    node: allKnownCards.some(c => overviewNodeKey(c.root) !== node),
     source: ctx.automatedCount > 0 || ctx.sourceFilter !== 'human',
   }
 }
@@ -450,14 +483,18 @@ export function buildOverviewActiveFilters(input: {
   return out
 }
 
-export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: OverviewGroupBy, t: WebMessageTranslator, directory?: ConversationDirectory): OverviewCardGroup[] {
+type CardGroup<T> = Omit<OverviewCardGroup, 'cards'> & { cards: T[] }
+
+export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket' | 'profileLabel'>>(
+  cards: ReadonlyArray<T>, groupBy: OverviewGroupBy, t: WebMessageTranslator, directory?: ConversationDirectory,
+): CardGroup<T>[] {
   if (cards.length === 0) return []
   if (isConversationGroupKey(groupBy) && directory?.key !== groupBy) groupBy = 'status'
-  const byKey = new Map<string, OverviewCardGroup>()
-  const allProjects = groupBy === 'project' ? [...new Set(cards.map((c) => overviewProjectKey(c.root)).filter(Boolean))] : undefined
+  const byKey = new Map<string, CardGroup<T>>()
+  const labels = groupBy === 'project' ? projectLabels(cards.map(c => overviewProjectKey(c.root))) : undefined
   for (const card of cards) {
     let id: string
-    let init: () => OverviewCardGroup
+    let init: () => CardGroup<T>
     if (groupBy === 'status') {
       id = card.bucket
       init = () => ({ key: `bucket:${card.bucket}`, kind: 'bucket', bucket: card.bucket, label: t(BUCKET_LABEL_KEYS[card.bucket]), cards: [] })
@@ -466,7 +503,7 @@ export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: 
       init = () => ({ key: `profile:${id}`, kind: 'profile', label: card.profileLabel || id, cards: [] })
     } else if (groupBy === 'project') {
       id = overviewProjectKey(card.root)
-      init = () => ({ key: `project:${id || 'none'}`, kind: 'project', projectKey: id, label: id ? overviewProjectLabel(id, allProjects) : t('shell.overview.noProject'), cards: [] })
+      init = () => ({ key: `project:${id || 'none'}`, kind: 'project', projectKey: id, label: id ? labels!.get(id)! : t('shell.overview.noProject'), cards: [] })
     } else if (groupBy === directory?.key) {
       const group = directory.byConversation.get(card.root.id)
       id = group?.id ?? ''
@@ -482,7 +519,7 @@ export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: 
     }
     g.cards.push(card)
   }
-  return groupBy === 'status' ? ORDERED_BUCKETS.map((b) => byKey.get(b)).filter((g): g is OverviewCardGroup => g !== undefined) : [...byKey.values()]
+  return groupBy === 'status' ? ORDERED_BUCKETS.map((b) => byKey.get(b)).filter((g): g is CardGroup<T> => g !== undefined) : [...byKey.values()]
 }
 
 export const overviewShouldShowSectionHeaders = (
@@ -606,7 +643,7 @@ export function buildSidebarGroupedWorkingSet(input: {
         if (list) list.push(c)
         else byProject.set(pk, [c])
       }
-      const allKeys = [...byProject.keys()].filter(Boolean)
+      const labels = projectLabels(byProject.keys())
       const entries = [...byProject.entries()].sort(([a, ca], [b, cb]) => {
         if ((a === '') !== (b === '')) return a === '' ? 1 : -1
         const actA = ca.some((c) => c.bucket !== 'quiet')
@@ -615,7 +652,7 @@ export function buildSidebarGroupedWorkingSet(input: {
         return Math.max(...cb.map((c) => c.root.updatedAt)) - Math.max(...ca.map((c) => c.root.updatedAt)) || a.localeCompare(b)
       })
       for (const [pk, raw] of entries) {
-        pushBucket({ key: pk ? `project:${pk}` : 'project:none', kind: 'project', projectKey: pk, label: pk ? overviewProjectLabel(pk, allKeys) : t('shell.overview.noProject') }, raw)
+        pushBucket({ key: pk ? `project:${pk}` : 'project:none', kind: 'project', projectKey: pk, label: pk ? labels.get(pk)! : t('shell.overview.noProject') }, raw)
       }
     }
     return result(groups)
