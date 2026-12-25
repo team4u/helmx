@@ -229,11 +229,11 @@ test('commandsFromOperations: deduplicates extraFlags, applies flagHelp, interpo
   }] as const satisfies readonly CoreOperationSpec[]
 
   const cmds = commandsFromOperations(ops, {
-    extraFlags: { 'items.create': [{ name: 'tags', type: 'string', help: 'comma-separated tags' }] },
-    flagHelp: { 'items.create': { parent: 'parent item ID' } },
-    coercePositionals: { 'items.create': { itemId: (raw) => parsePositiveInt(raw, 'itemId') } },
-    validateInput: {
-      'items.create': (input, ctx) => {
+    'items.create': {
+      extraFlags: [{ name: 'tags', type: 'string', help: 'comma-separated tags' }],
+      flagHelp: { parent: 'parent item ID' },
+      coercePositionals: { itemId: (raw) => parsePositiveInt(raw, 'itemId') },
+      validateInput: (input, ctx) => {
         const rawTags = ctx.flags.get('tags')
         if (typeof rawTags === 'string') input.tags = rawTags.split(',').filter(Boolean)
         return input
@@ -248,7 +248,9 @@ test('commandsFromOperations: deduplicates extraFlags, applies flagHelp, interpo
     ['tags', 'string', 'comma-separated tags'],
   ])
   assert.throws(
-    () => commandsFromOperations(ops, { flagHelp: { 'items.create': { nope: 'stale' } } }),
+    () => commandsFromOperations(ops, {
+      'items.create': { flagHelp: { nope: 'stale' } },
+    }),
     (err: unknown) => err instanceof CliError && err.code === 'command_table_conflict' && /flagHelp/.test(err.message),
   )
 

@@ -200,7 +200,7 @@ const routes = {
     'GET', '/api/nodes/:id/upgrade/check', { ...BY_ID, queryParams: ['registryUrl'] },
   ),
   'nodes.upgrade': rpc<IdInput & Env.NodeUpgradeInput, Env.NodeUpgradeResult>()('POST', '/api/nodes/:id/upgrade', { ...BY_ID, ...OPTIONAL }),
-  'nodes.auto_upgrade_retry': rpc<IdInput, Env.NodeAutoUpgradeStatus>()('POST', '/api/nodes/:id/auto-upgrade/retry', BY_ID),
+  'nodes.auto_upgrade_retry': rpc<IdInput, OkResponse & { autoUpgrade: Env.NodeAutoUpgradeStatus }>()('POST', '/api/nodes/:id/auto-upgrade/retry', BY_ID),
   'nodes.forwards': rpc<EmptyInput, NodeForwardSession[]>()('GET', '/api/nodes/forward'),
   'nodes.forward_inspect': rpc<IdInput, NodeForwardSession>()('GET', '/api/nodes/forward/:id', BY_ID),
   'nodes.forward_stop': rpc<IdInput, OkResponse>()('DELETE', '/api/nodes/forward/:id', BY_ID),

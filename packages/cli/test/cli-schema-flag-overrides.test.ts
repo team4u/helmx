@@ -126,8 +126,12 @@ test('composite commands expose protocol-derived flag types, offline --help, des
   assert.equal(byPath.get('omnibox suggest')?.description, 'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)')
   assert.deepEqual((byPath.get('omnibox suggest')?.flags ?? []).map((f) => f.name), ['surface', 'plugin', 'screen', 'profile', 'entity', 'surface-params', 'limit', 'locale', 'conversation', 'current'])
 
-  assert.throws(() => commandsFromOperations([DEMO_SPEC], { flagOrder: { 'demo.run': ['nope'] } }), isTableConflict(/flagOrder\["demo\.run"\].*"nope"/))
-  assert.throws(() => commandsFromOperations([DEMO_SPEC], { flagOrder: { 'demo.run': ['mode', 'mode'] } }), isTableConflict(/flagOrder\["demo\.run"\].*"mode"/))
+  assert.throws(() => commandsFromOperations([DEMO_SPEC], {
+    'demo.run': { flagOrder: ['nope'] },
+  }), isTableConflict(/flagOrder\["demo\.run"\].*"nope"/))
+  assert.throws(() => commandsFromOperations([DEMO_SPEC], {
+    'demo.run': { flagOrder: ['mode', 'mode'] },
+  }), isTableConflict(/flagOrder\["demo\.run"\].*"mode"/))
 })
 
 test('formatTableHuman & commandsFromOperations inputSchema pre-validation', async () => {
@@ -173,11 +177,17 @@ test('formatTableHuman & commandsFromOperations inputSchema pre-validation', asy
   }
   assert.equal(hubCalls, 0)
 
-  const [customCmd] = commandsFromOperations(ops, { validateInput: { 'demo.check': (inp) => { if (inp['mode'] === 'bogus') throw new CliError('custom', 'conflicting_flags'); return inp } } })
+  const [customCmd] = commandsFromOperations(ops, {
+    'demo.check': {
+      validateInput: (inp) => { if (inp['mode'] === 'bogus') throw new CliError('custom', 'conflicting_flags'); return inp },
+    },
+  })
   await assert.rejects(() => runCmd(customCmd!, ['--count', '5', '--mode', 'bogus']), (err: unknown) => err instanceof CliError && err.code === 'conflicting_flags')
   assert.equal(hubCalls, 0)
 
-  const [skipCmd] = commandsFromOperations(ops, { skipSchemaValidation: new Set(['demo.check']) })
+  const [skipCmd] = commandsFromOperations(ops, {
+    'demo.check': { skipSchemaValidation: true },
+  })
   await assert.rejects(() => runCmd(skipCmd!, ['--count', '99']), (err: unknown) => err instanceof CliError && err.code === 'hub_called')
   assert.equal(hubCalls, 1)
 })

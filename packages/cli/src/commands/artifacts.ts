@@ -64,7 +64,6 @@ const ARTIFACTS_GET_COMMAND: CommandSpec = {
 
 export function artifactsCommands(): CommandSpec[] {
   return commandsFromOperations(ARTIFACTS_LIST_OPS, {
-    currentTarget: new Set(['conversations.artifacts_list']),
     extraCommands: [ARTIFACTS_PUT_COMMAND, ARTIFACTS_GET_COMMAND],
   })
 }

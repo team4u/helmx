@@ -38,12 +38,13 @@ async function saveAuthTokenResult(ctx: CommandContext, result: unknown): Promis
 }
 
 export function authCommands(): CommandSpec[] {
+  const login = {
+    extraFlags: PASSWORD_FLAG, auth: false, skipSchemaValidation: true,
+    validateInput: resolvePasswordInput, formatResult: saveAuthTokenResult,
+  } as const
   return commandsFromOperations(AUTH_CORE_OPERATIONS, {
-    extraFlags: { 'auth.setup': PASSWORD_FLAG, 'auth.login': PASSWORD_FLAG },
-    auth: { 'auth.setup': false, 'auth.login': false },
-    skipSchemaValidation: new Set(['auth.setup', 'auth.login']),
-    validateInput: { 'auth.setup': resolvePasswordInput, 'auth.login': resolvePasswordInput },
-    formatResult: { 'auth.setup': saveAuthTokenResult, 'auth.login': saveAuthTokenResult },
+    'auth.setup': login,
+    'auth.login': login,
     customHandlers: {
       status: {
         description: 'View authentication status (GET /api/auth/status) plus local Hub snapshot',

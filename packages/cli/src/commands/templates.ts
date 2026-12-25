@@ -9,8 +9,8 @@ import type { CommandSpec } from './shared.js'
 
 export function templatesCommands(): CommandSpec[] {
   return commandsFromOperations(TEMPLATE_CORE_OPERATIONS, {
-    formatHuman: {
-      'templates.list': formatTableHuman<PromptTemplate>([
+    'templates.list': {
+      formatHuman: formatTableHuman<PromptTemplate>([
         { label: 'id', value: (item) => item.id },
         { label: 'label', value: (item) => item.label },
         { label: 'autoSend', value: (item) => (item.autoSend === true ? 'yes' : '') },

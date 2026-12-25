@@ -1,5 +1,5 @@
 /** Model commands: list / default / providers / refresh / filter / test. */
-import { MODEL_CORE_OPERATIONS, type ModelCatalog, type ModelProviderSummary, type ModelProviderTestResult } from '@helmx/protocol'
+import { MODEL_CORE_OPERATIONS, type ModelCatalog, type ModelProviderSummary } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
@@ -62,12 +62,10 @@ async function runModelsFilter(ctx: CommandContext): Promise<void> {
 
 export function modelsCommands(): CommandSpec[] {
   return commandsFromOperations(MODEL_CORE_OPERATIONS, {
-    extraFlags: {
-      'models.refresh': [{ name: 'providers', type: 'string', help: 'comma-separated list or JSON array of provider IDs (mutually exclusive with --provider)' }],
-    },
-    mutuallyExclusive: { 'models.refresh': [['provider', 'providers']] },
-    validateInput: {
-      'models.refresh': (input, ctx) => {
+    'models.refresh': {
+      extraFlags: [{ name: 'providers', type: 'string', help: 'comma-separated list or JSON array of provider IDs (mutually exclusive with --provider)' }],
+      mutuallyExclusive: [['provider', 'providers']],
+      validateInput: (input, ctx) => {
         const provider = flagValue<string>(ctx.flags, 'provider')
         const providersRaw = flagValue<string>(ctx.flags, 'providers')
         if (provider !== undefined && !provider.trim()) throw new CliError('--provider must be a non-empty string', 'invalid_flag_value')
@@ -78,17 +76,18 @@ export function modelsCommands(): CommandSpec[] {
         }
       },
     },
-    formatHuman: {
-      'models.list': (ctx, result) => printResult(ctx, (result as ModelCatalog).models),
-      'models.providers': formatTableHuman<ModelProviderSummary>([
+    'models.list': { formatHuman: (ctx, result) => printResult(ctx, result.models) },
+    'models.providers': {
+      formatHuman: formatTableHuman<ModelProviderSummary>([
         { label: 'id', value: (p) => p.id },
         { label: 'name', value: (p) => p.name },
         { label: 'models', value: (p) => String(p.modelCount) },
         { label: 'auth', value: (p) => p.authMethods.map((m) => m.label || m.type).join(', ') },
         { label: 'dynamic', value: (p) => (p.dynamic === true ? 'yes' : 'no') },
       ]),
-      'models.test': (ctx, result) => {
-        const r = result as ModelProviderTestResult
+    },
+    'models.test': {
+      formatHuman: (ctx, r) => {
         printResult(
           ctx,
           [

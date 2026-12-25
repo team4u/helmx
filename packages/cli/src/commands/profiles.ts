@@ -69,17 +69,18 @@ async function buildProfilePayload(
 }
 
 export function profilesCommands(): CommandSpec[] {
+  const mutation = (mode: 'create' | 'update') => ({
+    omitFlags: mode === 'create' ? ['managedByPlugin'] : ['managedByPlugin', 'profileId'],
+    extraFlags: PROFILE_EXTRA_FLAGS,
+    mutuallyExclusive: [['skills', 'all-skills']] as const,
+    skipSchemaValidation: true,
+    validateInput: (input: Record<string, unknown>, ctx: CommandContext) => buildProfilePayload(input, ctx, mode),
+  })
   return commandsFromOperations(PROFILE_CORE_OPERATIONS, {
-    omitFlags: { 'profiles.create': ['managedByPlugin'], 'profiles.update': ['managedByPlugin', 'profileId'] },
-    extraFlags: { 'profiles.create': PROFILE_EXTRA_FLAGS, 'profiles.update': PROFILE_EXTRA_FLAGS },
-    mutuallyExclusive: { 'profiles.create': [['skills', 'all-skills']], 'profiles.update': [['skills', 'all-skills']] },
-    skipSchemaValidation: new Set(['profiles.create', 'profiles.update']),
-    validateInput: {
-      'profiles.create': (input, ctx) => buildProfilePayload(input, ctx, 'create'),
-      'profiles.update': (input, ctx) => buildProfilePayload(input, ctx, 'update'),
-    },
-    formatHuman: {
-      'profiles.list': formatTableHuman<Profile>([
+    'profiles.create': mutation('create'),
+    'profiles.update': mutation('update'),
+    'profiles.list': {
+      formatHuman: formatTableHuman<Profile>([
         { label: 'id', value: (p) => p.id },
         { label: 'name', value: (p) => p.name ?? '' },
         { label: 'model', value: (p) => p.model ?? '' },

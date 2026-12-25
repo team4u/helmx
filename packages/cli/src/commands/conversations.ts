@@ -8,8 +8,6 @@ import {
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
   type ConversationBulkDeleteResponse,
-  type ConversationGrepResponse,
-  type ConversationListPage,
   type ConversationSummary,
 } from '@helmx/protocol'
 import { booleanPositionalHint, flagValue } from '../args.js'
@@ -18,7 +16,7 @@ import { CliError, describeError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { formatConversationTiming, projectConversationForHuman } from '../timing.js'
 import { conversationsWatchCommand, eventsWatchCommand } from './conversations-watch.js'
-import { commandsFromOperations, requestCoreRoute, schemaFlagsForOperation } from './from-operations.js'
+import { commandsFromOperations, requestCoreRoute, schemaFlagsForOperation, type CommandsFromOperationsOptions } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -172,48 +170,98 @@ const formatConversationList = formatTableHuman<ConversationSummary>(() => {
 })
 
 const CONVERSATIONS_CONFIG = {
-  description: {
-    'conversations.entry': 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
-    'conversations.queued_input': 'Read one still-queued input with full untruncated text and metadata (GET /api/conversations/:id/queued-input/:submissionId; null once it left the queue)',
-  },
-  currentTarget: new Set<ConversationDomainOp['key']>([
-    'conversations.get', 'conversations.update', 'conversations.runtime_model', 'conversations.withdraw',
-    'conversations.promote', 'conversations.abort', 'conversations.reset', 'conversations.compact',
-    'conversations.fork', 'conversations.continue', 'conversations.rewrite', 'conversations.queued_input',
-  ]),
-  extraFlags: {
-    'conversations.entry': [CURRENT_CONVERSATION_FLAG],
-    'conversations.grep': [CURRENT_CONVERSATION_FLAG],
-    'conversations.create': [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
-    'conversations.update': [...nullableModelFlags, { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
-    'conversations.runtime_model': [nullableModelFlags[0]],
-    'conversations.send': [CURRENT_CONVERSATION_FLAG, { name: 'attach', type: 'string', help: 'artifact ID(s) to attach (comma-separated)' }],
-  },
-  flagHelp: {
-    'conversations.list': {
-      'owned-by': 'filter by ownership (human|helmx|all, default all)',
-      level: 'filter by hierarchy (top|all, default all)',
-    },
-    'conversations.fork': {
-      'entry-id': 'entry ID to fork from (defaults to latest clean anchor)',
-      title: 'title for the new conversation (defaults to "<source title> (fork)")',
-    },
-    'conversations.continue': {
-      wait: 'wait for the continued reply (?wait=1; returns ConversationInputResult on success)',
-    },
-  },
-  flagOrder: { 'conversations.grep': GREP_FLAG_ORDER },
-  parsePositionals: {
-    'conversations.entry': (input: Record<string, unknown>, ctx: CommandContext) => {
+  'conversations.entry': {
+    description: 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
+    extraFlags: [CURRENT_CONVERSATION_FLAG],
+    parsePositionals: (input, ctx) => {
       const { conversationId, arg } = parseOptionalConvAndRequiredArg(ctx, 'entryId')
       input['conversationId'] = conversationId
       input['entryId'] = parsePositiveInt(arg, 'entryId')
     },
-    'conversations.grep': (input: Record<string, unknown>, ctx: CommandContext) => {
+  },
+  'conversations.queued_input': {
+    description: 'Read one still-queued input with full untruncated text and metadata (GET /api/conversations/:id/queued-input/:submissionId; null once it left the queue)',
+    validateInput: validateSubmissionId,
+    formatHuman: (ctx, queued) => {
+      if (queued === null) { ctx.io.out('(submission is no longer queued; read the placed entry by entryId)\n'); return }
+      ctx.io.out(`#${queued.conversationId} submission:${queued.submissionId} mode:${queued.mode} origin:${queued.input.origin ?? 'human'}\n${queued.input.text}\n`)
+    },
+  },
+  'conversations.get': {
+    validateInput: (input) => ({ ...input, ...validateConversationPaginationInput(input, failCli) }),
+    formatHuman: printConversationRecord,
+  },
+  'conversations.update': {
+    extraFlags: [...nullableModelFlags, { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
+    validateInput: (input, ctx) => {
+      const next = { ...input, ...readNullableModelFlags(ctx), ...(ctx.flags.has('tags') ? { tags: coerceTags(ctx.flags.get('tags')) } : {}) }
+      if (!Object.keys(next).some((k) => k !== 'conversationId')) {
+        throw new CliError('no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread/--clear-error)', 'missing_update_fields')
+      }
+      return next
+    },
+    formatHuman: printConversationRecord,
+  },
+  'conversations.runtime_model': {
+    extraFlags: [nullableModelFlags[0]],
+    validateInput: (input, ctx) => ({
+      ...input,
+      ...validateConversationRuntimeModelInput({ ...input, ...readNullableModelFlags(ctx) }, failCli),
+    }),
+    formatHuman: printConversationRecord,
+  },
+  'conversations.withdraw': { validateInput: validateSubmissionId },
+  'conversations.promote': { validateInput: validateSubmissionId },
+  'conversations.reset': { formatHuman: printConversationRecord },
+  'conversations.fork': {
+    flagHelp: {
+      'entry-id': 'entry ID to fork from (defaults to latest clean anchor)',
+      title: 'title for the new conversation (defaults to "<source title> (fork)")',
+    },
+    validateInput: (input) => {
+      const entryId = input['entryId']
+      if (entryId !== undefined && (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId <= 0)) {
+        throw new CliError('--entry-id must be a positive integer', 'invalid_flag_value')
+      }
+      return input
+    },
+    formatHuman: printConversationRecord,
+  },
+  'conversations.continue': {
+    flagHelp: {
+      wait: 'wait for the continued reply (?wait=1; returns ConversationInputResult on success)',
+    },
+    formatHuman: printTurnWaitOrSubmissionResult,
+  },
+  'conversations.rewrite': { formatHuman: printTurnWaitOrSubmissionResult },
+  'conversations.grep': {
+    extraFlags: [CURRENT_CONVERSATION_FLAG],
+    flagOrder: GREP_FLAG_ORDER,
+    parsePositionals: (input, ctx) => {
       input['conversationIds'] = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
       if (ctx.flags.get('current') === true) input['afterResetOnly'] ??= true
     },
-    'conversations.send': (input: Record<string, unknown>, ctx: CommandContext) => {
+    formatHuman: (ctx, res) => {
+      if (res.hits.length === 0) ctx.io.out(`(no matches on this page; scanned ${res.scannedEntries} entries)\n`)
+      for (const hit of res.hits) {
+        const tool = [hit.toolName, hit.phase, hit.toolCallId].filter(Boolean).join(' ')
+        const error = hit.isError === true ? ` error${hit.errorCode ? ` (${hit.errorCode})` : ''}` : ''
+        const duration = hit.durationMs === undefined ? '' : ` ${hit.durationMs}ms`
+        ctx.io.out(`#${hit.conversationId} entry:${hit.entryId} [${hit.role}${tool ? ` ${tool}` : ''}]${error}${duration}\n`)
+        if (hit.summary) ctx.io.out(`  ${hit.summary}\n`)
+      }
+      if (res.nextCursor !== undefined) ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
+    },
+  },
+  'conversations.create': {
+    extraFlags: [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
+    validateInput: (input, ctx) =>
+      ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input,
+    formatHuman: printConversationRecord,
+  },
+  'conversations.send': {
+    extraFlags: [CURRENT_CONVERSATION_FLAG, { name: 'attach', type: 'string', help: 'artifact ID(s) to attach (comma-separated)' }],
+    parsePositionals: (input, ctx) => {
       const useCurrent = ctx.flags.get('current') === true
       if (useCurrent && ctx.positionals.length === 2 && /^\d+$/.test(ctx.positionals[0]!)) {
         throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
@@ -229,34 +277,8 @@ const CONVERSATIONS_CONFIG = {
       }
       if (ctx.positionals[textIndex] !== undefined) input['text'] = ctx.positionals[textIndex]
     },
-  },
-  skipSchemaValidation: new Set<ConversationDomainOp['key']>(['conversations.send']),
-  validateInput: {
-    'conversations.get': (input: Record<string, unknown>) => ({ ...input, ...validateConversationPaginationInput(input, failCli) }),
-    'conversations.create': (input: Record<string, unknown>, ctx: CommandContext) =>
-      ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input,
-    'conversations.update': (input: Record<string, unknown>, ctx: CommandContext) => {
-      const next = { ...input, ...readNullableModelFlags(ctx), ...(ctx.flags.has('tags') ? { tags: coerceTags(ctx.flags.get('tags')) } : {}) }
-      if (!Object.keys(next).some((k) => k !== 'conversationId')) {
-        throw new CliError('no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread/--clear-error)', 'missing_update_fields')
-      }
-      return next
-    },
-    'conversations.runtime_model': (input: Record<string, unknown>, ctx: CommandContext) => ({
-      ...input,
-      ...validateConversationRuntimeModelInput({ ...input, ...readNullableModelFlags(ctx) }, failCli),
-    }),
-    'conversations.withdraw': validateSubmissionId,
-    'conversations.promote': validateSubmissionId,
-    'conversations.queued_input': validateSubmissionId,
-    'conversations.fork': (input: Record<string, unknown>) => {
-      const entryId = input['entryId']
-      if (entryId !== undefined && (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId <= 0)) {
-        throw new CliError('--entry-id must be a positive integer', 'invalid_flag_value')
-      }
-      return input
-    },
-    'conversations.send': (input: Record<string, unknown>, ctx: CommandContext) => {
+    skipSchemaValidation: true,
+    validateInput: (input, ctx) => {
       const next: Record<string, unknown> = { ...input }
       const model = flagValue<string>(ctx.flags, 'model')
       if (model !== undefined) {
@@ -291,38 +313,16 @@ const CONVERSATIONS_CONFIG = {
       next['text'] = input['text'] ?? (hasContext ? '' : requirePositional(ctx.positionals, ctx.flags.get('current') === true ? 0 : 1, 'text', 'missing_text'))
       return next
     },
+    formatHuman: printTurnWaitOrSubmissionResult,
   },
-  formatHuman: {
-    'conversations.list': (ctx: CommandContext, result: unknown) => {
-      const page = result as ConversationListPage
+  'conversations.list': {
+    flagHelp: {
+      'owned-by': 'filter by ownership (human|helmx|all, default all)',
+      level: 'filter by hierarchy (top|all, default all)',
+    },
+    formatHuman: (ctx, page) => {
       formatConversationList(ctx, page.conversations)
       if (page.nextCursor !== undefined) ctx.io.out(`more: --cursor ${page.nextCursor}\n`)
-    },
-    'conversations.get': printConversationRecord,
-    'conversations.create': printConversationRecord,
-    'conversations.update': printConversationRecord,
-    'conversations.runtime_model': printConversationRecord,
-    'conversations.reset': printConversationRecord,
-    'conversations.fork': printConversationRecord,
-    'conversations.send': printTurnWaitOrSubmissionResult,
-    'conversations.rewrite': printTurnWaitOrSubmissionResult,
-    'conversations.continue': printTurnWaitOrSubmissionResult,
-    'conversations.queued_input': (ctx: CommandContext, result: unknown) => {
-      const queued = result as { conversationId: number; submissionId: number; mode: 'steer' | 'followUp'; input: { text: string; origin?: string; createdAt?: number } } | null
-      if (queued === null) { ctx.io.out('(submission is no longer queued; read the placed entry by entryId)\n'); return }
-      ctx.io.out(`#${queued.conversationId} submission:${queued.submissionId} mode:${queued.mode} origin:${queued.input.origin ?? 'human'}\n${queued.input.text}\n`)
-    },
-    'conversations.grep': (ctx: CommandContext, result: unknown) => {
-      const res = result as ConversationGrepResponse
-      if (res.hits.length === 0) ctx.io.out(`(no matches on this page; scanned ${res.scannedEntries} entries)\n`)
-      for (const hit of res.hits) {
-        const tool = [hit.toolName, hit.phase, hit.toolCallId].filter(Boolean).join(' ')
-        const error = hit.isError === true ? ` error${hit.errorCode ? ` (${hit.errorCode})` : ''}` : ''
-        const duration = hit.durationMs === undefined ? '' : ` ${hit.durationMs}ms`
-        ctx.io.out(`#${hit.conversationId} entry:${hit.entryId} [${hit.role}${tool ? ` ${tool}` : ''}]${error}${duration}\n`)
-        if (hit.summary) ctx.io.out(`  ${hit.summary}\n`)
-      }
-      if (res.nextCursor !== undefined) ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
     },
   },
   customHandlers: {
@@ -330,7 +330,7 @@ const CONVERSATIONS_CONFIG = {
       description: 'Delete one or more conversations (POST /api/conversations/bulk-delete)',
       flags: [CURRENT_CONVERSATION_FLAG, ...schemaFlagsForOperation(CRUD_OPS.find(op => op.key === 'conversations.bulk_delete')!)],
       positional: '[id...]',
-      async run(ctx: CommandContext) {
+      async run(ctx) {
         const ids = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
         assertNotSelfTarget(
           ctx.env,
@@ -359,7 +359,7 @@ const CONVERSATIONS_CONFIG = {
       },
     },
   },
-} as const
+} satisfies CommandsFromOperationsOptions<typeof CONVERSATION_OPS>
 
 export function conversationsCommands(): CommandSpec[] {
   return [

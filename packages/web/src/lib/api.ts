@@ -17,7 +17,6 @@ import {
   type ModelCatalogEntry,
   type ModelTierCatalogEntry,
   type ModelTurnTraceSource,
-  type NodeAutoUpgradeStatus,
   type OmniboxSurfaceContext,
   type OmniboxSurfaceKind,
   type PromptTemplate,
@@ -224,7 +223,7 @@ export const nodesApi = {
   remove: (nodeId: string) => coreRpc.call('nodes.remove', { id: nodeId }),
   checkUpgrade: (nodeId: string, registryUrl?: string) => coreRpc.call('nodes.upgrade_check', { id: nodeId, ...(registryUrl ? { registryUrl } : {}) }),
   retryAutoUpgrade: (nodeId: string) =>
-    coreRpc.call('nodes.auto_upgrade_retry', { id: nodeId }) as unknown as Promise<{ ok: boolean; autoUpgrade: NodeAutoUpgradeStatus }>,
+    coreRpc.call('nodes.auto_upgrade_retry', { id: nodeId }),
   listDirs: (nodeId: string, opts?: { path?: string; includeFiles?: boolean; signal?: AbortSignal }) =>
     coreRpc.call('nodes.dirs', { id: nodeId, ...compact({ path: nonEmptyTrimmed(opts?.path), includeFiles: opts?.includeFiles === true ? true : undefined }) }, sigOpt(opts?.signal)),
 }
