@@ -57,6 +57,7 @@ export function createProjectsPlugin(): PluginDefinition {
         visibleFor: { doc: PROJECT_DIRECTORY_DOC, byConversationField: 'byConversation' },
         client: { module: 'index.tsx', export: 'ProjectsPanel' },
       })
+      ctx.ui.slot({ id: 'group-main-setup', target: `${ctx.pluginId}/group-main-setup`, client: { module: 'main.tsx', export: 'MainSetup' } })
       ctx.ui.slot({ id: 'project-picker', target: COMPOSER_TOOLBAR_SLOT, order: 10, client: { module: 'composer.tsx', export: 'ProjectComposer' } })
       ctx.ui.slot({ id: 'project-menu', target: COMPOSER_MENU_SLOT, order: 24, client: { module: 'composer.tsx', export: 'ProjectMenuItem' } })
       ctx.ui.slot({ id: 'project-header', target: CONVERSATION_HEADER_SLOT, scope: { topLevelOnly: true }, order: 10, client: { module: 'composer.tsx', export: 'ProjectHeader' } })

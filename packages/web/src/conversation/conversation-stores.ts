@@ -501,6 +501,7 @@ export function isStandbyDraftDirty(key: string): boolean {
 export const standbyDirtyDraftKeys = (): ReadonlyArray<string> => standbyStore.getState().dirtyKeys
 
 export interface StandbyCoordinate extends Omit<AgentTarget, 'kind'> {
+  purpose?: string
   panel: 'primary' | 'split'
 }
 
@@ -508,6 +509,7 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
   // A scoped target owns a single editor even when moved between panels.
   const normalized: StandbyCoordinate = { panel: c.draftScope ? 'primary' : c.panel, profileId: c.profileId }
   if (c.draftScope) normalized.draftScope = { pluginId: c.draftScope.pluginId, id: c.draftScope.id }
+  if (c.purpose !== undefined) normalized.purpose = c.purpose
   if (c.nodeId) normalized.nodeId = c.nodeId
   if (c.cwd) normalized.cwd = c.cwd
   return JSON.stringify(normalized)

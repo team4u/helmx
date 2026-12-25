@@ -113,7 +113,7 @@ function ConversationDialog({ project, item, close, saved, revision }: {
         { key: t('Updated', '更新于'), value: formatTime(c.updatedAt) },
       ]} />
       {canEdit && <Stack direction="horizontal" wrap>
-        <Button size="sm" icon="pin" disabled={action.pending} onClick={() => void action.run('set_main', { ...ids, conversationId: main ? null : c.id })}>{setMain}</Button>
+        <Button size="sm" icon="star" disabled={action.pending} onClick={() => void action.run('set_main', { ...ids, conversationId: main ? null : c.id })}>{setMain}</Button>
         <PluginSlot name="builtin:collaboration/tracking" conversationId={c.id} inline slotProps={{ conversationId: c.id, tracking, saved }} />
       </Stack>}
       {c.lastError && <Callout tone="err">{c.lastError}</Callout>}

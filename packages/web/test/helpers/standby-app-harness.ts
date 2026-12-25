@@ -40,7 +40,7 @@ const initialState = () => ({
   patchCalls: [] as Array<{ id: number; body: Record<string, unknown> }>, uploadCalls: [] as Array<{ id: number; name: string }>,
   uploadStarted: false, createGate: undefined as Gate | undefined, submitGate: undefined as Gate | undefined,
   uploadGate: undefined as Gate | undefined, assetsGate: undefined as Gate | undefined, actionGate: undefined as Gate | undefined,
-  createFailures: 0, submitFailures: 0, uploadFailures: 0, profilesFail: false, resetCalls: [] as number[],
+  createFailures: 0, submitFailures: 0, inputHandled: false, uploadFailures: 0, profilesFail: false, resetCalls: [] as number[],
   profiles: undefined as Array<Record<string, unknown>> | undefined, skills: [] as Array<Record<string, unknown>>,
   plugins: [] as Array<Record<string, unknown>>, ui: [] as Array<Record<string, unknown>>, actions: [] as Array<Record<string, unknown>>,
   docs: {} as Record<string, unknown>, actionCalls: [] as Array<{ pluginId: string; actionId: string; body: Record<string, unknown> }>,
@@ -112,7 +112,7 @@ export function installStandbyFetch(): void {
       if (standbyState.submitGate) await standbyState.submitGate.promise
       standbyState.submitCalls.push({ id: Number(hit[1]), body })
       if (standbyState.submitFailures > 0) { standbyState.submitFailures--; return failJson('internal_error', 'submit failed') }
-      return jsonResponse({ submissionId: 1 })
+      return jsonResponse(standbyState.inputHandled ? { status: 'handled' } : { status: 'accepted', submissionId: 1 })
     }
     if ((hit = m(/^\/api\/conversations\/(\d+)\/artifacts$/))) {
       const [id, name] = [Number(hit[1]), decodeURIComponent(new Headers(init?.headers).get('X-Artifact-Filename') ?? 'attachment.bin')]
