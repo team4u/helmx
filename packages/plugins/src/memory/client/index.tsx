@@ -5,8 +5,8 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { ProfileDetailSlotProps } from '@helmx/protocol/browser'
 import {
-  Button, Callout, Card, ConfirmDialog, ErrorText, Field, HelmxIcon, HelperText, IconButton, Input,
-  LoadingState, MarkdownEditor, Select, Stack, Switch, type SelectOption,
+  Badge, Button, Callout, Card, ConfirmDialog, ErrorText, Field, HelmxIcon, HelperText, IconButton, Input,
+  LoadingState, MarkdownEditor, ScreenSection, Select, Stack, Switch, useKeepAliveCleanup, type SelectOption,
 } from '@helmx/ui'
 import { formatErrorMessage, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -212,17 +212,36 @@ export function ProfileMemorySection({ profileId, isNew, disabled }: ProfileDeta
   return id ? <MemorySection key={id} scope={{ profileId: id }} disabled={disabled} /> : null
 }
 
-export function ProjectMemorySection({ projectId }: { projectId: string }): ReactNode {
+type DirtyHandler = (dirty: boolean) => void
+
+export function ProjectMemorySection({ projectId, onDirtyChange }: { projectId: string; onDirtyChange?: DirtyHandler }): ReactNode {
   const id = projectId.trim()
-  return id ? <MemorySection key={id} scope={{ projectId: id }} disabled={false} /> : null
+  return id ? <MemorySection key={id} scope={{ projectId: id }} disabled={false} onDirtyChange={onDirtyChange} /> : null
 }
 
-function MemorySection({ scope, disabled }: { scope: MemoryScope; disabled: boolean }): ReactNode {
+function ProjectDreamSummary({ view }: { view: PanelState }) {
+  const locale = usePluginLocale()
+  const t = usePluginTranslator()
+  const { dreamStatus: status, dreamBusy } = view
+  const summary = dreamBusy === 'run' || status?.running ? t(C.dreamRunning)
+    : !status ? t(dreamBusy ? C.dreamStatusLoading : C.dreamUnavailable)
+    : status.lastRun ? memoryDreamLastRun(status.lastRun, locale)
+    : t(status.config.enabled ? C.dreamNotRun : C.dreamPaused)
+  return <span className="memory-project-dream tabular-nums" title={view.dreamError ?? summary}>Dream · {summary}</span>
+}
+
+function MemorySection({ scope, disabled, onDirtyChange }: { scope: MemoryScope; disabled: boolean; onDirtyChange?: DirtyHandler }): ReactNode {
   const { callAction } = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const projectId = 'projectId' in scope ? scope.projectId : undefined
   const [view, setView] = useState(emptyPanel)
+  const dirty = !!projectId && (
+    (view.memory ? isCoreDirty(view.memory, view.drafts) : !!view.drafts[CORE_TARGET_VALUE]) ||
+    Object.keys(view.loadedTopics).some(topic => isTopicDirty(view.loadedTopics[topic], view.drafts[topic])) ||
+    !!(view.creating?.slug || view.creating?.description || view.creating?.content))
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  useKeepAliveCleanup(() => onDirtyChange?.(false))
   const panel = useRef(view)
   const generation = useRef(0)
   const host = useRef({ callAction, scope, t })
@@ -437,48 +456,67 @@ function MemorySection({ scope, disabled }: { scope: MemoryScope; disabled: bool
 
   const switchLabel = t(projectId ? C.projectSwitch : C.switchLabel)
   const dreamLocksContent = view.dreamBusy !== null && view.dreamBusy !== 'initial'
+  const toggle = view.memory && <Switch checked={view.memory.enabled} disabled={disabled || view.busy !== null || dreamLocksContent}
+    onChange={handleToggle} aria-label={switchLabel} title={switchLabel} />
+  const count = view.memory && memoryTopicCount(view.topics.length, locale)
+  const error = view.error !== null && <Callout tone="err"><ErrorText live>{view.error}</ErrorText></Callout>
+  const notice = view.notice && <Callout tone="ok"><span role="status">{view.notice}</span></Callout>
+  const editor = view.memory === null ? (
+    view.busy === 'load' ? <LoadingState label={t(C.loading)} /> : view.error === null ? <HelperText>{t(C.notLoaded)}</HelperText> : (
+      <Stack direction="horizontal" align="center" gap="sm" wrap>
+        <HelperText>{t(projectId ? C.projectLoadFailed : C.loadFailed)}</HelperText>
+        <Button variant="secondary" size="sm" disabled={view.busy !== null} onClick={() => void load(generation.current)}>{t(C.retry)}</Button>
+      </Stack>
+    )
+  ) : !view.memory.enabled ? (
+    <HelperText>{t(projectId ? C.projectDisabled : C.disabledHint)}</HelperText>
+  ) : view.creating ? (
+    <MemoryCreateTopicForm
+      duplicate={duplicate} creating={view.creating} disabled={disabled} busy={view.busy} dreamLocksContent={dreamLocksContent}
+      onUpdate={(changes) => patch((prev) => ({ creating: prev.creating ? { ...prev.creating, ...changes } : null }))}
+      onCancel={() => patch({ creating: null, error: null })} onCreate={handleSave}
+    />
+  ) : (
+    <MemoryEditorBody
+      projectId={projectId} view={view} disabled={disabled} dreamLocksContent={dreamLocksContent}
+      onPatch={patch} onTargetChange={handleTargetChange} onSave={handleSave}
+    />
+  )
+  const dream = view.memory?.enabled ? (
+    <MemoryDreamBlock
+      project={!!projectId} disabled={disabled} status={view.dreamStatus}
+      error={view.dreamError} notice={view.dreamNotice} busy={view.dreamBusy} refreshFailed={view.dreamRefreshFailed} memoryBusy={view.busy !== null}
+      onAction={handleDream}
+    />
+  ) : null
   return (
     <Stack gap="md">
-      <Card
-        variant="subtle" title={
+      {projectId ? <>
+        <ScreenSection className="memory-project" collapsible defaultOpen={false} title={t(C.projectTitle)} count={count}
+          titleExtra={<>
+            {dirty && <Badge tone="warn">{t(C.projectDirty)}</Badge>}
+            {view.memory?.enabled && <ProjectDreamSummary view={view} />}
+            {toggle && <span className="memory-project-toggle">{toggle}</span>}
+          </>}>
+          {notice}
+          {view.memory && editor}
+          {dream}
+        </ScreenSection>
+        {error}
+        {!view.memory && editor}
+      </> : <>
+        <Card variant="subtle" title={
           <Stack direction="horizontal" gap="sm" align="center" inline wrap>
-            {t(projectId ? C.projectTitle : C.sectionTitle)}
-            {view.memory && <span className="text-subtle tabular-nums memory-topic-count">{memoryTopicCount(view.topics.length, locale)}</span>}
+            {t(C.sectionTitle)}
+            {count && <span className="text-subtle tabular-nums memory-topic-count">{count}</span>}
           </Stack>
-        }
-        actions={view.memory ? <Switch checked={view.memory.enabled} disabled={disabled || view.busy !== null || dreamLocksContent} onChange={handleToggle} aria-label={switchLabel} title={switchLabel} /> : undefined}
-      >
-        {view.notice && <Callout tone="ok"><span role="status">{view.notice}</span></Callout>}
-        {view.error !== null && <Callout tone="err"><ErrorText live>{view.error}</ErrorText></Callout>}
-        {view.memory === null ? (
-          view.busy === 'load' ? <LoadingState label={t(C.loading)} /> : view.error === null ? <HelperText>{t(C.notLoaded)}</HelperText> : (
-            <Stack direction="horizontal" align="center" gap="sm" wrap>
-              <HelperText>{t(projectId ? C.projectLoadFailed : C.loadFailed)}</HelperText>
-              <Button variant="secondary" size="sm" disabled={view.busy !== null} onClick={() => void load(generation.current)}>{t(C.retry)}</Button>
-            </Stack>
-          )
-        ) : !view.memory.enabled ? (
-          <HelperText>{t(projectId ? C.projectDisabled : C.disabledHint)}</HelperText>
-        ) : view.creating ? (
-          <MemoryCreateTopicForm
-            duplicate={duplicate} creating={view.creating} disabled={disabled} busy={view.busy} dreamLocksContent={dreamLocksContent}
-            onUpdate={(changes) => patch((prev) => ({ creating: prev.creating ? { ...prev.creating, ...changes } : null }))}
-            onCancel={() => patch({ creating: null, error: null })} onCreate={handleSave}
-          />
-        ) : (
-          <MemoryEditorBody
-            projectId={projectId} view={view} disabled={disabled} dreamLocksContent={dreamLocksContent}
-            onPatch={patch} onTargetChange={handleTargetChange} onSave={handleSave}
-          />
-        )}
-      </Card>
-      {view.memory?.enabled ? (
-        <MemoryDreamBlock
-          project={!!projectId} disabled={disabled} status={view.dreamStatus}
-          error={view.dreamError} notice={view.dreamNotice} busy={view.dreamBusy} refreshFailed={view.dreamRefreshFailed} memoryBusy={view.busy !== null}
-          onAction={handleDream}
-        />
-      ) : null}
+        } actions={toggle}>
+          {notice}
+          {error}
+          {editor}
+        </Card>
+        {dream}
+      </>}
       <ConfirmDialog
         open={view.confirmDeleteTopic !== null} onOpenChange={(open) => { if (!open) patch({ confirmDeleteTopic: null }) }}
         title={t(C.confirmDeleteTopicTitle)}

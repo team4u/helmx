@@ -336,3 +336,15 @@ test('buildNewTopicCandidates / buildSidebarGroupedWorkingSet 与分组持久化
   const byNode = buildSidebarGroupedWorkingSet({ groupBy: 'node', cards: grpCards, activeConversationIds: new Set(), agentStandings, t: enT })
   assert.deepEqual([byNode.groups.map((g) => g.nodeId).sort(), byNode.groups.find((g) => g.nodeId === 'local')!.cards.length, byNode.omittedQuietCount], [['local', 'remote-gpu'], SIDEBAR_PER_GROUP_QUIET_LIMIT, 3])
 })
+
+test('a quiet main conversation is exempt from group limits but still subject to visibility and search', () => {
+  const cards = buildCards([conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, ownedBy: 'helmx' })])
+  for (const groupBy of ['status', 'date', 'node', 'project', 'profile'] as const) {
+    const input = { groupBy, cards, recentLimit: 1, perGroupQuietLimit: 1, activeConversationIds: new Set<number>(), t: enT }
+    const result = buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1 })
+    assert.deepEqual([result.totalRootCount, result.omittedQuietCount, idsOf(result.groups.flatMap(g => g.cards))], [3, 1, [1, 3]])
+    const baseline = buildSidebarGroupedWorkingSet(input)
+    for (const mainConversationId of [4, 999]) assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId }), baseline)
+    assert.deepEqual(buildSidebarGroupedWorkingSet({ ...input, mainConversationId: 1, query: '#2' }).groups.map(g => idsOf(g.cards)), [[2]])
+  }
+})
