@@ -5,6 +5,15 @@
 @media (hover: hover) { .pane-parent-link:hover { color: var(--fg); } }
 .pane-cwd-subtitle { font-size: 11.5px; color: var(--fg-muted); background: transparent; border: none; padding: 0; max-width: 320px; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; cursor: default; flex-shrink: 1; min-width: 0; }
 .pane-cwd-subtitle .env-subtitle-compact { display: none; }
+.conversation-header-slot { display: contents; }
+/* An empty or still loading contribution must not reserve space beside the title. */
+.conversation-header-slot > .callout:not([role="alert"]) { display: none; }
+.conversation-header-slot > .callout[role="alert"] { max-width: 40%; max-height: 32px; overflow: auto; }
+.conversation-topbar .conversation-header-slot:has(button) ~ .pane-title { min-width: min(5em, 35%); margin-left: 0; }
+@container (max-width: 680px) {
+  .conversation-topbar .pane-title-group:has(.conversation-header-slot button) { gap: 4px; }
+  .conversation-topbar .conversation-header-slot:has(button) ~ .pane-cwd-subtitle { display: none; }
+}
 .conversation-title-popover { padding: 8px 10px; }
 .conversation-title-popover .conversation-preview-row { align-items: center; }
 .conversation-title-directory { display: flex; }
@@ -12,6 +21,8 @@
 .conversation-title-footer { display: flex; flex-wrap: wrap; gap: 3px 12px; padding-top: 4px; border-top: 1px solid var(--border); font-size: 10.5px; color: var(--fg-muted); }
 .pane-more-menu { position: relative; display: inline-flex; flex-shrink: 0; }
 .pane-more-popover { position: absolute; top: calc(100% + 6px); right: 0; width: 210px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); padding: 4px; z-index: var(--z-pane-popover); display: flex; flex-direction: column; }
+.conversation-menu-content { max-width: calc(100vw - 16px); }
+.conversation-menu-content > .helmx-dropdown-item { flex-shrink: 0; }
 .pane-more-item-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
 .pane-more-item-label svg { color: var(--fg-muted); }
 .pane-actions-slot { display: contents; }
