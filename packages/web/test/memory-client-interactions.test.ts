@@ -76,6 +76,7 @@ async function selectTarget(host: HTMLElement, label: string) {
   await actClick([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes(label)))
 }
 
+const toggleProjectMemory = (host: HTMLElement) => actClick(mustQuery(host, '.memory-project button[aria-expanded]'))
 const projectStatus = (projectId: string, autoEnabled = true, change?: { before: string; after: string; at: number; truncated?: boolean }, globalEnabled = true) => ({
   projectId, globalEnabled, config: { enabled: globalEnabled && autoEnabled, hour: 8, timezone: 'Asia/Shanghai' }, running: [],
   nextRunAt: globalEnabled && autoEnabled ? 1_900_000_000_000 : undefined,
@@ -546,6 +547,7 @@ describe('memory-client-interactions', () => {
       }
       return projectStatus('a', autoEnabled, undefined, false)
     }, async ({ host }) => {
+      await toggleProjectMemory(host)
       assert.match(host.textContent!, /global schedule resumes/)
       await actClick(buttonByText(host, 'Pause auto'))
       assert.match(host.textContent!, /paused both globally and for this project/)
@@ -565,6 +567,7 @@ describe('memory-client-interactions', () => {
     }, async ({ host, render }) => {
       for (const id of ['a', 'b']) {
         if (id === 'b') await render(id)
+        await toggleProjectMemory(host)
         await actClick(buttonByText(host, 'Latest Dream changes'))
         const dialog = mustQuery(document, '[role="dialog"]')
         assert.match(dialog.textContent!, /Showing part/)
@@ -596,6 +599,10 @@ describe('memory-client-interactions', () => {
       }
     }, async ({ host }) => {
       assert.match(host.textContent!, /1 topic/)
+      assert.ok(!host.querySelector('.helmx-md-root, [role=combobox]'))
+      assert.match(host.textContent!, /Dream · No runs yet/)
+      assert.ok(host.querySelector('[role=switch][aria-checked=true]'))
+      await toggleProjectMemory(host)
       assert.equal(await editorValue(host, 'Project memory'), 'Project rules')
       await typeText(host, 'Shared rules', 'Project memory')
       await save(host)
@@ -608,6 +615,11 @@ describe('memory-client-interactions', () => {
       assert.equal(await editorValue(host, 'Topic memory'), 'Use pnpm')
       await actType(mustQuery<HTMLInputElement>(host, 'input[aria-label^="Summary"]'), 'Commands')
       await typeText(host, 'pnpm build', 'Topic memory')
+      await toggleProjectMemory(host)
+      assert.ok(!host.querySelector('.helmx-md-root'))
+      assert.match(host.textContent!, /Unsaved changes/)
+      await toggleProjectMemory(host)
+      assert.equal(await editorValue(host, 'Topic memory'), 'pnpm build')
       await save(host)
       assert.deepEqual(topics.get('build'), { description: 'Commands', content: 'pnpm build' })
       await actClick(buttonByText(host, 'New topic'))
@@ -616,6 +628,9 @@ describe('memory-client-interactions', () => {
       assert.ok(buttonByText(host, 'Create topic').disabled)
       await actType(slug, 'tests')
       await typeText(host, 'Testing rules', 'Topic memory')
+      await toggleProjectMemory(host)
+      await toggleProjectMemory(host)
+      assert.equal(await editorValue(host, 'Topic memory'), 'Testing rules')
       await actClick(buttonByText(host, 'Create topic'))
       assert.match(host.textContent!, /2 topics/)
       assert.equal(await editorValue(host, 'Topic memory'), 'Testing rules')
@@ -648,6 +663,7 @@ describe('memory-client-interactions', () => {
       if (name === 'dream') { applied = true; return { projectId: 'a', ran: true, applied, consumed: 3 } }
       return projectStatus('a', enabled, applied ? change : undefined)
     }, async ({ host }) => {
+      await toggleProjectMemory(host)
       assert.match(host.textContent!, /daily 08:00 · Asia\/Shanghai.*3 pending candidates/)
       assert.doesNotMatch(host.textContent!, /Latest Dream changes|all profiles/)
       await actClick(buttonByText(host, 'Pause auto'))
@@ -688,6 +704,7 @@ describe('memory-client-interactions', () => {
     }
     await withMemory(action, async ({ host, render }) => {
       assert.match(host.textContent!, /Loading dream status/)
+      await toggleProjectMemory(host)
       await typeText(host, 'Draft A', 'Project memory')
       await save(host)
       await render('b')
@@ -702,6 +719,7 @@ describe('memory-client-interactions', () => {
       assert.ok(!host.querySelector('[role="switch"]'))
       retry = true
       await actClick(buttonByText(host, 'Retry'))
+      await toggleProjectMemory(host)
       assert.equal(await editorValue(host, 'Project memory'), 'Project B')
       assert.match(host.textContent!, /Dream status response is malformed/)
       await actClick(mustQuery(host, 'button[aria-label="Refresh Dream status"]'))
@@ -725,6 +743,7 @@ describe('memory-client-interactions', () => {
       const topics = (applied ? ['clean', 'active'] : ['clean', 'active', 'dirty']).map((topic) => ({ topic, chars: 6, description: '', updatedAt: 1 }))
       return { ...projectMemory(projectId, `${topic ?? 'core'} ${applied ? 'new' : 'old'}`), topic, topics, description: '' }
     }, async ({ host }) => {
+      await toggleProjectMemory(host)
       await selectTarget(host, 'memory/clean.md')
       assert.equal(await editorValue(host, 'Topic memory'), 'clean old')
       await selectTarget(host, 'memory/dirty.md')
@@ -753,6 +772,8 @@ describe('memory-client-interactions', () => {
       const status = projectStatus(projectId, false, projectId === 'a' ? huge : undefined)
       return { ...status, running: ['a'], projects: [{ ...status.projects[0], lastRun: { ran: true, error: '失败原因' } }] }
     }, async ({ host, render }) => {
+      assert.match(host.textContent!, /Dream · 整理中/)
+      await toggleProjectMemory(host)
       assert.match(host.textContent!, /已暂停.*3 条待整理候选.*上次整理.*失败/)
       assert.match(host.textContent!, /上次诊断.*失败原因/)
       assert.ok(buttonByText(host, '整理中…').disabled)
@@ -763,6 +784,8 @@ describe('memory-client-interactions', () => {
       await render('b')
       assert.ok(!document.querySelector('[role="dialog"]'))
       assert.doesNotMatch(host.textContent!, /最近一次整理改动/)
+      assert.match(host.textContent!, /上次整理.*失败/)
+      await toggleProjectMemory(host)
       assert.ok(!buttonByText(host, '立即整理').disabled)
     }, 'zh-CN', 'project')
   })
@@ -780,6 +803,7 @@ describe('memory-client-interactions', () => {
       }
       return projectStatus('a', false, updated ? change : undefined)
     }, async ({ host }) => {
+      await toggleProjectMemory(host)
       await actClick(buttonByText(host, 'Resume auto'))
       assert.match(host.textContent!, /scheduler offline/)
       unavailable = false

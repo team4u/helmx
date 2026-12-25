@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
-import { useScreenParams } from '@helmx/plugin-client'
+import { PluginClientContext, useScreenParams } from '@helmx/plugin-client'
+import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
@@ -290,6 +291,54 @@ test('resource links use the right node, preserve note targets, expose memory, a
     assert.ok(labeled('Next page').disabled)
     await actClick(labeled('Previous page'))
     assert.match(dialog().textContent!, /Page from 1/)
+  }, resources)
+})
+
+test('project resources keep the Memory draft through collapse, view changes and failed refresh, and guard leaving', async () => {
+  const h = setup()
+  const root = fileURLToPath(new URL('../../plugins/src/memory/client', import.meta.url))
+  const client = await importCompiledPluginClient('builtin:memory', root)
+  const Memory = client.ProjectMemorySection as ComponentType<Record<string, unknown>>
+  const ctx = { ...h.ctx, pluginId: 'builtin:memory', callAction: async (action: string) => {
+    if (action === 'get') return { ...detail, enabled: true, content: 'Saved', topics: [] }
+    if (action === 'dream_status') return { ...detail, config: { enabled: true, hour: 8, timezone: 'UTC' }, globalEnabled: true,
+      running: [], projects: [{ ...detail, autoEnabled: true, candidateCount: 2 }] }
+    throw new Error(`Unexpected memory action ${action}`)
+  } }
+  h.port.slots.renderItem = (_, { slotProps }) => <PluginClientContext.Provider value={ctx}><Memory {...slotProps} /></PluginClientContext.Provider>
+  let guard: ScreenBeforeTabCloseHandler | null = null
+  let dirty = false
+  let closed = false
+  const host = <ScreenHostContext.Provider value={{ hosted: true, setBeforeTabClose: handler => { guard = handler },
+    onTabMetaChange: meta => { dirty = !!meta.dirty }, onCloseTab: options => { closed = !!options?.force } }}><Page /></ScreenHostContext.Provider>
+  await h.withMount(host, async ({ container }) => {
+    const toggle = () => click(/Project memory/, container)
+    const slug = () => mustQuery<HTMLInputElement>(container, 'input[aria-label="Topic slug"]')
+    assert.ok(!container.querySelector('.helmx-md-root'))
+    await toggle()
+    await click('New topic')
+    await actType(slug(), 'draft')
+    assert.ok(dirty)
+    await toggle()
+    assert.match(container.textContent!, /Unsaved changes/)
+    await click('Conversations')
+    assert.ok(container.querySelector('[data-conversation-id]'))
+    await click('Resources')
+    h.state.failure = 'get'
+    await h.revise()
+    assert.match(container.textContent!, /project_conflict/)
+    h.state.failure = ''
+    await click('Retry')
+    await actClick(labeled('All projects'))
+    await click('Cancel', confirm())
+    await toggle()
+    assert.equal(slug().value, 'draft')
+    await act(async () => { assert.equal(guard?.(), false) })
+    assert.ok(!closed)
+    await click('Discard', confirm())
+    assert.ok(closed)
+    await click('Cancel', container)
+    assert.ok(!dirty && !guard)
   }, resources)
 })
 
