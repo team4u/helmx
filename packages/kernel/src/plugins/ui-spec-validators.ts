@@ -349,7 +349,7 @@ const SIDEBAR_ITEM_RULES: readonly PathRule[] = [
   ['/conversationGroups/doc', 'conversationGroups.doc must be a valid doc name'],
   ['/conversationGroups/label', 'conversationGroups.label must be non-empty localized text'],
   ['/conversationGroups/groupParam', 'conversationGroups.groupParam must be a valid screen param key'],
-  ['/conversationGroups', 'conversationGroups requires exactly { doc, label, groupParam }'],
+  ['/conversationGroups', 'conversationGroups requires { doc, label, groupParam, homeParams?, links? }'],
 ];
 
 function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
@@ -363,6 +363,14 @@ function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx:
     if (!isPlainObject(groups)) failCtx(ctx, 'conversationGroups must be a plain object', { pluginId, id });
     assertSafeField(groups.doc as string, 'conversationGroups.doc', 'doc', id, ctx);
     assertSafeField(groups.groupParam as string, 'conversationGroups.groupParam', 'groupParam', id, ctx);
+    const links = groups.links as { params: Record<string, string> }[] | undefined;
+    for (const params of [groups.homeParams, ...(links ?? []).map(link => link.params)]) {
+      if (!params) continue;
+      for (const key of Object.keys(params)) {
+        assertSafeField(key, 'conversationGroups', 'key', id, ctx);
+        if (key === groups.groupParam) failCtx(ctx, 'Group links cannot override the group parameter', { pluginId, id });
+      }
+    }
     if (typeof spec.target !== 'string' || parseNavigationTarget(spec.target)?.kind !== 'screen') {
       failCtx(ctx, 'conversationGroups requires a screen target', { pluginId, id });
     }

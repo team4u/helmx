@@ -32,7 +32,7 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   const [open, setOpen] = useState(false)
   if (!candidates.length) return null
   const sidebar = variant === 'sidebar'
-  const origin = { scope: sidebar ? undefined : scope ?? null, panel, onNavigate }
+  const origin = { scope: scope ?? null, panel, onNavigate }
   const target = store && contextualTopicTarget(store, { ...origin, source: focus.target })
   const group = target?.kind === 'agent' && target.draftScope && store
     ? draftGroup(target.draftScope, store.getGroupedUi().sidebarItems, store.getPluginDoc) : undefined

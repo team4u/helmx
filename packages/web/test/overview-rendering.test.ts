@@ -316,7 +316,8 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
   })
   await withMountedRoot(e(HelmxExternalStoreContext.Provider, { value: sidebarStore }, e(Sidebar)), async ({ container }) => {
     for (const sel of ['.rail-overview-btn', '.sidebar-overview-entry', '.sidebar-overview-open-btn', '.overview-count-badge']) assert.ok(container.querySelector(sel) === null)
-    const archivedBtn = container.querySelector<HTMLButtonElement>('.sidebar-view-archived-btn')!
+    await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!)
+    const archivedBtn = document.querySelector<HTMLElement>('.sidebar-view-archived-btn')!
     assert.ok(archivedBtn.textContent?.includes('Archived conversations (1)'))
     await actClick(archivedBtn)
     assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })

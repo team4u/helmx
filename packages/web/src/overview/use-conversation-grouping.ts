@@ -53,5 +53,12 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
     else scopeIssue = { status: 'loading' }
   }
   const filterCards = useCallback((cards: OverviewCard[]) => unresolved ? [] : scopeOverviewCards(cards, scope), [unresolved, scope])
-  return { directories, emptyDirectories, groupingDirectory, groupBy, scope, scopeIssue, filterCards }
+  const missing = sources.find(source => !all.some(d => d.key === `groups:${source.key}`))
+  const failed = useHelmxSelector(({ live, loadErrors }) => !!missing && (
+    Object.hasOwn(live.pluginDocs, missing.key) || loadErrors[`doc:${missing.key}`] !== undefined
+  ))
+  const directoryIssue: ScopeIssue | undefined = !missing ? undefined : failed
+    ? { status: 'error', retry: () => { void retryPluginDoc(missing.item.pluginId, missing.doc) } }
+    : { status: 'loading' }
+  return { directories, emptyDirectories, groupingDirectory, groupBy, scope, scopeIssue, filterCards, all, directoryIssue }
 }

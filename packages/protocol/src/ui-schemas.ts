@@ -76,17 +76,15 @@ const WorkspaceTabsSchema = TB.strictObj({
   itemStatus: TB.opt(TabItemStatusSchema),
 })
 
+const ScreenParamsSchema = Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
+  minProperties: 1, maxProperties: 16, additionalProperties: false,
+})
+
 const ActivitySchema = TB.strictObj({
   doc: CompleterDocName,
   itemsField: TB.opt(CompleterItemsField),
   itemParam: TB.opt(ScreenParamKey),
-  defaultParams: TB.opt(
-    Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
-      minProperties: 1,
-      maxProperties: 16,
-      additionalProperties: false,
-    }),
-  ),
+  defaultParams: TB.opt(ScreenParamsSchema),
   quietNotify: TB.optBool,
   markRead: TB.opt(MarkReadSchema),
 })
@@ -122,10 +120,11 @@ const WorkbenchBadgeSchema = TB.strictObj({
   byConversationField: TB.optNonEmpty,
 })
 
+const GroupLabel = TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })])
 const ConversationGroupsSchema = TB.strictObj({
-  doc: CompleterDocName,
-  label: TB.union([TB.nonWhitespace, TB.strictObj({ en: TB.optNonWhitespace, 'zh-CN': TB.optNonWhitespace }, { minProperties: 1 })]),
-  groupParam: ScreenParamKey,
+  doc: CompleterDocName, label: GroupLabel, groupParam: ScreenParamKey,
+  homeParams: TB.opt(ScreenParamsSchema),
+  links: TB.opt(TB.arr(TB.strictObj({ label: GroupLabel, icon: SearchKeyword, params: ScreenParamsSchema }), { minItems: 1, maxItems: 8 })),
 })
 
 const SidebarBadgeSchema = TB.strictObj({

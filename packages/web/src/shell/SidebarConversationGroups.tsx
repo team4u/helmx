@@ -1,149 +1,173 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button, EmptyState, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
-  HelmxIcon, IconButton, PointDropdownMenu, StatusLight, WorkingSetControlRow, WorkingSetList, useContextMenuTrigger,
+  HelmxIcon, IconButton, PointDropdownMenu, SearchBox, SegmentedControl, StatusLight, TabCount,
+  WorkingSetActionBar, WorkingSetControlRow, WorkingSetList, WorkingSetSection, isImeComposingEvent, useContextMenuTrigger, usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
-import { conversationGroupTarget, type ConversationDirectory } from '../overview/conversation-groups.js'
-import type { SidebarConversationGroup, SidebarDirectory } from '../overview/sidebar-conversation-groups.js'
-import { composeAttentionSummary } from './attention-model.js'
+import { conversationGroupTarget, conversationScopeKey, type ConversationDirectory } from '../overview/conversation-groups.js'
+import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
+import { sidebarAttention, sidebarDirectoryRows, type SidebarScope } from '../overview/sidebar-conversation-groups.js'
+import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { startNewTopic } from './contextual-new-topic.js'
-import {
-  handleSidebarNavKeys, SIDEBAR_WORKING_SET_ROVING_SELECTOR, SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR, SIDEBAR_WORKING_SET_ROW_SELECTOR,
-} from './sidebar-keyboard.js'
+import { SidebarConversationList, type SidebarConversationListProps } from './SidebarConversationList.js'
+import { useAttentionTrees } from './use-attention-indicator.js'
+import { useCollapsibleGroups } from './use-collapsible-groups.js'
+import { useSidebarPosition, type SidebarNavigation } from './use-sidebar-navigation.js'
 
-interface DirectoryActions {
-  searching: boolean
-  onNavigate?: () => void
-  onTogglePin: (key: string) => void
-  onToggleExpanded: (key: string) => void
+interface NavigationProps extends SidebarConversationListProps { navigation: SidebarNavigation }
+
+function Attention({ indicator }: { indicator?: GlobalAttentionIndicator }) {
+  const { t } = useWebLocale()
+  if (!indicator?.tone) return null
+  const summary = composeAttentionSummary(indicator, t)
+  return <span className="sidebar-scope-attention" title={summary}>
+    {indicator.needsAttentionCount > 0 && <TabCount className="sidebar-directory-pending">{indicator.needsAttentionCount}</TabCount>}
+    <StatusLight size="sm" tone={indicator.tone} aria-label={summary} />
+  </span>
 }
 
-function GroupRow({ directory, row, expanded, searching, onNavigate, onTogglePin, onToggleExpanded, children }: DirectoryActions & {
-  directory: ConversationDirectory
-  row: SidebarConversationGroup
-  expanded: boolean
-  children: ReactNode
-}) {
+export function SidebarScopeTabs({ navigation, background, viewedConversationIds }: Omit<NavigationProps, 'store'>) {
+  const { t } = useWebLocale()
+  const trees = useAttentionTrees()
+  const { directories, grouped, name, select, lastGroup } = navigation
+  const attention = useMemo(() => sidebarAttention(directories, trees, background, viewedConversationIds), [directories, trees, background, viewedConversationIds])
+  return <SegmentedControl size="sm" rootClassName="sidebar-scope-tabs" aria-label={t('shell.sidebar.navigationScope')}
+    value={grouped ? 'grouped' : 'independent'} onValueChange={value => select(value === 'grouped' ? lastGroup : 'independent')}
+    items={[
+      { value: 'independent', label: t('shell.sidebar.conversations'), badge: <Attention indicator={attention?.independent} /> },
+      { value: 'grouped', label: name, badge: <Attention indicator={attention?.grouped} /> },
+    ]} />
+}
+
+interface GroupRowProps extends SidebarScope {
+  navigation: SidebarNavigation
+  onNavigate?: () => void
+  pinned: boolean
+  togglePin: (key: string) => void
+  attention?: GlobalAttentionIndicator
+  heading?: boolean
+}
+
+function GroupRow({ directory, group, pinned, togglePin, navigation, onNavigate, attention, heading }: GroupRowProps) {
   const { t } = useWebLocale()
   const { openTarget } = useStoreActions()
-  const externalStore = useHelmxExternalStore()
-  const { key, group, pinned, attention, cards, total } = row
+  const store = useHelmxExternalStore()
   const [menuOpen, setMenuOpen] = useState(false)
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.sidebar-directory-name', onOpen: () => setMenuOpen(false) })
-  const openGroup = () => { openTarget(conversationGroupTarget(directory, group.id)); onNavigate?.() }
-  const openOverview = () => { openTarget({ kind: 'overview', params: { scope: key } }); onNavigate?.() }
-  const open = () => {
-    if (row.mainConversationId === undefined) return openGroup()
-    openTarget({ kind: 'conversation', conversationId: row.mainConversationId })
-    onNavigate?.()
-  }
-  const summary = attention?.tone ? composeAttentionSummary(attention, t) : ''
-  const title = [group.label, group.nodeId, group.cwd, summary].filter(Boolean).join(' · ')
+  const key = conversationScopeKey(directory, group.id)
+  const open = (params = directory.homeParams) => { openTarget(conversationGroupTarget(directory, group.id, params)); onNavigate?.() }
+  const home = t('shell.sidebar.groupHome', { name: directory.label })
+  const title = [group.label, heading && home, group.nodeId, group.cwd, attention?.tone && composeAttentionSummary(attention, t)].filter(Boolean).join(' · ')
   const more = t('shell.sidebar.groupActions', { label: group.label })
-  const items = (
-    <>
-      <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => onTogglePin(key)}>
+  const items = <>
+    <DropdownMenuItem icon={directory.icon} onSelect={() => open()}>{home}</DropdownMenuItem>
+    {!group.archived && <>
+      <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => togglePin(key)}>
         {t(pinned ? 'shell.sidebar.unpinGroup' : 'shell.sidebar.pinGroup', { name: directory.label })}
       </DropdownMenuItem>
-      <DropdownMenuItem icon={directory.icon} onSelect={openGroup}>{t('shell.sidebar.openGroup', { name: directory.label })}</DropdownMenuItem>
-      <DropdownMenuItem icon="activity" onSelect={openOverview}>
+      {directory.links?.map((link, i) => <DropdownMenuItem key={i} icon={link.icon} onSelect={() => open(link.params)}>{link.label}</DropdownMenuItem>)}
+      <DropdownMenuItem icon="activity" onSelect={() => { openTarget({ kind: 'overview', params: { scope: key } }); onNavigate?.() }}>
         {t('shell.sidebar.groupOverview')}
       </DropdownMenuItem>
-    </>
-  )
-  return (
-    <div data-sidebar-group={key}>
-      <div className="sidebar-directory-row" {...contextMenu.triggerProps}>
-        {!searching && (
-          <IconButton
-            size="sm" className="sidebar-directory-toggle" icon={expanded ? 'chevron-down' : 'chevron-right'} tabIndex={-1}
-            label={t(expanded ? 'shell.sidebar.collapseGroup' : 'shell.sidebar.expandGroup', { label: group.label })}
-            aria-expanded={expanded} onClick={() => onToggleExpanded(key)}
-          />
-        )}
-        <button type="button" className="sidebar-directory-name" title={title} aria-current={row.current ? 'page' : undefined} onClick={open}>
-          <HelmxIcon name={pinned ? 'pin' : directory.icon} size={13} className={pinned ? 'sidebar-pin-indicator' : undefined} />
-          <span className="truncate">{group.label}</span>
-        </button>
-        {!!attention?.needsAttentionCount && <span className="sidebar-directory-pending" aria-hidden="true">{attention.needsAttentionCount}</span>}
-        {attention?.tone && <StatusLight size="sm" tone={attention.tone} aria-label={summary} title={summary} />}
-        <IconButton
-          className="sidebar-directory-new-topic" icon="plus" size="sm" tabIndex={-1}
-          label={t('shell.agents.newTopicUnder', { label: group.label })}
-          onClick={() => void startNewTopic(externalStore, { scope: { directory, group }, panel: 'primary', onNavigate })}
-        />
-        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-          <DropdownMenuTrigger asChild>
-            <IconButton className="sidebar-directory-menu" icon="more" size="sm" tabIndex={-1} label={more} />
-          </DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>{items}</DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenu>
-        <PointDropdownMenu {...contextMenu.menuProps} className="pane-more-popover" aria-label={more}>{items}</PointDropdownMenu>
-      </div>
-      {expanded && (
-        <div className="sidebar-directory-members">
-          {children}
-          {!total && <EmptyState compact className="sidebar-directory-empty" title={t('shell.sidebar.overviewEmpty')} />}
-          {total > cards.length && (
-            <Button size="sm" variant="ghost" className="sidebar-directory-more" onClick={openOverview}>
-              {t('shell.sidebar.moreGroupConversations', { count: total })}
-            </Button>
-          )}
-        </div>
-      )}
-    </div>
-  )
+    </>}
+  </>
+  return <div data-sidebar-group={key} className={`sidebar-directory-row${heading ? ' sidebar-directory-heading' : ''}`} {...contextMenu.triggerProps}>
+    <button type="button" className="sidebar-directory-name" title={title} aria-current={!heading && navigation.destination === key ? 'page' : undefined}
+      onClick={() => heading ? open() : navigation.select(key)}>
+      <HelmxIcon name={group.archived ? 'archive' : directory.icon} size={14} />
+      <span className="truncate">{group.label}</span>
+    </button>
+    <Attention indicator={attention} />
+    {!heading && <IconButton className="sidebar-directory-new-topic" icon="plus" size="sm" tabIndex={-1} label={t('shell.agents.newTopicUnder', { label: group.label })}
+      onClick={() => void startNewTopic(store, { scope: { directory, group }, panel: 'primary', onNavigate })} />}
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <DropdownMenuTrigger asChild><IconButton className="sidebar-directory-menu" icon="more" size="sm" tabIndex={heading ? 0 : -1} label={more} /></DropdownMenuTrigger>
+      <DropdownMenuPortal><DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>{items}</DropdownMenuContent></DropdownMenuPortal>
+    </DropdownMenu>
+    <PointDropdownMenu {...contextMenu.menuProps} className="pane-more-popover" aria-label={more}>{items}</PointDropdownMenu>
+  </div>
 }
 
-export function SidebarConversationGroups({ sections, expanded, renderCards, ...actions }: DirectoryActions & {
-  sections: SidebarDirectory[]
-  expanded: ReadonlySet<string>
-  renderCards: (row: SidebarConversationGroup) => ReactNode
-}) {
+interface GroupPins { pinned: string[]; togglePin: (key: string) => void }
+
+function Directory({ directory, navigation, background, viewedConversationIds, pinned, togglePin, onNavigate }: NavigationProps & GroupPins & { directory: ConversationDirectory }) {
   const { t } = useWebLocale()
   const { openTarget } = useStoreActions()
-  const navigate = (directory: ConversationDirectory, create = false) => {
-    openTarget(conversationGroupTarget(directory, undefined, create))
-    actions.onNavigate?.()
-  }
-  return sections.map(({ directory, rows }) => {
-    if (actions.searching && !rows.length) return null
-    const create = t('shell.scope.create', { name: directory.label })
-    return (
-      <section className="sidebar-directory" data-searching={actions.searching || undefined} key={directory.key} aria-label={directory.label}>
-        <WorkingSetControlRow
-          start={rows.length ? (
-            <div className="sidebar-directory-heading">
-              <span className="truncate">{directory.label}</span>
-              <IconButton size="sm" icon="plus" label={create} onClick={() => navigate(directory, true)} />
-            </div>
-          ) : <Button size="sm" variant="ghost" icon="plus" onClick={() => navigate(directory, true)}>{create}</Button>}
-          actions={directory.groups.size > 0 && (
-            <Button size="sm" variant="ghost" onClick={() => navigate(directory)}>{t('shell.sidebar.allGroups', { name: directory.label })}</Button>
-          )}
-        />
-        {rows.length > 0 && (
-          <WorkingSetList
-            itemSelector={`${SIDEBAR_WORKING_SET_ROVING_SELECTOR}, .sidebar-directory-name, .sidebar-directory-more`}
-            rowSelector={`${SIDEBAR_WORKING_SET_ROW_SELECTOR}, .sidebar-directory-row`}
-            rowActionSelector={`${SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR}, .sidebar-directory-row button`}
-            onKeyDown={handleSidebarNavKeys}
-          >
-            {rows.map(row => {
-              const open = !actions.searching && expanded.has(row.key)
-              return (
-                <GroupRow key={row.key} directory={directory} row={row} expanded={open} {...actions}>
-                  {open && renderCards(row)}
-                </GroupRow>
-              )
-            })}
-          </WorkingSetList>
-        )}
-      </section>
-    )
+  const trees = useAttentionTrees()
+  const [query, setQuery] = usePersistedState('sidebar-filter', '', { scopeKey: directory.key, tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
+  const [filter, setFilter] = useState(false)
+  const filterOpen = filter || !!query
+  const root = useRef<HTMLElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (filter) input.current?.focus() }, [filter])
+  const label = t('shell.sidebar.groupFilterPlaceholder', { name: directory.label })
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(query, { persistKey: 'sidebar-collapsed-groups', scopeKey: directory.key })
+  const rows = useMemo(() => sidebarDirectoryRows(directory, trees, background, viewedConversationIds, pinned, query), [directory, trees, background, viewedConversationIds, pinned, query])
+  const navigate = (params?: Record<string, string>) => { openTarget(conversationGroupTarget(directory, undefined, params)); onNavigate?.() }
+  const archivedCount = Array.from(directory.groups.values()).filter(g => g.archived).length
+  return <section ref={root} className="sidebar-directory" aria-label={directory.label}>
+    <WorkingSetActionBar><Button size="sm" icon="plus" onClick={() => navigate({ dialog: 'create' })}>{t('shell.scope.create', { name: directory.label })}</Button></WorkingSetActionBar>
+    <WorkingSetControlRow start={<span className="sidebar-group-header">{directory.label}</span>} actions={<>
+      <IconButton size="sm" className="sidebar-header-icon-btn sidebar-filter-toggle" icon="list-filter" label={label} active={filterOpen}
+        onClick={() => { setFilter(!filterOpen); setQuery('') }} />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><IconButton className="sidebar-header-icon-btn sidebar-directory-manage" size="sm" icon="more" label={t('shell.sidebar.groupActions', { label: directory.label })} /></DropdownMenuTrigger>
+        <DropdownMenuPortal><DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
+          <DropdownMenuItem icon={directory.icon} onSelect={() => navigate()}>{t('shell.sidebar.allGroups', { name: directory.label })}</DropdownMenuItem>
+          {!!archivedCount && <DropdownMenuItem icon="archive" onSelect={() => navigate({ archived: '1' })}>{t('shell.sidebar.archivedGroups')} ({archivedCount})</DropdownMenuItem>}
+        </DropdownMenuContent></DropdownMenuPortal>
+      </DropdownMenu>
+    </>} />
+    {filterOpen && <SearchBox size="sm" surface="subtle" className="sidebar-search" inputRef={input} value={query} onChange={setQuery} placeholder={label}
+      ariaLabel={label} clearLabel={t('shell.agents.clearFilter')} onKeyDown={e => {
+        if (e.defaultPrevented || isImeComposingEvent(e)) return
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (query) setQuery(''); else setFilter(false) }
+        if (e.key === 'ArrowDown') { e.preventDefault(); root.current?.querySelector<HTMLButtonElement>('.sidebar-directory-name')?.focus() }
+      }} />}
+    {!rows.length ? <EmptyState compact title={query ? t('shell.overview.emptyFiltered') : t('shell.sidebar.emptyGroups', { name: directory.label })} /> :
+      <WorkingSetList className="sidebar-overview-sections" itemSelector=".sidebar-overview-section-toggle, .sidebar-directory-name"
+        rowSelector=".sidebar-overview-section-head, .sidebar-directory-row" rowActionSelector=".sidebar-directory-row .btn">
+        {(['pinned', 'recent'] as const).map(key => {
+          const members = rows.filter(row => row.pinned === (key === 'pinned'))
+          if (!members.length) return null
+          return <WorkingSetSection key={key} headClassName="sidebar-overview-section-head" toggleClassName="sidebar-overview-section-toggle"
+            title={t(key === 'pinned' ? 'shell.sidebar.pinnedGroup' : 'shell.sidebar.recent')} count={members.length}
+            open={!activeCollapsedKeys.has(key)} onToggle={() => toggleGroupCollapsed(key)}>
+            {members.map(({ key, group, pinned, attention }) => <GroupRow key={key} directory={directory} group={group} pinned={pinned} attention={attention}
+              navigation={navigation} togglePin={togglePin} onNavigate={onNavigate} />)}
+          </WorkingSetSection>
+        })}
+      </WorkingSetList>}
+  </section>
+}
+
+function Catalog(props: NavigationProps & GroupPins) {
+  const ref = useRef<HTMLDivElement>(null)
+  useSidebarPosition('catalog', ref)
+  return <div className="sidebar-working-set-scroll" ref={ref}>
+    {props.navigation.directories.map(directory => <Directory key={directory.key} directory={directory} {...props} />)}
+  </div>
+}
+
+export function SidebarConversationBrowser(props: NavigationProps) {
+  const { navigation, onNavigate } = props
+  const { directories, directoryIssue, scope, grouped, select, name } = navigation
+  const { t } = useWebLocale()
+  const { openTarget } = useStoreActions()
+  const [pinned, setPinned] = usePersistedState<string[]>('sidebar-pinned-groups', [], {
+    tier: 'local', parse: value => Array.isArray(value) && value.every(key => typeof key === 'string') ? value : undefined,
   })
+  const togglePin = (key: string) => setPinned(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])
+  if (directoryIssue) return <ConversationScopeStatus issue={directoryIssue} onClear={() => { openTarget({ kind: 'overview' }); onNavigate?.() }} />
+  if (grouped && !scope) return <Catalog {...props} pinned={pinned} togglePin={togglePin} />
+  const key = scope ? conversationScopeKey(scope.directory, scope.group.id) : directories.length ? 'independent' : 'all'
+  return <>
+    {scope && <div className="sidebar-group-context">
+      <Button className="sidebar-directory-back" variant="ghost" size="sm" icon="arrow-left" onClick={() => select('catalog')}>{t('shell.sidebar.allGroups', { name })}</Button>
+      <GroupRow {...scope} navigation={navigation} pinned={pinned.includes(key)} togglePin={togglePin} heading onNavigate={onNavigate} />
+    </div>}
+    <SidebarConversationList key={key} {...props} directories={directories} scope={scope} scopeKey={key} />
+  </>
 }

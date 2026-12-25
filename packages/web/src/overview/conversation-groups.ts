@@ -14,6 +14,8 @@ export interface ConversationDirectory {
   icon: string
   target: Extract<ResolvedTarget, { kind: 'screen' }>
   groupParam: string
+  homeParams?: Record<string, string>
+  links?: Array<{ label: string; icon: string; params: Record<string, string> }>
   groups: ReadonlyMap<string, ConversationGroup>
   byConversation: ReadonlyMap<number, ConversationGroup>
 }
@@ -34,6 +36,8 @@ export function readConversationDirectory(
   const { groups, byConversation } = data
   return {
     key: `groups:${pluginId}/${source.doc}`, pluginId, target, groupParam: source.groupParam,
+    homeParams: source.homeParams,
+    links: source.links?.map(link => ({ ...link, label: resolveLocalizedText(link.label, locale) })),
     label: resolveLocalizedText(source.label, locale), icon: spec.icon ?? 'layers', groups, byConversation,
   }
 }
@@ -70,10 +74,10 @@ export function scopedAgentTarget(profileId: string, scope?: ConversationScope) 
   }
 }
 
-export function conversationGroupTarget(directory: ConversationDirectory, groupId?: string, create = false) {
+export function conversationGroupTarget(directory: ConversationDirectory, groupId?: string, params?: Record<string, string>) {
   const { target, groupParam } = directory
-  if (create) return { ...target, params: { ...target.params, dialog: 'create' } }
-  return groupId ? { ...target, params: { ...target.params, [groupParam]: groupId } } : target
+  if (!groupId && !params) return target
+  return { ...target, params: { ...target.params, ...params, ...(groupId && { [groupParam]: groupId }) } }
 }
 
 /** The empty key represents unlinked trees. Every root contributes once per directory. */

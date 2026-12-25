@@ -5,7 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import { SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
+import { SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actPointerDown, clickMenuItem, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -50,7 +50,6 @@ afterEach(() => {
   mounted?.unmount(); mounted = undefined
   activeStore?.dispose(); activeStore = null
   document.body.innerHTML = ''
-  window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
 })
 
 async function render(store: HelmxExternalStore, element: React.ReactElement): Promise<void> {
@@ -116,7 +115,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
   assert.equal(store.getRightTarget(), null)
 })
 
-test('Sidebar 工作集截断、在场保底、搜索透传、归档入口与单/多角色新话题入口', async () => {
+test('Sidebar 完整工作集、搜索透传、归档入口与单/多角色新话题入口', async () => {
   const quietConvs = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 3 }, (_, idx) =>
     conv({ id: idx + 100, title: `历史会话 ${idx + 100}`, profileId: idx === 0 ? 'coder' : 'assistant', createdAt: (idx + 100) * 1000, updatedAt: (idx + 100) * 1000 }))
   const store = makeTestStore({
@@ -125,8 +124,7 @@ test('Sidebar 工作集截断、在场保底、搜索透传、归档入口与单
   })
   let closeCount = 0
   await render(store, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
-  assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 10 && document.body.textContent!.includes('历史会话 100') && !document.body.textContent!.includes('历史会话 101'))
-  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn')?.textContent?.includes('查看全部 12 个会话'))
+  assert.ok(document.body.querySelectorAll('.sidebar-overview-item').length === 12 && document.body.textContent!.includes('历史会话 100') && document.body.textContent!.includes('历史会话 101'))
 
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
   const input = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
@@ -162,7 +160,8 @@ test('Sidebar 工作集截断、在场保底、搜索透传、归档入口与单
   })
   closeCount = 0
   await render(archStore, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
-  const archivedBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn.sidebar-view-archived-btn')!
+  await actPointerDown(document.body.querySelector('.sidebar-manage-btn'))
+  const archivedBtn = document.body.querySelector<HTMLElement>('.sidebar-view-archived-btn')!
   assert.ok(archivedBtn?.textContent?.includes('已归档会话 (2)'))
   await actClick(archivedBtn)
   assert.deepEqual(archStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })
@@ -215,7 +214,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
   })
   let closeCount = 0, shellBubble = 0
   await render(store, e(NavBubbleWrap, { onBubble: () => { shellBubble += 1 } }, e(LiveSidebar, { onClose: () => { closeCount += 1 } })))
-  assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '未读完成', '进行中', '空闲'])
+  assert.deepEqual([...document.body.querySelectorAll('.sidebar-overview-section-title')].map((el) => el.textContent), ['需处理', '未读完成', '进行中', '最近'])
   assert.ok(!document.body.textContent!.includes('累计'))
 
   const runningItem = findRow('远程重构中')
@@ -239,7 +238,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
   assert.equal(closeCount, 2)
 
-  const quietToggle = getByText<HTMLButtonElement>(document.body, '空闲', '.sidebar-overview-section-toggle')
+  const quietToggle = getByText<HTMLButtonElement>(document.body, '最近', '.sidebar-overview-section-toggle')
   await actClick(quietToggle)
   assert.ok(quietToggle.getAttribute('aria-expanded') === 'false' && !document.body.textContent!.includes('历史安静话题'))
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
@@ -353,26 +352,26 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   assert.equal(navBubble, 0)
   assert.ok(document.querySelector('[data-group-by-option="status"]')?.getAttribute('aria-checked') === 'true')
   await actClick(document.querySelector('[data-group-by-option="profile"]'))
-  assert.ok(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY) === 'profile' && manageBtn.getAttribute('aria-expanded') === 'false')
+  assert.ok(grpStore.uiState.get<string>({ owner: 'host', key: 'sidebar-group-by', scopeKey: 'all' }, 'status') === 'profile' && manageBtn.getAttribute('aria-expanded') === 'false')
 
   const profileSections = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-profile')]
   const coderSection = profileSections.find((s) => s.dataset.groupKey === 'profile:coder')!
   assert.ok(profileSections.length === 3 && document.body.textContent!.includes('助理早期话题') && document.body.textContent!.includes('调研专员'))
-  assert.ok(coderSection.querySelectorAll('.sidebar-overview-meta-profile').length === 0 && coderSection.querySelectorAll('.sidebar-overview-item').length === 5 && coderSection.querySelector('.sidebar-overview-section-count') === null)
+  assert.ok(coderSection.querySelectorAll('.sidebar-overview-meta-profile').length === 0 && coderSection.querySelectorAll('.sidebar-overview-item').length === 7 && coderSection.querySelector('.sidebar-overview-section-count') === null)
   const coderToggle = coderSection.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
   await actClick(coderToggle)
-  assert.equal(coderSection.querySelector('.sidebar-overview-section-count')?.textContent, '5')
+  assert.equal(coderSection.querySelector('.sidebar-overview-section-count')?.textContent, '7')
   await actClick(coderToggle)
   await actClick(document.body.querySelector('.sidebar-overview-section-empty-agent'))
   assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'agent', profileId: 'researcher' })
   await actClick(coderSection.querySelector('.sidebar-section-new-topic-btn'))
   assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
   assert.equal(closeCount, 2)
-  await actClick(document.body.querySelector('.sidebar-view-all-btn'))
+  await actClick(document.body.querySelector('.sidebar-topic-actions button'))
   assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview', params: { group: 'profile' } })
 
   await clickSidebarManageMenuItem('[data-group-by-option="node"]')
-  assert.ok(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY) === 'node')
+  assert.ok(grpStore.uiState.get<string>({ owner: 'host', key: 'sidebar-group-by', scopeKey: 'all' }, 'status') === 'node')
   const nodeKeys = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-node')].map((s) => s.dataset.groupKey)
   assert.ok(nodeKeys.includes('node:gpu-1') && nodeKeys.includes('node:local') && document.body.querySelector<HTMLElement>('[data-group-key="node:gpu-1"]')!.querySelectorAll('.sidebar-overview-meta-node').length === 0)
 })
@@ -411,7 +410,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
 
   await actClick(buttonByText(batchBar, /^全选$/))
   assert.ok(batchBar.textContent?.includes('已选择 11 项'))
-  const recentToggle = getByText<HTMLButtonElement>(document.body, '空闲', '.sidebar-overview-section-toggle')
+  const recentToggle = getByText<HTMLButtonElement>(document.body, '最近', '.sidebar-overview-section-toggle')
   await actClick(recentToggle)
   assert.ok(batchBar.textContent?.includes('已选择 1 项'))
   await actClick(recentToggle)
@@ -468,12 +467,12 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
   } finally { fetchStub.restore() }
 
   // Full keyboard flow
-  window.localStorage.setItem(SIDEBAR_GROUP_BY_STORAGE_KEY, 'profile')
   const kbStore = makeTestStore({
     profiles: DEFAULT_PROFILES, uiContributions: [HERDR_VIEW], primaryTarget: { kind: 'conversation', conversationId: 1 },
     conversations: [conv({ id: 1, title: '主对话', updatedAt: 10_000 }), conv({ id: 2, title: '子任务', parentConversationId: 1, updatedAt: 9500 }), conv({ id: 3, title: '代码评审', profileId: 'coder', updatedAt: 9000 })],
   })
   await render(kbStore, e(LiveSidebar))
+  await clickSidebarManageMenuItem('[data-group-by-option="profile"]')
   const railBtns = [...document.body.querySelectorAll<HTMLButtonElement>('.activity-rail button.rail-btn, .activity-rail .activity-rail-footer button')]
   assert.ok(railBtns.length >= 4 && railBtns.filter((b) => b.tabIndex === 0).length === 1)
   railBtns[0]!.focus()
