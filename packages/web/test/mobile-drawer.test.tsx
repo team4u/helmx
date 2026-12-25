@@ -545,18 +545,18 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
 
       await actClick(toggleBtn)
       assert.ok(shell.classList.contains('sidebar-open'))
-      await openListboxAndClick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+      await openListboxAndClick(container.querySelector('.sidebar-topic-actions .new-topic-profile-trigger'), 'Coder')
       await waitStandbyFocus('coder', true)
       assert.ok(!main.hasAttribute('inert') && document.activeElement === standbyTa(container, 'coder') && document.activeElement !== toggleBtn)
 
-      standbyTa(container, 'coder')!.blur()
+      await act(async () => standbyTa(container, 'coder')!.blur())
       await actClick(toggleBtn)
-      await openListboxAndClick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+      await actClick(container.querySelector('button.sidebar-new-topic-btn'))
       await waitStandbyFocus('coder', true)
 
       await actHashChange('#/overview')
       await waitForCondition(() => container.querySelector('button.overview-newtopic-btn') !== null)
-      await openListboxAndClick(container.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
+      await openListboxAndClick(container.querySelector('button.overview-newtopic-btn')?.parentElement?.querySelector('.new-topic-profile-trigger'), 'Assistant')
       await waitStandbyFocus('assistant')
 
       await actHashChange('#/c/1')
@@ -597,15 +597,16 @@ test('手机侧栏与总览在项目待命页实际聚焦输入框', async () =>
   }, async ({ container }) => {
     const focused = (profile: string) => document.activeElement === container.querySelector(`.agent-standby-pane[data-agent="${profile}"] [data-composer-draft-managed="true"]`)
     await waitForCondition(() => !!container.querySelector('.overview-scoped-newtopic-btn'))
-    await openListboxAndClick(container.querySelector<HTMLButtonElement>('.overview-scoped-newtopic-btn')!, 'Assistant')
+    await openListboxAndClick(container.querySelector('.overview-scoped-newtopic-btn')?.parentElement?.querySelector('.new-topic-profile-trigger'), 'Assistant')
     await waitForCondition(() => focused('assistant'))
     assert.equal(window.location.hash, '#/a/assistant/scope/demo:teams/b')
     await actClick(container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!)
-    await actClick(container.querySelector<HTMLButtonElement>('.sidebar-scope-trigger')!)
-    await actClick(buttonByText(document.querySelector('.sidebar-scope-options')!, 'Beta'))
-    await openListboxAndClick(container.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!, 'Coder')
+    const row = container.querySelector('[data-sidebar-group="groups:demo:teams/roster/a"]')!
+    await actClick(row.querySelector('.sidebar-directory-toggle'))
+    assert.ok(container.querySelector('.sidebar-open'))
+    await actClick(row.querySelector('.sidebar-directory-new-topic'))
     await waitForCondition(() => focused('coder') && !container.querySelector('.sidebar-open'))
-    assert.equal(window.location.hash, '#/a/coder/scope/demo:teams/b')
+    assert.equal(window.location.hash, '#/a/coder/scope/demo:teams/a?node=remote&cwd=%2Fwork%2Ftools')
   })
 })
 

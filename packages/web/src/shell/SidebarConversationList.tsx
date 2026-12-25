@@ -40,14 +40,14 @@ import {
 import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { ConversationPreviewCard, ConversationPreviewRow } from '../conversation/ConversationPreviewCard.js'
-import { openNewTopic } from './new-topic-navigation.js'
+import { startNewTopic } from './contextual-new-topic.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { batchResultNotice } from '../lib/batch-result-notice.js'
 import { markConversationsRead, markReadBatchNotice, setConversationsPinned } from '../overview/overview-actions-model.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useAuthConnection, useHelmxExternalStore, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { useAuthConnection, useHelmxExternalStore, useHelmxSelector, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   batchModeToggleLabel,
@@ -67,6 +67,7 @@ import {
   type OverviewCard,
   type OverviewDescendant,
   type SidebarGroupBy,
+  type SidebarWorkingSetGroup,
   type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
 import { ConversationBatchCheckbox, ConversationItemHeadMeta, ConversationUpdatedTime } from '../ui/ConversationItemPrimitives.js'
@@ -77,10 +78,11 @@ import type { ConversationBackgroundIndex } from './conversation-status-model.js
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
-import { conversationGroupTarget, scopedAgentTarget, type ConversationDirectory } from '../overview/conversation-groups.js'
-import { ConversationScopeStatus } from '../overview/ConversationScopeStatus.js'
+import { conversationScopeKey } from '../overview/conversation-groups.js'
+import { buildSidebarDirectories } from '../overview/sidebar-conversation-groups.js'
+import { useAttentionTrees } from './use-attention-indicator.js'
 import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
-import { SidebarScopePicker } from './SidebarScopePicker.js'
+import { SidebarConversationGroups } from './SidebarConversationGroups.js'
 import { NewTopicButton } from './NewTopicButton.js'
 import { formatModShortcut } from './shortcuts-model.js'
 import {
@@ -730,9 +732,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [preferredGroupBy, setGroupBy] = useState<SidebarGroupBy>(() => loadSidebarGroupBy())
-  const [scopeKey, setScopeKey, clearScope] = usePersistedState('sidebar-conversation-scope', '', { tier: 'session', parse: (v) => typeof v === 'string' ? v : undefined })
-  const { directories, emptyDirectories, groupingDirectory, groupBy, scope, scopeIssue, filterCards } = useConversationGrouping(preferredGroupBy, scopeKey)
-  useEffect(() => { if (scopeIssue?.status === 'invalid') clearScope() }, [scopeIssue?.status, clearScope])
+  const { directories, emptyDirectories, groupingDirectory, groupBy } = useConversationGrouping(preferredGroupBy)
+  const [pinnedGroups, setPinnedGroups] = usePersistedState<string[]>('sidebar-pinned-groups', [], {
+    tier: 'local', parse: value => Array.isArray(value) && value.every(key => typeof key === 'string') ? value : undefined,
+  })
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([])
+  const [collapsedFocus, setCollapsedFocus] = useState(false)
   const [manageMenuOpen, setManageMenuOpen] = useState(false)
   const skipMenuFocusReturnRef = useRef(false)
   const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>('sidebar-expanded-trees', EMPTY_EXPANDED_IDS, { tier: 'session', parse: parsePositiveIntArray })
@@ -749,8 +754,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const [heldUnreadIds, setHeldUnreadIds] = useState<ReadonlySet<number>>(() => new Set())
   const heldUnreadTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
   const [locatedConversationId, setLocatedConversationId] = useState<number | null>(null)
-  const pendingScrollTargetIdRef = useRef<number | null>(null)
-  const pendingFocusLocateRef = useRef(false)
+  const [pendingLocate, setPendingLocate] = useState<number | null>(null)
   const pendingRestoreFocusConvIdRef = useRef<number | null>(null)
   const [batchQuickBusy, setBatchQuickBusy] = useState(false)
   const lastBatchAnchorIdRef = useRef<number | null>(null)
@@ -795,24 +799,27 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const filterOpen = searchOpen || search !== ''
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus() }, [searchOpen])
 
-  const activeConversationIds = useMemo(() => activeConversationIdsOf(store), [store.primaryTarget, store.rightTarget])
+  const reading = useHelmxSelector(state => state.readingPaneTarget)
+  const navigation = reading?.kind === 'conversation' ? { primaryTarget: reading, rightTarget: null, focusedPanel: 'primary' as const } : store
+  const activeConversationIds = useMemo(() => activeConversationIdsOf(navigation), [navigation.primaryTarget, navigation.rightTarget])
   const focusedConversationId = useMemo(() => {
+    if (reading?.kind === 'conversation') return reading.conversationId
     const focused = resolveFocusedPanel(store.focusedPanel ?? 'primary', store.rightOpen ?? true)
     if (focused === 'split' && store.rightTarget?.kind === 'conversation') return store.rightTarget.conversationId
     if (store.primaryTarget.kind === 'conversation') return store.primaryTarget.conversationId
     return store.rightTarget?.kind === 'conversation' ? store.rightTarget.conversationId : null
-  }, [store.focusedPanel, store.rightOpen, store.primaryTarget, store.rightTarget])
+  }, [reading, store.focusedPanel, store.rightOpen, store.primaryTarget, store.rightTarget])
 
   const baseCards = useMemo(
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t }),
     [effectiveConversations, background, store.profiles, store.plugins, t],
   )
-  const allCards = useMemo(() => filterCards(projectViewedOverviewCards(baseCards, effectiveViewedIds)), [baseCards, effectiveViewedIds, filterCards])
+  const allCards = useMemo(() => projectViewedOverviewCards(baseCards, effectiveViewedIds), [baseCards, effectiveViewedIds])
   // 仅一个角色时角色名可由上下文推导，行内不再重复显示
   const profileAmbiguous = useMemo(() => new Set(allCards.filter((c) => !c.automated).map((c) => c.root.profileId)).size > 1, [allCards])
   const archivedCount = useMemo(
-    () => filterCards(buildArchivedOverviewCards({ conversations: store.conversations, background, profiles: store.profiles, plugins: store.plugins })).length,
-    [store.conversations, background, store.profiles, store.plugins, filterCards],
+    () => buildArchivedOverviewCards({ conversations: store.conversations, background, profiles: store.profiles, plugins: store.plugins }).length,
+    [store.conversations, background, store.profiles, store.plugins],
   )
   const standingsInput = useMemo(
     () => ({ profiles: store.profiles, conversations: store.conversations, plugins: store.plugins, sidebarItems: store.groupedUi.sidebarItems, locale: store.locale }),
@@ -825,27 +832,48 @@ export function SidebarConversationList({ store, background, viewedConversationI
   useEffect(() => {
     if (groupBy === 'date') setGroupingDay(new Date(Date.now()).setHours(0, 0, 0, 0))
   }, [groupBy, effectiveViewedIds, allCards])
-  const mainConversationId = scope?.group?.mainConversationId
-  const workingSet = useMemo(
-    () => buildSidebarGroupedWorkingSet({ groupBy, mainConversationId, directory: groupingDirectory, cards: allCards, activeConversationIds, agentStandings, query: search, nowMs: groupingDay, t }),
-    [groupBy, mainConversationId, groupingDirectory, allCards, activeConversationIds, agentStandings, search, groupingDay, t],
-  )
-  const cardGroups = workingSet.groups
   const { activeCollapsedKeys, toggleGroupCollapsed, normalizedQuery } = useCollapsibleGroups(search, { persistKey: 'sidebar-collapsed-groups', tier: 'local' })
+  const trees = useAttentionTrees()
+  const { sections, ordinary, focusedKey } = useMemo(() => buildSidebarDirectories({
+    directories: [...directories, ...emptyDirectories], cards: allCards, trees, background, viewedConversationIds,
+    focusedConversationId, target: navigation.primaryTarget, pinned: pinnedGroups, query: normalizedQuery,
+  }), [directories, emptyDirectories, allCards, trees, background, viewedConversationIds, focusedConversationId, navigation.primaryTarget, pinnedGroups, normalizedQuery])
+  useEffect(() => { setCollapsedFocus(false) }, [focusedConversationId, focusedKey])
+  const expanded = useMemo(() => {
+    const keys = new Set(expandedGroups)
+    if (focusedKey && !collapsedFocus) keys.add(focusedKey)
+    return keys
+  }, [expandedGroups, focusedKey, collapsedFocus])
+  const toggleExpanded = (key: string) => {
+    if (key === focusedKey) setCollapsedFocus(expanded.has(key))
+    setExpandedGroups(prev => expanded.has(key) ? prev.filter(k => k !== key) : [...prev, key])
+  }
+  const grouping = useMemo(() => ({
+    groupBy, directory: groupingDirectory, activeConversationIds, agentStandings, nowMs: groupingDay, t,
+  }), [groupBy, groupingDirectory, activeConversationIds, agentStandings, groupingDay, t])
+  // Selection and filtering operate on the global list, independent of the directory previews.
+  const fullList = useMemo(() => buildSidebarGroupedWorkingSet({
+    ...grouping, cards: allCards, query: search, recentLimit: Infinity, perGroupQuietLimit: Infinity,
+  }), [grouping, allCards, search])
+  const batchRoots = useMemo(() => fullList.groups.flatMap(g => activeCollapsedKeys.has(g.key) ? [] : g.cards.map(c => c.root)), [fullList, activeCollapsedKeys])
+  const batch = useBulkArchive({ renderedRoots: batchRoots, targetArchived: true, pushNotice: store.pushNotice, t })
+  const showFullList = filterOpen || batch.batchMode
+  const workingSet = useMemo(() => showFullList ? fullList : buildSidebarGroupedWorkingSet({ ...grouping, cards: ordinary }), [showFullList, fullList, grouping, ordinary])
+  const cardGroups = workingSet.groups
 
   const toggleCardExpanded = useCallback((id: number) => {
     setExpandedCardIdList((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }, [setExpandedCardIdList])
 
-  const renderedCards = useMemo(() => cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards)), [cardGroups, activeCollapsedKeys])
-  const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
-  useEffect(() => { setSidebarWorkingSet(renderedCards.map((c) => c.targetConversationId)) }, [renderedCards, setSidebarWorkingSet])
-
-  const batch = useBulkArchive({ renderedRoots, targetArchived: true, pushNotice: store.pushNotice, t })
-  useEffect(() => { if (scopeIssue && batch.batchMode) batch.exitBatchMode() }, [scopeIssue, batch.batchMode, batch.exitBatchMode])
+  const renderedCards = useMemo(() => {
+    const shown = cardGroups.flatMap(g => activeCollapsedKeys.has(g.key) ? [] : g.cards)
+    if (showFullList) return shown
+    return [...sections.flatMap(section => section.rows.flatMap(row => expanded.has(row.key) ? row.cards : [])), ...shown]
+  }, [cardGroups, activeCollapsedKeys, showFullList, sections, expanded])
+  useEffect(() => { setSidebarWorkingSet(renderedCards.map(c => c.targetConversationId)) }, [renderedCards, setSidebarWorkingSet])
   useEffect(() => { if (!batch.batchMode) lastBatchAnchorIdRef.current = null }, [batch.batchMode])
 
-  const orderedRenderedRootIds = useMemo(() => renderedRoots.map((c) => c.id), [renderedRoots])
+  const orderedRenderedRootIds = useMemo(() => batchRoots.map((c) => c.id), [batchRoots])
   const selectableIdSet = useMemo(() => new Set(batch.selectableIds), [batch.selectableIds])
 
   const handleToggleSelectWithShift = useStableCallback((id: number, shiftKey = false) => {
@@ -867,7 +895,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     for (const id of ids) if (allSelected === batch.selectedIds.has(id)) batch.toggleSelect(id)
   }, [selectableIdSet, batch])
 
-  const selectedConvs = useMemo(() => renderedRoots.filter((c) => batch.selectedIds.has(c.id)), [renderedRoots, batch.selectedIds])
+  const selectedConvs = useMemo(() => batchRoots.filter((c) => batch.selectedIds.has(c.id)), [batchRoots, batch.selectedIds])
   const batchPinnableSelected = useMemo(() => selectedConvs.filter(isConversationPinnable), [selectedConvs])
   const batchPinTargetState = batchPinnableSelected.some((c) => !c.pinned)
   const batchPinTargets = batchPinnableSelected.filter((c) => Boolean(c.pinned) !== batchPinTargetState)
@@ -897,10 +925,14 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const map = new Map<number, SidebarOverviewDescendantsSlice>()
     for (const card of renderedCards) {
       if (card.directDescendants.length === 0) continue
-      map.set(card.root.id, resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(card.root.id), activeConversationIds, query: search }))
+      const slice = resolveSidebarOverviewDescendants({ card, expanded: expandedCardIds.has(card.root.id), activeConversationIds, query: search })
+      // Normally only direct branches are listed. A deep link also needs a focusable destination.
+      const current = card.descendants.find(d => !d.direct && d.conv.id === focusedConversationId)
+      if (current) slice.visible.push(current)
+      map.set(card.root.id, slice)
     }
     return map
-  }, [renderedCards, expandedCardIds, activeConversationIds, search])
+  }, [renderedCards, expandedCardIds, activeConversationIds, focusedConversationId, search])
 
   const readConversationCache = useCallback((id: number): { detail?: ConversationDetail; live?: ConversationLive } => {
     const live = externalStore?.zustand.getState().live
@@ -908,12 +940,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }, [externalStore])
 
   const { openTarget, pushNotice } = store
-  const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
-    openNewTopic({
-      target: scopedAgentTarget(profileId, scope), panel: 'primary', openTarget, t, pushNotice,
-      store: externalStore,
-    }, { ...opts, onNavigate })
-  }, [openTarget, onNavigate, scope, t, pushNotice, externalStore])
+  const openStandby = (profileId: string) => void startNewTopic(externalStore, { profileId, onNavigate })
   const openConversation = useCallback((conversationId: number, opts?: { pinned?: boolean }) => {
     holdUnreadForDoubleClick(conversationId)
     openTarget({ kind: 'conversation', conversationId }, opts?.pinned ? { tabMode: 'pinned' } : undefined)
@@ -925,14 +952,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }, [holdUnreadForDoubleClick, openTarget])
   const openSplit = useCallback((conversationId: number) => { openRightConversation(conversationId); onNavigate?.() }, [openRightConversation, onNavigate])
   const openOverview = useCallback((params?: Record<string, string>) => {
-    if (scopeKey) params = { ...params, scope: scopeKey }
     openTarget(params ? { kind: 'overview', params } : { kind: 'overview' })
     onNavigate?.()
-  }, [openTarget, onNavigate, scopeKey])
-  const manageGroups = (directory: ConversationDirectory, create: boolean) => {
-    openTarget(conversationGroupTarget(directory, scope?.directory === directory ? scope.group?.id : undefined, create))
-    onNavigate?.()
-  }
+  }, [openTarget, onNavigate])
 
   const handleStartRename = useCallback((conv: ConversationSummary) => {
     holdUnreadForDoubleClick(conv.id)
@@ -992,14 +1014,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
     }
   }, [pushNotice, t])
 
-  const scrollRowIntoView = useCallback((targetId: number, focusButton: boolean) => {
-    const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${targetId}"]`)
-    if (!row) return
-    row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
-    if (focusButton) row.querySelector<HTMLButtonElement>('.nav-open')?.focus({ preventScroll: true })
-    setLocatedConversationId(targetId)
-  }, [])
-
   useEffect(() => {
     if (locatedConversationId === null) return
     const timer = setTimeout(() => setLocatedConversationId(null), 900)
@@ -1007,25 +1021,27 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }, [locatedConversationId])
 
   useEffect(() => {
-    const pendingId = pendingScrollTargetIdRef.current
-    if (pendingId === null) return
-    if (!rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingId}"]`)) return
-    pendingScrollTargetIdRef.current = null
-    const shouldFocus = pendingFocusLocateRef.current
-    pendingFocusLocateRef.current = false
-    scrollRowIntoView(pendingId, shouldFocus)
-  })
-
-  const prevFocusedRef = useRef<number | null>(focusedConversationId)
-  useEffect(() => {
-    if (focusedConversationId !== null && focusedConversationId !== prevFocusedRef.current) {
-      rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${focusedConversationId}"]`)?.scrollIntoView?.({ block: 'nearest' })
+    if (pendingLocate === null) return
+    const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingLocate}"]`)
+    if (!row) {
+      // Clearing a search restores the saved collapsed sections after the menu action.
+      const owner = cardGroups.find(g => g.cards.some(card => card.memberIds.includes(pendingLocate)))
+      if (owner && activeCollapsedKeys.has(owner.key)) { toggleGroupCollapsed(owner.key); return }
+    } else {
+      row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+      row.querySelector<HTMLButtonElement>('.nav-open')?.focus({ preventScroll: true })
+      setLocatedConversationId(pendingLocate)
     }
-    prevFocusedRef.current = focusedConversationId
-  }, [focusedConversationId])
+    setPendingLocate(null)
+  }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed])
+
+  useEffect(() => {
+    if (focusedConversationId === null || showFullList) return
+    rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${focusedConversationId}"]`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [focusedConversationId, focusedKey, showFullList, collapsedFocus])
 
   /** 返回是否已安排定位（菜单据此决定关闭后是否把焦点交还触发器）。 */
-  const handleLocateActive = useCallback((): boolean => {
+  const handleLocateActive = (): boolean => {
     const res = resolveLocateConversationTarget({
       activeConversationIds, focusedConversationId, allCards, groups: cardGroups,
       collapsedKeys: activeCollapsedKeys, expandedCardIds, searchActive: workingSet.searchActive, conversations: store.conversations,
@@ -1035,17 +1051,13 @@ export function SidebarConversationList({ store, background, viewedConversationI
       store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
       return false
     }
+    setCollapsedFocus(false)
     if (res.needsClearSearch) { setSearch(''); setSearchOpen(false) }
     if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
     if (res.needsExpandTree) setExpandedCardIdList((prev) => (prev.includes(res.rootId) ? prev : [...prev, res.rootId]))
-    if (!res.needsClearSearch && !res.needsUncollapseGroup && !res.needsExpandTree) {
-      scrollRowIntoView(res.targetId, true)
-    } else {
-      pendingScrollTargetIdRef.current = res.targetId
-      pendingFocusLocateRef.current = true
-    }
+    setPendingLocate(res.targetId)
     return true
-  }, [activeConversationIds, focusedConversationId, allCards, cardGroups, activeCollapsedKeys, expandedCardIds, workingSet.searchActive, store, t, toggleGroupCollapsed, setExpandedCardIdList, scrollRowIntoView])
+  }
 
   const splitLabel = t(store.primaryTarget.kind === 'group' ? 'shell.sidebar.openInGroup' : 'shell.sidebar.openInRightSplit')
   const rowCtx = useMemo<SidebarRowContext>(() => ({
@@ -1057,8 +1069,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
   }), [batch.batchMode, readConversationCache, handleStartRename, handleCommitRename, handleCancelRename, handleSwipeArchive, handleSwipeTogglePin, openConversation, openPinnedNoClose, openSplit, splitLabel, toggleCardExpanded, handleToggleSelectWithShift])
 
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
-  const showListControls = directories.length > 0 || workingSet.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
-  const hasVisibleMatchedCards = cardGroups.some((g) => g.cards.length > 0)
+  const showListControls = directories.length > 0 || fullList.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
+  const hasVisibleMatchedCards = cardGroups.some(g => g.cards.length > 0)
+  const hasGroupMatches = workingSet.searchActive && !batch.batchMode && sections.some(section => section.rows.length > 0)
   const showOverview = () => {
     const params = {
       ...(workingSet.searchActive ? { q: normalizedQuery } : {}),
@@ -1082,24 +1095,56 @@ export function SidebarConversationList({ store, background, viewedConversationI
       >
         {t('shell.sidebar.overview')}
       </Button>
-      {!scopeIssue && <NewTopicButton variant="sidebar" scope={scope} className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onSelectProfile={openStandby} />}
+      <NewTopicButton variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onNavigate={onNavigate} />
     </WorkingSetActionBar>
   )
-  if (scopeIssue) return (
-    <div className="sidebar-group sidebar-overview-group">
-      {topicActions}
-      <ConversationScopeStatus issue={scopeIssue} onClear={clearScope} />
-    </div>
+
+  const renderCards = (cards: OverviewCard[], kind?: SidebarWorkingSetGroup['kind'], mainConversationId?: number) =>
+    cards.map((card) => {
+      const rootPresence = getConversationPresence(navigation, card.root.id)
+      const visibleDescendants = descendantSlicesByRoot.get(card.root.id)?.visible ?? EMPTY_DESCENDANTS
+      const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
+      const branchActive = !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
+      return (
+        <SidebarWorkingSetTreeItem
+          key={card.root.id}
+          card={card}
+          main={card.root.id === mainConversationId}
+          visibleDescendants={visibleDescendants}
+          descendantNavigation={visibleDescendants.length > 0 ? navigation : undefined}
+          viewedConversationIds={usesViewedIds ? effectiveViewedIds : EMPTY_VIEWED_IDS}
+          active={rootPresence.active}
+          split={rootPresence.splitSecondary}
+          navClassSuffix={presenceNavClassSuffix(rootPresence)}
+          branchActive={branchActive}
+          expanded={expandedCardIds.has(card.root.id)}
+          ctx={rowCtx}
+          hideProfileMeta={kind === 'profile'}
+          hideNodeMeta={kind === 'node'}
+          profileAmbiguous={profileAmbiguous}
+          selected={batch.selectedIds.has(card.root.id)}
+          renamingId={renamingId}
+          titleDraft={titleDraft}
+          renamePending={renamePendingId !== null && (renamePendingId === card.root.id || card.descendants.some((d) => d.conv.id === renamePendingId))}
+          locatedConversationId={locatedConversationId}
+        />
+      )
+    })
+
+  const directoryRows = (
+    <SidebarConversationGroups
+      sections={sections} searching={workingSet.searchActive} expanded={expanded} onNavigate={onNavigate} onToggleExpanded={toggleExpanded}
+      onTogglePin={key => setPinnedGroups(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}
+      renderCards={row => renderCards(row.cards, undefined, row.group.mainConversationId)}
+    />
   )
-
-  return (
-    <div className="sidebar-group sidebar-overview-group">
-      {topicActions}
-
+  const list = (
+    <div className="sidebar-working-set-scroll" ref={rovingContainerRef}>
+      {!showFullList && directoryRows}
       {showListControls && (
         <WorkingSetControlRow
           className="sidebar-working-set-header"
-          start={directories.length > 0 && <SidebarScopePicker directories={directories} scope={scope} onSelect={setScopeKey} onManage={manageGroups} />}
+          start={<span className="sidebar-group-header">{t(showFullList ? 'shell.scope.all' : 'shell.sidebar.conversations')}</span>}
           actionsClassName="sidebar-group-header-actions"
           actions={
             <>
@@ -1153,12 +1198,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
                       </DropdownMenuItem>
                     ))}
                     <DropdownMenuSeparator />
-                    {emptyDirectories.map((directory) => (
-                      <DropdownMenuItem key={directory.key} icon="plus" onSelect={() => manageGroups(directory, true)}>
-                        {t('shell.scope.create', { name: directory.label })}
+                    {directories.map(directory => (
+                      <DropdownMenuItem key={directory.key} icon="circle-slash" onSelect={() => openOverview({ scope: conversationScopeKey(directory) })}>
+                        {t('shell.sidebar.unlinkedGroup', { name: directory.label })}
                       </DropdownMenuItem>
                     ))}
-                    {focusedConversationId !== null && workingSet.totalRootCount > 0 && (!scope || allCards.some((c) => c.memberIds.includes(focusedConversationId))) && (
+                    {focusedConversationId !== null && (
                       <DropdownMenuItem icon="arrow-down-to-line" data-sidebar-action="locate" onSelect={() => { skipMenuFocusReturnRef.current = handleLocateActive() }}>
                         {t('shell.sidebar.locateCurrent')}
                       </DropdownMenuItem>
@@ -1189,14 +1234,15 @@ export function SidebarConversationList({ store, background, viewedConversationI
           inputRef={searchInputRef}
           value={search}
           onChange={setSearch}
-          placeholder={t('shell.sidebar.overviewFilterPlaceholder')}
+          placeholder={directories.length ? t('shell.sidebar.groupFilterPlaceholder', { name: directories.map(d => d.label).join(' / ') }) : t('shell.sidebar.overviewFilterPlaceholder')}
           ariaLabel={t('shell.sidebar.overviewFilter')}
           clearLabel={t('shell.agents.clearFilter')}
           onCleared={() => searchInputRef.current?.focus()}
           onKeyDown={(e) => {
             if (e.defaultPrevented || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
             if (e.key === 'ArrowDown') {
-              const first = rovingContainerRef.current?.querySelector<HTMLButtonElement>('.nav-item-main.nav-open')
+              const first = rovingContainerRef.current?.querySelector<HTMLButtonElement>('.nav-item-main.nav-open:not(:disabled)')
+                ?? rovingContainerRef.current?.querySelector<HTMLButtonElement>('.sidebar-directory-name')
               if (first) { e.preventDefault(); first.focus() }
             } else if (e.key === 'Enter' && workingSet.searchActive && !batch.batchMode) {
               e.preventDefault(); showOverview()
@@ -1209,6 +1255,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         />
       )}
 
+      {hasGroupMatches && directoryRows}
       {batch.batchMode && (
         <>
           <ConversationBatchBar className="sidebar-batch-bar" batch={batch} exitTitle={t('shell.agents.exitBulk')} />
@@ -1245,14 +1292,12 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
       {!dataReady ? (
         <LoadingState label={t('shell.overview.loading')} iconSize={12} className="sidebar-search-empty" />
-      ) : !workingSet.searchActive && workingSet.totalRootCount === 0 && cardGroups.length === 0 ? (
-        <EmptyState compact className="sidebar-overview-empty" title={t('shell.sidebar.overviewEmpty')} />
-      ) : cardGroups.length === 0 ? (
-        <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
+      ) : !cardGroups.length ? (
+        workingSet.searchActive
+          ? !hasGroupMatches && <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
+          : !fullList.totalRootCount && <EmptyState compact className="sidebar-overview-empty" title={t('shell.sidebar.overviewEmpty')} />
       ) : (
         <WorkingSetList
-          ref={rovingContainerRef}
-          variant="sections"
           className="sidebar-overview-sections"
           itemSelector={SIDEBAR_WORKING_SET_ROVING_SELECTOR}
           rowSelector={SIDEBAR_WORKING_SET_ROW_SELECTOR}
@@ -1282,39 +1327,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
             }
             const rows = (
               <WorkingSetList key={group.key} className="sidebar-overview-list" keyboardNav={false}>
-                {group.cards.map((card) => {
-                  const rootPresence = getConversationPresence(store, card.root.id)
-                  const visibleDescendants = descendantSlicesByRoot.get(card.root.id)?.visible ?? EMPTY_DESCENDANTS
-                  const usesViewedIds = card.root.unread || visibleDescendants.some((descendant) => descendant.conv.unread)
-                  const branchActive = !rootPresence.active && !rootPresence.splitSecondary && card.descendants.some((descendant) => activeConversationIds.has(descendant.conv.id))
-                  return (
-                    <SidebarWorkingSetTreeItem
-                      key={card.root.id}
-                      card={card}
-                      main={group.kind === 'main'}
-                      visibleDescendants={visibleDescendants}
-                      descendantNavigation={visibleDescendants.length > 0 ? store : undefined}
-                      viewedConversationIds={usesViewedIds ? effectiveViewedIds : EMPTY_VIEWED_IDS}
-                      active={rootPresence.active}
-                      split={rootPresence.splitSecondary}
-                      navClassSuffix={presenceNavClassSuffix(rootPresence)}
-                      branchActive={branchActive}
-                      expanded={expandedCardIds.has(card.root.id)}
-                      ctx={rowCtx}
-                      hideProfileMeta={group.kind === 'profile'}
-                      hideNodeMeta={group.kind === 'node'}
-                      profileAmbiguous={profileAmbiguous}
-                      selected={batch.selectedIds.has(card.root.id)}
-                      renamingId={renamingId}
-                      titleDraft={titleDraft}
-                      renamePending={renamePendingId !== null && (renamePendingId === card.root.id || card.descendants.some((d) => d.conv.id === renamePendingId))}
-                      locatedConversationId={locatedConversationId}
-                    />
-                  )
-                })}
+                {renderCards(group.cards, group.kind)}
               </WorkingSetList>
             )
-            if (group.kind === 'main') return rows
             const collapsed = activeCollapsedKeys.has(group.key)
             const headingId = `${sectionIdPrefix}-${group.key}`
             const groupSelectableIds = batch.batchMode ? group.cards.map((c) => c.root.id).filter((id) => selectableIdSet.has(id)) : []
@@ -1384,7 +1399,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
       {!workingSet.searchActive && workingSet.omittedQuietCount > 0 && (
         <button type="button" className="sidebar-view-all-btn" onClick={showOverview}>
-          <span>{t('shell.sidebar.viewAllConversations', { count: workingSet.totalRootCount })}</span>
+          <span>{t('shell.sidebar.viewAllConversations', { count: fullList.totalRootCount })}</span>
           <HelmxIcon name="arrow-right" size={12} />
         </button>
       )}
@@ -1402,4 +1417,5 @@ export function SidebarConversationList({ store, background, viewedConversationI
       )}
     </div>
   )
+  return <div className="sidebar-group sidebar-overview-group">{topicActions}{list}</div>
 }

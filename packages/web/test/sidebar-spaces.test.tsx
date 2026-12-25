@@ -392,7 +392,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
   assert.ok(document.body.querySelector('.sidebar-batch-bar') === null)
   await setSidebarBatchMode(true)
   const batchBar = document.body.querySelector<HTMLElement>('.sidebar-batch-bar')!
-  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.classList.contains('is-active') === true && document.body.querySelectorAll('.sidebar-batch-checkbox').length === 9 && document.body.querySelectorAll('.nav-item-row-actions').length === 0)
+  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.classList.contains('is-active') === true && document.body.querySelectorAll('.sidebar-batch-checkbox').length === 11 && document.body.querySelectorAll('.nav-item-row-actions').length === 0)
 
   const runningRow = findRow('在跑主线')
   const runningOpen = runningRow.querySelector<HTMLButtonElement>('.sidebar-overview-open')!
@@ -410,14 +410,14 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
   assert.ok(descToggle.getAttribute('aria-expanded') === 'true' && closeCount === 0 && navBubble === 0)
 
   await actClick(buttonByText(batchBar, /^全选$/))
-  assert.ok(batchBar.textContent?.includes('已选择 9 项'))
+  assert.ok(batchBar.textContent?.includes('已选择 11 项'))
   const recentToggle = getByText<HTMLButtonElement>(document.body, '空闲', '.sidebar-overview-section-toggle')
   await actClick(recentToggle)
   assert.ok(batchBar.textContent?.includes('已选择 1 项'))
   await actClick(recentToggle)
   assert.ok(batchBar.textContent?.includes('已选择 1 项'))
   await actClick(buttonByText(batchBar, /^全选$/))
-  assert.ok(batchBar.textContent?.includes('已选择 9 项'))
+  assert.ok(batchBar.textContent?.includes('已选择 11 项'))
   await actClick(buttonByText(batchBar, /^清空$/))
   assert.ok(batchBar.textContent?.includes('已选择 0 项'))
 
