@@ -486,7 +486,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         assert.ok(textarea.value === 'inspect @packages/plugins/src/terminal/actor.ts ' && !hasTestId(document.body, 'terminal-sendbox-mentions') && !sendBtn.disabled && !splitMenuTrigger.disabled)
 
         await actClick(sendBtn); await advance(60)
-        assert.ok(sent.length === 2 && sent[0]!.includes('inspect @packages/plugins/src/terminal/actor.ts ') && sent[1] === '\r' && textarea.value === '')
+        assert.ok(sent.length === 2 && sent[0]!.includes('inspect @packages/plugins/src/terminal/actor.ts ') && sent[1] === '\r')
+        assert.equal(textarea.value, '')
         sent.length = 0
 
         await actType(textarea, 'git status --short'); await openPointerTrigger(splitMenuTrigger)
@@ -903,7 +904,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           await actClick(toggleBtn); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
           await actClick(toggleBtn); const ta3 = byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input'); assert.equal(ta3.value, 'pnpm vitest --watch')
           await actKey(ta3, 'Enter'); await actFlush(60)
-          assert.ok(ta3.value === '' && ![...rawStorage.keys()].some((k) => k.includes('sendbox-draft')))
+          assert.equal(ta3.value, '')
+          assert.ok(![...rawStorage.keys()].some((k) => k.includes('sendbox-draft')))
         })
       } finally { reloaded.uiStore.dispose() }
     } finally { harness.uiStore.dispose() }

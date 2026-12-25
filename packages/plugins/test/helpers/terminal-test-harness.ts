@@ -717,6 +717,11 @@ export function makeKeybindingItem(overrides: Partial<TerminalKeybinding> = {}):
   return { id: 'kb-custom-1', label: 'Custom', icon: 'terminal', steps: [{ kind: 'text', value: 'echo hi' }], showInDesktop: true, ...overrides }
 }
 
+export const offlineWs = {
+  // A ticket conflict stops retries while the UI exercises offline state.
+  requestTicket: async () => { throw Object.assign(new Error('offline-test'), { status: 409 }) },
+} satisfies Partial<TerminalWsClientOptions>
+
 export function makeWsOptions(opts?: { ticket?: string; sockets?: FakeTerminalWs[] } & Partial<TerminalWsClientOptions>): { sockets: FakeTerminalWs[]; wsOptionsOverride: Partial<TerminalWsClientOptions> } {
   const { ticket = 'tkt-test', sockets = [], ...extra } = opts ?? {}
   return {

@@ -7,6 +7,8 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, test } from 'vitest'
+import type { CommandSpec, HelmxPluginContext, PluginDefinition } from '@helmx/protocol'
+import { createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { ensureHappyDom, resetHappyDom, setNativeControlValue } from '@helmx/test-kit/dom'
 import {
   DropdownMenu,
@@ -29,7 +31,7 @@ import {
   type PluginClientHostPort,
 } from '@helmx/plugin-client'
 import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
-import { createFakeXtermAddonConstructors } from './helpers/terminal-test-harness.js'
+import { createFakeXtermAddonConstructors, makeTerminalViewItem } from './helpers/terminal-test-harness.js'
 
 ensureHappyDom()
 const { createTerminalKeyEventHandler } = await import('../src/terminal/client/clipboard-links.ts')
@@ -58,7 +60,7 @@ const { createTerminalPlugin } = await import('../src/terminal.js')
 const { createNotesPlugin } = await import('../src/notes.js')
 
 const mountedRoots: Array<{ root: Root; host: HTMLElement }> = []
-const EMPTY: readonly never[] = []
+const EMPTY: never[] = []
 const EMPTY_PLUGINS = { plugins: [], screens: [] }
 const EMPTY_MODELS = { models: [] }
 const noop = () => {}
@@ -104,7 +106,7 @@ function mountWithHarness(
     getPluginDoc: async (n) => docs.get(`${options.pluginId}/${n}`),
     getPluginSessionDoc: async (n) => sessionDocs.get(`${options.pluginId}/${n}`),
   }
-  const hostPort = {
+  const hostPort: PluginClientHostPort = {
     getAuthenticated: () => true, subscribeAuthenticated: unsub, getTheme: () => 'light' as const,
     getLocale: () => locale, getTranslate: () => translate, subscribePrefs: unsub, getLoadError: () => undefined,
     subscribeLoadError: unsub, getConversations: () => EMPTY, subscribeConversations: unsub,
@@ -113,10 +115,9 @@ function mountWithHarness(
     getConversationPendingAsks: () => EMPTY, subscribeConversationPendingAsks: unsub, loadConversationDetail: () => undefined,
     getPluginsSnapshot: () => EMPTY_PLUGINS, subscribePlugins: unsub, getModels: () => EMPTY_MODELS, subscribeModels: unsub,
     getNodes: () => nodes, subscribeNodes: unsub, getProfiles: () => EMPTY, subscribeProfiles: unsub,
-    getPluginConfig: () => undefined, subscribePluginConfig: unsub, getSharedNowMs: () => 0, subscribeSharedClock: unsub,
     getPluginDocValue: (k: string) => docs.get(k), hasPluginDoc: (k: string) => docs.has(k), subscribePluginDoc: unsub,
     ensurePluginDoc: async (pid: string, n: string) => docs.get(`${pid}/${n}`),
-    getPluginSessionDoc: async (pid: string, _id: number, n: string) => sessionDocs.get(`${pid}/${n}`),
+    getPluginSessionDoc: async (pid, n) => sessionDocs.get(`${pid}/${n}`),
     subscribeSessionDoc: unsub,
     getSessionDocState: (t: { pluginId: string; conversationId: number; docName: string }) => {
       const k = `${t.pluginId}/${t.docName}`
@@ -129,20 +130,20 @@ function mountWithHarness(
     openConversationInSplit: noop, openArtifactPreview: noop, setWorkbenchOpen: noop, setWorkbenchTab: noop, notify: noop,
     listNodeDirs: async () => ({ nodeId: 'local', platform: 'posix', home: '/tmp', path: '/tmp', parent: '/', entries: [], truncated: false }),
     slots: { collectItems: () => EMPTY, renderItem: () => null },
-    markdown: { view: () => null, codeBlock: () => null, render: () => null },
-    artifacts: { getUrl: () => '' },
-  } as unknown as PluginClientHostPort
+    markdown: { view: () => null, codeBlock: () => null },
+    groupComposer: () => null, conversationActivityLine: () => null,
+  }
 
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
   mountedRoots.push({ root, host })
-  const stateStore = new UiStateStore({ local: null, session: null })
+  const stateStore = new UiStateStore({ localStorage: null, sessionStorage: null })
   const wrap = (child: React.ReactNode, active: boolean) => (
     <UiLocaleProvider locale={locale}>
       <UiStateProvider store={stateStore}>
         <UiStateScope scopeKey="test">
-          <UiScope id="test">
+          <UiScope scopeId={options.pluginId}>
             <ScreenHostContext.Provider value={{ hosted: true, active } satisfies ScreenHostState}>
               <ScreenParamsContext.Provider value={{ params: {}, setParams: noop, isSplit: false }}>
                 <PluginClientHostContext.Provider value={hostPort}>
@@ -181,9 +182,9 @@ const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => 
   act(() => { setNativeControlValue(el, value) })
 }
 
-function collectRegisteredCommands(pluginFactory: () => { definePlugin: (ctx: unknown) => void }) {
-  const commands: Array<Record<string, unknown>> = []
-  pluginFactory().definePlugin({
+async function collectRegisteredCommands(pluginFactory: () => PluginDefinition) {
+  const commands: CommandSpec[] = []
+  await pluginFactory().definePlugin(createProxyMock<HelmxPluginContext>({
     dataDir: '/tmp/fake-plugin-data',
     doc: () => ({ get: () => ({}), set: noop, update: noop }),
     sessionDoc: () => ({ get: () => ({}), set: noop, delete: noop }),
@@ -195,10 +196,10 @@ function collectRegisteredCommands(pluginFactory: () => { definePlugin: (ctx: un
     ui: {
       sidebarItem: noop, screen: noop, workbenchPanel: noop, slot: noop, settingsPanel: noop,
       composerCompleter: noop, toolView: noop, timelineRenderer: noop, markdownCodeBlock: noop,
-      command: (spec: Record<string, unknown>) => commands.push(spec),
+      command: (spec: CommandSpec) => commands.push(spec),
     },
     host: { redact: (s: string) => s, scopedFs: () => ({}), nodeIpc: {}, profiles: {}, conversations: {} },
-  })
+  }))
   return commands
 }
 
@@ -242,7 +243,7 @@ describe('builtin:terminal keyboard standard', () => {
   })
 
   test('Terminal commands, sidebar ArrowRight/Left, hidden/IME gating, MacroListView reorder, and PresetManagerDialog', async () => {
-    const commands = collectRegisteredCommands(createTerminalPlugin)
+    const commands = await collectRegisteredCommands(createTerminalPlugin)
     for (const id of ['search-terminal', 'toggle-sendbox', 'open-macros', 'clear-terminal']) {
       const cmd = commands.find((c) => c['id'] === id)
       assert.ok(cmd !== undefined)
@@ -250,10 +251,7 @@ describe('builtin:terminal keyboard standard', () => {
       assert.equal(cmd['target'], `command:${id}`)
     }
 
-    const fakeTerminal = {
-      id: 't1', nodeId: 'local', cwd: '/tmp/a', presetId: 'shell', title: 'Shell One',
-      processState: 'running', agentSignal: { kind: 'idle' }, unreadAttention: false, generation: 1, createdAt: 1, updatedAt: 1,
-    } as never
+    const fakeTerminal = makeTerminalViewItem({ id: 't1', cwd: '/tmp/a', title: 'Shell One', createdAt: 1 })
 
     const { host } = mountWithHarness(
       <TerminalWorkspaceScreen inlineDialog xtermCtors={createFakeXtermAddonConstructors().ctors} />,
@@ -307,7 +305,7 @@ describe('builtin:terminal keyboard standard', () => {
     assert.equal(searchCount, 1)
 
     const drawerMount = mountWithHarness(
-      <TerminalShortcutsDialog open inline initialTab="macros" initialMode="create" onClose={noop} preferencesOverride={{ keybindings: [], mobileToolbarIds: [] }} />,
+      <TerminalShortcutsDialog open inline initialTab="macros" initialMode="create" onClose={noop} preferencesOverride={{ keybindings: [], mobileToolbarIds: [], updatedAt: 1 }} />,
       { pluginId: 'builtin:terminal', screenActive: false },
     )
     assert.equal(dispatchKey(window, { key: 'Enter' }).defaultPrevented, false)
@@ -352,8 +350,8 @@ describe('builtin:terminal keyboard standard', () => {
 })
 
 describe('builtin:notes keyboard standard', () => {
-  test('commands, NotesSidebar roving and navigation, hidden completer/selection, VaultManagerDialog Esc/IME, and NoteStreamView roving', () => {
-    const commands = collectRegisteredCommands(createNotesPlugin)
+  test('commands, NotesSidebar roving and navigation, hidden completer/selection, VaultManagerDialog Esc/IME, and NoteStreamView roving', async () => {
+    const commands = await collectRegisteredCommands(createNotesPlugin)
     assert.equal(commands.find((c) => c['id'] === 'create-note')?.['screenIds'], undefined)
     for (const [id, shortcut] of [['new-note', 'N'], ['edit-note', 'E'], ['ask-ai-note', 'A'], ['note-history', 'H']] as const) {
       const cmd = commands.find((c) => c['id'] === id)!
@@ -366,10 +364,10 @@ describe('builtin:notes keyboard standard', () => {
     const tree = [{ kind: 'dir' as const, name: 'inbox', path: 'inbox', count: 1, children: [{ kind: 'file' as const, name: 'hello.md', path: 'inbox/hello.md', title: 'Hello' }] }]
     const makeSidebar = (expanded: boolean) => (
       <NotesSidebar
-        locale="en" vaults={[{ id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true }]}
+        locale="en" vaults={[{ id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true, online: true }]}
         activeVaultId="default" tree={tree} totalNoteCount={1} folder="" selectedPath="" query=""
         expandedDirs={expanded ? new Set(['inbox']) : new Set()}
-        onSelectVault={noop} onOpenLinkFolder={noop} onOpenManageVaults={noop} onQueryChange={noop}
+        onSelectVault={noop} onRefresh={noop} refreshing={false} onOpenLinkFolder={noop} onOpenManageVaults={noop} onQueryChange={noop}
         onSelectAllNotes={noop} onToggleDir={(p) => toggled.push(p)} onSelectFolder={noop}
         onSelectNote={(p) => primaryOpened.push(p)} onOpenNoteSplit={(p) => splitOpened.push(p)}
         onResetFilters={noop} onRequestRenameFolder={noop} onRequestRenameNote={noop}
@@ -435,12 +433,12 @@ describe('builtin:notes keyboard standard', () => {
       <VaultManagerDialog
         mode="manage" locale="en" inline
         vaults={[
-          { id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true },
-          { id: 'work', label: 'Work', nodeId: 'local', path: '/work', isDefault: false, exists: true },
+          { id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true, online: true },
+          { id: 'work', label: 'Work', nodeId: 'local', path: '/work', isDefault: false, exists: true, online: true },
         ]}
         activeVaultId="default" onClose={() => { vaultClosed += 1 }} onSwitchMode={noop} onSelectVault={noop}
-        onAddVault={async () => ({ id: 'x', label: 'X', nodeId: 'local', path: '/x', isDefault: false, exists: true })}
-        onRenameVault={async (_id, label) => { renameCount += 1; return { id: 'work', label, nodeId: 'local', path: '/work', isDefault: false, exists: true } }}
+        onAddVault={async () => ({ id: 'x', label: 'X', nodeId: 'local', path: '/x', isDefault: false, exists: true, online: true })}
+        onRenameVault={async (_id, label) => { renameCount += 1; return { id: 'work', label, nodeId: 'local', path: '/work', isDefault: false, exists: true, online: true } }}
         onRemoveVault={async () => {}}
       />,
       { pluginId: 'builtin:notes' },
@@ -457,13 +455,13 @@ describe('builtin:notes keyboard standard', () => {
     // NoteStreamView arrow navigation
     const streamMount = mountWithHarness(
       <NoteStreamView
-        locale="en" folder="" totalNoteCount={2} scopedNoteCount={2}
+        locale="en" folder="" totalNoteCount={2}
         notes={[
-          { path: 'a.md', folder: '', title: 'Alpha', excerpt: 'a', tags: [], modifiedAt: 1, size: 10 },
-          { path: 'b.md', folder: '', title: 'Beta', excerpt: 'b', tags: [], modifiedAt: 2, size: 10 },
+          { path: 'a.md', folder: '', title: 'Alpha', excerpt: 'a', modifiedAt: 1, size: 10 },
+          { path: 'b.md', folder: '', title: 'Beta', excerpt: 'b', modifiedAt: 2, size: 10 },
         ]}
-        tags={[]} tagFilter="" query="" globalSearchMatchCount={0}
-        onSelectTag={noop} onSelectFolder={noop} onSelectAllNotes={noop} onOpenNotePinned={noop}
+        query="" globalSearchMatchCount={0}
+        onSelectFolder={noop} onSelectAllNotes={noop} onOpenNotePinned={noop}
         onResetFilters={noop} onRescueSearchInAllNotes={noop} onCreateNote={noop} onOpenAssistant={noop} onRequestRenameNote={noop}
       />,
       { pluginId: 'builtin:notes' },
@@ -491,16 +489,27 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     ]
     const chgMount = mountWithHarness(
       <ChangesInspectorStage
-        mode="workbench" selection={{ kind: 'workspace', nodeId: 'local', cwd: '/repo' }}
+        mode="workbench" selection={{ kind: 'workspace', conversationId: 1 }}
         model={{
-          activeScope: 'working', effectiveWorkspaceScope: 'working', summaryLoading: false, isSummaryInitialLoading: false,
-          currentWorkspace: { isGitRepo: true, currentBranch: 'main', summary: { totalFiles: 2, additions: 7, deletions: 1, untrackedCount: 1 } },
+          worktreeEnabled: false, worktrees: [], scopedWorktrees: [], currentWorktree: undefined,
+          scopedConversationId: 1, fileOpenConversationId: 1, fileOpenRootPath: '/repo', targetKey: 'conv:1',
+          activeScope: 'working', effectiveWorkspaceScope: 'working', effectiveCommit: undefined, effectiveBase: undefined,
+          isTurnScope: false, turnChanges: [], selectedTurnGroup: undefined, turnOptions: [], turnSelectValue: '',
+          isTurnLoading: false, isTurnEmpty: false, selectedFileOutsideCwd: false,
+          summaryScopeKey: 'working', summaryLoading: false, isSummaryInitialLoading: false, summaryError: undefined,
+          currentWorkspace: {
+            isGitRepo: true, nodeId: 'local', cwd: '/repo', repoRoot: '/repo', currentBranch: 'main',
+            scope: 'working', diffBase: 'HEAD', commits: [], commitsTruncated: false, files, filesTruncated: false,
+            summary: { totalFiles: 2, additions: 7, deletions: 1, untrackedCount: 1, dirtyFileCount: 2 },
+          },
           isUnavailableWorktree: false, isNonGitWorkspace: false, hasReadySummary: true, isFilesTruncated: false,
-          activeFiles: files, filteredFiles: files, activeCommits: [], showSearch: false, explicitFile: 'a.ts', selectedFileEntry: files[0],
+          activeFiles: files, filteredFiles: files, activeCommits: [], showSearch: false,
+          explicitFile: files[0], requestedFilePath: 'a.ts', isExplicitFileMissing: false, selectedFileEntry: files[0],
+          activeFileCacheKey: 'a.ts', fileError: undefined, activeFileResult: undefined, activeBaseCommit: undefined, activeSelectedCommit: undefined,
           fileLoading: false, activeDiffBase: 'HEAD', scopeSegmentItems: [{ value: 'working', label: 'Working' }],
           showCommitSelector: false, commitOptions: [], commitSelectValue: '', refresh: noop, reloadSelectedFile: async () => {},
-        } as never}
-        targetSelectLabel="Target" showTargetSelector={false} targetKey="k" targetOptions={[]}
+        }}
+        targetSelectLabel="Target" showTargetSelector={false} targetKey="conv:1" targetOptions={[]}
         onSelectTarget={noop} searchQuery="" onSearchQueryChange={noop} onChangeScope={noop}
         onSelectCommit={noop} onSelectFile={noop} onStepFile={noop} onBackToFiles={() => { backCalls += 1 }}
       />,
@@ -545,10 +554,10 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     let tierSaves = 0
     const tierMount = mountWithHarness(
       <TierDetailDialog
-        open mode="create" inline draft={{ id: 'fast', model: 'openai/gpt-5', thinkingLevel: '', description: '' }}
+        open mode="create" inline draft={{ id: 'fast', model: 'openai/gpt-5', thinkingLevel: '', suggestedThinkingLevel: '', description: '' }}
         existingIds={new Set()} starterPresets={[]} hostModels={{ models: [] }} pickerCopy={{}}
-        dirty saving={false} busy={false} error={null} locale="en" translate={(x) => x.en}
-        onNotice={noop} onChange={noop} onApplyPreset={noop} onSave={() => { tierSaves += 1 }} onRequestDelete={noop} onClose={noop}
+        dirty saving={false} busy={false} error={null} locale="en" translate={(x) => resolveLocalizedText(x, 'en')}
+        onChange={noop} onApplyPreset={noop} onSave={() => { tierSaves += 1 }} onRequestDelete={noop} onClose={noop}
       />,
       { pluginId: 'builtin:tiers' },
     )
@@ -613,10 +622,10 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     const jrCtx = { scope: {}, locale: 'en' as const, runAction: (_a: unknown, s: Record<string, unknown>) => jrActions.push(s), isPending: () => false, isSucceeded: () => false, renderChildren: () => null }
     const jrMount = mountWithHarness(
       <>
-        <TextInputImpl node={{ component: 'TextInput', props: { label: 'Prompt', action: 'go' }, children: [] }} ctx={jrCtx as never} />
+        <TextInputImpl node={{ component: 'TextInput', props: { label: 'Prompt', action: 'go' }, children: [] }} ctx={jrCtx} />
         <SchemaFormImpl
           node={{ component: 'SchemaForm', props: { action: 'submit', schema: { type: 'object', properties: { notes: { type: 'array', items: { type: 'string' }, title: 'Notes' } } } }, children: [] }}
-          ctx={jrCtx as never}
+          ctx={jrCtx}
         />
       </>,
       { pluginId: 'builtin:json-render' },
@@ -644,7 +653,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     planMenu.unmount()
 
     const planMount = mountWithHarness(
-      <PlanWorkbenchPanel conversation={{ id: 42, profileId: 'assistant', ownedBy: 'human' } as never} />,
+      <PlanWorkbenchPanel conversation={makeConversationSummary({ id: 42, profileId: 'assistant', ownedBy: 'human' })} />,
       { pluginId: 'builtin:plan', sessionDocs: { 'builtin:plan/plan': { mode: 'planning', awaitingApproval: false, draft: { version: 1, title: 'My Plan', markdown: '# Step 1', updatedAt: 1 } } } },
     )
     act(() => { [...planMount.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Edit'))!.click() })

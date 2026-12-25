@@ -240,11 +240,11 @@ test('外部联动 filter 与 onFilterChange：state:set 本地写回，非本�
     filter: { field: 'status', value: '{$state.category}', allValue: 'all' },
     onFilterChange: { type: 'state:set', key: 'search', value: '{$filter.search}' },
   }, ctx)
-  assert.ok(dispatched.length === 0, '挂载不派发')
+  assert.equal(dispatched.length, 0, '挂载不派发')
   assert.ok(rowCount(container) === 4, '按 $state.category 过滤')
   const search = container.querySelector('.search-box input') as HTMLInputElement
   setInput(search, 'a')
-  assert.ok(dispatched.length === 1, '用户输入搜索才派发')
+  assert.equal(dispatched.length, 1, '用户输入搜索才派发')
   assert.ok((dispatched[0]!.scope['$filter'] as { search: string }).search === 'a')
   assert.ok((ctx.state as Record<string, unknown>)['search'] === 'a', 'state:set 写回 $state.search')
 
@@ -276,7 +276,7 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
       { label: 'Archive', variant: 'danger', action: { type: 'helmx:action', actionId: 'archive', input: { ids: '{$selection.keys}' } } },
     ],
   }, ctx)
-  assert.ok(dispatched.length === 0)
+  assert.equal(dispatched.length, 0)
   assert.ok(rowCount(container) === 3)
   const headBox = container.querySelector('thead [role="checkbox"]') as HTMLButtonElement
   assert.ok(headBox.getAttribute('aria-checked') === 'false')
@@ -298,7 +298,7 @@ test('多选/批量：全选半选反选、跨页保留、危险批量经 Confir
   // 危险批量动作（variant: danger）经共享 ConfirmDialog 门控：确认前零派发，确认后才发
   const beforeArchive = dispatched.length
   click(findButton(container, 'Archive')!)
-  assert.ok(dispatched.length === beforeArchive, '确认前不派发')
+  assert.equal(dispatched.length, beforeArchive, '确认前不派发')
   const confirmBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!
   assert.ok(confirmBtn !== undefined)
   click(confirmBtn)
@@ -340,12 +340,12 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.ok(dispatched[0]!.key.endsWith('-row-b-0'), 'pendingKey 按行键稳定')
 
   click(findButton(container, 'Purge')!)
-  assert.ok(dispatched.length === 1, '确认前不派发')
+  assert.equal(dispatched.length, 1, '确认前不派发')
   assert.ok(document.body.querySelector('[role="alertdialog"]') !== null, 'ConfirmDialog 已打开')
   const cancelBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Cancel')!
   assert.ok(cancelBtn !== undefined)
   click(cancelBtn)
-  assert.ok(dispatched.length === 1, '取消不派发')
+  assert.equal(dispatched.length, 1, '取消不派发')
   click(findButton(container, 'Purge')!)
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
   assert.ok(resolveSpecAction(dispatched[1]!.raw, dispatched[1]!.scope, 7).kind === 'send')
@@ -391,12 +391,12 @@ test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：
   const dialog = document.body.querySelector('[role="alertdialog"]')
   assert.ok(dialog !== null, '无 danger 变体也弹 ConfirmDialog（此前直接派发）')
   assert.ok(textOf(dialog).includes('Export this row?'), '描述符层 confirm 作为 description')
-  assert.ok(dispatched.length === 0, '确认前零派发')
+  assert.equal(dispatched.length, 0, '确认前零派发')
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Cancel')!)
-  assert.ok(dispatched.length === 0, '取消不派发')
+  assert.equal(dispatched.length, 0, '取消不派发')
   click(findButton(container, 'Export b')!)
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
-  assert.ok(dispatched.length === 1)
+  assert.equal(dispatched.length, 1)
   assert.deepEqual(resolveSpecAction(dispatched[0]!.raw, dispatched[0]!.scope, 7), { kind: 'action', actionId: 'rows.export', input: { id: 'b' } }, '确认后以同一 $row 作用域派发')
   assert.ok(dispatched[0]!.key.endsWith('-row-b-0'), 'pendingKey 不变')
 
@@ -405,7 +405,7 @@ test('描述符层 confirm（rowActions[].confirm / batchActions[].confirm）：
   click(rowBoxes[0]!)
   click(findButton(container, 'Purge')!)
   assert.ok(textOf(document.body.querySelector('[role="alertdialog"]')).includes('Purge selected rows?'))
-  assert.ok(dispatched.length === 1, '批量确认前零派发')
+  assert.equal(dispatched.length, 1, '批量确认前零派发')
   click([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Confirm')!)
   assert.deepEqual(resolveSpecAction(dispatched[1]!.raw, dispatched[1]!.scope, 7), { kind: 'action', actionId: 'rows.purge', input: { ids: ['a'] } })
 
@@ -536,11 +536,11 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null)
   const menuTrigger = container.querySelector('.jr-toolbar-actions button')!
   React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  assert.ok(copied.length === 0, '打开菜单不复制')
+  assert.equal(copied.length, 0, '打开菜单不复制')
   const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
   assert.ok(menuItems.length === 3)
   await React.act(async () => { (menuItems[0] as HTMLElement).click() })
-  assert.ok(copied.length === 1, '点击菜单项才序列化复制')
+  assert.equal(copied.length, 1, '点击菜单项才序列化复制')
   assert.ok(copied[0]!.split('\r\n').length === 5, 'online 4 行 + 表头')
   assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
 
@@ -550,7 +550,8 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null, '单选项渲染直接按钮')
   const exportButton = container.querySelector<HTMLButtonElement>('.jr-toolbar-actions button')!
   await React.act(async () => { exportButton.click(); exportButton.click() })
-  assert.ok(copied.length === 2 && exportButton.disabled)
+  assert.equal(copied.length, 2)
+  assert.ok(exportButton.disabled)
   assert.ok(copied[1]!.startsWith('['))
   await React.act(async () => write.resolve())
   assert.ok(!exportButton.disabled)

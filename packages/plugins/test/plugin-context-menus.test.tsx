@@ -22,11 +22,11 @@ import {
   type ScreenHostState,
 } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
-import { createFakeXtermAddonConstructors, createTerminalHostPort } from './helpers/terminal-test-harness.js'
+import { createFakeXtermAddonConstructors, createTerminalHostPort, makeTerminalViewItem } from './helpers/terminal-test-harness.js'
 
 const { NotesSidebar } = await import('../src/notes/client/NotesSidebar.tsx')
 const { NoteStreamView } = await import('../src/notes/client/NoteStreamView.tsx')
-const { BUILTIN_DEFAULT_PRESETS, TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC, defaultAgentSignal } =
+const { BUILTIN_DEFAULT_PRESETS, TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC } =
   await import('../src/terminal/client/types.ts')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 const { TerminalOverviewStage } = await import('../src/terminal/client/TerminalOverviewStage.tsx')
@@ -86,7 +86,7 @@ async function mountWithProviders(ctx: PluginClientContextType, element: React.R
   const store = new UiStateStore()
   await act(async () => {
     activeRoot!.render(
-      e(UiLocaleProvider, { initialLocale: ctx.locale },
+      e(UiLocaleProvider, { locale: ctx.locale },
         e(UiStateProvider, { store },
           e(UiStateScope, { owner: ctx.pluginId },
             e(PluginClientHostContext.Provider, { value: hostPort },
@@ -146,7 +146,7 @@ describe('built-in plugin context menus', () => {
           activeVaultId: 'default', tree, totalNoteCount: 2, folder: '', selectedPath: '', query: '',
           expandedDirs: new Set(['projects', 'projects/helmx']),
           onSelectVault: noop, onOpenLinkFolder: noop, onOpenManageVaults: noop, onQueryChange: noop, onSelectAllNotes: noop,
-          onToggleDir: noop, onSelectFolder: noop, onSelectNote: noop, onOpenNotePinned: noop, onResetFilters: noop,
+          onToggleDir: noop, onSelectFolder: noop, onSelectNote: noop, onRefresh: noop, refreshing: false, onResetFilters: noop,
           onOpenNoteSplit: (p) => events.push(`split:${p}`), onCreateNoteInFolder: (d) => events.push(`new-note:${d}`),
           onRequestCreateFolder: (d) => events.push(`new-dir:${d}`), onRequestRenameFolder: (d) => events.push(`rename-dir:${d}`),
           onRequestDeleteFolder: (d) => { events.push(`delete-dir:${d}`); setPendingDelete(d) },
@@ -213,7 +213,7 @@ describe('built-in plugin context menus', () => {
 
   test('NoteStreamView: card right-click opens menu, yields to ConfirmDialog, and bypasses active selection', async () => {
     const events: string[] = []
-    const notes: NoteSummary[] = [{ path: 'topics/guide.md', title: 'Architecture Guide', folder: 'topics', excerpt: 'Selectable excerpt text.', preview: 'Selectable excerpt text.', modifiedAt: 1_760_000_000_000 }]
+    const notes: NoteSummary[] = [{ path: 'topics/guide.md', title: 'Architecture Guide', folder: 'topics', excerpt: 'Selectable excerpt text.', preview: 'Selectable excerpt text.', size: 24, modifiedAt: 1_760_000_000_000 }]
     function StreamHarness() {
       const [confirmPath, setConfirmPath] = useState<string | null>(null)
       return e(React.Fragment, null,
@@ -256,9 +256,14 @@ describe('built-in plugin context menus', () => {
   })
 
   test('Terminal sidebar & TerminalOverviewStage: right-click matches button menu, respects guardrails, restores focus & yields to dialogs', async () => {
-    const baseItem = { nodeId: 'local', presetId: 'shell', unreadAttention: false, agentSignal: defaultAgentSignal(), createdAt: 1_760_000_000_000 }
-    const runningItem: TerminalListItem = { ...baseItem, id: 'term-run', title: 'Build Runner', cwd: '/workspace/app', processState: 'running', generation: 1, attachedClients: 1, lastActivityAt: 1_760_000_010_000 }
-    const exitedItem: TerminalListItem = { ...baseItem, id: 'term-exit', title: 'Finished Job', cwd: '/workspace/job', processState: 'exited', exitCode: 1, generation: 2, attachedClients: 0, lastActivityAt: 1_760_000_005_000 }
+    const runningItem = makeTerminalViewItem({
+      id: 'term-run', title: 'Build Runner', cwd: '/workspace/app', processState: 'running',
+      createdAt: 1_760_000_000_000, lastActivityAt: 1_760_000_010_000,
+    })
+    const exitedItem = makeTerminalViewItem({
+      id: 'term-exit', title: 'Finished Job', cwd: '/workspace/job', processState: 'exited', exitCode: 1,
+      generation: 2, attachedClients: 0, createdAt: 1_760_000_000_000, lastActivityAt: 1_760_000_005_000,
+    })
 
     // Part A: TerminalOverviewStage
     const overviewEvents: string[] = []
@@ -369,7 +374,7 @@ describe('built-in plugin context menus', () => {
       'pf-1': { listenerState: 'listening' as const, activeConnections: 1, totalConnections: 3 },
       'pf-2': { listenerState: 'stopped' as const, activeConnections: 0, totalConnections: 0 },
     }
-    const rows = rules.map((r) => synthesizeMappingRow(r, new Map(Object.entries(runtime)), nodes))
+    const rows = rules.map((r) => synthesizeMappingRow(r, runtime, nodes))
 
     // Part A: Isolated PortForwardRuleList
     const listEvents: string[] = []
