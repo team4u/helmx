@@ -9,10 +9,11 @@ export function CreateProject({ close, created }: { close: () => void; created: 
   const [name, setName] = useState('')
   const t = useText()
   const action = usePluginAction<Project>({ onSuccess: created })
-  const submit = () => { if (name.trim()) void action.run('create', { name: name.trim() }) }
+  const trimmed = name.trim()
+  const submit = () => { if (trimmed && !action.pending) void action.run('create', { name: trimmed }) }
   return <ModalDialog open fullscreenOnMobile size="sm" closeWatcher={false} initialFocus="first-field"
     title={t('New project', '新建项目')} onClose={close} closeDisabled={action.pending} onSubmit={submit}
-    footer={<SaveButtons close={close} submit={submit} label={t('Create', '创建')} pending={action.pending} disabled={!name.trim()} />}>
+    footer={<SaveButtons close={close} submit={submit} label={t('Create', '创建')} pending={action.pending} disabled={!trimmed} />}>
     <Field label={t('Name', '名称')} required error={action.error}>
       <Input value={name} maxLength={120} onChange={event => setName(event.target.value)} />
     </Field>
