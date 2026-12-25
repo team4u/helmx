@@ -336,8 +336,35 @@ test('a folder also replaces selected descendants missing from a refreshed index
     await actClick(button('Select Home · Research2'))
     h.state.tree = () => [{ kind: 'dir', name: 'Research', path: 'Research', children: [] }]
     await h.publish('meta')
-    await waitForCondition(h.valid)
+    await waitForCondition(() => !!document.body.textContent?.includes('Remove unavailable'))
+    assert.ok(!h.valid())
     await actClick(button(folder))
     assert.deepEqual(h.selection(), [scope(local, 'Research2'), scope(local, 'Research')])
+    await actClick(buttonByText(document.body, 'Remove unavailable'))
+    assert.deepEqual(h.selection(), [scope(local, 'Research')])
+    assert.ok(h.valid())
+  })
+})
+
+test('a removed folder stays invalid when collapsed or filtered, reappearing at the same location restores it', async () => {
+  const h = setup()
+  h.state.tree = () => folders
+  await h.withMount(<h.ScopeForm />, async ({ container }) => {
+    await actClick(button(folder))
+    await actClick(button('Home'))
+    await actClick(button('Select Work'))
+    h.state.tree = () => []
+    await h.publish('meta')
+    await waitForCondition(() => !!container.textContent?.includes('Remove unavailable'))
+    assert.ok(!h.valid())
+    h.state.hits = () => []
+    await actType(mustQuery<HTMLInputElement>(container, 'input'), 'unrelated')
+    await waitForCondition(() => !!container.textContent?.includes('No notes found'))
+    assert.ok(!h.valid())
+    h.state.tree = () => folders
+    await h.publish('meta')
+    await waitForCondition(h.valid)
+    assert.deepEqual(h.selection(), [scope(local, 'Research'), scope(work)])
+    assert.ok(!h.calls('index').some(a => a.input.vault === 'work'))
   })
 })

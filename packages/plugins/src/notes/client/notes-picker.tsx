@@ -2,9 +2,9 @@ import { useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'r
 import { PluginQueryState, useHostNodes, usePluginQuery, usePluginDoc, usePluginLocale, type HostNodesSlice } from '@helmx/plugin-client'
 import { Button, Callout, Checkbox, EmptyState, HelmxIcon, SearchBox, Stack, TreeSelect, useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { NoteScopeChoice, NoteSelection, NotesPickerProps, NotesIndexResult, NotesVaultInfo, NotesVaultsResult, SearchNotesResult } from '../contracts.js'
-import { NOTES_META_DOC, NOTES_SOURCES_DOC, readVaultSources } from '../navigation.js'
+import { NOTES_META_DOC, NOTES_PLUGIN_ID, NOTES_SOURCES_DOC, readVaultSources } from '../navigation.js'
 import { readMetaRev } from './models.ts'
-import { choiceId, choicePath, choiceVaultId, inVault, noteBranches, scopeChoice, unavailableChoices } from './note-selection.ts'
+import { choiceId, choicePath, choiceVaultId, inVault, missingChoices, noteBranches, scopeChoice, unavailableChoices } from './note-selection.ts'
 import './notes-picker.css'
 
 function useText() {
@@ -37,6 +37,8 @@ function usePickerVaults() {
   return { ...query, rows, initial, revision: request.revision }
 }
 
+type IndexIssues = Map<string, 'pending' | readonly NoteSelection[]>
+
 interface VaultProps {
   vault: NotesVaultInfo
   matches?: ReadonlySet<string>
@@ -50,12 +52,12 @@ interface VaultProps {
   onChange: (value: NoteSelection[]) => void
   revision: number
   ready: boolean
-  setRefreshing: Dispatch<SetStateAction<number>>
+  setIssues: Dispatch<SetStateAction<IndexIssues>>
 }
 
 function Vault({
   vault, matches, filterKey, value, onChange, multiple, disabledReason, disabled, includeScopes, disabledScopes,
-  revision, ready, setRefreshing,
+  revision, ready, setIssues,
 }: VaultProps) {
   const t = useText()
   const [initial] = useState(() => value.find(c => choiceVaultId(c) === vault.id))
@@ -68,19 +70,24 @@ function Vault({
   const expand = () => matches ? setCollapsedSearch(open ? filterKey : '') : setBrowseOpen(!open)
   const issue = !vault.online ? t('Offline', '离线') : !vault.exists ? t('Folder unavailable', '目录不可用') : undefined
   const visible = open && matches?.size !== 0
-  const index = usePluginQuery<NotesIndexResult>('index', { vault: vault.id, live: true }, { revision, enabled: ready && visible && !issue, retainData: true })
+  const selected = useMemo(() => value.filter(c => inVault(c, vault)), [value, vault])
+  const paths = useMemo(() => selected.filter(c => choicePath(c) && ('kind' in c || c.reference.provider === NOTES_PLUGIN_ID)), [selected])
+  const index = usePluginQuery<NotesIndexResult>('index', { vault: vault.id, live: true }, {
+    revision, enabled: ready && (visible || !!paths.length) && !issue, retainData: true,
+  })
   const expanded = open && (!issue || !!index.data)
-  const refreshing = visible && !!index.data && (!ready || (!issue && !index.ready))
+  const missing = useMemo(() => paths.length && index.data ? missingChoices(paths, index.data.tree) : undefined, [paths, index.data])
+  const pending = !issue && !index.ready && (paths.length > 0 || (visible && !!index.data))
+  const problem = pending ? 'pending' : missing?.length ? missing : undefined
   useIsomorphicLayoutEffect(() => {
-    if (!refreshing) return
-    setRefreshing(n => n + 1)
-    return () => setRefreshing(n => n - 1)
-  }, [refreshing, setRefreshing])
+    if (!problem) return
+    setIssues(prev => new Map(prev).set(vault.id, problem))
+    return () => setIssues(prev => { const next = new Map(prev); next.delete(vault.id); return next })
+  }, [problem, vault.id, setIssues])
 
   const invalid = t('Invalid reference path', '路径无法引用')
   const reason = disabledReason || t('Unavailable', '不可选')
   const included = t('Already included', '已包含')
-  const selected = useMemo(() => value.filter(c => inVault(c, vault)), [value, vault])
   const whole = selected.some(c => 'kind' in c && !c.folder)
   const searchSelection = matches ? selected : undefined
   const blocked = useMemo(() => {
@@ -111,7 +118,7 @@ function Vault({
     if (checked) next.push(scopeChoice(vault, vaultLabel, ''))
     onChange(next)
   }
-  return <div hidden={matches?.size === 0} role="group" aria-label={vaultLabel}>
+  return <div hidden={matches?.size === 0 && !index.error} role="group" aria-label={vaultLabel}>
     <div className="notes-picker-vault">
       <Button variant="ghost" size="sm" className="notes-picker-folder" icon={expanded ? 'chevron-down' : 'chevron-right'}
         disabled={!!issue} aria-expanded={expanded} aria-label={vaultLabel} title={`${vault.nodeId} · ${vault.path}`} onClick={expand}>
@@ -123,8 +130,8 @@ function Vault({
         aria-label={t(`Select ${vaultLabel}`, `选择「${vaultLabel}」`)} onChange={toggleVault}
         title={issue || (saved ? reason : t('Include all current and future notes', '包含当前及以后新增的全部笔记'))} />}
     </div>
+    {!issue && (index.error || (expanded && visible)) && <PluginQueryState query={index} />}
     <div hidden={!expanded} className="notes-picker-contents">
-      {expanded && !issue && <PluginQueryState query={index} />}
       {index.data && !branches.length && <EmptyState compact title={t('No notes', '没有笔记')} />}
       <div aria-disabled={!index.ready || undefined}>
         <TreeSelect aria-label={vaultLabel} nodes={branches} value={value} getId={choiceId} multiple={multiple} filterKey={filterKey}
@@ -148,10 +155,13 @@ export function NotesPicker(props: NotesPickerProps) {
     revision: vaults.revision, enabled: vaults.ready && !!text, delay: 200, retainData: true,
   })
   const unavailable = unavailableChoices(value, vaults.ready ? vaults.rows : undefined, vaults.initial)
+  const [issues, setIssues] = useState<IndexIssues>(() => new Map())
+  for (const issue of issues.values()) {
+    if (issue !== 'pending') for (const c of issue) unavailable.add(c)
+  }
   const affected = [...new Set(Array.from(unavailable, choiceVaultId))].join(', ')
-  const [refreshing, setRefreshing] = useState(0)
   const ready = vaults.ready && (!text || search.ready)
-  const valid = ready && !unavailable.size && !refreshing
+  const valid = ready && !unavailable.size && !issues.size
   const report = useRef(onValidityChange)
   useIsomorphicLayoutEffect(() => { report.current = onValidityChange })
   useIsomorphicLayoutEffect(() => { report.current?.(valid) }, [valid])
@@ -175,7 +185,7 @@ export function NotesPicker(props: NotesPickerProps) {
     <div className="notes-picker-tree" role="group" aria-label={t('Notes', '笔记')} aria-busy={!ready && !vaults.error && !search.error}>
       <PluginQueryState query={vaults} />
       {!!text && <PluginQueryState query={search} />}
-      {vaults.rows?.map(vault => <Vault key={vault.id} vault={vault} revision={vaults.revision} setRefreshing={setRefreshing}
+      {vaults.rows?.map(vault => <Vault key={vault.id} vault={vault} revision={vaults.revision} setIssues={setIssues}
         ready={ready} includeScopes={includeScopes} disabledScopes={props.includeScopes ? props.disabledScopes : undefined}
         filterKey={text} value={value} onChange={onChange} disabled={disabled} disabledReason={disabledReason} multiple={multiple}
         matches={text ? matches.get(vault.id) ?? noMatches : undefined} />)}
@@ -183,8 +193,8 @@ export function NotesPicker(props: NotesPickerProps) {
     </div>
     {!!unavailable.size && <Callout tone="warn"><div className="flex-row">
       <span role="alert" className="flex-1">{t(
-        `Unavailable selections (${unavailable.size}). Vaults changed or unreachable (${affected}).`,
-        `笔记库（${affected}）已变更或无法访问，${unavailable.size} 个已选项不可用。`,
+        `Unavailable selections (${unavailable.size}). Check the source or path in ${affected}.`,
+        `有 ${unavailable.size} 项不可用，请检查笔记库（${affected}）及所选路径。`,
       )}</span>
       <Button size="xs" onClick={() => onChange(value.filter(c => !unavailable.has(c)))}>{t('Remove unavailable', '移除不可用项')}</Button>
     </div></Callout>}

@@ -3,6 +3,7 @@
  * All JSON Schema `description` fields remain plain English (no Chinese).
  */
 import { READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type ContextReference, type Infer } from '@helmx/protocol/browser'
+import type { NotesScope } from './scope-contract.js'
 
 export { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID, NOTES_META_DOC, NOTES_SOURCES_DOC, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE } from './navigation.js'
 export const NOTES_PICKER_SLOT = 'builtin:notes/picker' as const
@@ -12,15 +13,7 @@ export interface NoteChoice {
   /** Picker-only coordinates. A vault ID can be reused for another directory. */
   vaultPath?: string
 }
-export interface NoteScopeChoice {
-  kind: 'noteScope'
-  vault: string
-  /** Vault-relative POSIX path, or an empty string for the whole vault. */
-  folder: string
-  nodeId: string
-  vaultPath: string
-  label: string
-}
+export interface NoteScopeChoice extends NotesScope { kind: 'noteScope'; label: string }
 export type NoteSelection = NoteChoice | NoteScopeChoice
 export type NotesPickerProps = {
   /** False while refreshing, when a selection is unavailable, or when the picker unmounts. */

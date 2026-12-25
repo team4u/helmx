@@ -1,6 +1,6 @@
 import type { TreeSelectNode } from '@helmx/ui'
 import type { NoteScopeChoice, NoteSelection, NotesVaultInfo, NoteTreeNode } from '../contracts.js'
-import { buildNoteTarget, formatNoteReferenceId, NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID } from '../navigation.js'
+import { buildNoteTarget, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_PLUGIN_ID } from '../navigation.js'
 
 export function choiceVaultId(choice: NoteSelection) {
   if ('kind' in choice) return choice.vault
@@ -12,7 +12,9 @@ export function choiceVaultId(choice: NoteSelection) {
 export function choicePath(choice: NoteSelection) {
   if ('kind' in choice) return choice.folder
   const { id } = choice.reference
-  return id.slice(id.indexOf(':') + 1)
+  const path = id.slice(id.indexOf(':') + 1)
+  const hash = path.lastIndexOf('#')
+  return hash >= 0 && NOTE_LINE_FRAGMENT_RE.test(path.slice(hash + 1)) ? path.slice(0, hash) : path
 }
 
 export function choiceId(choice: NoteSelection) {
@@ -36,6 +38,19 @@ export function unavailableChoices(value: readonly NoteSelection[], vaults?: Not
       || vault.path !== (choice.vaultPath ?? original?.path)) unavailable.add(choice)
   }
   return unavailable
+}
+
+// Filtered branches omit non-matching siblings, so validate against the complete index.
+export function missingChoices(selected: readonly NoteSelection[], tree: NoteTreeNode[]) {
+  const visible = new Map<string, NoteTreeNode['kind']>()
+  const visit = (nodes: NoteTreeNode[]) => {
+    for (const node of nodes) {
+      visible.set(node.path, node.kind)
+      if (node.children) visit(node.children)
+    }
+  }
+  visit(tree)
+  return selected.filter(c => visible.get(choicePath(c)) !== ('kind' in c ? 'dir' : 'file'))
 }
 
 function compact(text: string, limit: number) {
