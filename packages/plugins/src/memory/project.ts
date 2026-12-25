@@ -1,0 +1,119 @@
+import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { HelmxError, type HelmxPluginContext, type PluginKvHandle } from '@helmx/protocol'
+import { PROJECT_CONTEXT_CAPABILITY_ID, PROJECTS_PLUGIN_ID, type ProjectContextCapability } from '../contracts.js'
+import type { DreamProfileRunRecord } from './dream.js'
+
+// Profile IDs cannot contain ':'. Never use the composite key as a path component.
+const PREFIX = 'project:'
+export const PROJECT_ID_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+const validId = new RegExp(PROJECT_ID_PATTERN)
+export function projectKey(id: string): string {
+  if (!validId.test(id)) throw new HelmxError('validation_error', 'Expected a project UUID', 400)
+  return PREFIX + id
+}
+export const projectIdOf = (key: string): string | undefined => key.startsWith(PREFIX) ? key.slice(PREFIX.length) : undefined
+export const memoryTarget = (key: string) => {
+  const projectId = projectIdOf(key)
+  return projectId ? { projectId } : { profileId: key }
+}
+
+export async function assertNotSymlink(path: string): Promise<void> {
+  try {
+    if ((await lstat(path)).isSymbolicLink()) {
+      throw new HelmxError('memory_path_escape', `refusing symbolic link in memory storage: ${path}`, 403, { path })
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
+
+interface ProjectState {
+  initialized?: boolean
+  enabled?: boolean
+  paused?: boolean
+  lastRun?: DreamProfileRunRecord
+  lastChange?: { before: string; after: string; at: number }
+}
+
+export class ProjectMemory {
+  private rows?: PluginKvHandle<ProjectState>
+  constructor(private readonly ctx: HelmxPluginContext) {}
+
+  private get root() { return join(this.ctx.dataDir, 'projects') }
+
+  private get state() { return this.rows ??= this.ctx.kv<ProjectState>('projects') }
+  get provider() { return this.ctx.consume<ProjectContextCapability>(PROJECT_CONTEXT_CAPABILITY_ID)[0]?.impl }
+
+  // A host without Projects is profile-only. A disabled provider cannot establish non-membership.
+  resolve(conversationId: number): string | undefined | null {
+    const provider = this.provider
+    if (provider) return provider.resolve(conversationId)?.id
+    return this.ctx.host.listPlugins().some((p) => p.id === PROJECTS_PLUGIN_ID) ? null : undefined
+  }
+
+  require(id?: string | null): string {
+    const provider = this.provider
+    if (!provider) throw new HelmxError('project_context_unavailable', 'Project context is unavailable', 409)
+    if (!id || !provider.get(id)) throw new HelmxError('project_not_found', 'Project does not exist or this conversation has no project', 404, { projectId: id })
+    return projectKey(id)
+  }
+
+  read(id: string): ProjectState { return this.state.get(id) ?? {} }
+  update(id: string, patch: ProjectState): void {
+    this.require(id)
+    this.state.set(id, { ...this.read(id), ...patch })
+  }
+
+  async directory(id: string): Promise<string> {
+    projectKey(id)
+    const dir = join(this.root, id)
+    await assertNotSymlink(this.root)
+    await assertNotSymlink(dir)
+    return dir
+  }
+
+  async write<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const dir = await this.directory(id)
+    return this.ctx.host.withFileLock(join(dir, 'MEMORY.md'), async () => {
+      this.require(id)
+      await mkdir(dir, { recursive: true })
+      return fn()
+    })
+  }
+
+  async listStored(): Promise<string[]> {
+    await assertNotSymlink(this.root)
+    const entries = await readdir(this.root, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return []
+      throw err
+    })
+    return entries.filter((e) => e.isDirectory() && validId.test(e.name)).map((e) => e.name)
+  }
+
+  async removeIfDeleted(id: string, onRemoved: (key: string) => void): Promise<void> {
+    const dir = await this.directory(id)
+    await this.ctx.host.withFileLock(join(dir, 'MEMORY.md'), async () => {
+      const provider = this.provider
+      if (!provider || provider.get(id)) return
+      await rm(dir, { recursive: true, force: true })
+      this.state.delete(id)
+      onRemoved(projectKey(id))
+    })
+  }
+
+  async reconcile(onRemoved: (key: string) => void): Promise<void> {
+    if (!this.provider) return
+    const ids = new Set(await this.listStored())
+    let cursor: string | undefined
+    do {
+      const page = this.state.list({ cursor })
+      for (const row of page.items) ids.add(row.key)
+      cursor = page.nextCursor
+    } while (cursor)
+    const provider = this.provider
+    if (!provider) return
+    const existing = new Set(provider.list().map((p) => p.id))
+    for (const id of ids) if (!existing.has(id)) await this.removeIfDeleted(id, onRemoved)
+  }
+}
