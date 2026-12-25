@@ -34,3 +34,13 @@ test('interactive progress rejects contradictory data and tolerates floating-poi
   assert.ok(!inspect(0.1, -0.1).ok)
   assert.match(inspect(0.8, 0.1).issues[0]!.message, /sum/)
 })
+
+test('multi-row chart checks each label against its own track and accepts one-decimal rounding', () => {
+  const labels = [41.7, 4.0, 68.1, 6.1]
+  const chart = (widths: number[]) => parseFragment(`<svg viewBox="0 0 480 168" font-size="22">
+${labels.map((percent, i) => `<g><rect x="60" y="${13 + i * 40}" width="340" height="14"/><rect x="60" y="${13 + i * 40}" width="${widths[i]}" height="14"/><text x="411" y="${25 + i * 40}">${percent.toFixed(1)}%</text></g>`).join('\n')}
+</svg>`, { sourceCodeLocationInfo: true })
+  const warnings = inspectDrawing(chart([150.2, 14.3, 245.1, 22.1]), 'svg').warnings
+  assert.deepEqual(warnings.map(({ code, line }) => [code, line]), [2, 3, 4, 5].map(line => ['bar_ratio', line]))
+  assert.deepEqual(inspectDrawing(chart(labels.map(percent => Math.round(percent * 34) / 10)), 'svg').warnings, [])
+})
