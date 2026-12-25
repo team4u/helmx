@@ -4,6 +4,7 @@ import { test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary, HelmxPluginContext } from '@helmx/protocol'
 import { COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type CollaborationScope, type ScopeProvider, type Tracking } from '../src/collaboration/contracts.js'
+import { createLedger } from '../src/collaboration/dispatch-ledger.js'
 import { registerCoordination, type DispatchIdentity, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { resolvePeer } from '../src/collaboration/dispatch-target.js'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
@@ -78,9 +79,9 @@ test('真实内核在范围插件复启后唤醒发件箱，换主后只投递�
   }, {
     id: COLLABORATION_PLUGIN_ID, definePlugin(ctx) {
       registerCoordination(ctx, {
-        get: id => tracking.get(id),
+        get: id => tracking.get(id), refresh() {},
         async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-      }, () => {})
+      }, createLedger(ctx), () => {})
     },
   }], { t })
   const source = await conversations.createConversation({})

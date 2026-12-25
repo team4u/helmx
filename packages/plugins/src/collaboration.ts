@@ -9,6 +9,7 @@ import {
 } from './collaboration/contracts.js'
 import { DISCUSSION_ACTION, DISCUSSION_TOOL, registerDiscussion } from './collaboration/discussion.js'
 import { registerCoordination } from './collaboration/dispatch.js'
+import { createLedger } from './collaboration/dispatch-ledger.js'
 import { registerTracking, TRACKING_DOC } from './collaboration/tracking.js'
 
 export { COLLABORATION_PLUGIN_ID }
@@ -68,8 +69,9 @@ export function createCollaborationPlugin(): PluginDefinition {
       })
       const revision = ctx.doc('revision', { revision: 0 }, { public: true, durable: false })
       const changed = () => revision.update(doc => ({ revision: doc.revision + 1 }))
-      const followUps = registerTracking(ctx, changed)
-      const work = registerCoordination(ctx, followUps, changed)
+      const ledger = createLedger(ctx)
+      const followUps = registerTracking(ctx, changed, ledger.blockedScopes)
+      const work = registerCoordination(ctx, followUps, ledger, changed)
       ctx.provide<Collaboration>(COLLABORATION_CAPABILITY_ID, { ...work, tracking: id => followUps.get(id) })
       registerConversationQueries(ctx)
       registerDiscussion(ctx)

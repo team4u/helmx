@@ -217,7 +217,7 @@ const OverviewCardView = memo(function OverviewCardView({
       attentionClassName="overview-card-attention"
       attentionId={needsAttention ? attentionId : undefined}
       attentionProps={needsAttention && errorText ? { title: errorText } : undefined}
-      attention={needsAttention ? <>{card.hasWaiting && t('shell.overview.waitingForYou')}{card.hasError && card.hasWaiting && ' · '}{card.hasError && t('shell.overview.hasError')}{errorText && ` · ${errorText}`}</> : undefined}
+      attention={needsAttention ? <>{!card.hasWaiting && !card.hasError && t('status.needsAttention')}{card.hasWaiting && t('shell.overview.waitingForYou')}{card.hasError && card.hasWaiting && ' · '}{card.hasError && t('shell.overview.hasError')}{errorText && ` · ${errorText}`}</> : undefined}
       subtitleClassName="overview-card-sub"
       subtitle={
         hasSubtitle ? (
@@ -472,8 +472,9 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, project: undefined, source: undefined, q: undefined, scope: fixedScope })
   }, [applyFilterParam, clearSearchTimer, fixedScope])
 
-  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot }),
-    [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot])
+  const { tracking, attention } = useConversationTracking(directories, scope)
+  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention }),
+    [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot, attention])
   const pendingAsksByConv = useMemo(() => {
     const map = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
@@ -503,7 +504,6 @@ function OverviewContent({ isSplit, title, fixedScope, params: overviewParams, f
 
   const showSectionHeaders = groupBy !== scope?.directory.key && overviewShouldShowSectionHeaders({ bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, groupBy })
   const groupingDay = useGroupingDay(groupBy === 'date')
-  const tracking = useConversationTracking()
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, { persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups', scopeKey: fixedScope, tier: 'local' })
   const sections = useMemo(() => {
     const list: OverviewSection[] = []

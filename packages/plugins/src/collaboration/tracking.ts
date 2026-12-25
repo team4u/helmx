@@ -1,6 +1,6 @@
-import { s, type ConversationTrackingDoc, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { s, type ConversationTrackingDoc, type DraftScope, type HelmxPluginContext, type Infer } from '@helmx/protocol'
 import { asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
-import { cid, trackingSchema, type FollowUps, type Tracking } from './contracts.js'
+import { cid, sameScope, trackingSchema, type FollowUps, type Tracking } from './contracts.js'
 import { topLevel } from './member.js'
 
 export const TRACKING_DOC = 'tracking-index'
@@ -12,17 +12,24 @@ const list = s.object({
 })
 const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, idempotent: true } as const
 
-export function registerTracking(ctx: HelmxPluginContext, changed: () => void): FollowUps {
+export function registerTracking(ctx: HelmxPluginContext, changed: () => void, blockedScopes: (id: number) => (DraftScope | null)[]): FollowUps {
   const doc = ctx.sessionDoc<Tracking | null>('tracking', null, { public: true, durable: true })
   const get = (id: number) => ignoreConversationNotFound(() => doc.get(id)) ?? undefined
   const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {} }, { public: true, durable: false })
-  let byConversation: ConversationTrackingDoc['byConversation'] = {}
+  let index: ConversationTrackingDoc = { byConversation: {} }
   let unsubscribe: () => void
+  function update(id: number, tracking: Tracking | null) {
+    const scopes = tracking === 'open' ? blockedScopes(id) : []
+    const previous = index.attentionScopes?.[id] ?? []
+    if ((index.byConversation[id] ?? null) === tracking && scopes.length === previous.length && scopes.every((s, i) => sameScope(s, previous[i]))) return false
+    if (tracking === null) delete index.byConversation[id]
+    else index.byConversation[id] = tracking
+    if (scopes.length) (index.attentionScopes ??= {})[id] = scopes
+    else delete index.attentionScopes?.[id]
+    return true
+  }
   function publish(id: number, tracking: Tracking | null) {
-    if ((byConversation[id] ?? null) === tracking) return
-    if (tracking === null) delete byConversation[id]
-    else byConversation[id] = tracking
-    projection.set({ byConversation })
+    if (update(id, tracking)) projection.set(index)
   }
   ctx.service({
     id: TRACKING_DOC,
@@ -34,12 +41,12 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void): 
     },
     reconcile() {
       // Session docs also cascade while the plugin is disabled. Rebuild once per activation.
-      byConversation = {}
+      index = { byConversation: {} }
       for (const id of doc.listConversationIds()) {
         const value = get(id)
-        if (value) byConversation[id] = value
+        if (value) update(id, value)
       }
-      projection.set({ byConversation })
+      projection.set(index)
     },
     stop() { unsubscribe() },
   })
@@ -82,5 +89,5 @@ export function registerTracking(ctx: HelmxPluginContext, changed: () => void): 
       return { total: items.length, items: items.slice(offset, offset + limit) }
     },
   })
-  return { get, set }
+  return { get, set, refresh: (id: number) => publish(id, index.byConversation[id] ?? null) }
 }

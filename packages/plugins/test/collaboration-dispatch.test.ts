@@ -9,6 +9,7 @@ import { createSerialQueue } from '../src/shared-helpers.js'
 import {
   COLLABORATION_PLUGIN_ID, COLLABORATION_SCOPE_CAPABILITY_ID, type Coordination, type CollaborationScope, type ScopeProvider, type Tracking,
 } from '../src/collaboration/contracts.js'
+import { createLedger } from '../src/collaboration/dispatch-ledger.js'
 import { registerCoordination, type DispatchIdentity, type DispatchList, type ReportOutput } from '../src/collaboration/dispatch.js'
 import { assertRejectsCode, deferred, makeConversationSummary, MemoryKvStore, openPluginHostHarness } from './helpers/plugin-test-env.js'
 
@@ -61,6 +62,7 @@ function fixture(t: TestContext) {
   }
   async function boot(withScope = true) {
     let coordination!: Coordination
+    let ledger!: ReturnType<typeof createLedger>
     const h = await openPluginHostHarness(t, {
       kv, seedConversations: [...conversations.values()], seedProfiles: [{ id: 'assistant' }, { id: 'reviewer' }], onlineNodes: new Set(['remote']),
       backend: {
@@ -77,6 +79,7 @@ function fixture(t: TestContext) {
         id: scope.pluginId, version: '1.0.0', definePlugin(ctx) { ctx.provide(COLLABORATION_SCOPE_CAPABILITY_ID, store) },
       } satisfies PluginDefinition] : []), {
         id: COLLABORATION_PLUGIN_ID, version: '1.0.0', definePlugin(ctx) {
+          ledger = createLedger(ctx)
           coordination = registerCoordination({ ...ctx, host: {
             ...ctx.host,
             async invokeAction(plugin, action, input, context) {
@@ -100,9 +103,9 @@ function fixture(t: TestContext) {
               await options.after(delivery)
             },
           } }, {
-            get: id => tracking.get(id),
+            get: id => tracking.get(id), refresh() {},
             async set(id, value) { if (value) tracking.set(id, value); else tracking.delete(id) },
-          }, () => {})
+          }, ledger, () => {})
         },
       }],
     })
@@ -111,7 +114,7 @@ function fixture(t: TestContext) {
     await h.host.reconcile()
     const invoke = (action: string, input: unknown, conversationId?: number) => h.host.invokeAction(COLLABORATION_PLUGIN_ID, action, input, { conversationId })
     return {
-      ...h, coordination,
+      ...h, coordination, blockedScopes: ledger.blockedScopes,
       dispatch: (input: object = request, id = 1) => invoke('dispatch', input, id) as Promise<DispatchIdentity>,
       report: (dispatchId: string, summary: string, extra: object = {}, id = 2) => invoke('report', { dispatchId, kind: 'result', summary, ...extra }, id) as Promise<ReportOutput>,
       list: (extra: object = {}) => invoke('dispatches', extra) as Promise<DispatchList>,
@@ -251,6 +254,7 @@ test('direct requests return to their source, never to a replacement main. Ordin
   assert.equal(f.sent[1]?.id, 3)
   assert.equal(h.coordination.latest(2, scope)?.kind, 'blocked')
   await h.upsert(2, { pendingAskCount: 0 })
+  assert.deepEqual(h.blockedScopes(2), [])
   await h.report(dispatchId, 'fixed')
   assert.equal(f.sent.length, 3)
   assert.equal(f.sent.at(-1)?.id, 3)
@@ -452,9 +456,11 @@ test('一条委托完成不隐藏其他阻塞，用户可以关闭未完成请�
   await h.report(first.dispatchId, 'Need help', { kind: 'blocked' })
   await h.report(second.dispatchId, 'Done')
   assert.equal(h.coordination.latest(2, scope)?.summary, 'Need help')
+  assert.deepEqual(h.blockedScopes(2), [scope])
   await h.host.invokeAction(COLLABORATION_PLUGIN_ID, 'close_dispatch', { dispatchId: first.dispatchId })
   assert.equal(h.coordination.pending(2), false)
   assert.equal(f.tracking.get(2), 'open')
+  assert.deepEqual(h.blockedScopes(2), [])
   await assertRejectsCode(() => h.dispatch(), 'dispatch_closed')
 })
 

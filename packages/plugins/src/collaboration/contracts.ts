@@ -3,6 +3,7 @@ import { HelmxError, s, type DraftScope, type HelmxPluginContext } from '@helmx/
 export const COLLABORATION_PLUGIN_ID = 'builtin:collaboration'
 export const COLLABORATION_CAPABILITY_ID = 'helmx.conversation-collaboration'
 export const COLLABORATION_SCOPE_CAPABILITY_ID = 'helmx.collaboration-scope'
+export const sameScope = (a?: DraftScope | null, b?: DraftScope | null) => a?.pluginId === b?.pluginId && a?.id === b?.id
 export const scopeSchema = s.object({ pluginId: s.string({ minLength: 1, maxLength: 128 }), id: s.string({ minLength: 1, maxLength: 128 }) })
 export const cid = s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 export const trackingSchema = s.enum(['open', 'resolved'])
@@ -11,6 +12,7 @@ export type ConversationReport = { kind: 'result' | 'blocked'; summary: string; 
 export interface FollowUps {
   get(id: number): Tracking | undefined
   set(id: number, tracking: Tracking | null): Promise<void>
+  refresh(id: number): void
 }
 export interface Coordination {
   pending(id: number): boolean

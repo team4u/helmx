@@ -8,7 +8,7 @@ async function setup(t: Parameters<typeof openPluginHostHarness>[0]) {
   let follow!: FollowUps
   let revision = 0
   const { host } = await openPluginHostHarness(t, {
-    plugins: [{ id: pluginId, definePlugin(ctx) { follow = registerTracking(ctx, () => { revision++ }) } }],
+    plugins: [{ id: pluginId, definePlugin(ctx) { follow = registerTracking(ctx, () => { revision++ }, () => []) } }],
     seedConversations: [makeConversationSummary({ id: 1, status: 'working' }), makeConversationSummary({ id: 2, ownedBy: 'helmx' }),
       makeConversationSummary({ id: 3, parentConversationId: 1 })],
   })
