@@ -7,9 +7,10 @@ import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ComposerStatusSlotProps, PluginClientContext as PluginClientContextType } from '@helmx/protocol'
-import type { PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
+import type { PluginClientHostPort } from '@helmx/plugin-client'
 import { TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, type TokenSpeedStatus } from '../../plugins/src/token-speed/contracts.js'
-import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeSpyHost } from './helpers/fixtures.js'
 
@@ -29,31 +30,10 @@ const LIVE: TokenSpeedStatus = {
 const SETTLED: TokenSpeedStatus = { ...LIVE, phase: 'settled', tps: 125, outputTokens: 1_200, decodeMs: 9_600, updatedAt: 12_000 }
 
 function createSessionDocHarness(initialValue?: TokenSpeedStatus | null) {
-  const base = createBuiltinHostHarness({ pluginId: TOKEN_SPEED_PLUGIN_ID })
-  const states = new Map<string, PluginSessionDocState>()
-  const listeners = new Map<string, Set<() => void>>()
-  const EMPTY: PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
-  const keyStr = (k: PluginSessionDocKey) => `${k.pluginId}/${k.docName}/${k.conversationId}`
-  if (initialValue !== undefined) states.set(`${TOKEN_SPEED_PLUGIN_ID}/${TOKEN_SPEED_DOC}/${CONV}`, { value: initialValue, hasValue: true, deleted: false, connected: true })
-  const hostPort = {
-    ...base.port,
-    subscribeSessionDoc: (key: PluginSessionDocKey, listener: () => void) => {
-      const k = keyStr(key)
-      const set = listeners.get(k) ?? new Set<() => void>()
-      listeners.set(k, set)
-      set.add(listener)
-      return () => { set.delete(listener) }
-    },
-    getSessionDocState: (key: PluginSessionDocKey) => states.get(keyStr(key)) ?? EMPTY,
-    retrySessionDoc: () => {},
-  } as unknown as PluginClientHostPort
-  return {
-    hostPort,
-    setDoc(value: TokenSpeedStatus | null) {
-      states.set(`${TOKEN_SPEED_PLUGIN_ID}/${TOKEN_SPEED_DOC}/${CONV}`, { value, hasValue: true, deleted: false, connected: true })
-      for (const l of [...(listeners.get(`${TOKEN_SPEED_PLUGIN_ID}/${TOKEN_SPEED_DOC}/${CONV}`) ?? [])]) l()
-    },
-  }
+  const { hostPort, setDocValue } = createSessionDocHost(TOKEN_SPEED_PLUGIN_ID, TOKEN_SPEED_DOC)
+  const setDoc = (value: TokenSpeedStatus | null) => setDocValue(CONV, value)
+  if (initialValue !== undefined) setDoc(initialValue)
+  return { hostPort, setDoc }
 }
 
 const withBadge = async (

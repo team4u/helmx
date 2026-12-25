@@ -12,7 +12,6 @@ import * as React from 'react'
 import { act } from 'react'
 import { COMPOSER_TOOLBAR_SLOT, type CommandSpec, type ComposerToolbarSlotProps, type PluginClientContext as PluginClientContextType, type PluginUiContribution } from '@helmx/protocol'
 import { CoreRpcError } from '@helmx/protocol/browser'
-import type { PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import { KeepAliveBoundary } from '@helmx/ui'
 import {
   PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_COMMAND_ID, PLAN_HANDOFF_COMMAND_ID, PLAN_PLUGIN_ID,
@@ -22,9 +21,10 @@ import { PLAN_COPY, planHandoffSourceLabel } from '../../plugins/src/plan/client
 import {
   errorMessage, parseHandoffDraft, utf8ByteLength, validateHandoffDraftInput,
 } from '../../plugins/src/plan/client/models.ts'
-import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { deferred, makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { withStoreRoot } from './helpers/host-store.js'
@@ -54,31 +54,11 @@ const HANDOFF_CMD: QualifiedCommand = {
 const makeConv = (id: number, overrides?: Parameters<typeof makeConversation>[1]) =>
   makeConversation(id, { title: `Conversation #${id}`, profileId: 'assistant', cwd: '/repo', model: 'openai/gpt-5', ...overrides })
 
-const planDocEntry = (convId: number, value: unknown): Record<string, PluginSessionDocState> => ({
-  [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/${convId}`]: { hasValue: true, deleted: false, connected: true, value },
-})
-
-function createSessionDocHarness(initial: Record<string, PluginSessionDocState>) {
-  const base = createBuiltinHostHarness({ pluginId: PLAN_PLUGIN_ID })
-  const states = new Map<string, PluginSessionDocState>(Object.entries(initial))
-  const listeners = new Map<string, Set<() => void>>()
-  const keyStr = (k: PluginSessionDocKey) => `${k.pluginId}/${k.docName}/${k.conversationId}`
-  const EMPTY: PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
-  return {
-    hostPort: {
-      ...base.port,
-      getAuthenticated: () => false,
-      subscribeSessionDoc: (key: PluginSessionDocKey, listener: () => void) => {
-        const k = keyStr(key)
-        const set = listeners.get(k) ?? new Set<() => void>()
-        set.add(listener)
-        listeners.set(k, set)
-        return () => void set.delete(listener)
-      },
-      getSessionDocState: (key: PluginSessionDocKey) => states.get(keyStr(key)) ?? EMPTY,
-      retrySessionDoc: () => {},
-    } as unknown as PluginClientHostPort,
-  }
+function toolbarHost(...ids: number[]) {
+  const { hostPort, setDocValue } = createSessionDocHost(PLAN_PLUGIN_ID, PLAN_SESSION_DOC)
+  hostPort.getAuthenticated = () => false
+  for (const id of ids) setDocValue(id, { mode: 'normal', awaitingApproval: false })
+  return hostPort
 }
 
 const GOAL_DRAFT = {
@@ -120,13 +100,31 @@ async function withPlanToolbar<T>(
   convId = 10,
   opts: { strictMode?: boolean } = {},
 ) {
-  const harness = createSessionDocHarness({ ...planDocEntry(convId, { mode: 'normal', awaitingApproval: false }), ...planDocEntry(11, { mode: 'normal', awaitingApproval: false }) })
+  const hostPort = toolbarHost(convId, 11)
   const conv = (id: number) => e(C.PlanToolbarButton, { conversation: makeConv(id) })
   const wrapInner = (el: React.ReactElement) =>
-    e(PluginClientHostContext.Provider, { value: harness.hostPort }, e(PluginClientContext.Provider, { value: ctx }, e(ComposerCommandContext.Provider, { value: registry }, el)))
+    e(PluginClientHostContext.Provider, { value: hostPort }, e(PluginClientContext.Provider, { value: ctx }, e(ComposerCommandContext.Provider, { value: registry }, el)))
   // 真实入口 main.tsx 包在 StrictMode 里：开发态会 setup → cleanup → setup，生命周期守卫必须能从模拟卸载中恢复
   const wrap = (el: React.ReactElement) => (opts.strictMode ? e(React.StrictMode, null, wrapInner(el)) : wrapInner(el))
   return withMountedRoot(wrap(conv(convId)), ({ host, rerender }) => fn({ host, rerender: (next) => rerender(wrap(next)), conv }))
+}
+
+async function withKeptToolbar(
+  ctx: PluginClientContextType,
+  registry: ReturnType<typeof createComposerCommandRegistry>,
+  run: (setActive: (active: boolean) => Promise<void>) => Promise<void>,
+) {
+  const hostPort = toolbarHost(10)
+  const tree = (active: boolean) => (
+    <PluginClientHostContext.Provider value={hostPort}>
+      <PluginClientContext.Provider value={ctx}>
+        <ComposerCommandContext.Provider value={registry}>
+          <KeepAliveBoundary active={active}><C.PlanToolbarButton conversation={makeConv(10)} /></KeepAliveBoundary>
+        </ComposerCommandContext.Provider>
+      </PluginClientContext.Provider>
+    </PluginClientHostContext.Provider>
+  )
+  await withMountedRoot(tree(true), ({ rerender }) => run(active => rerender(tree(active))))
 }
 
 /** Drives the host-side slash chain exactly as Composer.executePluginCommand does (minus the textarea). */
@@ -488,23 +486,16 @@ describe('plan-handoff-client', () => {
     const hiddenReq = deferred<unknown>()
     const hiddenSpy = makeCtx(async (actionId) => (actionId === PLAN_ACTION_HANDOFF_DRAFT ? hiddenReq.promise : HANDOFF_RESULT))
     const registry = createComposerCommandRegistry()
-    const harness = createSessionDocHarness(planDocEntry(10, { mode: 'normal', awaitingApproval: false }))
-    let active = true
-    const tree = () => e(KeepAliveBoundary, { active, children: e(C.PlanToolbarButton, { conversation: makeConv(10) }) })
-    const wrap = (el: React.ReactElement) =>
-      e(PluginClientHostContext.Provider, { value: harness.hostPort }, e(PluginClientContext.Provider, { value: hiddenSpy }, e(ComposerCommandContext.Provider, { value: registry }, el)))
-    await withMountedRoot(wrap(tree()), async ({ rerender }) => {
+    await withKeptToolbar(hiddenSpy, registry, async (setActive) => {
       await runSlash(registry, '/handoff @reviewer')
       await waitForCondition(() => hiddenSpy.actionCalls.length === 1)
-      active = false
-      await rerender(wrap(tree()))
+      await setActive(false)
       // KeepAlive 隐藏不是卸载：用户已显式发起的无目标交接照常提交，只是不抢跳转
       await act(async () => hiddenReq.resolve({ ...GOAL_DRAFT, kind: 'plan', goal: '', sources: [] }))
       await waitForCondition(() => hiddenSpy.actionCalls.length === 2)
       assert.deepEqual(hiddenSpy.actionCalls[1]?.input, PINNED_INPUT)
       assert.deepEqual(hiddenSpy.openScreenCalls, [])
-      active = true
-      await rerender(wrap(tree()))
+      await setActive(true)
       await waitForCondition(() => dialogEl() === null)
       assert.deepEqual(hiddenSpy.openScreenCalls, [])
     })
@@ -513,14 +504,10 @@ describe('plan-handoff-client', () => {
     const sweptReq = deferred<unknown>()
     const sweptSpy = makeCtx(async (actionId) => (actionId === PLAN_ACTION_HANDOFF_DRAFT ? sweptReq.promise : HANDOFF_RESULT))
     const sweptReg = createComposerCommandRegistry()
-    const sweptHarness = createSessionDocHarness(planDocEntry(10, { mode: 'normal', awaitingApproval: false }))
-    let sweptActive = true
-    const sweptTree = () => e(PluginClientHostContext.Provider, { value: sweptHarness.hostPort }, e(PluginClientContext.Provider, { value: sweptSpy }, e(ComposerCommandContext.Provider, { value: sweptReg }, e(KeepAliveBoundary, { active: sweptActive, children: e(C.PlanToolbarButton, { conversation: makeConv(10) }) }))))
-    await withMountedRoot(sweptTree(), async ({ rerender }) => {
+    await withKeptToolbar(sweptSpy, sweptReg, async (setActive) => {
       await runSlash(sweptReg, '/handoff @reviewer')
       await waitForCondition(() => sweptSpy.actionCalls.length === 1)
-      sweptActive = false
-      await rerender(sweptTree())
+      await setActive(false)
     })
     await act(async () => sweptReq.resolve({ ...GOAL_DRAFT, kind: 'context', goal: '', draft: '<upstream_context>recent</upstream_context>', sources: [] }))
     assert.deepEqual(sweptSpy.actionCalls.map((c) => c.actionId), [PLAN_ACTION_HANDOFF_DRAFT])
@@ -583,42 +570,43 @@ describe('plan-handoff-client', () => {
     const submitReq = deferred<unknown>()
     const spy = makeCtx(async (actionId) => (actionId === PLAN_ACTION_HANDOFF_DRAFT ? GOAL_DRAFT : submitReq.promise))
     const registry = createComposerCommandRegistry()
-    const harness = createSessionDocHarness(planDocEntry(10, { mode: 'normal', awaitingApproval: false }))
-    let active = true
-    const tree = () => e(KeepAliveBoundary, { active, children: e(C.PlanToolbarButton, { conversation: makeConv(10) }) })
-    const wrap = (el: React.ReactElement) =>
-      e(PluginClientHostContext.Provider, { value: harness.hostPort }, e(PluginClientContext.Provider, { value: spy }, e(ComposerCommandContext.Provider, { value: registry }, el)))
-    await withMountedRoot(wrap(tree()), async ({ rerender }) => {
+    await withKeptToolbar(spy, registry, async (setActive) => {
       await runSlash(registry, '/handoff @reviewer fix login')
       const dialog = mustQuery(document.body, '.plan-handoff-dialog')
       await waitForCondition(() => dialog.querySelector('.plan-handoff-body') !== null)
       await actClick(buttonByText(dialog, /Confirm handoff/))
       await waitForCondition(() => spy.actionCalls.length === 2)
 
-      active = false
-      await rerender(wrap(tree()))
+      await setActive(false)
       const backdrop = document.body.querySelector('.helmx-modal-backdrop')
       assert.equal(backdrop === null || (backdrop as HTMLElement).style.display === 'none', true, 'hidden conversation hides the portalled dialog')
       await act(async () => submitReq.resolve(HANDOFF_RESULT))
       assert.deepEqual(spy.openScreenCalls, [], 'no navigation while the owning conversation is hidden')
       // 隐藏期间 Radix Presence 不卸载浮层；唤醒后按已关闭状态收尾，不会复活弹窗。
-      active = true
-      await rerender(wrap(tree()))
+      await setActive(true)
       await waitForCondition(() => dialogEl() === null)
       assert.deepEqual(spy.openScreenCalls, [])
     })
   })
 
-  test('real Composer end-to-end: typing /handoff @profile <goal> + Enter opens the dialog; confirm navigates through the host', async () => {
+  async function withComposer(
+    mode: 'client' | 'missing' | 'optional',
+    run: (page: {
+      host: HTMLElement; store: ReturnType<typeof makeTestStore>; ta: HTMLTextAreaElement
+      calls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }>
+      opened: unknown[]; enter: (text: string) => Promise<void>
+    }) => Promise<void>,
+  ) {
     const { Composer } = await import('../src/conversation/Composer.js')
     const conv = makeConv(10, { status: 'idle' })
-    const ui: PluginUiContribution[] = [
-      { pluginId: PLAN_PLUGIN_ID, surface: 'commandPalette', spec: HANDOFF_CMD.spec },
-      { pluginId: PLAN_PLUGIN_ID, surface: 'plugin.slot', spec: { id: 'plan-toolbar', target: COMPOSER_TOOLBAR_SLOT, client: { module: 'index.tsx', export: 'PlanToolbarButton' } } },
-    ]
+    const spec = mode === 'optional' ? { ...HANDOFF_CMD.spec, requiresClient: undefined } : HANDOFF_CMD.spec
+    const ui: PluginUiContribution[] = [{ pluginId: PLAN_PLUGIN_ID, surface: 'commandPalette', spec }]
+    if (mode === 'client') {
+      seedPluginClientModule(PLAN_PLUGIN_ID, 'index.tsx', rawModule)
+      ui.push({ pluginId: PLAN_PLUGIN_ID, surface: 'plugin.slot', spec: { id: 'plan-toolbar', target: COMPOSER_TOOLBAR_SLOT, client: { module: 'index.tsx', export: 'PlanToolbarButton' } } })
+    }
     const calls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
     const opened: unknown[] = []
-    seedPluginClientModule(PLAN_PLUGIN_ID, 'index.tsx', rawModule)
     const store = makeTestStore({
       conversations: [conv], uiContributions: ui, primaryTarget: { kind: 'conversation', conversationId: 10 },
       actionOverrides: {
@@ -636,16 +624,23 @@ describe('plan-handoff-client', () => {
       if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
       return jsonOk({ submissionId: 1 }, 202)
     }, () => withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
-      await waitForComposerEditor(host)
-      const ta = findVisibleComposerEditor(host)!
+      const ta = await waitForComposerEditor(host)
+      const enter = async (text: string) => {
+        await act(async () => setComposerText(ta, text))
+        await actKey(ta, 'Enter')
+      }
+      await run({ store, host, ta, calls, opened, enter })
+    }))
+  }
+
+  test('real Composer end-to-end: typing /handoff @profile <goal> + Enter opens the dialog; confirm navigates through the host', async () => {
+    await withComposer('client', async ({ host, ta, calls, opened, enter }) => {
       // 无参：宿主在输入框预填 `/handoff `，不发请求
-      await act(async () => setComposerText(ta, '/handoff'))
-      await actKey(ta, 'Enter')
+      await enter('/handoff')
       await waitForCondition(() => readComposerText(ta) === '/handoff ')
       assert.deepEqual([calls.length, opened.length], [0, 0])
       // 仅角色无目标：服务端判定为计划/上下文直通，钉住解析目标提交并跳转
-      await act(async () => setComposerText(ta, '/handoff @reviewer'))
-      await actKey(ta, 'Enter')
+      await enter('/handoff @reviewer')
       await waitForCondition(() => opened.length === 1)
       assert.deepEqual(calls.map((c) => [c.actionId, c.input, c.conversationId]), [
         [PLAN_ACTION_HANDOFF_DRAFT, { conversationId: 10, args: '@reviewer' }, 10],
@@ -656,8 +651,7 @@ describe('plan-handoff-client', () => {
       calls.length = 0
       opened.length = 0
       // 角色 + 目标：先生成草稿并弹确认窗
-      await act(async () => setComposerText(ta, '/handoff @reviewer fix the login bug'))
-      await actKey(ta, 'Enter')
+      await enter('/handoff @reviewer fix the login bug')
       await waitForCondition(() => document.body.querySelector('.plan-handoff-dialog .plan-handoff-body') !== null)
       assert.deepEqual(calls, [{ pluginId: PLAN_PLUGIN_ID, actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { conversationId: 10, args: '@reviewer fix the login bug' }, conversationId: 10 }])
       assert.equal(readComposerText(ta), '', 'the slash command is consumed from the draft, not sent as a message')
@@ -670,34 +664,14 @@ describe('plan-handoff-client', () => {
       assert.deepEqual(calls[1], { pluginId: PLAN_PLUGIN_ID, actionId: PLAN_ACTION_HANDOFF, input: { ...PINNED_INPUT, draft: GOAL_DRAFT.draft, title: GOAL_DRAFT.title }, conversationId: 10 })
       await waitForCondition(() => dialogEl() === null)
       assert.equal(host.querySelector('.composer-command-banner') === null, true, 'the local handler resolves once the dialog is open, so no running-command banner lingers')
-    }))
+    })
   })
 
   test('real Composer negative path: without the plugin client the `/handoff` command fails explicitly and never reaches the bound write action', async () => {
-    const { Composer } = await import('../src/conversation/Composer.js')
-    const conv = makeConv(10, { status: 'idle' })
-    // 只有命令声明、没有任何插件槽位：客户端未加载 / 加载失败 / hasClientAssets=false 时本地处理器不存在
-    const ui: PluginUiContribution[] = [{ pluginId: PLAN_PLUGIN_ID, surface: 'commandPalette', spec: HANDOFF_CMD.spec }]
-    const calls: unknown[] = []
-    const opened: unknown[] = []
-    const store = makeTestStore({
-      conversations: [conv], uiContributions: ui, primaryTarget: { kind: 'conversation', conversationId: 10 },
-      actionOverrides: {
-        invokePluginAction: async (...args) => { calls.push(args); return HANDOFF_RESULT },
-        openTarget: (target) => { opened.push(target) },
-      },
-    })
-    await withFetchStub(async (input) => {
-      const path = String(input)
-      if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
-      if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
-      return jsonOk({ submissionId: 1 }, 202)
-    }, () => withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
-      await waitForComposerEditor(host)
-      const ta = findVisibleComposerEditor(host)!
+    // 只有命令声明、没有插件槽位，客户端未加载时本地处理器不存在。
+    await withComposer('missing', async ({ host, ta, calls, opened, enter, store }) => {
       // 显式目标 + 角色：绕过确认直接创建是最危险的路径，必须显式失败且草稿原样保留
-      await act(async () => setComposerText(ta, '/handoff @reviewer fix the login bug'))
-      await actKey(ta, 'Enter')
+      await enter('/handoff @reviewer fix the login bug')
       await waitForCondition(() => store.getNotices().some((n) => n.level === 'error'))
       assert.deepEqual([calls.length, opened.length], [0, 0], 'neither handoff_draft nor handoff runs without the client')
       assert.equal(readComposerText(ta), '/handoff @reviewer fix the login bug')
@@ -713,39 +687,19 @@ describe('plan-handoff-client', () => {
       assert.equal(store.getNotices().some((n) => n.level !== 'error'), false)
 
       // 无参仍由宿主预填，不发请求
-      await act(async () => setComposerText(ta, '/handoff'))
-      await actKey(ta, 'Enter')
+      await enter('/handoff')
       await waitForCondition(() => readComposerText(ta) === '/handoff ')
       assert.equal(calls.length, 0)
-    }))
-
-    // 纵深防御：即使命令未声明 requiresClient，服务端也只把它绑到只读的 handoff_draft——回退最多准备草稿，绝不创建会话
-    const fallbackCalls: Array<{ actionId: string; input: unknown }> = []
-    const fallbackOpened: unknown[] = []
-    const fallbackStore = makeTestStore({
-      conversations: [conv], primaryTarget: { kind: 'conversation', conversationId: 10 },
-      uiContributions: [{ pluginId: PLAN_PLUGIN_ID, surface: 'commandPalette', spec: { ...HANDOFF_CMD.spec, requiresClient: undefined } }],
-      actionOverrides: {
-        invokePluginAction: async (_pluginId, actionId, input) => { fallbackCalls.push({ actionId, input }); return GOAL_DRAFT },
-        openTarget: (target) => { fallbackOpened.push(target) },
-      },
     })
-    await withFetchStub(async (input) => {
-      const path = String(input)
-      if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
-      if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
-      return jsonOk({ submissionId: 1 }, 202)
-    }, () => withStoreRoot(fallbackStore, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
-      await waitForComposerEditor(host)
-      const ta = findVisibleComposerEditor(host)!
-      await act(async () => setComposerText(ta, '/handoff @reviewer fix the login bug'))
-      await actKey(ta, 'Enter')
-      await waitForCondition(() => fallbackCalls.length === 1)
-      assert.deepEqual(fallbackCalls, [{ actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { args: '@reviewer fix the login bug' } }])
-      // 仅那一次只读 draft 调用，没有任何写动作、跳转或弹窗
-      assert.deepEqual([fallbackCalls.length, fallbackOpened.length, dialogEl() !== null], [1, 0, false])
-      assert.ok(fallbackStore.getNotices().some((n) => n.level === 'success' && n.title.startsWith('Executed /handoff')))
-    }))
+
+    // 未声明 requiresClient 时也只允许准备只读草稿。
+    await withComposer('optional', async ({ calls, opened, enter, store }) => {
+      await enter('/handoff @reviewer fix the login bug')
+      await waitForCondition(() => calls.length === 1)
+      assert.deepEqual(calls.map(({ actionId, input }) => ({ actionId, input })), [{ actionId: PLAN_ACTION_HANDOFF_DRAFT, input: { args: '@reviewer fix the login bug' } }])
+      assert.deepEqual([calls.length, opened.length, dialogEl() !== null], [1, 0, false])
+      assert.ok(store.getNotices().some((n) => n.level === 'success' && n.title.startsWith('Executed /handoff')))
+    })
   })
 
   test('zh-CN copy renders fully on a mobile viewport; ineligible conversations register no handler', async () => {

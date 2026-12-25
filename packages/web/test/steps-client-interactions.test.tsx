@@ -10,7 +10,8 @@ import type { ComposerScopeProps, ConversationSummary, PluginClientContext as Pl
 import { STEPS_COPY, stepSnapshotStatusLabel, stepsDetailStatsLabel, stepsToolRowSummary } from '../../plugins/src/steps/client/copy.ts'
 import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionView, parseStepsToolPresentationMeta, resolveStepSnapshotTone, resolveStepsProgressBadgeTone } from '../../plugins/src/steps/client/models.ts'
 import { STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE, type StepsSessionView } from '../../plugins/src/steps/client/types.ts'
-import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -43,32 +44,7 @@ const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
 const makeStepsView = (steps: StepsSessionView['steps'], version = 1, extra: Partial<StepsSessionView> = {}): StepsSessionView =>
   ({ steps, version, updatedAt: version * 1000, dismissed: false, allTerminal: false, ...extra })
 
-function createStepsHarness() {
-  const base = createBuiltinHostHarness({ pluginId: STEPS_PLUGIN_ID })
-  const states = new Map<string, { value?: unknown; hasValue: boolean; deleted: boolean; connected: boolean }>()
-  const listeners = new Map<string, Set<() => void>>()
-  const EMPTY = { hasValue: false, deleted: false, connected: false }
-  const keyStr = (k: { pluginId: string; docName: string; conversationId: number }) => `${k.pluginId}/${k.docName}/${k.conversationId}`
-  const hostPort = {
-    ...base.port,
-    subscribeSessionDoc: (key: { pluginId: string; docName: string; conversationId: number }, fn: () => void) => {
-      const k = keyStr(key)
-      const set = listeners.get(k) ?? new Set<() => void>()
-      listeners.set(k, set)
-      set.add(fn)
-      return () => { set.delete(fn) }
-    },
-    getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) => states.get(keyStr(key)) ?? EMPTY,
-  }
-  return {
-    hostPort,
-    setDocValue: (conversationId: number, value: unknown) => {
-      const k = `${STEPS_PLUGIN_ID}/${STEPS_SESSION_DOC}/${conversationId}`
-      states.set(k, { value, hasValue: true, deleted: false, connected: true })
-      for (const l of [...(listeners.get(k) ?? [])]) l()
-    },
-  }
-}
+const createStepsHarness = () => createSessionDocHost(STEPS_PLUGIN_ID, STEPS_SESSION_DOC)
 
 async function withStepsHost<T>(
   ctx: PluginClientContextType,

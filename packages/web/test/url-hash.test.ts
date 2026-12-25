@@ -21,36 +21,82 @@ const primary = (primaryTarget: ResolvedTarget, patch: Partial<WorkspaceLocation
 })
 const roundtrip = (state: WorkspaceLocationState): WorkspaceLocationState => parseLocationHash(formatLocationHash(state))
 
+const settingsRoutes: Array<[string, ResolvedTarget]> = [
+  ['#/settings/models', { kind: 'models' }],
+  ['#/settings/models/anthropic', { kind: 'models', providerId: 'anthropic' }],
+  ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }],
+  ['#/settings/models/deepseek', { kind: 'models', providerId: 'deepseek' }],
+  ['#/settings/models/deepseek/defaults', { kind: 'models', providerId: 'deepseek', tab: 'defaults' }],
+  ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }],
+  ['#/settings/models/openai', { kind: 'models', providerId: 'openai' }],
+  ['#/settings/nodes', { kind: 'nodes' }],
+  ['#/settings/nodes/gpu-box', { kind: 'nodes', nodeId: 'gpu-box' }],
+  ['#/settings/nodes/gpu-server', { kind: 'nodes', nodeId: 'gpu-server' }],
+  ['#/settings/nodes/gpu-server-1', { kind: 'nodes', nodeId: 'gpu-server-1' }],
+  ['#/settings/nodes/local', { kind: 'nodes', nodeId: 'local' }],
+  ['#/settings/plugins', { kind: 'plugins' }],
+  ['#/settings/plugins/builtin:herdr', { kind: 'plugins', pluginId: 'builtin:herdr' }],
+  ['#/settings/plugins/builtin:workflow', { kind: 'plugins', pluginId: 'builtin:workflow' }],
+  ['#/settings/plugins/core', { kind: 'plugins', tab: 'core' }],
+  ['#/settings/plugins/core/core:conversations', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations' }],
+  ['#/settings/plugins/core/core:conversations/search', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' }],
+  ['#/settings/plugins/core/core:host', { kind: 'plugins', tab: 'core', coreOwner: 'core:host' }],
+  ['#/settings/plugins/custom-tool', { kind: 'plugins', pluginId: 'custom-tool' }],
+  ['#/settings/profiles', { kind: 'profiles' }],
+  ['#/settings/profiles/assistant', { kind: 'profiles', profileId: 'assistant' }],
+  ['#/settings/profiles/superagent', { kind: 'profiles', profileId: 'superagent' }],
+  ['#/settings/profiles/team%2Falpha', { kind: 'profiles', profileId: 'team/alpha' }],
+  ['#/settings/profiles/templates', { kind: 'profiles', tab: 'templates' }],
+  ['#/settings/profiles/templates/code-review', { kind: 'profiles', tab: 'templates', templateId: 'code-review' }],
+  ['#/settings/profiles/templates/new', { kind: 'profiles', tab: 'templates', templateId: 'new' }],
+  ['#/settings/profiles/watchdog', { kind: 'profiles', profileId: 'watchdog' }],
+  ['#/settings/profiles/worker:analysis', { kind: 'profiles', profileId: 'worker:analysis' }],
+  ['#/settings/skills', { kind: 'skills' }],
+  ['#/settings/skills/deploy-runbook?node=code2', { kind: 'skills', skillId: 'deploy-runbook', nodeId: 'code2' }],
+  ['#/settings/skills/git-commit', { kind: 'skills', skillId: 'git-commit' }],
+  ['#/settings/skills/helmx-cli', { kind: 'skills', skillId: 'helmx-cli' }],
+  ['#/settings/skills?node=remote-1', { kind: 'skills', nodeId: 'remote-1' }],
+]
+
+test.each(settingsRoutes)('设置中心深链 %s 的目标、规范编码与往返一致', (hash, target) => {
+  const parsed = parseLocationHash(hash)
+  assert.deepEqual(parsed, primary(target))
+  assert.equal(formatLocationHash(primary(target)), hash)
+  assert.ok(isSameLocationState(roundtrip(parsed), parsed), `round-trip drift: ${hash} -> ${formatLocationHash(parsed)}`)
+})
+
+test('设置中心与右侧会话、产物弹窗独立编码', () => {
+  for (const [hash, target, id] of [
+    ['#/settings/profiles/superagent', { kind: 'profiles', profileId: 'superagent' }, 5],
+    ['#/settings/plugins/builtin:herdr', { kind: 'plugins', pluginId: 'builtin:herdr' }, 11],
+  ] as const) {
+    const composed = formatLocationHash(primary(target, {
+      rightFrame: { kind: 'conversation', conversationId: id },
+      activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
+    }))
+    assert.ok(composed.startsWith(`${hash}?`))
+    const query = new URLSearchParams(composed.slice(hash.length + 1))
+    assert.deepEqual([query.getAll('right'), query.get('modal'), query.get('id')], [[`c/${id}`], 'artifact', 'a1'])
+  }
+})
+
 test('parseLocationHash: 主屏、右舞台、设置中心路径与非法/旧格式防御', () => {
   assert.deepEqual(parseLocationHash('#/c/42'), conv(42))
   for (const raw of ['', '#', '#/']) assert.deepEqual(parseLocationHash(raw), primary({ kind: 'profiles' }))
 
   // 主屏解析表
   const primaryCases: Array<[string, ResolvedTarget]> = [
+    ['#/settings/skills/', { kind: 'skills' }],
+    ['#/settings/profiles/worker%3Aanalysis', { kind: 'profiles', profileId: 'worker:analysis' }],
+    ['#/settings/plugins/', { kind: 'plugins' }],
+    ['#/settings/plugins/builtin%3Aworkflow', { kind: 'plugins', pluginId: 'builtin:workflow' }],
+    ['#/settings/plugins/core/core%3Aplugins/list', { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins', coreAction: 'list' }],
     ['#/views/builtin:herdr/overview', { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' }],
     ['#/views/builtin%3Aherdr/overview', { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' }],
     ['#/views/a%2Fb/c', { kind: 'screen', pluginId: 'a/b', screenId: 'c' }],
-    ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }],
-    ['#/settings/models/anthropic', { kind: 'models', providerId: 'anthropic' }],
-    ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }],
-    ['#/settings/profiles', { kind: 'profiles' }],
-    ['#/settings/profiles/watchdog', { kind: 'profiles', profileId: 'watchdog' }],
-    ['#/settings/profiles/team%2Falpha', { kind: 'profiles', profileId: 'team/alpha' }],
-    ['#/settings/profiles/templates', { kind: 'profiles', tab: 'templates' }],
-    ['#/settings/profiles/templates/code-review', { kind: 'profiles', tab: 'templates', templateId: 'code-review' }],
-    ['#/settings/profiles/templates/new', { kind: 'profiles', tab: 'templates', templateId: 'new' }],
-    ['#/settings/skills', { kind: 'skills' }],
-    ['#/settings/skills/git-commit', { kind: 'skills', skillId: 'git-commit' }],
-    ['#/settings/skills?node=remote-1', { kind: 'skills', nodeId: 'remote-1' }],
-    ['#/settings/skills/deploy-runbook?node=code2', { kind: 'skills', skillId: 'deploy-runbook', nodeId: 'code2' }],
     ['#/settings/skills?node=code2&cwd=%2Fignored', { kind: 'skills', nodeId: 'code2' }],
-    ['#/settings/nodes/gpu-server', { kind: 'nodes', nodeId: 'gpu-server' }],
-    ['#/settings/plugins/builtin:herdr', { kind: 'plugins', pluginId: 'builtin:herdr' }],
     ['#/settings/plugins/builtin%3Aherdr', { kind: 'plugins', pluginId: 'builtin:herdr' }],
     ['#/settings/plugins?p=builtin:workflow', { kind: 'plugins' }],
-    ['#/settings/plugins/core', { kind: 'plugins', tab: 'core' }],
-    ['#/settings/plugins/core/core:conversations', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations' }],
-    ['#/settings/plugins/core/core:conversations/search', { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' }],
     ['#/a/assistant', { kind: 'agent', profileId: 'assistant' }],
     ['#/a/builtin:herdr', { kind: 'agent', profileId: 'builtin:herdr' }],
     ['#/a/builtin%3Aherdr', { kind: 'agent', profileId: 'builtin:herdr' }],
@@ -71,7 +117,7 @@ test('parseLocationHash: 主屏、右舞台、设置中心路径与非法/旧格
     '#/settings/profiles/a/b', '#/settings/profiles/team/alpha', '#/settings/profiles/%E0%A4%A',
     '#/settings/profiles/templates/a/b', '#/settings/skills/a/b', '#/settings/skills/%E0%A4%A',
     '#/settings/models/defaults/x', '#/settings/models/anthropic/providers',
-    '#/settings/plugins/core/a/b/c', '#/settings/plugins/builtin:workflow/extra',
+    '#/settings/plugins/core/a/b/c', '#/settings/plugins/core/core:host/a/b', '#/settings/plugins/builtin:workflow/extra',
     '#/profiles', '#/profiles?id=watchdog', '#/models', '#/models?tab=defaults', '#/models?id=anthropic',
     '#/skills?id=git-commit', '#/nodes', '#/plugins?p=builtin:herdr', '#/providers',
     '#/s/builtin:herdr/overview', '#/s/p/main', '#/a/', '#/a', '#/a/foo/bar', '#/a/%E0%A4%A',
@@ -82,6 +128,8 @@ test('parseLocationHash: 主屏、右舞台、设置中心路径与非法/旧格
   // 右舞台 rightFrame 解析表（含多令牌取最后合法项）
   const rightCases: Array<[string, WorkspaceLocationState['rightFrame']]> = [
     ['#/c/1', null],
+    ['#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost', { kind: 'plugins', tab: 'core', coreOwner: 'core:host' }],
+    ['#/c/1?right=settings%2Fplugins%2Fcore%2F', null],
     ['#/c/1?right=c/42', { kind: 'conversation', conversationId: 42 }],
     ['#/c/1?right=views/builtin:herdr/overview', { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' }],
     ['#/c/1?right=views%2Fbuiltin%3Aherdr%2Foverview', { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' }],
@@ -122,18 +170,13 @@ test('parseLocationHash: 主屏、右舞台、设置中心路径与非法/旧格
 })
 
 test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解码与规范序列化', () => {
+  for (const [kind, idKey] of [
+    ['profiles', 'profileId'], ['skills', 'skillId'], ['nodes', 'nodeId'], ['models', 'providerId'], ['plugins', 'pluginId'],
+  ] as const) assert.equal(formatLocationHash(primary({ kind, [idKey]: '' })), `#/settings/${kind}`)
   assert.equal(formatLocationHash(conv(1)), '#/c/1')
   assert.equal(formatLocationHash(conv(1, { activeModal: { kind: 'command-palette' } })), '#/c/1')
   assert.equal(formatLocationHash(conv(1, { activeModal: { kind: 'shortcuts' } })), '#/c/1')
-  assert.equal(formatLocationHash(primary({ kind: 'models', tab: 'defaults' })), '#/settings/models/defaults')
   assert.equal(formatLocationHash(primary({ kind: 'models', tab: 'providers' })), '#/settings/models')
-  assert.equal(formatLocationHash(primary({ kind: 'models', providerId: 'anthropic' })), '#/settings/models/anthropic')
-  assert.equal(formatLocationHash(primary({ kind: 'models', providerId: 'anthropic', tab: 'defaults' })), '#/settings/models/anthropic/defaults')
-  assert.equal(formatLocationHash(primary({ kind: 'skills' })), '#/settings/skills')
-  assert.equal(formatLocationHash(primary({ kind: 'plugins', pluginId: 'builtin:herdr' })), '#/settings/plugins/builtin:herdr')
-  assert.equal(formatLocationHash(primary({ kind: 'profiles', profileId: 'watchdog' })), '#/settings/profiles/watchdog')
-  assert.equal(formatLocationHash(primary({ kind: 'profiles', tab: 'templates' })), '#/settings/profiles/templates')
-  assert.equal(formatLocationHash(primary({ kind: 'profiles', tab: 'templates', templateId: 'code-review' })), '#/settings/profiles/templates/code-review')
   assert.equal(formatLocationHash(primary({ kind: 'plugins', tab: 'plugins' })), '#/settings/plugins')
   assert.equal(formatLocationHash(primary({ kind: 'plugins', pluginId: 'core' })), '#/settings/plugins')
   assert.equal(formatLocationHash(primary({ kind: 'agent', profileId: 'assistant', nodeId: 'r', cwd: '/w' })), '#/a/assistant?node=r&cwd=%2Fw')
@@ -154,8 +197,10 @@ test('formatLocationHash & roundtrip: 全形态双向往返无损、分段编解
     conv(1, { rightFrame: { kind: 'conversation', conversationId: 42 } }),
     conv(1, { rightFrame: { kind: 'workbench', conversationId: 42, tab: 'plugin:builtin:changes/changes' } }),
     conv(1, { rightFrame: { kind: 'plugins', pluginId: 'builtin:herdr' } }),
-    primary({ kind: 'profiles', profileId: 'watchdog' }),
-    primary({ kind: 'models', providerId: 'anthropic', tab: 'defaults' }),
+    primary({ kind: 'profiles', profileId: 'coder' }, { rightFrame: { kind: 'nodes', nodeId: 'local' } }),
+    primary({ kind: 'profiles', profileId: 'coder' }, { rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
+    primary({ kind: 'plugins', pluginId: 'builtin:workflow' }, { rightFrame: { kind: 'conversation', conversationId: 5 } }),
+    primary({ kind: 'plugins', pluginId: 'builtin:workflow' }, { rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
     primary({ kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' }, { rightFrame: { kind: 'skills', skillId: 'helmx-cli' } }),
     conv(1, { rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
     conv(1, { rightFrame: { kind: 'workbench', conversationId: 11, tab: 'plugin:builtin:swarm/groups' } }),

@@ -1,16 +1,16 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
-import { actClick, ensureHappyDom, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
+import { afterEach, test } from 'vitest'
+import { actClick, ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
 import { stubStoreActions } from './helpers/fixtures.js'
 
 ensureHappyDom()
+afterEach(resetHappyDom)
 
 const React = (await import('react')).default
 const { renderToString } = await import('react-dom/server')
-const { parseLocationHash, formatLocationHash } = await import('../src/lib/url-hash-model.js')
 const { makeTestStore } = await import('./helpers/store.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { ProfileCenter } = await import('../src/profiles/ProfileCenter.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
 const { NodeCenter } = await import('../src/nodes/NodeCenter.js')
@@ -31,11 +31,11 @@ function spyOpenTarget(store: import('../src/lib/helmx-store.js').HelmxExternalS
 
 test('Sidebar & OmniboxModal: settings-space entries highlight/dispatch uniformly and palette items navigate & close', async () => {
   const sidebarTargets = [
-    { kind: 'profiles' as const, label: 'Profile' },
-    { kind: 'models' as const, label: 'Models & credentials' },
-    { kind: 'skills' as const, label: 'Skills' },
-    { kind: 'nodes' as const, label: 'Compute nodes' },
-    { kind: 'plugins' as const, label: 'Plugin Center' },
+    { kind: 'profiles' as const, title: 'Open agent profile center', label: 'Profile' },
+    { kind: 'models' as const, title: 'Open models and credentials center', label: 'Models & credentials' },
+    { kind: 'skills' as const, title: 'Open skills center', label: 'Skills' },
+    { kind: 'nodes' as const, title: 'Open compute nodes center', label: 'Compute nodes' },
+    { kind: 'plugins' as const, title: 'Open plugins center', label: 'Plugin Center' },
   ]
   for (const { kind, label } of sidebarTargets) {
     const html = renderToString(e(HostStoreProviders, { value: makeTestStore({ primaryTarget: { kind } }) }, e(Sidebar)))
@@ -45,7 +45,7 @@ test('Sidebar & OmniboxModal: settings-space entries highlight/dispatch uniforml
   const opened: unknown[] = []
   const store = makeTestStore({ primaryTarget: { kind: 'profiles' } })
   spyOpenTarget(store, opened)
-  await withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar)), async ({ host }) => {
+  await withStoreRoot(store, e(Sidebar), async ({ host }) => {
     for (const { label } of sidebarTargets) {
       const btn = [...host.querySelectorAll<HTMLButtonElement>('button.nav-item-main')].find((el) => el.textContent?.includes(label))
       assert.ok(btn, label)
@@ -54,17 +54,12 @@ test('Sidebar & OmniboxModal: settings-space entries highlight/dispatch uniforml
     assert.deepEqual(opened, sidebarTargets.map((t) => ({ kind: t.kind })))
   })
 
-  for (const item of [
-    { title: 'Open agent profile center', kind: 'profiles' },
-    { title: 'Open models and credentials center', kind: 'models' },
-    { title: 'Open skills center', kind: 'skills' },
-    { title: 'Open compute nodes center', kind: 'nodes' },
-  ] as const) {
+  for (const item of sidebarTargets) {
     const paletteOpened: unknown[] = []
     let closed = false
     const pStore = makeTestStore({ activeModal: { kind: 'command-palette' } })
     spyOpenTarget(pStore, paletteOpened)
-    await withMountedRoot(e(HostStoreProviders, { value: pStore }, e(OmniboxModal, { onClose: () => { closed = true } })), async () => {
+    await withStoreRoot(pStore, e(OmniboxModal, { onClose: () => { closed = true } }), async () => {
       await flushMacrotask(0)
       const row = [...document.querySelectorAll<HTMLButtonElement>('[data-idx].nav-item')].find((el) => el.textContent?.includes(item.title))
       assert.ok(row, item.title)
@@ -75,24 +70,7 @@ test('Sidebar & OmniboxModal: settings-space entries highlight/dispatch uniforml
   }
 })
 
-test('URL hash contract & four-center SSR main-stage + drawer auto-open wiring', () => {
-  for (const [hash, expected] of [
-    ['#/settings/profiles', { kind: 'profiles' }],
-    ['#/settings/profiles/watchdog', { kind: 'profiles', profileId: 'watchdog' }],
-    ['#/settings/skills', { kind: 'skills' }],
-    ['#/settings/skills/helmx-cli', { kind: 'skills', skillId: 'helmx-cli' }],
-    ['#/settings/nodes', { kind: 'nodes' }],
-    ['#/settings/nodes/local', { kind: 'nodes', nodeId: 'local' }],
-    ['#/settings/models', { kind: 'models' }],
-    ['#/settings/models/anthropic', { kind: 'models', providerId: 'anthropic' }],
-    ['#/settings/models/defaults', { kind: 'models', tab: 'defaults' }],
-    ['#/settings/models/anthropic/defaults', { kind: 'models', providerId: 'anthropic', tab: 'defaults' }],
-  ] as const) {
-    const parsed = parseLocationHash(hash)
-    assert.deepEqual(parsed.primaryTarget, expected, hash)
-    assert.equal(formatLocationHash(parsed), hash)
-  }
-
+test('four-center SSR main-stage + drawer auto-open wiring', () => {
   const baseStore = makeTestStore()
   const renderCenter = (el: React.ReactElement, store = baseStore) => renderToString(e(HostStoreProviders, { value: store }, el))
 

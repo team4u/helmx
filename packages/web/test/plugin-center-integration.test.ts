@@ -1,6 +1,6 @@
 /**
  * 全屏插件中心端到端集成测试 (PluginCenter Integration Test)
- * 覆盖：SSR/DOM 结构与搜索/分类筛选、详情抽屉联动、Omnibox 导航、中英文文案、Core 页签与分屏双向导航。
+ * 覆盖：SSR/DOM 结构与搜索/分类筛选、详情抽屉联动、中英文文案、Core 页签与分屏双向导航。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -11,7 +11,7 @@ import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 import { ApiClientError, coreRpc, pluginsApi } from '../src/lib/api.js'
 import { applyEventFrame } from '../src/lib/live-state.js'
-import { actClick, actType, buttonByText, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { withApiStubs } from './helpers/fetch-stub.js'
 import { deferred, makePlugin } from './helpers/fixtures.js'
 
@@ -21,7 +21,6 @@ const { act } = await import('react')
 const { renderToString } = await import('react-dom/server')
 const { makeTestStore, stubStoreActions } = await import('./helpers/store.js')
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
-const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
 
 afterEach(resetHappyDom)
@@ -88,7 +87,7 @@ test('PluginCenter SSR：搜索框、卡片网格、failed 故障态与 zh-CN/�
   assertMatches(emptyHtml, [/未找到匹配的插件/, /请尝试调整搜索关键字或切换启用状态筛选。/])
 })
 
-test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉联动/受管技能跳转与 Omnibox 入口', async () => {
+test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉联动/受管技能跳转', async () => {
   const opened: unknown[] = []
   const store = makeTestStore({
     plugins: mockPlugins,
@@ -131,19 +130,6 @@ test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉
     await act(async () => { store.navActions.applyPrimaryTarget({ kind: 'plugins', pluginId: 'builtin:workflow' }) })
     await actClick(host.querySelector('.helmx-modal button[aria-label="Close"]')!, {})
     assert.deepEqual(opened.at(-1), { kind: 'plugins' })
-  })
-
-  // Omnibox 打开插件中心
-  const omniOpened: unknown[] = []
-  let omniClosed = false
-  const omniStore = makeTestStore({ activeModal: { kind: 'command-palette' } })
-  spyOpenTarget(omniStore, omniOpened)
-  await withStoreRoot(omniStore, e(OmniboxModal, { onClose: () => { omniClosed = true } }), async () => {
-    await flushMacrotask(0)
-    const row = [...document.querySelectorAll<HTMLButtonElement>('[data-idx].nav-item')].find((el) => el.textContent?.includes('Open plugins center'))!
-    await actClick(row)
-    assert.equal(omniClosed, true)
-    assert.deepEqual(omniOpened, [{ kind: 'plugins' }])
   })
 })
 
@@ -324,50 +310,32 @@ test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返
   })
 })
 
-test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：仅替换 rightTarget 且 Hash 往返一致', async () => {
-  const primary = { kind: 'conversation' as const, conversationId: 42 }
-  const calls: Array<{ target: unknown; opts: unknown }> = []
-  const wrapOpen = (s: HelmxExternalStore, out: Array<{ target: unknown; opts: unknown }>) => {
-    const real = s.actions.openTarget
-    stubStoreActions(s, { openTarget: (target, opts) => { out.push({ target, opts }); real(target, opts) } })
-    return real
-  }
-
+test.each([false, true])('PluginCenter → SkillCenter 导航与 Hash 往返（分屏 %s）', async (isSplit) => {
+  const chat = { kind: 'conversation' as const, conversationId: 42 }
+  const core = { kind: 'plugins' as const, tab: 'core' as const, coreOwner: 'core:plugins' }
   const store = makeTestStore({
     plugins: mockPlugins, actions: mockCoreActions, skills: mockCoreSkills,
-    primaryTarget: primary, rightTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins' },
+    primaryTarget: isSplit ? chat : core, rightTarget: isSplit ? core : null,
   })
-  const realOpenTarget = wrapOpen(store, calls)
-  const assertSplitJump = (skillId: string) => {
-    const expectedRight = { kind: 'skills', skillId }
-    assert.deepEqual(calls.at(-1), { target: expectedRight, opts: { split: true } })
-    const locs = store.zustand.getState().locationTargets
-    assert.deepEqual(locs.primaryTarget, primary)
-    assert.deepEqual(locs.rightTarget, expectedRight)
-    const parsed = parseLocationHash(formatLocationHash({ primaryTarget: locs.primaryTarget, rightFrame: locs.rightTarget, activeModal: null }))
-    assert.deepEqual(parsed.primaryTarget, primary)
-    assert.deepEqual(parsed.rightFrame, expectedRight)
-  }
-
-  await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDialog: true }), async ({ host }) => {
-    await actClick(host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')!)
-    assertSplitJump('plugin-dev')
-    await act(async () => { realOpenTarget({ kind: 'plugins', pluginId: 'builtin:workflow' }, { split: true }) })
-    await actClick(host.querySelector<HTMLButtonElement>('[data-plugin-managed-skill="workflow-guide"]')!)
-    assertSplitJump('workflow-guide')
-  })
-
-  const primaryStore = makeTestStore({
-    plugins: mockPlugins, actions: mockCoreActions, skills: mockCoreSkills,
-    primaryTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins' }, rightTarget: null,
-  })
-  const primaryCalls: Array<{ target: unknown; opts: unknown }> = []
-  wrapOpen(primaryStore, primaryCalls)
-  await withStoreRoot(primaryStore, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
-    await actClick(host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')!)
-    assert.deepEqual(primaryCalls.at(-1), { target: { kind: 'skills', skillId: 'plugin-dev' }, opts: undefined })
-    assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, { kind: 'skills', skillId: 'plugin-dev' })
-    assert.equal(primaryStore.zustand.getState().locationTargets.rightTarget, null)
+  const calls: Array<{ target: unknown; opts: unknown }> = []
+  const open = store.actions.openTarget
+  stubStoreActions(store, { openTarget: (target, opts) => { calls.push({ target, opts }); open(target, opts) } })
+  const options = isSplit ? { split: true } : undefined
+  await withStoreRoot(store, e(PluginCenter, { isSplit, inlineDialog: true }), async ({ host }) => {
+    for (const [selector, skillId] of [
+      ['[data-core-open-skill="plugin-dev"]', 'plugin-dev'],
+      ['[data-plugin-managed-skill="workflow-guide"]', 'workflow-guide'],
+    ] as const) {
+      if (skillId === 'workflow-guide') await act(async () => { open({ kind: 'plugins', pluginId: 'builtin:workflow' }, options) })
+      await actClick(host.querySelector(selector))
+      const target = { kind: 'skills', skillId } as const
+      assert.deepEqual(calls.at(-1), { target, opts: options })
+      const { primaryTarget, rightTarget } = store.zustand.getState().locationTargets
+      assert.deepEqual(primaryTarget, isSplit ? chat : target)
+      assert.deepEqual(rightTarget, isSplit ? target : null)
+      const location = { primaryTarget, rightFrame: rightTarget, activeModal: null }
+      assert.deepEqual(parseLocationHash(formatLocationHash(location)), location)
+    }
   })
 })
 

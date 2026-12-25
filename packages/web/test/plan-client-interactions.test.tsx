@@ -10,7 +10,7 @@ import type {
   ComposerMenuSlotProps, ComposerScopeProps, ComposerToolbarSlotProps,
   PluginClientContext as PluginClientContextType, ToolDetailProps, ToolViewProps, WorkbenchPanelProps,
 } from '@helmx/protocol'
-import type { CodeBlockViewProps, MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
+import type { CodeBlockViewProps, MarkdownViewProps, PluginSessionDocState } from '@helmx/plugin-client'
 import { KeepAliveBoundary } from '@helmx/ui'
 import {
   PLAN_ACTION_HANDOFF, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH,
@@ -26,7 +26,8 @@ import {
   extractHandoffConversationId, extractPlanProposeSummary, extractPlanSaveMarkdown, isPlanEligibleConversation, parsePlanSessionView,
   parsePlanToolPresentationMeta,
 } from '../../plugins/src/plan/client/models.ts'
-import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { createSessionDocHost } from './helpers/plugin-session-doc.js'
+import { importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
 
@@ -68,47 +69,17 @@ const inDropdown = (child: React.ReactElement) =>
   e(DropdownMenuRoot, { open: true }, e(DropdownMenuContent, { inline: true }, child))
 
 function createSessionDocHarness(initial: Record<string, PluginSessionDocState> = {}) {
-  const base = createBuiltinHostHarness({ pluginId: PLAN_PLUGIN_ID })
-  const states = new Map<string, PluginSessionDocState>(Object.entries(initial))
-  const listeners = new Map<string, Set<() => void>>()
-  const subscribedKeys: PluginSessionDocKey[] = []
-  const retriedKeys: PluginSessionDocKey[] = []
-  const keyStr = (k: PluginSessionDocKey) => `${k.pluginId}/${k.docName}/${k.conversationId}`
-  const EMPTY: PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
-  const emit = (k: string) => { for (const fn of [...(listeners.get(k) ?? [])]) fn() }
-  const setDocValue = (conversationId: number, value: unknown) => {
-    const k = `${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/${conversationId}`
-    states.set(k, { value, hasValue: true, deleted: false, connected: true })
-    emit(k)
+  const harness = createSessionDocHost(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, initial)
+  harness.hostPort.getAuthenticated = () => false
+  harness.hostPort.markdown = {
+    view: ({ text, className, onLinkClick, conversationId }: MarkdownViewProps) =>
+      e('div', {
+        className: className ? `msg-ai-body ${className}` : 'msg-ai-body',
+        'data-md-conv-id': conversationId?.toString(),
+      }, e(MarkdownText, { text, onLinkClick })),
+    codeBlock: ({ code }: CodeBlockViewProps) => e('pre', null, code),
   }
-  const setDocError = (conversationId: number, error: string) => {
-    const k = `${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/${conversationId}`
-    states.set(k, { hasValue: false, deleted: false, connected: false, error })
-    emit(k)
-  }
-  const hostPort = {
-    ...base.port,
-    getAuthenticated: () => false,
-    subscribeSessionDoc: (key: PluginSessionDocKey, listener: () => void) => {
-      subscribedKeys.push(key)
-      const k = keyStr(key)
-      const set = listeners.get(k) ?? new Set<() => void>()
-      set.add(listener)
-      listeners.set(k, set)
-      return () => void set.delete(listener)
-    },
-    getSessionDocState: (key: PluginSessionDocKey) => states.get(keyStr(key)) ?? EMPTY,
-    retrySessionDoc: (key: PluginSessionDocKey) => void retriedKeys.push(key),
-    markdown: {
-      view: ({ text, className, onLinkClick, conversationId }: MarkdownViewProps) =>
-        e('div', {
-          className: className ? `msg-ai-body ${className}` : 'msg-ai-body',
-          ...(conversationId !== undefined ? { 'data-md-conv-id': String(conversationId) } : {}),
-        }, e(MarkdownText, { text, onLinkClick })),
-      codeBlock: ({ code }: CodeBlockViewProps) => e('pre', null, code),
-    },
-  } as unknown as PluginClientHostPort
-  return { hostPort, subscribedKeys, retriedKeys, setDocValue, setDocError }
+  return harness
 }
 
 async function withSessionHost<T>(
@@ -274,21 +245,26 @@ describe('plan-client-interactions', () => {
   test('PlanToolbarButton: useComposerCommand registers local toggle handler across standby and eligible conversations only', async () => {
     const spy = makeSpyCtx({ conversationId: 10 })
     const registry = createComposerCommandRegistry()
+    const toggle = () => act(async () => {
+      const command = registry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID)
+      assert.ok(command.handled)
+      await command.result
+    })
     const metaWrites: Array<{ key: string; value: unknown }> = []
     const setDraftMeta = (key: string, value: unknown) => metaWrites.push({ key, value })
     const standbyBase = { effectiveModel: 'openai/gpt-5', profileId: 'assistant', setDraftMeta }
 
     await withSessionHost(spy, e(C.PlanToolbarButton, { ...standbyBase, draftMeta: undefined }), async ({ rerender }) => {
       assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), true)
-      assert.equal(registry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID).handled, true)
+      await toggle()
       assert.deepEqual(metaWrites[0], { key: 'builtin:plan', value: { mode: 'planning' } })
 
       await rerender(e(C.PlanToolbarButton, { ...standbyBase, draftMeta: { [PLAN_PLUGIN_ID]: { mode: 'planning' } } }))
-      registry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID)
+      await toggle()
       assert.deepEqual(metaWrites[1], { key: 'builtin:plan', value: undefined })
 
       await rerender(e(C.PlanToolbarButton, { ...standbyBase, draftMeta: { [PLAN_PLUGIN_ID]: { mode: 'planning' } }, disabled: true }))
-      registry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID)
+      await toggle()
       assert.equal(metaWrites.length, 2)
     }, { registry })
     assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), false)
@@ -299,10 +275,10 @@ describe('plan-client-interactions', () => {
       [makeConv(13, { ownedBy: 'helmx', parentConversationId: 10 }), false],
       [makeConv(12, { ownedBy: 'helmx' }), true],
     ] as const) {
-      await withSessionHost(spy, e(C.PlanToolbarButton, { conversation: conv }), () => {
+      await withSessionHost(spy, e(C.PlanToolbarButton, { conversation: conv }), async () => {
         assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), eligible)
         if (eligible) {
-          assert.equal(registry.invoke(PLAN_PLUGIN_ID, PLAN_COMMAND_ID).handled, true)
+          await toggle()
           assert.deepEqual(spy.actionCalls.at(-1), { actionId: 'toggle', input: { conversationId: conv.id }, options: { conversationId: conv.id } })
         }
       }, { registry })
