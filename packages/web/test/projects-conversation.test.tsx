@@ -232,8 +232,8 @@ test('more menu binds tracking and membership changes to its own conversation an
     await clickMenuItem(menuItem('Remove from project'), more(split!))
     assert.deepEqual(calls, [
       ['track', { conversationId: 2, tracking: 'resolved' }, 2],
-      ['set_main', { projectId: 'alpha', conversationId: null }, 1],
-      ['set_main', { projectId: 'alpha', conversationId: 2 }, 2],
+      ['set_main', { projectId: 'alpha', conversationId: null, expectedMainConversationId: 1 }, 1],
+      ['set_main', { projectId: 'alpha', conversationId: 2, expectedMainConversationId: 1 }, 2],
       ['attach', { projectId: 'beta', conversationId: 2, fromProjectId: 'alpha' }, 2],
       ['detach', { projectId: 'alpha', conversationId: 2 }, 2],
     ])

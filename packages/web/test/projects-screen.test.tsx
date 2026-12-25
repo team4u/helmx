@@ -494,9 +494,9 @@ test('conversation details support replacing or clearing main, tracking, resolvi
       await click(text, dialog())
     }
     await manage(2, 'Replace main conversation #1')
-    assert.deepEqual(h.last('set_main'), { ...detail, conversationId: 2 })
+    assert.deepEqual(h.last('set_main'), { ...detail, conversationId: 2, expectedMainConversationId: 1 })
     await manage(1, 'Unset main conversation')
-    assert.deepEqual(h.last('set_main'), { ...detail, conversationId: null })
+    assert.deepEqual(h.last('set_main'), { ...detail, conversationId: null, expectedMainConversationId: 1 })
     await manage(2, 'Follow up')
     await manage(4, 'Resolve')
     await manage(4, 'Stop following')

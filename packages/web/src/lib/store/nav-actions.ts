@@ -247,7 +247,7 @@ export function createStoreNavActions(
       const conversationId = opts?.conversationId ?? resolveRightWorkbenchConversationId(active, primaryId)
       if (conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return
       // Restoring a short link must keep its original key and mounted editor.
-      const stage = opts?.tab === undefined ? nav.rightStage : bindRightWorkbenchFrames(nav.rightStage, primaryId)
+      const stage = nav.rightStage
       const tab = normalizeWorkbenchTab(opts?.tab)
       const candidates = opts?.tab === undefined ? availableWorkbenchTabIds(store, conversationId) : [tab]
       const frame = findRightWorkbenchFrame(stage, conversationId, primaryId, candidates) ?? { kind: 'workbench', conversationId, tab }

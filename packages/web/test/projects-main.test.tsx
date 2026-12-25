@@ -196,3 +196,26 @@ test('a competing assignment can remove the slot while the choice is still pendi
     assert.ok(hasNotice(store, 'Could not set #2 as main'))
   })
 })
+
+test('clearing the main draft releases its old project directory on the next open', async () => {
+  const { store, row } = setup(true)
+  await withStoreRoot(store, row, async ({ host, rerender }) => {
+    await click('Set main conversation')
+    await click('New main conversation')
+    await rerender(page)
+    const input = await waitForComposerEditor(host)
+    await actType(input, 'temporary')
+    await actType(input, '')
+    await click('Cancel')
+    await rerender(row)
+    const next = { id: projectId, label: 'Alpha', profileId: 'assistant', nodeId: coordinate.nodeId, cwd: '/updated' }
+    await act(async () => store.updateLive(s => ({ ...s, pluginDocs: { [`${pluginId}/directory`]: { revision: 2, groups: [next], byConversation: {} } } })))
+    await click('Set main conversation')
+    await click('New main conversation')
+    await rerender(page)
+    await actType(await waitForComposerEditor(host), 'updated workspace')
+    const newKey = standbyDraftKey({ ...coordinate, cwd: '/updated', purpose: 'main' })
+    assert.equal(getStandbyDraft(newKey).text, 'updated workspace')
+    assert.equal(getStandbyDraft(mainKey).text, '')
+  })
+})

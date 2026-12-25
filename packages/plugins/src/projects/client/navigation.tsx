@@ -122,7 +122,7 @@ export function ProjectHeader({ conversation, isSplit, mobile, menuOnly, menuOpe
       add('assign', group ? 'arrow-right' : 'folder', group ? t('Move to another project', '移动到其他项目') : t('Link to project', '关联项目'), () => setPicker({ fromProjectId: projectId }))
       if (group && !group.archived) {
         add('main', 'star', main ? t('Unset main conversation', '取消主会话') : t('Set as main conversation', '设为主会话'),
-          () => void run('set_main', { projectId, conversationId: main ? null : conversationId }))
+          () => void run('set_main', { projectId, conversationId: main ? null : conversationId, expectedMainConversationId: group.mainConversationId ?? null }))
       }
       if (group) add('detach', 'x', t('Remove from project', '移出项目'), () => void run('detach', { projectId, conversationId }))
     }

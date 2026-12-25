@@ -160,7 +160,7 @@ test('a pending row write stays locked across reopening and releases its compone
     await act(async () => gate.resolve())
     await choose('Remove from project')
     assert.deepEqual(h.calls, [
-      [projects, 'set_main', { projectId: 'a', conversationId: null }, 1],
+      [projects, 'set_main', { projectId: 'a', conversationId: null, expectedMainConversationId: 1 }, 1],
       [projects, 'detach', { projectId: 'a', conversationId: 1 }, 1],
     ])
     assert.ok(!host.querySelector('[data-plugin-id]'))
@@ -257,6 +257,6 @@ test('a failed header module offers diagnostics alongside working actions and re
     seedPluginClientModule(projects, 'composer.tsx', projectClient)
     await rightClick(row(2))
     await choose('Set as main conversation')
-    assert.deepEqual(h.calls, [[projects, 'set_main', { projectId: 'a', conversationId: 2 }, 2]])
+    assert.deepEqual(h.calls, [[projects, 'set_main', { projectId: 'a', conversationId: 2, expectedMainConversationId: 1 }, 2]])
   }, { tooltip: true })
 })

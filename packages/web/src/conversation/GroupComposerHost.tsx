@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Callout, LoadingState, usePersistedState } from '@helmx/ui'
 import type { GroupComposerPurpose } from '@helmx/plugin-client'
 import { isPlainObject, type DraftScope } from '@helmx/protocol/browser'
@@ -41,21 +41,24 @@ function GroupDraft({ isSplit, purpose, ...defaults }: GroupEditorProps & { prof
       && (value.cwd === undefined || typeof value.cwd === 'string') && (value.nodeId === undefined || typeof value.nodeId === 'string')
       ? { profileId: value.profileId, nodeId: value.nodeId, cwd: value.cwd } : undefined,
   })
-  const target = saved ? { ...saved, draftScope } : defaults
+  // An explicit profile/environment change is local to this editing session until a draft exists.
+  const [selection, select] = useState<typeof saved>(null)
+  const address = selection ?? saved
+  const target = address ? { ...address, draftScope } : defaults
   const key = standbyDraftKey({ panel: 'primary', ...target, purpose: purpose?.key })
   const draft = useStandbyDraft(key)
   const empty = canRestoreStandbyDraft(draft) && !draft.envCustomized && !draft.inputMeta && !draft.model && !draft.thinkingLevel
     && !draft.nextTurnModel && !draft.nextTurnThinkingLevel
   useEffect(() => {
     // The child may have hydrated its saved text in the same commit.
-    if (empty && !purpose && saved && !isStandbyDraftDirty(key)) clear()
-    if (!empty && !saved) save({ profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
-  }, [empty, target, key, saved, save, clear, purpose])
+    if (empty && saved && !isStandbyDraftDirty(key)) clear()
+    if (!empty && (!saved || (selection && saved !== selection))) save(selection ?? { profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
+  }, [empty, target, key, saved, save, clear, selection])
   const onSendingChange = purpose?.onSendingChange
   useEffect(() => { onSendingChange?.(draft.sending) }, [draft.sending, onSendingChange])
   return <AgentStandbyPane {...target} isSplit={isSplit} embedded purpose={purpose && {
     key: purpose.key,
-    select: ({ profileId, nodeId, cwd }) => save({ profileId, nodeId, cwd }),
+    select: ({ profileId, nodeId, cwd }) => select({ profileId, nodeId, cwd }),
     onAccepted: id => { clear(); purpose.onAccepted(id) },
   }} />
 }
