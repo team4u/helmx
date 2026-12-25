@@ -74,13 +74,12 @@ export function parseDescendantProcessPids(psOutput: string, rootPid: number): S
     if (list) list.push(pid)
     else childrenByParent.set(ppid, [pid])
   }
-  const queue: number[] = [rootPid]
-  const visited = new Set<number>([rootPid])
-  while (queue.length > 0) {
-    for (const child of childrenByParent.get(queue.shift()!) ?? []) {
-      if (!visited.has(child)) { visited.add(child); result.add(child); queue.push(child) }
-    }
+  // Set iteration visits appended children in breadth-first order, including in cyclic input.
+  result.add(rootPid)
+  for (const parent of result) {
+    for (const child of childrenByParent.get(parent) ?? []) result.add(child)
   }
+  result.delete(rootPid)
   return result
 }
 
@@ -216,69 +215,55 @@ export interface OscBellNotification {
   summary?: string
 }
 
-type OscBellParserMode = 'ground' | 'esc' | 'osc' | 'osc_esc' | 'dcs_str' | 'dcs_esc'
+type OscBellParserMode = 'ground' | 'esc' | 'osc' | 'dcs_str'
 const isCtrlStrIntro = (ch: string) => ch === 'P' || ch === '_' || ch === '^' || ch === 'X'
 const isOscNotifPrefix = (buf: string) => buf === '9;' || buf === '99;' || buf === '777;'
 
 export class OscBellParser {
   #decoder = new TextDecoder('utf-8', { fatal: false })
   #mode: OscBellParserMode = 'ground'
-  #oscBuffer = ''
-  #oscDiscarding = false
+  #oscBuffer: string | undefined
   #scanChars = 0
 
   feed(chunk: Uint8Array | string): OscBellNotification[] {
     const text = typeof chunk === 'string' ? chunk : this.#decoder.decode(chunk, { stream: true })
-    if (!text) return []
     const events: OscBellNotification[] = []
-    const enter = (mode: OscBellParserMode) => { this.#mode = mode; this.#oscBuffer = ''; this.#oscDiscarding = false; this.#scanChars = 0 }
-
+    const enter = (mode: OscBellParserMode) => {
+      this.#mode = mode
+      this.#oscBuffer = mode === 'osc' ? '' : undefined
+      this.#scanChars = 0
+    }
+    const finish = () => {
+      if (this.#oscBuffer !== undefined) this.#emitOsc(this.#oscBuffer, events)
+      enter('ground')
+    }
     for (let i = 0; i < text.length; i += 1) {
       const ch = text[i]!
       switch (this.#mode) {
         case 'ground':
-          if (ch === '\x1b') this.#mode = 'esc'
+          if (ch === '\x1b') enter('esc')
           else if (ch === '\x07') events.push({ protocol: 'bel' })
           else if (ch === '\x9d') enter('osc')
           else if (ch === '\x90' || ch === '\x98' || ch === '\x9e' || ch === '\x9f') enter('dcs_str')
           break
         case 'esc':
-          if (ch === ']') enter('osc')
+          // tmux Ptmux can double ESC inside a control string.
+          if (ch === '\\') finish()
+          else if (ch === ']') enter('osc')
           else if (isCtrlStrIntro(ch)) enter('dcs_str')
           else if (ch !== '\x1b') enter('ground')
           break
         case 'osc':
-          if (ch === '\x07' || ch === '\x9c') { if (!this.#oscDiscarding) this.#emitOsc(this.#oscBuffer, events); enter('ground') }
-          else if (ch === '\x1b') this.#mode = 'osc_esc'
-          else if (ch === '\x18' || ch === '\x1a') enter('ground')
-          else if (++this.#scanChars > MAX_CONTROL_STRING_SCAN_CHARS) enter('ground')
-          else if (!this.#oscDiscarding) {
-            if (this.#oscBuffer.length < MAX_OSC_BUFFER_CHARS) {
-              this.#oscBuffer += ch
-              const sep = this.#oscBuffer.indexOf(';')
-              if ((sep === this.#oscBuffer.length - 1 && !isOscNotifPrefix(this.#oscBuffer)) || (sep === -1 && this.#oscBuffer.length >= 4)) {
-                this.#oscDiscarding = true; this.#oscBuffer = ''
-              }
-            } else { this.#oscDiscarding = true; this.#oscBuffer = '' }
-          }
-          break
-        case 'osc_esc':
-          if (ch === '\\') { if (!this.#oscDiscarding) this.#emitOsc(this.#oscBuffer, events); enter('ground') }
-          else if (ch === '\x1b') { /* tmux Ptmux doubled ESC */ }
-          else if (ch === ']') enter('osc')
-          else if (isCtrlStrIntro(ch)) enter('dcs_str')
-          else enter('ground')
-          break
         case 'dcs_str':
-          if (ch === '\x1b') this.#mode = 'dcs_esc'
-          else if (ch === '\x9c' || ch === '\x18' || ch === '\x1a' || ++this.#scanChars > MAX_CONTROL_STRING_SCAN_CHARS) enter('ground')
-          break
-        case 'dcs_esc':
-          if (ch === '\\') enter('ground')
-          else if (ch === '\x1b') { /* tmux Ptmux doubled ESC */ }
-          else if (ch === ']') enter('osc')
-          else if (isCtrlStrIntro(ch)) enter('dcs_str')
-          else enter('ground')
+          if (ch === '\x9c' || (this.#mode === 'osc' && ch === '\x07')) finish()
+          else if (ch === '\x1b') this.#mode = 'esc'
+          else if (ch === '\x18' || ch === '\x1a' || ++this.#scanChars > MAX_CONTROL_STRING_SCAN_CHARS) enter('ground')
+          else if (this.#oscBuffer !== undefined) {
+            const buf = this.#oscBuffer + ch
+            const sep = buf.indexOf(';')
+            const discard = buf.length > MAX_OSC_BUFFER_CHARS || (sep === -1 ? buf.length >= 4 : sep === buf.length - 1 && !isOscNotifPrefix(buf))
+            this.#oscBuffer = discard ? undefined : buf
+          }
           break
       }
     }
@@ -287,7 +272,9 @@ export class OscBellParser {
 
   reset(): void {
     this.#decoder = new TextDecoder('utf-8', { fatal: false })
-    this.#mode = 'ground'; this.#oscBuffer = ''; this.#oscDiscarding = false; this.#scanChars = 0
+    this.#mode = 'ground'
+    this.#oscBuffer = undefined
+    this.#scanChars = 0
   }
 
   #emitOsc(payload: string, out: OscBellNotification[]): void {
@@ -498,14 +485,27 @@ export interface TerminalStateSnapshot {
 export interface TerminalPresetPolicy {
   statusStrategy?: TerminalStatusStrategy; blockedPatterns?: readonly string[]; workingPatterns?: readonly string[]
 }
-export interface TerminalStateMachineOptions {
-  presetId?: string; presetCommand?: string; statusStrategy?: TerminalStatusStrategy
-  blockedPatterns?: readonly string[]; workingPatterns?: readonly string[]
+export interface TerminalStateMachineOptions extends TerminalPresetPolicy {
+  presetId?: string; presetCommand?: string
   debounceMs?: number; pendingIdleMs?: number; pendingIdleConfirmations?: number; pendingIdleCapMs?: number
   sendGraceMs?: number; oscProgressTtlMs?: number; belEchoSuppressMs?: number; silenceMs?: number
   timers?: Partial<StateMachineTimers>; getTailLines: (count: number) => string[]
   onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
   onPendingIdleChange?: (active: boolean) => void
+}
+
+function copyPolicy(policy: TerminalPresetPolicy, defaultStrategy?: TerminalStatusStrategy): TerminalPresetPolicy {
+  return {
+    statusStrategy: policy.statusStrategy ?? defaultStrategy,
+    blockedPatterns: policy.blockedPatterns?.slice(),
+    workingPatterns: policy.workingPatterns?.slice(),
+  }
+}
+
+function samePolicy(a: TerminalPresetPolicy | null, b: TerminalPresetPolicy | null): boolean {
+  if (!a || !b) return a === b
+  return a.statusStrategy === b.statusStrategy && arraysEqual(a.blockedPatterns ?? [], b.blockedPatterns ?? []) &&
+    arraysEqual(a.workingPatterns ?? [], b.workingPatterns ?? [])
 }
 
 const RESUMABLE_PROCESS_STATES: ReadonlySet<TerminalProcessState> = new Set(['starting', 'offline', 'error'])
@@ -514,9 +514,7 @@ type SmTimerSlot = 'debounce' | 'sendGrace' | 'oscProgress'
 export class TerminalStateMachine {
   readonly #presetAgentKind: DetectedAgentKind | null
   readonly #lockedPresetProcess: string | null
-  #statusStrategy: TerminalStatusStrategy
-  #blockedPatterns: readonly string[]
-  #workingPatterns: readonly string[]
+  #presetPolicy: TerminalPresetPolicy
   #runtimePresetPolicy: TerminalPresetPolicy | null = null
   readonly #debounceMs: number
   readonly #pendingIdleMs: number
@@ -550,10 +548,7 @@ export class TerminalStateMachine {
   #idleVerifyPending = false
   #deferredIdleCandidate: TerminalAgentSignal | undefined
   #pendingSignal: TerminalAgentSignal | undefined
-  #pendingIdleCandidate: TerminalAgentSignal | undefined
-  #pendingIdleStartedAt = 0
-  #pendingIdleConfirmations = 0
-  #pendingIdleRequireMinDuration = false
+  #pendingIdle?: { startedAt: number; confirmations: number; requireMinDuration: boolean }
   #sendGraceUntil = 0
   #lastNonSubmitInputAt = -Infinity
   #disposed = false
@@ -564,9 +559,7 @@ export class TerminalStateMachine {
     const rawCmd = normalizeCommandName(options.presetCommand)
     this.#lockedPresetProcess = rawId && rawId !== 'shell' && !isInteractiveShellCommand(rawId)
       ? (this.#presetAgentKind ?? (rawCmd && !isInteractiveShellCommand(rawCmd) ? rawCmd : rawId)) : null
-    this.#statusStrategy = options.statusStrategy ?? 'shell'
-    this.#blockedPatterns = options.blockedPatterns ? [...options.blockedPatterns] : []
-    this.#workingPatterns = options.workingPatterns ? [...options.workingPatterns] : []
+    this.#presetPolicy = copyPolicy(options, 'shell')
     this.#debounceMs = options.debounceMs ?? STATE_DEBOUNCE_MS
     this.#pendingIdleMs = options.pendingIdleMs ?? PENDING_IDLE_CONFIRM_MS
     this.#pendingIdleConfirmationsRequired = options.pendingIdleConfirmations ?? PENDING_IDLE_CONFIRMATIONS
@@ -596,35 +589,25 @@ export class TerminalStateMachine {
     return detectAgentKindFromCommand(fg) ?? (normalizeCommandName(fg) || undefined)
   }
 
-  get effectiveStatusStrategy(): TerminalStatusStrategy { return this.#runtimePresetPolicy?.statusStrategy ?? this.#statusStrategy }
+  get effectiveStatusStrategy(): TerminalStatusStrategy { return this.#runtimePresetPolicy?.statusStrategy ?? this.#presetPolicy.statusStrategy ?? 'shell' }
   isHeuristicAgentActive(): boolean {
     return this.activeAgentKind !== null || (this.effectiveStatusStrategy === 'agent-heuristic' && !isInteractiveShellCommand(this.#foregroundCommand))
   }
 
   updatePresetPolicy(policy: TerminalPresetPolicy): boolean {
-    const nextStrategy = policy.statusStrategy ?? 'shell'
-    const nextBlocked = policy.blockedPatterns ? [...policy.blockedPatterns] : []
-    const nextWorking = policy.workingPatterns ? [...policy.workingPatterns] : []
-    const changed = this.#statusStrategy !== nextStrategy || !arraysEqual(this.#blockedPatterns, nextBlocked) || !arraysEqual(this.#workingPatterns, nextWorking)
-    this.#statusStrategy = nextStrategy; this.#blockedPatterns = nextBlocked; this.#workingPatterns = nextWorking
-    return changed
+    const prev = this.#presetPolicy
+    this.#presetPolicy = copyPolicy(policy, 'shell')
+    return !samePolicy(prev, this.#presetPolicy)
   }
 
   setRuntimePresetPolicy(policy: TerminalPresetPolicy | null): boolean {
     const prev = this.#runtimePresetPolicy
-    const next = policy === null ? null : {
-      ...(policy.statusStrategy !== undefined ? { statusStrategy: policy.statusStrategy } : {}),
-      ...(policy.blockedPatterns !== undefined ? { blockedPatterns: [...policy.blockedPatterns] } : {}),
-      ...(policy.workingPatterns !== undefined ? { workingPatterns: [...policy.workingPatterns] } : {}),
-    }
-    const changed = (prev === null) !== (next === null) ||
-      (prev !== null && next !== null && (prev.statusStrategy !== next.statusStrategy || !arraysEqual(prev.blockedPatterns ?? [], next.blockedPatterns ?? []) || !arraysEqual(prev.workingPatterns ?? [], next.workingPatterns ?? [])))
-    this.#runtimePresetPolicy = next
-    return changed
+    this.#runtimePresetPolicy = policy && copyPolicy(policy)
+    return !samePolicy(prev, this.#runtimePresetPolicy)
   }
 
   isOscProgressActive(): boolean { return this.#oscProgressActive }
-  isPendingIdleActive(): boolean { return this.#pendingIdleCandidate !== undefined }
+  isPendingIdleActive(): boolean { return this.#pendingIdle !== undefined }
   isBackgroundWorkActive(): boolean { return this.#backgroundWorkActive }
   isInSendGrace(): boolean { return this.#sendGraceUntil > 0 && this.#timers.now() < this.#sendGraceUntil }
 
@@ -830,8 +813,8 @@ export class TerminalStateMachine {
     if (agent === null && !this.isHeuristicAgentActive()) return
     const input = {
       screenLines, paneTitle: this.#paneTitle,
-      extraBlockedPatterns: this.#runtimePresetPolicy?.blockedPatterns ?? this.#blockedPatterns,
-      extraWorkingPatterns: this.#runtimePresetPolicy?.workingPatterns ?? this.#workingPatterns,
+      extraBlockedPatterns: this.#runtimePresetPolicy?.blockedPatterns ?? this.#presetPolicy.blockedPatterns ?? [],
+      extraWorkingPatterns: this.#runtimePresetPolicy?.workingPatterns ?? this.#presetPolicy.workingPatterns ?? [],
     }
     const cls = agent !== null ? classifyAgentScreen(agent, input) : classifyGenericAgentScreen(input)
     if (cls.skipUpdate) return
@@ -840,15 +823,14 @@ export class TerminalStateMachine {
       else if (cls.kind === 'idle_hint') return
     }
     const candidate: TerminalAgentSignal = { kind: cls.kind, source: cls.source, confidence: cls.confidence, ...(cls.summary !== undefined ? { summary: cls.summary } : {}), updatedAt: now }
-    if (candidate.kind === 'working') {
-      this.#hadActiveWork = true; this.#clearSendGrace(); this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
-      this.#scheduleSignalCandidate(candidate)
-      return
-    }
-    if (candidate.kind === 'needs_attention') {
-      this.#clearOscProgress(); this.#clearPendingIdle(); this.#deferredIdleCandidate = undefined
-      this.#scheduleSignalCandidate(candidate)
-      return
+    if (candidate.kind === 'working' || candidate.kind === 'needs_attention') {
+      if (candidate.kind === 'working') {
+        this.#hadActiveWork = true
+        this.#clearSendGrace()
+      } else this.#clearOscProgress()
+      this.#clearPendingIdle()
+      this.#deferredIdleCandidate = undefined
+      return this.#scheduleSignalCandidate(candidate)
     }
     if (this.#backgroundWorkActive || this.#oscProgressActive) return
     if (this.#agentSignal.kind === 'working') { this.#clearDebounce(); this.#confirmPendingIdleCapture(candidate, now); return }
@@ -921,29 +903,29 @@ export class TerminalStateMachine {
 
   #confirmPendingIdleCapture(candidate: TerminalAgentSignal, now: number, options?: { requireMinDuration?: boolean }): void {
     if (this.#backgroundWorkActive) { this.#clearPendingIdle(); return }
-    const commitOrDefer = (): void => {
-      this.#clearPendingIdle()
-      if (this.#idleVerifyPending) this.#deferredIdleCandidate = candidate
-      else this.#applySignal(candidate)
+    const immediate = this.#pendingIdleMs <= 0 || this.#pendingIdleConfirmationsRequired <= 1
+    if (!immediate) {
+      const pending = this.#pendingIdle
+      if (!pending) {
+        this.#pendingIdle = { startedAt: now, confirmations: 1, requireMinDuration: options?.requireMinDuration === true }
+        this.#onPendingIdleChange?.(true)
+        return
+      }
+      pending.confirmations += 1
+      const elapsed = now - pending.startedAt
+      const confirmed = pending.confirmations >= this.#pendingIdleConfirmationsRequired && (!pending.requireMinDuration || elapsed >= this.#pendingIdleMs)
+      const expired = elapsed >= this.#pendingIdleCapMs
+      if (!confirmed && !expired) return
     }
-    if (this.#pendingIdleMs <= 0 || this.#pendingIdleConfirmationsRequired <= 1) { commitOrDefer(); return }
-    if (this.#pendingIdleCandidate === undefined) {
-      this.#pendingIdleCandidate = candidate; this.#pendingIdleStartedAt = now; this.#pendingIdleConfirmations = 1
-      this.#pendingIdleRequireMinDuration = options?.requireMinDuration === true
-      this.#onPendingIdleChange?.(true)
-      return
-    }
-    this.#pendingIdleCandidate = candidate
-    this.#pendingIdleConfirmations += 1
-    const elapsed = now - this.#pendingIdleStartedAt
-    const ready = this.#pendingIdleConfirmations >= this.#pendingIdleConfirmationsRequired && (!this.#pendingIdleRequireMinDuration || elapsed >= this.#pendingIdleMs)
-    if (ready || elapsed >= this.#pendingIdleCapMs) commitOrDefer()
+    this.#clearPendingIdle()
+    if (this.#idleVerifyPending) this.#deferredIdleCandidate = candidate
+    else this.#applySignal(candidate)
   }
 
   #clearPendingIdle(): void {
-    const was = this.#pendingIdleCandidate !== undefined
-    this.#pendingIdleCandidate = undefined; this.#pendingIdleStartedAt = 0; this.#pendingIdleConfirmations = 0; this.#pendingIdleRequireMinDuration = false
-    if (was) this.#onPendingIdleChange?.(false)
+    if (!this.#pendingIdle) return
+    this.#pendingIdle = undefined
+    this.#onPendingIdleChange?.(false)
   }
 
   #scheduleSignalCandidate(candidate: TerminalAgentSignal): void {

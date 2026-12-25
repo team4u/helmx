@@ -94,41 +94,27 @@ export function splitTrailingUserMessages(nonSystem: readonly NonSystemMessage[]
 function sliceUtf8Edge(text: string, maxBytes: number, fromEnd: boolean): string {
   if (maxBytes <= 0) return ''
   if (utf8Len(text) <= maxBytes) return text
+  // Search the number of UTF-16 units that fit, then avoid splitting a surrogate pair.
+  const slice = (count: number) => fromEnd ? text.slice(text.length - count) : text.slice(0, count)
   let lo = 0
   let hi = text.length
   while (lo < hi) {
-    if (fromEnd) {
-      const mid = Math.floor((lo + hi) / 2)
-      if (utf8Len(text.slice(mid)) <= maxBytes) hi = mid
-      else lo = mid + 1
-    } else {
-      const mid = Math.ceil((lo + hi) / 2)
-      if (utf8Len(text.slice(0, mid)) <= maxBytes) lo = mid
-      else hi = mid - 1
-    }
+    const mid = Math.ceil((lo + hi) / 2)
+    if (utf8Len(slice(mid)) <= maxBytes) lo = mid
+    else hi = mid - 1
   }
-  if (fromEnd) {
-    if (hi < text.length && text.charCodeAt(hi) >= 0xdc00 && text.charCodeAt(hi) <= 0xdfff) hi += 1
-    return text.slice(hi)
-  }
-  if (lo > 0 && text.charCodeAt(lo - 1) >= 0xd800 && text.charCodeAt(lo - 1) <= 0xdbff) lo -= 1
-  return text.slice(0, lo)
+  const edge = text.charCodeAt(fromEnd ? text.length - lo : lo - 1)
+  const split = fromEnd ? edge >= 0xdc00 && edge <= 0xdfff : edge >= 0xd800 && edge <= 0xdbff
+  return slice(split ? lo - 1 : lo)
 }
 
-function truncateUtf8(text: string, maxBytes: number): string {
+function truncateUtf8(text: string, maxBytes: number, fromEnd = false): string {
   if (maxBytes <= 0) return ''
   if (utf8Len(text) <= maxBytes) return text
-  const suffix = '...[truncated]'
-  const suffixBytes = utf8Len(suffix)
-  return maxBytes <= suffixBytes ? sliceUtf8Edge(text, maxBytes, false) : `${sliceUtf8Edge(text, maxBytes - suffixBytes, false)}${suffix}`
-}
-
-function truncateUtf8Tail(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  if (utf8Len(text) <= maxBytes) return text
-  const prefix = '...[earlier output omitted]...\n'
-  const prefixBytes = utf8Len(prefix)
-  return maxBytes <= prefixBytes ? sliceUtf8Edge(text, maxBytes, true) : `${prefix}${sliceUtf8Edge(text, maxBytes - prefixBytes, true)}`
+  const marker = fromEnd ? '...[earlier output omitted]...\n' : '...[truncated]'
+  const remaining = maxBytes - utf8Len(marker)
+  if (remaining <= 0) return sliceUtf8Edge(text, maxBytes, fromEnd)
+  return fromEnd ? marker + sliceUtf8Edge(text, remaining, true) : sliceUtf8Edge(text, remaining, false) + marker
 }
 
 function truncateUtf8HeadTail(text: string, maxBytes: number): string {
@@ -168,38 +154,39 @@ function fitPartsWithinUtf8Budget(parts: readonly string[], budgetBytes: number,
   const usable = Math.max(0, budgetBytes - utf8Len(sep) * (parts.length - 1))
   if (usable <= 0) return truncateUtf8(parts[0]!, budgetBytes)
 
-  const byteLengths = parts.map(utf8Len)
-  const fitted: string[] = new Array(parts.length).fill('')
-  const done = new Array(parts.length).fill(false)
-  let remainingBudget = usable
-  let remainingCount = parts.length
-
-  for (let progressed = true; progressed && remainingCount > 0; ) {
-    progressed = false
-    const share = Math.floor(remainingBudget / remainingCount)
-    for (let i = 0; i < parts.length; i += 1) {
-      if (!done[i] && byteLengths[i]! <= share) {
-        fitted[i] = parts[i]!
-        remainingBudget -= byteLengths[i]!
-        remainingCount -= 1
-        done[i] = progressed = true
-      }
-    }
+  // Reserve the small sections first and divide the remaining bytes evenly.
+  let remaining = usable
+  let count = parts.length
+  for (const length of parts.map(utf8Len).sort((a, b) => a - b)) {
+    if (length > Math.floor(remaining / count)) break
+    remaining -= length
+    count -= 1
   }
-  if (remainingCount > 0) {
-    const share = Math.floor(remainingBudget / remainingCount)
-    for (let i = 0; i < parts.length; i += 1) if (!done[i]) fitted[i] = truncateUtf8(parts[i]!, share)
-  }
-
+  const share = count ? Math.floor(remaining / count) : usable
+  const fitted = parts.map((part) => truncateUtf8(part, share))
   const nonEmpty = fitted.filter(Boolean)
   return truncateUtf8(nonEmpty.length > 0 ? nonEmpty.join(sep) : parts[0]!, budgetBytes)
 }
 
-export interface BuildAcpSessionContextOptions {
-  readonly profileSystemPrompt?: string
+interface ContextOptions {
   readonly contributions?: readonly ResolvedExternalAgentContextContribution[]
   readonly redact?: (text: string) => string
   readonly budgetBytes?: number
+}
+
+export interface BuildAcpSessionContextOptions extends ContextOptions {
+  readonly profileSystemPrompt?: string
+}
+
+function appendContributions(parts: string[], opts: ContextOptions): boolean {
+  let readOnlyCovered = false
+  for (const item of sortExternalAgentContextContributions(opts.contributions ?? [])) {
+    const text = (opts.redact ? opts.redact(item.text) : item.text).trim()
+    if (!text) continue
+    parts.push(text)
+    if (item.coversReadOnly === true) readOnlyCovered = true
+  }
+  return readOnlyCovered
 }
 
 /** Package `<= 8 KiB` `<helmx_session_context>` prefix injected ONLY on a fresh `session/new` open. */
@@ -215,12 +202,7 @@ export function buildAcpSessionContextPrefix(opts: BuildAcpSessionContextOptions
     const clean = redact(opts.profileSystemPrompt.trim()).trim()
     if (clean !== '') parts.push(`<profile_instructions>\n${clean}\n</profile_instructions>`)
   }
-  if (opts.contributions?.length) {
-    for (const item of sortExternalAgentContextContributions(opts.contributions)) {
-      const clean = redact(item.text).trim()
-      if (clean !== '') parts.push(clean)
-    }
-  }
+  appendContributions(parts, opts)
   if (parts.length === 0) return undefined
   const finalInner = fitPartsWithinUtf8Budget(parts, innerBudget)
   return finalInner.trim() !== '' ? `${openTag}${finalInner}${closeTag}` : undefined
@@ -228,29 +210,16 @@ export function buildAcpSessionContextPrefix(opts: BuildAcpSessionContextOptions
 
 export const computeSessionContextHash = (prefix: string | undefined): string => sha256Hex(prefix ?? '')
 
-export interface BuildAcpTurnConstraintsOptions {
-  readonly contributions?: readonly ResolvedExternalAgentContextContribution[]
+export interface BuildAcpTurnConstraintsOptions extends ContextOptions {
   readonly readOnly: boolean
-  readonly redact?: (text: string) => string
-  readonly budgetBytes?: number
 }
 
 /** Package per-turn constraints (`<= 4 KiB`) prepended to the current turn's prompt blocks. */
 export function buildAcpTurnConstraints(opts: BuildAcpTurnConstraintsOptions): string | undefined {
-  const redact = opts.redact ?? ((s: string) => s)
   const budgetBytes = opts.budgetBytes ?? ACP_TURN_CONSTRAINTS_BUDGET_BYTES
   if (budgetBytes <= 0) return undefined
-
   const parts: string[] = []
-  let readOnlyCovered = false
-  if (opts.contributions?.length) {
-    for (const item of sortExternalAgentContextContributions(opts.contributions)) {
-      const clean = redact(item.text).trim()
-      if (clean === '') continue
-      parts.push(clean)
-      if (item.coversReadOnly === true) readOnlyCovered = true
-    }
-  }
+  const readOnlyCovered = appendContributions(parts, opts)
   if (opts.readOnly && !readOnlyCovered) parts.unshift(GENERIC_READ_ONLY_CONSTRAINT)
   if (parts.length === 0) return undefined
   const bounded = fitPartsWithinUtf8Budget(parts, budgetBytes)
@@ -413,52 +382,25 @@ export function buildConversationHistoryHandoff(
     `... [${omitted} intermediate message${omitted === 1 ? '' : 's'} omitted to fit 32 KiB handoff budget] ...`
   const availableForItems = Math.max(0, innerBudget - utf8Len(omissionMarker(priorNonSystem.length)) - sepBytes * 2)
 
-  const headTarget = Math.floor(availableForItems * 0.35)
-  const headItems: string[] = []
-  let headBytes = 0
-  let headIdx = 0
-  while (headIdx < formatted.length - 1) {
-    const item = formatted[headIdx]!
-    const itemBytes = utf8Len(item) + (headItems.length > 0 ? sepBytes : 0)
-    if (headBytes + itemBytes > headTarget) {
-      if (headItems.length === 0 && headTarget > 64) {
-        headItems.push(truncateUtf8(item, headTarget))
-        headBytes = utf8Len(headItems[0]!)
-        headIdx += 1
+  const takeMessages = (items: readonly string[], budget: number) => {
+    const kept: string[] = []
+    let used = 0
+    for (const item of items) {
+      const bytes = utf8Len(item) + (kept.length ? sepBytes : 0)
+      if (used + bytes > budget) {
+        if (!kept.length && budget > 64) kept.push(truncateUtf8(item, budget))
+        break
       }
-      break
+      kept.push(item)
+      used += bytes
     }
-    headItems.push(item)
-    headBytes += itemBytes
-    headIdx += 1
+    return kept
   }
-
-  const tailBudget = Math.max(0, availableForItems - headBytes)
-  const tailItems: string[] = []
-  let tailBytes = 0
-  let tailIdx = formatted.length - 1
-  while (tailIdx >= headIdx) {
-    const item = formatted[tailIdx]!
-    const itemBytes = utf8Len(item) + (tailItems.length > 0 ? sepBytes : 0)
-    if (tailBytes + itemBytes > tailBudget) {
-      if (tailItems.length === 0 && tailBudget > 64) {
-        tailItems.unshift(truncateUtf8(item, tailBudget))
-        tailBytes = utf8Len(tailItems[0]!)
-        tailIdx -= 1
-      }
-      break
-    }
-    tailItems.unshift(item)
-    tailBytes += itemBytes
-    tailIdx -= 1
-  }
-
-  const omitted = Math.max(0, tailIdx - headIdx + 1)
-  const parts = [
-    ...(headItems.length > 0 ? [headItems.join(sep)] : []),
-    ...(omitted > 0 ? [omissionMarker(omitted)] : []),
-    ...(tailItems.length > 0 ? [tailItems.join(sep)] : []),
-  ]
+  const headItems = takeMessages(formatted.slice(0, -1), Math.floor(availableForItems * 0.35))
+  const tailBudget = Math.max(0, availableForItems - utf8Len(headItems.join(sep)))
+  const tailItems = takeMessages(formatted.slice(headItems.length).reverse(), tailBudget).reverse()
+  const omitted = formatted.length - headItems.length - tailItems.length
+  const parts = [...headItems, ...(omitted ? [omissionMarker(omitted)] : []), ...tailItems]
   return `${openTag}${truncateUtf8(parts.join(sep), innerBudget)}${closeTag}`
 }
 
@@ -522,7 +464,7 @@ export function buildSteeredTurnContextPrefix(opts: BuildSteeredTurnContextOptio
     const cleanPartial = redact(rawPartial).replace(/\r\n/g, '\n').trim()
     if (cleanPartial) {
       const partialBudget = Math.min(1024, Math.max(128, innerBudget - utf8Len(sections.join('\n\n')) - 64))
-      sections.push(`Partial assistant output before interruption:\n${truncateUtf8Tail(cleanPartial, partialBudget)}`)
+      sections.push(`Partial assistant output before interruption:\n${truncateUtf8(cleanPartial, partialBudget, true)}`)
     }
   }
 

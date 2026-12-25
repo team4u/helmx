@@ -9,43 +9,43 @@ import {
   isJsonObject,
   parseModelTierRef,
   type AgentSpawnRequest,
-  type Infer,
+  type PluginActionSpec,
+  type Schema,
   type ModelCatalog,
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId, createSerialQueue, getConversationOrUndefined } from './shared-helpers.js'
+import * as C from './acp/contracts.js'
+import { isAgentConfigDirtyForPool } from './acp/dialects.js'
+import { resolveOptionalHubUrlForNode } from './acp/mcp-config.js'
+import { AcpProcessPool } from './acp/pool.js'
+import { createAcpProvider, type AcpProviderHandle } from './acp/provider.js'
 import {
+  ACP_RUNTIME_DOC,
+  ACP_SESSION_DOC,
+  ACP_TURNS_DOC,
+  type AcpConversationBinding,
+  type AcpSessionRuntimeDoc,
+  type AcpTurnsSessionDoc,
+} from './acp/session-doc-types.js'
+import {
+  IDLE_PATH_RELEASE_CAPABILITY_ID,
+  MODEL_MCP_READINESS_CAPABILITY_ID,
+  WORKFLOW_PLUGIN_ID,
+  type IdlePathReleaseCapability,
+  type ModelMcpReadinessCapability,
+} from './contracts.js'
+
+export {
   ACP_AGENTS_DOC,
-  ACP_DEFAULT_IDLE_TIMEOUT_SEC,
-  ACP_DEFAULT_MAX_CONCURRENT_SESSIONS,
   ACP_EFFORT_ORDER,
-  ACP_LIST_OUTPUT_SCHEMA,
-  ACP_MAX_AGENTS,
-  ACP_PARK_INPUT_SCHEMA,
-  ACP_PARK_OUTPUT_SCHEMA,
   ACP_PLUGIN_ID,
-  ACP_PROBE_INPUT_SCHEMA,
-  ACP_PROBE_OUTPUT_SCHEMA,
   ACP_PROVIDER_ID,
-  ACP_REMOVE_INPUT_SCHEMA,
-  ACP_REMOVE_OUTPUT_SCHEMA,
-  ACP_SAVE_INPUT_SCHEMA,
-  ACP_SAVE_OUTPUT_SCHEMA,
   ACP_SCREEN_ID,
   ACP_SKILL_ID,
   ACP_STATUS_DOC,
   ACP_WORKSPACE_HANDOFF_SECTION_ID,
-  assertNoSecretEnvFromConversation,
-  assertValidAgentId,
-  assertValidEnvRecord,
-  assertValidNodeIdOrDefault,
-  assertValidOptionalCwd,
-  parseAcpCanonicalModelRef,
-  resolveAcpRequestedTarget,
-  sanitizeAgentsDoc,
-  sanitizeModelOptions,
-  secretEnvKey,
   type AcpAgentConfig,
   type AcpAgentSummary,
   type AcpAgentsDoc,
@@ -66,11 +66,7 @@ import {
   type AcpToolCallRecord,
   type AcpUsage,
 } from './acp/contracts.js'
-import { isAgentConfigDirtyForPool } from './acp/dialects.js'
-import { resolveOptionalHubUrlForNode } from './acp/mcp-config.js'
-import { AcpProcessPool } from './acp/pool.js'
-import { createAcpProvider, type AcpProviderHandle } from './acp/provider.js'
-import {
+export {
   ACP_RUNTIME_DOC,
   ACP_SESSION_DOC,
   ACP_TURNS_DOC,
@@ -84,57 +80,7 @@ import {
   type AcpTurnUsage,
   type AcpTurnsSessionDoc,
 } from './acp/session-doc-types.js'
-import {
-  IDLE_PATH_RELEASE_CAPABILITY_ID,
-  MODEL_MCP_READINESS_CAPABILITY_ID,
-  WORKFLOW_PLUGIN_ID,
-  type IdlePathReleaseCapability,
-  type ModelMcpReadinessCapability,
-} from './contracts.js'
-
-export {
-  ACP_AGENTS_DOC,
-  ACP_EFFORT_ORDER,
-  ACP_PLUGIN_ID,
-  ACP_PROVIDER_ID,
-  ACP_RUNTIME_DOC,
-  ACP_SCREEN_ID,
-  ACP_SESSION_DOC,
-  ACP_SKILL_ID,
-  ACP_STATUS_DOC,
-  ACP_TURNS_DOC,
-  ACP_WORKSPACE_HANDOFF_SECTION_ID,
-  MODEL_MCP_READINESS_CAPABILITY_ID,
-  type AcpAgentConfig,
-  type AcpAgentSummary,
-  type AcpAgentsDoc,
-  type AcpApprovalMode,
-  type AcpBindingSummary,
-  type AcpContextOccupancy,
-  type AcpConversationBinding,
-  type AcpEffortLevel,
-  type AcpListOutput,
-  type AcpMcpStatus,
-  type AcpModelOption,
-  type AcpParkInput,
-  type AcpParkOutput,
-  type AcpProbeInput,
-  type AcpProbeOutput,
-  type AcpProcessState,
-  type AcpRemoveInput,
-  type AcpRemoveOutput,
-  type AcpSaveInput,
-  type AcpSaveOutput,
-  type AcpSessionRuntimeDoc,
-  type AcpStatusDoc,
-  type AcpToolCallRecord,
-  type AcpTurnStatus,
-  type AcpTurnTrace,
-  type AcpTurnUsage,
-  type AcpTurnsSessionDoc,
-  type AcpUsage,
-  type ModelMcpReadinessCapability,
-}
+export { MODEL_MCP_READINESS_CAPABILITY_ID, type ModelMcpReadinessCapability }
 
 export interface CreateAcpPluginOptions {
   cancelDrainMs?: number
@@ -147,7 +93,7 @@ const REFRESH_IGNORABLE_CODES = new Set(['unsupported', 'not_supported', 'runtim
 
 export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinition {
   return {
-    id: ACP_PLUGIN_ID,
+    id: C.ACP_PLUGIN_ID,
     name: { en: 'External ACP Agents', 'zh-CN': '外部 ACP 代理' },
     description: {
       en: 'Explicit opt-in catalog and first-class runtime model provider for external ACP coding agents (Claude Code, Codex, Antigravity, or any standard ACP CLI) across main chats, tiers, subagents, workflows, and Swarm.',
@@ -155,24 +101,24 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
     },
     icon: 'cpu',
     version: '0.1.0',
-    ...resolvePluginClientAssets(ACP_PLUGIN_ID, 'acp', 'acp_plugin_client_missing'),
+    ...resolvePluginClientAssets(C.ACP_PLUGIN_ID, 'acp', 'acp_plugin_client_missing'),
     definePlugin(ctx) {
-      const agentsDoc = ctx.doc<AcpAgentsDoc>(ACP_AGENTS_DOC, { version: 1, agents: [] }, { public: true, durable: true })
-      const statusDoc = ctx.doc<AcpStatusDoc>(ACP_STATUS_DOC, { byAgent: {} }, { public: true, durable: false })
+      const agentsDoc = ctx.doc<C.AcpAgentsDoc>(C.ACP_AGENTS_DOC, { version: 1, agents: [] }, { public: true, durable: true })
+      const statusDoc = ctx.doc<C.AcpStatusDoc>(C.ACP_STATUS_DOC, { byAgent: {} }, { public: true, durable: false })
       const sessionDoc = ctx.sessionDoc<AcpConversationBinding | null>(ACP_SESSION_DOC, null, { public: false, durable: true })
       const turnsDoc = ctx.sessionDoc<AcpTurnsSessionDoc | null>(ACP_TURNS_DOC, null, { public: true, durable: true })
       const runtimeDoc = ctx.sessionDoc<AcpSessionRuntimeDoc | null>(ACP_RUNTIME_DOC, null, { public: true, durable: false })
 
       const writeQueue = createSerialQueue()
-      let cachedAgents: AcpAgentConfig[] | undefined
+      let cachedAgents: C.AcpAgentConfig[] | undefined
       const unsubs: Array<() => void> = []
       let providerHandle: AcpProviderHandle | undefined
 
-      const readAgents = (): AcpAgentConfig[] => (cachedAgents ??= sanitizeAgentsDoc(agentsDoc.get()).agents)
-      const getAgent = (id: string): AcpAgentConfig | undefined => readAgents().find((a) => a.id === id)
+      const readAgents = (): C.AcpAgentConfig[] => (cachedAgents ??= C.sanitizeAgentsDoc(agentsDoc.get()).agents)
+      const getAgent = (id: string): C.AcpAgentConfig | undefined => readAgents().find((a) => a.id === id)
 
-      const persistAgents = async (agents: AcpAgentConfig[]): Promise<AcpAgentConfig[]> => {
-        const sanitized = sanitizeAgentsDoc({ version: 1, agents })
+      const persistAgents = async (agents: C.AcpAgentConfig[]): Promise<C.AcpAgentConfig[]> => {
+        const sanitized = C.sanitizeAgentsDoc({ version: 1, agents })
         agentsDoc.set(sanitized)
         cachedAgents = sanitized.agents
         try {
@@ -217,14 +163,14 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         providerHandle?.syncModels()
         if (typeof ctx.host.refreshModels !== 'function') return
         try {
-          await ctx.host.refreshModels({ providers: [ACP_PROVIDER_ID], allowNetwork: false, force: true })
+          await ctx.host.refreshModels({ providers: [C.ACP_PROVIDER_ID], allowNetwork: false, force: true })
         } catch (err) {
           if (err instanceof HelmxError && REFRESH_IGNORABLE_CODES.has(err.code)) return
           throw err
         }
       }
 
-      const toSummary = (agent: AcpAgentConfig): AcpAgentSummary => {
+      const toSummary = (agent: C.AcpAgentConfig): C.AcpAgentSummary => {
         const counts = pool.countsForAgent(agent.id)
         return { ...agent, activeExecutions: counts.active, warmIdleProcesses: counts.idle }
       }
@@ -251,10 +197,10 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       const isAcpModelRef = async (rawRef: string | undefined): Promise<boolean> => {
         const trimmed = rawRef?.trim()
         if (!trimmed) return false
-        if (parseAcpCanonicalModelRef(trimmed) !== undefined) return true
+        if (C.parseAcpCanonicalModelRef(trimmed) !== undefined) return true
         if (parseModelTierRef(trimmed) === undefined) return false
         const concrete = await resolveConcreteModelRef(trimmed)
-        return concrete !== undefined && parseAcpCanonicalModelRef(concrete) !== undefined
+        return concrete !== undefined && C.parseAcpCanonicalModelRef(concrete) !== undefined
       }
 
       const resolveEffectiveSpawnModel = async (request: AgentSpawnRequest): Promise<{ profileId: string; concreteModelRef?: string }> => {
@@ -288,12 +234,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       ctx.service({
         id: 'acp-pool',
         prepare() {
-          cachedAgents = sanitizeAgentsDoc(agentsDoc.get()).agents
+          cachedAgents = C.sanitizeAgentsDoc(agentsDoc.get()).agents
           providerHandle?.syncModels()
         },
         async start() {
           const rawAgentsDoc = agentsDoc.get()
-          const sanitizedDoc = sanitizeAgentsDoc(rawAgentsDoc)
+          const sanitizedDoc = C.sanitizeAgentsDoc(rawAgentsDoc)
           cachedAgents = sanitizedDoc.agents
           if (JSON.stringify(rawAgentsDoc) !== JSON.stringify(sanitizedDoc)) await persistAgents(sanitizedDoc.agents)
           providerHandle?.syncModels()
@@ -352,7 +298,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           )
 
           await ctx.host.skills.ensureSkill(
-            loadManagedSkillAsset({ pluginId: ACP_PLUGIN_ID, skillId: ACP_SKILL_ID, relativeDir: 'acp/skill', missingErrorCode: 'acp_skill_missing' }),
+            loadManagedSkillAsset({ pluginId: C.ACP_PLUGIN_ID, skillId: C.ACP_SKILL_ID, relativeDir: 'acp/skill', missingErrorCode: 'acp_skill_missing' }),
           )
         },
         async stop() {
@@ -369,7 +315,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       ctx.hook.onAgentSpawn(
         async (request) => {
           const { profileId, concreteModelRef } = await resolveEffectiveSpawnModel(request)
-          const parsedAcp = concreteModelRef ? parseAcpCanonicalModelRef(concreteModelRef) : undefined
+          const parsedAcp = concreteModelRef ? C.parseAcpCanonicalModelRef(concreteModelRef) : undefined
           const agent = parsedAcp ? getAgent(parsedAcp.agentId) : undefined
           if (!agent) return { action: 'continue' }
 
@@ -381,7 +327,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           }
           if (request.resume !== undefined || request.reattach !== undefined) return { action: 'continue' }
 
-          const target = resolveAcpRequestedTarget(agent, { nodeId: request.nodeId, cwd: request.cwd })
+          const target = C.resolveAcpRequestedTarget(agent, { nodeId: request.nodeId, cwd: request.cwd })
           if ((request.nodeId !== undefined || target.nodeId === undefined) && (request.cwd !== undefined || target.cwd === undefined)) {
             return { action: 'continue' }
           }
@@ -403,18 +349,17 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
       ctx.hook.onBeforeTurn(
         async (turn) => {
-          const withoutHandoff = turn.sections.filter((sec) => sec.id !== ACP_WORKSPACE_HANDOFF_SECTION_ID)
+          const withoutHandoff = turn.sections.filter((sec) => sec.id !== C.ACP_WORKSPACE_HANDOFF_SECTION_ID)
           const hadHandoff = withoutHandoff.length !== turn.sections.length
-          if (await isAcpModelRef(turn.conversation.model)) {
-            return hadHandoff ? { action: 'transform', value: { ...turn, sections: withoutHandoff } } : { action: 'continue' }
-          }
-          const summary = providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id, turn.conversation)
+          const summary = await isAcpModelRef(turn.conversation.model)
+            ? undefined
+            : providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id, turn.conversation)
           if (summary === undefined) {
             return hadHandoff ? { action: 'transform', value: { ...turn, sections: withoutHandoff } } : { action: 'continue' }
           }
           return {
             action: 'transform',
-            value: { ...turn, sections: [...withoutHandoff, { id: ACP_WORKSPACE_HANDOFF_SECTION_ID, text: summary }] },
+            value: { ...turn, sections: [...withoutHandoff, { id: C.ACP_WORKSPACE_HANDOFF_SECTION_ID, text: summary }] },
           }
         },
         { priority: -100 },
@@ -423,7 +368,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       ctx.provide<ModelMcpReadinessCapability>(MODEL_MCP_READINESS_CAPABILITY_ID, {
         assertConversationMcpReady: async ({ modelRef, nodeId }) => {
           const concrete = await resolveConcreteModelRef(modelRef)
-          const parsed = concrete ? parseAcpCanonicalModelRef(concrete) : undefined
+          const parsed = concrete ? C.parseAcpCanonicalModelRef(concrete) : undefined
           if (!parsed) return
           const agent = getAgent(parsed.agentId)
           if (!agent) throw new HelmxError('acp_agent_not_found', `ACP agent '${parsed.agentId}' is not configured`, 404, { agentId: parsed.agentId })
@@ -453,29 +398,35 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         },
       })
 
-      ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, AcpListOutput>({
-        id: 'list',
-        description: 'List configured ACP agents and pool counts',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: SCHEMA_PRIMITIVES.emptyObject,
-        outputSchema: ACP_LIST_OUTPUT_SCHEMA,
-        handler: () => ({ agents: readAgents().map(toSummary), ...pool.totalCounts() }),
-      })
+      const register = <I, O>(
+        id: string, idempotent: boolean, description: string,
+        inputSchema: Schema<I>, outputSchema: Schema<O>,
+        handler: PluginActionSpec<NoInfer<I>, NoInfer<O>>['handler'],
+      ) => ctx.action<I, O>({ id, description, exposeToPrompt: false, idempotent, inputSchema, outputSchema, handler })
 
-      ctx.action<AcpProbeInput, AcpProbeOutput>({
-        id: 'probe',
-        description: 'Probe an ACP CLI on a node for version, capabilities, and models',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: ACP_PROBE_INPUT_SCHEMA,
-        outputSchema: ACP_PROBE_OUTPUT_SCHEMA,
-        handler: async (input, actionCtx) => {
-          assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
-          if (input.env) assertValidEnvRecord(input.env, 'env')
-          if (input.secretEnv) assertValidEnvRecord(input.secretEnv, 'secretEnv')
+      const deleteAgentSecrets = async (id: string, keys: readonly string[]) => {
+        for (const key of keys) {
+          const storeKey = C.secretEnvKey(id, key)
+          await ctx.host.secrets.delete(storeKey)
+          pool.releaseSecretRedaction(storeKey)
+        }
+      }
+
+      register(
+        'list', true, 'List configured ACP agents and pool counts',
+        SCHEMA_PRIMITIVES.emptyObject, C.ACP_LIST_OUTPUT_SCHEMA,
+        () => ({ agents: readAgents().map(toSummary), ...pool.totalCounts() }),
+      )
+
+      register(
+        'probe', true, 'Probe an ACP CLI on a node for version, capabilities, and models',
+        C.ACP_PROBE_INPUT_SCHEMA, C.ACP_PROBE_OUTPUT_SCHEMA,
+        async (input, actionCtx) => {
+          C.assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
+          if (input.env) C.assertValidEnvRecord(input.env, 'env')
+          if (input.secretEnv) C.assertValidEnvRecord(input.secretEnv, 'secretEnv')
           const rawResult = await pool.probe(input, actionCtx.signal)
-          const result: AcpProbeOutput = { ...rawResult, availableModels: sanitizeModelOptions(rawResult.availableModels) }
+          const result: C.AcpProbeOutput = { ...rawResult, availableModels: C.sanitizeModelOptions(rawResult.availableModels) }
 
           if (input.id) {
             const targetId = input.id.trim()
@@ -485,10 +436,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               if (idx === -1) return
               const existingAgent = current[idx]!
               const probedById = new Map(result.availableModels.map((m) => [m.id, m]))
-              const refreshedSelected =
-                existingAgent.selectedModels.length > 0
-                  ? sanitizeModelOptions(existingAgent.selectedModels.map((s) => probedById.get(s.id) ?? s))
-                  : existingAgent.selectedModels
+              const refreshedSelected = C.sanitizeModelOptions(existingAgent.selectedModels.map((s) => probedById.get(s.id) ?? s))
               const activeDefault = existingAgent.defaultModelId
                 ? refreshedSelected.find((m) => m.id === existingAgent.defaultModelId)
                 : refreshedSelected[0]
@@ -496,20 +444,11 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
                 existingAgent.defaultThinkingLevel !== undefined &&
                 (refreshedSelected.length === 0 ||
                   Boolean(activeDefault?.supportedThinkingValues?.some((v) => v.toLowerCase() === existingAgent.defaultThinkingLevel!.toLowerCase())))
-              const updatedAgent: AcpAgentConfig = {
+              const { diagnostics: _diagnostics, ...snapshot } = result
+              const updatedAgent: C.AcpAgentConfig = {
                 ...existingAgent,
                 selectedModels: refreshedSelected,
-                lastProbe: {
-                  at: Date.now(),
-                  nodeId: result.nodeId,
-                  ok: result.ok,
-                  ...(result.agentVersion !== undefined ? { agentVersion: result.agentVersion } : {}),
-                  resumable: result.resumable,
-                  loadable: result.loadable,
-                  supportsImages: result.supportsImages,
-                  ...(result.supportsMcpHttp !== undefined ? { supportsMcpHttp: result.supportsMcpHttp } : {}),
-                  availableModels: result.availableModels,
-                },
+                lastProbe: { at: Date.now(), ...snapshot },
               }
               if (!keepDefaultThinking) delete updatedAgent.defaultThinkingLevel
               await persistAgents(current.map((a, i) => (i === idx ? updatedAgent : a)))
@@ -518,27 +457,23 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           }
           return result
         },
-      })
+      )
 
-      ctx.action<AcpSaveInput, AcpSaveOutput>({
-        id: 'save',
-        description: 'Create or update an ACP agent config and model whitelist',
-        exposeToPrompt: false,
-        idempotent: false,
-        inputSchema: ACP_SAVE_INPUT_SCHEMA,
-        outputSchema: ACP_SAVE_OUTPUT_SCHEMA,
-        handler: (input, actionCtx) =>
+      register(
+        'save', false, 'Create or update an ACP agent config and model whitelist',
+        C.ACP_SAVE_INPUT_SCHEMA, C.ACP_SAVE_OUTPUT_SCHEMA,
+        (input, actionCtx) =>
           writeQueue.enqueue(async () => {
-            assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
-            const id = assertValidAgentId(input.id)
+            C.assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
+            const id = C.assertValidAgentId(input.id)
             const name = input.name.trim()
             if (!name) throw new HelmxError('validation_error', 'Agent name must not be empty', 400)
             const command = input.command.trim()
             if (!command) throw new HelmxError('validation_error', 'Agent command must not be empty', 400)
-            const defaultNodeId = assertValidNodeIdOrDefault(input.defaultNodeId)
-            const defaultCwd = assertValidOptionalCwd(input.defaultCwd, 'defaultCwd')
-            const env = assertValidEnvRecord(input.env, 'env')
-            const selectedModels = sanitizeModelOptions(input.selectedModels)
+            const defaultNodeId = C.assertValidNodeIdOrDefault(input.defaultNodeId)
+            const defaultCwd = C.assertValidOptionalCwd(input.defaultCwd, 'defaultCwd')
+            const env = C.assertValidEnvRecord(input.env, 'env')
+            const selectedModels = C.sanitizeModelOptions(input.selectedModels)
             const defaultModelId = input.defaultModelId?.trim() || undefined
             if (defaultModelId && !selectedModels.some((m) => m.id === defaultModelId)) {
               throw new HelmxError('validation_error', `defaultModelId '${defaultModelId}' must be present in selectedModels`, 400, { defaultModelId })
@@ -550,14 +485,14 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
                 : undefined
 
             if (input.secretEnv) {
-              for (const [k, v] of Object.entries(input.secretEnv)) assertValidEnvRecord({ [k]: v ?? '' }, 'secretEnv')
+              for (const [k, v] of Object.entries(input.secretEnv)) C.assertValidEnvRecord({ [k]: v ?? '' }, 'secretEnv')
             }
 
             const prevAgents = readAgents()
             const existingIdx = prevAgents.findIndex((a) => a.id === id)
             const existing = existingIdx === -1 ? undefined : prevAgents[existingIdx]
-            if (!existing && prevAgents.length >= ACP_MAX_AGENTS) {
-              throw new HelmxError('validation_error', `At most ${ACP_MAX_AGENTS} ACP agents are allowed`, 400, { maxAgents: ACP_MAX_AGENTS })
+            if (!existing && prevAgents.length >= C.ACP_MAX_AGENTS) {
+              throw new HelmxError('validation_error', `At most ${C.ACP_MAX_AGENTS} ACP agents are allowed`, 400, { maxAgents: C.ACP_MAX_AGENTS })
             }
             if (existing && pool.hasActiveExecutionsForAgent(id)) {
               throw new HelmxError(
@@ -569,23 +504,18 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             }
 
             const secretEnvKeysSet = new Set<string>(existing?.secretEnvKeys ?? [])
-            let secretChanged = false
             const secretsToSet: Array<{ varName: string; value: string }> = []
             const secretsToDelete: string[] = []
             for (const [varName, rawVal] of Object.entries(input.secretEnv ?? {})) {
               if (rawVal === null) {
-                if (secretEnvKeysSet.delete(varName)) {
-                  secretsToDelete.push(varName)
-                  secretChanged = true
-                }
+                if (secretEnvKeysSet.delete(varName)) secretsToDelete.push(varName)
               } else if (rawVal.length > 0) {
                 secretEnvKeysSet.add(varName)
                 secretsToSet.push({ varName, value: rawVal })
-                secretChanged = true
               }
             }
 
-            const nextAgent: AcpAgentConfig = {
+            const nextAgent: C.AcpAgentConfig = {
               id,
               name,
               enabled: input.enabled !== false,
@@ -596,25 +526,22 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               env,
               secretEnvKeys: [...secretEnvKeysSet].sort(),
               approvalMode: input.approvalMode ?? 'auto',
-              idleTimeoutSec: input.idleTimeoutSec ?? ACP_DEFAULT_IDLE_TIMEOUT_SEC,
-              maxConcurrentSessions: input.maxConcurrentSessions ?? ACP_DEFAULT_MAX_CONCURRENT_SESSIONS,
+              idleTimeoutSec: input.idleTimeoutSec ?? C.ACP_DEFAULT_IDLE_TIMEOUT_SEC,
+              maxConcurrentSessions: input.maxConcurrentSessions ?? C.ACP_DEFAULT_MAX_CONCURRENT_SESSIONS,
               selectedModels,
               ...(defaultModelId !== undefined ? { defaultModelId } : {}),
               ...(defaultThinkingLevel !== undefined ? { defaultThinkingLevel } : {}),
               ...(existing?.lastProbe !== undefined ? { lastProbe: existing.lastProbe } : {}),
             }
 
+            const secretChanged = secretsToDelete.length + secretsToSet.length > 0
             const dirtyForPool = existing ? isAgentConfigDirtyForPool(existing, nextAgent, secretChanged) : false
             for (const { varName, value } of secretsToSet) {
-              const storeKey = secretEnvKey(id, varName)
+              const storeKey = C.secretEnvKey(id, varName)
               await ctx.host.secrets.set(storeKey, value)
               pool.registerSecretRedaction(storeKey, value)
             }
-            for (const varName of secretsToDelete) {
-              const storeKey = secretEnvKey(id, varName)
-              await ctx.host.secrets.delete(storeKey)
-              pool.releaseSecretRedaction(storeKey)
-            }
+            await deleteAgentSecrets(id, secretsToDelete)
 
             const persistedList = await persistAgents(
               existingIdx === -1 ? [...prevAgents, nextAgent] : prevAgents.map((a, idx) => (idx === existingIdx ? nextAgent : a)),
@@ -624,16 +551,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             await refreshAcpModelCatalog()
             return { agent: toSummary(saved), parkedProcesses }
           }),
-      })
+      )
 
-      ctx.action<AcpRemoveInput, AcpRemoveOutput>({
-        id: 'remove',
-        description: 'Remove an ACP agent config, park idle processes, and delete secrets',
-        exposeToPrompt: false,
-        idempotent: false,
-        inputSchema: ACP_REMOVE_INPUT_SCHEMA,
-        outputSchema: ACP_REMOVE_OUTPUT_SCHEMA,
-        handler: (input) =>
+      register(
+        'remove', false, 'Remove an ACP agent config, park idle processes, and delete secrets',
+        C.ACP_REMOVE_INPUT_SCHEMA, C.ACP_REMOVE_OUTPUT_SCHEMA,
+        (input) =>
           writeQueue.enqueue(async () => {
             const id = input.id.trim()
             const prevAgents = readAgents()
@@ -643,32 +566,24 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               throw new HelmxError('acp_agent_busy', `ACP agent '${id}' has active executions in flight; wait or abort before removing`, 409, { id })
             }
             const { parkedProcesses } = pool.park({ agentId: id })
-            for (const varName of existing.secretEnvKeys) {
-              const storeKey = secretEnvKey(id, varName)
-              await ctx.host.secrets.delete(storeKey)
-              pool.releaseSecretRedaction(storeKey)
-            }
+            await deleteAgentSecrets(id, existing.secretEnvKeys)
             await persistAgents(prevAgents.filter((a) => a.id !== id))
             pool.publishStatus()
             await refreshAcpModelCatalog()
             return { removed: true as const, id, parkedProcesses }
           }),
-      })
+      )
 
-      ctx.action<AcpParkInput, AcpParkOutput>({
-        id: 'park',
-        description: 'Close warm idle ACP processes (optional agentId/nodeId filter)',
-        exposeToPrompt: false,
-        idempotent: false,
-        inputSchema: ACP_PARK_INPUT_SCHEMA,
-        outputSchema: ACP_PARK_OUTPUT_SCHEMA,
-        handler: (input) => pool.park({ agentId: input.agentId, nodeId: input.nodeId }),
-      })
+      register(
+        'park', false, 'Close warm idle ACP processes (optional agentId/nodeId filter)',
+        C.ACP_PARK_INPUT_SCHEMA, C.ACP_PARK_OUTPUT_SCHEMA,
+        (input) => pool.park(input),
+      )
 
       const label = { en: 'ACP Agents', 'zh-CN': 'ACP 代理' }
-      ctx.ui.sidebarItem({ id: 'acp-agents', label, icon: 'cpu', target: `screen:${ACP_PLUGIN_ID}/${ACP_SCREEN_ID}`, order: 18 })
+      ctx.ui.sidebarItem({ id: 'acp-agents', label, icon: 'cpu', target: `screen:${C.ACP_PLUGIN_ID}/${C.ACP_SCREEN_ID}`, order: 18 })
       ctx.ui.screen({
-        id: ACP_SCREEN_ID,
+        id: C.ACP_SCREEN_ID,
         label,
         description: {
           en: 'Configure external ACP coding agents, probe real models, manage whitelists, and park warm idle processes.',
@@ -686,7 +601,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           'zh-CN': '打开抽屉配置并探测一个新的外部 ACP 编码代理。',
         },
         icon: 'cpu',
-        target: `screen:${ACP_PLUGIN_ID}/${ACP_SCREEN_ID}?create=1`,
+        target: `screen:${C.ACP_PLUGIN_ID}/${C.ACP_SCREEN_ID}?create=1`,
         keywords: [...ACP_SEARCH_KEYWORDS, 'create', 'new', '新建'],
       })
       ctx.ui.slot({ id: 'acp-composer-status', target: COMPOSER_STATUS_SLOT, order: 6, client: { module: 'composer-status.tsx', export: 'AcpComposerStatus' } })

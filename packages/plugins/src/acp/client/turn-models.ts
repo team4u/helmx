@@ -88,10 +88,10 @@ function parseAcpUsage(raw: unknown): AcpTurnUsage | undefined {
   }
 }
 
-function parseAcpBindingSummary(raw: unknown): AcpTurnsBindingSummary | undefined {
+function parseAcpBindingSummary(raw: unknown, turnStartedAt?: number): AcpTurnsBindingSummary | undefined {
   if (!isRec(raw)) return undefined
   const agentId = optTrim(raw['agentId'])
-  const mcpStatus = parseMcpStatus(raw['mcpStatus'])
+  const mcpStatus = parseMcpStatus(raw['mcpStatus']) ?? (turnStartedAt !== undefined ? 'unsupported' : undefined)
   if (!agentId || !mcpStatus) return undefined
   const contextUsed = optInt(raw['contextUsed'], 0)
   const contextSize = optInt(raw['contextSize'], 1)
@@ -103,7 +103,7 @@ function parseAcpBindingSummary(raw: unknown): AcpTurnsBindingSummary | undefine
     mcpStatus,
     ...(contextUsed !== undefined ? { contextUsed } : {}),
     ...(contextSize !== undefined ? { contextSize } : {}),
-    updatedAt: optNum(raw['updatedAt']) ?? 0,
+    updatedAt: optNum(raw['updatedAt']) ?? turnStartedAt ?? 0,
   }
 }
 
@@ -111,40 +111,31 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
   if (!isRec(raw)) return undefined
   const turnId = optTrim(raw['turnId'])
   const taskId = optNum(raw['taskId'])
-  const agentId = optTrim(raw['agentId'])
+  const startedAt = optNum(raw['startedAt']) ?? 0
+  const binding = parseAcpBindingSummary(raw, startedAt)
   const model = optTrim(raw['model'])
   const statusRaw = raw['status']
-  if (!turnId || taskId === undefined || !agentId || !model || typeof statusRaw !== 'string' || !VALID_TURN_STATUSES.has(statusRaw as AcpTurnStatus)) {
+  if (!turnId || taskId === undefined || !binding || !model || typeof statusRaw !== 'string' || !VALID_TURN_STATUSES.has(statusRaw as AcpTurnStatus)) {
     return undefined
   }
-  const startedAt = optNum(raw['startedAt']) ?? 0
   const thinkingLevel = optTrim(raw['thinkingLevel'])
   const usage = parseAcpUsage(raw['usage'])
-  const contextUsed = optInt(raw['contextUsed'], 0)
-  const contextSize = optInt(raw['contextSize'], 1)
   const lastError = optNonBlank(raw['lastError'])
   const finishedAt = optNum(raw['finishedAt'])
   return {
     turnId,
     taskId,
     attempt: optNum(raw['attempt']) ?? 1,
-    agentId,
-    agentName: optTrim(raw['agentName']) ?? agentId,
+    ...binding,
     model,
     upstreamModelId: optTrim(raw['upstreamModelId']) ?? '',
     ...(thinkingLevel ? { thinkingLevel } : {}),
-    nodeId: optTrim(raw['nodeId']) ?? 'local',
-    cwd: optTrim(raw['cwd']) ?? '',
     status: statusRaw as AcpTurnStatus,
     toolStepCount: Array.isArray(raw['toolSteps']) ? raw['toolSteps'].length : 0,
     ...(usage ? { usage } : {}),
-    ...(contextUsed !== undefined ? { contextUsed } : {}),
-    ...(contextSize !== undefined ? { contextSize } : {}),
     ...(lastError ? { lastError } : {}),
-    mcpStatus: parseMcpStatus(raw['mcpStatus']) ?? 'unsupported',
     assistantTimestamp: optNum(raw['assistantTimestamp']) ?? 0,
     startedAt,
-    updatedAt: optNum(raw['updatedAt']) ?? startedAt,
     ...(finishedAt !== undefined ? { finishedAt } : {}),
   }
 }

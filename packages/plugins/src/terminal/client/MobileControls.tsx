@@ -16,16 +16,16 @@ import {
   INITIAL_MOBILE_MODIFIERS, MOBILE_DECK_CONTROL_KEYS, MOBILE_DECK_FN_KEYS, MOBILE_DECK_NAV_KEYS,
   MOBILE_DECK_SYMBOL_KEYS, MODIFIER_DOUBLE_TAP_MS, TERMINAL_INPUT_COPY,
   advanceMobileModifierMode, applyMobileModifiersToInput, consumeOneShotModifiers,
-  createKeybindingRunner, extractKeybindingSendBoxText, formatKeybindingStepsSummary,
+  formatKeybindingStepsSummary,
   hasActiveMobileModifier, isShortcutSummaryRedundant, parseMobileDeckTab,
   partitionKeybindingsByProcess, resolveMobileToolbarItem, syncXtermTextareaMobileLock,
-  type KeybindingRunner, type MobileBottomPanel, type MobileDeckKeySpec, type MobileDeckTab,
+  type MobileBottomPanel, type MobileDeckKeySpec, type MobileDeckTab,
   type MobileModifierMode, type MobileModifierName, type MobileModifierState,
   type ResolvedMobileToolbarItem, type ResolvedTerminalProcessContext, type TerminalKeybinding,
   type TerminalPreferencesDoc, type XtermSendBoxTarget,
 } from './keybindings.ts'
 import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
-import { useTerminalPreferences } from './live-docs.ts'
+import { useKeybindingRunnerState, useTerminalPreferences } from './live-docs.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
 import { SendBox } from './SendBox.tsx'
 
@@ -237,7 +237,6 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
   const [toolbarExpanded, setToolbarExpanded] = usePersistedState<boolean>('mobile-toolbar-expanded', true, { tier: 'local', parse: parsePersistedBoolean })
   const [shortcutDeckPinned, setShortcutDeckPinned] = usePersistedState<boolean>('mobile-shortcut-deck-pinned', false, { tier: 'local', parse: parsePersistedBoolean })
   const [internalModifiers, setInternalModifiers] = useState<MobileModifierState>(INITIAL_MOBILE_MODIFIERS)
-  const [runningShortcutId, setRunningShortcutId] = useState<string | null>(null)
   const [autoFocusSendBox, setAutoFocusSendBox] = useState(false)
   const [pendingSendBoxInsert, setPendingSendBoxInsert] = useState<{ seq: number; text: string } | null>(null)
   const [stripOverflow, setStripOverflow] = useState({ left: false, right: false })
@@ -251,8 +250,12 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
   const wasXtermLockedRef = useRef(false)
   const wasBottomDeckOpenRef = useRef(false)
   const lastModTapAtRef = useRef<Record<MobileModifierName, number>>({ ctrl: 0, alt: 0, shift: 0 })
-  const runnerRef = useRef<KeybindingRunner | null>(null)
-  if (runnerRef.current === null) runnerRef.current = createKeybindingRunner((seq) => refs.current.onSendSequence(seq), { onStateChange: setRunningShortcutId })
+  const { runningId: runningShortcutId, runBinding: handleRunKeybinding, cancel: cancelMacro } = useKeybindingRunnerState(onSendSequence, disabled, (text) => {
+    setPendingSendBoxInsert({ seq: ++insertSeqRef.current, text })
+    setOpenDeck('none')
+    setSendBoxOverride(true)
+    setAutoFocusSendBox(true)
+  })
   const repeatRef = useRef<{ cancel?: () => void; start: { pointerId: number; x: number; y: number } | null; didRepeat: boolean }>({ start: null, didRepeat: false })
 
   const stopRepeat = useCallback((): void => {
@@ -262,8 +265,8 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
     r.start = null
   }, [])
 
-  useEffect(() => () => { runnerRef.current?.cancel(); stopRepeat() }, [stopRepeat])
-  useEffect(() => { if (disabled) { runnerRef.current?.cancel(); stopRepeat() } }, [disabled, stopRepeat])
+  useEffect(() => stopRepeat, [stopRepeat])
+  useEffect(() => { if (disabled) stopRepeat() }, [disabled, stopRepeat])
 
   const prevTerminalIdRef = useRef(terminalId)
   useEffect(() => {
@@ -335,23 +338,11 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
     updateModifiers({ ...refs.current.effectiveModifiers, [mod]: nextMode })
   }, [disabled, updateModifiers])
 
-  const handleRunKeybinding = useCallback((binding: TerminalKeybinding, options?: { fromDeck?: boolean }): void => {
-    if (disabled) return
-    if (binding.target === 'sendbox') {
-      setPendingSendBoxInsert({ seq: ++insertSeqRef.current, text: extractKeybindingSendBoxText(binding) })
-      setOpenDeck('none'); setSendBoxOverride(true); setAutoFocusSendBox(true)
-      return
-    }
-    const runner = runnerRef.current
-    if (!runner) return
-    if (runner.activeId() === binding.id) { runner.cancel(); return }
-    void runner.run(binding)
-    if (options?.fromDeck && !shortcutDeckPinned) { setAutoFocusSendBox(false); setOpenDeck('none') }
-  }, [disabled, setSendBoxOverride, shortcutDeckPinned])
-
-  const handleRunDeckKeybinding = useCallback((b: TerminalKeybinding) => handleRunKeybinding(b, { fromDeck: true }), [handleRunKeybinding])
   const handleConsumePendingInsert = useCallback((seq: number) => setPendingSendBoxInsert((p) => (p?.seq === seq ? null : p)), [])
   const handleCloseDeck = useCallback(() => { setAutoFocusSendBox(false); setOpenDeck('none') }, [])
+  const handleRunDeckKeybinding = useCallback((binding: TerminalKeybinding) => {
+    handleRunKeybinding(binding, shortcutDeckPinned ? undefined : handleCloseDeck)
+  }, [handleRunKeybinding, shortcutDeckPinned, handleCloseDeck])
   useEffect(() => { if (autoFocusSendBox) setAutoFocusSendBox(false) }, [autoFocusSendBox])
 
   const togglePanel = (target: Exclude<MobileBottomPanel, 'none'>): void => {
@@ -449,7 +440,7 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
     }
     const aria = item.id === 'ctrl-c' ? 'Ctrl+C' : item.id === 'enter' ? t(TERMINAL_INPUT_COPY.vkEnter) : isIcon ? item.label : undefined
     return (
-      <button key={item.id} type="button" disabled={disabled} aria-label={aria} title={aria} className={`term-keycap${isIcon ? ' term-keycap--icon' : ''}${item.id === 'ctrl-c' ? ' term-keycap--interrupt' : ''}`} {...NO_FOCUS_EVENT_HANDLERS} onClick={() => { if (disabled) return; if (item.id === 'ctrl-c') runnerRef.current?.cancel(); sendModifiableSequence(seq, Boolean(item.direct)) }}>
+      <button key={item.id} type="button" disabled={disabled} aria-label={aria} title={aria} className={`term-keycap${isIcon ? ' term-keycap--icon' : ''}${item.id === 'ctrl-c' ? ' term-keycap--interrupt' : ''}`} {...NO_FOCUS_EVENT_HANDLERS} onClick={() => { if (disabled) return; if (item.id === 'ctrl-c') cancelMacro(); sendModifiableSequence(seq, Boolean(item.direct)) }}>
         {content}
       </button>
     )
@@ -493,7 +484,7 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
           onOpenToolbarManager={onOpenToolbarManager} onClose={handleCloseDeck} activeTab={effectiveDeckTab}
           onTabChange={(nextTab) => { setDeckTab(nextTab); setOpenDeck(nextTab === 'keyboard' ? 'virtual-keyboard' : 'shortcuts') }}
           modifiers={effectiveModifiers} onModifierTap={handleModifierTap}
-          onSendDeckKey={(seq, direct) => { if (seq === '\x03') runnerRef.current?.cancel(); sendModifiableSequence(seq, Boolean(direct)) }}
+          onSendDeckKey={(seq, direct) => { if (seq === '\x03') cancelMacro(); sendModifiableSequence(seq, Boolean(direct)) }}
           keyboardSlot={
             <MobileVirtualKeyboard
               embedded disabled={disabled} modifiers={effectiveModifiers} onModifierTap={handleModifierTap}

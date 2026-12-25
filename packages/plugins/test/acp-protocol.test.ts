@@ -95,7 +95,7 @@ function createMemoryPipe() {
   }
   return {
     pipe,
-    pushStdout: (c: string) => stdout.write(c),
+    pushStdout: (c: string | Uint8Array) => stdout.write(c),
     pushStderr: (c: string) => stderr.write(c),
     sentFrames: () => stdinBuf.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>),
     exitNow: (exitCode: number | null, signal: string | null = null) => exitDef.resolve({ exitCode, signal }),
@@ -103,6 +103,21 @@ function createMemoryPipe() {
 }
 
 describe('acp JSON-RPC 2.0 transport', () => {
+  test('reassembles split UTF-8 and stops dispatching at the first oversized line in a chunk', () => {
+    const mem = createMemoryPipe()
+    const received: unknown[] = []
+    const frame = Buffer.from('{"method":"note","params":"中文"}\r\n')
+    const transport = new AcpJsonRpcTransport({
+      pipe: mem.pipe, maxLineBytes: frame.length - 1,
+      onNotification: (_, params) => received.push(params),
+    })
+    const split = frame.indexOf('中') + 1
+    mem.pushStdout(frame.subarray(0, split))
+    mem.pushStdout(Buffer.concat([frame.subarray(split), Buffer.from(' '), frame, frame]))
+    assert.deepEqual(received, ['中文'])
+    assert.equal(transport.isClosed, true)
+  })
+
   test('a transport error after the response frame wins before the prompt settles', async () => {
     const mem = createMemoryPipe()
     const agent = makeAgent({ command: 'fake-acp' })
