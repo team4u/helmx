@@ -15,7 +15,7 @@ import {
   buildSlashMenuItems, commandActionPluginId, commandHint, commandsForConversation, executePluginSlashAction,
   insertAtCaret, isValidPluginSlash, matchPluginSlash, pluginSlashCommandsFor, removeTokenBeforeCaret, replaceSlashToken,
 } from '../src/lib/commands-model.js'
-import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { readComposerText, setComposerSelection, typeComposerText as typeDraft, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { actKey, flushAct } from './helpers/dom-harness.js'
 import { clickMenuItem } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
@@ -133,12 +133,10 @@ async function withComposer(
     captured.push({ method: String(init?.method ?? 'GET'), path, body: init?.body ? JSON.parse(String(init.body)) : {} })
     return okRef.ok ? jsonOk({ submissionId: 1 }, 202) : jsonOk({ error: { code: 'validation_error', message: '服务端拒绝' } }, 400)
   }, () => withStoreRoot(store, React.createElement(Composer, { conversation, prefill: null }), async ({ host }) => {
-    await waitForComposerEditor(host)
-    await fn({ host, ta: findVisibleComposerEditor(host)!, store, captured, okRef })
+    await fn({ host, ta: await waitForComposerEditor(host), store, captured, okRef })
   }))
 }
 
-const typeDraft = (ta: HTMLElement, text: string) => act(async () => setComposerText(ta, text))
 const pressEnter = (ta: HTMLElement, init?: KeyboardEventInit) => actKey(ta, 'Enter', init)
 const archiveUi: PluginUiContribution[] = [
   { pluginId: 'p1', surface: 'commandPalette', spec: { id: 'arch', title: '归档当前会话', slash: 'archive', description: '归档并释放资源', actionId: 'archive', input: { mode: 'soft' }, icon: 'archive' } },
@@ -146,12 +144,12 @@ const archiveUi: PluginUiContribution[] = [
 ]
 
 test('interaction: submit, rollback, busy steer/followUp, /new /clear, unknown slash, popover & cross-plugin routing', async () => {
-  await withComposer(summary(1, 'idle'), [], async ({ ta, captured }) => {
+  await withComposer(summary(1), [], async ({ ta, captured }) => {
     await typeDraft(ta, '你好，世界'); await pressEnter(ta)
     assert.deepEqual(captured[0], { method: 'POST', path: '/api/conversations/1/input', body: { text: '你好，世界' } })
     assert.equal(readComposerText(ta), '')
   })
-  await withComposer(summary(2, 'idle'), [], async ({ ta, captured }) => {
+  await withComposer(summary(2), [], async ({ ta, captured }) => {
     await typeDraft(ta, '会失败的消息'); await pressEnter(ta); await flushAct()
     assert.ok(captured.length === 1 && readComposerText(ta) === '会失败的消息')
   }, false)
@@ -159,7 +157,7 @@ test('interaction: submit, rollback, busy steer/followUp, /new /clear, unknown s
     await typeDraft(ta, '插话'); await pressEnter(ta); assert.equal(captured[0]!.body.whenBusy, 'steer')
     await typeDraft(ta, '排队'); await pressEnter(ta, { metaKey: true }); assert.equal(captured[1]!.body.whenBusy, 'followUp')
   })
-  await withComposer(summary(4, 'idle'), [], async ({ ta, captured }) => {
+  await withComposer(summary(4), [], async ({ ta, captured }) => {
     await typeDraft(ta, '/new'); await pressEnter(ta); await flushAct(); assert.equal(readComposerText(ta), '/new')
     await pressEnter(ta); await flushAct(); assert.equal(captured.some((c) => c.path.endsWith('/input') || c.path.endsWith('/reset')), false)
     await typeDraft(ta, '/clear'); await pressEnter(ta); await flushAct(); await pressEnter(ta); await flushAct()
@@ -168,12 +166,12 @@ test('interaction: submit, rollback, busy steer/followUp, /new /clear, unknown s
     assert.equal(captured.at(-1)!.body.text, '/definitely-not-registered')
   })
 
-  const rStore = makeStore(summary(7, 'idle'), archiveUi)
+  const rStore = makeStore(summary(7), archiveUi)
   const cross = rStore.getGroupedUi().commands.find((c) => c.spec.id === 'cross')!
   await rStore.actions.invokePluginAction(commandActionPluginId(cross), cross.spec.actionId!, cross.spec.input, 7)
   assert.deepEqual(rStore.actionCalls[0], { pluginId: 'p9', actionId: 'target-action', input: undefined, conversationId: 7 })
 
-  await withComposer(summary(6, 'idle'), archiveUi, async ({ host, ta, captured }) => {
+  await withComposer(summary(6), archiveUi, async ({ host, ta, captured }) => {
     await typeDraft(ta, '/'); await flushAct()
     const pt = host.querySelector('.composer-popover')!.textContent!
     assert.ok(/\/archive/.test(pt) && /跨插件路由命令|\/cross-route/.test(pt))
@@ -212,7 +210,7 @@ test('plugin slash UX (optimistic banner/spinner, rollback vs edit, working abor
     assert.ok(readComposerText(ta) === '/archive' && store.getNotices().some((n) => String(n.title).includes('Command failed')))
   })
 
-  await withComposer(summary(34, 'idle'), archiveUi, async ({ host, ta, store }) => {
+  await withComposer(summary(34), archiveUi, async ({ host, ta, store }) => {
     const action = deferred<void>()
     stubStoreActions(store, { invokePluginAction: () => action.promise })
     await typeDraft(ta, '备注 /arch'); assert.ok(host.querySelector('.composer-popover') !== null)
@@ -246,7 +244,7 @@ test('plugin slash UX (optimistic banner/spinner, rollback vs edit, working abor
   })
 
   const grepUi: PluginUiContribution[] = [{ pluginId: 'ext:search', surface: 'commandPalette', spec: { id: 'grep', title: 'Search workspace', slash: 'grep', acceptsArgs: true, argField: 'query', actionId: 'grep' } }]
-  await withComposer(summary(38, 'idle'), grepUi, async ({ host, ta, store }) => {
+  await withComposer(summary(38), grepUi, async ({ host, ta, store }) => {
     const fireGrep = () => act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' } })) })
     await fireGrep(); assert.ok(readComposerText(ta) === '/grep ' && document.activeElement === ta && store.actionCalls.length === 0)
 
@@ -267,7 +265,7 @@ test('plugin slash UX (optimistic banner/spinner, rollback vs edit, working abor
 
   // requiresClient：命令由插件客户端实现，本地处理器缺失时显式失败且绝不回退到绑定的（写）actionId
   const gatedUi: PluginUiContribution[] = [{ pluginId: 'ext:gated', surface: 'commandPalette', spec: { id: 'confirm', title: '需要界面确认的命令', slash: 'confirm-write', acceptsArgs: true, argField: 'args', actionId: 'write', requiresClient: true } }]
-  await withComposer(summary(39, 'idle'), gatedUi, async ({ host, ta, store }) => {
+  await withComposer(summary(39), gatedUi, async ({ host, ta, store }) => {
     await typeDraft(ta, '/confirm-write ship it'); await pressEnter(ta); await flushAct()
     assert.ok(readComposerText(ta) === '/confirm-write ship it' && store.actionCalls.length === 0)
     assert.ok(host.querySelector('.composer-command-banner') === null)

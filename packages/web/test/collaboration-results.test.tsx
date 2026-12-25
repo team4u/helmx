@@ -1,28 +1,23 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
+import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
 import { PluginClientContext } from '@helmx/plugin-client'
 import { beforeAll, beforeEach, test } from 'vitest'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
-const pluginId = 'builtin:collaboration'
 const scope = { pluginId: 'builtin:projects', id: 'alpha' }
 const dialog = () => mustQuery(document.body, '[role="dialog"]')
 const worktreeId = 'node:/repo/review #5'
 let Changes: ComponentType<Record<string, unknown>>
 let Results: ComponentType<{ scope: typeof scope; directoryDoc: string; compact: boolean; jump: (target: string) => void }>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
-  const client = await importCompiledPluginClient(pluginId, root, 'results.tsx')
+  const client = await loadCollaborationClient('results.tsx')
   Results = client.RecentResults as typeof Results
-  const changes = fileURLToPath(new URL('../../plugins/src/changes/client', import.meta.url))
-  Changes = (await importCompiledPluginClient('builtin:changes', changes, 'slots.tsx')).ReportChangesSlot as typeof Changes
+  Changes = (await importBuiltinClientModule('builtin:changes', 'slots.tsx')).ReportChangesSlot as typeof Changes
 })
 beforeEach(() => resetHappyDom())
 

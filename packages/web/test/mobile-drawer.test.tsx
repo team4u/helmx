@@ -9,7 +9,7 @@ import {
   isSwipeExcludedTarget, moveDrawerSwipe, SWIPE_EDGE_GUARD_PX,
 } from '../src/shell/mobile-drawer-gesture.js'
 import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
-import { actClick, actKey, buttonByText, flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, flushMacrotask, mockMatchMedia, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import {
   actHashChange,
   actPointerDown,
@@ -25,7 +25,7 @@ import {
 import { stubFetchJson, type FetchJsonRouteEntry, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import { groupDirectoryFixture } from './helpers/overview-harness.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 
 const { useMobileDrawerSwipe } = await import('../src/shell/use-mobile-drawer-swipe.js')
 const { App } = await import('../src/App.js')
@@ -35,12 +35,6 @@ const e = React.createElement
 const encoder = new TextEncoder()
 type HappyDomWindow = Window & { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }
 const VISIBLE_AUTO = () => ({ overflowX: 'visible', touchAction: 'auto' })
-
-function swipe(target: EventTarget, pts: [[number, number], [number, number], [number, number]], t0: number): void {
-  dispatchTouch(target, 'touchstart', [{ clientX: pts[0][0], clientY: pts[0][1] }], t0)
-  dispatchTouch(target, 'touchmove', [{ clientX: pts[1][0], clientY: pts[1][1] }], t0 + 30)
-  dispatchTouch(target, 'touchend', [{ clientX: pts[2][0], clientY: pts[2][1] }], t0 + 110)
-}
 
 const visibleButtons = (root: HTMLElement, skipNegativeTabIndex = false): HTMLElement[] =>
   Array.from(root.querySelectorAll<HTMLElement>('button:not([disabled])')).filter((el) => {
@@ -70,7 +64,6 @@ interface MobileAppOptions {
 async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTMLElement }) => Promise<void>): Promise<void> {
   const width = opts.width ?? 390
   const height = opts.height ?? 800
-  const origMatchMedia = window.matchMedia
   const origWidth = window.innerWidth
   const origHeight = window.innerHeight
   const origHash = window.location.hash
@@ -79,11 +72,7 @@ async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTML
   const convs = opts.conversations ?? []
 
   hd.happyDOM?.setViewport?.({ width, height })
-  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
-  window.matchMedia = ((media: string) => ({
-    matches: matchFn(media), media, onchange: null,
-    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false },
-  })) as typeof window.matchMedia
+  const media = mockMatchMedia(matchFn, { innerWidth: width })
   window.history.replaceState(null, '', opts.hash ?? '#/a/assistant')
   resetStandbyDrafts()
 
@@ -91,13 +80,10 @@ async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTML
     { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
     {
       match: '/api/events',
-      respond: ({ signal }: RecordedFetchCall) => new Response(
-        hangingEventStream((send) => {
-          opts.onSseSend?.(send)
-          send(encoder.encode(makeSnapshotFrame({ bootId: opts.bootId ?? 'test-boot', seq: 1, conversations: convs, ...opts.contributions })))
-        }, { signal }),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-      ),
+      respond: ({ signal }: RecordedFetchCall) => eventStreamResponse(hangingEventStream((send) => {
+        opts.onSseSend?.(send)
+        send(encoder.encode(makeSnapshotFrame({ bootId: opts.bootId ?? 'test-boot', seq: 1, conversations: convs, ...opts.contributions })))
+      }, { signal })),
     },
     { match: '/api/profiles', respond: opts.profiles ?? [{ id: 'assistant', name: 'Assistant' }] },
     ...(opts.withModels
@@ -120,8 +106,7 @@ async function withMobileApp(opts: MobileAppOptions, fn: (ctx: { container: HTML
   } finally {
     resetStandbyDrafts()
     fetchStub.restore()
-    window.matchMedia = origMatchMedia
-    Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true })
+    media.restore()
     hd.happyDOM?.setViewport?.({ width: origWidth, height: origHeight })
     window.history.replaceState(null, '', origHash || '#')
   }
@@ -210,73 +195,44 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       host.innerHTML = html
       assert.equal(hasBlockingOverlay(document), false, html)
     }
-    host.innerHTML = ''
-
-    const shell = document.createElement('div')
-    const para = document.createElement('p')
-    para.textContent = 'hello'
-    shell.appendChild(para)
-    host.appendChild(shell)
-    assert.equal(isSwipeExcludedTarget(para.firstChild, shell, VISIBLE_AUTO), false)
-
-    const bareMermaid = document.createElement('div')
-    bareMermaid.className = 'mermaid-body selectable'
-    shell.appendChild(bareMermaid)
-    assert.equal(isSwipeExcludedTarget(bareMermaid, shell, VISIBLE_AUTO), false)
-    bareMermaid.remove()
-
+    host.innerHTML = `
+      <div class="shell">
+        <p>hello</p><div class="mermaid-body selectable"></div>
+        <div class="custom-canvas"></div><div class="wide"></div>
+        <div class="timeline-scroll"><p></p><div class="msg-md-table-scroll"></div></div>
+        <div data-swipe-ignore></div>
+        <div data-swipe-allow="true"><canvas></canvas><div data-swipe-ignore></div><textarea></textarea></div>
+      </div>`
+    const shell = mustQuery<HTMLElement>(host, '.shell')
+    const target = (selector: string) => mustQuery<HTMLElement>(shell, selector)
+    const touchNone = () => ({ overflowX: 'visible', touchAction: 'none' })
+    assert.equal(isSwipeExcludedTarget(target('p').firstChild, shell, VISIBLE_AUTO), false)
+    assert.equal(isSwipeExcludedTarget(target('.mermaid-body'), shell, VISIBLE_AUTO), false)
+    assert.equal(isSwipeExcludedTarget(target('.custom-canvas'), shell, touchNone), true)
+    assert.equal(isSwipeExcludedTarget(target('[data-swipe-ignore]'), shell, VISIBLE_AUTO), true)
     for (const tag of ['pre', 'table', 'input', 'textarea', 'select', 'canvas']) {
-      const el = document.createElement(tag)
-      const child = document.createElement('span')
-      el.appendChild(child)
-      shell.appendChild(el)
+      const child = shell.appendChild(document.createElement(tag)).appendChild(document.createElement('span'))
       assert.equal(isSwipeExcludedTarget(child, shell, VISIBLE_AUTO), true, tag)
     }
 
-    const customCanvas = document.createElement('div')
-    shell.appendChild(customCanvas)
-    assert.equal(isSwipeExcludedTarget(customCanvas, shell, () => ({ overflowX: 'visible', touchAction: 'none' })), true)
+    const wide = target('.wide'), stage = target('.timeline-scroll'), table = target('.msg-md-table-scroll')
+    setScrollMetrics(wide, 600, 320)
+    wide.scrollLeft = 0
+    setScrollMetrics(stage, 600, 320)
+    setScrollMetrics(table, 520, 320)
+    const style = (el: Element) => ({
+      overflowX: el === stage ? 'hidden' : el === table || el === wide ? 'auto' : 'visible', touchAction: 'auto',
+    })
+    assert.equal(isSwipeExcludedTarget(wide, shell, style), true)
+    assert.equal(isSwipeExcludedTarget(target('.timeline-scroll p'), shell, style), false)
+    assert.equal(isSwipeExcludedTarget(table, shell, style), true)
 
-    const wideScroll = document.createElement('div')
-    setScrollMetrics(wideScroll, 600, 320)
-    wideScroll.scrollLeft = 0
-    shell.appendChild(wideScroll)
-    assert.equal(isSwipeExcludedTarget(wideScroll, shell, (el) => el === wideScroll ? { overflowX: 'auto', touchAction: 'auto' } : VISIBLE_AUTO()), true)
-
-    const verticalStage = document.createElement('div')
-    verticalStage.className = 'timeline-scroll'
-    setScrollMetrics(verticalStage, 600, 320)
-    const stagePara = document.createElement('p')
-    const innerTableScroll = document.createElement('div')
-    innerTableScroll.className = 'msg-md-table-scroll'
-    setScrollMetrics(innerTableScroll, 520, 320)
-    verticalStage.append(stagePara, innerTableScroll)
-    shell.appendChild(verticalStage)
-    const stageStyle = (el: Element) => el === verticalStage
-      ? { overflowX: 'hidden', touchAction: 'auto' }
-      : el === innerTableScroll ? { overflowX: 'auto', touchAction: 'auto' } : VISIBLE_AUTO()
-    assert.equal(isSwipeExcludedTarget(stagePara, shell, stageStyle), false)
-    assert.equal(isSwipeExcludedTarget(innerTableScroll, shell, stageStyle), true)
-
-    const ignored = document.createElement('div')
-    ignored.setAttribute('data-swipe-ignore', '')
-    shell.appendChild(ignored)
-    assert.equal(isSwipeExcludedTarget(ignored, shell, VISIBLE_AUTO), true)
-
-    const allowRoot = document.createElement('div')
-    allowRoot.setAttribute('data-swipe-allow', 'true')
-    const innerCanvas = document.createElement('canvas')
-    const innerIgnored = document.createElement('div')
-    innerIgnored.setAttribute('data-swipe-ignore', '')
-    const innerTextarea = document.createElement('textarea')
-    allowRoot.append(innerCanvas, innerIgnored, innerTextarea)
-    shell.appendChild(allowRoot)
-    const touchNone = () => ({ overflowX: 'visible', touchAction: 'none' })
-    assert.equal(isSwipeExcludedTarget(innerCanvas, shell, touchNone), false)
-    assert.equal(isSwipeExcludedTarget(innerIgnored, shell, touchNone), true)
-    assert.equal(isSwipeExcludedTarget(innerTextarea, shell, touchNone), true)
+    const allowRoot = target('[data-swipe-allow]')
+    for (const [selector, excluded] of [['canvas', false], ['[data-swipe-ignore]', true], ['textarea', true]] as const) {
+      assert.equal(isSwipeExcludedTarget(mustQuery(allowRoot, selector), shell, touchNone), excluded, selector)
+    }
     allowRoot.setAttribute('data-swipe-allow', 'false')
-    assert.equal(isSwipeExcludedTarget(innerCanvas, shell, touchNone), true)
+    assert.equal(isSwipeExcludedTarget(mustQuery(allowRoot, 'canvas'), shell, touchNone), true)
 
     assert.equal(hasActiveTextSelection({ getSelection: () => ({ isCollapsed: false, toString: () => 'selected' }) as Selection }), true)
     assert.equal(hasActiveTextSelection({ getSelection: () => ({ isCollapsed: true, toString: () => '' }) as Selection }), false)
@@ -307,10 +263,10 @@ test('useMobileDrawerSwipe hook: handles sidebar swipes and cancels on multi-tou
       const plain = container.querySelector('.plain-text')!
       const code = container.querySelector('.code-block')!
 
-      swipe(plain, [[80, 300], [100, 301], [160, 302]], 100)
+      await actSwipe(plain, [[80, 300], [100, 301], [160, 302]], 100)
       assert.equal(sidebarOpens, 1)
 
-      swipe(code, [[80, 300], [100, 300], [160, 300]], 400)
+      await actSwipe(code, [[80, 300], [100, 300], [160, 300]], 400)
       assert.equal(sidebarOpens, 1)
 
       dispatchTouch(plain, 'touchstart', [{ clientX: 80, clientY: 300 }], 700)
@@ -322,12 +278,12 @@ test('useMobileDrawerSwipe hook: handles sidebar swipes and cancels on multi-tou
       dialog.setAttribute('role', 'dialog')
       document.body.appendChild(dialog)
       try {
-        swipe(plain, [[80, 300], [100, 300], [160, 300]], 900)
+        await actSwipe(plain, [[80, 300], [100, 300], [160, 300]], 900)
         assert.equal(sidebarOpens, 1)
       } finally { dialog.remove() }
 
       await rerender(e(Harness, { sidebarOpen: true }))
-      swipe(plain, [[220, 300], [200, 301], [150, 302]], 1400)
+      await actSwipe(plain, [[220, 300], [200, 301], [150, 302]], 1400)
       assert.equal(sidebarCloses, 1)
 
       const tabDialog = document.createElement('div')
@@ -336,7 +292,7 @@ test('useMobileDrawerSwipe hook: handles sidebar swipes and cancels on multi-tou
       container.querySelector('.test-shell')!.appendChild(tabDialog)
       try {
         await rerender(e(Harness, { sidebarOpen: false }))
-        swipe(tabDialog, [[100, 300], [120, 301], [170, 302]], 1600)
+        await actSwipe(tabDialog, [[100, 300], [120, 301], [170, 302]], 1600)
         assert.equal(sidebarOpens, 1)
       } finally { tabDialog.remove() }
     })
@@ -401,11 +357,7 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
     assert.ok(getTaskView() === taskView && !taskView.matches('[data-mode="activity"]') && taskView.querySelector('.helmx-mobile-sheet-body') !== null)
 
     const body = taskView.querySelector<HTMLElement>('.helmx-tab-switcher-item') ?? taskView.querySelector<HTMLElement>('.helmx-mobile-sheet-body')!
-    const swipe = async (node: HTMLElement, x: number, y: number) => {
-      await actTouch(node, 'touchstart', [{ clientX: 180, clientY: 260 }])
-      await actTouch(node, 'touchmove', [{ clientX: x, clientY: y }])
-      await actTouch(node, 'touchend', [{ clientX: x, clientY: y }])
-    }
+    const swipe = (node: HTMLElement, x: number, y: number) => actSwipe(node, [[180, 260], [x, y], [x, y]])
     await swipe(body, 213, 401)
     assert.ok(taskView.matches('[data-mode="open"]'))
     await swipe(body, 300, 262)
@@ -427,7 +379,7 @@ test('App mobile shell: sidebar swipes, tab switcher buttons, and numberless ham
       await actKey(keyboardView, 'Escape')
       await waitForCondition(() => getTaskView() === null && document.activeElement === tabBtn)
     } finally {
-      document.documentElement.removeAttribute('data-helmx-keyboard-open')
+      await act(async () => document.documentElement.removeAttribute('data-helmx-keyboard-open'))
     }
   })
 })
@@ -462,17 +414,13 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     const focusables = visibleButtons(sidebar)
     assert.ok(focusables.length >= 2)
     const [first, last] = [focusables[0]!, focusables[focusables.length - 1]!]
-    assert.equal((await actKey(sidebar, 'Tab')).defaultPrevented, true)
-    assert.ok(document.activeElement === first)
-    await act(async () => sidebar.focus())
-    assert.equal((await actKey(sidebar, 'Tab', { shiftKey: true })).defaultPrevented, true)
-    assert.ok(document.activeElement === last)
-    await act(async () => last.focus())
-    assert.equal((await actKey(last, 'Tab')).defaultPrevented, true)
-    assert.ok(document.activeElement === first)
-    await act(async () => first.focus())
-    assert.equal((await actKey(first, 'Tab', { shiftKey: true })).defaultPrevented, true)
-    assert.ok(document.activeElement === last)
+    for (const [from, shiftKey, to] of [
+      [sidebar, false, first], [sidebar, true, last], [last, false, first], [first, true, last],
+    ] as const) {
+      await act(async () => from.focus())
+      assert.equal((await actKey(from, 'Tab', { shiftKey })).defaultPrevented, true)
+      assert.ok(document.activeElement === to)
+    }
 
     assert.equal((await actKey(last, 'Escape')).defaultPrevented, true)
     sidebar = getSidebar()

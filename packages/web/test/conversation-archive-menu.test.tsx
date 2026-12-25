@@ -1,15 +1,15 @@
 /**
- * 会话明细顶栏「更多操作」菜单的归档/恢复交互与总览已归档批量操作测试。
+ * 会话「更多操作」中的归档、恢复和删除导航，以及总览中的批量操作。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
-import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
+import { eventStreamResponse, hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
-import { actClick, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actHashChange, actPointerDown, getByRole, openMenuAndClick, queryAllByRole, queryByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { archiveListFixture, setOverviewBatchMode } from './helpers/overview-harness.js'
@@ -34,6 +34,7 @@ let holdPatch = false
 let pendingPatches: Array<{ complete(): void }> = []
 let historyLog: Array<{ method: 'push' | 'replace'; hash: string }> = []
 let deleteRequests: string[] = []
+let pendingDelete: { conversationId: number; complete(): void } | undefined
 let conversations: ConversationSummary[] = []
 let eventSeq = 2
 
@@ -49,24 +50,21 @@ function installFetch(): void {
     if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
     if (url.startsWith('/api/conversations?') && method === 'GET') return jsonOk(archiveListFixture(conversations, url.slice(url.indexOf('?'))))
     if (url === '/api/events') {
-      return new Response(
-        hangingEventStream(
-          (send) => { sendEvent = send; send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations }))) },
-          { signal: init?.signal, onTeardown: () => { sendEvent = undefined } },
-        ),
-        { status: 200, headers: { 'content-type': 'text/event-stream' } },
-      )
+      return eventStreamResponse(hangingEventStream(send => {
+        sendEvent = send
+        send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'test-boot', conversations })))
+      }, { signal: init?.signal, onTeardown: () => { sendEvent = undefined } }))
     }
     if (/^\/api\/conversations\/(\d+)\/artifacts$/.test(url) && method === 'GET') return jsonOk([])
-    if (/^\/api\/conversations\/\d+$/.test(url) && method === 'PATCH') {
+    const match = /^\/api\/conversations\/(\d+)$/.exec(url)
+    if (match && method === 'PATCH') {
       const body = init?.body ? (JSON.parse(String(init.body)) as { tags?: string[] }) : {}
       patchRequests.push({ url, method, body })
-      const id = Number(/\/api\/conversations\/(\d+)$/.exec(url)![1])
+      const id = Number(match[1])
       const updated = { ...conversations.find((c) => c.id === id)!, ...body } as ConversationSummary
-      if (!holdPatch) { sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: updated })); return jsonOk(updated) }
-      return await new Promise<Response>((resolve) => {
-        pendingPatches.push({ complete() { sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: updated })); resolve(jsonOk(updated)) } })
-      })
+      if (holdPatch) await new Promise<void>(complete => pendingPatches.push({ complete }))
+      sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: updated }))
+      return jsonOk(updated)
     }
     if (url === '/api/conversations/bulk-delete' && method === 'POST') {
       const ids = init?.body ? ((JSON.parse(String(init.body)) as { ids?: number[] }).ids ?? []) : []
@@ -75,10 +73,10 @@ function installFetch(): void {
       for (const id of ids) sendEvent?.(eventFrame({ type: 'conversation.deleted', conversationId: id }))
       return jsonOk({ deleted: ids, failures: [] })
     }
-    if (/^\/api\/conversations\/\d+$/.test(url) && method === 'DELETE') {
-      const id = Number(/\/api\/conversations\/(\d+)$/.exec(url)![1])
+    if (match && method === 'DELETE') {
+      const id = Number(match[1])
       deleteRequests.push(url)
-      conversations = conversations.filter((c) => c.id !== id)
+      await new Promise<void>(complete => { pendingDelete = { conversationId: id, complete } })
       sendEvent?.(eventFrame({ type: 'conversation.deleted', conversationId: id }))
       return jsonOk({})
     }
@@ -117,6 +115,25 @@ const openMenu = async (paneIndex = 0) => { const btn = menuTrigger(paneIndex); 
 const archiveMenuAction = async (label: string, paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await openMenuAndClick(btn, label); await settle() }
 const pushUpsert = async (conv: ConversationSummary) => { await act(async () => { sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: conv })); await flushMacrotask(0) }); await settle() }
 
+async function clickDelete(paneIndex: number, id: number): Promise<void> {
+  const btn = document.querySelectorAll<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')[paneIndex]
+  assert.ok(btn, `第 ${paneIndex} 个会话窗格应有更多操作按钮`)
+  await openMenuAndClick(btn, 'Delete conversation')
+  await actClick(getByRole(document, 'button', { name: 'Delete conversation', exact: true, selector: '[role="alertdialog"] button' }))
+  await settle()
+  assert.ok(pendingDelete, '真实 ConversationPane 应调用删除 API')
+  assert.equal(pendingDelete.conversationId, id)
+}
+
+async function finishDelete(): Promise<void> {
+  assert.ok(pendingDelete)
+  await act(async () => {
+    pendingDelete!.complete()
+    await flushMacrotask(0)
+  })
+  await settle()
+}
+
 describe('conversation-archive-menu', () => {
   let restoreHistory: (() => void) | undefined
 
@@ -132,11 +149,11 @@ describe('conversation-archive-menu', () => {
   afterEach(() => {
     restoreHistory?.(); restoreHistory = undefined
     mounted?.unmount(); mounted = undefined
-    document.body.innerHTML = ''
     window.history.replaceState(null, '', '/')
-    clearWindowUiStateStorage()
     restoreFetch?.(); restoreFetch = undefined
-    sendEvent = observed = navigateTo = undefined
+    clearWindowUiStateStorage()
+    resetHappyDom()
+    sendEvent = observed = navigateTo = pendingDelete = undefined
     patchRequests = []; deleteRequests = []; holdPatch = false; pendingPatches = []; historyLog = []; eventSeq = 2
   })
 
@@ -259,5 +276,45 @@ describe('conversation-archive-menu', () => {
     await mounted!.rerender(e(HelmxStoreProvider, null, e(App))); await settle()
     await openMenu()
     assert.equal(queryByRole(document, 'menuitem', { name: 'Archive conversation' }), null)
+  })
+
+  describe('conversation-delete-navigation', () => {
+    beforeEach(() => {
+      conversations = [summary(1), summary(2), summary(3, { nodeId: 'remote-node', cwd: '/remote/work' })]
+    })
+
+    test('删除右舞台会话只关闭右舞台，主屏会话保持不变', async () => {
+      await mount('#/c/1?right=c/2')
+      assert.equal(observed?.primary.kind, 'conversation')
+      assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'conversation', conversationId: 2 }])
+      await clickDelete(1, 2)
+      await finishDelete()
+      assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
+      assert.equal(observed?.split, null)
+      assert.deepEqual(observed?.rightStage.tabs, [])
+    })
+
+    test.each([
+      { id: 1, env: { cwd: '/tmp' }, hash: '#/a/assistant?cwd=%2Ftmp' },
+      { id: 3, env: { nodeId: 'remote-node', cwd: '/remote/work' }, hash: '#/a/assistant?node=remote-node&cwd=%2Fremote%2Fwork' },
+    ])('删除主屏会话 $id 后 replace 回原节点和目录的待命态', async ({ id, env, hash }) => {
+      spyHistory()
+      await mount(`#/c/${id}`)
+      await clickDelete(0, id)
+      await finishDelete()
+      assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', ...env })
+      assert.deepEqual(historyLog.at(-1), { method: 'replace', hash })
+      assert.equal(window.location.hash, hash)
+    })
+
+    test('删除请求等待期间用户切换会话，迟到的删除事件不覆盖新导航', async () => {
+      await mount('#/c/1')
+      await clickDelete(0, 1)
+      await act(async () => navigateTo?.({ kind: 'conversation', conversationId: 2 }))
+      await settle()
+      assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 2 })
+      await finishDelete()
+      assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 2 })
+    })
   })
 })

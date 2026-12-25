@@ -8,7 +8,7 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { readFileSync } from 'node:fs'
-import type { ConversationSummary, NodeInfo } from '@helmx/protocol'
+import type { ConversationEntry, ConversationSummary, NodeInfo } from '@helmx/protocol'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { actClick, actKey, actType, ensureHappyDom, flushAct, flushMacrotask, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
 import { waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -25,30 +25,40 @@ const conv = (extra: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(1, { title: 'Topic 1', status: 'blocked', pendingAskCount: 1, pendingAskSince: 1, cwd: '/root/code/helm', model: 'faux/faux-1', thinkingLevel: '', createdAt: 0, updatedAt: 0, ...extra })
 const ask = makeAsk({ id: 'ask-1', conversationId: 1 })
 const q = <T extends HTMLElement = HTMLElement>(scope: ParentNode, selector: string) => scope.querySelector<T>(selector)
-const withComposerCss = async (fn: () => Promise<void>): Promise<void> => {
-  const style = Object.assign(document.createElement('style'), { textContent: COMPOSER_CSS })
-  document.head.appendChild(style)
-  try { await fn() } finally { style.remove() }
+async function withPendingComposer(
+  { short = true, css, entries }: { short?: boolean; css?: boolean; entries?: ConversationEntry[] },
+  run?: (host: HTMLElement, ta: HTMLTextAreaElement, wrap: HTMLElement, rerender: (el: React.ReactElement) => Promise<void>) => Promise<void>,
+) {
+  const conversation = conv()
+  const store = makeTestStore({
+    conversations: [conversation], pendingAsks: [ask], primaryTarget: { kind: 'conversation', conversationId: 1 },
+    conversationDetails: entries && { 1: { ...conversation, entries } },
+  })
+  const media = mockMatchMedia(query => short && query.includes('max-height'))
+  const style = css ? document.head.appendChild(Object.assign(document.createElement('style'), { textContent: COMPOSER_CSS })) : undefined
+  try {
+    await withStoreRoot(store, e(Composer, { conversation, prefill: null }), async ({ host, rerender }) => {
+      const ta = await waitForComposerEditor(host)
+      const wrap = q(host, '.composer-collapse')!
+      assert.equal(wrap.getAttribute('data-collapsed'), short ? 'true' : null)
+      await run?.(host, ta, wrap, rerender)
+    })
+  } finally {
+    style?.remove()
+    media.restore()
+  }
 }
 
 describe('composer short-screen fold & env telemetry', () => {
   afterEach(() => resetHappyDom())
 
   test('empty idle draft folds to one row beside pending cards: Stop works without stealing focus, tap opens, draft/edit keep it open, other conversations never trigger it', async () => {
-    const mm = mockMatchMedia((query) => query.includes('max-height'))
     const aborts: number[] = []
     const origAbort = conversationsApi.abort
     conversationsApi.abort = (async (id: number) => { aborts.push(id) }) as unknown as typeof conversationsApi.abort
     try {
-      const c = conv()
-      const store = makeTestStore({
-        conversations: [c], pendingAsks: [ask], primaryTarget: { kind: 'conversation', conversationId: 1 },
-        conversationDetails: { 1: { ...c, entries: [makeEntry({ id: 7, kind: 'helmx.input', createdAt: 1, data: { text: 'earlier prompt', origin: 'human' } })] } },
-      })
-      await withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host, rerender }) => {
-        const ta = await waitForComposerEditor(host)
-        const wrap = q(host, '.composer-collapse')!
-        assert.equal(wrap.getAttribute('data-collapsed'), 'true')
+      const entries = [makeEntry({ id: 7, kind: 'helmx.input', createdAt: 1, data: { text: 'earlier prompt', origin: 'human' } })]
+      await withPendingComposer({ entries }, async (host, ta, wrap, rerender) => {
         assert.ok(q(host, '.ask-dock') !== null && q(host, '.composer-duration-status') === null)
 
         // The input body, its busy placeholder, the `+` entry and Stop stay usable inside the folded row; the model picker folds away.
@@ -116,43 +126,22 @@ describe('composer short-screen fold & env telemetry', () => {
       })
     } finally {
       conversationsApi.abort = origAbort
-      mm.restore()
     }
   })
 
   test('folded CSS keeps textarea + send controls on one row and hides the toolbar/status row; focusing unfolds; tall viewports never fold', async () => {
-    const mm = mockMatchMedia((query) => query.includes('max-height'))
-    try {
-      const c = conv()
-      const store = makeTestStore({ conversations: [c], pendingAsks: [ask] })
-      await withComposerCss(() => withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        const wrap = q(host, '.composer-collapse')!
-        assert.equal(wrap.getAttribute('data-collapsed'), 'true')
-        assert.deepEqual([
-          getComputedStyle(q(host, '.composer-picker-root')!).display, getComputedStyle(q(host, '.composer-plus-trigger')!).display === 'none',
-          getComputedStyle(q(host, '.composer-status-row')!).display, getComputedStyle(q(host, '.composer-box')!).flexDirection,
-          getComputedStyle(q(host, 'textarea.composer-textarea')!).maxHeight, getComputedStyle(q(host, '.composer-toolbar-right')!).display,
-          getComputedStyle(q(host, '.ask-dock-panel')!).display,
-        ], ['none', false, 'none', 'row', '36px', 'flex', 'flex'])
-        await act(async () => q(host, 'textarea.composer-textarea')!.focus()); await flushAct()
-        assert.equal(wrap.getAttribute('data-collapsed'), null)
-        assert.notEqual(getComputedStyle(q(host, '.composer-picker-root')!).display, 'none')
-      }))
-    } finally {
-      mm.restore()
-    }
-    const tall = mockMatchMedia(() => false)
-    try {
-      const c = conv()
-      const store = makeTestStore({ conversations: [c], pendingAsks: [ask] })
-      await withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host }) => {
-        await waitForComposerEditor(host)
-        assert.equal(q(host, '.composer-collapse')!.getAttribute('data-collapsed'), null)
-      })
-    } finally {
-      tall.restore()
-    }
+    await withPendingComposer({ css: true }, async (host, ta, wrap) => {
+      assert.deepEqual([
+        getComputedStyle(q(host, '.composer-picker-root')!).display, getComputedStyle(q(host, '.composer-plus-trigger')!).display === 'none',
+        getComputedStyle(q(host, '.composer-status-row')!).display, getComputedStyle(q(host, '.composer-box')!).flexDirection,
+        getComputedStyle(q(host, 'textarea.composer-textarea')!).maxHeight, getComputedStyle(q(host, '.composer-toolbar-right')!).display,
+        getComputedStyle(q(host, '.ask-dock-panel')!).display,
+      ], ['none', false, 'none', 'row', '36px', 'flex', 'flex'])
+      await act(async () => ta.focus()); await flushAct()
+      assert.equal(wrap.getAttribute('data-collapsed'), null)
+      assert.notEqual(getComputedStyle(q(host, '.composer-picker-root')!).display, 'none')
+    })
+    await withPendingComposer({ short: false })
   })
 
   test('Ctrl+; while folded goes through the host dispatcher: opens the `+` menu from the ask input, stays open after Esc, and ignores a background panel', async () => {
@@ -234,65 +223,59 @@ describe('composer short-screen fold & env telemetry', () => {
   })
 
   test('transient overflow readings during fold or width changes never stick: empty and short drafts keep the quiet toolbar, `+` / Shift+E still open the editor, a truly overflowing draft surfaces the button', async () => {
-    const mm = mockMatchMedia((query) => query.includes('max-height'))
-    try {
-      await withComposerCss(async () => {
-        const c = conv()
-        const store = makeTestStore({ conversations: [c], pendingAsks: [ask], primaryTarget: { kind: 'conversation', conversationId: 1 }, conversationDetails: { 1: { ...c, entries: [] } } })
-        await withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host }) => {
-          const ta = await waitForComposerEditor(host)
-          const wrap = q(host, '.composer-collapse')!
-          const box = q(host, '.composer-box')!
-          assert.equal(wrap.getAttribute('data-collapsed'), 'true')
-          // happy-dom has no layout: drive the textarea's reported box explicitly. `transientLeft` models the mid-transition
-          // box the browser reports for exactly one synchronous reading (effect time); the next frame sees the settled box.
-          let transientLeft = 0
-          let overflowing = false
-          Object.defineProperty(ta, 'clientHeight', { configurable: true, get: () => (transientLeft > 0 || overflowing ? 20 : 34) })
-          Object.defineProperty(ta, 'scrollHeight', {
-            configurable: true,
-            get: () => { const tall = transientLeft > 0 || overflowing; transientLeft = Math.max(0, transientLeft - 1); return tall ? 40 : 34 },
-          })
-          const resize = async (): Promise<void> => { await act(async () => window.dispatchEvent(new Event('resize'))); await flushAct() }
-
-          // 1. The fold applies while the browser still reports the wide box: the transient effect-time reading is not committed and the settled next-frame reading wins.
-          transientLeft = 1
-          await actType(ta, 'short')
-          assert.equal(q(host, '.composer-expand-btn'), null)
-          await flushMacrotask(40)
-          assert.equal(q(host, '.composer-expand-btn'), null)
-
-          // 2. A width switch that re-measures mid-transition ends on the settled box once the layout reports again (ResizeObserver / next resize).
-          transientLeft = 1
-          await resize(); await flushMacrotask(40)
-          await resize(); await flushMacrotask(40)
-          assert.equal(q(host, '.composer-expand-btn'), null)
-
-          // 3. A short draft whose text really overflows the clipped box surfaces the button until the box can show it all.
-          overflowing = true
-          await actType(ta, 'two\nlines')
-          await flushMacrotask(40)
-          assert.ok(q<HTMLButtonElement>(host, '.composer-expand-btn') !== null)
-          overflowing = false
-          await resize(); await flushMacrotask(40)
-          assert.equal(q(host, '.composer-expand-btn'), null)
-
-          // 4. An empty draft is never long by overflow: even a persistent overflowing reading keeps the quiet toolbar,
-          //    while the `+` menu and Shift+E still open the editor.
-          overflowing = true
-          await actType(ta, '')
-          await resize(); await flushMacrotask(40)
-          assert.deepEqual([q(host, '.composer-expand-btn'), wrap.getAttribute('data-collapsed')], [null, 'true'])
-          await act(async () => window.dispatchEvent(new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })))
-          await flushMacrotask(20)
-          const menu = document.body.querySelector<HTMLElement>('.composer-plus-menu')
-          assert.ok(menu !== null && menu.querySelector('.composer-plus-menu-expand-item') !== null)
-          await actKey(menu, 'Escape'); await flushMacrotask(20)
-          assert.equal(q(host, '.composer-expand-btn'), null)
-          await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })
-          assert.equal(box.getAttribute('data-expanded'), 'true')
-        })
+    await withPendingComposer({ css: true, entries: [] }, async (host, ta, wrap) => {
+      const box = q(host, '.composer-box')!
+      // happy-dom has no layout: drive the textarea's reported box explicitly. `transientLeft` models the mid-transition
+      // box the browser reports for exactly one synchronous reading (effect time); the next frame sees the settled box.
+      let transientLeft = 0
+      let overflowing = false
+      Object.defineProperty(ta, 'clientHeight', { configurable: true, get: () => (transientLeft > 0 || overflowing ? 20 : 34) })
+      Object.defineProperty(ta, 'scrollHeight', {
+        configurable: true,
+        get: () => { const tall = transientLeft > 0 || overflowing; transientLeft = Math.max(0, transientLeft - 1); return tall ? 40 : 34 },
       })
-    } finally { mm.restore() }
+      const resize = async () => {
+        await act(async () => window.dispatchEvent(new Event('resize')))
+        await flushAct()
+        await flushMacrotask(40)
+      }
+
+      // 1. The fold applies while the browser still reports the wide box: the transient effect-time reading is not committed and the settled next-frame reading wins.
+      transientLeft = 1
+      await actType(ta, 'short')
+      assert.equal(q(host, '.composer-expand-btn'), null)
+      await flushMacrotask(40)
+      assert.equal(q(host, '.composer-expand-btn'), null)
+
+      // 2. A width switch that re-measures mid-transition ends on the settled box once the layout reports again (ResizeObserver / next resize).
+      transientLeft = 1
+      await resize()
+      await resize()
+      assert.equal(q(host, '.composer-expand-btn'), null)
+
+      // 3. A short draft whose text really overflows the clipped box surfaces the button until the box can show it all.
+      overflowing = true
+      await actType(ta, 'two\nlines')
+      await flushMacrotask(40)
+      assert.ok(q<HTMLButtonElement>(host, '.composer-expand-btn') !== null)
+      overflowing = false
+      await resize()
+      assert.equal(q(host, '.composer-expand-btn'), null)
+
+      // 4. An empty draft is never long by overflow: even a persistent overflowing reading keeps the quiet toolbar,
+      //    while the `+` menu and Shift+E still open the editor.
+      overflowing = true
+      await actType(ta, '')
+      await resize()
+      assert.deepEqual([q(host, '.composer-expand-btn'), wrap.getAttribute('data-collapsed')], [null, 'true'])
+      await act(async () => window.dispatchEvent(new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })))
+      await flushMacrotask(20)
+      const menu = document.body.querySelector<HTMLElement>('.composer-plus-menu')
+      assert.ok(menu !== null && menu.querySelector('.composer-plus-menu-expand-item') !== null)
+      await actKey(menu, 'Escape'); await flushMacrotask(20)
+      assert.equal(q(host, '.composer-expand-btn'), null)
+      await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })
+      assert.equal(box.getAttribute('data-expanded'), 'true')
+    })
   })
 })

@@ -5,9 +5,9 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, describe, test } from 'vitest'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
-import { act, useEffect } from 'react'
+import { useEffect } from 'react'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ConversationEntry, PluginUiContribution } from '@helmx/protocol'
@@ -17,10 +17,10 @@ import { isFencedCodeBlockClosed, splitStreamingMarkdownBlocks } from '../src/co
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { buildTimelineItems, type AssistantTurn } from '../src/conversation/timeline-model.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
-import { getBaselineFetch, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
+import { getBaselineFetch, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { stubFetch } from './helpers/fetch-stub.js'
 import { makePlugin } from './helpers/fixtures.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals, PLUGIN_CLIENT_CACHE_DIR } from './helpers/plugin-namespace.js'
 import { makeTestStore } from './helpers/store.js'
 
@@ -30,22 +30,17 @@ mountPluginNamespaceGlobals(await import('@helmx/plugin-client'))
 const OPENUI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../plugins/src/openui/client')
 const openUiDeps = { npmRoots:[{packageRoot: resolve(OPENUI_ROOT,'../../..'),specifiers:['@openuidev/lang-core','@openuidev/lang-core/runtime','zod/v4']}] }
 
-interface ProbeProps extends MarkdownCodeBlockProps { __probe?: never }
-const received: Array<Record<string, unknown>> = []
+const received: MarkdownCodeBlockProps[] = []
 let mounts = 0
-let unmounts = 0
 
-function FlowProbe(props: Record<string, unknown>): React.ReactNode {
-  const { language, code, streaming, interrupted } = props
-  received.push({ language, code, streaming, interrupted })
-  useEffect(() => {
-    mounts += 1
-    return () => { unmounts += 1 }
-  }, [])
+function FlowProbe(props: MarkdownCodeBlockProps): React.ReactNode {
+  const { code, streaming, interrupted } = props
+  received.push(props)
+  useEffect(() => { mounts += 1 }, [])
   return e('div', { className: 'flow-probe', 'data-flow': `${streaming === true ? 'streaming' : interrupted === true ? 'interrupted' : 'complete'}` }, String(code))
 }
 
-const resetProbe = (): void => { received.length = 0; mounts = 0; unmounts = 0 }
+const resetProbe = (): void => { received.length = 0; mounts = 0 }
 
 const probeContribution: PluginUiContribution = {
   pluginId: 'builtin:test-flow-probe',
@@ -68,15 +63,15 @@ function installSeededClientEnv(): () => void {
   }
 }
 
-async function mountView(initial: { text: string; streaming?: boolean; interrupted?: boolean }) {
+type Frame = { text: string; streaming?: boolean; interrupted?: boolean }
+function withView(initial: Frame, run: (view: { host: HTMLElement; render: (props: Frame) => Promise<void> }) => Promise<void>) {
+  resetProbe()
   const store = makeTestStore({ uiContributions: [probeContribution] })
-  const tree = (props: { text: string; streaming?: boolean; interrupted?: boolean }) =>
-    e(HostStoreProviders, { value: store }, e(MarkdownView, props))
-  const m = await mountDomRoot(tree(initial))
-  return { host: m.host, render: (props: { text: string; streaming?: boolean; interrupted?: boolean }) => m.rerender(tree(props)), unmount: m.unmount }
+  return withStoreRoot(store, e(MarkdownView, initial), ({ host, rerender }) =>
+    run({ host, render: props => rerender(e(MarkdownView, props)) }))
 }
 
-const lastReceived = (): Record<string, unknown> => received.at(-1)!
+const lastReceived = () => received.at(-1)!
 const flowsInDom = (host: HTMLElement): string[] =>
   Array.from(host.querySelectorAll('.flow-probe')).map((el) => el.getAttribute('data-flow') ?? '')
 
@@ -129,39 +124,31 @@ describe('isFencedCodeBlockClosed 纯函数', () => {
 })
 
 describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted 透传', () => {
-  let restore: () => void
-  beforeAll(() => { restore = installSeededClientEnv() })
-  afterAll(() => { restore() })
+  beforeAll(installSeededClientEnv)
 
   test('流式未闭合围栏 → streaming=true；闭合后同一帧内变为 complete 且不重挂载', async () => {
-    resetProbe()
     const prefix = '先看指标：\n\n'
-    const view = await mountView({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季`, streaming: true })
-    try {
+    await withView({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季`, streaming: true }, async view => {
       assert.deepEqual(flowsInDom(view.host), ['streaming'])
-      assert.equal(lastReceived()['streaming'], true)
-      assert.equal(lastReceived()['interrupted'], undefined)
+      assert.equal(lastReceived().streaming, true)
+      assert.equal(lastReceived().interrupted, undefined)
       const mountsAfterOpen = mounts
 
       await view.render({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季度"}\n\`\`\``, streaming: true })
       assert.deepEqual(flowsInDom(view.host), ['complete'])
       assert.equal(mounts, mountsAfterOpen, '闭合不改变组件身份')
-      assert.equal(lastReceived()['streaming'], undefined)
-      assert.equal(lastReceived()['interrupted'], undefined)
+      assert.equal(lastReceived().streaming, undefined)
+      assert.equal(lastReceived().interrupted, undefined)
 
       await view.render({ text: `${prefix}\`\`\`ui\n{"component":"Card","title":"季度"}\n\`\`\`\n\n结论段落`, streaming: false })
       assert.deepEqual(flowsInDom(view.host), ['complete'])
       assert.equal(mounts, mountsAfterOpen)
-    } finally {
-      view.unmount()
-    }
+    })
   })
 
   test('流式停止但没有中断标志时，保留已闭合块，只将未闭合块转为中断', async () => {
-    resetProbe()
     const text = '```ui\nroot = Text("first")\n```\n\n~~~ui\nroot = Text("second")'
-    const view = await mountView({ text, streaming: true })
-    try {
+    await withView({ text, streaming: true }, async view => {
       assert.deepEqual(flowsInDom(view.host), ['complete', 'streaming'])
       const before = mounts
       await view.render({ text, streaming: false, interrupted: false })
@@ -169,58 +156,48 @@ describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted �
       assert.equal(mounts, before)
       await view.render({ text: `${text}\n~~~` })
       assert.deepEqual(flowsInDom(view.host), ['complete', 'complete'])
-    } finally { view.unmount() }
+    })
   })
 
   test('插件 MarkdownView 的整篇文档按正文判定围栏，兼容 frontmatter、引用与不同换行符', async () => {
-    resetProbe()
     const store = makeTestStore({ uiContributions: [probeContribution] })
-    const render = (text: string) => e(HostStoreProviders, { value: store }, e(PluginMarkdownView, { text, sourcePositions: true }))
+    resetProbe()
+    const render = (text: string) => e(PluginMarkdownView, { text, sourcePositions: true })
     const text = '---\ntitle: Test\n---\n> ~~~ui\n> root = Text("test")'
-    const view = await mountDomRoot(render(text))
-    try {
+    await withStoreRoot(store, render(text), async view => {
       assert.deepEqual(flowsInDom(view.host), ['interrupted'])
       await view.rerender(render(`${text}\n> ~~~\n正文`.replaceAll('\n', '\r\n')))
       assert.deepEqual(flowsInDom(view.host), ['complete'])
       await view.rerender(render('~~~ui\rroot = Text("test")'))
       assert.deepEqual(flowsInDom(view.host), ['interrupted'])
-    } finally { view.unmount() }
+    })
   })
 
   test('正文中的缩进或引用标记不闭合外层围栏', async () => {
-    const view = await mountView({ text: '~~~ui\nroot = Text("test")\n    ~~~' })
-    try {
+    await withView({ text: '~~~ui\nroot = Text("test")\n    ~~~' }, async view => {
       assert.deepEqual(flowsInDom(view.host), ['interrupted'])
       await view.render({ text: '~~~ui\nroot = Text("test")\n> ~~~' })
       assert.deepEqual(flowsInDom(view.host), ['interrupted'])
-    } finally { view.unmount() }
+    })
   })
 
   test('中断后历史帧（streaming=false, interrupted=true）→ interrupted=true，且首帧即走分块路径', async () => {
-    resetProbe()
     const text = '说明\n\n```ui\n{"component":"Card","title":"被截断'
-    const view = await mountView({ text, interrupted: true })
-    try {
+    await withView({ text, interrupted: true }, async view => {
       assert.deepEqual(flowsInDom(view.host), ['interrupted'])
-      assert.equal(lastReceived()['streaming'], undefined)
-      assert.equal(lastReceived()['interrupted'], true)
+      assert.equal(lastReceived().streaming, undefined)
+      assert.equal(lastReceived().interrupted, true)
       assert.ok(view.host.querySelector('.msg-md-pre-fallback') === null)
-    } finally {
-      view.unmount()
-    }
+    })
 
     // 流式 → 中断的切换：组件不重挂载，仅状态翻转
-    resetProbe()
-    const view2 = await mountView({ text, streaming: true })
-    try {
+    await withView({ text, streaming: true }, async view2 => {
       assert.deepEqual(flowsInDom(view2.host), ['streaming'])
       const mountsBefore = mounts
       await view2.render({ text, streaming: false, interrupted: true })
       assert.deepEqual(flowsInDom(view2.host), ['interrupted'])
       assert.equal(mounts, mountsBefore)
-    } finally {
-      view2.unmount()
-    }
+    })
   })
 
   test('中断文本末段里引用块/列表项内已闭合的围栏仍是完整卡片，不会被标成中断占位', async () => {
@@ -229,46 +206,30 @@ describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted �
       '- ```ui\n  {"component":"Card","title":"列表内卡片"}\n  ```',
       '-\t~~~ui\n\troot = Text("tab")\n\t~~~',
     ]) {
-      resetProbe()
-      const view = await mountView({ text, interrupted: true })
-      try {
+      await withView({ text, interrupted: true }, async view => {
         assert.deepEqual(flowsInDom(view.host), ['complete'])
-        assert.equal(lastReceived()['interrupted'], undefined)
-        assert.equal(lastReceived()['streaming'], undefined)
-      } finally {
-        view.unmount()
-      }
+        assert.equal(lastReceived().interrupted, undefined)
+        assert.equal(lastReceived().streaming, undefined)
+      })
     }
-    resetProbe()
-    const truncated = await mountView({ text: '> ```ui\n> {"component":"Card","title":"引用内被截断', interrupted: true })
-    try {
+    await withView({ text: '> ```ui\n> {"component":"Card","title":"引用内被截断', interrupted: true }, async truncated => {
       assert.deepEqual(flowsInDom(truncated.host), ['interrupted'])
-    } finally {
-      truncated.unmount()
-    }
+    })
   })
 
   test('中断但围栏已闭合的代码块不受影响（interrupted 仅作用于未闭合围栏）', async () => {
-    resetProbe()
     const text = '```ui\n{"component":"Card"}\n```\n\n后续文字被截断'
-    const view = await mountView({ text, interrupted: true })
-    try {
+    await withView({ text, interrupted: true }, async view => {
       assert.deepEqual(flowsInDom(view.host), ['complete'])
-      assert.equal(lastReceived()['interrupted'], undefined)
-    } finally {
-      view.unmount()
-    }
+      assert.equal(lastReceived().interrupted, undefined)
+    })
   })
 
   test('文档中段流式截断的已闭合代码块不标 streaming；只有末尾未闭合块才标', async () => {
-    resetProbe()
     const text = '```ui\n{"component":"Text","text":"a"}\n```\n\n中间段落\n\n```ui\n{"component":"Text","text":"b'
-    const view = await mountView({ text, streaming: true })
-    try {
+    await withView({ text, streaming: true }, async view => {
       assert.deepEqual(flowsInDom(view.host), ['complete', 'streaming'])
-    } finally {
-      view.unmount()
-    }
+    })
   })
 })
 
@@ -321,18 +282,12 @@ describe('timeline-model：AssistantTurn.interrupted 推导', () => {
 })
 
 test('非 JSON 代码块与未注册语言：无命中扩展，宿主普通代码块不出现流式状态属性', async () => {
-  const store = makeTestStore({ uiContributions: [probeContribution] })
-  const text = '```python\nprint("hi")\n```'
-  const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text, streaming: true })))
-  {
-    const host = m.host
+  await withView({ text: '```python\nprint("hi")\n```', streaming: true }, async ({ host }) => {
     assert.match(host.textContent ?? '', /print\("hi"\)/)
     assert.ok(host.querySelector('.flow-probe') === null)
     assert.ok(host.querySelector('[data-flow]') === null)
-    resetProbe()
     assert.equal(received.length, 0)
-  }
-  m.unmount()
+  })
 })
 
 describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeBlock 目标，从流式/中断到完成（#86）', () => {
@@ -351,63 +306,59 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
       plugins: [makePlugin({ id: 'builtin:openui', name: 'Interactive Card', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })],
     })
   }
-  const tree = (store: ReturnType<typeof makeTestStore>, text: string, streaming?: boolean, interrupted?: boolean) =>
-    e(HostStoreProviders, { value: store }, e(MarkdownView, { text, streaming, interrupted }))
+  // 每个挂载独立 seed，缓存清理后复用旧 store 会发出真实网络请求。
+  async function withCard(frame: Frame, run: (m: MountedDomRoot) => Promise<void>) {
+    try {
+      await withStoreRoot(await seedIndex(), e(MarkdownView, frame), run)
+    } finally { resetPluginClientCache() }
+  }
   const isRealCard = (host: HTMLElement): boolean =>
     host.querySelector('.openui-shell[data-card-id] .openui-card-wrap:not([inert])') !== null
 
   test('未闭合流式帧：渐进只读占位、不挂载真实卡片与工具栏', { timeout: 120_000 }, async () => {
-    const store = await seedIndex()
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
-    const m = await mountDomRoot(tree(store, text, true))
-    try {
+    await withCard({ text, streaming: true }, async m => {
       await waitForCondition(() => m.host.querySelector('.openui-card-wrap[inert]') !== null)
       assert.match(m.host.textContent ?? '', /集成验收/)
       assert.ok(m.host.querySelector('.openui-card-wrap[inert]') !== null, '渐进预览 inert 零交互')
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '闭合前不挂载卡片外壳/工具栏')
       assert.ok(m.host.querySelector('.openui-shell-toolbar') === null, '闭合前无固定/全屏等工具栏入口')
-    } finally { m.unmount(); resetPluginClientCache() }
+    })
   })
 
   test('普通历史消息即使程序完整也要等围栏闭合才能交互', async () => {
-    const store = await seedIndex()
     const text = `概览\n\n~~~ui\n${card}`
-    const m = await mountDomRoot(tree(store, text, false, false))
-    try {
+    await withCard({ text, streaming: false, interrupted: false }, async m => {
       await waitForCondition(() => m.host.querySelector('.openui-source, .openui-shell') !== null)
       assert.equal(m.host.querySelector('.openui-source code')?.textContent, card)
       assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
       assert.ok(!m.host.querySelector('.openui-shell, .openui-card-wrap'))
-      await m.rerender(tree(store, `${text}\n~~~`))
+      await m.rerender(e(MarkdownView, { text: `${text}\n~~~` }))
       await waitForCondition(() => isRealCard(m.host))
       assert.ok(!m.host.querySelector('.openui-source'))
-    } finally { m.unmount(); resetPluginClientCache() }
+    })
   })
 
   test('中断帧：保留源码、标示中断、不挂载真实卡片', { timeout: 120_000 }, async () => {
-    const store = await seedIndex()
     const text = `概览：\n\n\`\`\`ui\n${cardOpen}`
-    const m = await mountDomRoot(tree(store, text, false, true))
-    try {
+    await withCard({ text, streaming: false, interrupted: true }, async m => {
       await waitForCondition(() => m.host.textContent?.includes('metric = Text') === true)
       assert.match(m.host.textContent ?? '', /生成已中断|Generation stopped/)
       assert.ok(!isRealCard(m.host) && m.host.querySelector('.openui-shell[data-card-id]') === null, '中断后即使可解析也不挂载真实卡片')
-    } finally { m.unmount(); resetPluginClientCache() }
+    })
   })
 
   test('闭合帧：同一挂载实例切换为真实卡片（CardShell + OpenUiCardView），无占位残留', { timeout: 120_000 }, async () => {
-    const store = await seedIndex()
     const open = `概览：\n\n\`\`\`ui\n${cardOpen}`
     const closed = `概览：\n\n\`\`\`ui\n${card}\n\`\`\`\n\n尾段`
-    const m = await mountDomRoot(tree(store, open, true))
-    try {
+    await withCard({ text: open, streaming: true }, async m => {
       await waitForCondition(() => m.host.querySelector('.openui-card-wrap[inert]') !== null)
-      await m.rerender(tree(store, closed, false, false))
+      await m.rerender(e(MarkdownView, { text: closed, streaming: false, interrupted: false }))
       await waitForCondition(() => isRealCard(m.host))
       assert.match(m.host.textContent ?? '', /集成验收/)
       assert.match(m.host.textContent ?? '', /尾段/)
       assert.match(m.host.textContent ?? '', /3/)
-    } finally { m.unmount(); resetPluginClientCache() }
+    })
   })
 
   test('容器内已闭合围栏（引用块/列表）在流式与中断末段都渲染真实卡片（#96/#107）', { timeout: 120_000 }, async () => {
@@ -415,14 +366,11 @@ describe('集成验收：真实 index.tsx::OpenUiCodeBlock 作为 markdown.codeB
     for (const decorate of [(l: string) => `> ${l}`, (l: string, i: number) => (i === 0 ? `- ${l}` : `  ${l}`)]) {
       const text = `概览：\n\n${fenceLines.map(decorate).join('\n')}`
       for (const [streaming, interrupted] of [[true, undefined], [false, true]] as const) {
-        // 每个挂载独立 seed：上一轮 finally 已 resetPluginClientCache()，复用 store 会回退到真实网络请求
-        const store = await seedIndex()
-        const m = await mountDomRoot(tree(store, text, streaming, interrupted))
-        try {
+        await withCard({ text, streaming, interrupted }, async m => {
           await waitForCondition(() => isRealCard(m.host)) // 容器内已闭合围栏必须渲染真实卡片
           assert.ok((m.host.textContent ?? '').includes('集成验收'))
           assert.ok(m.host.querySelector('.openui-more'), '闭合卡片应提供操作菜单')
-        } finally { m.unmount(); resetPluginClientCache() }
+        })
       }
     }
   })

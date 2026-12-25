@@ -425,12 +425,10 @@ describe('helmx-store-shortcuts', () => {
     dispatchWindowKey(modInit('k'))
     assert.equal(capturedStore?.activeModal, null)
 
-    dispatchWindowKey(modInit('j'))
-    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed, capturedStore?.workbenchOpen, capturedStore?.rightStage.tabs.length], [true, false, true, 1])
-    dispatchWindowKey(modInit('j'))
-    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed, capturedStore?.workbenchOpen, capturedStore?.rightStage.tabs.length], [false, true, false, 1])
-    dispatchWindowKey(modInit('j'))
-    assert.deepEqual([capturedStore?.rightOpen, capturedStore?.workbenchOpen], [true, true])
+    for (const open of [true, false, true]) {
+      dispatchWindowKey(modInit('j'))
+      assert.deepEqual([capturedStore?.rightOpen, capturedStore?.rightCollapsed, capturedStore?.workbenchOpen, capturedStore?.rightStage.tabs.length], [open, !open, open, 1])
+    }
     await act(async () => capturedStore?.closeRightStage())
 
     await act(async () => capturedStore?.openRightConversation(2))
@@ -563,43 +561,31 @@ describe('helmx-store-shortcuts', () => {
       // Strict Mod, Mod+G (single cancelable dispatch to the focused panel; consumed only when claimed), Alt+Shift+A
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.deepEqual([dispatchWindowKey({ key: 'k', metaKey: true }).defaultPrevented, capturedStore?.activeModal], [false, null])
-      // No outline mounted in this harness: one dispatch, key left to the browser.
-      n = fired.length
-      assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'primary' }]])
-      const claimOutline = (panel: string) => {
-        const claim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'toggle-outline' && d.panel === panel) ev.preventDefault() }
-        window.addEventListener('helmx:shortcut', claim)
-        return () => window.removeEventListener('helmx:shortcut', claim)
+      const checkOutline = (panel: 'primary' | 'split' | null, claimed = false) => {
+        const before = fired.length
+        const event = dispatchWindowKey(modInit('g'))
+        assert.equal(event.defaultPrevented, claimed)
+        assert.deepEqual(fired.slice(before), panel ? [{ action: 'toggle-outline', panel }] : [])
       }
-      // A consumer that claims the event consumes the key.
-      const unclaimPrimary = claimOutline('primary')
-      try {
-        n = fired.length
-        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [true, [{ action: 'toggle-outline', panel: 'primary' }]])
-      } finally { unclaimPrimary() }
-      // Right stage focused → only `split` is addressed, never the primary conversation, claimed or not.
-      await act(async () => { capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }, { split: true }); capturedStore?.setFocusedPanel('split') })
-      n = fired.length
-      assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
-      const unclaimSplit = claimOutline('split')
-      try {
-        n = fired.length
-        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [true, [{ action: 'toggle-outline', panel: 'split' }]])
-      } finally { unclaimSplit() }
-      // An open outline popover is not a blocking dialog: the dispatch still goes out to the focused panel.
-      await withDom('<div role="dialog" data-helmx-outline-popover="true"></div>', () => {
-        n = fired.length
-        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
-      })
-      // Any other open dialog blocks the dispatch entirely.
-      await withDom('<div role="dialog"></div>', () => {
-        n = fired.length
-        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.length], [false, n])
-      })
-      // Focused panel without an outline (right workbench) never falls back to the primary conversation outline.
+      // Only a claim from the focused panel consumes Mod+G.
+      for (const panel of ['primary', 'split'] as const) {
+        if (panel === 'split') await act(async () => {
+          capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }, { split: true })
+          capturedStore?.setFocusedPanel('split')
+        })
+        checkOutline(panel)
+        const claim = (ev: Event) => {
+          const detail = (ev as CustomEvent<HelmxShortcutDetail>).detail
+          if (detail.action === 'toggle-outline' && detail.panel === panel) ev.preventDefault()
+        }
+        window.addEventListener('helmx:shortcut', claim)
+        try { checkOutline(panel, true) } finally { window.removeEventListener('helmx:shortcut', claim) }
+      }
+      await withDom('<div role="dialog" data-helmx-outline-popover="true"></div>', () => checkOutline('split'))
+      await withDom('<div role="dialog"></div>', () => checkOutline(null))
+      // A focused workbench without an outline must never fall back to the primary conversation.
       await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openRightWorkbench({ tab: 'artifacts' }); capturedStore?.setFocusedPanel('split') })
-      n = fired.length
-      assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
+      checkOutline('split')
       await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }) })
 
       // Alt+Shift+A claimed vs unclaimed task view
@@ -628,14 +614,13 @@ describe('helmx-store-shortcuts', () => {
         capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 })
         capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
       })
-      assert.equal(dispatchWindowKey({ key: '[', code: 'BracketLeft', altKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 1 })
-      assert.equal(dispatchWindowKey({ key: ']', code: 'BracketRight', altKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
-      dispatchWindowKey({ key: 'w', code: 'KeyW', altKey: true })
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 1 })
-      assert.equal(dispatchWindowKey({ key: 'T', code: 'KeyT', altKey: true, shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
+      for (const [key, code, conversationId] of [
+        ['[', 'BracketLeft', 1], [']', 'BracketRight', 2], ['w', 'KeyW', 1], ['T', 'KeyT', 2],
+      ] as const) {
+        const event = dispatchWindowKey({ key, code, altKey: true, shiftKey: key === 'T' })
+        if (key !== 'w') assert.equal(event.defaultPrevented, true, code)
+        assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId }, code)
+      }
 
       // Escape inside right editable & docked window
       await act(async () => { capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }); capturedStore?.openRightWorkbench({ tab: 'artifacts' }); capturedStore?.setRightMaximized(true) })
@@ -718,7 +703,7 @@ describe('helmx-store-shortcuts', () => {
     assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
 
     // Ctrl+; and Mod+I routing when right workbench is focused, plus claimable Mod+I when maximized
-    const focusWb = async () => { primaryTa.blur(); await actPointerDown(wbView) }
+    const focusWb = async () => { act(() => primaryTa.blur()); await actPointerDown(wbView) }
     await focusWb()
     assert.ok(document.activeElement !== primaryTa)
     assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
@@ -747,12 +732,12 @@ describe('helmx-store-shortcuts', () => {
       const onClaim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'focus-composer' && d.panel === 'split') { claimedPanels.push(d.panel); ev.preventDefault() } }
       window.addEventListener('helmx:shortcut', onClaim)
       try {
-        primaryTa.blur()
+        act(() => primaryTa.blur())
         assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
         assert.deepEqual(claimedPanels, ['split'])
         assert.ok(document.activeElement !== primaryTa)
       } finally { window.removeEventListener('helmx:shortcut', onClaim) }
-      primaryTa.blur()
+      act(() => primaryTa.blur())
       assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, false)
       assert.ok(document.activeElement !== primaryTa)
 

@@ -1,21 +1,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
+import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import { act, type ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makePluginSummary } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
-const pluginId = 'builtin:collaboration'
 let Row: ComponentType<ToolViewProps>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
-  Row = (await importCompiledPluginClient(pluginId, root, 'discussion.tsx')).DiscussionRow as typeof Row
+  Row = (await loadCollaborationClient('discussion.tsx')).DiscussionRow as typeof Row
 })
 beforeEach(() => resetHappyDom())
 const topic = { title: 'Release', draft: 'Which platforms should we support?' }

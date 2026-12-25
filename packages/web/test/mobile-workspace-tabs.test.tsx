@@ -4,12 +4,12 @@ import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actEvent, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actType, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
 import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeConversation, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
 import {
   buildWorkspaceTabGroups, buildWorkspaceTabMruKeys, createEmptyWorkspaceTabsState,
-  resolveBackgroundTabsStatusLight, resolveWorkspaceTabSubtitle,
+  resolveWorkspaceTabSubtitle,
   type WorkspaceTabsCatalog, type WorkspaceTabsControllerState,
 } from '../src/shell/workspace-tabs-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -27,7 +27,6 @@ const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.
 
 let mediaMock: MockMatchMediaHandle | undefined
 let mounted: MountedDomRoot | undefined
-let activeStore: HelmxExternalStore | undefined
 
 function setViewportWidth(width: number, coarse = width <= 860): void {
   mediaMock?.restore()
@@ -71,10 +70,9 @@ const NOTES_MULTI_DOC_UI: PluginUiContribution[] = [{
 const makeConv = (id: number, overrides?: Parameters<typeof makeConversation>[1]) =>
   makeConversation(id, { title: `Topic ${id}`, createdAt: id * 1000, updatedAt: id * 1000, ...overrides })
 
-const makeMobileStore = (overrides: TestStoreOverrides) => {
-  const s = makeTestStore({ localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, profiles: DEFAULT_PROFILES, ...overrides })
-  activeStore = s
-  return s
+const makeMobileStore = (overrides: TestStoreOverrides, width = 390) => {
+  setViewportWidth(width)
+  return makeTestStore({ localePreference: 'en', primaryTarget: { kind: 'conversation', conversationId: 1 }, profiles: DEFAULT_PROFILES, ...overrides })
 }
 
 const noteTarget = (path?: string) => ({
@@ -87,35 +85,12 @@ describe('mobile-workspace-tabs', () => {
 
   afterEach(async () => {
     if (mounted) { await mounted.unmount(); mounted = undefined }
-    activeStore?.dispose()
-    activeStore = undefined
     mediaMock?.restore()
     mediaMock = undefined
     resetHappyDom()
   })
 
-  test('pure helpers: background status priority, MRU ordering with active first, and subtitle derivation', () => {
-    assert.deepEqual(resolveBackgroundTabsStatusLight([
-      { key: 'c/1', label: 'Active Err', statusTone: 'failed', statusLabel: 'Error' },
-      { key: 'c/2', label: 'Bg Done', statusTone: 'done', statusLabel: 'Done' },
-      { key: 'c/3', label: 'Bg Working', statusTone: 'working', statusLabel: 'Running' },
-      { key: 'c/4', label: 'Bg Blocked', statusTone: 'blocked', statusLabel: 'Blocked' },
-    ], 'c/1'), { statusTone: 'blocked', statusLabel: 'Blocked' })
-    assert.deepEqual(resolveBackgroundTabsStatusLight([
-      { key: 'c/2', label: 'Bg Working', statusTone: 'working', statusLabel: 'Running' },
-      { key: 'c/3', label: 'Bg Done', statusTone: 'done', statusLabel: 'Done' },
-      { key: 'c/4', label: 'Bg Background', statusTone: 'background', statusLabel: 'Idle · background task' },
-    ], 'c/1'), { statusTone: 'done', statusLabel: 'Done' })
-    assert.deepEqual(resolveBackgroundTabsStatusLight([
-      { key: 'c/2', label: 'Bg Background', statusTone: 'background' },
-      { key: 'c/3', label: 'Bg Working', statusTone: 'working' },
-    ], 'c/1'), { statusTone: 'working' })
-    assert.deepEqual(resolveBackgroundTabsStatusLight([
-      { key: 'c/2', label: 'Bg Blocked', statusTone: 'blocked' },
-      { key: 'c/3', label: 'Bg Failed', statusTone: 'failed' },
-    ], 'c/1'), { statusTone: 'failed' })
-    assert.equal(resolveBackgroundTabsStatusLight([{ key: 'c/1', label: 'Active Working', statusTone: 'working' }], 'c/1'), null)
-
+  test('pure helpers: MRU ordering with active first, and subtitle derivation', () => {
     assert.deepEqual(buildWorkspaceTabMruKeys({
       tabs: [{ key: 'c/1', label: '1' }, { key: 'c/2', label: '2' }, { key: 'c/3', label: '3' }],
       activeKey: 'c/2', mru: ['c/3', 'c/2', 'c/1'],
@@ -145,7 +120,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('mobile viewport (<= 860px) opens tabs as pinned by default so Conversations & Notes accumulate cleanly in [N]', () => {
-    setViewportWidth(390)
     const store = makeMobileStore({ conversations: [makeConv(1), makeConv(2)], plugins: NOTES_PLUGIN, uiContributions: NOTES_MULTI_DOC_UI })
     store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
     store.actions.openTarget(noteTarget('inbox/a.md'))
@@ -160,7 +134,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens TaskView in Open scope with stable tab order', async () => {
-    setViewportWidth(390, true)
     const conversations = [1, 2, 3, 4, 5, 6].map((id) =>
       makeConv(id, { title: `Chat ${id}`, status: id === 2 ? 'blocked' : id === 3 ? 'working' : 'idle', pendingAskCount: id === 2 ? 1 : 0 }))
     const store = makeMobileStore({ conversations, plugins: NOTES_PLUGIN, uiContributions: NOTES_MULTI_DOC_UI })
@@ -205,10 +178,7 @@ describe('mobile-workspace-tabs', () => {
     await clickAndFlush(countBtn6)
     const searchInput = host.querySelector<HTMLInputElement>('.task-view input:not([type]), .task-view input[type="text"], .task-view input[type="search"]')
     assert.ok(searchInput !== null && document.activeElement !== searchInput)
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, 'Chat 5')
-      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    await actType(searchInput, 'Chat 5')
     const sheet = host.querySelector<HTMLElement>('.helmx-tab-switcher')!
     assert.deepEqual(getRowKeys(sheet), ['c/5'])
     await clickAndFlush(sheet.querySelector<HTMLElement>('[data-task-scope="activity"]')!)
@@ -230,7 +200,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('ConversationPaneActions renders [N] on primary mobile, keeps the workbench toggle as the only top bar entry, and leads the more menu with New topic', async () => {
-    setViewportWidth(390, true)
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeMobileStore({ conversations: [conv] })
     let workbenchCount = 0
@@ -239,23 +208,21 @@ describe('mobile-workspace-tabs', () => {
     function ActionsHost(): React.JSX.Element {
       const [moreOpen, setMoreOpen] = React.useState(false)
       return (
-        <HostStoreProviders value={store}><TooltipProvider><MobileWorkspaceTabControls inlineDialog>
-          <div className="pane-topbar conversation-topbar">
-            <ConversationPaneActions
-              conversation={conv} isCompacting={false} compactPending={false} actionPending={null}
-              archived={false} canManageArchive showOutline={false} timelineHasItems={false}
-              outline={{ open: false, onOpenChange: () => {}, nodes: [], activeNodeKey: undefined, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: () => {}, onSelectTarget: () => {}, scrollRequest: null, onActiveAnchorChange: () => {}, close: () => {} }}
-              workbench={{ tabs: [], active: false }}
-              moreOpen={moreOpen} onMoreOpenChange={setMoreOpen}
-              runAction={async () => {}} onToggleArchive={() => {}} onRename={() => {}}
-              onNewThread={() => { newTopicCount += 1 }} onOpenWorkbench={() => { workbenchCount += 1 }} onRequestReset={() => {}} onRequestDelete={() => {}}
-            />
-          </div>
-        </MobileWorkspaceTabControls></TooltipProvider></HostStoreProviders>
+        <div className="pane-topbar conversation-topbar">
+          <ConversationPaneActions
+            conversation={conv} isCompacting={false} compactPending={false} actionPending={null}
+            archived={false} canManageArchive showOutline={false} timelineHasItems={false}
+            outline={{ open: false, onOpenChange: () => {}, nodes: [], activeNodeKey: undefined, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: () => {}, onSelectTarget: () => {}, scrollRequest: null, onActiveAnchorChange: () => {}, close: () => {} }}
+            workbench={{ tabs: [], active: false }}
+            moreOpen={moreOpen} onMoreOpenChange={setMoreOpen}
+            runAction={async () => {}} onToggleArchive={() => {}} onRename={() => {}}
+            onNewThread={() => { newTopicCount += 1 }} onOpenWorkbench={() => { workbenchCount += 1 }} onRequestReset={() => {}} onRequestDelete={() => {}}
+          />
+        </div>
       )
     }
 
-    const host = await mount(<ActionsHost />)
+    const host = await mountMobileScreen(store, '', <ActionsHost />)
     // New topic is a menu entry, not a second top bar button next to the bottom-nav entry; the workbench
     // toggle stays reachable even with no panel and no artifact (it is the mobile entry to the right stage).
     assert.ok(host.querySelector('.pane-actions .conv-new-topic-btn') === null && host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
@@ -278,7 +245,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('TaskView auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {
-    setViewportWidth(390, true)
     const store = makeMobileStore({
       primaryTarget: noteTarget('dirty.md'), conversations: [makeConv(1, { title: 'Clean Chat' })],
       plugins: NOTES_PLUGIN, uiContributions: NOTES_MULTI_DOC_UI,
@@ -298,7 +264,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('Mobile [N] TaskView auto-closes on browser back (popstate / hashchange)', async () => {
-    setViewportWidth(390, true)
     const store = makeMobileStore({ conversations: [makeConv(1, { title: 'Chat 1' }), makeConv(2, { title: 'Chat 2' })] })
     store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
     const host = await mountMobileScreen(store, 'Primary Center')
@@ -312,7 +277,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('Mobile slot deduplication & TaskView groups: base dir turns into child doc, settings replace in-place, stable group order, directory shortcut, and guarded group close', async () => {
-    setViewportWidth(390, true)
     const store = makeMobileStore({
       conversations: [makeConv(1, { title: 'Chat Alpha' }), makeConv(2, { title: 'Chat Beta' })],
       plugins: NOTES_PLUGIN, uiContributions: NOTES_MULTI_DOC_UI,
@@ -362,8 +326,7 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('Mobile TaskView offers reopen/close-others/close-all in the Open menu when applicable', async () => {
-    setViewportWidth(360, true)
-    const store = makeMobileStore({ conversations: [1, 2, 3].map((id) => makeConv(id, { title: `Chat ${id}` })) })
+    const store = makeMobileStore({ conversations: [1, 2, 3].map((id) => makeConv(id, { title: `Chat ${id}` })) }, 360)
     const host = await mountMobileScreen(store, 'Primary')
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
@@ -406,7 +369,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('supports controlled open/onOpenChange and portalContainer for host gesture integration', async () => {
-    setViewportWidth(390, true)
     const store = makeMobileStore({ conversations: [makeConv(1), makeConv(2)] })
     store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
     const portalShell = Object.assign(document.createElement('div'), { className: 'controlled-portal-shell' })
@@ -431,7 +393,6 @@ describe('mobile-workspace-tabs', () => {
   })
 
   test('hideTopbarTabCount suppresses topbar [N] while keeping TaskView openable at 0 tabs', async () => {
-    setViewportWidth(390, true)
     const store = makeMobileStore({ conversations: [makeConv(1, { title: 'Chat 1' })] })
     ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({ workspaceTabs: createEmptyWorkspaceTabsState() })
     const host = await mount(

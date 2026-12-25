@@ -19,7 +19,7 @@ import { actHashChange, actPointerDown, actSwipe, clickMenuItem, findByRole, get
 import { typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
-import { createShortcutsAppHarness, makeShortcutConversation } from './helpers/shortcuts-harness.js'
+import { createShortcutsAppHarness, makeShortcutConversation, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 
 const { App } = await import('../src/App.js')
 const { MobileBottomNav } = await import('../src/shell/MobileBottomNav.js')
@@ -67,6 +67,39 @@ const screenNavPair = (pluginId: string, id: string, navId: string, label: { en:
   { pluginId, surface: 'screen', spec: { id, label, ...screenExtra } } as unknown as PluginUiContribution,
   { pluginId, surface: 'sidebar.item', spec: { id: navId, label, target: `screen:${pluginId}/${id}`, ...navExtra } } as unknown as PluginUiContribution,
 ]
+
+async function mountChat(options: FetchHarnessOptions, ready = '[data-testid="mobile-bottom-nav"]') {
+  await harness.mountApp('#/c/1', () => !!harness.getHost()?.querySelector(ready), {
+    conversations: [makeShortcutConversation(1, { title: 'Topic 1' })], ...options,
+  })
+  return harness.getHost()!
+}
+
+async function openDrawer(host: HTMLElement) {
+  await actClick(host.querySelector('.mobile-nav-toggle'))
+  await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+  return host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+}
+
+async function checkDrawerTools(host: HTMLElement, drawer: HTMLElement) {
+  for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Views space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) {
+    assert.ok(drawer.querySelector(selector) !== null, selector)
+  }
+  await openMenuAndClick(drawer.querySelector('.rail-more-toggle'), 'All shortcuts')
+  await dismissDrawerDialog(host, '.shortcuts-modal')
+}
+
+// 抽屉先关闭，弹窗关闭后焦点异步归还给仍挂载的汉堡按钮。
+async function dismissDrawerDialog(host: HTMLElement, selector: string) {
+  const navToggle = host.querySelector('.mobile-nav-toggle')!
+  await waitForCondition(() => document.querySelector(selector) !== null)
+  const modal = document.querySelector<HTMLElement>(selector)!
+  assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
+  assert.ok(modal.contains(document.activeElement))
+  await actKey(modal, 'Escape')
+  await waitForCondition(() => document.querySelector(selector) === null && document.activeElement === navToggle)
+  assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
+}
 
 let standaloneMount: MountedDomRoot | undefined
 
@@ -125,9 +158,8 @@ describe('mobile-bottom-nav', () => {
   })
 
   test('App on mobile viewport renders Chats / Tabs / New / Apps / Settings, deduplicates topbar [N], and restores topbar [N] when hidden', async () => {
-    setMobileViewport(390, 844, true)
-    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-bottom-nav"]') !== null, {
-      profiles: [{ id: 'assistant', name: 'Assistant' }],
+    setMobileViewport()
+    const host = await mountChat({
       conversations: [
         makeShortcutConversation(1, { title: 'Topic 1' }),
         makeShortcutConversation(2, { title: 'Topic 2', status: 'blocked', pendingAskCount: 1 }),
@@ -136,7 +168,6 @@ describe('mobile-bottom-nav', () => {
       ui: screenNavPair('notes', 'index', 'notes', { en: 'Notes App', 'zh-CN': '笔记应用' }),
     })
 
-    const host = harness.getHost()!
     const nav = host.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]')!
     assert.ok(nav !== null && host.querySelector('.helmx-shell.has-mobile-bottom-nav') !== null && host.querySelector('.mobile-workspace-tab-btn') === null)
     assert.deepEqual([...nav.querySelectorAll<HTMLButtonElement>('button[data-testid]')].map((b) => b.getAttribute('data-testid')),
@@ -200,8 +231,7 @@ describe('mobile-bottom-nav', () => {
   test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {
     setMobileViewport()
     const notes = makePlugin({ id: 'notes', name: 'Notes', enabled: true, status: 'active' })
-    await harness.mountApp('#/c/1', () => !!harness.getHost()?.querySelector('[data-testid="mobile-nav-new"][aria-haspopup="dialog"]'), {
-      profiles: [{ id: 'assistant', name: 'Assistant' }],
+    const host = await mountChat({
       conversations: [makeShortcutConversation(1)],
       plugins: [notes],
       ui: [
@@ -209,8 +239,7 @@ describe('mobile-bottom-nav', () => {
         { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'create-note', title: 'New note', create: true, createLabel: 'Note', target: 'screen:notes/index?create=1' } },
         { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'new-note', title: 'New note in this folder', target: 'command:new-note' } },
       ],
-    })
-    const host = harness.getHost()!
+    }, '[data-testid="mobile-nav-new"][aria-haspopup="dialog"]')
     const newTrigger = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
     const sheet = () => host.querySelector<HTMLElement>('.helmx-mobile-sheet[role="dialog"]:has(.helmx-mobile-action-sheet-items)')
     const actions = () => [...(sheet()?.querySelectorAll<HTMLButtonElement>('button.helmx-mobile-action-sheet-item') ?? [])]
@@ -280,8 +309,7 @@ describe('mobile-bottom-nav', () => {
 
   test('short landscape viewport keeps the task view trigger in the top bar', async () => {
     setMobileViewport(740, 360)
-    await harness.mountApp('#/c/1', () => Boolean(harness.getHost()?.querySelector('.mobile-workspace-tab-btn')))
-    const host = harness.getHost()!
+    const host = await mountChat({ conversations: undefined }, '.mobile-workspace-tab-btn')
     assert.ok(host.querySelector('.mobile-bottom-nav') === null)
     await actClick(host.querySelector<HTMLButtonElement>('.mobile-workspace-tab-btn')!)
     await waitForCondition(() => host.querySelector('.task-view') !== null)
@@ -345,9 +373,7 @@ describe('mobile-bottom-nav', () => {
 
   test('Apps and Settings menus with active state, badges, zh-CN/en labels, focus, and gesture mutual exclusion', async () => {
     setMobileViewport(320, 640, true)
-    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-bottom-nav"]') !== null, {
-      profiles: [{ id: 'assistant', name: 'Assistant' }],
-      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+    const host = await mountChat({
       plugins: [
         makePlugin({ id: 'notes', name: 'Notes', enabled: true, status: 'active' }),
         makePlugin({ id: 'monitor', name: 'Monitor', enabled: true, status: 'active' }),
@@ -363,7 +389,6 @@ describe('mobile-bottom-nav', () => {
       sendPluginDocEvent(harness.getSendEvent(), 3, 'monitor', 'state', { running: true, tone: 'ok' })
     })
 
-    const host = harness.getHost()!
     const appsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-apps"]')!
     await waitForCondition(() => appsTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
 
@@ -422,9 +447,7 @@ describe('mobile-bottom-nav', () => {
     await actKey(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') === null && document.activeElement === settingsTrigger)
 
-    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    const compactDrawer = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    const compactDrawer = await openDrawer(host)
     assert.ok(compactDrawer.querySelector('.rail-search-btn') === null && compactDrawer.querySelector('.activity-rail-footer') === null && compactDrawer.querySelector('.rail-more-toggle') === null && compactDrawer.querySelector('.sidebar-appearance-toggle') === null)
     assert.ok(compactDrawer.querySelector('button[aria-label="Conversations space"]') === null && compactDrawer.querySelector('button[aria-label="Settings space"]') === null)
     await actClick(compactDrawer.querySelector<HTMLElement>('.mobile-sidebar-close')!)
@@ -524,10 +547,8 @@ describe('mobile-bottom-nav', () => {
   })
 
   test('ScreenSpec.activity unread done status lights Apps button, expanded Apps menu item, and sidebar rail entry consistently', async () => {
-    setMobileViewport(390, 844, true)
-    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-bottom-nav"]') !== null, {
-      profiles: [{ id: 'assistant', name: 'Assistant' }],
-      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+    setMobileViewport()
+    const host = await mountChat({
       plugins: [makePlugin({ id: 'builtin:workflow', name: 'Workflow', enabled: true, status: 'active' })],
       ui: screenNavPair(
         'builtin:workflow', 'library', 'workflow-library', { en: 'Workflow Library', 'zh-CN': '工作流库' },
@@ -543,7 +564,6 @@ describe('mobile-bottom-nav', () => {
       })
     })
 
-    const host = harness.getHost()!
     const appsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-apps"]')!
     await waitForCondition(() => appsTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="done"]') !== null)
 
@@ -553,25 +573,20 @@ describe('mobile-bottom-nav', () => {
 
     await actKey(wfMenu, 'Escape')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
-    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    await openDrawer(host)
     const wfRailBtn = getByRole<HTMLButtonElement>(host, 'button', { name: 'Workflow Library', selector: '.activity-rail .rail-quick-btn' })
     assert.ok(wfRailBtn.querySelector('.rail-quick-dot[data-tone="done"]') !== null)
   })
   test('drawer rail restores search, spaces, and the tools menu (preferences popover, shortcuts, changelog) while the bottom nav is hidden', async () => {
-    setMobileViewport(390, 844, true)
-    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-bottom-nav"]') !== null, {
-      profiles: [{ id: 'assistant', name: 'Assistant' }],
-      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+    setMobileViewport()
+    const host = await mountChat({
       plugins: [makePlugin({ id: 'builtin:workflow', name: 'Workflow', enabled: true, status: 'active' })],
       ui: screenNavPair('builtin:workflow', 'library', 'workflow-library', { en: 'Workflow Library', 'zh-CN': '工作流库' }, { icon: 'workflow' }, { icon: 'workflow', order: 21, quickEntry: true }),
     })
-    const host = harness.getHost()!
     const drawerAside = (): HTMLElement => host.querySelector<HTMLElement>('aside.helmx-sidebar')!
 
     // 底栏可见：精简轨道只保留视图目录与固定视图。
-    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    await openDrawer(host)
     assert.ok(drawerAside().querySelector('button[aria-label="Views space"]') !== null && drawerAside().querySelector('.rail-quick-btn[aria-label="Workflow Library"]') !== null)
     assert.ok(drawerAside().querySelector('.rail-search-btn') === null && drawerAside().querySelector('.rail-more-toggle') === null)
     await actClick(drawerAside().querySelector<HTMLElement>('.mobile-sidebar-close')!)
@@ -580,11 +595,7 @@ describe('mobile-bottom-nav', () => {
     // 软键盘弹出隐藏底栏后：抽屉轨道恢复完整入口，搜索 / 三个空间 / 工具菜单都可达。
     await act(async () => { document.documentElement.setAttribute('data-helmx-keyboard-open', 'true') })
     await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-workspace-tab-btn') !== null)
-    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Views space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) {
-      assert.ok(drawerAside().querySelector(selector) !== null, selector)
-    }
+    await openDrawer(host)
     await actPointerDown(drawerAside().querySelector('.rail-more-toggle'))
     const railMenu = await findByRole(document, 'menu')
     assert.deepEqual(queryAllByRole(railMenu, 'menuitem').map((el) => el.textContent?.trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
@@ -593,62 +604,32 @@ describe('mobile-bottom-nav', () => {
     await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null && document.activeElement === drawerAside().querySelector('.rail-more-toggle'))
 
-    // 抽屉内打开全局对话框：抽屉先关闭并把焦点交给仍挂载的汉堡按钮，对话框关闭后焦点回到它（而不是落空到主舞台）。
-    const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
-    await openMenuAndClick(drawerAside().querySelector('.rail-more-toggle'), 'All shortcuts')
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
-    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
-    assert.ok(document.activeElement === document.querySelector<HTMLElement>('.shortcuts-modal') || document.querySelector('.shortcuts-modal')?.contains(document.activeElement) === true)
-    await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
-    // 弹窗关闭后的焦点归还排在后续宏任务里（Windows runner 上更慢），等它真正落回汉堡按钮再断言。
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null && document.activeElement === navToggle)
-
-    await actClick(navToggle)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    await openMenuAndClick(drawerAside().querySelector('.rail-more-toggle'), 'Version & updates')
-    await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null)
-    await actKey(document.querySelector<HTMLElement>('.hub-changelog-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.hub-changelog-modal') === null && document.activeElement === navToggle)
-
-    // 抽屉内搜索按钮同样经汉堡按钮闭环。
-    await actClick(navToggle)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    await actClick(drawerAside().querySelector<HTMLElement>('.rail-search-btn')!)
-    await waitForCondition(() => document.querySelector('.palette-modal') !== null)
-    await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.palette-modal') === null && host.querySelector('.helmx-shell.sidebar-open') === null && document.activeElement === navToggle)
+    await checkDrawerTools(host, drawerAside())
+    for (const [selector, label] of [['.hub-changelog-modal', 'Version & updates'], ['.palette-modal', null]] as const) {
+      const drawer = await openDrawer(host)
+      if (label) await openMenuAndClick(drawer.querySelector('.rail-more-toggle'), label)
+      else await actClick(drawer.querySelector('.rail-search-btn'))
+      await dismissDrawerDialog(host, selector)
+    }
   })
+
   test('short landscape viewport hides the bottom nav: drawer rail tools menu still closes the drawer and returns focus to the hamburger', async () => {
     setMobileViewport(390, 400, true)
-    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('.mobile-nav-toggle') !== null, {
-      profiles: [{ id: 'assistant', name: 'Assistant' }],
-      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
-    })
-    const host = harness.getHost()!
+    const host = await mountChat({}, '.mobile-nav-toggle')
     await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-workspace-tab-btn') !== null)
-    const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
-    await actClick(navToggle)
-    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    const aside = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
-    for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) assert.ok(aside.querySelector(selector) !== null, selector)
-    await openMenuAndClick(aside.querySelector('.rail-more-toggle'), 'All shortcuts')
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
-    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
-    await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
-    // 弹窗关闭后的焦点归还排在后续宏任务里（Windows runner 上更慢），等它真正落回汉堡按钮再断言。
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null && document.activeElement === navToggle)
+    await checkDrawerTools(host, await openDrawer(host))
   })
+
   test('mobile New inherits the active role in its default environment, and each notice leads back to the environment draft just displaced (three directories)', async () => {
-    setMobileViewport(390, 844, true)
+    setMobileViewport()
     const review = (id: number): ReturnType<typeof makeConversation> =>
       makeConversation({ id, title: `Review ${id}`, profileId: id === 1 ? 'assistant' : 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
     const uiState = new UiStateStore({ autoBindUnload: false })
     recordLastCreatedProfile(uiState, 'coder')
     uiState.dispose()
-    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-nav-new"]') !== null, {
+    const host = await mountChat({
       profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }], conversations: [review(1), review(2), review(3)],
-    })
-    const host = harness.getHost()!
+    }, '[data-testid="mobile-nav-new"]')
     const newBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
     const draftKey = (id: number) => standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}` })
     const defaultKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
@@ -668,11 +649,11 @@ describe('mobile-bottom-nav', () => {
     await actClick(newBtn())
     await waitForCondition(() => onDefault())
     assert.ok(host.querySelector('input[aria-label="New conversation working directory"]') === null)
-    updateStandbyDraft(defaultKey, { text: 'draft D' })
+    act(() => { updateStandbyDraft(defaultKey, { text: 'draft D' }) })
     // 显式打开的 /srv/review-1 待命页留下草稿 A；从 /srv/review-2 会话新建仍回到默认环境，A 留在原处并得到指向 review-1 的提示。
     await actHashChange(envHash(1))
     await waitForCondition(() => standbyHash(1))
-    updateStandbyDraft(draftKey(1), { text: 'draft A' })
+    act(() => { updateStandbyDraft(draftKey(1), { text: 'draft A' }) })
     await openConversation(2)
     await actClick(newBtn())
     await waitForCondition(() => onDefault() && toastMentioning('/srv/review-1') !== null)
@@ -680,7 +661,7 @@ describe('mobile-bottom-nav', () => {
     // /srv/review-2 待命页写下草稿 B；第三个会话新建时刚被换出的是 B，提示必须指向 review-2（而不是更早的 A），并能回到 B 的坐标。
     await actHashChange(envHash(2))
     await waitForCondition(() => standbyHash(2))
-    updateStandbyDraft(draftKey(2), { text: 'draft B' })
+    act(() => { updateStandbyDraft(draftKey(2), { text: 'draft B' }) })
     await openConversation(3)
     await actClick(newBtn())
     await waitForCondition(() => onDefault() && toastMentioning('/srv/review-2') !== null)

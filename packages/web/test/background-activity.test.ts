@@ -203,74 +203,52 @@ test('Sidebar SSR single-light semantics: exclusive states, idle/done background
   const other = conv({ id: 50, title: '别处', profileId: 'coder' })
   const bgTarget = { primaryTarget: { kind: 'conversation' as const, conversationId: 50 } }
 
+  const running = (count: number) => ({ count, tone: 'accent', footerText: `${count} Running` })
+  const renderRows = (rows: ConversationSummary[], badges?: Parameters<typeof badgesDoc>[0]) => renderSidebar(sidebarStore({
+    ...bgTarget, conversations: [...rows, other],
+    uiContributions: badges ? [panelContrib()] : [],
+    pluginDocs: badges ? { 'builtin:workflow/run-badges': badgesDoc(badges) } : {},
+  }))
+  const root = (extra: Partial<ConversationSummary>) => conv({ id: 1, createdAt: 9000, updatedAt: 9000, ...extra })
+  const contextUsage = { tokens: 2000, compacting: true }
   for (const [status, dotClass] of [['working', 'status-dot-working'], ['blocked', 'status-dot-blocked'], ['error', 'status-dot-error']] as const) {
-    const html = renderSidebar(sidebarStore({
-      ...bgTarget,
-      conversations: [conv({ id: 1, title: '主会话', status, doing: status === 'working' ? '正在思考方案' : undefined, lastError: status === 'error' ? 'model_error: boom' : undefined, createdAt: 9000, updatedAt: 9000 }), other],
-      uiContributions: [panelContrib()],
-      pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 3, tone: 'accent', footerText: '3 Running' } }) },
-    }))
+    const html = renderRows([root({ title: '主会话', status, doing: status === 'working' ? '正在思考方案' : undefined, lastError: status === 'error' ? 'model_error: boom' : undefined })], { 1: running(3) })
     assert.ok(html.includes(`class="status-dot ${dotClass}"`) && !html.includes('status-dot-background') && !html.includes('background task') && countLights(html) === 1)
   }
 
-  const idleBg = renderSidebar(sidebarStore({
-    ...bgTarget, conversations: [conv({ id: 1, title: '主会话', createdAt: 9000, updatedAt: 9000 }), other],
-    uiContributions: [panelContrib()], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 2, tone: 'accent', footerText: '2 Running' } }) },
-  }))
-  assert.ok(idleBg.includes('class="status-dot status-dot-background"') && idleBg.includes('title="Idle · background task: 2 Running"') && !idleBg.includes('status-dot-working') && countLights(idleBg) === 1)
+  // Idle and completed rows show one hollow light, including when compaction and background jobs overlap.
+  for (const [fields, count, tooltip] of [
+    [{ title: '主会话' }, 2, 'Idle · background task: 2 Running'],
+    [{ title: '主会话', status: 'done' }, 1, 'Completed · background task: 1 Running'],
+    [{ contextUsage }, 0, 'Idle · background task: Compacting context'],
+    [{ contextUsage, status: 'done' }, 0, 'Completed · background task: Compacting context'],
+    [{ contextUsage }, 2, 'Idle · background task: 2 Running · Compacting context'],
+  ] as const) {
+    const html = renderRows([root(fields)], count ? { 1: running(count) } : undefined)
+    assert.ok(html.includes('class="status-dot status-dot-background"') && html.includes(`title="${tooltip}"`), tooltip)
+    assert.equal(countLights(html), 1)
+    assert.ok(!html.includes('status-dot-working') && !sidebarConvHtml(html).includes('status-dot-done'))
+  }
+  const compactWork = renderRows([root({ status: 'working', doing: '生成回答', contextUsage })])
+  assert.ok(compactWork.includes('status-dot-working') && !compactWork.includes('status-dot-background') && !compactWork.includes('Compacting context') && countLights(compactWork) === 1)
 
-  const doneBg = renderSidebar(sidebarStore({
-    ...bgTarget, conversations: [conv({ id: 1, title: '主会话', status: 'done', createdAt: 9000, updatedAt: 9000 }), other],
-    uiContributions: [panelContrib()], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 1, tone: 'accent', footerText: '1 Running' } }) },
-  }))
-  assert.ok(doneBg.includes('class="status-dot status-dot-background"') && !sidebarConvHtml(doneBg).includes('class="status-dot status-dot-done"') && doneBg.includes('title="Completed · background task: 1 Running"') && countLights(doneBg) === 1)
-
-  const neutralHtml = renderSidebar(sidebarStore({
-    ...bgTarget, conversations: [conv({ id: 1, title: '主会话', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }), conv({ id: 2, title: '闲置话题' }), other],
-    uiContributions: [panelContrib()], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 5, tone: 'neutral', footerText: '5 条历史' } }) },
-  }))
+  const unread = root({ title: '主会话', status: 'done', unread: true })
+  const neutralHtml = renderRows([unread, conv({ id: 2, title: '闲置话题' })], { 1: { count: 5, tone: 'neutral', footerText: '5 条历史' } })
   assert.ok(neutralHtml.includes('class="status-dot status-dot-done"') && !neutralHtml.includes('status-dot-background') && countLights(neutralHtml) === 1)
-  assert.ok(!renderSidebar(sidebarStore({ ...bgTarget, conversations: [conv({ id: 1, createdAt: 9000, updatedAt: 9000 }), other], uiContributions: [], pluginDocs: {} })).includes('status-dot-background'))
+  assert.ok(!renderRows([root({})]).includes('status-dot-background'))
 
   // Working set multi-row & root trees
-  const multiRows = renderSidebar(sidebarStore({
-    ...bgTarget,
-    conversations: [
-      conv({ id: 1, title: '主会话', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
-      conv({ id: 2, title: '后台话题' }),
-      conv({ id: 3, title: '失败话题', status: 'error', lastError: 'model_error: boom' }),
-      other,
-    ],
-    uiContributions: [panelContrib()],
-    pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '2': { count: 1, tone: 'accent', footerText: '1 Running' } }) },
-  }))
+  const multiRows = renderRows([
+    unread, conv({ id: 2, title: '后台话题' }), conv({ id: 3, title: '失败话题', status: 'error', lastError: 'model_error: boom' }),
+  ], { 2: running(1) })
   assert.ok(multiRows.includes('title="Idle · background task: 1 Running"') && multiRows.includes('status-dot-error') && multiRows.includes('status-dot-done') && countLights(multiRows) === 3 && (multiRows.match(/status-dot-background/g) ?? []).length === 1)
 
-  const rootTrees = renderSidebar(sidebarStore({
-    ...bgTarget,
-    conversations: [
-      conv({ id: 1, title: '出错话题', status: 'error', lastError: 'model_error: boom', createdAt: 9000, updatedAt: 9000 }),
-      conv({ id: 2, title: '后台话题', createdAt: 8000, updatedAt: 8000 }),
-      conv({ id: 3, title: '阻塞话题', status: 'blocked', createdAt: 7000, updatedAt: 7000 }),
-      other,
-    ],
-    uiContributions: [panelContrib()],
-    pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '2': { count: 4, tone: 'accent', footerText: '4 Running' }, '3': { count: 2, tone: 'accent', footerText: '2 Running' } }) },
-  }))
+  const rootTrees = renderRows([
+    root({ title: '出错话题', status: 'error', lastError: 'model_error: boom' }),
+    conv({ id: 2, title: '后台话题', createdAt: 8000, updatedAt: 8000 }),
+    conv({ id: 3, title: '阻塞话题', status: 'blocked', createdAt: 7000, updatedAt: 7000 }),
+  ], { 2: running(4), 3: running(2) })
   assert.ok(rootTrees.includes('title="Error: model_error: boom"') && rootTrees.includes('status-dot-blocked') && rootTrees.includes('title="Idle · background task: 4 Running"') && (rootTrees.match(/status-dot-background/g) ?? []).length === 1 && countLights(rootTrees) === 3)
-
-  // contextUsage.compacting=true SSR matrix
-  const compactIdle = renderSidebar(sidebarStore({ ...bgTarget, conversations: [conv({ id: 1, contextUsage: { tokens: 2000, compacting: true }, createdAt: 9000, updatedAt: 9000 }), other] }))
-  assert.ok(compactIdle.includes('status-dot-background') && compactIdle.includes('title="Idle · background task: Compacting context"') && countLights(compactIdle) === 1)
-  const compactDone = renderSidebar(sidebarStore({ ...bgTarget, conversations: [conv({ id: 1, status: 'done', contextUsage: { tokens: 2000, compacting: true }, createdAt: 9000, updatedAt: 9000 }), other] }))
-  assert.ok(compactDone.includes('status-dot-background') && !sidebarConvHtml(compactDone).includes('status-dot-done') && compactDone.includes('title="Completed · background task: Compacting context"') && countLights(compactDone) === 1)
-  const compactWork = renderSidebar(sidebarStore({ ...bgTarget, conversations: [conv({ id: 1, status: 'working', doing: '生成回答', contextUsage: { tokens: 2000, compacting: true }, createdAt: 9000, updatedAt: 9000 }), other] }))
-  assert.ok(compactWork.includes('status-dot-working') && !compactWork.includes('status-dot-background') && !compactWork.includes('Compacting context') && countLights(compactWork) === 1)
-  const compactCombo = renderSidebar(sidebarStore({
-    ...bgTarget, conversations: [conv({ id: 1, contextUsage: { tokens: 2000, compacting: true }, createdAt: 9000, updatedAt: 9000 }), other],
-    uiContributions: [panelContrib()], pluginDocs: { 'builtin:workflow/run-badges': badgesDoc({ '1': { count: 2, tone: 'accent', footerText: '2 Running' } }) },
-  }))
-  assert.ok(compactCombo.includes('status-dot-background') && compactCombo.includes('title="Idle · background task: 2 Running · Compacting context"') && countLights(compactCombo) === 1)
 })
 
 test('trailing status slot, descendant DOM interaction, on-demand badge doc fetch, and live compacting update', async () => {
@@ -348,21 +326,24 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
     }
   }
 
+  const mainRow = { active: false, focused: false, split: true, ariaCurrent: null, tag: 'Main', tagTitle: 'Open in main view' }
+  const splitRow = { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Split', tagTitle: 'Open in split view' }
+  const bothRow = { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Main·Split', tagTitle: 'Open in both main and split views' }
   const viewSplit = renderSidebar(sidebarStore({
     uiContributions: viewContribs,
     primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview' },
     rightTarget: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'runs' },
     focusedPanel: 'split',
   }))
-  assertRowState(findNavRow(viewSplit, 'Herdr 终端'), { active: false, focused: false, split: true, ariaCurrent: null, tag: 'Main', tagTitle: 'Open in main view' })
-  assertRowState(findNavRow(viewSplit, '工作流总览'), { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Split', tagTitle: 'Open in split view' })
+  assertRowState(findNavRow(viewSplit, 'Herdr 终端'), mainRow)
+  assertRowState(findNavRow(viewSplit, '工作流总览'), splitRow)
 
   const viewSame = renderSidebar(sidebarStore({
     uiContributions: viewContribs,
     primaryTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview', params: { pane: 'left' } },
     rightTarget: { kind: 'screen', pluginId: 'builtin:herdr', screenId: 'overview', params: { pane: 'right' } },
   }))
-  assertRowState(findNavRow(viewSame, 'Herdr 终端'), { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Main·Split', tagTitle: 'Open in both main and split views' })
+  assertRowState(findNavRow(viewSame, 'Herdr 终端'), bothRow)
 
   const singleSettings = renderSidebar(sidebarStore({ primaryTarget: { kind: 'profiles' }, rightTarget: null }))
   const singleProf = findNavRow(singleSettings, 'Profile')
@@ -370,13 +351,13 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
   assertRowState(singleProf, { active: true, focused: false, split: false, ariaCurrent: 'page' })
 
   const splitSettings = renderSidebar(sidebarStore({ primaryTarget: { kind: 'profiles' }, rightTarget: { kind: 'models' }, focusedPanel: 'split' }))
-  assertRowState(findNavRow(splitSettings, 'Profile'), { active: false, focused: false, split: true, ariaCurrent: null, tag: 'Main', tagTitle: 'Open in main view' })
-  assertRowState(findNavRow(splitSettings, 'Models & credentials'), { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Split', tagTitle: 'Open in split view' })
+  assertRowState(findNavRow(splitSettings, 'Profile'), mainRow)
+  assertRowState(findNavRow(splitSettings, 'Models & credentials'), splitRow)
   const skillsRow = findNavRow(splitSettings, 'Skills')
   assert.ok(skillsRow.querySelector('.nav-item-meta .nav-pane-tag') === null && skillsRow.querySelector('.nav-item-meta .sidebar-more-btn') !== null)
 
   const sameSettings = renderSidebar(sidebarStore({ primaryTarget: { kind: 'profiles' }, rightTarget: { kind: 'profiles', profileId: 'coder' }, focusedPanel: 'primary' }))
-  assertRowState(findNavRow(sameSettings, 'Profile'), { active: true, focused: true, split: false, ariaCurrent: 'page', tag: 'Main·Split', tagTitle: 'Open in both main and split views' })
+  assertRowState(findNavRow(sameSettings, 'Profile'), bothRow)
 
   // zh-CN static render & live setLocale switch
   const zhHtml = renderSidebar(sidebarStore({

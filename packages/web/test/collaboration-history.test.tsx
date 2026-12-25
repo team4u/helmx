@@ -1,15 +1,13 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
+import { collaboration as pluginId, loadCollaborationClient } from './collaboration-fixture.js'
 import type { ComponentType } from 'react'
 import { beforeAll, beforeEach, test } from 'vitest'
-import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, mustQuery, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
-const pluginId = 'builtin:collaboration'
 const scope = { pluginId: 'builtin:projects', id: 'alpha' }
 const task = { dispatchId: 'a'.repeat(32), sourceConversationId: 1, targetConversationId: 2, status: 'pending', text: 'Review design', reports: [] }
 const confirm = () => mustQuery(document.body, '[role="alertdialog"]')
@@ -18,9 +16,7 @@ let History: ComponentType<{
 }>
 let Dialog: ComponentType<{ conversationId: number; close: () => void }>
 beforeAll(async () => {
-  mountSharedPluginNamespaces({ realHooks: true })
-  const root = fileURLToPath(new URL('../../plugins/src/collaboration/client', import.meta.url))
-  const client = await importCompiledPluginClient(pluginId, root, 'history.tsx')
+  const client = await loadCollaborationClient('history.tsx')
   History = client.DispatchHistory as typeof History
   Dialog = client.DispatchDialog as typeof Dialog
 })
