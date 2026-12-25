@@ -194,6 +194,7 @@
     "@helmx/plugin-client": "workspace:*",
     "@helmx/test-kit": "workspace:*",
     "@helmx/ui": "workspace:*",
+    "@types/css-tree": "^2.3.11",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@xterm/addon-fit": "0.12.0-beta.336",
@@ -201,8 +202,10 @@
     "@xterm/addon-web-links": "0.13.0-beta.334",
     "@xterm/addon-webgl": "0.20.0-beta.333",
     "@xterm/xterm": "6.1.0-beta.340",
+    "css-tree": "^3.2.1",
     "lucide-react": "^1.66.0",
     "mermaid": "^12.2.0",
+    "parse5": "^8.1.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   }
