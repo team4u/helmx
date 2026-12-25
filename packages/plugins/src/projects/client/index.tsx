@@ -34,7 +34,7 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
   const { data: project, retry } = result
   const standby = useProjectStandby(project)
   const [linked, setLinked] = useState(0)
-  const { closeTab } = useScreenTabHost()
+  const { closeTab, mergedNavigation } = useScreenTabHost()
   const [memoryDirty, setMemoryDirty] = useState(false)
   const dirtyRef = useRef(false)
   const onDirtyChange = useCallback((dirty: boolean) => {
@@ -45,7 +45,7 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
   const resources = params.tab === 'resources'
   const q = params.q ?? ''
   const back = (push: boolean) => setParams({ projectId: undefined, tab: undefined, dialog: undefined, q: undefined }, { push })
-  const backButton = <IconButton size="sm" icon="arrow-left" label={t('All projects', '全部项目')} onClick={() => memoryDirty ? setDiscard('back') : back(true)} />
+  const backButton = <IconButton size="sm" icon={mergedNavigation ? 'layout-grid' : 'arrow-left'} label={t('All projects', '全部项目')} onClick={() => memoryDirty ? setDiscard('back') : back(true)} />
   const archived = project?.archivedAt !== undefined
   const saved = () => { dialog.close(); retry() }
   const revision = `${directory?.revision}/${linked}`

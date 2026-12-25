@@ -146,6 +146,7 @@ Notes 提供 `builtin:notes/picker` 插槽。项目资料用它批量添加笔�
 
 ### 前端扩展点与全局搜索
 
+- **[笔记选择器](#在其他插件里选择笔记)** 注册 `builtin:notes/picker`，通过 `notes-picker.tsx` 导出 `NotesPicker`，支持跨库检索、单选和目录联选。
 - **侧栏入口**：`notes-assistant`（`order: 10`，指向 `conversation:profile:notes`）、`notes-library`（`order: 19`，`quickEntry: true`，指向 `screen:builtin:notes/library`）。
 - **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，左侧栏顶部内置 `28px` 笔记本切换器及`<ModalDialog>` 关联/重命名/取消关联管理弹窗，通过 `usePersistedState` 持久活跃笔记本并与 `?vault=` URL 协同；按 `vault` 隔离编辑器会话与标签页避免同名相对路径冲突，切库前自动刷盘脏草稿；阅读/编辑态统一划词「问 AI」携带 `ContextReference` 开启 `notes` 分屏待命页且不自动发送，编辑态触发前先保存标题与正文、成功退出编辑回到阅读态，失败则保留编辑态）。
 - **输入框 `@` 补全与上下文解析**：注册 `ctx.ui.composerCompleter`（`id: 'note-references'`，`trigger: '@'`，`priority: 80`，动作源 `complete_notes`）与 `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)`；默认库引用 ID 为 `<relPath>`，外挂库为 `<vaultId>:<relPath>`，支持整篇引用超预算时的整行对齐截断 + 剩余 `H1–H3` 单行有界大纲与 `builtin:notes.read`/`grep`/`edit` 续读提示，以及 `#L<start>(-L?<end>)?` 行片截取（未超预算时诚实保持 `truncated="false"` 并输出中性 `contextHint` 注释，超预算时同样整行对齐截断）。
