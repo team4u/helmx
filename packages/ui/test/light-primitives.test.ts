@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import {
   Button, Checkbox, ConfirmDialog, ModalDialog, Dialog, DialogClose, DialogContent, DialogTitle, DockTray, DockTrayRow,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -311,7 +311,7 @@ test('Tooltip SSR & DOM: UiScope, TooltipProvider skipDelay, title strip, and to
 
       hoverNone = false
       const origMatches = btn.matches.bind(btn)
-      btn.matches = (sel: string) => (sel === ':focus-visible' ? false : origMatches(sel))
+      vi.spyOn(btn, 'matches').mockImplementation((sel) => sel === ':focus-visible' ? false : origMatches(sel))
       await actRender(() => btn.focus())
       assert.ok(!host.textContent?.includes('Guarded tooltip'))
       await actRender(() => btn.blur())
