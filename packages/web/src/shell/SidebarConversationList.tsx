@@ -75,6 +75,7 @@ import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/Conve
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { executeSingleArchiveWithUndo } from './archive-ops.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
+import { SidebarGroupMainSetup } from './SidebarGroupMainSetup.js'
 import { useSidebarWindow } from './use-sidebar-window.js'
 import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ConversationBatchBar } from './ConversationBatchBar.js'
@@ -1422,6 +1423,9 @@ export function SidebarConversationList({ store, background, viewedConversationI
           rowActionSelector={SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR}
           onKeyDown={event => { listWindow.onKeyDown(event); handleSidebarNavKeys(event) }}
         >
+          {scope && !scope.group.archived && !mainConversationId && !workingSet.searchActive && !batch.batchMode && (
+            <SidebarGroupMainSetup scope={scope} onNavigate={onNavigate} />
+          )}
           {listWindow.enabled ? (
             <VirtualRows count={entries.length} threshold={0} scrollRef={rovingContainerRef} apiRef={listWindow.apiRef}
               getKey={listWindow.getKey} pinnedIndices={retained} anchorKey={`${scopeKey}:${groupBy}:${normalizedQuery}`}

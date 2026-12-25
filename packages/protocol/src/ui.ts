@@ -770,7 +770,7 @@ export const RESERVED_SLASH_COMMANDS = ['new', 'clear', 'compact'] as const
 
 /** Runtime symbols exported by `@helmx/ui` for plugin `client.tsx` and web consumers. */
 export const UI_SHARED_EXPORTS = [
-  'VirtualRows',
+  'VirtualRows', 'VirtualGrid',
   'UiScope', 'useUiScopeId', 'UiStateScope', 'usePersistedState', 'useReadingPosition',
   'UiLocaleProvider', 'useUiLocale', 'useUiTranslator',
   'HELMX_LOCALES', 'DEFAULT_HELMX_LOCALE', 'isHelmxLocale', 'normalizeLocaleTag',
