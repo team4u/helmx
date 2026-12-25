@@ -95,7 +95,7 @@ test('项目搜索同步运行和归档计数，目录更新及显式范围仍�
   })
 })
 
-test('总览范围加载与失败不扩大批量操作，确认已归档才移除分屏 Hash 中的范围', async () => {
+test('总览加载、失败和项目归档都保留分屏范围，归档后关闭新话题入口', async () => {
   const fixture = groupDirectoryFixture()
   const scope = 'groups:demo:teams/roster/a'
   const right = { kind: 'overview' as const, params: { scope, source: 'all' } }
@@ -118,9 +118,10 @@ test('总览范围加载与失败不扩大批量操作，确认已归档才移�
     const doc = fixture.pluginDocs['demo:teams/roster']
     await runAct(() => store.updateLive((prev) => ({ ...prev, pluginDocs: { 'demo:teams/roster': { ...doc, groups: doc.groups.map(g => ({ ...g, archived: true })) } } })))
     assert.ok(!container.querySelector('.overview-batch-bar'))
-    assert.deepEqual(store.getRightTarget(), { kind: 'overview', params: { source: 'all' } })
+    assert.deepEqual(store.getRightTarget(), right)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-    assert.equal(cardsCount(container), 2)
+    assert.ok(cardsCount(container) === 1 && cardById(container, 1))
+    assert.ok(!container.querySelector('.overview-scoped-newtopic-btn'))
   }, true)
 })
 
@@ -316,7 +317,8 @@ test('ConversationOverview：卡片 meta slot 卸载零残留与侧栏总览入�
   })
   await withMountedRoot(e(HelmxExternalStoreContext.Provider, { value: sidebarStore }, e(Sidebar)), async ({ container }) => {
     for (const sel of ['.rail-overview-btn', '.sidebar-overview-entry', '.sidebar-overview-open-btn', '.overview-count-badge']) assert.ok(container.querySelector(sel) === null)
-    const archivedBtn = container.querySelector<HTMLButtonElement>('.sidebar-view-archived-btn')!
+    await openDropdownTrigger(container.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!)
+    const archivedBtn = document.querySelector<HTMLElement>('.sidebar-view-archived-btn')!
     assert.ok(archivedBtn.textContent?.includes('Archived conversations (1)'))
     await actClick(archivedBtn)
     assert.deepEqual(sidebarStore.getPrimaryTarget(), { kind: 'overview', params: { bucket: 'archived' } })

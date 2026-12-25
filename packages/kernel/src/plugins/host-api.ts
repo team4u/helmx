@@ -49,6 +49,7 @@ import {
 } from './types.js';
 
 export interface HostApiDependencies {
+  acceptsEvents(): boolean;
   backend: PluginHostBackend;
   tracker: PluginTaskTracker;
   options: Pick<PluginHostOptions, 'redactText' | 'sessionDocs'>;
@@ -510,11 +511,15 @@ export function wrapHostApi(state: PluginState, epoch: number, deps: HostApiDepe
   Object.defineProperty(api, 'isClosing', { get: () => backend.isClosing(), enumerable: true });
   Object.assign(api, {
     onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
-      return acquire(`host.onEvent:${type}`)(() =>
-        backend.onEvent(type, (payload: unknown) =>
-          deps.tracker.withTask(pluginId, `event:${type}`, async () => { await listener(payload); }),
-        ),
-      );
+      return acquire(`host.onEvent:${type}`)(() => {
+        let subscribed = true;
+        const unsubscribe = backend.onEvent(type, (payload: unknown) => {
+          // Dispatch snapshots listeners before awaiting each one. Teardown can win between callbacks.
+          if (!subscribed || !deps.acceptsEvents()) return;
+          return deps.tracker.withTask(pluginId, `event:${type}`, async () => { await listener(payload); });
+        });
+        return () => { subscribed = false; unsubscribe(); };
+      });
     },
     issueScopedProcessToken(scope: ProcessTokenScope): ScopedProcessTokenHandle {
       guard('host.issueScopedProcessToken');

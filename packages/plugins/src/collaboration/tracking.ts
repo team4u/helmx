@@ -1,7 +1,9 @@
-import { s, type HelmxPluginContext, type Infer } from '@helmx/protocol'
-import { ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
+import { s, type ConversationTrackingDoc, type HelmxPluginContext, type Infer } from '@helmx/protocol'
+import { asDeletedConversationId, ignoreConversationNotFound, resolveTargetConversationId } from '../shared-helpers.js'
 import { cid, trackingSchema, type FollowUps, type Tracking } from './contracts.js'
 import { topLevel } from './member.js'
+
+export const TRACKING_DOC = 'tracking-index'
 
 const record = s.object({ conversationId: cid, tracking: s.nullable(trackingSchema) })
 const lookup = s.object({ conversationId: s.optional(cid) })
@@ -13,11 +15,40 @@ const query = { visibility: 'public', exposeToPrompt: false, readOnly: true, ide
 export function registerTracking(ctx: HelmxPluginContext, changed: () => void): FollowUps {
   const doc = ctx.sessionDoc<Tracking | null>('tracking', null, { public: true, durable: true })
   const get = (id: number) => ignoreConversationNotFound(() => doc.get(id)) ?? undefined
+  const projection = ctx.doc<ConversationTrackingDoc>(TRACKING_DOC, { byConversation: {} }, { public: true, durable: false })
+  let byConversation: ConversationTrackingDoc['byConversation'] = {}
+  let unsubscribe: () => void
+  function publish(id: number, tracking: Tracking | null) {
+    if ((byConversation[id] ?? null) === tracking) return
+    if (tracking === null) delete byConversation[id]
+    else byConversation[id] = tracking
+    projection.set({ byConversation })
+  }
+  ctx.service({
+    id: TRACKING_DOC,
+    start() {
+      unsubscribe = ctx.host.onEvent('conversation.deleted', payload => {
+        const id = asDeletedConversationId(payload)
+        if (id !== undefined) publish(id, null)
+      })
+    },
+    reconcile() {
+      // Session docs also cascade while the plugin is disabled. Rebuild once per activation.
+      byConversation = {}
+      for (const id of doc.listConversationIds()) {
+        const value = get(id)
+        if (value) byConversation[id] = value
+      }
+      projection.set({ byConversation })
+    },
+    stop() { unsubscribe() },
+  })
   async function set(id: number, tracking: Tracking | null) {
     topLevel(ctx, id)
     if (doc.get(id) === tracking) return
     if (tracking === null) doc.delete(id)
     else doc.set(id, tracking)
+    publish(id, tracking)
     changed()
     await doc.flush()
   }

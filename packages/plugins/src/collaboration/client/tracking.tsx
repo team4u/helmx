@@ -6,7 +6,7 @@ import type { Tracking } from '../contracts.ts'
 import { DispatchDialog } from './history.tsx'
 import { useText } from './model.ts'
 
-export function TrackingHeader({ conversation, menuOpen, registerMenuItems }: ConversationHeaderSlotProps) {
+export function TrackingHeader({ conversation, menuOpen, registerMenuItems, retainMenu, onNavigate }: ConversationHeaderSlotProps) {
   const t = useText()
   const conversationId = conversation.id
   const [history, setHistory] = useState(false)
@@ -17,6 +17,8 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems }: Co
     : data === 'open' ? t('Mark resolved', '标记已解决') : data === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '加入跟进')
   const clear = t('Stop following', '取消跟进')
   const requests = t('Request history', '委托记录')
+  const active = menuOpen || pending || history
+  useLayoutEffect(() => active ? retainMenu?.() : undefined, [active, retainMenu])
   useLayoutEffect(() => {
     if (!menuOpen) return
     const track = (tracking: Tracking | null) => void run('track', { conversationId, tracking })
@@ -28,8 +30,9 @@ export function TrackingHeader({ conversation, menuOpen, registerMenuItems }: Co
     items.push({ id: 'dispatches', label: requests, icon: 'history', onSelect: () => setHistory(true) })
     return registerMenuItems(items)
   }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, requests])
-  return history ? <DispatchDialog conversationId={conversationId} close={() => setHistory(false)} /> : null
+  return history ? <DispatchDialog conversationId={conversationId} onNavigate={onNavigate} close={() => setHistory(false)} /> : null
 }
+TrackingHeader.supportsMenuOnly = true
 
 export function TrackingBadge({ rootConversation }: OverviewCardMetaSlotProps) {
   const t = useText()

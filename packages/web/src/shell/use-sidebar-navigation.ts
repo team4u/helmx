@@ -1,0 +1,50 @@
+import { useMemo, useRef, useState, type RefObject } from 'react'
+import { useIsomorphicLayoutEffect, usePersistedState, useReadingPosition } from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { usePrimaryPaneTarget } from '../lib/command-focus.js'
+import { useHelmxSelector } from '../lib/store-context.js'
+import { formatTargetValue } from '../lib/target-path-model.js'
+import type { ResolvedTarget } from '../lib/types.js'
+import { sidebarDestination, sidebarScope } from '../overview/sidebar-conversation-groups.js'
+import { useConversationGrouping } from '../overview/use-conversation-grouping.js'
+import { resolveNotificationRootId } from './quiet-notify-model.js'
+
+export function useSidebarNavigation(primary: ResolvedTarget) {
+  const { t } = useWebLocale()
+  const { all: directories, directoryIssue } = useConversationGrouping('status')
+  const target = usePrimaryPaneTarget(primary)
+  const rootId = useHelmxSelector(state => target.kind === 'conversation' ? resolveNotificationRootId(state.summaryById, target.conversationId) : undefined)
+  const destination = sidebarDestination(directories, target, rootId)
+  const [lastGroup, setLastGroup] = usePersistedState('sidebar-last-group', 'catalog', { tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
+  const [selected, setSelected] = useState('independent')
+  // Browsing is local until a primary navigation or a membership change. Right-pane focus never selects a directory.
+  const anchor = formatTargetValue(target)
+  const previous = useRef<{ anchor: string; destination?: string }>(undefined)
+  const changed = !directoryIssue && (!previous.current || previous.current.anchor !== anchor || previous.current.destination !== destination)
+  const followPrimary = changed && previous.current !== undefined && target.kind === 'conversation'
+  const current = changed && destination ? destination : selected
+  const scope = useMemo(() => sidebarScope(directories, current), [directories, current])
+  const grouped = directories.length > 0 && current !== 'independent'
+  const select = (next: string) => {
+    setSelected(next)
+    if (next !== 'independent') setLastGroup(next)
+  }
+  useIsomorphicLayoutEffect(() => {
+    if (!changed) return
+    previous.current = { anchor, destination }
+    if (destination && directories.length) select(destination)
+  }, [changed, anchor, destination, directories])
+  const name = directories.length === 1 ? directories[0]!.label : t('shell.sidebar.groups')
+  return { directories, directoryIssue, scope, grouped, name, select, lastGroup, destination, followPrimary }
+}
+
+export type SidebarNavigation = ReturnType<typeof useSidebarNavigation>
+
+export function useSidebarPosition(scopeKey: string, scroller: RefObject<HTMLDivElement | null>, ready = true) {
+  useReadingPosition({
+    scopeKey: `sidebar:${scopeKey}`, scroller, active: true, ready,
+    parse: raw => typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : undefined,
+    capture: el => el.scrollTop || null,
+    restore: (el, top) => { el.scrollTop = top },
+  })
+}

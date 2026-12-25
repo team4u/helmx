@@ -49,6 +49,7 @@ export function contextualTopicTarget(store: HelmxExternalStore, options: TopicO
     return id ? scopedAgentTarget(id, { ...scope, group }) : { kind: 'profiles' as const }
   }
   if (options.scope) return fromScope(options.scope)
+  if (source.kind === 'overview' && source.params?.scope === 'independent') return standalone()
   if (source.kind === 'conversation') {
     const c = store.getConversationSummary(source.conversationId) ?? store.getConversationDetail(source.conversationId)
     if (!c) return

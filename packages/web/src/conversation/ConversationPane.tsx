@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PluginSlot } from '@helmx/plugin-client'
-import { CONVERSATION_HEADER_SLOT, type ConversationHeaderSlotProps, type ConversationMenuItem } from '@helmx/protocol/browser'
+import { CONVERSATION_HEADER_SLOT, type ConversationHeaderSlotProps } from '@helmx/protocol/browser'
+import { useConversationMenuItems } from '../ui/use-conversation-menu-items.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
@@ -70,11 +71,7 @@ export function ConversationPane({ conversationId, isSplit, onOpenPaneWorkbench,
   const [renaming, setRenaming] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
-  const [menuGroups, setMenuGroups] = useState<readonly (readonly ConversationMenuItem[])[]>([])
-  const registerMenuItems = useCallback<ConversationHeaderSlotProps['registerMenuItems']>((items) => {
-    setMenuGroups(groups => [...groups, items])
-    return () => setMenuGroups(groups => groups.filter(group => group !== items))
-  }, [])
+  const { menuGroups, registerMenuItems } = useConversationMenuItems()
   const titlePrefix = useMemo(() => conversation && staged && !renaming ? (
     <PluginSlot key={conversation.id} ownerPluginId="builtin:conversation" name={CONVERSATION_HEADER_SLOT}
       className="conversation-header-slot" conversationId={conversation.id}

@@ -53,8 +53,7 @@ import {
 import { bindPaneShortcutScope } from '../src/lib/pane-shortcuts.js'
 import { useGlobalShortcuts } from '../src/lib/use-global-shortcuts.js'
 import { dispatchWindowKey, modInit } from './helpers/shortcuts-harness.js'
-import { NewTopicButton } from '../src/shell/NewTopicButton.js'
-import { buildNewTopicCandidates, resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
+import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
 import { isApplePlatform } from '../src/shell/shortcuts-model.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import {
@@ -818,8 +817,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const store = topicStore()
     store.actions.createSplitGroup([convT(2), workbench])
     const group = Object.values(store.getState().splitGroups)[0]!
-    const candidates = buildNewTopicCandidates({ profiles: topicProfiles, conversations: topicConversations, plugins: store.getPlugins(), locale: 'en' })
-    await withStoreRoot(store, <NewTopicButton variant="sidebar" candidates={candidates} profiles={topicProfiles} />, async ({ host }) => {
+    await withStoreRoot(store, <Sidebar />, async ({ host }) => {
       const underAlpha = () => host.querySelector('[aria-label="Start a new topic under Alpha"]')
       assert.ok(!underAlpha())
       await actDo(() => store.actions.updateSplitGroup({ ...group, focusedId: group.panes[1]!.id }))

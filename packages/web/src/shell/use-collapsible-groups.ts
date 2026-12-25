@@ -23,6 +23,7 @@ export function parsePositiveIntArray(raw: unknown): number[] | undefined {
 
 export interface UseCollapsibleGroupsOptions {
   persistKey?: string
+  scopeKey?: string
   tier?: UiStateTier
 }
 
@@ -40,7 +41,7 @@ export function useCollapsibleGroups(query: string, options?: UseCollapsibleGrou
   const [persistedKeys, setPersistedKeys] = usePersistedState<string[]>(
     shouldPersist ? persistKey! : '__unpersisted_collapsible_groups__',
     EMPTY_ARR,
-    { tier: options?.tier ?? 'local', enabled: shouldPersist, parse: parseStringArray },
+    { scopeKey: options?.scopeKey, tier: options?.tier ?? 'local', enabled: shouldPersist, parse: parseStringArray },
   )
   const keyList = shouldPersist ? persistedKeys : localKeys
   const setKeyList = shouldPersist ? setPersistedKeys : setLocalKeys

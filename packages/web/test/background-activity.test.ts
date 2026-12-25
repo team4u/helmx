@@ -388,7 +388,7 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
     locale: 'zh-CN',
     conversations: [conv({ id: 1, title: '活跃会话' }), conv({ id: 77, title: '已归档历史', tags: [ARCHIVED_TAG] })],
   }))
-  assert.ok(!zhHtml.includes('sidebar-overview-open-btn') && zhHtml.includes('已归档会话 (1)') && zhHtml.includes('aria-label="管理会话列表"') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史') && !zhHtml.includes('By status') && !zhHtml.includes('sidebar-group-by-btn'))
+  assert.ok(!zhHtml.includes('sidebar-overview-open-btn') && zhHtml.includes('aria-label="管理会话列表"') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史') && !zhHtml.includes('By status') && !zhHtml.includes('sidebar-group-by-btn'))
 
   const localeStore = sidebarStore({ locale: 'en', conversations: [conv({ id: 1, title: 'Project' })] })
   try {

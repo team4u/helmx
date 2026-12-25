@@ -8,24 +8,27 @@
 .sidebar-working-set-scroll { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .sidebar-working-set-scroll > * { flex-shrink: 0; }
 .sidebar-overview-sections { gap: 10px; }
-.sidebar-directory { min-width: 0; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line-2); }
-.sidebar-directory-row .btn, .sidebar-directory-heading, .sidebar-directory > .helmx-working-set-controls .btn { color: var(--fg-muted); }
-.sidebar-directory-heading { display: flex; align-items: center; min-width: 0; padding-left: 8px; font-size: 12px; font-weight: 600; }
+.sidebar-overview-group { min-height: 0; }
+.sidebar-scope-tabs { min-width: 0; flex: 1; }
+.sidebar-scope-tabs [role="tablist"] { display: flex; width: 100%; min-width: 0; }
+.sidebar-scope-tabs [role="tab"] { min-width: 0; flex: auto; }
+.sidebar-scope-attention, .sidebar-tracking { display: inline-flex; align-items: center; gap: 3px; color: var(--fg-muted); }
+.sidebar-directory { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sidebar-directory + .sidebar-directory { border-top: 1px solid var(--line-2); padding-top: 6px; }
+.sidebar-directory-row .btn, .btn.sidebar-directory-back { color: var(--fg-muted); }
+.sidebar-group-context { min-width: 0; }
+.sidebar-directory-heading .sidebar-directory-name { font-weight: 600; color: var(--fg); }
 .sidebar-directory-row { display: flex; align-items: center; min-height: 32px; border-radius: var(--radius-sm); color: var(--fg-secondary); }
-.sidebar-directory-name { min-width: 0; flex: 1; display: flex; gap: 6px; align-items: center; align-self: stretch; padding: 0 4px 0 0; background: transparent; border: none; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; color: inherit; cursor: pointer; }
+.sidebar-directory-name { min-width: 0; flex: 1; display: flex; gap: 6px; align-items: center; align-self: stretch; padding: 0 4px 0 8px; background: transparent; border: none; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; color: inherit; cursor: pointer; }
 .sidebar-directory-pending { margin-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .sidebar-directory-name > svg { flex-shrink: 0; }
 .sidebar-directory-row:has(.sidebar-directory-name:focus-visible), .sidebar-directory-row[data-context-menu-open="true"] { box-shadow: inset 0 0 0 1px var(--border-focus); }
 .sidebar-directory-name:focus-visible { outline: none; box-shadow: none; }
 .sidebar-directory-row:focus-within, .sidebar-directory-row[data-context-menu-open="true"], .sidebar-directory-row:has(.sidebar-directory-menu[aria-expanded="true"]) { background: var(--nav-list-hover-bg); color: var(--fg); }
-.sidebar-directory-members { display: flex; flex-direction: column; gap: 2px; margin-left: 14px; border-left: 1px solid var(--line-2); padding-left: 5px; }
-.sidebar-directory-empty { padding: 4px 8px; min-height: 28px; align-items: flex-start; }
-.sidebar-directory[data-searching] .sidebar-directory-name { padding-left: 8px; }
 .sidebar-directory-row:has(.sidebar-directory-name[aria-current="page"]) { background: var(--nav-list-active-bg); color: var(--fg); }
-.sidebar-directory-members .sidebar-directory-more { justify-content: flex-start; min-width: 0; }
 @media (hover: hover) and (min-width: 861px) and (pointer: fine) {
   .sidebar-directory-row:hover { background: var(--nav-list-hover-bg); color: var(--fg); }
-  .sidebar-directory-row:not(:hover, :focus-within, [data-context-menu-open="true"], :has(.sidebar-directory-menu[aria-expanded="true"])) :is(.sidebar-directory-new-topic, .sidebar-directory-menu) { opacity: 0; }
+  .sidebar-directory-row:not(.sidebar-directory-heading, :hover, :focus-within, [data-context-menu-open="true"], :has(.sidebar-directory-menu[aria-expanded="true"])) :is(.sidebar-directory-new-topic, .sidebar-directory-menu) { opacity: 0; }
 }
 @media (hover: none), (max-width: 860px) {
   .sidebar-directory-row .btn { width: var(--control-h-md); height: var(--control-h-md); }
@@ -125,7 +128,6 @@
 .sidebar-context-title > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-back-to-views-btn { flex-shrink: 0; margin-left: -4px; }
 @media (min-height: 480px) {
-  .sidebar-overview-group { min-height: 0; }
   .sidebar-overview-group > :not(.sidebar-working-set-scroll) { flex-shrink: 0; }
 }
 .sidebar-overview-section-plus { flex-shrink: 0; color: var(--fg-subtle); transition: color 120ms ease; }

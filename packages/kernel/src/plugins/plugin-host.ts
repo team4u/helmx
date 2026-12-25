@@ -66,6 +66,7 @@ import { PluginHostGate } from './plugin-host-gate.js';
 import {
   assertActive,
   assertContextUsable,
+  isCurrentContext,
   assertDefinition,
   assertNoLiveTasks,
   assertProviderAvailable,
@@ -722,6 +723,7 @@ export class PluginHost {
       docRegistry: this.docRegistry, kvRegistry: this.kvRegistry, channelRegistry: this.channelRegistry,
       configStore: this.configStore, getActivePluginIds: () => new Set(getActiveEnabledPluginIds(this.plugins)),
       hostDeps: {
+        acceptsEvents: () => !this.disposed && isCurrentContext(state, epoch, this.plugins.get(state.definition.id)),
         backend: this.options.host, tracker: this.tracker, options: this.options, plugins: this.plugins,
         list: () => this.list(), listUi: () => this.listUi(), listActions: () => this.listActions(),
         invokeAction: (t, a, i, c) => this.invokeAction(t, a, i, c, { surface: 'plugin', callerPluginId: state.definition.id }),

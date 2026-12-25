@@ -108,9 +108,13 @@ export function assertActive(state: PluginState): void {
   }
 }
 
+export function isCurrentContext(state: PluginState, epoch: number, current: PluginState | undefined): boolean {
+  return current === state && epoch === state.epoch && state.phase !== 'deactivating' && !state.servicesStopped && (state.phase === 'defining' || state.enabled);
+}
+
 export function assertContextUsable(state: PluginState, epoch: number, what: string, current: PluginState | undefined, isDisposed: boolean): void {
   if (isDisposed) throw new HelmxError('plugin_host_disposed', 'PluginHost has already been disposed', 409);
-  if (current !== state || epoch !== state.epoch || state.phase === 'deactivating' || state.servicesStopped === true || !(state.phase === 'defining' || state.enabled)) {
+  if (!isCurrentContext(state, epoch, current)) {
     throw new HelmxError('plugin_context_expired', `Plugin ${state.definition.id} ${what} has expired (plugin disabled or cycled)`, 409);
   }
 }

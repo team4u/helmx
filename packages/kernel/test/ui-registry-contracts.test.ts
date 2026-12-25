@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { KNOWN_PLUGIN_UI_SURFACES, PLUGIN_UI_METHOD_NAMES, UI_SURFACES, type PluginActionSpec, type PluginDefinition, type UiSurfaceName } from '@helmx/protocol'
+import { KNOWN_PLUGIN_UI_SURFACES, OVERVIEW_CARD_META_SLOT, PLUGIN_UI_METHOD_NAMES, UI_SURFACES, type PluginActionSpec, type PluginDefinition, type UiSurfaceName } from '@helmx/protocol'
 import { UiRegistry } from '../src/plugins/ui-registry.js'
 import { MemorySessionDocStore, makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
@@ -41,6 +41,19 @@ test('composer.completer & plugin.slot: valid sources/targets pass; disallowed c
     () => new UiRegistry().registerUi('p1', 'plugin.slot', { id: 'no-builder', target: 'owner/panel', client: { module: 'slot.tsx', export: 'SlotPanel' } }, '/tmp/client-root'),
     'unsupported_client_build',
   )
+})
+
+test('trackingDoc is a safe doc name scoped to the overview card metadata slot', () => {
+  const ui = new UiRegistry(createPluginBuildProvider())
+  const spec = { id: 'badge', target: OVERVIEW_CARD_META_SLOT, client: { module: 'index.tsx', export: 'Badge' } }
+  const register = (trackingDoc: unknown, target: string = spec.target) =>
+    ui.registerUi('p1', 'plugin.slot', { ...spec, target, trackingDoc }, process.cwd())
+  for (const doc of [null, 1, '', 'bad/name', 'constructor', '__proto__']) {
+    throwsCode(() => register(doc), 'invalid_ui_spec')
+  }
+  throwsCode(() => register('index', 'owner/panel'), 'invalid_ui_spec')
+  register('tracking-index')
+  assert.deepEqual(ui.listUi()[0]!.spec, { ...spec, trackingDoc: 'tracking-index' })
 })
 
 test('display copy fields: one registerUi guard covers label/title/description on every surface (maps preserved, blanks rejected)', () => {

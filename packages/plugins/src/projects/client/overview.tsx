@@ -5,16 +5,14 @@ import {
 } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-  EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, SearchBox, SegmentedControl, Stack,
-  isImeComposingEvent, usePersistedState,
+  EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, SearchBox, Stack, isImeComposingEvent,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
-import { ProjectConversations, ProjectHistory } from './activity.tsx'
+import { ProjectHistory } from './activity.tsx'
 import { projectTarget, projectsTarget, useProjectStandby, useText } from './project-model.ts'
 import { ProjectQuickResources } from './resources.tsx'
 
-type OverviewProps = { conversation: ConversationSummary; mobile?: boolean; onNavigate?: () => void }
-type OverviewTab = 'overview' | 'resources'
+type OverviewProps = { conversation: ConversationSummary; onNavigate?: () => void }
 
 function Unassigned({ conversationId, directory, refresh, open }: {
   conversationId: number; directory?: ProjectDirectory; refresh: () => void; open: (target: string) => void
@@ -39,54 +37,46 @@ function Unassigned({ conversationId, directory, refresh, open }: {
   </Stack>
 }
 
-function OverviewBody({ conversation, project, directory, revision, refresh, mobile, open, onNavigate }: OverviewProps & {
-  project: Project; directory?: ProjectDirectory; revision: string; refresh: () => void; open: (target: string) => void
+function OverviewBody({ conversation, project, revision, open, onNavigate }: OverviewProps & {
+  project: Project; revision: string; open: (target: string) => void
 }) {
   const t = useText()
   const link = useConversationLink()
   const standby = useProjectStandby(project)
-  const [selected, select] = useState<number>()
-  const [tab, setTab] = usePersistedState<OverviewTab>('overview-tab', 'overview', {
-    tier: 'session', scopeKey: `conv:${conversation.id}`, parse: value => value === 'resources' ? value : 'overview',
-  })
   const [query, setQuery] = useState<string>()
   const searchButton = useRef<HTMLButtonElement>(null)
   const focusRequested = useRef(false)
   const focusSearch = useCallback((input: HTMLInputElement | null) => {
     if (input && focusRequested.current) { input.focus(); focusRequested.current = false }
   }, [])
-  const searching = tab === 'overview' && query !== undefined
+  const searching = query !== undefined
   const search = t('Search project history', '搜索项目历史')
   const q = query?.trim()
   const archived = project.archivedAt !== undefined
-  const manage = `${projectTarget(project.id)}&tab=overview`
+  const target = projectTarget(project.id)
+  const manage = `${target}&tab=overview`
   const openConversation = (target: string) => { onNavigate?.(); link(target) }
-  const details = (id?: number) => {
-    // A sheet unmounts its children on close. Let the destination screen own the dialog and focus.
-    if (mobile && id !== undefined) open(`${manage}&dialog=conversation-${id}`)
-    else select(id)
-  }
   const closeSearch = () => { setQuery(undefined); searchButton.current?.focus() }
   return <>
     <PaneToolbar label={t('Project overview', '项目总览')} density="compact"
-      start={<SegmentedControl<OverviewTab> size="sm" aria-label={t('Project content', '项目内容')} value={tab}
-        items={[{ value: 'overview', label: t('Conversations', '会话') }, { value: 'resources', label: t('Resources', '资料') }]}
-        onValueChange={next => { setQuery(undefined); setTab(next) }} />}
+      start={<Button size="sm" variant="ghost" icon="home" onClick={() => open(`${target}&tab=home`)}>
+        {t('Project home', '项目首页')}
+      </Button>}
       actions={<>
-        {tab === 'overview' && <IconButton ref={searchButton} size="sm" icon={searching ? 'x' : 'search'} aria-expanded={searching}
+        <IconButton ref={searchButton} size="sm" icon={searching ? 'x' : 'search'} aria-expanded={searching}
           label={searching ? t('Close search', '关闭搜索') : search} onClick={() => {
             if (searching) closeSearch()
             else { focusRequested.current = true; setQuery('') }
-          }} />}
+          }} />
         {archived ? <Badge>{t('Archived', '已归档')}</Badge> : <IconButton size="sm" icon="plus" label={t('New topic', '新话题')}
-          disabled={!!standby.issue} onClick={() => { onNavigate?.(); standby.open() }} />}
+          disabled={!!standby.issue} onClick={() => { if (standby.open()) onNavigate?.() }} />}
         <DropdownMenu>
           <DropdownMenuTrigger asChild><IconButton size="sm" icon="more-horizontal" label={t('Project actions', '项目操作')} /></DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
+            <DropdownMenuItem icon="info" onSelect={() => open(`${manage}&dialog=conversation-${conversation.id}`)}>{t('Conversation details', '会话详情')}</DropdownMenuItem>
             <DropdownMenuItem icon="settings" onSelect={() => open(`${manage}&dialog=settings`)}>{t('Project settings', '项目设置')}</DropdownMenuItem>
             {!archived && <DropdownMenuItem icon="link" onSelect={() => open(`${manage}&dialog=attach`)}>{t('Link conversation', '关联已有会话')}</DropdownMenuItem>}
             <DropdownMenuItem icon="message-square" onSelect={() => open(manage)}>{t('Manage conversations', '管理会话')}</DropdownMenuItem>
-            <DropdownMenuItem icon="folder" onSelect={() => open(`${projectTarget(project.id)}&tab=resources`)}>{t('Manage resources', '管理资料')}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </>} />
@@ -98,10 +88,8 @@ function OverviewBody({ conversation, project, directory, revision, refresh, mob
         event.stopPropagation()
         closeSearch()
       }} />}
-    {tab === 'resources' ? <ProjectQuickResources project={project} onNavigate={onNavigate} />
-      : q ? <ProjectHistory key={q} projectId={project.id} q={q} revision={revision} openConversation={openConversation} />
-      : <ProjectConversations project={project} directory={directory} refresh={refresh} revision={revision}
-        currentId={conversation.id} selectedId={selected} select={details} openConversation={openConversation} />}
+    {q ? <ProjectHistory key={q} projectId={project.id} q={q} revision={revision} openConversation={openConversation} />
+      : <ProjectQuickResources project={project} onNavigate={onNavigate} />}
   </>
 }
 
@@ -128,7 +116,7 @@ export function ProjectOverview(props: OverviewProps) {
       <Button variant="inline" size="xs" onClick={current.retry}>{t('Retry', '重试')}</Button>
     </Callout>}
     {current.ready && candidate === null && <Unassigned conversationId={conversation.id} directory={directory.data} refresh={current.retry} open={open} />}
-    {project && current.ready && <OverviewBody key={project.id} {...props} project={project} directory={directory.data} refresh={current.retry} revision={revision} open={open} />}
+    {project && current.ready && <OverviewBody key={project.id} {...props} project={project} revision={revision} open={open} />}
   </Stack>
 }
 

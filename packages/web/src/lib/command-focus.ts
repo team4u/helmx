@@ -22,6 +22,11 @@ function commandTarget(frame: RightStageFrame, primary: ResolvedTarget): Resolve
     : primary
 }
 
+export function usePrimaryPaneTarget(primary: ResolvedTarget): ResolvedTarget {
+  const pane = useHelmxSelector(focusedGroupPane)
+  return useMemo(() => primary.kind === 'group' && pane ? commandTarget(pane.target, primary) : primary, [pane, primary])
+}
+
 function commandFocus(
   nav: LocationTargetsSlice, stage: RightStageState, groupPane: SplitPane | undefined,
   scope: PaneShortcutScope | undefined, inline: boolean,

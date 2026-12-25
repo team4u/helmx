@@ -38,7 +38,14 @@ export function createProjectsPlugin(): PluginDefinition {
       ctx.ui.sidebarItem({
         id: 'projects', label, icon: 'folder', order: 15,
         target: `screen:${PROJECTS_PLUGIN_ID}/${PROJECTS_SCREEN_ID}`,
-        conversationGroups: { doc: PROJECT_DIRECTORY_DOC, label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId' },
+        conversationGroups: {
+          doc: PROJECT_DIRECTORY_DOC, label: { en: 'Project', 'zh-CN': '项目' }, groupParam: 'projectId', homeParams: { tab: 'home' },
+          links: [
+            { label: { en: 'Link conversation', 'zh-CN': '关联已有会话' }, icon: 'link', params: { tab: 'home', dialog: 'attach' } },
+            { label: { en: 'Project resources', 'zh-CN': '项目资料' }, icon: 'folder', params: { tab: 'resources' } },
+            { label: { en: 'Project settings', 'zh-CN': '项目设置' }, icon: 'settings', params: { tab: 'home', dialog: 'settings' } },
+          ],
+        },
       })
       ctx.ui.screen({
         id: PROJECTS_SCREEN_ID, label, description, icon: 'folder', keywords: ['project', 'workspace', '项目', '资料', '跟进'],
