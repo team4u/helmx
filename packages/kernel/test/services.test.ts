@@ -206,7 +206,7 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
     "the current turn's available skill descriptions", '--conversation', '--watch',
     'helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]',
     '--node <id> [--cwd <dir>]', 'managed skills > project skills > execution-node skills > Hub global skills',
-    'helmx search <query> [--profile <id>] [--owned-by human|helmx] [--top-level] [--limit <n>] [--max-per-conversation <1..20>]',
+    "helmx search <query> [--conversation <id> | --conversation-ids '[3,7]'] [--profile <id>] [--owned-by human|helmx] [--top-level] [--tag <tag>] [--updated-after <ms>] [--updated-before <ms>] [--limit <n>] [--offset <n>] [--max-per-conversation <1..20>]",
     'helmx models refresh [--provider <id>] [--providers <list>] [--force]',
     '--parent-conversation-id <id>', '--instructions <text>', '--restrict-to-cwd',
     'run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })',

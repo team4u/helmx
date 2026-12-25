@@ -25,7 +25,7 @@ const SEARCH_OPS = CONVERSATION_CORE_OPERATIONS.filter(
 ) as ReadonlyArray<Extract<(typeof CONVERSATION_CORE_OPERATIONS)[number], { key: 'conversations.search' }>>
 
 const SEARCH_FLAG_ORDER = [
-  'conversation', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation',
+  'conversation', 'conversation-ids', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation',
 ] as const
 const OMNIBOX_CONTEXT_FLAGS = ['surface', 'plugin', 'screen', 'profile', 'entity', 'surface-params', 'limit', 'locale', 'conversation'] as const
 const OMNIBOX_CURRENT_FLAG: FlagSpec = { name: 'current', type: 'boolean', help: 'use HELMX_CONVERSATION_ID as conversation context (mutually exclusive with --conversation)' }
@@ -83,7 +83,7 @@ export function searchCommands(): CommandSpec[] {
     ...commandsFromOperations(SEARCH_OPS, {
       description: {
         'conversations.search':
-          'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
+          'Full-text search across conversations (GET /api/search?q=; supports --conversation, --conversation-ids, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
       },
       flagOrder: { 'conversations.search': SEARCH_FLAG_ORDER },
       parsePositionals: { 'conversations.search': collectQueryPositional },

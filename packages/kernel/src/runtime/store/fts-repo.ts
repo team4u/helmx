@@ -1,6 +1,6 @@
 import { HelmxError, type ConversationOwnership, type ConversationSearchResponse, type SearchHit } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
-import { buildFtsSearchSql, buildSearchSnippet, parseSearchTerms, validateSearchOptions, type SearchOptions } from '../fts-search.js'
+import { buildFtsSearchSql, buildSearchSnippet, parseSearchTerms, type SearchOptions } from '../fts-search.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
 type FtsOverlayOp =
@@ -72,11 +72,10 @@ export class FtsRepo {
   }
 
   async search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
-    const validated = validateSearchOptions(options)
-    await this.queue.flushPublic()
     const parsed = parseSearchTerms(query)
-    const sqlQuery = buildFtsSearchSql(parsed, validated)
+    const sqlQuery = buildFtsSearchSql(parsed, options)
     if (!sqlQuery) return { hits: [], hasMore: false }
+    await this.queue.flushPublic()
     const rows = await this.queue.db.all<{ conversation_id: number; entry_id: unknown; title: string; body: string; body_hits: number }>(sqlQuery.sql, ...sqlQuery.params)
     const hits: SearchHit[] = []
     for (const r of rows) {

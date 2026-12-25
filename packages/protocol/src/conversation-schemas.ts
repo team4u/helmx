@@ -3,6 +3,7 @@ import { Type, type Static } from 'typebox'
 import type { ConversationAttachmentRef } from './artifact.js'
 import { MAX_CONTEXT_REFERENCES_PER_INPUT, type ContextReference } from './context-reference.js'
 import { CONVERSATION_STATUSES, type ConversationDetail, type ConversationEntry, type ConversationInput, type ConversationListPage, type ConversationQueuedInput, type ConversationSummary } from './conversation.js'
+import type { ConversationSearchResponse } from './http.js'
 import { TB, type AssertExact } from './typebox-primitives.js'
 
 const BoundedNonWhitespace = Type.String({ pattern: /\S/.source, maxLength: 256 })
@@ -102,6 +103,19 @@ const queuedInput = TB.strictObj({
 })
 
 export const CONVERSATION_READ_OUTPUT_SCHEMAS = Object.freeze({
+  search: TB.strictObj({
+    hits: TB.arr(TB.strictObj({
+      conversationId: TB.safePosInt,
+      entryId: TB.optPosInt,
+      snippet: TB.str,
+      title: TB.optStr,
+      profileId: TB.optStr,
+      ownedBy: TB.opt(TB.en(['human', 'helmx'] as const)),
+      updatedAt: TB.optNonNegInt,
+      highlights: TB.opt(TB.arr(TB.strictObj({ start: TB.safeNonNegInt, end: TB.safeNonNegInt }))),
+    })),
+    hasMore: TB.bool,
+  }),
   list: listPage,
   get: TB.union([summary, detail]),
   entry,
@@ -111,6 +125,7 @@ export const CONVERSATION_READ_OUTPUT_SCHEMAS = Object.freeze({
 type _DtoLocks = [
   AssertExact<Static<typeof entry>, ConversationEntry>,
   AssertExact<Static<typeof detail>, ConversationDetail>,
+  AssertExact<Static<typeof CONVERSATION_READ_OUTPUT_SCHEMAS.search>, ConversationSearchResponse>,
   AssertExact<Static<typeof listPage>, ConversationListPage>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.attachmentRef>, ConversationAttachmentRef>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.contextReference>, ContextReference>,
@@ -118,5 +133,5 @@ type _DtoLocks = [
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.summary>, ConversationSummary>,
   AssertExact<Static<typeof queuedInput>, ConversationQueuedInput>,
 ]
-const _assertDtoLocks: _DtoLocks = [true, true, true, true, true, true, true, true]
+const _assertDtoLocks: _DtoLocks = [true, true, true, true, true, true, true, true, true]
 void _assertDtoLocks
