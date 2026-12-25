@@ -5,10 +5,13 @@ import type { ProjectStore } from './ports.js'
 
 export const DISCUSSION_TOOL = 'projects_suggest_discussion'
 export const DISCUSSION_ACTION = 'suggest_discussion'
-const fields = {
-  conversationId: cid,
-  projectId: projectIdSchema, title: projectNameSchema, draft: s.string({ pattern: /\S/, maxLength: 2000 }),
+const item = s.object({
+  title: projectNameSchema, draft: s.string({ pattern: /\S/, maxLength: 2000 }),
   targetConversationId: s.optional(cid),
+})
+const fields = {
+  projectId: projectIdSchema, conversationId: cid,
+  suggestions: s.array(item, { minItems: 1, maxItems: 5 }),
 }
 const suggestion = s.object(fields)
 const output = s.object({
@@ -39,27 +42,27 @@ export function registerDiscussion(ctx: HelmxPluginContext, store: ProjectStore)
   })
   ctx.action<DiscussionSuggestion, DiscussionDestination>({
     id: DISCUSSION_ACTION, scope: { topLevelOnly: true }, readOnly: true, idempotent: true, exposeToPrompt: false,
-    description: 'Offer an optional project discussion in the timeline. Include the source conversationId, a short title and an editable draft with the question, relevant decisions and open issues. For a verified existing thread, also pass targetConversationId. Creates no conversation, assignment or message.',
+    description: 'Offer 1–5 optional project discussions together. Pass the current conversationId and a suggestions array, even for one topic. Give each a short title and editable draft covering the question, relevant decisions and open issues. Include targetConversationId only for a verified match. The user chooses each discussion. Creates no conversation, assignment or message.',
     inputSchema: suggestion, outputSchema: output, presentationMetaSchema: suggestion,
     exposeAsTool: {
       name: DISCUSSION_TOOL, replay: 'safe',
-      formatOutput: (_, result) => `Discussion suggested: ${result.title}. The user decides whether to open it. Nothing was sent or started.`,
+      formatOutput: (_, result) => `Suggested discussions: ${result.suggestions.map(item => item.title).join(' · ')}. The user chooses which to open. Nothing was sent or started.`,
     },
-    projectPresentationMeta: (_, { projectId, conversationId, title, draft, targetConversationId }) => ({
-      projectId, conversationId, title, draft, ...(targetConversationId && { targetConversationId }),
-    }),
-    handler({ projectId, conversationId, targetConversationId, title, draft }, context) {
+    projectPresentationMeta: (_, { projectId, conversationId, suggestions }) => ({ projectId, conversationId, suggestions }),
+    handler({ projectId, conversationId, suggestions }, context) {
       const id = caller(conversationId, context)
       const project = store.require(projectId)
       const source = member(ctx, store, projectId, id)
       if (project.archivedAt !== undefined) throw new HelmxError('project_archived', 'Restore the project before suggesting a discussion.', 409)
-      if (!title.trim() || draft.trimStart().startsWith('/')) throw new HelmxError('validation_error', 'Supply a title and a plain-text question or brief. Slash commands are not discussion drafts.', 400)
-      if (id === targetConversationId) throw new HelmxError('validation_error', 'Choose a different conversation or continue here.', 400)
-      if (targetConversationId) member(ctx, store, projectId, targetConversationId)
+      const checked = suggestions.map(({ title, draft, targetConversationId }) => {
+        if (!title.trim() || draft.trimStart().startsWith('/')) throw new HelmxError('validation_error', 'Supply a title and a plain-text question or brief. Slash commands are not discussion drafts.', 400)
+        if (id === targetConversationId) throw new HelmxError('validation_error', 'Choose a different conversation or continue here.', 400)
+        if (targetConversationId !== undefined) member(ctx, store, projectId, targetConversationId)
+        return { title: title.trim(), draft: draft.trim(), ...(targetConversationId !== undefined && { targetConversationId }) }
+      })
       const workspace = project.resources.find(r => r.id === project.defaultWorkspaceId)
       return {
-        projectId, conversationId: id, title: title.trim(), draft: draft.trim(),
-        ...(targetConversationId && { targetConversationId }),
+        projectId, conversationId: id, suggestions: checked,
         profileId: project.defaultProfileId ?? source.profileId,
         ...(workspace?.kind === 'workspace' && { nodeId: workspace.nodeId, cwd: workspace.cwd }),
         reference: {

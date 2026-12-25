@@ -1,5 +1,4 @@
 import { DISPATCH_TOOLS_CAPABILITY_ID, s, type DispatchToolsCapability, type HelmxPluginContext, type Infer, type PluginActionContext } from '@helmx/protocol'
-import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import { projectConversationIdSchema as cid, projectIdSchema as id, projectNameSchema } from './contracts.js'
 
 const requestId = s.optional(s.string({ pattern: /\S/, maxLength: 256 }))
@@ -53,9 +52,9 @@ export function registerDispatchActions(ctx: HelmxPluginContext, handlers: {
 }) {
   ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['projects_dispatch'] })
   ctx.action<DispatchInput, DispatchIdentity>({
-    id: 'dispatch', exposeToPrompt: false, description: 'Delegate long-running project work to a peer. Set targetConversationId to continue an existing project conversation, or omit it to create a peer with optional title, profileId and workspaceId. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
+    id: 'dispatch', exposeToPrompt: false, description: 'Delegate long-running project work to a peer only on explicit request. Set targetConversationId to continue an existing project conversation, or omit it to create a peer with optional title, profileId and workspaceId. Reuse requestId on retries. Returns immediately after admission. Do not poll.',
     inputSchema: dispatchInput, outputSchema: dispatchOutput, exposeAsTool: { name: 'projects_dispatch' }, scope: { topLevelOnly: true },
-    promptGuidelines: [DIRECT_WORK_GUIDELINE], handler: handlers.dispatch,
+    handler: handlers.dispatch,
     presentationMetaSchema: s.object({ ...identity, renderer: s.literal('projects:dispatch') }), projectPresentationMeta: (_, out) => dispatchMeta(out),
   })
   ctx.action<ReportInput, ReportOutput>({
