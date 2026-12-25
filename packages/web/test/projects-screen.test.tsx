@@ -8,7 +8,7 @@ import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
@@ -89,13 +89,16 @@ const initialItems: ProjectActivityItem[] = [
 function setup(locale: 'en' | 'zh-CN' = 'en') {
   let directory: ProjectDirectory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }, { id: 'other', label: 'Other' }], byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' } }
   const state = { project, items: initialItems, assigned: true, failure: '', unavailable: [] as string[] }
+  let libraryVaults = vaults
+  let sources = { vaults: vaults.slice(1) }
+  let hostNodes = nodes
   const archive = { ...project, id: 'old', name: 'Old project', archivedAt: 4 }
   const standby: unknown[] = []
   const h = createBuiltinHostHarness({ pluginId, locale, conversations: [conversation, review, makeConversation(7, { title: 'Transferred' }), makeConversation(8, { title: 'Unassigned' })],
     plugins: [makePlugin({ id: 'builtin:notes' })], onAction: (_id, action, args) => {
       if (action === state.failure) throw new Error('project_conflict')
       if (_id === note.provider) {
-        if (action === 'vaults') return { vaults }
+        if (action === 'vaults') return { vaults: libraryVaults }
         if (action === 'index') return noteIndex[args.vault as keyof typeof noteIndex]
         if (action === 'search') return { hits: args.query === 'body only' ? [
           { vault: 'default', path: 'Research/Interviews/one & two.md', target: `${library}?path=Research%2FInterviews%2Fone%20%26%20two.md&anchor=L12` },
@@ -122,12 +125,30 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
   h.port.groupComposer = ({ draftScope }) => <div data-group-composer={`${draftScope.pluginId}/${draftScope.id}`} />
   h.ctx.openAgentStandby = (profileId, opts) => standby.push({ profileId, opts })
   h.port.listNodeDirs = async (nodeId, opts) => ({ nodeId, path: opts?.path ?? '/', parent: null, entries: [], truncated: false })
-  h.port.getNodes = () => nodes
+  h.port.getNodes = () => hostNodes
   h.port.getProfiles = () => profiles
-  h.port.subscribeNodes = h.port.subscribeProfiles = () => () => {}
-  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory : undefined
+  h.port.subscribeProfiles = () => () => {}
+  h.port.getPluginDocValue = key => key === 'builtin:projects/directory' ? directory : key === 'builtin:notes/sources' ? sources : undefined
   const listeners = new Set<() => void>()
-  h.port.subscribePluginDoc = (_key, listener) => { listeners.add(listener); return () => listeners.delete(listener) }
+  const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }
+  h.port.subscribeNodes = h.port.subscribePlugins = subscribe
+  h.port.subscribePluginDoc = (_key, listener) => subscribe(listener)
+  let registry = h.port.getPluginsSnapshot()
+  h.port.getPluginsSnapshot = () => registry
+  const enableNotes = (enabled: boolean) => act(async () => {
+    registry = { ...registry, plugins: [makePlugin({ id: note.provider, enabled })] }
+    for (const listener of listeners) listener()
+  })
+  const setVaults = (next: typeof vaults) => act(async () => {
+    libraryVaults = next
+    sources = { vaults: next.slice(1) }
+    for (const listener of listeners) listener()
+  })
+  const setOnline = (online: boolean) => act(async () => {
+    hostNodes = nodes.map(n => n.id === 'build' ? { ...n, online } : n)
+    libraryVaults = vaults.map(v => v.id === 'work' ? { ...v, online, exists: online } : v)
+    for (const listener of listeners) listener()
+  })
   const revise = () => act(async () => {
     directory = { ...directory, revision: directory.revision + 1 }
     for (const listener of listeners) listener()
@@ -136,7 +157,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
   h.port.slots = {
     collectItems: target => target === 'builtin:projects/memory'
       ? [{ pluginId: 'builtin:memory', contributionId: 'p', spec: { id: 'p', target, client: { module: 'test', export: 'Memory' } } }]
-      : target === 'builtin:notes/picker'
+      : target === 'builtin:notes/picker' && registry.plugins[0]!.enabled
         ? [{ pluginId: note.provider, contributionId: 'notes-picker', spec: { id: 'notes-picker', target, client: { module: 'notes-picker.tsx', export: 'NotesPicker' } } }]
         : [],
     renderItem: (item, { slotProps }) => item.pluginId === note.provider
@@ -144,7 +165,7 @@ function setup(locale: 'en' | 'zh-CN' = 'en') {
       : <div>Memory for {String(slotProps?.projectId)}</div>,
   }
   const last = (id: string) => h.logs.actions.findLast(a => a.actionId === id)?.input
-  return { ...h, standby, revise, state, last }
+  return { ...h, standby, revise, state, last, setVaults, setOnline, enableNotes }
 }
 async function projectAction(label: string, menu = 'Project actions') {
   await openDropdownTrigger(labeled(menu))
@@ -500,6 +521,76 @@ test('project note tree selects across vaults and folders, filters by body, and 
   }, resources)
 })
 
+async function pickAcrossVaults() {
+  await openNotes()
+  await click('Research', dialog())
+  await actClick(labeled(draft))
+  await click('Work', dialog())
+  await actClick(labeled(workGuide))
+  assert.ok(!buttonByText(dialog(), 'Save').disabled)
+}
+
+for (const change of ['unlinked', 'remounted'] as const) {
+  test(`batch submission is blocked after a vault is ${change} until the unavailable choices are removed`, async () => {
+    const h = setup()
+    await h.withMount(<Page />, async () => {
+      await pickAcrossVaults()
+      await click('Work', dialog())
+      await h.setVaults(change === 'unlinked' ? vaults.filter(v => v.id !== 'work')
+        : vaults.map(v => v.id === 'work' ? { ...v, path: '/other' } : v))
+      assert.ok(buttonByText(dialog(), 'Save').disabled)
+      await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
+      assert.match(dialog().textContent!, /2 selected/)
+      await actKey(dialog(), 'Enter', { ctrlKey: true })
+      assert.ok(!h.last('update'))
+      await click('Remove unavailable', dialog())
+      assert.equal(checked(draft), 'true')
+      await click('Save', dialog())
+      const all = h.last('update')!.resources as Project['resources']
+      assert.deepEqual(all.slice(0, -1), project.resources)
+      const added = all.at(-1)
+      assert.ok(added?.kind === 'reference' && added.reference.id === 'Research/draft.md')
+    }, resources)
+  })
+}
+
+test('selected notes survive a node outage and become usable when the vault recovers', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await pickAcrossVaults()
+    await h.setOnline(false)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
+    assert.ok(labeled('Work').disabled)
+    await h.setOnline(true)
+    await waitForCondition(() => !buttonByText(dialog(), 'Save').disabled)
+    assert.equal(checked(workGuide), 'true')
+    assert.equal(checked(draft), 'true')
+    await click('Save', dialog())
+    const all = h.last('update')!.resources as Project['resources']
+    assert.deepEqual(all.slice(-2).map(r => r.kind === 'reference' && r.reference.id), ['Research/draft.md', 'work:plan 2.md'])
+  }, resources)
+})
+
+test('disabling Notes blocks new references and preserves the selection for revalidation on enable', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await pickAcrossVaults()
+    await h.enableNotes(false)
+    assert.match(dialog().textContent!, /Notes is unavailable/)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actKey(dialog(), 'Enter', { ctrlKey: true })
+    assert.ok(!h.last('update'))
+    await h.setVaults(vaults.filter(v => v.id !== 'work'))
+    await h.enableNotes(true)
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    assert.match(dialog().textContent!, /2 selected/)
+    await click('Remove unavailable', dialog())
+    assert.equal(checked(draft), 'true')
+    assert.ok(!buttonByText(dialog(), 'Save').disabled)
+  }, resources)
+})
+
 test('empty search keeps selected notes, avoids unrelated vault scans and restores expanded folders', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
@@ -545,6 +636,37 @@ test('note batches respect the combined 64 resource cap and keep the selection o
     const all = h.last('update')!.resources as Project['resources']
     assert.equal(all.length, 64)
     assert.equal(all.at(-1)?.name, 'Outline')
+  }, resources)
+})
+
+test('renaming a saved note validates its original source even without node metadata', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="Milestones"]'), 'Renamed')
+    assert.ok(!buttonByText(dialog(), 'Save').disabled)
+    await h.setVaults(vaults.map(v => v.id === 'work' ? { ...v, nodeId: 'local' } : v))
+    await waitForCondition(() => !!dialog().textContent?.includes('Remove unavailable'))
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await click('Research', dialog())
+    await actClick(labeled(draft))
+    await click('Save', dialog())
+    const edited = (h.last('update')!.resources as Project['resources']).at(-1)
+    assert.ok(edited?.kind === 'reference' && edited.name === 'Renamed' && edited.reference.id === 'Research/draft.md')
+  }, resources)
+})
+
+test('with Notes disabled the editor still permits renaming an unchanged stored reference', async () => {
+  const h = setup()
+  await h.enableNotes(false)
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    assert.match(dialog().textContent!, /Notes is unavailable/)
+    await actType(mustQuery<HTMLInputElement>(dialog(), 'input[placeholder="Milestones"]'), 'Renamed')
+    await click('Save', dialog())
+    const edited = (h.last('update')!.resources as Project['resources']).at(-1)
+    assert.deepEqual(edited, { id: 'note', kind: 'reference', name: 'Renamed', reference: note })
+    assert.ok(!h.last('vaults'))
   }, resources)
 })
 

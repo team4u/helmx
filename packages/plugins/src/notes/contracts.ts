@@ -9,10 +9,14 @@ export const NOTES_PICKER_SLOT = 'builtin:notes/picker' as const
 export interface NoteChoice {
   reference: ContextReference
   nodeId?: string
+  /** Picker-only coordinates. A vault ID can be reused for another directory. */
+  vaultPath?: string
 }
 export interface NotesPickerProps {
   value: readonly NoteChoice[]
   onChange: (choices: NoteChoice[]) => void
+  /** False while refreshing, when a selection is unavailable, or when the picker unmounts. */
+  onValidityChange?: (valid: boolean) => void
   multiple?: boolean
   disabledIds?: readonly string[]
   disabledReason?: string
