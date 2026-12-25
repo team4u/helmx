@@ -1,6 +1,6 @@
 /** Action cluster of the conversation top bar: outline, workbench toggle, more menu (new topic leads). */
-import { useRef } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { Fragment, useRef } from 'react'
+import type { ConversationMenuItem, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuSeparator, DropdownMenuTrigger, HelmxIcon, IconButton, useScreenTopbarNavigation, useScreenTopbarTrailing,
@@ -17,6 +17,7 @@ export interface ConversationPaneActionsProps {
   actionPending: string | null; archived: boolean; canManageArchive: boolean
   outline: ConversationPaneOutline; showOutline?: boolean; timelineHasItems: boolean
   workbench: { tabs: ReadonlyArray<WorkbenchTab>; active?: boolean }
+  menuGroups?: readonly (readonly ConversationMenuItem[])[]
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
   onNewThread: () => void; onOpenWorkbench?: () => void; onRestoreRightStage?: () => void
@@ -25,7 +26,7 @@ export interface ConversationPaneActionsProps {
 
 export function ConversationPaneActions({
   conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
-  outline, showOutline = true, timelineHasItems, workbench, moreOpen, onMoreOpenChange,
+  outline, showOutline = true, timelineHasItems, workbench, menuGroups, moreOpen, onMoreOpenChange,
   runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onRestoreRightStage, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
@@ -71,7 +72,7 @@ export function ConversationPaneActions({
           </DropdownMenuTrigger>
           <DropdownMenuPortal>
             <DropdownMenuContent
-              className="pane-more-popover" align="end" sideOffset={6}
+              className="pane-more-popover conversation-menu-content" align="end" sideOffset={6}
               onInteractOutside={() => { moreInteractedOutsideRef.current = true }}
               onCloseAutoFocus={(e) => {
                 if (suppressCloseFocusRef.current) { suppressCloseFocusRef.current = false; e.preventDefault(); return }
@@ -100,6 +101,19 @@ export function ConversationPaneActions({
                   </span>
                 </DropdownMenuItem>
               )}
+              {menuGroups?.map((items, index) => items.length > 0 && (
+                <Fragment key={index}>
+                  <DropdownMenuSeparator />
+                  {items.map(item => (
+                    <DropdownMenuItem key={item.id} icon={item.icon} disabled={item.disabled || actionPending !== null} onSelect={() => {
+                      // A follow-up dialog needs a focus return target that survives menu dismissal.
+                      suppressCloseFocusRef.current = true
+                      moreButtonRef.current?.focus({ preventScroll: true })
+                      item.onSelect()
+                    }}>{item.label}</DropdownMenuItem>
+                  ))}
+                </Fragment>
+              ))}
               <DropdownMenuSeparator className="popover-separator" />
               <DropdownMenuItem className="popover-item popover-item-danger" danger disabled={actionPending !== null} onSelect={() => { suppressCloseFocusRef.current = true; onRequestReset() }}>
                 <span className="pane-more-item-label"><HelmxIcon name={actionPending === 'reset' ? 'loader' : 'rotate-ccw'} size={13} />{t('conv.pane.resetContextCmd')}</span>

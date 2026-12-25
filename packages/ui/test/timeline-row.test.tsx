@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
-import { Badge, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineRow, TimelineRowAction } from '../src/index.js'
+import { Badge, Button, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineRow, TimelineRowAction } from '../src/index.js'
 import { actClick, actRender, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -144,14 +144,20 @@ test('TimelineRow computed styles: single-line layout, action normalization, emp
     <TimelineRow title="Subagent report" disclosure={noopDisc()} actions={<>
       <TimelineRowAction><button type="button" className="btn btn-ghost btn-sm" aria-label="Copy"><svg width={12} height={12} /></button></TimelineRowAction>
       <TimelineRowAction><IconButton variant="ghost" size="xs" icon="file-diff" label="View changes" /></TimelineRowAction>
-      <TimelineRowAction><button type="button" className="btn btn-secondary btn-xs"><span className="btn-label">Open</span></button></TimelineRowAction>
+      <TimelineRowAction><Button variant="secondary" size="xs">Open</Button></TimelineRowAction>
       <span style={{ display: 'contents' }} data-helmx-slot="x/y"><TimelineRowAction><button type="button" className="btn btn-ghost btn-sm" aria-label="Inspect"><svg width={12} height={12} /></button></TimelineRowAction></span>
     </>} />,
     (host) => {
       const btns = [...host.querySelectorAll<HTMLButtonElement>('.helmx-timeline-row-actions button')]
       assert.equal(btns.length, 4)
-      for (const el of btns) { const s = getComputedStyle(el); assert.deepEqual([s.height, s.fontSize, s.padding], ['22px', '11px', '0px']) }
-      assert.ok([btns[0]!, btns[1]!, btns[3]!].every((el) => getComputedStyle(el).width === '22px') && getComputedStyle(btns[2]!).width !== '22px')
+      for (const el of btns) {
+        const s = getComputedStyle(el)
+        assert.deepEqual([s.height, s.fontSize], ['22px', '11px'])
+        if (el.textContent === 'Open') {
+          assert.notEqual(s.width, '22px')
+          assert.equal(s.padding, '0px 6px')
+        } else assert.deepEqual([s.width, s.padding], ['22px', '0px'])
+      }
     },
   )
 

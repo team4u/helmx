@@ -10,7 +10,9 @@ import { act } from 'react'
 import { COMPOSER_TOOLBAR_SLOT, type ComposerToolbarSlotProps } from '@helmx/protocol'
 import { conversationNewTopicTarget } from '../src/conversation/agent-standby/conversation-draft-scope.js'
 import { patchCompletionQueryDebounceMs } from '../src/conversation/composer-completion-model.js'
-import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { UiStateStore } from '@helmx/ui'
+import { makeTestStore } from './helpers/store.js'
+import { COMPOSER_DRAFT_KEY, getStandbyDraft, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { nodesApi } from '../src/lib/api.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
@@ -84,14 +86,27 @@ describe('agent-standby-commands', () => {
     assert.ok(readInputText(input) === '/clear' && hasNotice(store, 'requires an existing conversation') && state.createCalls.length + state.submitCalls.length === 0)
   })
 
-  test('/new inherits the active group environment independently of the conversation worktree and group default role', async () => {
+  test('/new uses the active group environment and links back to a saved draft under its previous directory', async () => {
     seedTeams()
+    const previous = { kind: 'agent' as const, profileId: 'assistant', draftScope: { pluginId: 'team', id: 'alpha' }, nodeId: 'remote-1', cwd: '/before' }
+    const key = standbyDraftKey({ panel: 'primary', ...previous })
+    const before = makeTestStore({ uiState: new UiStateStore(), profiles: [{ id: 'assistant' }], conversations: state.conversations })
+    before.actions.openTarget(previous)
+    before.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key) },
+      { text: 'saved before reload', references: [], updatedAt: 1 }, { tier: 'session' })
+    before.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+    before.dispose()
     await mountStandbyApp('#/c/1')
+    assert.equal(getStandbyDraft(key).text, '')
     const input = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     typeText(input, '/new'); await sendEnter(input, 2)
     await waitForCondition(() => window.location.hash.startsWith('#/a/'))
     assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
     assert.equal(state.createCalls.length, 0)
+    assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), '')
+    await actClick(buttonByText(document, 'Open that draft'))
+    assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), 'saved before reload')
+    assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbefore')
   })
 
   test('/new from a grandchild retains its role and uses the root project even after clearing the standby draft', async () => {

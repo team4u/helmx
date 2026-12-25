@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  DirectoryInput, DirectoryPickerModal, PluginSlot, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
+  DirectoryInput, DirectoryPickerModal, buildNodeSelectOptions, formatErrorMessage, resolveSchemaFieldCopy, useConversations,
   useHostNodes, usePluginAction, usePluginContext, usePlugins, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
@@ -182,7 +182,6 @@ export function ProjectResources({ project, directory, dialog, refresh }: {
         })}</List>
       </ScreenSection>
     })}
-    <PluginSlot name="memory" slotProps={{ projectId }} />
     {canEdit && (dialog.itemId === 'add-resource' || editing) && <ResourceEditor key={dialog.itemId} project={project} item={editing}
       notesEnabled={notesEnabled} close={() => dialog.close()} saved={() => { dialog.close(); refresh() }} />}
     {preview?.kind === 'file' && <FileReader key={preview.id} projectId={projectId} file={preview} close={() => dialog.close()} />}

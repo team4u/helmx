@@ -55,19 +55,28 @@ export function nodeIssue(nodes: HostNodesSlice | undefined, id: string, t: Text
   if (!node.online) return t(`Offline · ${id}`, `节点离线 · ${id}`)
 }
 
+export function useProjectEnvironmentCheck() {
+  const nodes = useHostNodes()
+  const profiles = useHostProfiles()
+  const t = useText()
+  return (profileId?: string, nodeId?: string) => {
+    const profile = profiles?.find(p => p.id === profileId)
+    if (profileId && !profiles) return t('Checking profiles…', '正在检查角色…')
+    if (profileId && !profile) return t(`Profile unavailable · ${profileId}`, `角色不可用 · ${profileId}`)
+    const node = nodeId ?? profile?.nodeId
+    return node ? nodeIssue(nodes, node, t) : undefined
+  }
+}
+
 export function useProjectStandby(project: Project | undefined, selected?: Workspace) {
   const ctx = usePluginContext()
   const t = useText()
-  const nodes = useHostNodes()
-  const profiles = useHostProfiles()
-  const profile = profiles?.find(p => p.id === project?.defaultProfileId)
+  const check = useProjectEnvironmentCheck()
   const workspace = selected ?? project?.resources.find((r): r is Workspace => r.kind === 'workspace' && r.id === project.defaultWorkspaceId)
-  const node = workspace?.nodeId ?? profile?.nodeId
   let issue: string | undefined
   if (!project || project.archivedAt !== undefined) issue = t('Archived', '已归档')
-  else if (project.defaultProfileId && profiles && !profile) issue = t('Default profile unavailable', '默认角色不可用')
   else if (project.defaultWorkspaceId && !workspace) issue = t('Default directory unavailable', '默认工作目录不可用')
-  else if (node) issue = nodeIssue(nodes, node, t)
+  else issue = check(project.defaultProfileId, workspace?.nodeId)
   const open = (cwd?: string) => {
     if (!project || issue) return
     const options = {

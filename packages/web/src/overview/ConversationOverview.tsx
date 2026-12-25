@@ -531,7 +531,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const openStandby = useCallback((profileId: string, opts?: { flush?: boolean }) => {
     openNewTopic({
       target: scopedAgentTarget(profileId, scope), panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
-      getWorkspaceTabs: externalStore?.getWorkspaceTabs, getRightStage: externalStore?.getRightStage,
+      store: externalStore,
     }, opts)
   }, [isSplit, openTarget, scope, t, pushNotice, externalStore])
 

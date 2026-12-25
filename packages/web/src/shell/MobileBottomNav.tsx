@@ -117,7 +117,7 @@ export function MobileBottomNav({
     const lastCreatedProfileId = externalStore ? getLastCreatedProfileId(externalStore.uiState) : undefined
     const standby = resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId)
     if (standby.kind === 'agent') {
-      openNewTopic({ target: standby, panel: 'primary', openTarget, t, pushNotice, getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage() })
+      openNewTopic({ target: standby, panel: 'primary', openTarget, t, pushNotice, store: externalStore })
       return
     }
     openSpace('conversations')

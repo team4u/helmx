@@ -9,16 +9,7 @@ import {
 } from '../contracts.js'
 import type { Project } from './contracts.js'
 import type { DispatchInput } from './dispatch-actions.js'
-import type { ProjectStore } from './ports.js'
 import { assertProjectProfileActive } from './store-fields.js'
-
-export function member(ctx: HelmxPluginContext, store: ProjectStore, projectId: string, conversationId: number) {
-  const conversation = ctx.host.getConversation(conversationId)
-  if (conversation.parentConversationId !== undefined || store.membership(conversationId)?.projectId !== projectId) {
-    throw new HelmxError('conversation_scope_violation', `Conversation #${conversationId} must be a top-level member of project ${projectId}`, 403)
-  }
-  return conversation
-}
 
 export function assertCanDispatch(ctx: HelmxPluginContext, sourceId: number) {
   for (const guard of ctx.consume<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID)) {

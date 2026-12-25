@@ -4,7 +4,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { UiStateStore } from '@helmx/ui'
+import { DEFAULT_UI_STATE_MAX_SCOPES, UiStateStore } from '@helmx/ui'
+import { COMPOSER_DRAFT_KEY, getStandbyDraft, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey } from '../src/conversation/conversation-stores.js'
+import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
+import { createMemoryUiStateStorage } from './helpers/store.js'
 import { getLastCreatedProfileId, recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { act } from 'react'
 import { actClick, actKey, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
@@ -95,6 +98,97 @@ describe('agent-standby', () => {
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 1)
     assert.ok(document.body.textContent?.includes('会话 1') && q('.helmx-right-pane')?.textContent?.includes('会话 9'))
+  })
+
+  test('onlyIfEmpty keeps failed content and retry until the empty editor accepts a suggestion', async () => {
+    state.createFailures = 1
+    const store = await mountStandbyPane()
+    const port = createPluginClientHostPort(store)
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const input = textarea(MAIN_LABEL)
+    await typeAndSend(input, 'original')
+    await waitForCondition(() => !!q('.agent-standby-error'))
+    const failed = getStandbyDraft(key)
+    const suggest = () => act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, appendText: 'suggestion' }))
+    suggest()
+    assert.equal(getStandbyDraft(key), failed)
+    assert.match(q('.agent-standby-error')!.textContent!, /create failed.*Retry/)
+    act(() => typeInto(input, ''))
+    act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references: [{ provider: 'docs', id: '', label: 'Invalid' }] }))
+    assert.ok(q('.agent-standby-error'))
+    suggest()
+    assert.equal(readInputText(input), 'suggestion')
+    assert.ok(!q('.agent-standby-error'))
+    assert.equal(getStandbyDraft(key).error, null)
+    assert.equal(state.createCalls.length, 1)
+  })
+
+  test('onlyIfEmpty distinguishes a manually edited directory from the route environment', async () => {
+    const target = { kind: 'agent' as const, profileId: 'assistant', nodeId: 'remote-1', cwd: '/base' }
+    const store = await mountStandbyPane(target)
+    const port = createPluginClientHostPort(store)
+    const key = standbyDraftKey({ panel: 'primary', ...target })
+    const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
+    act(() => typeInto(cwd, '/manual'))
+    const prior = getStandbyDraft(key)
+    const suggest = () => act(() => port.openAgentStandby('assistant', {
+      ...target, onlyIfEmpty: true, appendText: 'suggestion', references: [{ provider: 'docs', id: '1', label: 'Guide' }],
+    }))
+    suggest()
+    assert.equal(getStandbyDraft(key), prior)
+    assert.equal(cwd.value, '/manual')
+    assert.ok(hasNotice(store, 'custom environment'))
+    await actClick(buttonByText(document, /^Restore defaults$/))
+    suggest()
+    assert.equal(readInputText(textarea(MAIN_LABEL)), 'suggestion')
+    assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input')?.value, '/base')
+  })
+
+  test('a references-only suggestion follows a profile switch and persists when a reference is removed', async () => {
+    const store = await mountStandbyPane()
+    const port = createPluginClientHostPort(store)
+    const scope = (profileId: string) => standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId }))
+    const references = [{ provider: 'docs', id: '1', label: 'Guide' }, { provider: 'docs', id: '2', label: 'Notes' }]
+    act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, references }))
+    assert.equal(readSavedComposerDraft(store.uiState, scope('assistant')), null)
+    await actClick(q('button.agent-standby-profile-trigger'))
+    await actClick(q('.agent-standby-profile-item[data-profile-id="coder"]'))
+    assert.equal(readSavedComposerDraft(store.uiState, scope('coder')), null)
+    await actClick(getByLabel(document, 'Remove reference Guide'))
+    assert.deepEqual(readSavedComposerDraft(store.uiState, scope('coder'))?.references, references.slice(1))
+    assert.equal(readSavedComposerDraft(store.uiState, scope('assistant')), null)
+  })
+
+  test('unmodified suggestions leave all session drafts intact across remounts until the first edit', async () => {
+    const sessionStorage = createMemoryUiStateStorage()
+    const freshStore = () => new UiStateStore({ sessionStorage, localStorage: null, autoBindUnload: false })
+    const uiState = freshStore()
+    const scopes = Array.from({ length: DEFAULT_UI_STATE_MAX_SCOPES }, (_, i) => `conv:${i + 1}`)
+    for (const scopeKey of scopes) {
+      uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey }, { text: scopeKey, references: [], updatedAt: 1 }, { tier: 'session' })
+    }
+    const store = await mountStandbyPane(undefined, { uiState })
+    const port = createPluginClientHostPort(store)
+    const scope = standbyDraftScopeKey(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }))
+    const references = [{ provider: 'docs', id: '1', label: 'Guide' }]
+    act(() => port.openAgentStandby('assistant', { onlyIfEmpty: true, appendText: 'suggestion', references }))
+    act(() => store.actions.openTarget({ kind: 'agent', profileId: 'coder' }))
+    act(() => store.actions.openTarget({ kind: 'agent', profileId: 'assistant' }))
+    const input = await waitForComposerEditor(document, MAIN_SEL)
+    assert.equal(readInputText(input), 'suggestion')
+    uiState.flushAll()
+    const untouched = freshStore()
+    assert.deepEqual(scopes.map(key => readSavedComposerDraft(untouched, key)?.text), scopes)
+    assert.equal(readSavedComposerDraft(untouched, scope), null)
+    untouched.dispose()
+    act(() => typeInto(input, 'edited suggestion'))
+    uiState.flushAll()
+    const reloaded = freshStore()
+    assert.equal(readSavedComposerDraft(reloaded, scopes[0]!), null)
+    assert.deepEqual(scopes.slice(1).map(key => readSavedComposerDraft(reloaded, key)?.text), scopes.slice(1))
+    assert.equal(readSavedComposerDraft(reloaded, scope)?.text, 'edited suggestion')
+    assert.deepEqual(readSavedComposerDraft(reloaded, scope)?.references, references)
+    reloaded.dispose()
   })
 
   test('create/submit failures preserve draft & retry cleanly; attachments & starter guard', async () => {

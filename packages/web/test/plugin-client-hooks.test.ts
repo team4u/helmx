@@ -10,7 +10,8 @@ import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationSummary } from '@helmx/protocol'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
-import { makeTestStore, stubStoreActions } from './helpers/store.js'
+import { UiStateStore } from '@helmx/ui'
+import { createMemoryUiStateStorage, makeTestStore, stubStoreActions } from './helpers/store.js'
 import { createPluginClientContext, PluginClientContext, useConversation, useConversations } from '@helmx/plugin-client'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
 import { COMPOSER_DRAFT_KEY, getStandbyDraft, getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, standbyDraftScopeKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
@@ -177,6 +178,46 @@ test('openAgentStandby scopes plugin prefill, resolves duplicate split to primar
   assert.throws(() => ctx.openAgentStandby('coder', { draftScope: { pluginId: '__proto__', id: 'x' } }), /draftScope/)
 })
 
+test('a reloaded project tab and the tab displaced on recovery both retain their saved draft links', () => {
+  const sessionStorage = createMemoryUiStateStorage()
+  const createStore = () => makeTestStore({
+    uiState: new UiStateStore({ sessionStorage, localStorage: null, autoBindUnload: false }),
+    profiles: [{ id: 'coder' }], conversations: [summary(1, 'idle')],
+  })
+  const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'alpha' }, nodeId: 'remote-1', cwd: '/old' }
+  const next = { ...old, cwd: '/next' }
+  const other = { ...old, cwd: '/other' }
+  const key = (target: typeof old) => standbyDraftKey({ panel: 'primary', ...target })
+  const address = (target: typeof old) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key(target)) })
+  const before = createStore()
+  const saved = { text: 'work in progress', references: [], updatedAt: 1 }
+  const refs = { text: '', references: [{ provider: 'docs', id: '1', label: 'Guide' }], updatedAt: 2 }
+  before.uiState.set(address(old), saved, { tier: 'session' })
+  before.uiState.set(address(other), refs, { tier: 'session' })
+  before.actions.openTarget(old)
+  before.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  before.uiState.flushAll()
+  before.dispose()
+
+  const store = createStore()
+  assert.ok(store.getWorkspaceTabs().strip.tabs.some(tab => tab.key === 'agent:coder/scope/team/alpha'))
+  createPluginClientHostPort(store).openAgentStandby('coder', { ...next, onlyIfEmpty: true, appendText: 'suggestion' })
+  assert.deepEqual(store.getPrimaryTarget(), next)
+  const first = store.getNotices().at(-1)
+  assert.ok(first?.action && first.body?.includes('remote-1 · /old'))
+  assert.equal(getStandbyDraft(key(old)).text, '')
+  store.actions.openTarget(other)
+  first.action.onAction()
+  assert.deepEqual(store.getPrimaryTarget(), old)
+  const second = store.getNotices().at(-1)
+  assert.ok(second?.action && second.body?.includes('remote-1 · /other'))
+  second.action.onAction()
+  assert.deepEqual(store.getPrimaryTarget(), other)
+  assert.deepEqual(store.uiState.get(address(old), null, { tier: 'session' }), saved)
+  assert.deepEqual(store.uiState.get(address(other), null, { tier: 'session' }), refs)
+  assert.equal(getStandbyDraft(key(next)).text, 'suggestion')
+})
+
 test('插件跨目录预填只写入目标项目目录，左右栏共享同一稿件，恢复同范围的纯附件草稿不重放预填', () => {
   const store = makeTestStore()
   const old = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'team', id: 'one/two' }, cwd: '/first' }
@@ -291,4 +332,35 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
   withMatchMedia(false, () => { createPluginClientHostPort(nodeOnlyStore).openAgentStandby('coder', { nodeId: 'lx', appendText: 'Node-only draft\n' }) })
   assert.deepEqual(nodeOnlyCalls, [{ target: { kind: 'agent', profileId: 'coder', nodeId: 'lx' } }])
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'lx' })).text, 'Node-only draft\n')
+})
+
+test('opt-in standby prefill keeps saved, attached, in-flight and anchored drafts untouched', () => {
+  const store = makeTestStore()
+  const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', 1)
+  const options = { onlyIfEmpty: true, appendText: 'Which constraints matter?', references: [{ provider: 'core:conversation', id: '1', label: 'Source' }] }
+  const open = (id: string) => ctx.openAgentStandby('coder', { draftScope: { pluginId: 'team', id }, ...options })
+  const key = (id: string) => standbyDraftKey({ panel: 'primary', profileId: 'coder', draftScope: { pluginId: 'team', id } })
+  const saved = { text: 'saved text', references: [], updatedAt: 1 }
+  const address = { owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key('saved')) }
+  store.uiState.set(address, saved, { tier: 'session' })
+  open('saved')
+  assert.equal(getStandbyDraft(key('saved')).text, '')
+  assert.deepEqual(store.uiState.get(address, null, { tier: 'session' }), saved)
+  const patches = [
+    { text: 'half-written' }, { sending: true }, { conversationId: 7 }, { references: options.references },
+    { uploaded: [{ artifactId: 'a', name: 'a.png', mimeType: 'image/png', size: 10 }] }, { inputMeta: { plan: true } },
+  ]
+  for (const [index, patch] of patches.entries()) {
+    const id = `case-${index}`
+    const prior = updateStandbyDraft(key(id), patch)
+    open(id)
+    assert.equal(getStandbyDraft(key(id)), prior)
+  }
+  assert.ok(store.getNotices().some(n => /草稿|draft/i.test(n.title)))
+  open('empty')
+  const seeded = getStandbyDraft(key('empty'))
+  assert.equal(seeded.text, options.appendText)
+  assert.deepEqual(seeded.references, options.references)
+  open('empty')
+  assert.equal(getStandbyDraft(key('empty')), seeded)
 })

@@ -11,7 +11,11 @@
  * bound to exactly those coordinates leads back to it. The open slot is read through live getters
  * again when that action runs, so recovering one draft never swaps a newer one out unnoticed.
  */
-import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyCoordinate, type StandbyDraftState } from '../conversation/conversation-stores.js'
+import type { HelmxExternalStore } from '../lib/helmx-store.js'
+import {
+  getStandbyDraft, isStandbyDraftDirty, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  type StandbyCoordinate, type StandbyDraftState,
+} from '../conversation/conversation-stores.js'
 import { openStandbyWithFocus, type OpenStandbyFocusOptions } from '../conversation/standby-focus.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { agentSlot } from '../lib/target-path-model.js'
@@ -28,13 +32,8 @@ export interface OpenNewTopicInput {
   t: WebMessageTranslator
   /** Receives the warning that leads back to the standby draft the new topic displaces. */
   pushNotice?: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
-  /**
-   * Live readers of the open standby slots: workspace tabs (primary panel) and right stage (split
-   * panel). They are read at navigation time and again when a recovery notice is acted upon, so
-   * the slot that is actually re-targeted is examined, not a snapshot from when the notice was made.
-   */
-  getWorkspaceTabs?: () => WorkspaceTabsControllerState | undefined
-  getRightStage?: () => RightStageState | undefined
+  /** Draft recovery must see the current tab, split and session storage even when invoked later. */
+  store: Pick<HelmxExternalStore, 'uiState' | 'getWorkspaceTabs' | 'getRightStage'> | null
 }
 
 export type StandbyDraftCoordinate = StandbyCoordinate
@@ -50,6 +49,7 @@ const coordinateOf = (panel: 'primary' | 'split', { kind: _, ...coord }: Extract
  */
 export function findDisplacedStandbyDraft(input: {
   target: StandbyDraftCoordinate
+  uiState: HelmxExternalStore['uiState'] | undefined
   workspaceTabs: WorkspaceTabsControllerState | undefined
   rightStage: RightStageState | undefined
 }): StandbyDraftCoordinate | null {
@@ -67,11 +67,12 @@ export function findDisplacedStandbyDraft(input: {
   })()
   if (open === null) return null
   const current = coordinateOf(target.panel, open)
-  if (standbyDraftKey(current) === standbyDraftKey(target)) return null
   const key = standbyDraftKey(current)
-  if (!isStandbyDraftDirty(key)) return null
+  if (key === standbyDraftKey(target)) return null
   const record = getStandbyDraft(key)
   if (record.sending || record.conversationId !== undefined) return null
+  // After a reload, an inactive standby tab may not have mounted its composer yet.
+  if (!isStandbyDraftDirty(key) && !readSavedComposerDraft(input.uiState ?? null, standbyDraftScopeKey(key))) return null
   return current
 }
 
@@ -95,16 +96,16 @@ export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocu
   onNavigate?: () => void
   prefill?: (coordinate: StandbyDraftCoordinate) => void
 }): void {
-  const { target, panel, openTarget, t, pushNotice, getWorkspaceTabs, getRightStage } = input
+  const { target, panel, openTarget, t, pushNotice, store } = input
   const opts = panel === 'split' ? { split: true } : undefined
   if (target.kind !== 'agent') { openTarget(target, opts); return }
   // Read the slot now (this call) — the action below re-reads it through the same getters when run.
-  const workspaceTabs = getWorkspaceTabs?.()
+  const workspaceTabs = store?.getWorkspaceTabs()
   const primary = workspaceTabs && resolveWorkspaceTabTarget(workspaceTabs, workspaceTabs.strip.activeKey)
   // The navigation store reveals an identical primary target instead of opening a duplicate split.
   const destination = panel === 'split' && primary && isSameResolvedTarget(primary, target) ? 'primary' : panel
   const coordinate = coordinateOf(destination, target)
-  const displaced = findDisplacedStandbyDraft({ target: coordinate, workspaceTabs, rightStage: getRightStage?.() })
+  const displaced = findDisplacedStandbyDraft({ target: coordinate, uiState: store?.uiState, workspaceTabs, rightStage: store?.getRightStage() })
   if (displaced !== null) {
     pushNotice?.({
       type: 'notification', level: 'warning',

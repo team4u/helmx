@@ -99,6 +99,12 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   assert.equal(parts[0]!.scope, 'turn_constraint')
   assert.ok(parts[0]!.text.includes('Revised') && !parts[0]!.text.includes('run_action'))
   assert.deepEqual(await cap.buildContext({ ...external, conversation: f.conversations.get(6)! }), [])
+  const mcp = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.suggest_discussion'
+    ? { kind: 'direct' as const, toolName: 'suggest_topic' } : undefined }
+  const suggestion = (await cap.buildContext({ ...external, mcp }))[0]!.text
+  assert.ok(suggestion.includes(`offer suggest_topic with conversationId=${conversation.id}`))
+  assert.doesNotMatch(suggestion, /search this project|projects_suggest_discussion/)
+  assert.doesNotMatch((await cap.buildContext({ ...external, mcp, conversation: f.conversations.get(4)! }))[0]!.text, /suggest_topic/)
   await assert.rejects(f.invoke('read_resource', { resourceId: 'us' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }), { code: 'node_offline' })

@@ -363,6 +363,8 @@ export interface StandbyUploadedAttachment {
 }
 export interface StandbyDraftState {
   text: string
+  /** An untouched suggestion must not evict a user draft from the session quota. */
+  uneditedPrefill?: true
   templateSession?: TemplateSessionState
   references: ContextReference[]
   localFiles: StandbyLocalFile[]
@@ -506,6 +508,9 @@ export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
   const previous = getStandbyDraft(key)
   const next = { ...previous, ...patch }
+  if (previous.uneditedPrefill && (next.text !== previous.text || next.references !== previous.references)) {
+    delete next.uneditedPrefill
+  }
   const drafts = new Map(standbyStore.getState().drafts)
   drafts.set(key, next)
   setStandbyDrafts(drafts)
@@ -634,6 +639,7 @@ export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: stri
     ...EMPTY_STANDBY_DRAFT,
     ...(preserveEnvironment && { envCustomized: from.envCustomized, envNodeId: from.envNodeId, envCwd: from.envCwd }),
     text: from.text,
+    ...(from.uneditedPrefill && { uneditedPrefill: true }),
     ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
     references: from.references,
     localFiles: from.localFiles,

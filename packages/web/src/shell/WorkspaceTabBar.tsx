@@ -120,7 +120,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     if (!hasNewTopic) return
     openNewTopic({
       target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget, t, pushNotice: actions.pushNotice,
-      getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage(),
+      store: externalStore,
     })
   }, [hasNewTopic, newTopicTarget, actions.openTarget, actions.pushNotice, t, externalStore])
 

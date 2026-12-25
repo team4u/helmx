@@ -1,12 +1,12 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
-  useConversations, usePluginAction, usePluginContext, usePluginDocState, usePluginSessionDocState,
+  PluginSlot, useConversations, usePluginAction, usePluginContext, usePluginDocState, usePluginSessionDocState,
   useScreenDialog, useScreenParams, type ScreenParamsScope, type UseScreenDialogResult,
 } from '@helmx/plugin-client'
 import {
-  Badge, Button, Callout, EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, Screen, ScreenToolbar,
-  SearchBox, SegmentedControl, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime,
+  Badge, Button, Callout, ConfirmDialog, EmptyState, HelmxIcon, IconButton, List, ListRow, PaneToolbar, Screen, ScreenToolbar,
+  SearchBox, SegmentedControl, Stack, TabCount, Tabs, TabsList, TabsTrigger, formatTime, useScreenTabHost,
 } from '@helmx/ui'
 import type { Project, ProjectDirectory, ProjectMembership } from '../contracts.ts'
 import { AttachConversation, ProjectConversations, ProjectHistory } from './activity.tsx'
@@ -78,19 +78,33 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
   const { data: project, retry } = result
   const standby = useProjectStandby(project)
   const [linked, setLinked] = useState(0)
+  const { closeTab } = useScreenTabHost()
+  const [memoryDirty, setMemoryDirty] = useState(false)
+  const dirtyRef = useRef(false)
+  const onDirtyChange = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty
+    setMemoryDirty(dirty)
+  }, [])
+  const [discard, setDiscard] = useState<'back' | 'close'>()
   const resources = params.tab === 'resources'
   const q = params.q ?? ''
   const back = (push: boolean) => setParams({ projectId: undefined, tab: undefined, dialog: undefined, q: undefined }, { push })
-  const backButton = <IconButton size="sm" icon="arrow-left" label={t('All projects', '全部项目')} onClick={() => back(true)} />
-  if (!project) return <Screen title={t('Projects', '项目')} actions={backButton}><QueryState query={result} /></Screen>
-  const archived = project.archivedAt !== undefined
+  const backButton = <IconButton size="sm" icon="arrow-left" label={t('All projects', '全部项目')} onClick={() => memoryDirty ? setDiscard('back') : back(true)} />
+  const archived = project?.archivedAt !== undefined
   const saved = () => { dialog.close(); retry() }
   const revision = `${directory?.revision}/${linked}`
   const search = t('Search project history', '搜索项目历史')
-  const full = project.resources.length >= 64
-  const main = project.mainConversationId
-  return <Screen layout="contained" title={project.name} tabTitle={project.name} icon="folder"
-    actions={<>
+  const full = (project?.resources.length ?? 0) >= 64
+  const main = project?.mainConversationId
+  const title = project?.name ?? t('Projects', '项目')
+  return <Screen layout="contained" title={title} tabTitle={title} icon="folder" tabDirty={memoryDirty}
+    onBeforeTabClose={memoryDirty ? () => {
+      // A hosted tab can outlive this project's slot when the same screen returns to the directory.
+      if (!dirtyRef.current) return true
+      setDiscard('close')
+      return false
+    } : undefined}
+    actions={!project ? backButton : <>
       {backButton}
       <IconButton size="sm" icon="settings" label={t('Project settings', '项目设置')} onClick={() => dialog.openItem('settings')} />
       {!archived && (resources ? <PrimaryAction label={t('Add resource', '添加资料')} disabled={full} hint={full ? t('Limit of 64 resources', '最多添加 64 项资料') : undefined}
@@ -99,27 +113,35 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
         <PrimaryAction label={t('New conversation', '新建会话')} onClick={() => standby.open()} disabled={!!standby.issue} hint={standby.issue} />
       </>)}
     </>}
-    toolbar={<ScreenToolbar label={project.name} actions={!resources ? <SearchBox size="sm" variant="toolbar" ariaLabel={search} placeholder={search}
+    toolbar={project && <ScreenToolbar label={project.name} actions={!resources ? <SearchBox size="sm" variant="toolbar" ariaLabel={search} placeholder={search}
       value={q} onChange={value => setParams({ q: value || undefined })} /> : undefined}>
       <SegmentedControl size="sm" aria-label={project.name} value={resources ? 'resources' : 'conversations'}
         items={[{ value: 'conversations', label: t('Conversations', '会话') }, { value: 'resources', label: t('Resources', '资料') }]}
         onValueChange={value => setParams({ tab: value === 'resources' ? value : undefined, q: undefined, dialog: undefined })} />
     </ScreenToolbar>}>
     <Stack gap="md">
-      {!archived && !resources && standby.issue && <Callout tone="warn">{standby.issue}</Callout>}
-      {(archived || !!project.description || !!main) && <Stack direction="horizontal" align="center" wrap>
+      <QueryState query={result} />
+      {project && !archived && !resources && standby.issue && <Callout tone="warn">{standby.issue}</Callout>}
+      {project && (archived || !!project.description || !!main) && <Stack direction="horizontal" align="center" wrap>
         {archived && <Badge>{t('Archived', '已归档')}</Badge>}
         {main && <Button size="xs" icon="pin" onClick={() => ctx.openScreen(`conversation:${main}`)}>{t('Main conversation', '主会话')} #{main}</Button>}
         {project.description && <span className="text-muted">{project.description}</span>}
       </Stack>}
-      {resources ? <ProjectResources project={project} directory={directory} dialog={dialog} refresh={retry} />
+      {((resources && project) || memoryDirty) && <div hidden={!resources} style={resources ? { display: 'contents' } : undefined}>
+        <PluginSlot name="memory" slotProps={{ projectId, onDirtyChange }} />
+      </div>}
+      {project && (resources ? <ProjectResources project={project} directory={directory} dialog={dialog} refresh={retry} />
         : q.trim() ? <ProjectHistory key={q.trim()} projectId={projectId} q={q.trim()} revision={revision} />
         : <ProjectConversations project={project} directory={directory} refresh={retry} revision={revision}
           selectedId={dialog.itemId?.startsWith('conversation-') ? Number(dialog.itemId.slice('conversation-'.length)) : undefined}
-          select={id => id ? dialog.openItem(`conversation-${id}`) : dialog.close()} />}
+          select={id => id ? dialog.openItem(`conversation-${id}`) : dialog.close()} />)}
     </Stack>
-    {!archived && dialog.itemId === 'attach' && <AttachConversation project={project} directory={directory} close={() => dialog.close()} saved={() => { setLinked(n => n + 1); saved() }} />}
-    {dialog.itemId === 'settings' && <ProjectSettings project={project} close={() => dialog.close()} saved={saved} deleted={() => back(false)} />}
+    <ConfirmDialog open={!!discard} danger onOpenChange={open => { if (!open) setDiscard(undefined) }}
+      title={t('Discard project memory edits?', '放弃项目记忆的修改？')} confirmText={t('Discard', '放弃修改')} cancelText={t('Cancel', '取消')}
+      description={t('Leaving this project will discard unsaved memory and topic drafts.', '离开项目将丢弃未保存的记忆和主题草稿。')}
+      onConfirm={() => { if (discard === 'close') closeTab?.({ force: true }); else back(true) }} />
+    {project && !archived && dialog.itemId === 'attach' && <AttachConversation project={project} directory={directory} close={() => dialog.close()} saved={() => { setLinked(n => n + 1); saved() }} />}
+    {project && dialog.itemId === 'settings' && <ProjectSettings project={project} close={() => dialog.close()} saved={saved} deleted={() => back(false)} />}
   </Screen>
 }
 

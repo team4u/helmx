@@ -2163,6 +2163,17 @@
       ]
     },
     {
+      "qualifiedId": "builtin:projects:suggest_discussion",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "draft",
+        "projectId",
+        "targetConversationId",
+        "title"
+      ]
+    },
+    {
       "qualifiedId": "builtin:projects:track",
       "visibility": "public",
       "inputFields": [
@@ -3768,6 +3779,7 @@
     "builtin:port-forward:plugin.slot:node-port-forwards",
     "builtin:port-forward:screen:main",
     "builtin:port-forward:sidebar.item:port-forward-manager",
+    "builtin:projects:plugin.slot:project-header",
     "builtin:projects:plugin.slot:project-menu",
     "builtin:projects:plugin.slot:project-picker",
     "builtin:projects:screen:projects",
@@ -3775,6 +3787,7 @@
     "builtin:projects:timeline.renderer:project-dispatch",
     "builtin:projects:timeline.renderer:project-report",
     "builtin:projects:tool.view:project-coordination",
+    "builtin:projects:tool.view:project-discussion",
     "builtin:projects:workbench.panel:projects",
     "builtin:steps:plugin.slot:steps-active-tray",
     "builtin:steps:tool.view:steps-tool-row",
