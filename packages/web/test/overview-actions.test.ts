@@ -193,7 +193,7 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
     const searchStore = overviewScenarioStore()
     await withOverview(searchStore, async ({ container }) => {
       // 工具栏默认单行：常驻状态分段 + 筛选/视图/搜索入口；高级筛选收进浮层，分组与批量收进视图菜单
-      assert.ok(container.querySelector('.primary-center-topbar') === null && container.querySelector('.pane-topbar .pane-actions .overview-newtopic-btn.btn-primary.btn-sm') !== null && container.querySelector('.screen-toolbar-bar .screen-toolbar.overview-toolbar .helmx-tabs-segmented.helmx-tabs-sm') !== null)
+      assert.ok(container.querySelector('.primary-center-topbar') === null && container.querySelector('.pane-topbar .pane-actions .overview-newtopic-btn[aria-label="New topic"]') !== null && container.querySelector('.screen-toolbar-bar .screen-toolbar.overview-toolbar .helmx-tabs-segmented.helmx-tabs-sm') !== null)
       assert.ok(container.querySelector('.screen-toolbar-bar .overview-toolbar-entries .overview-filter-trigger') !== null && container.querySelector('.screen-toolbar-bar .overview-filter-select') === null && container.querySelector('.overview-batch-toggle') === null && container.querySelector('[aria-label="Group by"]') === null)
       const filterPopover = await openOverviewFilters(container)
       assert.deepEqual([...filterPopover.querySelectorAll<HTMLElement>('.overview-filter-select .helmx-select-trigger')].map((el) => el.getAttribute('aria-label')), ['Filter by agent'])

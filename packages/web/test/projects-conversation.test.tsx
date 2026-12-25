@@ -162,6 +162,8 @@ test('loading, unassigned and disabled states keep the original title and clean 
       assert.ok(!prefix() && !menuItem('Move to another project'))
       await actClick(menuItem('Link to project'))
       await actClick(buttonByText(mustQuery(document.body, '.helmx-mobile-sheet'), 'Alpha'))
+      await waitForCondition(() => !document.querySelector('.helmx-mobile-sheet'))
+      await flushMacrotask(0)
       assert.deepEqual(calls, [['attach', { projectId: 'alpha', conversationId: 4 }, 4]])
       await setDirectory({ ...directory, byConversation: { ...directory.byConversation, 4: 'alpha' } })
       await actClick(prefix())

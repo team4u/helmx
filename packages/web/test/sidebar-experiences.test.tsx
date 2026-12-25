@@ -115,6 +115,8 @@ test('通用项目目录保留会话树和状态，收展不切换页面，项�
   assert.deepEqual(open.mock.lastCall?.[0], { ...screen, params: { tab: 'all' } })
   await openMenuAndClick(alpha.querySelector('.sidebar-directory-menu'), 'View in conversation overview')
   assert.deepEqual(open.mock.lastCall?.[0], { kind: 'overview', params: { scope: 'groups:demo:teams/roster/a' } })
+  await waitForCondition(() => !document.querySelector('[role="menu"]'))
+  await flushMacrotask(0)
   await clickSidebarManageMenuItem('[data-group-by-option="groups:demo:teams/roster"]')
   assert.deepEqual([...container.querySelectorAll('.sidebar-overview-section-title')].map(e => e.textContent), ['Unlinked'])
   await actClick(container.querySelector('.sidebar-topic-actions button'))
