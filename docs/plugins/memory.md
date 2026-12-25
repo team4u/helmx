@@ -12,11 +12,11 @@
 | `get`、`set`、`delete`、`configure`、`search`、`dream`、`dream_status` | 当前角色。无会话且无参数的 `dream_status` 列出角色 | 传 `projectId`（UUID）或 `profileId`，两者互斥且优先于 `scope`。也可传 `scope: "project"` 解析当前会话。`allProfiles` 只搜索角色 |
 | `dream_configure` | 无 `projectId` 时配置全局调度 | `{ projectId, enabled }` 只控制该项目的自动整理，沿用全局时间和时区 |
 
-项目动作以 `projectId` 取代 `profileId`。`dream_status` 返回单元素 `projects` 数组，`running` 仅列出该项目。`config.enabled` 是全局自动开关与项目自动开关的交集，暂停时省略 `nextRunAt`。暂停自动整理仍可采集候选和手动执行。`projects[0].enabled` 是独立的记忆总开关，关闭后停止该项目的注入、写入、采集与整理，保留数据供管理读取。项目记忆关闭时，默认写入会报 `memory_disabled_for_project`，不会改写角色。
+项目动作以 `projectId` 取代 `profileId`。`dream_status` 返回单元素 `projects` 数组，`running` 仅列出该项目。`globalEnabled` 表示全局开关，`projects[0].autoEnabled` 表示项目开关，`config.enabled` 是两者的交集，暂停时省略 `nextRunAt`。暂停自动整理仍可采集候选和手动执行。`projects[0].enabled` 是独立的记忆总开关，关闭后停止该项目的注入、写入、采集与整理，保留数据供管理读取。项目记忆关闭时，默认写入会报 `memory_disabled_for_project`，不会改写角色。
 
 `projects[0].lastChange` 可选，仅保存最近一次 Dream 实际修改的文件预览 `{ before, after, at }`。前后文本各最多 16,000 字符，按变更文件分配预算，包括 L1 的新增、修改和删除。`at` 为毫秒时间戳。手动编辑、空跑和 CAS 冲突均保留上一次预览。
 
-Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确定项目，之后会话移动不迁移已有候选。项目回合仅进入项目候选池。整理时选用项目当前最近更新的顶层人类会话获取模型，无可用会话时保留候选。Projects 停用期间无法确认归属，跳过自动采集，显式项目操作和默认工具写入报 `project_context_unavailable`。从未安装 Projects 的宿主仍按角色工作。
+Projects 提供 `helmx.project-context`。Memory 在 `turn_settled` 采集前确定项目，之后会话移动不迁移已有候选。项目回合仅进入项目候选池。整理时选用项目当前最近更新的顶层人类会话获取模型，无可用会话时保留候选。Projects 停用期间，已确认无归属的会话继续使用角色记忆。项目成员或无法确认归属的会话跳过采集，默认工具写入报 `project_context_unavailable`。从未安装 Projects 的宿主仍按角色工作。
 
 项目文件与候选位于 Memory 插件数据目录 `projects/<projectId>/`，开关和最近一次结果按项目 ID 存在 `projects` KV 命名空间。收到 `project.deleted` 后，在该项目的写锁内再次检查项目是否存在，再清理文件与状态。插件服务对账及 Projects 能力恢复时也会检查遗留记录，覆盖 Memory 停用期间发生的删除。能力不可用时保留项目数据。
 

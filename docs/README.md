@@ -35,12 +35,13 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 
 ## 4. 内置插件手册
 
-Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
+Helmx 默认启用 23 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
 
-### 协同与编排（7 个）
+### 协同与编排（8 个）
 
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
+| `builtin:projects` | [项目](plugins/projects.md) | 独立会话、共享资料和记忆、多目录、委托与回报、侧栏范围和项目工作台 |
 | `builtin:plan` | [计划模式](plugins/plan.md) | 只读调研、澄清问答、可编辑执行计划、`AskDoc` 审批归档、可选新上下文/执行模型交接与 `/handoff` 目标驱动可编辑交接 |
 | `builtin:swarm` | [Swarm 对等协同](plugins/swarm.md) | 会话内按需建组、共享 `#seq` 看板交接、事件驱动唤醒与工作树隔离协同 |
 | `builtin:acp` | [外部 ACP 代理](plugins/acp.md) | 显式配置的外部 ACP 编码代理（`agy` / `grok` / `generic`），单轨接入 `subagent` / `SubagentWorkflow` / `worktree` 与 Swarm `/api/mcp` 异构协作 |
@@ -54,7 +55,7 @@ Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件�
 | 插件 | 文档 | 定位 |
 | --- | --- | --- |
 | `builtin:mentions` | [提及与引用](plugins/mentions.md) | 统一 `@` 角色、工作区文件、当前会话产物与会话结构化引用补全、解析与协作目录注入 |
-| `builtin:memory` | [长期记忆](plugins/memory.md) | 每 Profile 独立的 `MEMORY.md`、`update_memory` 工具与每日 Dream 自动整理 |
+| `builtin:memory` | [长期记忆](plugins/memory.md) | 角色和项目各自独立的 `MEMORY.md`、`update_memory` 工具与每日 Dream 自动整理 |
 | `builtin:notes` | [笔记](plugins/notes.md) | 内置 `notes` 个人知识中枢：本机与远端节点多笔记本平权挂载、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 静默沉淀（有界脱敏材料，验证引用只锚定对话中真实存在的工具结果）、阅读/编辑统一划词问 AI、及手动初始化 Git、查看历史与恢复版本 |
 | `builtin:tiers` | [模型档位](plugins/tiers.md) | `tier/<id>` 语义模型档位、可复用模板、符号继承与「会话 / 临时」作用域配合 |
 | `builtin:magpie` | [Magpie 网关](plugins/magpie.md) | Magpie 模型目录同步、配额状态展示与供应商详情页网关设置 |
@@ -76,7 +77,7 @@ Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件�
 
 ### 插件系统与开发指南
 
-- [插件系统总览与契约](plugins/overview.md)：22 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
+- [插件系统总览与契约](plugins/overview.md)：23 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
 - [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
 
 ## 5. 工作流、CLI 与架构开发
