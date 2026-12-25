@@ -11,7 +11,11 @@
  * bound to exactly those coordinates leads back to it. The open slot is read through live getters
  * again when that action runs, so recovering one draft never swaps a newer one out unnoticed.
  */
-import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyCoordinate, type StandbyDraftState } from '../conversation/conversation-stores.js'
+import type { UiStateStore } from '@helmx/ui'
+import {
+  getStandbyDraft, isStandbyDraftDirty, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  type StandbyCoordinate, type StandbyDraftState,
+} from '../conversation/conversation-stores.js'
 import { openStandbyWithFocus, type OpenStandbyFocusOptions } from '../conversation/standby-focus.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { agentSlot } from '../lib/target-path-model.js'
@@ -26,6 +30,7 @@ export interface OpenNewTopicInput {
   panel: 'primary' | 'split'
   openTarget: NewTopicOpenTarget
   t: WebMessageTranslator
+  uiState?: UiStateStore
   /** Receives the warning that leads back to the standby draft the new topic displaces. */
   pushNotice?: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   /**
@@ -50,6 +55,7 @@ const coordinateOf = (panel: 'primary' | 'split', { kind: _, ...coord }: Extract
  */
 export function findDisplacedStandbyDraft(input: {
   target: StandbyDraftCoordinate
+  uiState?: UiStateStore
   workspaceTabs: WorkspaceTabsControllerState | undefined
   rightStage: RightStageState | undefined
 }): StandbyDraftCoordinate | null {
@@ -67,11 +73,12 @@ export function findDisplacedStandbyDraft(input: {
   })()
   if (open === null) return null
   const current = coordinateOf(target.panel, open)
-  if (standbyDraftKey(current) === standbyDraftKey(target)) return null
   const key = standbyDraftKey(current)
-  if (!isStandbyDraftDirty(key)) return null
+  if (key === standbyDraftKey(target)) return null
   const record = getStandbyDraft(key)
   if (record.sending || record.conversationId !== undefined) return null
+  // After a reload, an inactive standby tab may not have mounted its composer yet.
+  if (!isStandbyDraftDirty(key) && !readSavedComposerDraft(input.uiState ?? null, standbyDraftScopeKey(key))) return null
   return current
 }
 
@@ -104,7 +111,7 @@ export function openNewTopic(input: OpenNewTopicInput, options?: OpenStandbyFocu
   // The navigation store reveals an identical primary target instead of opening a duplicate split.
   const destination = panel === 'split' && primary && isSameResolvedTarget(primary, target) ? 'primary' : panel
   const coordinate = coordinateOf(destination, target)
-  const displaced = findDisplacedStandbyDraft({ target: coordinate, workspaceTabs, rightStage: getRightStage?.() })
+  const displaced = findDisplacedStandbyDraft({ target: coordinate, uiState: input.uiState, workspaceTabs, rightStage: getRightStage?.() })
   if (displaced !== null) {
     pushNotice?.({
       type: 'notification', level: 'warning',

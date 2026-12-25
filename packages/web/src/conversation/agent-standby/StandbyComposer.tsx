@@ -162,8 +162,8 @@ export function StandbyComposer({
     // Hydration above may already have put the restored text in the store during this commit.
     const current = getStandbyDraft(draftKey)
     if (current.sending || current.conversationId !== undefined) setRestoredSessionDraft(false)
-    else if (current.templateSession === undefined) draftPersistence.writeSavedDraft(persistenceScopeKey, current)
-  }, [draftKey, draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draftPersistence, persistenceScopeKey])
+    else if (!current.uneditedPrefill && current.templateSession === undefined) draftPersistence.writeSavedDraft(persistenceScopeKey, current)
+  }, [draftKey, draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draft.uneditedPrefill, draftPersistence, persistenceScopeKey])
 
   const handleClearRestoredDraft = useCallback(() => {
     setRestoredSessionDraft(false)
