@@ -2,11 +2,10 @@ import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, LoadingState, Select } from '@helmx/ui'
 import { StatusCallout, ToolbarAction } from '../centers/CenterPrimitives.js'
-import { useCenterFilters } from '../centers/center-hooks.js'
+import { centerTabs, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
-import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDialogNavigation, useCenterTarget } from '../ui/use-center-dialog-navigation.js'
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDialog } from './SkillDetailDialog.js'
@@ -18,8 +17,7 @@ import { useScopedSkillCatalog, useSkillKits } from './use-scoped-skills.js'
 
 export interface SkillCenterProps { isSplit?: boolean; inlineDialog?: boolean; kitsTransport?: SkillKitsTransport }
 
-const CATEGORY_TABS: ReadonlyArray<SkillCategoryTab> = ['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace']
-const parseSkillCategoryTab = createCategoryTabParser(CATEGORY_TABS)
+const CATEGORY_TABS = centerTabs<SkillCategoryTab>(['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace'])
 
 export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTransport }: SkillCenterProps): React.JSX.Element {
   const hubSkills = useSkills() ?? []
@@ -40,7 +38,7 @@ export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTranspo
   const getLabel = useCallback((key: SkillCategoryTab) => skillCategoryTabLabel(key, t), [t])
   const filters = useCenterFilters({
     isSplit, queryKey: 'skills-query', tabKey: 'skills-category-tab', defaultTab: 'all',
-    tabs: CATEGORY_TABS, parseTab: parseSkillCategoryTab, counts, getLabel,
+    ...CATEGORY_TABS, counts, getLabel,
   })
   const filteredSkills = useMemo(() => filterSkills(skills, { query: filters.query, categoryTab: filters.activeTab }), [skills, filters.query, filters.activeTab])
 

@@ -13,7 +13,8 @@ import { groupUiContributions } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { CommandPopover } from '../src/conversation/ComposerPopover.js'
 import { CompletionPopover } from '../src/conversation/ComposerPopover.js'
-import type { CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
+import { KeepAliveBoundary } from '@helmx/ui'
+import { useComposerCompletionSources, type CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
   buildCompletionActionCall,
@@ -787,4 +788,44 @@ test('CSS cascade, CommandPopover/CompletionPopover shared primitives, null-anch
     assert.equal((await app.key('Enter', { shiftKey: true })).defaultPrevented, false)
     assert.equal(ta.getAttribute('aria-activedescendant'), slashOpts[0]!.id)
   })
+})
+
+test('sessionDoc completion keeps diagnostics and subscriptions scoped across Activity hides and conversation changes', async () => {
+  const store = makeTestStore()
+  const { composerCompleters } = groupUiContributions([docCompleter('notes', '@', 'files', {
+    source: { kind: 'sessionDoc', name: 'files', itemsField: 'items' },
+  })])
+  const retained: number[] = []
+  const released: number[] = []
+  const ready = { connected: true, deleted: false, hasValue: true, value: { items: [{ id: 'a', label: 'Alpha', insertText: 'a' }] } }
+  const failed = { ...ready, error: 'unavailable' }
+  stubStoreActions(store, {
+    getSessionDocState: key => key.conversationId === 1 ? ready : failed,
+    subscribeSessionDoc: () => () => {},
+    retainSessionDoc: ({ conversationId }) => {
+      retained.push(conversationId)
+      return () => { released.push(conversationId) }
+    },
+  })
+  function Probe({ id }: { id: number }) {
+    const { items, errors } = useComposerCompletionSources({
+      token: detectCompletionToken('@a'), completers: composerCompleters, conversation: conv(id),
+    })
+    return e('span', null, errors[0] ? `${errors[0].source} ${errors[0].message}` : items[0]?.item.label)
+  }
+  const tree = (active: boolean, id: number) => e(HostStoreProviders, { value: store },
+    e(KeepAliveBoundary, { active, children: e(Probe, { id }) }))
+  await withMountedRoot(tree(true, 1), async ({ host, rerender }) => {
+    assert.equal(host.textContent, 'Alpha')
+    await rerender(tree(false, 1))
+    await rerender(tree(true, 1))
+    assert.deepEqual(retained, [1])
+    assert.deepEqual(released, [])
+    await rerender(tree(true, 2))
+    assert.equal(host.textContent, 'notes/files unavailable')
+    assert.deepEqual(retained, [1, 2])
+    assert.deepEqual(released, [1])
+    await rerender(tree(false, 2))
+  })
+  assert.deepEqual(released, [1, 2])
 })

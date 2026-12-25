@@ -72,7 +72,7 @@
     .composer-status-row { line-height: 1.25; margin-bottom: -2px; }
   }
   @media (max-width: 860px) {
-    .split-toggle-btn, .sidebar-split-action, .sidebar-split-btn { display: none !important; }
+    .sidebar-split-action { display: none !important; }
     .desktop-sidebar-collapse-btn, .desktop-sidebar-expand-btn { display: none !important; }
     .helmx-sidebar { position: fixed; left: 0; top: 0; width: min(340px, calc(100vw - 24px)); min-width: 0; z-index: var(--z-mobile-drawer); transform: translateX(-100%); visibility: hidden; pointer-events: none; transition: transform 150ms ease, visibility 0s linear 150ms; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
     .sidebar-open .helmx-sidebar { transform: none; visibility: visible; pointer-events: auto; transition: transform 150ms ease, visibility 0s; }
@@ -86,14 +86,12 @@
     /* 44px 关闭热区，负外边距让图标仍停在原位（距右缘 24px）；负外边距把容器内容宽压到 36px，须解除 .btn 的 max-width:100% 才能保住 44px 实际命中宽度。 */
     .mobile-sidebar-close { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; max-width: none; margin-right: -8px; padding: 0; }
     .rail-btn { width: 38px; height: 38px; }
-    .sidebar-section-plus-slot, .sidebar-section-new-topic-btn { width: 28px; height: 28px; }
     .activity-rail-footer { align-self: stretch; border-top: 1px solid var(--border); padding-top: 8px; }
     .helmx-panes > .helmx-pane > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar { padding-left: max(48px, calc(env(safe-area-inset-left) + 44px)); }
     .helmx-panes > .helmx-pane:first-child > .pane-topbar, .helmx-primary-pane .helmx-pane > .pane-topbar { min-height: max(calc(46px + env(safe-area-inset-top)), var(--helmx-window-header-min-height, 0px)); height: calc(46px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); padding-right: max(12px, env(safe-area-inset-right)); }
     .helmx-sidebar { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); box-sizing: border-box; }
     .workspace-header > .global-notice:first-child { padding-left: max(48px, calc(env(safe-area-inset-left) + 44px)); }
     .helmx-split-resizer, .helmx-sidebar-resizer { display: none; }
-    .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
     .helmx-shell { --mobile-bottom-nav-h: 42px; }
     .mobile-bottom-nav { display: flex; align-items: stretch; justify-content: space-around; gap: 4px; flex-shrink: 0; min-height: var(--mobile-bottom-nav-h); padding: 2px max(6px, env(safe-area-inset-right)) max(2px, calc(env(safe-area-inset-bottom) - 8px)) max(6px, env(safe-area-inset-left)); background: var(--bg-subtle); border-top: 1px solid var(--border); box-sizing: border-box; z-index: var(--z-sticky); user-select: none; }
     .mobile-bottom-nav-btn { flex: 1 1 0%; min-width: 0; min-height: 38px; display: flex; align-items: center; justify-content: center; padding: 0 4px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--fg-muted); font: inherit; cursor: pointer; position: relative; }

@@ -4,7 +4,7 @@ import { Badge, CopyButton, HelmxIcon, IconButton, ModalDialog, PaneToolbar } fr
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pinElementViewportTop } from '../lib/dom-scroll.js'
 import { useOptionalConversationSummary, useOptionalGroupedUi, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
-import { resolveCodeBlockChangeLink, resolveCodeBlockFoldState, suggestCodeDownloadFilename } from './code-block-model.js'
+import { downloadText, resolveCodeBlockChangeLink, resolveCodeBlockFoldState, suggestCodeDownloadFilename } from './code-block-model.js'
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { SyntaxCode, type CodeLineRange } from './SyntaxCode.js'
@@ -17,15 +17,6 @@ export interface StandardCodeBlockProps {
   /** Omit the snippet header for standalone readers whose outer toolbar already owns copy/download/wrap. */
   hideHeader?: boolean
   wrap?: boolean
-}
-
-function triggerCodeDownload(filename: string, code: string): void {
-  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
-  const url = URL.createObjectURL(new Blob([code], { type: 'text/plain;charset=utf-8' }))
-  const a = Object.assign(document.createElement('a'), { href: url, download: filename, rel: 'noopener' })
-  a.style.display = 'none'
-  document.body.appendChild(a); a.click(); a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function StandardCodeBlock({
@@ -117,7 +108,7 @@ export function StandardCodeBlock({
           ) : null}
           <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setInternalWrapped((v) => !v)} />
           <IconButton ref={enlargeRef} variant="ghost" size="xs" icon="maximize-2" className="code-block-enlarge-btn" aria-haspopup="dialog" label={enlargeLabel} onClick={() => setZoomOpen(true)} />
-          <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
+          <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => downloadText(downloadFilename, code, 'text/plain')} />
           <CopyButton text={code} className="btn btn-ghost btn-icon-xs" />
         </div>
       </div>
@@ -161,7 +152,7 @@ export function StandardCodeBlock({
               start={<IconButton variant="ghost" size="sm" icon="wrap-text" aria-pressed={wrapped} label={wrapLabel} onClick={() => setInternalWrapped((v) => !v)} />}
               actions={(
                 <>
-                  <IconButton variant="ghost" size="sm" icon="download" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
+                  <IconButton variant="ghost" size="sm" icon="download" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => downloadText(downloadFilename, code, 'text/plain')} />
                   <CopyButton text={code} label={t('common.copy')} responsiveLabel />
                 </>
               )}

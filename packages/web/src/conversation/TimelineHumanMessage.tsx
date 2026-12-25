@@ -1,17 +1,16 @@
 import { previewIntent } from '../lib/preview-model.js'
 /** Human / queued / external-origin input pill row for ConversationTimeline. */
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useState, type ReactNode } from 'react'
 import { parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
-import { Button, CopyButton, DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton, useContextMenuTrigger } from '@helmx/ui'
+import { Button, CopyButton, DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { useOptionalGroupedUi, useOptionalPlugins, useOptionalSkills, usePluginCatalogReady, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
-import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
-import { useTouchContextMenu } from './use-touch-context-menu.js'
+import { useMessageMenu } from './use-touch-context-menu.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useOpenWorkspaceFile } from './preview-blob-hooks.js'
@@ -65,8 +64,6 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const plugins = useOptionalPlugins()
   const groupedUi = useOptionalGroupedUi()
   const pluginCatalogReady = usePluginCatalogReady()
-  const [forking, setForking] = useState(false)
-  const forkingRef = useRef(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [loadingFullMessage, setLoadingFullMessage] = useState(false)
@@ -159,15 +156,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
 
   // Queued inputs are transient and keep discard / withdraw inline; every other input folds its actions into one
   // `...` menu so history stays quiet. Long-press and right-click open the same menu (context-menu alias).
-  const contextMenu = useContextMenuTrigger({ disabled: isQueued, returnFocusSelector: '.msg-more-trigger', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
-  const touchMenu = useTouchContextMenu({ enabled: !isQueued, isMenuOpen: contextMenu.open, onContextMenu: contextMenu.triggerProps.onContextMenu })
-
-  const forkFromHere = async () => {
-    if (item.entryId === undefined || forkingRef.current) return
-    forkingRef.current = true
-    setForking(true)
-    try { await onForkFromHere(item.entryId) } finally { forkingRef.current = false; setForking(false) }
-  }
+  const { triggerProps, menuProps, forking, fork: forkFromHere } = useMessageMenu(!isQueued, item.entryId, onForkFromHere)
   const sentAtFull = item.createdAt !== undefined ? formatFullTimestamp(item.createdAt) : ''
   const menuItems = isQueued ? null : (
     <>
@@ -183,9 +172,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   return (
     <div
       className={`msg-human-row${item.origin !== 'human' ? ' msg-human-row-external' : ''}${isEditing ? ' msg-human-row-editing' : ''}`}
-      {...contextMenu.triggerProps}
-      onContextMenu={touchMenu.onContextMenu}
-      {...touchMenu.pointerProps}
+      {...triggerProps}
     >
       {isEditing ? <span className="msg-origin-tag msg-editing-tag" role="status"><HelmxIcon name="edit" size={11} />{t('conv.human.editingBadge')}</span> : null}
       {channelDisplay && channelIcon && channelLabel && channelMeta ? (
@@ -209,19 +196,19 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
               {leadingSkillIds.map((id) => <SkillInvocationChip key={id} skillId={id} conversationId={conversation.id} />)}
               {references.map((ref, idx) => {
                 const tooltip = contextReferenceTooltip(ref)
-                const iconName = ref.icon ?? 'file-text'
+                const label = <><HelmxIcon name={ref.icon ?? 'file-text'} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span></>
                 const key = `${contextReferenceKey(ref)}:${idx}`
                 const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
                 if ((action.kind === 'target' || action.kind === 'workbench') && action.availability !== 'available') {
                   const pending = action.availability === 'pending'
                   return (
                     <span key={key} className="msg-human-file-chip msg-human-file-chip-static msg-human-file-chip-unavailable" role="link" aria-disabled="true" aria-busy={pending || undefined} title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: action.target })}>
-                      <HelmxIcon name={iconName} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span>
+                      {label}
                     </span>
                   )
                 }
                 if (action.kind === 'static') {
-                  return <span key={key} className="msg-human-file-chip msg-human-file-chip-static" title={tooltip}><HelmxIcon name={iconName} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span></span>
+                  return <span key={key} className="msg-human-file-chip msg-human-file-chip-static" title={tooltip}>{label}</span>
                 }
                 return (
                   <button
@@ -231,13 +218,13 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                     title={tooltip}
                     onClick={(ev) => {
                       const pinned = ev.metaKey || ev.ctrlKey
-                      if (action.kind === 'workspace') void openFile({ conversationId: conversation.id, path: action.file.path, ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}), ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}), ...previewIntent(ev) })
+                      if (action.kind === 'workspace') void openFile({ conversationId: conversation.id, ...action.file, ...previewIntent(ev) })
                       else if (action.kind === 'artifact') openArtifactPreview({ artifactId: action.artifactId, conversationId: conversation.id, ...previewIntent(ev) })
                       else if (action.kind === 'workbench') openRightWorkbench({ tab: action.target, conversationId: conversation.id })
                       else openTarget(action.target, pinned ? { tabMode: 'pinned', history: 'push' } : { split: true })
                     }}
                   >
-                    <HelmxIcon name={iconName} size={11} /><span className="msg-human-file-chip-label">{ref.label}</span>
+                    {label}
                   </button>
                 )
               })}
@@ -277,7 +264,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           </span>
         ) : (
           <span className="msg-hover-bar">
-            <TimelineMessageActions label={t('conv.message.moreActions')} items={menuItems} contextMenu={contextMenu.menuProps} />
+            <TimelineMessageActions label={t('conv.message.moreActions')} items={menuItems} contextMenu={menuProps} />
           </span>
         )}
         {item.createdAt !== undefined && humanTime ? <span className="msg-time-meta" title={t('conv.human.sentAt', { time: formatFullTimestamp(item.createdAt) })}>{humanTime}</span> : null}

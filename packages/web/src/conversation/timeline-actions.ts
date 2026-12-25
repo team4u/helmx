@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
 import { useRightStage, useStoreActions } from '../lib/store-context.js'
 import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -35,13 +36,11 @@ export function useTimelineEntryActions(
   }, [])
   const activeConversationIdRef = useRef(conversation.id)
   useLayoutEffect(() => { activeConversationIdRef.current = conversation.id }, [conversation.id])
-  const continueInFlightIdsRef = useRef<Set<number>>(new Set())
-  const clearErrorInFlightIdsRef = useRef<Set<number>>(new Set())
+  const pending = useRef({ retry: new Set<number>(), clear: new Set<number>() })
 
   const notify = (level: 'success' | 'warning' | 'error', title: string, body: string, conversationId: number): void => {
     pushNotice({ type: 'notification', level, title, body, target: { kind: 'conversation', conversationId } })
   }
-  const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
   const forkFromHere = useStableCallback(async (entryId: number): Promise<void> => {
     try {
@@ -49,7 +48,7 @@ export function useTimelineEntryActions(
       openTarget({ kind: 'conversation', conversationId: forked.id }, { split: rightStage.tabs.length === 0 && !isNarrowViewportForSplit() })
       pushNotice({ type: 'notification', level: 'success', title: t('conv.fork.createdTitle', { id: forked.id }), target: { kind: 'conversation', conversationId: forked.id } })
     } catch (err) {
-      notify('error', t('conv.fork.failedTitle'), errMsg(err), conversation.id)
+      notify('error', t('conv.fork.failedTitle'), errorText(err), conversation.id)
     }
   })
 
@@ -77,7 +76,7 @@ export function useTimelineEntryActions(
         notify('warning', t('conv.withdraw.cannotTitle'), t('conv.withdraw.enteredExecutionBody', { status: res.status }), cid)
       }
     } catch (err) {
-      notify('error', t('conv.withdraw.failedTitle'), errMsg(err), cid)
+      notify('error', t('conv.withdraw.failedTitle'), errorText(err), cid)
     }
   })
 
@@ -87,7 +86,7 @@ export function useTimelineEntryActions(
       const res = await conversationsApi.withdraw(cid, subId)
       if (res.status !== 'withdrawn') notify('warning', t('conv.withdraw.cannotTitle'), t('conv.withdraw.enteredExecutionBody', { status: res.status }), cid)
     } catch (err) {
-      notify('error', t('conv.withdraw.discardFailedTitle'), errMsg(err), cid)
+      notify('error', t('conv.withdraw.discardFailedTitle'), errorText(err), cid)
     }
   })
 
@@ -99,35 +98,26 @@ export function useTimelineEntryActions(
         notify('warning', t('conv.withdraw.cannotTitle'), t('conv.withdraw.enteredExecutionBody', { status: res.status }), cid)
       }
     } catch (err) {
-      notify('error', t('conv.queued.flushFailed'), errMsg(err), cid)
+      notify('error', t('conv.queued.flushFailed'), errorText(err), cid)
     }
   })
 
-  const continueTurn = useStableCallback(async (errorTitle?: string): Promise<void> => {
-    const targetId = conversation.id, targetSeq = conversation.stateChangeSeq
-    if (continueInFlightIdsRef.current.has(targetId)) return
-    continueInFlightIdsRef.current.add(targetId)
+  const runTurnAction = async (kind: 'retry' | 'clear', errorTitle?: string) => {
+    const { id, stateChangeSeq: expectedStateSeq } = conversation
+    const inFlight = pending.current[kind]
+    if (inFlight.has(id)) return
+    inFlight.add(id)
     try {
-      await conversationsApi.continue(targetId, { expectedStateSeq: targetSeq })
+      if (kind === 'retry') await conversationsApi.continue(id, { expectedStateSeq })
+      else await conversationsApi.patch(id, { clearError: true, expectedStateSeq })
     } catch (err) {
-      notify('error', errorTitle ?? t('conv.turnFailed.retryFailedTitle'), errMsg(err), targetId)
+      notify('error', errorTitle ?? t(kind === 'retry' ? 'conv.turnFailed.retryFailedTitle' : 'conv.turnFailed.ignoreFailedTitle'), errorText(err), id)
     } finally {
-      continueInFlightIdsRef.current.delete(targetId)
+      inFlight.delete(id)
     }
-  })
-
-  const clearTurnError = useStableCallback(async (): Promise<void> => {
-    const targetId = conversation.id, targetSeq = conversation.stateChangeSeq
-    if (clearErrorInFlightIdsRef.current.has(targetId)) return
-    clearErrorInFlightIdsRef.current.add(targetId)
-    try {
-      await conversationsApi.patch(targetId, { clearError: true, expectedStateSeq: targetSeq })
-    } catch (err) {
-      notify('error', t('conv.turnFailed.ignoreFailedTitle'), errMsg(err), targetId)
-    } finally {
-      clearErrorInFlightIdsRef.current.delete(targetId)
-    }
-  })
+  }
+  const continueTurn = useStableCallback((errorTitle?: string) => runTurnAction('retry', errorTitle))
+  const clearTurnError = useStableCallback(() => runTurnAction('clear'))
 
   const regenerateTurn = useStableCallback(async (preview: EditRequestTarget): Promise<void> => {
     try {
@@ -143,7 +133,7 @@ export function useTimelineEntryActions(
         ...(references ? { references } : {}),
       })
     } catch (err) {
-      notify('error', t('conv.turnFailed.retryFailedTitle'), errMsg(err), conversation.id)
+      notify('error', t('conv.turnFailed.retryFailedTitle'), errorText(err), conversation.id)
     }
   })
 

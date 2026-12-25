@@ -175,7 +175,7 @@ export function TurnTouchedFilesBar({
   const position = viewerFile !== undefined && viewerFileKey !== null ? diffFilePosition(files, viewerFileKey) : null
   // 多文件详情（无论由列表钻入还是 chip 直达）都提供「返回文件列表」；Esc / 返回手势只对由列表钻入的详情先退回列表。
   const showBackToList = viewerFile !== undefined && !isSingle
-  const viewerOpening = Boolean(viewerFile && openingKey === workspaceFileRequestKey({ conversationId: viewerFile.conversationId, path: viewerFile.path }))
+  const viewerOpening = Boolean(viewerFile && openingKey === workspaceFileRequestKey(viewerFile))
   const viewChangesLabel = t('conv.turn.viewInChanges')
   const openFileLabel = t('conv.turn.openFullFile')
   const backToListLabel = t('conv.turn.backToModifiedFiles')
@@ -294,7 +294,7 @@ export function TurnTouchedFilesBar({
       {files.map((file) => {
         const key = touchedFileKey(file)
         const hasDiff = Boolean(file.edits?.length)
-        const isOpening = !hasDiff && openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
+        const isOpening = !hasDiff && openingKey === workspaceFileRequestKey(file)
         const { fileName, dirPath } = splitFilePathParts(file.path)
         return (
           <li key={key}>
@@ -340,25 +340,29 @@ export function TurnTouchedFilesBar({
       <IconButton variant="ghost" size="sm" icon="chevron-right" label={nextFileLabel} aria-disabled={position.index >= position.count} onClick={() => stepViewerFile(1)} />
     </>
   ) : null
-  const viewerActions = (compact: boolean) => viewerFile ? (
+  const viewerActions = (compact: boolean) => viewerFile || (changesTabId && turnEntryId) ? (
     <ViewerActions
       compact={compact}
       opening={viewerOpening}
       viewChangesLabel={viewChangesLabel}
       openFileLabel={openFileLabel}
-      onViewChanges={changesTabId ? () => { const f = viewerFile; closeViewer(true); openChangesWorkbench(f.conversationId, f.path) } : null}
-      onOpenFile={(ev) => handleOpenFile(viewerFile, previewIntent(ev))}
-    />
-  ) : changesTabId && turnEntryId ? (
-    <ViewerActions
-      compact={compact}
-      opening={false}
-      viewChangesLabel={viewChangesLabel}
-      openFileLabel={openFileLabel}
-      onViewChanges={() => { closeViewer(true); openChangesWorkbench(conversationId) }}
-      onOpenFile={null}
+      onViewChanges={changesTabId ? () => {
+        closeViewer(true)
+        openChangesWorkbench(viewerFile?.conversationId ?? conversationId, viewerFile?.path)
+      } : null}
+      onOpenFile={viewerFile ? ev => handleOpenFile(viewerFile, previewIntent(ev)) : null}
     />
   ) : null
+  const viewerTitle = viewerFile ? labelByKey.get(touchedFileKey(viewerFile)) ?? splitFilePathParts(viewerFile.path).fileName : modifiedFilesTitle
+  const totalStats = agg.hasDiffStats && (agg.totalAddedLines > 0 || agg.totalRemovedLines > 0) ? (
+    <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} /></span>
+  ) : undefined
+  const backButton = showBackToList ? <IconButton size="sm" icon="arrow-left" label={backToListLabel} onClick={backToViewerList} /> : null
+  const viewerEvents = {
+    onEscapeKeyDown: handleViewerEscape,
+    onCloseAutoFocus: handleViewerCloseAutoFocus,
+    onOpenAutoFocus: handleViewerOpenAutoFocus,
+  }
   const detailLabel = viewerFile ? t('conv.turn.diffPreviewAria', { path: viewerFile.path }) : t('conv.turn.modifiedFilesAria')
   const detailBody = (
     <div ref={viewerBodyRef} className="turn-touched-viewer-body" role="region" tabIndex={0} aria-label={detailLabel}>
@@ -384,9 +388,7 @@ export function TurnTouchedFilesBar({
           <span className="turn-touched-title-full">{modifiedFilesTitle}</span>
           <span className="turn-touched-title-compact">{t('conv.turn.modifiedFilesTitleCompact', { count: agg.fileCount })}</span>
         </span>
-        {agg.hasDiffStats && (agg.totalAddedLines > 0 || agg.totalRemovedLines > 0) ? (
-          <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} /></span>
-        ) : null}
+        {totalStats}
         {changesTabId && turnEntryId ? (
           <Button
             variant="inline"
@@ -424,7 +426,7 @@ export function TurnTouchedFilesBar({
           const key = touchedFileKey(file)
           const hasDiff = Boolean(file.edits?.length)
           const isOpen = viewerFileKey === key
-          const isOpening = !hasDiff && openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
+          const isOpening = !hasDiff && openingKey === workspaceFileRequestKey(file)
           const titlePath = file.outsideCwd ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})` : file.path
           const title = hasDiff
             ? (file.edits!.length > 1 ? t('conv.turn.clickToInspectDiffMulti', { count: file.edits!.length, path: titlePath }) : t('conv.turn.clickToInspectDiff', { path: titlePath }))
@@ -472,9 +474,7 @@ export function TurnTouchedFilesBar({
         <ModalDialog
           open
           onClose={() => closeViewer(false)}
-          onEscapeKeyDown={handleViewerEscape}
-          onCloseAutoFocus={handleViewerCloseAutoFocus}
-          onOpenAutoFocus={handleViewerOpenAutoFocus}
+          {...viewerEvents}
           defaultWindowMode={resumeMode}
           onWindowModeChange={(mode) => { if (mode === 'modal' || mode === 'fullscreen') modeRef.current = mode }}
           size="lg"
@@ -483,27 +483,14 @@ export function TurnTouchedFilesBar({
           icon="file-diff"
           className="turn-touched-viewer-modal"
           aria-label={viewerFile ? t('conv.turn.diffPreviewAria', { path: viewerFile.path }) : modifiedFilesTitle}
-          title={viewerFile ? (
-            <span className="turn-touched-viewer-title mono" title={viewerFile.path}>
-              {labelByKey.get(touchedFileKey(viewerFile)) ?? splitFilePathParts(viewerFile.path).fileName}
-            </span>
-          ) : modifiedFilesTitle}
-          titleExtra={viewerFile ? (
-            <FileBadges file={viewerFile} />
-          ) : agg.hasDiffStats && (agg.totalAddedLines > 0 || agg.totalRemovedLines > 0) ? (
-            <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} /></span>
-          ) : undefined}
+          title={viewerFile ? <span className="turn-touched-viewer-title mono" title={viewerFile.path}>{viewerTitle}</span> : viewerTitle}
+          titleExtra={viewerFile ? <FileBadges file={viewerFile} /> : totalStats}
           toolbar={viewerFile || (changesTabId && turnEntryId) ? (
             <PaneToolbar
               surface="transparent"
               border="none"
               label={detailLabel}
-              start={showBackToList || pagerNode !== null ? (
-                <>
-                  {showBackToList ? <IconButton size="sm" icon="arrow-left" label={backToListLabel} onClick={backToViewerList} /> : null}
-                  {pagerNode}
-                </>
-              ) : undefined}
+              start={backButton || pagerNode ? <>{backButton}{pagerNode}</> : undefined}
               actions={viewerActions(false)}
             />
           ) : undefined}
@@ -516,36 +503,17 @@ export function TurnTouchedFilesBar({
         <Dialog open onOpenChange={(next) => { if (!next) closeViewer(false) }}>
           <MobileSheet
             className="turn-touched-sheet"
-            onEscapeKeyDown={handleViewerEscape}
-            onCloseAutoFocus={handleViewerCloseAutoFocus}
-            onOpenAutoFocus={handleViewerOpenAutoFocus}
-            heading={viewerFile ? (
+            {...viewerEvents}
+            heading={(
               <>
-                {showBackToList ? (
-                  <IconButton variant="ghost" size="sm" icon="arrow-left" label={backToListLabel} onClick={backToViewerList} />
-                ) : null}
-                <DialogTitle className="helmx-modal-title turn-touched-viewer-title mono" title={viewerFile.path}>
-                  {labelByKey.get(touchedFileKey(viewerFile)) ?? splitFilePathParts(viewerFile.path).fileName}
+                {backButton}
+                <DialogTitle className={`helmx-modal-title turn-touched-viewer-title${viewerFile ? ' mono' : ''}`} title={viewerFile?.path}>
+                  {viewerTitle}
                 </DialogTitle>
-              </>
-            ) : (
-              <>
-                <DialogTitle className="helmx-modal-title turn-touched-viewer-title">
-                  {modifiedFilesTitle}
-                </DialogTitle>
-                {agg.hasDiffStats && (agg.totalAddedLines > 0 || agg.totalRemovedLines > 0) ? (
-                  <span className="turn-touched-file-stats mono tabular-nums">
-                    <DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} />
-                  </span>
-                ) : null}
+                {!viewerFile && totalStats}
               </>
             )}
-            headerActions={(
-              <>
-                {pagerNode}
-                {viewerActions(true)}
-              </>
-            )}
+            headerActions={<>{pagerNode}{viewerActions(true)}</>}
           >
             {detailBody}
           </MobileSheet>

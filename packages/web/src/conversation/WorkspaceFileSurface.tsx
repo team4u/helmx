@@ -2,18 +2,15 @@ import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNo
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Badge } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useStoreActions } from '../lib/store-context.js'
-import { dispatchComposerInsert } from './conversation-stores.js'
+import { usePreviewComposer } from './use-preview-composer.js'
 import { PreviewShell, type PreviewModalChromeOptions, type PreviewPresentation } from './PreviewShell.js'
 import { useWorkspaceFilePreview } from './preview-blob-hooks.js'
 import {
   buildAuthorizedWorkspaceReference,
   buildOutsideWorkspacePathReference,
   computeClickedLineRange,
-  formatPreviewSelectionPrompt,
   writeContextRefDragData,
   type PreviewLineRange,
-  type PreviewSelectionSnapshot,
 } from './preview-selection-model.js'
 
 export interface WorkspaceFileSurfaceProps {
@@ -23,7 +20,6 @@ export interface WorkspaceFilePreviewProps extends WorkspaceFileSurfaceProps { m
 
 export function WorkspaceFilePreview({ conversationId, path, startLine, endLine, active, modal }: WorkspaceFilePreviewProps): ReactNode {
   const { t } = useWebLocale()
-  const { openTarget, pushNotice } = useStoreActions()
   const preview = useWorkspaceFilePreview({ conversationId, path, startLine, endLine, active, onWindowModeChange: modal?.onWindowModeChange })
   const [manualLineRange, setManualLineRange] = useState<PreviewLineRange | null>(null)
   useEffect(() => { setManualLineRange(null) }, [conversationId, path, startLine, endLine])
@@ -40,37 +36,19 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
     setManualLineRange((cur) => computeClickedLineRange(cur ?? preview.highlightLines, line, shiftKey))
   }, [preview.highlightLines])
 
-  const handleReferenceToComposer = useCallback(() => {
-    const start = effectiveHighlightLines?.start, end = effectiveHighlightLines?.end
-    const ref = buildAuthorizedWorkspaceReference({ path, insideCwd: preview.insideCwd, startLine: start, endLine: end })
-    const delivered = dispatchComposerInsert(
-      ref !== null
-        ? { conversationId, references: [ref], focus: true }
-        : { conversationId, insertText: buildOutsideWorkspacePathReference(path, start, end), focus: true },
-    )
-    if (!delivered) openTarget({ kind: 'conversation', conversationId })
-    pushNotice({ type: 'notification', level: 'success', title: ref !== null ? t('conv.preview.referencedNotice') : t('conv.preview.outsideCwdTextRefNotice') })
-    modal?.onClose()
-  }, [conversationId, path, preview.insideCwd, effectiveHighlightLines, openTarget, pushNotice, t, modal])
-
-  const handleAskSelection = useCallback((sel: PreviewSelectionSnapshot) => {
-    const lineStart = sel.startLine !== undefined ? sel.startLine : effectiveHighlightLines?.start
-    const lineEnd = sel.startLine !== undefined ? sel.endLine : effectiveHighlightLines?.end
-    const prompt = formatPreviewSelectionPrompt({
-      title: path, text: sel.text, startLine: lineStart, endLine: lineEnd,
-      language: preview.language, isCode: !preview.markdown || preview.view === 'source',
-    })
-    const ref = buildAuthorizedWorkspaceReference({ path, insideCwd: preview.insideCwd, startLine: lineStart, endLine: lineEnd })
-    const delivered = dispatchComposerInsert({ conversationId, ...(ref !== null ? { references: [ref] } : {}), insertText: prompt, focus: true })
-    if (!delivered) openTarget({ kind: 'conversation', conversationId })
-    modal?.onClose()
-  }, [conversationId, path, preview.insideCwd, preview.language, preview.markdown, preview.view, effectiveHighlightLines, openTarget, modal])
-
+  const reference = useCallback((startLine?: number, endLine?: number) => {
+    const ref = buildAuthorizedWorkspaceReference({ path, insideCwd: preview.insideCwd, startLine, endLine })
+    return ref ? { references: [ref] } : { outsideCwd: true, fallback: buildOutsideWorkspacePathReference(path, startLine, endLine) }
+  }, [path, preview.insideCwd])
+  const composer = usePreviewComposer({
+    conversationId, onClose: modal?.onClose, reference, title: path, language: preview.language,
+    isCode: !preview.markdown || preview.view === 'source', range: effectiveHighlightLines,
+  })
   const handleDragStart = useCallback((event: DragEvent<HTMLElement>) => {
-    const start = effectiveHighlightLines?.start, end = effectiveHighlightLines?.end
-    const ref = buildAuthorizedWorkspaceReference({ path, insideCwd: preview.insideCwd, startLine: start, endLine: end })
-    if (ref !== null) writeContextRefDragData(event.dataTransfer, ref, buildOutsideWorkspacePathReference(path, start, end).trim())
-  }, [path, preview.insideCwd, effectiveHighlightLines])
+    const { start, end } = effectiveHighlightLines ?? {}
+    const ref = reference(start, end).references?.[0]
+    if (ref) writeContextRefDragData(event.dataTransfer, ref, buildOutsideWorkspacePathReference(path, start, end).trim())
+  }, [path, reference, effectiveHighlightLines])
 
   const source = useMemo<PreviewToolbarSlotProps['source']>(
     () => ({
@@ -114,8 +92,7 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
       headerBadges={headerBadges}
       active={active}
       onLineClick={preview.isTextLike ? handleLineClick : undefined}
-      onReferenceToComposer={handleReferenceToComposer}
-      onAskSelection={handleAskSelection}
+      {...composer}
       onDragStartSource={preview.insideCwd ? handleDragStart : undefined}
       secondaryActions={[{ id: 'refresh', icon: 'rotate-cw', label: t('conv.workspaceFile.refresh'), disabled: preview.refreshing, onSelect: preview.handleManualRefresh }]}
     />

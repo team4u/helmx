@@ -1,14 +1,14 @@
+import { usePendingPluginActions } from './plugin-detail/use-plugin-dialog-actions.js'
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { resolveLocalizedText, type PluginSummary } from '@helmx/protocol/browser'
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
-import { notify, useAsyncOps, useCenterFilters } from '../centers/center-hooks.js'
+import { notify, useAsyncOps, centerTabs, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pluginsApi } from '../lib/api.js'
 import { useCatalogActions, useOptionalGroupedUi, usePluginConfigCatalog, usePlugins, useSkills, useStoreActions } from '../lib/store-context.js'
 import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
-import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { CoreCapabilityCard, CoreCapabilityDetailDialog } from './CoreCapabilityDetailDialog.js'
 import { buildCoreCapabilityOwners, coreCapabilityFilterLabel, filterCoreCapabilities, summarizeCoreCapabilities, type CoreCapabilityFilter, type CoreCapabilityOwner } from './core-capability-model.js'
@@ -18,10 +18,8 @@ import { PluginInstallModal } from './PluginInstallModal.js'
 import { filterPlugins, pluginStatusTabLabel, pluginsCenterTab, summarizePlugins, type PluginStatusFilter } from './plugin-center-model.js'
 import { formatBatchUpdateSummary, formatUpdateResultDetail, isPluginConflict, listManagedPlugins, pluginPackageErrorText, pluginToggleErrorText } from './plugin-package-model.js'
 
-const PLUGIN_STATUS_TABS: ReadonlyArray<PluginStatusFilter> = ['all', 'views', 'enabled', 'disabled']
-const CORE_FILTER_TABS: ReadonlyArray<CoreCapabilityFilter> = ['all', 'actions', 'skills']
-const parsePluginStatusFilter = createCategoryTabParser(PLUGIN_STATUS_TABS)
-const parseCoreCapabilityFilter = createCategoryTabParser(CORE_FILTER_TABS)
+const PLUGIN_STATUS_TABS = centerTabs<PluginStatusFilter>(['all', 'views', 'enabled', 'disabled'])
+const CORE_FILTER_TABS = centerTabs<CoreCapabilityFilter>(['all', 'actions', 'skills'])
 const coreTarget = (coreOwner?: string, coreAction?: string): Extract<ResolvedTarget, { kind: 'plugins' }> => ({
   kind: 'plugins', tab: 'core', ...(coreOwner !== undefined ? { coreOwner } : {}), ...(coreAction !== undefined ? { coreAction } : {}),
 })
@@ -39,13 +37,11 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   const ops = useAsyncOps<'refresh'>()
 
   const [refreshingCore, setRefreshingCore] = useState(false)
-  const togglingRef = useRef(new Set<string>())
-  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const { pending: togglingIds, run: toggle } = usePendingPluginActions(ops.isMounted)
+  const { pending: updatingIds, run: update, isBusy: updating } = usePendingPluginActions(ops.isMounted)
   const [installOpen, setInstallOpen] = useState(false)
-  const [updatingIds, setUpdatingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [batchUpdate, setBatchUpdate] = useState<{ current: number; total: number } | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
-  const updatingRef = useRef<Set<string>>(new Set())
   const batchRunningRef = useRef(false)
   const refreshGenRef = useRef(0)
 
@@ -54,7 +50,7 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   const pluginCounts = useMemo(() => ({ all: statusSummary.total, views: statusSummary.withViews, enabled: statusSummary.enabled, disabled: statusSummary.disabled }), [statusSummary])
   const pluginFilters = useCenterFilters({
     isSplit, queryKey: 'plugins-query', tabKey: 'plugins-status-filter', defaultTab: 'all',
-    tabs: PLUGIN_STATUS_TABS, parseTab: parsePluginStatusFilter, counts: pluginCounts, getLabel: useCallback((k: PluginStatusFilter) => pluginStatusTabLabel(k, t), [t]),
+    ...PLUGIN_STATUS_TABS, counts: pluginCounts, getLabel: useCallback((k: PluginStatusFilter) => pluginStatusTabLabel(k, t), [t]),
   })
   const filteredPlugins = useMemo(() => filterPlugins(plugins, { query: pluginFilters.query, status: pluginFilters.activeTab }, locale, groupedUi, pluginConfigCatalog), [plugins, pluginFilters.query, pluginFilters.activeTab, locale, groupedUi, pluginConfigCatalog])
 
@@ -75,7 +71,7 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   const coreCounts = useMemo(() => ({ all: coreSummary.total, actions: coreSummary.withActions, skills: coreSummary.withSkills }), [coreSummary])
   const coreFilters = useCenterFilters({
     isSplit, queryKey: 'plugins-core-query', tabKey: 'plugins-core-filter', defaultTab: 'all',
-    tabs: CORE_FILTER_TABS, parseTab: parseCoreCapabilityFilter, counts: coreCounts, getLabel: useCallback((k: CoreCapabilityFilter) => coreCapabilityFilterLabel(k, t), [t]),
+    ...CORE_FILTER_TABS, counts: coreCounts, getLabel: useCallback((k: CoreCapabilityFilter) => coreCapabilityFilterLabel(k, t), [t]),
   })
   const filteredCoreOwners = useMemo(() => filterCoreCapabilities(coreOwners, { query: coreFilters.query, filter: coreFilters.activeTab }), [coreOwners, coreFilters.query, coreFilters.activeTab])
   const selectedCoreActionId = coreNav.target && pluginsCenterTab(coreNav.target) === 'core' ? coreNav.target.coreAction : undefined
@@ -87,24 +83,8 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   }, [refreshTick, syncPlugins])
 
   const handlePackageChanged = () => setRefreshTick((tick) => tick + 1)
-  const withUpdatingId = async <T,>(id: string, task: () => Promise<T>): Promise<T> => {
-    updatingRef.current.add(id); setUpdatingIds(new Set(updatingRef.current))
-    try { return await task() } finally { updatingRef.current.delete(id); if (ops.isMounted()) setUpdatingIds(new Set(updatingRef.current)) }
-  }
-
-  const handleTogglePlugin = async (plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => {
-    if (togglingRef.current.has(plugin.id)) return
-    togglingRef.current.add(plugin.id)
-    setTogglingIds(new Set(togglingRef.current))
-    const nextEnabled = targetEnabled ?? !plugin.enabled
-    try {
-      if (nextEnabled) await pluginsApi.enable(plugin.id)
-      else await pluginsApi.disable(plugin.id, options)
-    } finally {
-      togglingRef.current.delete(plugin.id)
-      if (ops.isMounted()) setTogglingIds(new Set(togglingRef.current))
-    }
-  }
+  const handleTogglePlugin = (plugin: PluginSummary, enabled = !plugin.enabled, options?: { force?: boolean }) =>
+    toggle(plugin.id, 'toggle', () => enabled ? pluginsApi.enable(plugin.id) : pluginsApi.disable(plugin.id, options))
 
   const handleListToggle = async (plugin: PluginSummary, enabled: boolean) => {
     try {
@@ -120,9 +100,9 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   }
 
   const handleUpdateSingle = async (plugin: PluginSummary) => {
-    if (!plugin.managed || batchRunningRef.current || updatingRef.current.has(plugin.id)) return
+    if (!plugin.managed || batchRunningRef.current) return
     const name = resolveLocalizedText(plugin.name, locale) || plugin.id
-    await withUpdatingId(plugin.id, async () => {
+    await update(plugin.id, 'update', async () => {
       try {
         const result = await pluginsApi.update(plugin.id)
         if (!ops.isMounted()) return
@@ -135,7 +115,7 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   }
 
   const handleUpdateAll = async () => {
-    if (batchRunningRef.current || updatingRef.current.size > 0) return
+    if (batchRunningRef.current || updating()) return
     const targets = listManagedPlugins(plugins)
     if (targets.length === 0) return
     batchRunningRef.current = true
@@ -146,7 +126,7 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
         if (!ops.isMounted()) break
         const target = targets[i]!
         setBatchUpdate({ current: i + 1, total: targets.length })
-        await withUpdatingId(target.id, async () => {
+        await update(target.id, 'update', async () => {
           try { if ((await pluginsApi.update(target.id)).changed) updated += 1; else unchanged += 1 }
           catch (err) { failures.push(`${resolveLocalizedText(target.name, locale) || target.id}: ${pluginPackageErrorText(err, t('plugins.package.action.update'), t)}`) }
         })

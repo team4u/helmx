@@ -24,7 +24,6 @@ import { isImeComposing } from '../lib/ime.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
-  type CompletionCategoryOption,
   type CompletionGroup,
   type MergedCompletionItem,
 } from './composer-completion-model.js'
@@ -32,7 +31,6 @@ import {
   partitionSlashMenuItems,
   useComposerSlashPrefs,
   type InputHistoryItem,
-  type SlashSectionKind,
   type UseComposerSlashPrefsResult,
 } from './conversation-stores.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
@@ -95,7 +93,11 @@ function useListboxPopoverNav<T>({ open, items, resetKey, listboxId, closeOnEmpt
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [open, onKeyDown])
 
-  const optionProps = (index: number) => ({
+  return { optionProps: (index: number) => listOption(nav, listboxId, index), listRef }
+}
+
+function listOption(nav: ReturnType<typeof useListKeyboardNav>, listboxId: string, index: number) {
+  return {
     id: `${listboxId}-opt-${index}`,
     ref: nav.getItemRef(index),
     role: 'option',
@@ -103,23 +105,20 @@ function useListboxPopoverNav<T>({ open, items, resetKey, listboxId, closeOnEmpt
     active: index === nav.activeIndex,
     onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => nav.hoverIndex(index, event),
     onMouseDown: (event: React.MouseEvent<HTMLButtonElement>) => event.preventDefault(),
-  })
-  return { optionProps, listRef }
+  }
 }
 
 // ============================================================================
 // CommandPopover ('/')
 // ============================================================================
-export interface PopoverItem {
-  id: string
-  label: string
-  hint?: string
-  badge?: string
-  icon?: string
-  searchText?: string
-  plainLabel?: boolean
-  apply?: string
-  run?: () => void
+export interface PopoverItem extends Omit<SlashMenuItem, 'kind' | 'template'> {}
+
+function commandDecorations(item: PopoverItem) {
+  return {
+    icon: item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined,
+    badge: item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined,
+    trailing: item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined,
+  }
 }
 
 export interface CommandPopoverProps {
@@ -166,19 +165,14 @@ export function CommandPopover({
   const items = partitioned.flat
   const visible = useMemo(() => items.slice(0, SLASH_VISIBLE_LIMIT), [items])
   const visibleSections = useMemo(() => {
-    const out: Array<{ kind: SlashSectionKind; items: Array<{ item: PopoverItem; index: number }> }> = []
-    let remaining = SLASH_VISIBLE_LIMIT
-    let index = 0
-    for (const s of partitioned.sections) {
-      if (remaining <= 0) break
-      const slice = s.items.slice(0, remaining)
-      if (slice.length === 0) continue
-      out.push({ kind: s.kind, items: slice.map((item) => ({ item, index: index++ })) })
-      remaining -= slice.length
-    }
-    return out
-  }, [partitioned.sections])
-  const showHeaders = visibleSections.length > 1 || (visibleSections.length === 1 && visibleSections[0]!.kind !== 'all')
+    let offset = 0
+    return partitioned.sections.flatMap(({ kind, items }) => {
+      const start = offset
+      offset += items.length
+      return start < visible.length && items.length ? [{ kind, start, items: visible.slice(start, offset) }] : []
+    })
+  }, [partitioned.sections, visible])
+  const showHeaders = visibleSections.length > 1 || visibleSections[0]?.kind !== 'all'
   const favoriteSet = useMemo(() => new Set(prefs.favoriteIds), [prefs.favoriteIds])
   const pinnedSet = useMemo(() => new Set(prefs.pinnedIds), [prefs.pinnedIds])
   const resetKey = `${query}\0${visible.map((i) => i.id).join('|')}`
@@ -224,7 +218,7 @@ export function CommandPopover({
               return (
                 <div key={section.kind} className="helmx-completion-group">
                   {showHeaders ? <div className="composer-completion-group-header" role="presentation">{sectionLabel}</div> : null}
-                  {section.items.map(({ item, index: idx }) => {
+                  {section.items.map((item, index) => {
                     const isFav = favoriteSet.has(item.id)
                     const isPinned = pinnedSet.has(item.id)
                     const favLabel = t(isFav ? 'composer.command.favoriteRemove' : 'composer.command.favoriteAdd', { name: item.label })
@@ -232,10 +226,8 @@ export function CommandPopover({
                     return (
                       <div key={`${section.kind}:${item.id}`} className="helmx-completion-row">
                         <UiPopoverItem
-                          {...optionProps(idx)}
-                          icon={item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined}
-                          badge={item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined}
-                          trailing={item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined}
+                          {...optionProps(section.start + index)}
+                          {...commandDecorations(item)}
                           onClick={() => commitItem(item)}
                         >
                           <span className={item.plainLabel ? 'popover-item-label' : 'popover-item-label mono'}>{item.label}</span>
@@ -279,10 +271,6 @@ export interface CompletionPopoverProps {
   onActiveOptionIdChange?: (optionId: string | undefined) => void
 }
 
-type CompletionNavEntry =
-  | { kind: 'category'; navKey: string; category: CompletionCategoryOption; clearQuery: boolean }
-  | { kind: 'item'; navKey: string; entry: MergedCompletionItem }
-
 export function CompletionPopover({
   open,
   trigger,
@@ -301,51 +289,26 @@ export function CompletionPopover({
   const effectiveListboxId = listboxId ?? fallbackId
 
   const mode = snapshot.mode ?? 'results'
-  const categories = useMemo(() => snapshot.categories ?? [], [snapshot.categories])
   const lockedCategory = mode === 'locked' ? snapshot.lockedCategory : undefined
   const isLocked = lockedCategory !== undefined
-  const isCategoryDirectory = mode === 'categories' && categories.length > 0 && onSelectCategory !== undefined
-  const matchedCategories = useMemo(
-    () => (mode === 'results' && onSelectCategory !== undefined ? (snapshot.matchedCategories ?? []) : []),
-    [mode, onSelectCategory, snapshot.matchedCategories],
-  )
+  const directory = snapshot.categories ?? []
+  const isCategoryDirectory = mode === 'categories' && directory.length > 0 && onSelectCategory !== undefined
   const queryIsEmpty = (snapshot.query ?? '') === ''
-
-  const { visibleGroups, visibleItemCount, navEntries } = useMemo(() => {
-    if (isCategoryDirectory) {
-      const entries: CompletionNavEntry[] = categories.map((category) => ({
-        kind: 'category',
-        navKey: `cat:${category.key}`,
-        category,
-        clearQuery: false,
-      }))
-      return { visibleGroups: [] as CompletionGroup[], visibleItemCount: 0, navEntries: entries }
-    }
-    const groups: CompletionGroup[] =
-      snapshot.groups !== undefined
-        ? snapshot.groups.filter((g) => g.items.length > 0)
-        : snapshot.items.length > 0
-          ? [{ key: '__default__', pluginId: '', label: '', items: snapshot.items.slice(0, COMPLETION_VISIBLE_LIMIT), totalCount: snapshot.items.length }]
-          : []
-    const entries: CompletionNavEntry[] = matchedCategories.map((category) => ({
-      kind: 'category',
-      navKey: `jump:${category.key}`,
-      category,
-      clearQuery: true,
-    }))
-    let itemCount = 0
-    for (const group of groups) {
-      for (const entry of group.items) {
-        entries.push({ kind: 'item', navKey: `item:${entry.key}`, entry })
-        itemCount++
-      }
-    }
-    return { visibleGroups: groups, visibleItemCount: itemCount, navEntries: entries }
-  }, [isCategoryDirectory, categories, snapshot.groups, snapshot.items, matchedCategories])
-
+  const categories = isCategoryDirectory ? directory
+    : mode === 'results' && onSelectCategory ? snapshot.matchedCategories ?? [] : []
+  const visibleGroups: CompletionGroup[] = isCategoryDirectory ? [] : snapshot.groups?.filter((g) => g.items.length > 0) ?? (
+    snapshot.items.length === 0 ? [] : [{
+      key: '__default__', pluginId: '', label: '', items: snapshot.items.slice(0, COMPLETION_VISIBLE_LIMIT), totalCount: snapshot.items.length,
+    }]
+  )
+  const entries = visibleGroups.flatMap((group) => group.items)
+  const visibleItemCount = entries.length
+  const navEntries = [...categories, ...entries]
   const showGroupHeaders = !isLocked && ((snapshot.sourceCount ?? visibleGroups.length) >= 2 || visibleGroups.some((g) => g.label !== ''))
   const defaultIcon = trigger === '@' ? 'at-sign' : 'hash'
-  const navSignature = `${mode}:${lockedCategory?.key ?? ''}:${navEntries.map((e) => e.navKey).join('|')}`
+  const categoryPrefix = isCategoryDirectory ? 'cat' : 'jump'
+  const navKeys = navEntries.map(entry => `${'item' in entry ? 'item' : categoryPrefix}:${entry.key}`)
+  const navSignature = `${mode}:${lockedCategory?.key ?? ''}:${navKeys.join('|')}`
   const triggerTitle = t(trigger === '@' ? 'composer.completion.triggerMentions' : 'composer.completion.triggerCompletion')
   const kbdHint = isCategoryDirectory
     ? t('composer.kbd.navOpenClose')
@@ -359,8 +322,8 @@ export function CompletionPopover({
     resetKey: navSignature,
     listboxId: effectiveListboxId,
     onPick: (entry) => {
-      if (entry.kind === 'category') onSelectCategory?.(entry.category.key, { clearQuery: entry.clearQuery })
-      else onPick(entry.entry)
+      if ('item' in entry) onPick(entry)
+      else onSelectCategory?.(entry.key, { clearQuery: !isCategoryDirectory })
     },
     onClose,
     onBack: isLocked && queryIsEmpty ? onClearCategory : undefined,
@@ -373,7 +336,25 @@ export function CompletionPopover({
 
   const showFooterTruncation = !isCategoryDirectory && (isLocked || visibleGroups.length <= 1 ? snapshot.total > visibleItemCount : snapshot.truncated)
 
-  let flatCursor = 0
+  const chevron = <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
+  const categoryRows = categories.map((category, index) => (
+    <UiPopoverItem
+      key={isCategoryDirectory ? category.key : `jump:${category.key}`}
+      {...optionProps(index)}
+      data-completion-category={category.key}
+      icon={category.icon ?? defaultIcon}
+      trailing={isCategoryDirectory ? chevron : (
+        <span className="composer-completion-category-trailing">
+          <span className="popover-item-meta">{t('composer.completion.enterGroupHint')}</span>
+          {chevron}
+        </span>
+      )}
+      onClick={() => onSelectCategory?.(category.key, { clearQuery: !isCategoryDirectory })}
+    >
+      <span className="popover-item-label">{category.label}</span>
+    </UiPopoverItem>
+  ))
+  let flatCursor = categories.length
   return (
     <CompletionPopoverShell open={open} anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={t('composer.completion.candidatesAria', { title: lockedCategory?.label ?? triggerTitle })} onClose={onClose}>
       {isLocked ? (
@@ -397,46 +378,14 @@ export function CompletionPopover({
         </PopoverHeader>
       )}
       <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.completion.listAria', { title: lockedCategory?.label ?? triggerTitle })} className="helmx-completion-list">
-        {isCategoryDirectory ? (
-          categories.map((category, index) => (
-            <UiPopoverItem
-              key={category.key}
-              {...optionProps(index)}
-              data-completion-category={category.key}
-              icon={category.icon ?? defaultIcon}
-              trailing={<HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />}
-              onClick={() => onSelectCategory?.(category.key, { clearQuery: false })}
-            >
-              <span className="popover-item-label">{category.label}</span>
-            </UiPopoverItem>
-          ))
-        ) : (
+        {isCategoryDirectory ? categoryRows : (
           <>
-            {matchedCategories.length > 0 ? (
+            {categories.length > 0 ? (
               <div className="composer-completion-group" role="group" aria-label={t('composer.completion.groupsSection')}>
                 <div className="composer-completion-group-header">
                   <span className="composer-completion-group-title"><span className="truncate">{t('composer.completion.groupsSection')}</span></span>
                 </div>
-                {matchedCategories.map((category) => {
-                  const idx = flatCursor++
-                  return (
-                    <UiPopoverItem
-                      key={`jump:${category.key}`}
-                      {...optionProps(idx)}
-                      data-completion-category={category.key}
-                      icon={category.icon ?? defaultIcon}
-                      trailing={
-                        <span className="composer-completion-category-trailing">
-                          <span className="popover-item-meta">{t('composer.completion.enterGroupHint')}</span>
-                          <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
-                        </span>
-                      }
-                      onClick={() => onSelectCategory?.(category.key, { clearQuery: true })}
-                    >
-                      <span className="popover-item-label">{category.label}</span>
-                    </UiPopoverItem>
-                  )
-                })}
+                {categoryRows}
               </div>
             ) : null}
             {visibleGroups.map((group) => {
@@ -486,7 +435,7 @@ export function CompletionPopover({
                     </span>
                   ))}
                 </div>
-              ) : matchedCategories.length === 0 ? (
+              ) : categories.length === 0 ? (
                 <div className="composer-completion-state" role="status">
                   <EmptyState compact title={t('composer.completion.noMatches')} />
                 </div>
@@ -515,7 +464,7 @@ export interface ComposerHistorySlotProps {
   onSelect: (text: string, references: ReadonlyArray<ContextReference> | undefined, mode: 'replace' | 'append') => void
 }
 
-interface ComposerHistoryPopoverProps extends ComposerHistorySlotProps {
+interface PickerControls {
   open: boolean
   onOpenChange: (open: boolean) => void
   anchorRef: React.RefObject<HTMLElement | null>
@@ -523,193 +472,38 @@ interface ComposerHistoryPopoverProps extends ComposerHistorySlotProps {
   onReturnFocus: () => boolean
 }
 
-export function ComposerHistoryPopover({
-  items,
-  open,
-  onOpenChange,
-  anchorRef,
-  triggerRef,
-  onReturnFocus,
-  onSelect,
-}: ComposerHistoryPopoverProps) {
+function SearchablePicker<T>({
+  open, onOpenChange, anchorRef, triggerRef, onReturnFocus,
+  items, searchText, header, placeholder, empty, variant, onSelect, renderRow,
+}: PickerControls & {
+  items: readonly T[]
+  searchText: (item: T) => string
+  header: string
+  placeholder: string
+  empty: string
+  variant: 'history' | 'template'
+  onSelect: (item: T, append: boolean) => void
+  renderRow: (item: T, option: ReturnType<typeof listOption>, pick: (append?: boolean) => void) => React.ReactNode
+}) {
   const { t } = useWebLocale()
   const listboxId = useId()
   const [query, setQuery] = useState('')
-
-  const filtered = useMemo(() => {
-    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    return tokens.length === 0 ? items : items.filter((item) => { const hay = item.text.toLowerCase(); return tokens.every((tok) => hay.includes(tok)) })
-  }, [items, query])
-
-  const close = useCallback((): void => {
-    setQuery('')
-    onOpenChange(false)
-  }, [onOpenChange])
-
-  const pick = useCallback((item: InputHistoryItem, mode: 'replace' | 'append'): void => {
-    onSelect(item.text, item.references, mode)
-    close()
-  }, [close, onSelect])
-
-  const nav = useListKeyboardNav({
-    count: filtered.length,
-    initialIndex: 0,
-    enabled: open && filtered.length > 0,
-    resetKey: `${filtered.length}:${query}`,
-    onSelect: (index) => {
-      const hit = filtered[index]
-      if (hit !== undefined) pick(hit, 'replace')
-    },
-  })
-
-  const activeOptionId = open && filtered.length > 0 && nav.activeIndex >= 0 && nav.activeIndex < filtered.length
-    ? `${listboxId}-opt-${nav.activeIndex}`
-    : undefined
-
-  const handleContainerKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (event.target instanceof Element && event.target.closest('input, textarea, button') !== null) return
-    nav.onKeyDown(event)
-  }, [nav])
-
-  return (
-    <CompletionPopoverShell
-      open={open}
-      anchor={anchorRef.current}
-      triggerRef={triggerRef}
-      side="top"
-      align="start"
-      sideOffset={8}
-      collisionPadding={12}
-      preserveFocus={false}
-      className="composer-popover composer-completion-popover composer-history-popover"
-      ariaLabel={t('composer.history.header')}
-      header={
-        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
-          {t('composer.history.header')}
-        </PopoverHeader>
-      }
-      search={
-        items.length > 0
-          ? {
-              value: query,
-              onChange: setQuery,
-              placeholder: t('composer.history.searchPlaceholder'),
-              ariaLabel: t('composer.history.searchPlaceholder'),
-              onKeyDown: nav.onKeyDown,
-              inputRole: 'combobox',
-              ariaAutocomplete: 'list',
-              ariaControls: listboxId,
-              ariaExpanded: open,
-              ariaActiveDescendant: activeOptionId,
-            }
-          : undefined
-      }
-      contentProps={{ onKeyDown: handleContainerKeyDown }}
-      onReturnFocus={onReturnFocus}
-      onClose={close}
-    >
-      {items.length === 0 || filtered.length === 0 ? (
-        <div id={listboxId} className="helmx-completion-state composer-completion-state" role="status">
-          <EmptyState compact title={t(items.length === 0 ? 'composer.history.empty' : 'composer.history.noMatches')} />
-        </div>
-      ) : (
-        <div id={listboxId} className="helmx-completion-list" role="listbox" aria-label={t('composer.history.header')}>
-          {filtered.map((item, idx) => {
-            const refCount = item.references?.length ?? 0
-            const singleLine = item.text.replace(/\s+/g, ' ').trim()
-            const preview = singleLine.length > 120 ? `${singleLine.slice(0, 120)}…` : singleLine
-            const isActive = idx === nav.activeIndex
-            return (
-              <div key={item.id} className="helmx-completion-row">
-                <UiPopoverItem
-                  ref={nav.getItemRef(idx)}
-                  id={`${listboxId}-opt-${idx}`}
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={isActive}
-                  active={isActive}
-                  className="composer-history-item"
-                  title={item.text}
-                  trailing={refCount > 0 ? <Badge tone="neutral">{t('composer.queue.referencesCount', { count: refCount })}</Badge> : undefined}
-                  onMouseEnter={(e) => nav.hoverIndex(idx, e)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => pick(item, 'replace')}
-                >
-                  <span className="popover-item-label">{preview}</span>
-                </UiPopoverItem>
-                <div className="helmx-completion-row-actions">
-                  <IconButton
-                    size="xs"
-                    variant="ghost"
-                    icon="plus"
-                    tabIndex={isActive ? 0 : -1}
-                    label={t('composer.history.appendEntry')}
-                    title={t('composer.history.appendEntry')}
-                    className="composer-history-append-btn"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => pick(item, 'append')}
-                  />
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </CompletionPopoverShell>
-  )
-}
-
-// ============================================================================
-// ComposerTemplatePicker ("Prompt templates" entry of the `+` menu)
-// ============================================================================
-export interface ComposerTemplatePickerProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  /** Template items of the shared slash menu (`kind: 'template'`), role starters first, then global templates. */
-  items: ReadonlyArray<SlashMenuItem>
-  onSelect: (item: SlashMenuItem) => void
-  anchorRef: React.RefObject<HTMLElement | null>
-  triggerRef?: React.RefObject<HTMLElement | null>
-  onReturnFocus: () => boolean
-}
-
-/**
- * Searchable template picker over the same template items as the `/` menu. It never edits the draft:
- * the pick is applied by the caller against the draft selection that was current when the picker opened.
- */
-export function ComposerTemplatePicker({
-  open,
-  onOpenChange,
-  items,
-  onSelect,
-  anchorRef,
-  triggerRef,
-  onReturnFocus,
-}: ComposerTemplatePickerProps): React.JSX.Element | null {
-  const { t } = useWebLocale()
-  const listboxId = useId()
-  const headerLabel = t('composer.command.templatesHeader')
-  const [query, setQuery] = useState('')
-
   const filtered = useMemo(() => {
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
     return tokens.length === 0 ? items : items.filter((item) => {
-      const hay = `${item.label} ${item.searchText ?? ''} ${item.hint ?? ''}`.toLowerCase()
-      return tokens.every((tok) => hay.includes(tok))
+      const hay = searchText(item).toLowerCase()
+      return tokens.every((token) => hay.includes(token))
     })
-  }, [items, query])
-
-  const close = useCallback((): void => {
+  }, [items, query, searchText])
+  const close = useCallback(() => {
     setQuery('')
     onOpenChange(false)
   }, [onOpenChange])
-
-  // After a pick, the apply logic owns focus (editor caret or the first template slot). When nothing claimed it —
-  // a pick the draft guard rejected — focus goes back the way the caller wants, or to the surviving trigger on touch
-  // (never the editor, which would open the soft keyboard).
-  const pick = useCallback((item: SlashMenuItem): void => {
-    onSelect(item)
+  const pick = (item: T, append = false) => {
+    onSelect(item, append)
     close()
+    // Give the editor or first slot priority. On rejection, fall back to the trigger on touch to avoid the soft keyboard.
+    if (variant !== 'template') return
     if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return
     window.requestAnimationFrame(() => {
       const active = document.activeElement
@@ -717,8 +511,7 @@ export function ComposerTemplatePicker({
       if (!unclaimed || onReturnFocus()) return
       triggerRef?.current?.focus({ preventScroll: true })
     })
-  }, [close, onReturnFocus, onSelect, triggerRef])
-
+  }
   const nav = useListKeyboardNav({
     count: filtered.length,
     initialIndex: 0,
@@ -739,8 +532,7 @@ export function ComposerTemplatePicker({
     nav.onKeyDown(event)
   }, [nav])
 
-  if (!open || anchorRef.current === null) return null
-
+  if (variant === 'template' && (!open || anchorRef.current === null)) return null
   return (
     <CompletionPopoverShell
       open={open}
@@ -751,11 +543,11 @@ export function ComposerTemplatePicker({
       sideOffset={8}
       collisionPadding={12}
       preserveFocus={false}
-      className="composer-popover composer-completion-popover composer-template-popover"
-      ariaLabel={headerLabel}
+      className={`composer-popover composer-completion-popover composer-${variant}-popover`}
+      ariaLabel={header}
       header={
         <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
-          {headerLabel}
+          {header}
         </PopoverHeader>
       }
       search={
@@ -763,8 +555,8 @@ export function ComposerTemplatePicker({
           ? {
               value: query,
               onChange: setQuery,
-              placeholder: t('composer.command.templatesSearchPlaceholder'),
-              ariaLabel: t('composer.command.templatesSearchPlaceholder'),
+              placeholder: placeholder,
+              ariaLabel: placeholder,
               onKeyDown: nav.onKeyDown,
               inputRole: 'combobox',
               ariaAutocomplete: 'list',
@@ -778,38 +570,102 @@ export function ComposerTemplatePicker({
       onReturnFocus={onReturnFocus}
       onClose={close}
     >
-      {filtered.length === 0 ? (
+      {items.length === 0 || filtered.length === 0 ? (
         <div id={listboxId} className="helmx-completion-state composer-completion-state" role="status">
-          <EmptyState compact title={t('composer.command.templatesNoMatches')} />
+          <EmptyState compact title={empty} />
         </div>
       ) : (
-        <div id={listboxId} className="helmx-completion-list" role="listbox" aria-label={headerLabel}>
-          {filtered.map((item, idx) => {
-            const isActive = idx === nav.activeIndex
-            return (
-              <UiPopoverItem
-                key={item.id}
-                ref={nav.getItemRef(idx)}
-                id={`${listboxId}-opt-${idx}`}
-                role="option"
-                tabIndex={-1}
-                aria-selected={isActive}
-                active={isActive}
-                className="composer-template-item"
-                title={item.hint}
-                icon={item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined}
-                badge={item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined}
-                trailing={item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined}
-                onMouseEnter={(e) => nav.hoverIndex(idx, e)}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(item)}
-              >
-                <span className="popover-item-label">{item.label}</span>
-              </UiPopoverItem>
-            )
-          })}
+        <div id={listboxId} className="helmx-completion-list" role="listbox" aria-label={header}>
+          {filtered.map((item, index) => renderRow(item, listOption(nav, listboxId, index), (append) => pick(item, append)))}
         </div>
       )}
     </CompletionPopoverShell>
+  )
+}
+
+const historyText = (item: InputHistoryItem) => item.text
+const templateText = (item: SlashMenuItem) => `${item.label} ${item.searchText ?? ''} ${item.hint ?? ''}`
+
+export function ComposerHistoryPopover({ items, onSelect, ...controls }: ComposerHistorySlotProps & PickerControls) {
+  const { t } = useWebLocale()
+  return (
+    <SearchablePicker
+      {...controls}
+      variant="history"
+      items={items}
+      searchText={historyText}
+      header={t('composer.history.header')}
+      placeholder={t('composer.history.searchPlaceholder')}
+      empty={t(items.length === 0 ? 'composer.history.empty' : 'composer.history.noMatches')}
+      onSelect={(item, append) => onSelect(item.text, item.references, append ? 'append' : 'replace')}
+      renderRow={(item, option, pick) => {
+        const refCount = item.references?.length ?? 0
+        const singleLine = item.text.replace(/\s+/g, ' ').trim()
+        const preview = singleLine.length > 120 ? `${singleLine.slice(0, 120)}…` : singleLine
+        return (
+          <div key={item.id} className="helmx-completion-row">
+            <UiPopoverItem
+              {...option}
+              tabIndex={-1}
+              className="composer-history-item"
+              title={item.text}
+              trailing={refCount > 0 ? <Badge tone="neutral">{t('composer.queue.referencesCount', { count: refCount })}</Badge> : undefined}
+              onClick={() => pick()}
+            >
+              <span className="popover-item-label">{preview}</span>
+            </UiPopoverItem>
+            <div className="helmx-completion-row-actions">
+              <IconButton
+                size="xs"
+                variant="ghost"
+                icon="plus"
+                tabIndex={option.active ? 0 : -1}
+                label={t('composer.history.appendEntry')}
+                title={t('composer.history.appendEntry')}
+                className="composer-history-append-btn"
+                onMouseDown={option.onMouseDown}
+                onClick={() => pick(true)}
+              />
+            </div>
+          </div>
+        )
+      }}
+    />
+  )
+}
+
+export interface ComposerTemplatePickerProps extends PickerControls {
+  /** Template items of the shared slash menu, role starters first, then global templates. */
+  items: ReadonlyArray<SlashMenuItem>
+  onSelect: (item: SlashMenuItem) => void
+}
+
+/** The caller applies the pick to the selection captured when the `+` menu opened. */
+export function ComposerTemplatePicker({ items, onSelect, ...controls }: ComposerTemplatePickerProps): React.JSX.Element | null {
+  const { t } = useWebLocale()
+  return (
+    <SearchablePicker
+      {...controls}
+      variant="template"
+      items={items}
+      searchText={templateText}
+      header={t('composer.command.templatesHeader')}
+      placeholder={t('composer.command.templatesSearchPlaceholder')}
+      empty={t('composer.command.templatesNoMatches')}
+      onSelect={(item) => onSelect(item)}
+      renderRow={(item, option, select) => (
+        <UiPopoverItem
+          key={item.id}
+          {...option}
+          {...commandDecorations(item)}
+          tabIndex={-1}
+          className="composer-template-item"
+          title={item.hint}
+          onClick={() => select()}
+        >
+          <span className="popover-item-label">{item.label}</span>
+        </UiPopoverItem>
+      )}
+    />
   )
 }

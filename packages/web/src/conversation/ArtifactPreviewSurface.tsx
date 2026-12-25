@@ -2,16 +2,14 @@ import { useCallback, useContext, useMemo, type DragEvent, type ReactNode } from
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { PaneShortcutContext } from '../lib/pane-shortcuts.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversations, usePrimaryTarget, useStoreActions } from '../lib/store-context.js'
-import { dispatchComposerInsert } from './conversation-stores.js'
+import { useConversations, usePrimaryTarget } from '../lib/store-context.js'
+import { usePreviewComposer } from './use-preview-composer.js'
 import { PreviewShell, type PreviewModalChromeOptions, type PreviewPresentation } from './PreviewShell.js'
 import { useArtifactPreview } from './preview-blob-hooks.js'
 import {
   buildArtifactTextReference,
-  formatPreviewSelectionPrompt,
   isArtifactLineageAuthorized,
   writeArtifactDragData,
-  type PreviewSelectionSnapshot,
 } from './preview-selection-model.js'
 
 export interface ArtifactPreviewSurfaceProps { artifactId: string; conversationId?: number; active?: boolean }
@@ -21,7 +19,6 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
   const { t } = useWebLocale()
   const conversations = useConversations()
   const primaryTarget = usePrimaryTarget()
-  const { openTarget, pushNotice } = useStoreActions()
   const preview = useArtifactPreview({ artifactId, conversationId })
 
   const source = useMemo<PreviewToolbarSlotProps['source']>(
@@ -34,39 +31,18 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
 
   const paneId = useContext(PaneShortcutContext)
   const targetConvId = !paneId && primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : (conversationId ?? preview.meta?.conversationId)
-  const canDeliver = targetConvId !== undefined && targetConvId > 0
-
-  const buildDirectAttachment = () => {
+  const reference = useCallback(() => {
     const m = preview.meta
-    return m !== undefined && targetConvId !== undefined && isArtifactLineageAuthorized(conversations, targetConvId, m.conversationId)
-      ? [{ artifactId: m.id, name: m.name, mimeType: m.mimeType, size: m.size, sourceConversationId: m.conversationId }]
-      : undefined
-  }
-
-  const handleReferenceToComposer = useCallback(() => {
-    if (!canDeliver || targetConvId === undefined) return
-    const attachments = buildDirectAttachment()
-    const delivered = dispatchComposerInsert(
-      attachments
-        ? { conversationId: targetConvId, attachments, focus: true }
-        : { conversationId: targetConvId, insertText: buildArtifactTextReference(artifactId, preview.name), focus: true },
-    )
-    if (!delivered) openTarget({ kind: 'conversation', conversationId: targetConvId })
-    pushNotice({ type: 'notification', level: 'success', title: t('conv.preview.referencedNotice') })
-    modal?.onClose()
-  }, [canDeliver, targetConvId, preview.meta, preview.name, conversations, artifactId, openTarget, pushNotice, t, modal])
-
-  const handleAskSelection = useCallback((sel: PreviewSelectionSnapshot) => {
-    if (!canDeliver || targetConvId === undefined) return
-    const prompt = formatPreviewSelectionPrompt({
-      title: preview.name, text: sel.text, startLine: sel.startLine, endLine: sel.endLine,
-      language: preview.language, isCode: preview.isTextLike && (!preview.markdown || preview.view === 'source'),
-    })
-    const attachments = buildDirectAttachment()
-    const delivered = dispatchComposerInsert({ conversationId: targetConvId, ...(attachments ? { attachments } : {}), insertText: prompt, focus: true })
-    if (!delivered) openTarget({ kind: 'conversation', conversationId: targetConvId })
-    modal?.onClose()
-  }, [canDeliver, targetConvId, preview.name, preview.language, preview.isTextLike, preview.markdown, preview.view, preview.meta, conversations, openTarget, modal])
+    if (m && targetConvId !== undefined && isArtifactLineageAuthorized(conversations, targetConvId, m.conversationId)) {
+      return { attachments: [{ artifactId: m.id, name: m.name, mimeType: m.mimeType, size: m.size, sourceConversationId: m.conversationId }] }
+    }
+    return { fallback: buildArtifactTextReference(artifactId, preview.name) }
+  }, [preview.meta, preview.name, targetConvId, conversations, artifactId])
+  const composer = usePreviewComposer({
+    conversationId: targetConvId !== undefined && targetConvId > 0 ? targetConvId : undefined,
+    onClose: modal?.onClose, reference, title: preview.name, language: preview.language,
+    isCode: preview.isTextLike && (!preview.markdown || preview.view === 'source'),
+  })
 
   const handleDragStart = useCallback((event: DragEvent<HTMLElement>) => {
     const m = preview.meta
@@ -88,8 +64,7 @@ export function ArtifactPreview({ artifactId, conversationId, active, modal }: A
       copyText={preview.text}
       onRetry={preview.retry}
       active={active}
-      onReferenceToComposer={canDeliver ? handleReferenceToComposer : undefined}
-      onAskSelection={canDeliver ? handleAskSelection : undefined}
+      {...composer}
       onDragStartSource={preview.meta !== undefined ? handleDragStart : undefined}
     />
   )

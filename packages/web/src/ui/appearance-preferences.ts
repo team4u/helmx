@@ -3,8 +3,11 @@ import { usePersistedState } from '@helmx/ui'
 import { useOptionalStoreActions, useOptionalThemePreferencesState } from '../lib/store-context.js'
 import type { LocalePreference, ThemePreference } from '../lib/types.js'
 
-export type UiDensity = 'comfortable' | 'standard' | 'compact'
-export type ReadingFontSize = 'sm' | 'md' | 'lg'
+export const themeOptions = ['system', 'light', 'dark'] as const satisfies readonly ThemePreference[]
+export const densityOptions = ['comfortable', 'standard', 'compact'] as const
+export const fontSizeOptions = ['sm', 'md', 'lg'] as const
+export type UiDensity = typeof densityOptions[number]
+export type ReadingFontSize = typeof fontSizeOptions[number]
 
 export interface AppearancePreferences {
   readonly density: UiDensity
@@ -16,13 +19,13 @@ export const APPEARANCE_STATE_OWNER = 'host'
 export const APPEARANCE_STATE_KEY = 'appearance'
 
 export const normalizeUiDensity = (raw: unknown): UiDensity =>
-  raw === 'comfortable' || raw === 'standard' || raw === 'compact' ? raw : DEFAULT_APPEARANCE_PREFERENCES.density
+  densityOptions.find(option => option === raw) ?? DEFAULT_APPEARANCE_PREFERENCES.density
 
 export const normalizeReadingFontSize = (raw: unknown): ReadingFontSize =>
-  raw === 'sm' || raw === 'md' || raw === 'lg' ? raw : DEFAULT_APPEARANCE_PREFERENCES.fontSize
+  fontSizeOptions.find(option => option === raw) ?? DEFAULT_APPEARANCE_PREFERENCES.fontSize
 
 export const normalizeThemePreference = (raw: unknown): ThemePreference =>
-  raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system'
+  themeOptions.find(option => option === raw) ?? 'system'
 
 export const normalizeLocalePreference = (raw: unknown): LocalePreference =>
   raw === 'auto' || raw === 'en' || raw === 'zh-CN' ? raw : 'auto'

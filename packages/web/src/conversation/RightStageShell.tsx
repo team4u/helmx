@@ -91,30 +91,22 @@ function RightStageFrameWrapper({ active, visible, children }: { active: boolean
 
 function RightStageTabBar({
   rightStage, tabItems, inline, visible, rightMaximized, rightLocked, closeShortcut,
-  activeConversationId, workbenchScopeConvId, primaryDirty, dirtyTabKeySet, dirtyConvIds,
-  onOpenWorkbenchTab, onConvert, onSwapWithPrimary, onCloseTab, onCloseOthers, onCloseToRight, onCloseAll,
+  workbenchScopeConvId, availableWorkbenchTabs, openWorkbenchTabIds, unopenedWorkbenchTabs,
+  primaryDirty, dirtyTabKeySet, dirtyConvIds,
+  onConvert, onSwapWithPrimary,
 }: {
   rightStage: RightStageState; tabItems: ReadonlyArray<TabStripItem>; inline: boolean; visible: boolean
   rightMaximized: boolean; rightLocked: boolean; closeShortcut?: string
-  activeConversationId: number | undefined; workbenchScopeConvId: number | undefined
+  workbenchScopeConvId: number | undefined
+  availableWorkbenchTabs: ReturnType<typeof useWorkbenchTabs>
+  openWorkbenchTabIds: ReturnType<typeof collectOpenWorkbenchTabs>
+  unopenedWorkbenchTabs: ReturnType<typeof useWorkbenchTabs>
   primaryDirty: boolean; dirtyTabKeySet: ReadonlySet<string>; dirtyConvIds: ReadonlySet<number>
-  onOpenWorkbenchTab: (tab: string) => void; onConvert?: () => void; onSwapWithPrimary?: (key: string) => void
-  onCloseTab: (key: string) => void; onCloseOthers: (keepKey: string) => void
-  onCloseToRight: (pivotKey: string) => void; onCloseAll: () => void
+  onConvert?: () => void; onSwapWithPrimary?: (key: string) => void
 }) {
   const { t } = useWebLocale()
   const actions = useStoreActions()
   const conversations = useConversations()
-  const scopedSummary = useConversationSummary(workbenchScopeConvId)
-  const scopedDetail = useConversationDetail(workbenchScopeConvId)
-  const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedSummary ?? scopedDetail)
-
-  const openWorkbenchTabIds = useMemo(
-    () => collectOpenWorkbenchTabs(rightStage, workbenchScopeConvId, activeConversationId),
-    [rightStage, workbenchScopeConvId, activeConversationId],
-  )
-
-  const unopenedWorkbenchTabs = useMemo(() => availableWorkbenchTabs.filter((p) => !openWorkbenchTabIds.has(p.id)), [availableWorkbenchTabs, openWorkbenchTabIds])
   // Count only unopened panels so the add button does not repeat visible tab indicators.
   const unopenedBadgeTone = useMemo<'warn' | 'accent' | undefined>(
     () => (unopenedWorkbenchTabs.some((p) => p.count > 0 && p.tone === 'warn') ? 'warn' : unopenedWorkbenchTabs.some((p) => p.count > 0) ? 'accent' : undefined),
@@ -159,12 +151,12 @@ function RightStageTabBar({
       variant="panel" collapse="never" visible={visible} className="right-stage-tab-bar" items={tabItems} activeKey={rightStage.activeKey}
       ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={actions.activateRightTab} onReorder={actions.reorderRightTab} onPin={actions.pinRightTab}
-      onClose={onCloseTab} onCloseOthers={onCloseOthers} onCloseToRight={onCloseToRight}
-      onCloseAll={onCloseAll} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
+      onClose={actions.closeRightTab} onCloseOthers={actions.closeOtherRightTabs} onCloseToRight={actions.closeRightTabsToRight}
+      onCloseAll={actions.closeRightStage} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
       afterList={
         <SplitOpenMenu
           visible={visible} workbenchScopeConvId={workbenchScopeConvId} availableWorkbenchTabs={availableWorkbenchTabs}
-          openWorkbenchTabIds={openWorkbenchTabIds} onOpenWorkbenchTab={onOpenWorkbenchTab}
+          openWorkbenchTabIds={openWorkbenchTabIds} onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
           triggerIcon="plus" triggerLabel={t('conv.rightStage.openSplitMenu')} triggerClassName="right-stage-wb-picker-btn" badgeTone={unopenedBadgeTone}
         />
       }
@@ -419,21 +411,21 @@ export function RightStageShell({
   const workbenchScopedSummary = useConversationSummary(workbenchScopeConvId)
   const workbenchScopedDetail = useConversationDetail(workbenchScopeConvId)
   const workbenchScopedConv = workbenchScopedSummary ?? workbenchScopedDetail
-  const availableWorkbenchTabsForNav = useWorkbenchTabs(workbenchScopeConvId, workbenchScopedConv)
-  const openWorkbenchTabIdsForNav = useMemo(
+  const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, workbenchScopedConv)
+  const openWorkbenchTabIds = useMemo(
     () => collectOpenWorkbenchTabs(rightStage, workbenchScopeConvId, activeConversationId),
     [rightStage, workbenchScopeConvId, activeConversationId],
   )
-  const unopenedWorkbenchTabsForNav = useMemo(
-    () => availableWorkbenchTabsForNav.filter((p) => !openWorkbenchTabIdsForNav.has(p.id)),
-    [availableWorkbenchTabsForNav, openWorkbenchTabIdsForNav],
+  const unopenedWorkbenchTabs = useMemo(
+    () => availableWorkbenchTabs.filter((p) => !openWorkbenchTabIds.has(p.id)),
+    [availableWorkbenchTabs, openWorkbenchTabIds],
   )
   const compactSections = useMemo<ReadonlyArray<TabSwitcherSection> | undefined>(() => {
     const sections: TabSwitcherSection[] = []
-    if (workbenchScopeConvId !== undefined && unopenedWorkbenchTabsForNav.length > 0) {
+    if (workbenchScopeConvId !== undefined && unopenedWorkbenchTabs.length > 0) {
       sections.push({
         label: t('common.workbench'),
-        items: unopenedWorkbenchTabsForNav.map((p) => ({
+        items: unopenedWorkbenchTabs.map((p) => ({
           key: p.id, label: p.label, icon: resolveRightWorkbenchPanelIcon(p.id, groupedUi),
           trailing: p.count > 0 ? <Badge tone={p.tone}>{p.count}</Badge> : undefined,
         })),
@@ -456,7 +448,7 @@ export function RightStageShell({
       })
     }
     return sections.length > 0 ? sections : undefined
-  }, [workbenchScopeConvId, unopenedWorkbenchTabsForNav, groupedUi, conversations, locale, plugins, uiPreferences.sidebarViews, rightStage.tabs, primaryTarget, actions, t])
+  }, [workbenchScopeConvId, unopenedWorkbenchTabs, groupedUi, conversations, locale, plugins, uiPreferences.sidebarViews, rightStage.tabs, primaryTarget, actions, t])
   const scopedArtifacts = useConversationArtifacts(workbenchScopeConvId)
   const primaryArtifacts = useConversationArtifacts(activeConversationId !== undefined && activeConversationId !== workbenchScopeConvId ? activeConversationId : undefined)
   const artifactNames = useMemo(() => {
@@ -539,13 +531,11 @@ export function RightStageShell({
           rightStage={rightStage} tabItems={tabItems} inline={inline} visible={isVisibleStage}
           rightMaximized={rightMaximized} rightLocked={rightLocked}
           closeShortcut={!inline || focusedPanel === 'split' ? formatShortcutDisplay('Alt+W') : undefined}
-          activeConversationId={activeConversationId} workbenchScopeConvId={workbenchScopeConvId}
+          workbenchScopeConvId={workbenchScopeConvId} availableWorkbenchTabs={availableWorkbenchTabs}
+          openWorkbenchTabIds={openWorkbenchTabIds} unopenedWorkbenchTabs={unopenedWorkbenchTabs}
           primaryDirty={primaryDirty} dirtyTabKeySet={dirtyTabKeySet} dirtyConvIds={dirtyConvIds}
-          onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
           onConvert={paneActions && convertTargets.length >= 2 ? () => paneActions.create(convertTargets) : undefined}
           onSwapWithPrimary={swapHandler}
-          onCloseTab={actions.closeRightTab} onCloseOthers={actions.closeOtherRightTabs}
-          onCloseToRight={actions.closeRightTabsToRight} onCloseAll={actions.closeRightStage}
         />
       ) : null}
       {/* Stable child positions: live non-conversation tabs always render from the same list, so

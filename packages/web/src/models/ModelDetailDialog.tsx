@@ -44,10 +44,8 @@ interface ProviderDraft {
   customId: string; customLabel: string; customProtocol: 'openai' | 'anthropic'
   customModelsText: string; apiKey: string; baseUrl: string; models: ProviderModelItem[]
 }
-type ProviderOpKind = 'test' | 'refresh' | 'del' | 'save' | 'default'
 type ProviderBusyFlag = 'testing' | 'refreshingCatalog' | 'deleting' | 'saving' | 'settingDefault'
-interface ProviderAsyncState {
-  testing: boolean; refreshingCatalog: boolean; saving: boolean; deleting: boolean; settingDefault: boolean
+interface ProviderAsyncState extends Record<ProviderBusyFlag, boolean> {
   testResult: ProviderTestResult | null; saveError: string | null; success: string | null
 }
 const INITIAL_ASYNC: ProviderAsyncState = {
@@ -73,7 +71,7 @@ export function ModelDetailDialog({
   const actions = useOptionalStoreActions()
   const jump = useCallback((target: ResolvedTarget) => (navigate ? navigate(target) : actions?.openTarget(target)), [navigate, actions])
   const { t } = useWebLocale()
-  const ops = useAsyncOps<ProviderOpKind>()
+  const ops = useAsyncOps<ProviderBusyFlag>()
   const displayModel = useModelDisplay()
   const catalogModels = availableModels ?? storeModels ?? []
   const providerRef = useRef(provider)
@@ -101,10 +99,10 @@ export function ModelDetailDialog({
   }, [open, provider?.id, isNewCustom, initialSuccess, ops])
 
   const runOp = useCallback(async (
-    kind: ProviderOpKind, busy: ProviderBusyFlag,
+    busy: ProviderBusyFlag,
     task: (isCurrent: () => boolean) => Promise<void>, extra?: Partial<ProviderAsyncState>,
   ): Promise<boolean> => {
-    const isCurrent = ops.begin(kind)
+    const isCurrent = ops.begin(busy)
     setAsyncState((p) => ({ ...p, ...extra, [busy]: true, saveError: null, success: null }))
     let ok = false
     try { await task(isCurrent); ok = isCurrent() }
@@ -123,30 +121,26 @@ export function ModelDetailDialog({
     setDraft((prev) => ({ ...prev, models: prev.models.map((m) => (ids === null || ids.has(m.id) ? { ...m, enabled } : m)) }))
 
   const handleTest = async () => {
-    const target = provider
-    if (!target) return
-    const targetId = target.id
-    await runOp('test', 'testing', async (isCurrent) => {
+    if (!provider) return
+    const targetId = provider.id
+    await runOp('testing', async (isCurrent) => {
       const stillTarget = () => isCurrent() && providerRef.current?.id === targetId
-      let next: ProviderTestResult | null = null
-      if (onTestConnection) {
-        next = await onTestConnection(targetId, draft.baseUrl.trim() || undefined)
-        if (!stillTarget()) return
-        if (next.success && target.dynamic) {
-          await actions?.refreshAssets?.().catch(() => {})
-          if (!stillTarget()) return
-          if (!next.message) {
-            const count = catalogModels.filter((m) => m.provider.toLowerCase() === targetId.toLowerCase() && m.available).length
-            next = { ...next, message: count > 0 ? t('models.test.okWithCount', { count }) : t('models.test.ok') }
-          }
-        }
-      } else {
+      let next: ProviderTestResult
+      if (onTestConnection) next = await onTestConnection(targetId, draft.baseUrl.trim() || undefined)
+      else {
         const report = await assetsApi.testProvider(targetId)
-        if (!stillTarget()) return
-        if (report.ok && target.dynamic) { await actions?.refreshAssets?.().catch(() => {}); if (!stillTarget()) return }
         next = { success: report.ok, latencyMs: report.latencyMs, message: report.message, report }
       }
-      if (stillTarget()) setAsyncState((p) => ({ ...p, testResult: next }))
+      if (!stillTarget()) return
+      if (next.success && provider.dynamic) {
+        await actions?.refreshAssets?.().catch(() => {})
+        if (!stillTarget()) return
+        if (onTestConnection && !next.message) {
+          const count = catalogModels.filter((m) => m.provider.toLowerCase() === targetId.toLowerCase() && m.available).length
+          next = { ...next, message: count > 0 ? t('models.test.okWithCount', { count }) : t('models.test.ok') }
+        }
+      }
+      setAsyncState((p) => ({ ...p, testResult: next }))
     }, { testResult: null })
   }
 
@@ -161,7 +155,7 @@ export function ModelDetailDialog({
     if (draftValidation.firstError !== null) { setAsyncState((p) => ({ ...p, saveError: draftValidation.firstError })); return false }
     if (isNewCustom) {
       if (!onCreateCustomGateway) return false
-      return runOp('save', 'saving', async (isCurrent) => {
+      return runOp('saving', async (isCurrent) => {
         await onCreateCustomGateway({
           id: draft.customId.trim().toLowerCase(), label: draft.customLabel.trim() || undefined,
           protocol: draft.customProtocol, baseUrl: draft.baseUrl.trim(),
@@ -170,7 +164,7 @@ export function ModelDetailDialog({
       })
     }
     if (!provider) return false
-    return runOp('save', 'saving', async (isCurrent) => {
+    return runOp('saving', async (isCurrent) => {
       if (onSave) {
         await onSave(provider.id, {
           apiKey: draft.apiKey.trim() || undefined, baseUrl: draft.baseUrl.trim() || undefined,
@@ -189,10 +183,10 @@ export function ModelDetailDialog({
     if (!provider) return
     if (confirmDialog === 'gateway') {
       if (provider.custom !== true || !onDeleteCustomGateway) return
-      await runOp('del', 'deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id, isCurrent); if (isCurrent()) setConfirmDialog('none') })
+      await runOp('deleting', async (isCurrent) => { await onDeleteCustomGateway(provider.id, isCurrent); if (isCurrent()) setConfirmDialog('none') })
       return
     }
-    await runOp('del', 'deleting', async (isCurrent) => {
+    await runOp('deleting', async (isCurrent) => {
       await coreRpc.call('credentials.delete', { id: provider.id })
       if (isCurrent()) patchDraft({ apiKey: '' })
       await actions?.refreshAssets?.()
@@ -203,7 +197,7 @@ export function ModelDetailDialog({
 
   const handleRefreshCatalog = async () => {
     if (!provider) return
-    await runOp('refresh', 'refreshingCatalog', async (isCurrent) => {
+    await runOp('refreshingCatalog', async (isCurrent) => {
       const res = await assetsApi.refreshModels([provider.id])
       await actions?.refreshAssets?.()
       const err = res.errors?.[provider.id]
@@ -405,7 +399,7 @@ export function ModelDetailDialog({
                         <Stack direction="horizontal" gap="sm" align="center" wrap>
                           <Select className="flex-1 mono" size="sm" inline={inline} aria-label={t('models.drawer.defaultSelectAria')} value={resolvedSelectedDefaultId} options={defaultCandidates.map((c) => ({ value: c.id, label: c.label }))} onChange={(e) => setSelectedDefaultId(e.target.value)} />
                           <Button variant="secondary" size="sm" icon="check" pending={asyncState.settingDefault} disabled={!resolvedSelectedDefaultId || resolvedSelectedDefaultId === modelDefaults?.defaultModel}
-                            onClick={() => void runOp('default', 'settingDefault', async (isCurrent) => {
+                            onClick={() => void runOp('settingDefault', async (isCurrent) => {
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
                               await actions?.refreshAssets?.()
                               reportSuccess(isCurrent, t('models.defaults.noticeSetTo', { model: displayModel(resolvedSelectedDefaultId).title }))
