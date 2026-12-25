@@ -1,9 +1,9 @@
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { formatErrorMessage, useConversation, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
+import { formatErrorMessage, useConversation, usePluginAction, usePluginContext, usePluginDocState } from '@helmx/plugin-client'
 import { Button, TimelineRow, TimelineRowAction } from '@helmx/ui'
 import type { ProjectDirectory } from '../contracts.ts'
 import type { DiscussionDestination, DiscussionSuggestion } from '../discussion.ts'
-import { nodeIssue, useText } from './project-model.ts'
+import { useProjectEnvironmentCheck, useText } from './project-model.ts'
 
 function isSuggestion(meta: ToolViewProps['presentationMeta']): meta is DiscussionSuggestion {
   return !!meta && typeof meta.projectId === 'string' && Number.isSafeInteger(meta.conversationId)
@@ -33,8 +33,7 @@ function DiscussionActions({ proposal, detail }: { proposal: DiscussionSuggestio
   const members = directory.data?.byConversation
   const { summary: source } = useConversation(conversationId, { includeLive: false, includeDetail: false })
   const { summary: target } = useConversation(targetConversationId, { includeLive: false, includeDetail: false })
-  const profiles = useHostProfiles()
-  const nodes = useHostNodes()
+  const check = useProjectEnvironmentCheck()
   const profileId = group?.profileId ?? source?.profileId
   const canResume = targetConversationId !== undefined && members?.[targetConversationId] === projectId
   const problem = directory.status === 'loading' ? t('Checking project…', '正在核对项目…')
@@ -47,9 +46,7 @@ function DiscussionActions({ proposal, detail }: { proposal: DiscussionSuggestio
       projectId, conversationId, title, draft, ...(resume && { targetConversationId }),
     }, { key: resume ? 'resume' : 'new', onSuccess: result => {
       if (resume) { ctx.openScreen(result.target); return }
-      const profile = profiles?.find(p => p.id === result.profileId)
-      const nodeId = result.nodeId ?? profile?.nodeId
-      const issue = profiles && !profile ? t('Profile unavailable', '角色不可用') : nodeId && nodeIssue(nodes, nodeId, t)
+      const issue = check(result.profileId, result.nodeId)
       if (issue) { ctx.notify(issue, 'error'); return }
       try {
         ctx.openAgentStandby(result.profileId, {

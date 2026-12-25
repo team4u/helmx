@@ -81,6 +81,19 @@ test('continue only navigates, alternate new draft drops the target and stale so
   })
 })
 
+test('missing default profile blocks a new draft without blocking continuation of the existing conversation', async () => {
+  const h = fixture()
+  const profiles: [] = []
+  h.port.getProfiles = () => profiles
+  await h.withMount(<Row {...props} presentationMeta={{ ...suggestion, targetConversationId: 2 }} />, async ({ container }) => {
+    await actClick(buttonByText(container, '另开会话'))
+    assert.equal(h.opens.length, 0)
+    assert.match(h.logs.notices[0]!.message, /角色不可用 · design/)
+    await actClick(buttonByText(container, '继续讨论'))
+    assert.deepEqual(h.logs.screens, ['conversation:2'])
+  })
+})
+
 test('archived projects, forked history, missing metadata and failed suggestions never open a new draft', async () => {
   const h = fixture()
   h.state.blocked = true

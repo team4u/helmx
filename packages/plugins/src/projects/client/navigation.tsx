@@ -6,7 +6,7 @@ import {
   Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, Stack, useArrowItemNavigation,
 } from '@helmx/ui'
 import type { ProjectDirectory, ProjectMembership } from '../contracts.js'
-import { projectsTarget, projectTarget, useText } from './project-model.ts'
+import { projectsTarget, projectTarget, useProjectEnvironmentCheck, useText } from './project-model.ts'
 
 type Group = ProjectDirectory['groups'][number]
 
@@ -19,16 +19,18 @@ export function ProjectPopup({ open, change, mobile, trigger, title, side, child
   open: boolean; change: (next: boolean) => void; mobile: boolean; trigger: ReactElement; title: string; side: 'top' | 'bottom'; children: ReactNode
 }) {
   const body = <ProjectList>{children}</ProjectList>
+  // Standby navigation can focus the new editor before the overlay has finished closing.
+  const returnFocus = (event: Event) => {
+    const active = document.activeElement
+    if (active && active !== document.body && active !== document.documentElement) event.preventDefault()
+  }
   return mobile ? <Dialog open={open} onOpenChange={change}>
     <DialogTrigger asChild>{trigger}</DialogTrigger>
-    <MobileSheet heading={<DialogTitle className="helmx-modal-title truncate" title={title}>{title}</DialogTitle>}>{body}</MobileSheet>
+    <MobileSheet onCloseAutoFocus={returnFocus} heading={<DialogTitle className="helmx-modal-title truncate" title={title}>{title}</DialogTitle>}>{body}</MobileSheet>
   </Dialog> : <Popover open={open} onOpenChange={change}>
     <PopoverTrigger asChild>{trigger}</PopoverTrigger>
     <PopoverContent className="project-composer-picker" side={side} align="start" aria-label={title} portalled
-      onCloseAutoFocus={event => {
-        const active = document.activeElement
-        if (active && active !== document.body && active !== document.documentElement) event.preventDefault()
-      }}>
+      onCloseAutoFocus={returnFocus}>
       <PopoverHeader title={title} divider/>{body}
     </PopoverContent>
   </Popover>
@@ -77,6 +79,8 @@ function ProjectTitle({ directory, group, currentId, mobile, isSplit }: {
 }) {
   const ctx = usePluginContext(), t = useText()
   const [open, setOpen] = useState(false)
+  const check = useProjectEnvironmentCheck()
+  const issue = check(group.profileId, group.nodeId)
   const main = group.mainConversationId === currentId
   const title = main ? `${group.label} · ${t('Main conversation', '主会话')}` : group.label
   const go = (target: string) => { setOpen(false); (isSplit ? ctx.openSplitScreen : ctx.openScreen)(target) }
@@ -91,7 +95,7 @@ function ProjectTitle({ directory, group, currentId, mobile, isSplit }: {
   </Button>
   return <span className="project-title-prefix">
     <ProjectPopup trigger={trigger} title={title} side="bottom" mobile={mobile} open={open} change={setOpen}>
-      {!group.archived && <PopoverItem icon="plus" onClick={start}>{t('New project conversation', '新建项目会话')}</PopoverItem>}
+      {!group.archived && <PopoverItem icon="plus" disabled={!!issue} meta={issue} onClick={start}>{t('New project conversation', '新建项目会话')}</PopoverItem>}
       <ProjectLinks group={group} currentId={currentId} go={go} />
       {!mobile && <PopoverItem icon="panel-right" onClick={() => { setOpen(false); ctx.openWorkbench('projects') }}>{t('Open in workbench', '在工作台打开')}</PopoverItem>}
       <RecentConversations directory={directory} group={group} currentId={currentId} go={go}/>

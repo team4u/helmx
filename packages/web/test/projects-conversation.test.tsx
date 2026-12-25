@@ -8,7 +8,7 @@ import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
-import { actClick, actKey, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
@@ -34,6 +34,7 @@ function setup(loading = false) {
   const subscriptions = new Set<number>()
   const membership = { connected: true, hasValue: true, deleted: false, value: { projectId: 'alpha', tracking: 'open' } }
   const store = makeTestStore({
+    profiles: [{ id: 'design' }], nodes: [{ id: 'build', kind: 'byom', online: true }],
     conversations, conversationDetails: Object.fromEntries(conversations.map(c => [c.id, { ...c, entries: [] }])),
     plugins: [makePlugin({ id: pluginId, clientHashes: { [module]: 'seeded' } })], pluginDocs: loading ? {} : { [`${pluginId}/directory`]: directory },
     uiContributions: [
@@ -52,7 +53,7 @@ function setup(loading = false) {
   seedPluginClientModule(pluginId, module, client)
   return { store, calls, targets, workbench, subscriptions }
 }
-const button = (text: string) => buttonByText(document.body, text)
+const button = (text: string | RegExp) => buttonByText(document.body, text)
 const menuItem = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent === text)
 const more = (root: ParentNode) => mustQuery<HTMLButtonElement>(root, '.pane-more-menu button')
 async function openMenu(root: ParentNode) {
@@ -84,6 +85,17 @@ test('project breadcrumb keeps title details separate, sends links, scoped draft
     assert.deepEqual(targets.slice(0, 4), ['conversation:1', 'screen:builtin:projects/projects?projectId=alpha', 'screen:builtin:projects/projects?projectId=alpha&tab=resources', 'conversation:3'].map(target => [target, { split: true }]))
     assert.deepEqual(workbench, [{ tab: 'plugin:builtin:projects/projects', conversationId: 2 }])
     assert.deepEqual(targets[4], [{ kind: 'agent', profileId: 'design', nodeId: 'build', cwd: '/src', draftScope: { pluginId, id: 'alpha' } }, { split: true }])
+  })
+})
+
+test('header blocks new drafts on an offline project node and still allows opening a discussion', async () => {
+  const { store, targets } = setup()
+  store.updateLive(s => ({ ...s, nodes: s.nodes.map(node => ({ ...node, online: false })) }))
+  await withStoreRoot(store, <ConversationPane conversationId={1}/>, async ({ host }) => {
+    await actClick(mustQuery(host, '.project-title-trigger'))
+    assert.ok(button(/New project conversation.*Offline · build/).disabled)
+    await actClick(button('Review'))
+    assert.deepEqual(targets, [['conversation:2', undefined]])
   })
 })
 
@@ -153,6 +165,28 @@ test('follow-up waits for the matching session document and disappears from an o
     assert.equal(listeners.size, 0)
     assert.ok(!menuItem('Remove from project') && menuItem('New topic (/new)'))
   })
+})
+
+test('mobile project sheet returns focus on Escape and leaves the new draft editor focused after navigation', async () => {
+  const viewport = mockMatchMedia(query => /max-width|coarse/.test(query), { innerWidth: 375 })
+  try {
+    const { store, targets } = setup()
+    await withStoreRoot(store, <><ConversationPane conversationId={1}/><textarea aria-label="New draft"/></>, async ({ host }) => {
+      const trigger = mustQuery<HTMLButtonElement>(host, '.project-title-trigger')
+      const editor = mustQuery<HTMLTextAreaElement>(host, '[aria-label="New draft"]')
+      await act(async () => trigger.focus())
+      await actClick(trigger)
+      await actKey(button('New project conversation'), 'Escape')
+      await waitForCondition(() => document.activeElement === trigger)
+      await actClick(trigger)
+      await actClick(button('New project conversation'))
+      assert.equal(targets.length, 1)
+      // The destination mounts before Radix dispatches its deferred close autofocus event.
+      editor.focus()
+      await flushMacrotask()
+      assert.ok(document.activeElement === editor)
+    })
+  } finally { viewport.restore() }
 })
 
 test('loading, unassigned and disabled states keep the original title and clean up open project surfaces on mobile', async () => {
