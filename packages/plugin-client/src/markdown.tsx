@@ -7,12 +7,15 @@ import remarkGfm from 'remark-gfm'
 
 export interface MarkdownTextProps {
   text: string
+  /** Render Markdown images as text without creating media elements or preload hints. */
+  disableMedia?: boolean
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
 }
 
-export function MarkdownText({ text, onLinkClick }: MarkdownTextProps): React.JSX.Element {
+export function MarkdownText({ text, disableMedia, onLinkClick }: MarkdownTextProps): React.JSX.Element {
   const components = useMemo<Components>(() => {
     return {
+      img: disableMedia ? ({ alt, title }) => alt || title || null : 'img',
       a({ href, onClick, children, className, node: _node, ...rest }) {
         const isProseLink = !!href && !('data-footnote-ref' in rest) && !('data-footnote-backref' in rest)
         return (
@@ -30,7 +33,7 @@ export function MarkdownText({ text, onLinkClick }: MarkdownTextProps): React.JS
         )
       },
     }
-  }, [onLinkClick])
+  }, [disableMedia, onLinkClick])
 
   return <Markdown remarkPlugins={[remarkGfm]} components={components}>{text}</Markdown>
 }
