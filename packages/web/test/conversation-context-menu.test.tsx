@@ -11,7 +11,7 @@ import { TooltipProvider, useContextMenuTrigger } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { hasConversationRowActions } from '../src/overview/conversation-item-model.js'
 import { actClick, actEvent, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, makeRect, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
-import { actPointerDown, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
+import { actPointerDown, clickMenuItem, getByRole, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
 import { batchScenarioStore, cardById, clickSidebarManageMenuItem, conv, disposeOverviewTestEnv, installConversationMutationStub, mountOverview, overviewSettle, overviewStore, setOverviewBatchMode } from './helpers/overview-harness.js'
@@ -64,14 +64,14 @@ test('SidebarConversationList: root/descendant menus, shared ··· state, delet
 
         assert.equal((await rightClick(descRow, { clientX: 96, clientY: 112 })).defaultPrevented, true)
         assert.ok(descRow.getAttribute('data-context-menu-open') === 'true' && menuLabels().includes('Open in right panel') && !menuLabels().includes('Archive conversation'))
-        await actClick(getByRole(document.body, 'menuitem', { name: 'Open in right panel' })); await flushMacrotask(0)
+        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Open in right panel' })); await flushMacrotask(0)
         assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
 
         await actPointerDown(rootRow.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks(); assert.equal(menuCount(), 1)
         await rightClick(rootRow, { clientX: 120, clientY: 80 })
         assert.ok(menuCount() === 1 && rootRow.getAttribute('data-context-menu-open') === 'true')
 
-        await actClick(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
+        await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
         const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
         assert.ok(dialog && document.activeElement !== rootBtn)
         assert.ok(!(await rightClick(dialog, { clientX: 200, clientY: 200 })).defaultPrevented && menuCount() === 0)
@@ -95,7 +95,7 @@ test('SidebarConversationList: root/descendant menus, shared ··· state, delet
     await withSidebarList([conv({ id: 5, title: '待归档会话', createdAt: 9000, updatedAt: 9000 })], async ({ container }) => {
       const rootRow = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="待归档会话"]')!.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
       await rightClick(rootRow, { clientX: 60, clientY: 50 })
-      await actClick(getByRole(document.body, 'menuitem', { name: 'Archive conversation' })); await flushMacrotask(0)
+      await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Archive conversation' })); await flushMacrotask(0)
       assert.ok(patches.length === 1 && patches[0]?.tags?.includes(ARCHIVED_TAG))
       await actPointerDown(rootRow.querySelector('.nav-item-row-actions button[aria-haspopup="menu"]')); await flushMicrotasks()
       assert.equal(getByRole(document.body, 'menuitem', { name: 'Archive conversation' }).getAttribute('aria-disabled'), 'true')
@@ -145,13 +145,13 @@ test('ConversationOverview card right-click & ConversationRowActionsMenu zero-ac
     assert.ok(humanCard.getAttribute('data-context-menu-open') === null && document.activeElement === humanOpen)
 
     await rightClick(humanCard, { clientX: 150, clientY: 120 })
-    await actClick(getByRole(document.body, 'menuitem', { name: 'Archive conversation' }))
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Archive conversation' }))
     await overviewSettle()
     assert.ok(stub.patches.length === 1 && stub.patches[0]?.id === 1 && stub.patches[0]?.tags?.includes(ARCHIVED_TAG))
 
     await rightClick(helmxCard, { clientX: 300, clientY: 120 })
     assert.ok(menuLabels().includes('Open in right panel') && !menuLabels().includes('Archive conversation') && menuLabels().includes('Delete conversation'))
-    await actClick(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
+    await clickMenuItem(getByRole(document.body, 'menuitem', { name: 'Delete conversation' })); await flushMacrotask(0)
     const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
     assert.ok(dialog && document.activeElement !== helmxCard.querySelector('.overview-card-open'))
     await actClick(buttonByText(dialog, /^Cancel$/)); await flushMacrotask(0)

@@ -10,6 +10,7 @@ import type { NodeDetailSlotProps, NodeInfo, ScreenProps } from '@helmx/protocol
 import type { HelmxLocale } from '@helmx/ui'
 import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
@@ -121,7 +122,7 @@ describe('port-forward-client-interactions', () => {
 
       const moreTrigger = mustQuery<HTMLButtonElement>(host, 'button[aria-label="More actions"]')
       await act(async () => { moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-      await actClick([...host.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Pause & disconnect all')))
+      await clickMenuItem([...host.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Pause & disconnect all')))
       await actClick(buttonByText(mustQuery(host, '[role="alertdialog"]'), 'Pause & disconnect all'))
       assert.deepEqual(spy.actionCalls[1], { actionId: 'pause_runtime', input: {} })
 

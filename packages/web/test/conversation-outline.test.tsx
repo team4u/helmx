@@ -13,6 +13,7 @@ import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { actClick, actKey, actType, flushMacrotask, makeRect, mockMatchMedia, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { clickMenuItem } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
@@ -335,7 +336,7 @@ describe('conversation-outline', () => {
         window.addEventListener('keydown', onOuter)
         try {
           await actKey(host.querySelector<HTMLButtonElement>('.pane-more-menu button')!, 'Enter')
-          await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Rename'))!)
+          await clickMenuItem([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Rename'))!)
           const renameInput = host.querySelector<HTMLInputElement>('.pane-title-rename-input')!
           await actKey(renameInput, 'Enter', { keyCode: 229 }); assert.ok(host.querySelector('.pane-title-rename-input'))
           let escEv!: KeyboardEvent

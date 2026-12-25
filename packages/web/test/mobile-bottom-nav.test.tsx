@@ -15,7 +15,7 @@ import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/con
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
 import { actClick, actKey, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
-import { actHashChange, actPointerDown, actSwipe, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
+import { actHashChange, actPointerDown, actSwipe, clickMenuItem, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -384,7 +384,7 @@ describe('mobile-bottom-nav', () => {
 
     await actKey(appsTrigger, 'Enter')
     await findByRole(host, 'menu')
-    await actClick(getByRole(host, 'menuitem', { name: 'Notes App' }))
+    await clickMenuItem(getByRole(host, 'menuitem', { name: 'Notes App' }))
     await waitForCondition(() => window.location.hash.startsWith('#/views/notes/index'))
     assert.ok(appsTrigger.classList.contains('active'))
     // Radix 只在触发器持有焦点时用键盘打开菜单；菜单项选中后的焦点归还可能晚于路由跳转，等它落定再按 Enter。
@@ -404,7 +404,7 @@ describe('mobile-bottom-nav', () => {
     for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'Focus mode', 'All shortcuts']) {
       assert.ok(getByRole(settingsMenu, 'menuitem', { name: label }) !== null, label)
     }
-    await actClick(getByRole(settingsMenu, 'menuitem', { name: 'Models & credentials' }))
+    await clickMenuItem(getByRole(settingsMenu, 'menuitem', { name: 'Models & credentials' }))
     await waitForCondition(() => window.location.hash.startsWith('#/settings/models'))
 
     // 「全部快捷键」收进设置菜单：底栏可见时抽屉轨道不再带工具菜单，快捷键总览仍一键可达。
@@ -440,7 +440,7 @@ describe('mobile-bottom-nav', () => {
     assert.ok(zhMenu.textContent?.includes('系统设置') && zhMenu.textContent?.includes('工具') && getByRole(zhMenu, 'menuitem', { name: '全部快捷键' }) !== null)
     assert.equal(getByRole(zhMenu, 'menuitem', { name: '模型' }).getAttribute('data-checked'), 'true')
 
-    await actClick(getByRole(zhMenu, 'menuitem', { name: '全局搜索' }))
+    await clickMenuItem(getByRole(zhMenu, 'menuitem', { name: '全局搜索' }))
     await waitForCondition(() => document.querySelector('.palette-modal') !== null)
     await flushMacrotask(0)
     assert.ok(document.querySelector('.palette-modal input') !== null && document.activeElement === document.querySelector('.palette-modal input'))
@@ -588,7 +588,7 @@ describe('mobile-bottom-nav', () => {
     await actPointerDown(drawerAside().querySelector('.rail-more-toggle'))
     const railMenu = await findByRole(document, 'menu')
     assert.deepEqual(queryAllByRole(railMenu, 'menuitem').map((el) => el.textContent?.trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
-    await actClick(getByRole(railMenu, 'menuitem', { name: 'Preferences' }))
+    await clickMenuItem(getByRole(railMenu, 'menuitem', { name: 'Preferences' }))
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') !== null && document.querySelector('.rail-tools-menu') === null)
     await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null && document.activeElement === drawerAside().querySelector('.rail-more-toggle'))
