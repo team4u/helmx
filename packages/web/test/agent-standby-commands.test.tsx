@@ -117,11 +117,14 @@ describe('agent-standby-commands', () => {
     typeText(input, '/new'); await sendEnter(input, 2)
     const first = await waitForComposerEditor(document, MAIN_SEL)
     assert.equal(window.location.hash, '#/a/assistant/scope/team/alpha?node=remote-1&cwd=%2Fbase')
-    const cwd = q<HTMLInputElement>('.agent-standby-pane input.composer-env-cwd-input')!
+    await actClick(q('.agent-standby-env-bar')!)
+    const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
+    assert.match(q('.agent-standby-heading')!.textContent!, /Alpha/)
     act(() => typeInto(cwd, '/once'))
+    await actClick(buttonByText(document, /^Done$/))
     typeText(first, '/new'); await sendEnter(first, 2); await settle()
     assert.equal(readInputText(first), '')
-    assert.equal(cwd.value, '/base')
+    assert.equal(q('.agent-standby-directory')?.textContent, '/base')
     typeText(first, 'new project topic'); await sendEnter(first)
     await waitForCondition(() => state.submitCalls.length === 1)
     assert.deepEqual(state.createCalls, [{ profileId: 'assistant', nodeId: 'remote-1', cwd: '/base' }])
@@ -292,7 +295,8 @@ describe('agent-standby-commands', () => {
     assert.match(getStandbyDraft(key(a)).error ?? '', /inputMeta conflict.*team/)
     assert.deepEqual(getStandbyDraft(key(a)).inputMeta?.team, { scopeId: 'wrong' })
     act(() => { updateStandbyDraft(key(a), { inputMeta: { other: { keep: true } } }) })
-    const cwd = q<HTMLInputElement>('.agent-standby-pane input.composer-env-cwd-input')!
+    await actClick(q('.agent-standby-env-bar')!)
+    const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
     act(() => typeInto(cwd, '/edited'))
     assert.equal(getStandbyDraft(key(a)).envCwd, '/edited')
     await select('alpha')
@@ -344,6 +348,7 @@ describe('agent-standby-commands', () => {
     act(() => { updateStandbyDraft(standbyDraftKey({ panel: 'primary', ...target }), { text: 'occupied' }) })
     assert.equal(readInputText(await switchProfile('assistant')), 'occupied')
     assert.equal(getStandbyDraft(key).text, 'follow role')
+    await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle()
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant', draftScope })
     assert.equal(readInputText(await waitForComposerEditor(document, MAIN_SEL)), 'occupied')
@@ -403,15 +408,17 @@ describe('agent-standby-commands', () => {
 
     const s3 = await mountStandbyPane(r1T)
     typeText(textarea(MAIN_LABEL), '跟随正文')
+    await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
     assert.deepEqual(s3.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-    assert.ok(readInputText(textarea(MAIN_LABEL)) === '跟随正文' && document.body.textContent?.includes('Default environment'))
+    assert.ok(readInputText(textarea(MAIN_LABEL)) === '跟随正文' && q('.agent-standby-directory')?.textContent === 'Default directory')
     resetStandbyHarness(true)
 
     const s4 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     typeText(textarea(MAIN_LABEL), '默认坐标已有草稿')
     await openTarget(s4, r1T); assert.equal(readInputText(textarea(MAIN_LABEL)), '')
     typeText(textarea(MAIN_LABEL), 'r1 正文')
+    await actClick(q('.agent-standby-env-bar')!)
     await actClick(buttonByText(document, /^Restore defaults$/)); await settle(); await waitForComposerEditor(document, MAIN_SEL)
     assert.deepEqual(s4.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
     assert.ok(hasNotice(s4, 'The default environment already has another draft') && readInputText(textarea(MAIN_LABEL)) === '默认坐标已有草稿')
@@ -429,7 +436,7 @@ describe('agent-standby-commands', () => {
     const input = textarea(MAIN_LABEL)
     typeText(input, '首发锚定'); await sendEnter(input)
     await waitForCondition(() => document.body.textContent?.includes('Conversation #9 created') === true)
-    assert.ok(buttonByText(document, /^Custom$/).disabled && !q<HTMLButtonElement>('button.composer-model-button')!.disabled)
+    assert.ok(q<HTMLButtonElement>('.agent-standby-env-bar')!.disabled && !q<HTMLButtonElement>('button.composer-model-button')!.disabled)
 
     typeText(input, ''); await settle()
     assert.equal(q<HTMLButtonElement>('.agent-standby-error button:not([aria-label="Close"])')!.disabled, true)

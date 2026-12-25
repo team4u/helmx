@@ -28,7 +28,7 @@ const TWO_MODELS = {
 const q = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
 const typeAndSend = async (input: HTMLTextAreaElement, text: string) => { act(() => { typeInto(input, text) }); await act(async () => { pressEnter(input) }) }
 
-const openNewTopicAndPick = async (label: string) => { await openListboxAndClick(q('.sidebar-new-topic-btn'), label); await settle() }
+const openNewTopicAndPick = async (label: string) => { await openListboxAndClick(q('.new-topic-profile-trigger'), label); await settle() }
 
 async function pickModelLevel(modelSubstr: string, level: string, tempTab = false) {
   clickButton('button.composer-model-button')
@@ -42,11 +42,7 @@ async function pickModelLevel(modelSubstr: string, level: string, tempTab = fals
 describe('agent-standby', () => {
   afterEach(() => resetStandbyHarness(false))
 
-  test('deep-linked standby, sidebar new-topic entry, first-send dedupe/replace, and right-stage/SSE highlight', async () => {
-    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
-    assert.ok(q('.agent-standby-pane') && document.body.textContent?.includes('Your first message creates the conversation') && document.body.textContent?.includes('打个招呼') && textarea(MAIN_LABEL) && state.createCalls.length === 0)
-    resetStandbyHarness(false)
-
+  test('sidebar profile dropdown selects a role and keeps the main new-topic button active', async () => {
     state.conversations.push(summary(5, { profileId: 'coder' }))
     await mountStandbyApp('#/c/1')
     const activeRow = q('.sidebar-overview-item.nav-item-active')
@@ -62,6 +58,11 @@ describe('agent-standby', () => {
     await act(async () => { sendStandbySseEvent({ type: 'conversation.upsert', conversation: { ...summary(1), updatedAt: 99 } }) })
     await settle()
     assert.ok(q('.sidebar-new-topic-btn')?.className.includes('is-active'))
+  })
+
+  test('deep-linked standby, first-send dedupe/replace, and right-stage/SSE highlight', async () => {
+    await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    assert.ok(q('.agent-standby-pane') && document.body.textContent?.includes('Your first message creates the conversation') && document.body.textContent?.includes('打个招呼') && textarea(MAIN_LABEL) && state.createCalls.length === 0)
     resetStandbyHarness(false)
 
     // First-send chain with double-click dedupe & history.replaceState
@@ -128,6 +129,7 @@ describe('agent-standby', () => {
     const store = await mountStandbyPane(target)
     const port = createPluginClientHostPort(store)
     const key = standbyDraftKey({ panel: 'primary', ...target })
+    await actClick(q('.agent-standby-env-bar')!)
     const cwd = q<HTMLInputElement>('input.composer-env-cwd-input')!
     act(() => typeInto(cwd, '/manual'))
     const prior = getStandbyDraft(key)
@@ -141,7 +143,7 @@ describe('agent-standby', () => {
     await actClick(buttonByText(document, /^Restore defaults$/))
     suggest()
     assert.equal(readInputText(textarea(MAIN_LABEL)), 'suggestion')
-    assert.equal(q<HTMLInputElement>('input.composer-env-cwd-input')?.value, '/base')
+    assert.equal(q('.agent-standby-directory')?.textContent, '/base')
   })
 
   test('a references-only suggestion follows a profile switch and persists when a reference is removed', async () => {
@@ -243,7 +245,8 @@ describe('agent-standby', () => {
 
   test('URL env inheritance, primary/split isolation, mid-wait navigation, new-topic button, and profile unavailable/loading/error states', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })
-    assert.equal(q<HTMLInputElement>('input[aria-label="New conversation working directory"]')?.value, '/remote/work')
+    assert.ok(!q('input.composer-env-cwd-input'))
+    assert.equal(q('.agent-standby-env-bar')?.getAttribute('title'), 'remote-1 · /remote/work')
     await typeAndSend(textarea(MAIN_LABEL), '继续远端工作')
     await waitForCondition(() => state.createCalls.length === 1)
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant', nodeId: 'remote-1', cwd: '/remote/work' })

@@ -2,13 +2,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary, type Profile } from '@helmx/protocol/browser'
-import { Button, ErrorText, HelmxIcon } from '@helmx/ui'
+import {
+  Button, Dialog, DialogTitle, DialogTrigger, ErrorText, HelmxIcon, MobileSheet,
+  Popover, PopoverContent, PopoverHeader, PopoverTrigger,
+} from '@helmx/ui'
 import { ModelPickerControl, resolveEffectiveThinkingLevel, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi, type ModelCatalogDefaults } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useModels, useNodes, useStoreActions } from '../lib/store-context.js'
-import { useIsMobileViewport } from '../lib/use-media-query.js'
+import { isImeComposing } from '../lib/ime.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import type { EnvDraft } from './composer-model.js'
 import {
@@ -16,6 +21,7 @@ import {
   isCoarseTouchViewport,
   resolveStandbyEffectiveModel,
   resolveStandbyThinkingLevel,
+  standbyEnvError,
   updateStandbyDraft,
   type StandbyDefaultEnv,
   type StandbyDraftState,
@@ -157,9 +163,12 @@ export interface StandbyEnvBarProps {
 export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetToDefault }: StandbyEnvBarProps): React.JSX.Element {
   const nodes = useNodes()
   const { t } = useWebLocale()
-  const isMobile = useIsMobileViewport()
-  const envBarRef = useRef<HTMLDivElement | null>(null)
-  const pendingFocusKeyRef = useRef<string | null>(null)
+  const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const [open, setOpen] = useState(false)
+  const [home, setHome] = useState<string>()
+  const fieldsRef = useRef<HTMLDivElement>(null)
+  const nodeId = draft.envCustomized ? draft.envNodeId || 'local' : defaultEnv.nodeId
+  const cwd = draft.envCustomized ? draft.envCwd ?? '' : defaultEnv.cwd ?? home ?? ''
   const editEnv = useCallback(({ nodeId, cwd }: EnvDraft) => {
     updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: nodeId, envCwd: cwd })
   }, [draftKey])
@@ -170,66 +179,86 @@ export function StandbyEnvBar({ draftKey, draft, defaultEnv, disabled, onResetTo
     editEnv(next)
   }, [draftKey, editEnv])
   const { resolving, error, onNodeChange, resolveHome, clearError, cancelPending } = useEnvNodeHome(applyNodeHome)
-  const fieldsDisabled = disabled || resolving
+  const invalid = standbyEnvError(draft, t)
+  const offline = nodeId !== 'local' && nodes.find((n) => n.id === nodeId)?.online === false
+  const node = nodeId === 'local' ? t('common.localMachine') : nodeId
+  const path = defaultEnv.cwd ?? (invalid ? t('composer.env.notSet') : t('composer.standby.defaultDirectory'))
+  const label = t('composer.standby.environment')
+  const warning = invalid ?? (offline ? t('composer.standby.nodeOfflineWarn') : null)
+  const summary = `${node} · ${path}`
 
-  useEffect(() => {
-    if (!draft.envCustomized || pendingFocusKeyRef.current !== draftKey) return
-    if (fieldsDisabled || isMobile || isCoarseTouchViewport()) return
-    pendingFocusKeyRef.current = null
-    const focusField = (): void => {
-      const c = envBarRef.current
-      const target = c?.querySelector<HTMLInputElement>('input.composer-env-cwd-input:not(:disabled)') ??
-        c?.querySelector<HTMLElement>('.composer-env-select [role="combobox"]:not(:disabled), .composer-env-select button:not(:disabled)')
-      target?.focus({ preventScroll: true })
+  const changeOpen = (next: boolean) => {
+    setOpen(next)
+    // Looking up the default home is only a suggestion. Opening the panel must not pin an environment.
+    if (next && !draft.envCustomized && !defaultEnv.cwd) {
+      setHome(undefined)
+      resolveHome(nodeId, setHome)
     }
-    if (typeof requestAnimationFrame !== 'function') { focusField(); return }
-    const rafId = requestAnimationFrame(focusField)
-    return () => cancelAnimationFrame(rafId)
-  }, [draft.envCustomized, draftKey, fieldsDisabled, isMobile])
-
-  if (!draft.envCustomized) {
-    const envLabel = t('composer.standby.envFollowsProfile', {
-      node: defaultEnv.nodeId !== 'local' ? t('composer.standby.envSuffix', { value: defaultEnv.nodeId }) : '',
-      cwd: defaultEnv.cwd ? t('composer.standby.envSuffix', { value: defaultEnv.cwd }) : '',
-    })
-    return (
-      <div className="composer-env-bar agent-standby-env-bar">
-        <HelmxIcon name="monitor" size={12} />
-        <span className="agent-standby-env-hint" title={envLabel}>{envLabel}</span>
-        <Button size="sm" variant="inline" disabled={fieldsDisabled} onClick={() => {
-          if (fieldsDisabled) return
-          pendingFocusKeyRef.current = draftKey
-          editEnv({ nodeId: defaultEnv.nodeId, cwd: defaultEnv.cwd ?? '' })
-          if (defaultEnv.cwd === undefined) resolveHome(defaultEnv.nodeId, (cwd) => applyNodeHome({ nodeId: defaultEnv.nodeId, cwd }))
-        }}>
-          {t('composer.standby.customEnvButton')}
-        </Button>
-      </div>
-    )
   }
+  useEffect(() => { if (disabled) setOpen(false) }, [disabled])
+  const focusCwd = useCallback(() => {
+    if (!open || mobile || isCoarseTouchViewport() || resolving) return
+    const field = fieldsRef.current?.querySelector<HTMLInputElement>('input.composer-env-cwd-input')
+    field?.focus({ preventScroll: true })
+  }, [open, mobile, resolving])
+  useEffect(focusCwd, [focusCwd])
 
-  const nodeId = draft.envNodeId || 'local'
-  const draftNode = nodes.find((n) => n.id === nodeId)
-  return (
-    <div ref={envBarRef} className="composer-env-bar agent-standby-env-bar" data-dirty="true">
+  const trigger = (
+    <Button
+      variant="ghost" size="sm" icon={warning ? 'alert-triangle' : 'monitor'} disabled={disabled}
+      className="agent-standby-env-bar" data-invalid={invalid ? true : undefined} data-offline={offline || undefined}
+      aria-label={`${label} · ${summary}`} title={disabled ? t('composer.standby.envLockedTitle') : warning ? `${summary} · ${warning}` : summary}
+    >
+      <span className="agent-standby-node truncate">{node}</span>
+      <span aria-hidden="true">·</span>
+      <span className="agent-standby-directory truncate">{path}</span>
+      <HelmxIcon name="chevron-down" size={13} />
+    </Button>
+  )
+  const fields = (
+    <div className="agent-standby-env-fields" ref={fieldsRef}>
       <ComposerEnvFields
         nodeId={nodeId}
-        cwd={draft.envCwd ?? ''}
-        disabled={fieldsDisabled}
+        cwd={cwd}
+        disabled={disabled || resolving}
         nodeAriaLabel={t('composer.standby.envNodeAria')}
         cwdAriaLabel={t('composer.standby.envCwdAria')}
         cwdPlaceholder={t('composer.env.cwdPlaceholder')}
-        onNodeChange={(nextNodeId) => onNodeChange({ nodeId, cwd: draft.envCwd ?? '' }, nextNodeId)}
+        cwdInvalid={!resolving && !!invalid}
+        onNodeChange={(nextNodeId) => onNodeChange({ nodeId, cwd }, nextNodeId)}
         onCwdChange={(nextCwd) => { clearError(); editEnv({ nodeId, cwd: nextCwd }) }}
+        onCwdKeyDown={(e) => {
+          if (e.key !== 'Enter' || isImeComposing(e)) return
+          e.preventDefault()
+          if (!invalid) setOpen(false)
+        }}
       />
-      <Button size="sm" disabled={fieldsDisabled} onClick={() => { cancelPending(); onResetToDefault() }} title={t(disabled ? 'composer.standby.envLockedTitle' : 'composer.standby.clearEnvTitle')}>
-        {t('composer.standby.restoreDefaults')}
-      </Button>
-      <span className="composer-env-hint">{t('composer.standby.envEffectOnSend')}</span>
-      {error !== null ? <ErrorText live className="composer-env-error" title={error}>{error}</ErrorText>
-        : draftNode !== undefined && !draftNode.online && draft.envNodeId !== 'local' ? (
-          <span className="composer-env-warn">{t('composer.standby.nodeOfflineWarn')}</span>
-        ) : null}
+      {resolving ? <span role="status">{t('common.loading')}</span>
+        : error || invalid ? <ErrorText live>{error ?? invalid}</ErrorText>
+        : offline ? <span className="agent-standby-offline">{warning}</span> : null}
+      <div className="agent-standby-env-actions">
+        <Button
+          size="sm" variant="ghost" disabled={disabled || !draft.envCustomized}
+          onClick={() => { cancelPending(); setOpen(false); onResetToDefault() }} title={t('composer.standby.clearEnvTitle')}
+        >
+          {t('composer.standby.restoreDefaults')}
+        </Button>
+        <Button size="sm" disabled={!!invalid} onClick={() => setOpen(false)}>{t('composer.standby.done')}</Button>
+      </div>
     </div>
+  )
+  return mobile ? (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      <MobileSheet heading={<DialogTitle>{label}</DialogTitle>}>{fields}</MobileSheet>
+    </Dialog>
+  ) : (
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent portalled align="end" className="agent-standby-env-popover" aria-label={label} onOpenAutoFocus={(e) => { e.preventDefault(); focusCwd() }}>
+        <PopoverHeader>{label}</PopoverHeader>
+        {fields}
+      </PopoverContent>
+    </Popover>
   )
 }

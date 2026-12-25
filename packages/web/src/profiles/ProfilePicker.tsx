@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { EmptyState, HelmxIcon, Kbd, PopoverContent, PopoverHeader, PopoverItem, SearchBox, scrollListItemIntoView, useListHoverGuard } from '@helmx/ui'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import {
+  Dialog, DialogTitle, DialogTrigger, EmptyState, HelmxIcon, Kbd, MobileSheet, Popover, PopoverContent,
+  PopoverHeader, PopoverItem, PopoverTrigger, SearchBox, scrollListItemIntoView, useListHoverGuard,
+} from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
-import { useIsMobileViewport } from '../lib/use-media-query.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { RemoteNodeTag } from '../shell/SidebarPrimitives.js'
 import {
   filterStandbyProfileOptions,
@@ -13,7 +17,8 @@ import {
   type StandbyProfileOption,
 } from '../conversation/conversation-stores.js'
 
-interface ProfilePickerProps {
+export interface ProfilePickerProps {
+  footer?: ReactNode
   open: boolean
   label: string
   options: ReadonlyArray<StandbyProfileOption>
@@ -25,11 +30,30 @@ interface ProfilePickerProps {
   onReturnFocus: (picked: boolean) => boolean
 }
 
+export interface ProfilePickerRootProps extends ProfilePickerProps {
+  trigger: ReactElement
+  onOpenChange: (open: boolean) => void
+}
+
+export function ProfilePickerRoot({ trigger, onOpenChange, ...props }: ProfilePickerRootProps) {
+  const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  return mobile ? (
+    <Dialog open={props.open} onOpenChange={onOpenChange}>
+      <DialogTrigger asChild>{trigger}</DialogTrigger>
+      <ProfilePicker {...props} sheet />
+    </Dialog>
+  ) : (
+    <Popover open={props.open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <ProfilePicker {...props} />
+    </Popover>
+  )
+}
+
 export function ProfilePicker({
-  open, label, options, profileId, align = 'center', sideOffset = 8, className = '', onSelectProfile, onReturnFocus,
-}: ProfilePickerProps) {
+  open, label, options, profileId, align = 'center', sideOffset = 8, className = '', onSelectProfile, onReturnFocus, footer, sheet,
+}: ProfilePickerProps & { sheet?: boolean }) {
   const { t } = useWebLocale()
-  const isMobile = useIsMobileViewport()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
@@ -97,35 +121,22 @@ export function ProfilePicker({
     }
   }
 
-  return (
-    <PopoverContent
-      portalled
-      side="bottom"
-      align={align}
-      sideOffset={sideOffset}
-      className={`profile-picker-popover ${className}`}
-      aria-label={label}
-      onKeyDown={handleKeyDown}
-      onOpenAutoFocus={(e) => {
-        e.preventDefault()
-        if (!isMobile && !isCoarseTouchViewport()) searchInputRef.current?.focus({ preventScroll: true })
-        else listRef.current?.focus({ preventScroll: true })
-      }}
-      onInteractOutside={() => { flagsRef.current.outside = true }}
-      onEscapeKeyDown={(e) => { e.stopPropagation() }}
-      onCloseAutoFocus={(e) => {
-        const { outside, picked } = flagsRef.current
-        flagsRef.current = { outside: false, picked: false }
-        if (!outside && onReturnFocus(picked)) e.preventDefault()
-      }}
-    >
-      <div className="composer-model-search-bar">
+  const onCloseAutoFocus = (event: Event) => {
+    const { outside, picked } = flagsRef.current
+    flagsRef.current = { outside: false, picked: false }
+    if (!outside && onReturnFocus(picked)) event.preventDefault()
+  }
+  const content = (
+    <>
+      <div className="composer-model-search-bar" onKeyDown={handleKeyDown}>
         <SearchBox size="sm" surface="subtle" clearable={false} clearOnEscape={false} className="composer-model-search-input" inputRef={searchInputRef} ariaLabel={t('composer.standby.searchProfilesAria')} placeholder={t('composer.standby.searchProfilesPlaceholder')} value={query} onChange={setQuery} />
       </div>
-      <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirm')}</Kbd>}>
-        <span>{label}</span>
-      </PopoverHeader>
-      <div ref={listRef} tabIndex={-1} role="listbox" aria-label={label} className="agent-standby-profile-list">
+      {!sheet && (
+        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirm')}</Kbd>}>
+          <span>{label}</span>
+        </PopoverHeader>
+      )}
+      <div ref={listRef} onKeyDown={handleKeyDown} tabIndex={-1} role="listbox" aria-label={label} className="agent-standby-profile-list">
         {filtered.length === 0 ? (
           <EmptyState compact title={t('composer.standby.noMatchingProfiles')} />
         ) : (
@@ -162,6 +173,37 @@ export function ProfilePicker({
           })
         )}
       </div>
+      {footer && (
+        <div className="profile-picker-footer" onClickCapture={(event) => {
+          if (event.target instanceof Element && event.target.closest('button')) flagsRef.current.picked = true
+        }}>
+          {footer}
+        </div>
+      )}
+    </>
+  )
+  return sheet ? (
+    <MobileSheet heading={<DialogTitle>{label}</DialogTitle>} className={`profile-picker-sheet ${className}`} onCloseAutoFocus={onCloseAutoFocus}>
+      {content}
+    </MobileSheet>
+  ) : (
+    <PopoverContent
+      portalled
+      side="bottom"
+      align={align}
+      sideOffset={sideOffset}
+      className={`profile-picker-popover ${className}`}
+      aria-label={label}
+      onOpenAutoFocus={(e) => {
+        e.preventDefault()
+        if (!isCoarseTouchViewport()) searchInputRef.current?.focus({ preventScroll: true })
+        else listRef.current?.focus({ preventScroll: true })
+      }}
+      onInteractOutside={() => { flagsRef.current.outside = true }}
+      onEscapeKeyDown={(e) => { e.stopPropagation() }}
+      onCloseAutoFocus={onCloseAutoFocus}
+    >
+      {content}
     </PopoverContent>
   )
 }
