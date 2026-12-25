@@ -15,26 +15,24 @@ export * from './overview-actions-model.js'
 export type OverviewCardBucket = AttentionBucket | 'quiet' | 'archived'
 export type OverviewBucketFilter = 'all' | AttentionBucket | 'archived'
 export type OverviewSourceFilter = 'human' | 'automated' | 'all'
-export type OverviewGroupBy = ConversationGroupKey | 'status' | 'profile' | 'node' | 'project'
+export type OverviewGroupBy = ConversationGroupKey | 'status' | 'profile' | 'node' | 'project' | 'date'
 export type SidebarGroupBy = OverviewGroupBy | 'date'
 
-export function conversationGroupOptions(directories: readonly ConversationDirectory[], t: WebMessageTranslator, sidebar = false) {
-  const options: Array<{ value: SidebarGroupBy; label: string; icon: string }> = [
+export function conversationGroupOptions(directories: readonly ConversationDirectory[], t: WebMessageTranslator) {
+  const options: Array<{ value: OverviewGroupBy; label: string; icon: string }> = [
     { value: 'status', label: t('shell.overview.groupByStatus'), icon: 'activity' },
     ...directories.map((d) => ({ value: d.key, label: t('shell.scope.by', { name: d.label }), icon: d.icon })),
     { value: 'project', label: t('shell.overview.groupByProject'), icon: 'folder' },
-  ]
-  if (sidebar) options.push({ value: 'date', label: t('shell.sidebar.groupByDate'), icon: 'clock' })
-  options.push(
+    { value: 'date', label: t('shell.sidebar.groupByDate'), icon: 'clock' },
     { value: 'profile', label: t('shell.overview.groupByProfile'), icon: 'bot' },
     { value: 'node', label: t('shell.overview.groupByNode'), icon: 'server' },
-  )
+  ]
   return options
 }
 
 export interface OverviewCardGroup {
   key: string
-  kind: 'bucket' | 'profile' | 'node' | 'project' | 'linked'
+  kind: 'bucket' | 'profile' | 'node' | 'project' | 'linked' | 'date'
   bucket?: OverviewCardBucket
   nodeId?: string
   projectKey?: string
@@ -115,7 +113,7 @@ export interface SidebarOverviewDescendantsSlice {
 
 export const OVERVIEW_DESCENDANT_LIMIT = 5
 export const SIDEBAR_DESCENDANT_AUTO_LIMIT = 3
-export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope'] as const
+export const OVERVIEW_FILTER_PARAM_KEYS = ['bucket', 'profile', 'node', 'project', 'source', 'q', 'group', 'scope', 'fixed'] as const
 export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 
 const ORDERED_BUCKETS: readonly OverviewCardBucket[] = ['needs_attention', 'unread_done', 'running', 'quiet', 'archived']
@@ -133,7 +131,7 @@ const VALID_PARAM_SETS = {
   source: new Set(['automated', 'all']),
 }
 const isOverviewGrouping = (value: string): value is OverviewGroupBy =>
-  value === 'profile' || value === 'node' || value === 'project' || isConversationGroupKey(value)
+  value === 'date' || value === 'profile' || value === 'node' || value === 'project' || isConversationGroupKey(value)
 const DATE_BUCKET_ORDER: readonly SidebarDateBucket[] = ['today', 'yesterday', 'earlier']
 const DATE_BUCKET_LABEL_KEYS: Record<SidebarDateBucket, WebMessageKey> = {
   today: 'shell.sidebar.dateToday',
@@ -485,8 +483,8 @@ export function buildOverviewActiveFilters(input: {
 
 type CardGroup<T> = Omit<OverviewCardGroup, 'cards'> & { cards: T[] }
 
-export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket' | 'profileLabel'>>(
-  cards: ReadonlyArray<T>, groupBy: OverviewGroupBy, t: WebMessageTranslator, directory?: ConversationDirectory,
+export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket' | 'profileLabel'> & Partial<Pick<OverviewCard, 'representative'>>>(
+  cards: ReadonlyArray<T>, groupBy: OverviewGroupBy, t: WebMessageTranslator, directory?: ConversationDirectory, nowMs = Date.now(),
 ): CardGroup<T>[] {
   if (cards.length === 0) return []
   if (isConversationGroupKey(groupBy) && directory?.key !== groupBy) groupBy = 'status'
@@ -498,6 +496,10 @@ export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket
     if (groupBy === 'status') {
       id = card.bucket
       init = () => ({ key: `bucket:${card.bucket}`, kind: 'bucket', bucket: card.bucket, label: t(BUCKET_LABEL_KEYS[card.bucket]), cards: [] })
+    } else if (groupBy === 'date') {
+      const bucket = resolveDateBucket(Math.max(card.root.updatedAt, card.representative?.updatedAt ?? 0), nowMs)
+      id = bucket
+      init = () => ({ key: `date:${bucket}`, kind: 'date', label: t(DATE_BUCKET_LABEL_KEYS[bucket]), cards: [] })
     } else if (groupBy === 'profile') {
       id = card.root.profileId
       init = () => ({ key: `profile:${id}`, kind: 'profile', label: card.profileLabel || id, cards: [] })
@@ -519,7 +521,8 @@ export function groupOverviewCards<T extends Pick<OverviewCard, 'root' | 'bucket
     }
     g.cards.push(card)
   }
-  return groupBy === 'status' ? ORDERED_BUCKETS.map((b) => byKey.get(b)).filter((g): g is CardGroup<T> => g !== undefined) : [...byKey.values()]
+  const order = groupBy === 'date' ? DATE_BUCKET_ORDER : groupBy === 'status' ? ORDERED_BUCKETS : undefined
+  return order ? order.map(key => byKey.get(key)).filter(group => group !== undefined) : [...byKey.values()]
 }
 
 export const overviewShouldShowSectionHeaders = (
@@ -552,7 +555,8 @@ export function overviewFilterParamsRepair(params: Record<string, string> | unde
   for (const key of Object.keys(params)) {
     const known = (OVERVIEW_FILTER_PARAM_KEYS as readonly string[]).includes(key)
     const value = params[key] ?? ''
-    const invalid = key === 'group' ? !isOverviewGrouping(value)
+    const invalid = key === 'fixed' ? value !== '1' || !params.scope
+      : key === 'group' ? !isOverviewGrouping(value)
       : (key === 'bucket' || key === 'source') && !VALID_PARAM_SETS[key].has(value)
     if (!known || invalid) {
       deletions[key] = undefined

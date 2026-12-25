@@ -753,7 +753,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const [search, setSearch] = usePersistedState('sidebar-filter', '', { scopeKey, tier: 'session', parse: v => typeof v === 'string' ? v : undefined })
   const [searchOpen, setSearchOpen] = useState(false)
   const [groupBy, setGroupBy] = usePersistedState<SidebarGroupBy>('sidebar-group-by', 'status', {
-    scopeKey, tier: 'local', parse: value => conversationGroupOptions([], t, true).find(option => option.value === value)?.value,
+    scopeKey, tier: 'local', parse: value => conversationGroupOptions([], t).find(option => option.value === value)?.value,
   })
   const tracking = useSidebarTracking()
   const [manageMenuOpen, setManageMenuOpen] = useState(false)
@@ -1303,7 +1303,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
                     onCloseAutoFocus={(e) => { if (!skipMenuFocusReturnRef.current) return; skipMenuFocusReturnRef.current = false; e.preventDefault() }}
                   >
                     <DropdownMenuLabel>{t('shell.overview.groupByLabel')}</DropdownMenuLabel>
-                    {conversationGroupOptions([], t, true).map((opt) => (
+                    {conversationGroupOptions([], t).map((opt) => (
                       <DropdownMenuItem
                         key={opt.value}
                         icon={opt.icon}
