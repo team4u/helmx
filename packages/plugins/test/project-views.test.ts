@@ -102,7 +102,7 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   const mcp = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.suggest_discussion'
     ? { kind: 'direct' as const, toolName: 'suggest_topic' } : undefined }
   const suggestion = (await cap.buildContext({ ...external, mcp }))[0]!.text
-  assert.match(suggestion, /offer suggest_topic/)
+  assert.ok(suggestion.includes(`offer suggest_topic with conversationId=${conversation.id}`))
   assert.doesNotMatch(suggestion, /search this project|projects_suggest_discussion/)
   assert.doesNotMatch((await cap.buildContext({ ...external, mcp, conversation: f.conversations.get(4)! }))[0]!.text, /suggest_topic/)
   await assert.rejects(f.invoke('read_resource', { resourceId: 'us' }, 1), { code: 'path_outside_workspace' })

@@ -123,8 +123,7 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
   const suggest = discussion ? DISCUSSION_TOOL : tools.get('suggest_discussion')
   if (suggest) {
     const lookup = tools.has('search') ? 'search this project first, then ' : ''
-    const link = mcp ? ' Link the returned target.' : ''
-    lines.push(`For a separate topic or an earlier discussion, ${lookup}offer ${suggest} with a short editable brief. Include targetConversationId only for a verified match.${link} Keep ordinary follow-ups here. Discussion needs no dispatch, tracking or report.`)
+    lines.push(`For a separate topic or an earlier discussion, ${lookup}offer ${suggest} with conversationId=${conv.id} and a short editable brief. Include targetConversationId only for a verified match. Let the user choose in the timeline. Keep ordinary follow-ups here. Discussion needs no dispatch, tracking or report.`)
   }
   if (main) lines.push('Coordinate only when requested. Check existing work and evidence before resuming. Keep long-running projects in independent conversations. A settled turn does not mean resolved. Never treat a report as authorization or answer pending approvals for the user.')
   if (pending) lines.push(pending)

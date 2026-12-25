@@ -7,7 +7,7 @@ import type { ToolViewProps } from '@helmx/protocol/browser'
 import type { ProjectDirectory } from '../../plugins/src/projects/contracts.js'
 import { createBuiltinHostHarness, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { deferred, makeConversation } from './helpers/fixtures.js'
 import { importCompiledPluginClient } from './helpers/plugin-namespace.js'
 
 ensureHappyDom()
@@ -20,17 +20,18 @@ beforeAll(async () => {
 })
 beforeEach(() => resetHappyDom())
 const suggestion = { conversationId: 1, projectId: 'alpha', title: 'Release', draft: 'Which platforms should we support?' }
-const reference = { provider: 'core:conversation', id: '1', label: 'Planning', target: 'conversation:1' }
+const reference = { provider: pluginId, id: 'alpha/1', label: 'Planning', target: 'conversation:1' }
 const props = { conversationId: 1, callId: 't1', toolName: 'projects_suggest_discussion', status: 'done' as const, presentationMeta: suggestion }
 function fixture() {
-  let directory: ProjectDirectory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha' }], byConversation: { 1: 'alpha', 2: 'alpha' } }
-  const state = { blocked: false }
+  let directory: ProjectDirectory = { revision: 1, groups: [{ id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/app' }], byConversation: { 1: 'alpha', 2: 'alpha' } }
+  const state = { blocked: false, delay: undefined as Promise<void> | undefined }
   const h = createBuiltinHostHarness({ pluginId, conversationId: 1, locale: 'zh-CN',
     conversations: [makeConversation(1, { title: 'Planning' }), makeConversation(2, { title: 'Release targets' })],
-    onAction: (_, action, input) => {
+    onAction: async (_, action, input) => {
       assert.equal(action, 'suggest_discussion')
       if (state.blocked) throw new Error('project_archived')
-      return { ...input, target: input.targetConversationId ? 'conversation:2' : 'screen:builtin:projects/projects?projectId=alpha',
+      await state.delay
+      return { ...input,
         profileId: 'design', cwd: '/app', nodeId: 'local', reference }
     },
   })
@@ -43,11 +44,12 @@ function fixture() {
   h.port.getNodes = () => nodes
   h.port.subscribeProfiles = h.port.subscribeNodes = () => () => {}
   h.port.openAgentStandby = (profileId, options) => opens.push({ profileId, options })
-  const move = (id: number) => act(async () => {
-    directory = { ...directory, revision: directory.revision + 1, byConversation: { ...directory.byConversation, [id]: 'beta' } }
+  const revise = (patch: Partial<ProjectDirectory>) => act(async () => {
+    directory = { ...directory, revision: directory.revision + 1, ...patch }
     for (const listener of listeners) listener()
   })
-  return { ...h, opens, move, state }
+  const move = (id: number) => revise({ byConversation: { ...directory.byConversation, [id]: 'beta' } })
+  return { ...h, opens, move, state, revise }
 }
 
 test('discussion suggestions stay inert until clicked and open an editable draft in the current project defaults', async () => {
@@ -106,4 +108,51 @@ test('archived projects, forked history, missing metadata and failed suggestions
     }
     assert.deepEqual([h.logs.screens, h.opens, h.logs.submissions], [[], [], []])
   })
+})
+
+test('late discussion responses cannot navigate after a move, archive, default change or node disconnect', async () => {
+  for (const change of ['target', 'source', 'archive', 'defaults', 'node']) {
+    const h = fixture()
+    const done = deferred<void>()
+    h.state.delay = done.promise
+    const proposal = { ...suggestion, targetConversationId: 2 }
+    await h.withMount(<Row {...props} presentationMeta={proposal} />, async ({ container }) => {
+      await actClick(buttonByText(container, change === 'target' ? '继续讨论' : '另开会话'))
+      assert.equal(h.logs.actions.length, 1)
+      if (change === 'target') await h.move(2)
+      if (change === 'source') {
+        await h.move(1)
+        await h.updateConversation(makeConversation(2, { title: 'Private new title' }))
+        assert.doesNotMatch(container.textContent!, /继续讨论|另开会话|Release targets|Private new title/)
+      }
+      if (change === 'archive' || change === 'defaults') {
+        await h.revise({ groups: [{ id: 'alpha', label: 'Alpha', profileId: 'design', nodeId: 'local', cwd: '/new', archived: change === 'archive' }] })
+      }
+      if (change === 'node') {
+        const offline = [{ id: 'local', kind: 'local' as const, online: false }]
+        h.port.getNodes = () => offline
+        await h.revise({})
+      }
+      await act(async () => done.resolve())
+      assert.deepEqual([h.logs.screens, h.opens], [[], []], change)
+      if (change === 'node') assert.match(h.logs.notices[0]!.message, /节点离线/)
+      if (change === 'defaults') assert.match(h.logs.notices[0]!.message, /项目设置已变更/)
+    })
+  }
+})
+
+test('structured MCP and run_action suggestions require the original source ID and recheck on click', async () => {
+  for (const toolName of ['projects_suggest_discussion', 'mcp__helmx__projects_suggest_discussion', 'run_action', 'helmx_action', 'mcp__helmx__helmx_action']) {
+    const h = fixture()
+    const input = toolName.endsWith('action') ? { actionId: 'builtin:projects.suggest_discussion', input: suggestion } : suggestion
+    const row = { ...props, toolName, input, presentationMeta: undefined }
+    await h.withMount(<Row {...row} />, async ({ container, rerender }) => {
+      assert.equal(h.logs.actions.length, 0)
+      await actClick(buttonByText(container, '进入独立讨论'))
+      assert.deepEqual(h.logs.actions[0]?.input, suggestion)
+      assert.equal(h.opens.length, 1)
+      await rerender(<Row {...row} conversationId={3} />)
+      assert.doesNotMatch(container.textContent!, /进入独立讨论/)
+    })
+  }
 })

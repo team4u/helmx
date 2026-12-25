@@ -319,8 +319,8 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   const child = await conversations.createConversation({ parentConversationId: id })
   for (const conversationId of [id, targetConversationId]) await act('attach', { projectId, conversationId })
   const suggestion = { projectId, title: 'Touch input', draft: 'Which gestures should be available on mobile?' }
-  const proposed = { ...suggestion, targetConversationId }
-  const commands = (conversationId: number) => plugins.invokeAction(pluginId, 'suggest_discussion', suggestion, { conversationId })
+  const proposed = { ...suggestion, conversationId: id, targetConversationId }
+  const commands = (conversationId: number) => plugins.invokeAction(pluginId, 'suggest_discussion', { ...suggestion, conversationId }, { conversationId })
   const before = conversations.listConversations().map(c => c.id)
   const peerBefore = conversations.getConversation(targetConversationId)
   const directory = () => plugins.getPublicDoc(pluginId, PROJECT_DIRECTORY_DOC).value
@@ -338,11 +338,11 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
   const entries = (await conversations.getConversationDetail(id)).entries
   const last = entries.find(e => e.kind === 'pi.tool-result')?.model?.[0] as { details?: unknown; isError?: boolean }
   assert.ok(last && !last.isError)
-  assert.deepEqual(last.details, { ...proposed, conversationId: id })
+  assert.deepEqual(last.details, proposed)
   const next = await commands(id) as DiscussionDestination
-  assert.deepEqual(next.reference, { provider: 'core:conversation', id: String(id), target: `conversation:${id}`, label: 'Planning', icon: 'message-square' })
+  assert.deepEqual(next.reference, { provider: pluginId, id: `${projectId}/${id}`, target: `conversation:${id}`, label: 'Planning', icon: 'message-square' })
   assert.deepEqual([next.profileId, next.nodeId, next.cwd], ['assistant', 'local', '/web'])
-  assert.equal((await act<DiscussionDestination>('suggest_discussion', last.details)).target, `conversation:${targetConversationId}`)
+  assert.equal((await act<DiscussionDestination>('suggest_discussion', last.details)).targetConversationId, targetConversationId)
   assert.deepEqual(conversations.listConversations().map(c => c.id), before)
   assert.deepEqual(conversations.getConversation(targetConversationId), peerBefore)
   assert.deepEqual(directory(), original)
@@ -366,4 +366,33 @@ test('a discussion proposal is an inert timeline entry, scoped to its source and
     await conversations.waitForIdle(cid)
   }
   assert.deepEqual(toolVisibility, [true, false, false])
+})
+
+test('discussion references bind both conversations to the original project and survive a safe retry', async t => {
+  const { kernel: { conversations, plugins }, faux } = await openMinimalRuntime([createProjectsPlugin()], { t })
+  const act = <T = unknown>(action: string, input: unknown) => plugins.invokeAction(pluginId, action, input) as Promise<T>
+  const { id: projectId } = await act<Project>('create', { name: 'Design' })
+  const other = await act<Project>('create', { name: 'Elsewhere' })
+  const { id } = await conversations.createConversation({ title: 'a'.repeat(179) + ' b' })
+  await act('attach', { projectId, conversationId: id })
+  const { reference } = await act<DiscussionDestination>('suggest_discussion', { projectId, conversationId: id, title: 'Focus', draft: 'What should receive focus?' })
+  assert.equal(reference.label, 'a'.repeat(179))
+  const draft = { meta: { [pluginId]: { scopeId: projectId } }, references: [reference] }
+  const receiver = await conversations.createConversation({})
+  const first = await conversations.createConversation({})
+  const send = (cid: number, payload: typeof draft) => conversations.submitInput(cid, 'Discuss only', payload)
+  let prompt = ''
+  faux.setResponses([ctx => { prompt = JSON.stringify(ctx); return fauxAssistantMessage('OK') }, fauxAssistantMessage('OK')])
+  await send(first.id, draft)
+  await conversations.waitForIdle(first.id)
+  assert.ok(prompt.includes(`Discussion source: conversation:${id}`))
+  await assertRejectsCode(() => send(receiver.id, { ...draft, meta: { [pluginId]: { scopeId: other.id } } }), 'input_blocked')
+  await assertRejectsCode(() => send(receiver.id, { ...draft, references: [{ ...reference, id: `${reference.id}/extra` }] }), 'input_blocked')
+  await act('attach', { projectId: other.id, fromProjectId: projectId, conversationId: id })
+  await assertRejectsCode(() => send(receiver.id, draft), 'input_blocked')
+  await assertRejectsCode(() => conversations.submitInput(first.id, 'resend', { references: [reference] }), 'input_blocked')
+  assert.equal((await act<{ project: Project | null }>('current', { conversationId: receiver.id })).project, null)
+  await send(receiver.id, { ...draft, references: [] })
+  await conversations.waitForIdle(receiver.id)
+  assert.equal((await act<{ project: Project }>('current', { conversationId: receiver.id })).project.id, projectId)
 })

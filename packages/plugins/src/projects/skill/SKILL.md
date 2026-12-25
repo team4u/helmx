@@ -18,9 +18,9 @@ Use `run_action({ actionId: "builtin:projects.current", input: {} })` to resolve
 
 Keep ordinary follow-ups in the current conversation. If a topic deserves a separate discussion or the user wants to resume an earlier one, search with `builtin:projects.search` using a few distinctive terms. Use `builtin:projects.activity` to verify the matching top-level conversation and check recent decisions. A child execution, a shared path or a vague title match alone is insufficient.
 
-Use `projects_suggest_discussion` (`builtin:projects.suggest_discussion`) once with `projectId`, `title` and `draft`. Include `targetConversationId` for a verified existing conversation. Omit it when opening a fresh topic. The draft should be a short, editable question in the user's language with only the relevant constraints and open issues. Keep proposals distinct from confirmed decisions. Never invent authorization to implement anything.
+Use `projects_suggest_discussion` (`builtin:projects.suggest_discussion`) once with `projectId`, the current `conversationId`, `title` and `draft`. Include `targetConversationId` for a verified existing conversation. Omit it when opening a fresh topic. The draft should be a short, editable question in the user's language with only the relevant constraints and open issues. Keep proposals distinct from confirmed decisions. Never invent authorization to implement anything.
 
-The native timeline offers the user a choice. Starting a discussion opens an unsent draft with a source reference. Continuing an existing discussion opens it without modifying its draft. Other clients can link to the returned `target`. Do not send, dispatch, track, fork history or wait for a report just to start a discussion.
+The Helmx timeline offers the user a choice. Starting a discussion opens an unsent draft with a source reference. Continuing an existing discussion opens it without modifying its draft. Do not substitute a direct link for this choice. The user may have moved either conversation since the proposal. Do not send, dispatch, track, fork history or wait for a report just to start a discussion.
 
 ## Organize conversations
 
