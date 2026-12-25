@@ -9,6 +9,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime, resolveConversationTiming } from '../lib/format.js'
 import { useConversationTreeWorkspaces } from '../lib/store-context.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
+import { isInheritedTimelineItem } from './fork-context-model.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
@@ -21,6 +22,7 @@ import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
 import {
   assistantModelFullLabel,
   assistantModelShortLabel,
+  backgroundRunId,
   isAssistantTurnBusy,
   toolRowView,
   type AssistantModelIdentity,
@@ -95,7 +97,11 @@ function AssistantTurnContent({
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isCurrentTurn = turn.live || (isTrailingTurn ?? isLatestTurn)
   const isBlocked = isCurrentTurn && (conversation.status === 'blocked' || hasPendingAsk)
-  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked }), [turn, isBlocked])
+  const backgroundCalls = useMemo(() => turn.segments.flatMap((seg) =>
+    seg.kind === 'tool' && seg.tool.callId && backgroundRunId(seg.tool) ? [seg.tool.callId] : []), [turn.segments])
+  const inherited = conversation.forkedFrom?.entryId !== undefined && isInheritedTimelineItem(turn, conversation.forkedFrom.entryId)
+  const waitingForReport = isCurrentTurn && !inherited && backgroundCalls.some((id) => activeToolCallIds?.has(id))
+  const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked, waitingForReport }), [turn, isBlocked, waitingForReport])
   const renderBlocks = useMemo(() => [...presentation.processBlocks, ...presentation.answerBlocks], [presentation])
   // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
   const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
@@ -151,8 +157,9 @@ function AssistantTurnContent({
       ?? renderBlocks.findLast((block) => block.kind === 'step-group')
     : undefined, [hasLiveProgress, renderBlocks])
   const processBodyId = useId()
-  const defaultProcessOpen = turn.live || presentation.hasOpenProcess || activeFailure !== undefined ||
-    (turn.isFinalChunk !== false && presentation.answerState !== 'complete')
+  const processRunning = turn.live || waitingForReport
+  const defaultProcessOpen = processRunning || presentation.hasOpenProcess || activeFailure !== undefined ||
+    (!turn.followedByReport && turn.isFinalChunk !== false && presentation.answerState !== 'complete')
   const [processOverride, setProcessOverride] = useState<boolean | null>(null)
   useEffect(() => { setProcessOverride(null) }, [turn.key])
   useEffect(() => {
@@ -160,7 +167,8 @@ function AssistantTurnContent({
   }, [processShortcut?.seq])
   const processOpen = processOverride ?? defaultProcessOpen
   const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
-  const showProcessShell = presentation.hasProcess && !hasOnlyPluginRows
+  // Keep activity reporters mounted under the same parent when a pending reply moves into the process.
+  const showProcessShell = presentation.hasProcess && (!hasOnlyPluginRows || (backgroundCalls.length > 0 && lastTextSegIndex >= 0))
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
 
@@ -220,7 +228,7 @@ function AssistantTurnContent({
           <div className="msg-ai-process">
             <TimelineRow
               data-process-toggle="shell"
-              title={turn.live ? t('conv.turn.processRunning') : t('conv.turn.process')}
+              title={processRunning ? t('conv.turn.processRunning') : t('conv.turn.process')}
               disclosure={{
                 open: processOpen,
                 controls: processBodyId,

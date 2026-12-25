@@ -7,6 +7,7 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
+import { useToolActivity } from '@helmx/plugin-client'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { buildTimelineItems, queuedAgentTextCollapse } from '../src/conversation/timeline-model.js'
@@ -339,4 +340,68 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
       }, { tooltip: true })
     })
   } finally { resetPluginClientCache() }
+})
+
+const reportViews: PluginUiContribution[] = [
+  makeRendererUi('ext:reports', 'report', 'ext:report', 'Report'),
+  { pluginId: 'ext:reports', surface: 'tool.view', spec: { id: 'job', toolNames: ['job'], replaceRow: true, client: { module: 'index.tsx', export: 'Job' } } },
+]
+const report = (id: number, runId: string, peers: string[] = []): ConversationEntry => ({
+  id, kind: 'helmx.input', data: { origin: 'agent', text: runId,
+    meta: { renderer: 'ext:report', backgroundRunId: runId, report: { otherRunningTasks: peers.map((runId) => ({ runId })) } } },
+})
+const reply = (id: number, text: string): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] }] })
+const jobs: ConversationEntry[] = [
+  { id: 1, kind: 'helmx.input', data: { origin: 'human', text: '开始' } },
+  { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: ['a', 'b'].map((id) => ({ type: 'toolCall', name: 'job', id, arguments: {} })) }] },
+  ...['a', 'b'].map((id, i) => ({ id: 3 + i, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'job', toolCallId: id, details: { background: true, runId: id }, content: [{ type: 'text', text: 'started' }] }] })),
+  reply(5, '浏览器复测已通过'), report(6, 'a'), reply(7, '重连修复已集成'), report(8, 'b'), reply(9, '已合入主干'),
+]
+
+test('等待回传的文字留在执行中，连续汇报后各回合独立收起且汇报卡和最终正文留在外面', async () => {
+  const conversation = makeConv({ status: 'idle' })
+  const plugin = makePlugin({ id: 'ext:reports', name: 'Reports', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: { ...conversation, entries: jobs } }, uiContributions: reportViews, plugins: [plugin] })
+  seedPluginClientModule('ext:reports', 'index.tsx', {
+    Job({ callId }: { callId: string }) { useToolActivity(callId, true); return e('span', null, callId) },
+    Report: ({ entry }: { entry: ConversationEntry }) => e('span', null, `汇报 ${entry.id}`),
+  })
+  const timeline = (count: number) => e(ConversationTimeline, { conversation, detailEntries: jobs.slice(0, count), onRequestEdit: () => {} })
+  try {
+    await withStoreRoot(store, timeline(5), async ({ host, rerender }) => {
+      await flushAct()
+      const first = mustQuery<HTMLElement>(host, '.msg-ai-process-body')
+      assert.ok(!first.hidden && first.textContent?.includes('浏览器复测已通过'))
+      assert.match(host.textContent ?? '', /Running process/)
+      await rerender(timeline(9))
+      await flushAct()
+      const bodies = [...host.querySelectorAll<HTMLElement>('.msg-ai-process-body')]
+      assert.ok(bodies.length === 2 && bodies[0] === first && bodies.every((body) => body.hidden))
+      assert.match(bodies[1]!.textContent ?? '', /重连修复已集成/)
+      assert.deepEqual([...host.querySelectorAll('.msg-ai-block > .msg-ai-body')].map((el) => el.textContent), ['已合入主干'])
+      assert.deepEqual([...host.querySelectorAll('.timeline-inner > [data-entry-id] > .plugin-card')].map((el) => el.textContent), ['汇报 6', '汇报 8'])
+      await actClick(mustQuery(host, '[data-process-toggle="shell"]'))
+      assert.ok(!first.hidden && bodies[1]!.hidden)
+      const fork = { ...conversation, forkedFrom: { conversationId: 42, entryId: 5 } }
+      await rerender(e(ConversationTimeline, { conversation: fork, detailEntries: jobs.slice(0, 5), onRequestEdit: () => {} }))
+      assert.equal(host.querySelector('.msg-ai-block > .msg-ai-body')?.textContent, '浏览器复测已通过')
+    })
+  } finally { resetPluginClientCache() }
+})
+
+test('只有同一请求内可配对的紧邻后台汇报能收起上一条回复', () => {
+  const ui = groupUiContributions(reportViews)
+  const folded = (entries: ConversationEntry[]) => buildTimelineItems(entries, ui).flatMap((item) =>
+    item.kind === 'assistant' && item.followedByReport ? [item.entryIds.at(-1)] : [])
+  assert.deepEqual(folded(jobs), [5, 7])
+  assert.deepEqual(folded(jobs.slice(5)), [])
+  assert.deepEqual(folded([...jobs.slice(1, 5), report(6, 'outside-page', ['b']), reply(7, '进度'), report(8, 'b')]), [7])
+  assert.deepEqual(folded([...jobs.slice(1, 5), report(6, 'unrelated'), ...jobs.slice(6)]), [])
+  assert.deepEqual(folded([...jobs.slice(0, 5), report(6, 'unrelated'), ...jobs.slice(6)]), [])
+  for (const boundary of [
+    { id: 6, kind: 'helmx.input', data: { origin: 'human', text: '另一件事' } },
+    { id: 6, kind: 'helmx.input', data: { origin: 'agent', text: '独立消息' } },
+    { id: 6, kind: 'pi.reset' },
+  ]) assert.deepEqual(folded([...jobs.slice(0, 5), boundary, ...jobs.slice(6)]), [])
+  assert.deepEqual(folded([...jobs, { id: 10, kind: 'pi.compaction' }, report(11, 'a')]), [5, 7])
 })
