@@ -4,7 +4,8 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { HelmxError, type WorkbenchPanelSpec } from '@helmx/protocol'
+import { recordPlugin } from './helpers/plugin-registration.js'
+import { HelmxError } from '@helmx/protocol'
 import { computeWordDiffSegments, decorateDiffHunks } from '@helmx/ui'
 import { createChangesPlugin, CHANGES_PANEL_ID } from '../src/changes.js'
 import {
@@ -225,18 +226,16 @@ describe('git-diff validators and -z parsers', () => {
       { kind: 'add', newLine: 2, text: '++ new marker' },
       { kind: 'context', oldLine: 3, newLine: 3, text: 'SELECT 2;' },
     ])
-    assert.deepEqual(hunks[1]!.rows, [
-      { kind: 'remove', oldLine: 5, text: 'DROP TABLE a;' },
-      { kind: 'add', newLine: 5, text: 'DROP TABLE b;' },
-    ])
-    assert.deepEqual(hunks[2]!.rows, [
-      { kind: 'remove', oldLine: 1, text: 'truncated old' },
-      { kind: 'add', newLine: 1, text: 'truncated new' },
-    ])
-    assert.deepEqual(hunks[3]!.rows, [
-      { kind: 'remove', oldLine: 2, text: 'x' },
-      { kind: 'add', newLine: 2, text: 'y' },
-    ])
+    for (const [index, line, removed, added] of [
+      [1, 5, 'DROP TABLE a;', 'DROP TABLE b;'],
+      [2, 1, 'truncated old', 'truncated new'],
+      [3, 2, 'x', 'y'],
+    ] as const) {
+      assert.deepEqual(hunks[index]!.rows, [
+        { kind: 'remove', oldLine: line, text: removed },
+        { kind: 'add', newLine: line, text: added },
+      ])
+    }
   })
 
   it('parseUnifiedDiffHunks accepts U+2028/U+2029 in hunk section headers while preserving file header boundaries', () => {
@@ -319,60 +318,23 @@ describe('git-diff validators and -z parsers', () => {
     )
   })
 
-  it('builtin:changes registers its workbench panel with explicit purpose="workspace-changes"', () => {
-    const panels: WorkbenchPanelSpec[] = []
-    const plugin = createChangesPlugin()
-    plugin.definePlugin({
-      action: () => {},
-      ui: {
-        sidebarItem: () => {},
-        screen: () => {},
-        timelineRenderer: () => {},
-        markdownCodeBlock: () => {},
-        toolView: () => {},
-        composerCompleter: () => {},
-        workbenchPanel: (spec: WorkbenchPanelSpec) => {
-          panels.push(spec)
-        },
-        command: () => {},
-        settingsPanel: () => {},
-        slot: () => {},
-      },
-    } as unknown as Parameters<typeof plugin.definePlugin>[0])
-
-    const changesPanel = panels.find((p) => p.id === CHANGES_PANEL_ID)
+  it('builtin:changes registers its workbench panel with explicit purpose="workspace-changes"', async () => {
+    const { ui } = await recordPlugin(createChangesPlugin())
+    const changesPanel = ui.find(item => item.surface === 'workbenchPanel' && item.spec.id === CHANGES_PANEL_ID)?.spec
     assert.ok(changesPanel !== undefined, 'builtin:changes must register its workbenchPanel')
     assert.equal(changesPanel.purpose, 'workspace-changes')
   })
 
   it('resolveCwdRelativeFilePath scopes Git repo paths to the conversation cwd and rejects sibling/outside paths', () => {
-    assert.equal(
-      resolveCwdRelativeFilePath({ repoRoot: '/repo/main', cwd: '/repo/main', repoRelativePath: 'src/app.ts' }),
-      'src/app.ts',
-    )
-    assert.equal(
-      resolveCwdRelativeFilePath({
-        repoRoot: '/repo/main',
-        cwd: '/repo/main/packages/web',
-        repoRelativePath: 'packages/web/src/App.tsx',
-      }),
-      'src/App.tsx',
-    )
-    assert.equal(
-      resolveCwdRelativeFilePath({
-        repoRoot: '/repo/main',
-        cwd: '/repo/main/packages/web',
-        repoRelativePath: 'packages/kernel/src/index.ts',
-      }),
-      undefined,
-    )
-    assert.equal(
-      resolveCwdRelativeFilePath({
-        repoRoot: '/repo/main',
-        cwd: '/repo/main/packages/web',
-        repoRelativePath: '../outside.ts',
-      }),
-      undefined,
-    )
+    const repoRoot = '/repo/main'
+    const web = `${repoRoot}/packages/web`
+    for (const [cwd, repoRelativePath, expected] of [
+      [repoRoot, 'src/app.ts', 'src/app.ts'],
+      [web, 'packages/web/src/App.tsx', 'src/App.tsx'],
+      [web, 'packages/kernel/src/index.ts', undefined],
+      [web, '../outside.ts', undefined],
+    ] as const) {
+      assert.equal(resolveCwdRelativeFilePath({ repoRoot, cwd, repoRelativePath }), expected, repoRelativePath)
+    }
   })
 })

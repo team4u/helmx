@@ -28,34 +28,13 @@ describe('extractWorktreeExecutionMeta（worktree 命名空间业务形状）', 
   it('合法 worktree 通过并深克隆；缺失命名空间返回空对象', () => {
     assert.deepEqual(extractWorktreeExecutionMeta({ conversationId: 5 }), {})
     assert.deepEqual(extractWorktreeExecutionMeta({}), {})
-    const ok = extractWorktreeExecutionMeta({
-      nodeId: 'local',
-      executionId: 'e',
-      meta: {
-        [WORKTREE_META_NAMESPACE]: {
-          worktree: {
-            path: '/wt',
-            branch: 'b',
-            id: 'local:/wt',
-            repoRoot: '/repo',
-            baseCommit: 'c1',
-            baseBranch: 'helmx/spawn-12ab34cd',
-            parentWorktreeId: 'local:/repo/../.helmx-worktrees/repo-12ab34cd',
-            dirtySource: true,
-          },
-        },
-      },
+    const worktree = Object.freeze({
+      path: '/wt', branch: 'b', id: 'local:/wt', repoRoot: '/repo', baseCommit: 'c1',
+      baseBranch: 'helmx/spawn-12ab34cd', parentWorktreeId: 'local:/repo/../.helmx-worktrees/repo-12ab34cd', dirtySource: true,
     })
-    assert.deepEqual(ok.worktree, {
-      path: '/wt',
-      branch: 'b',
-      id: 'local:/wt',
-      repoRoot: '/repo',
-      baseCommit: 'c1',
-      baseBranch: 'helmx/spawn-12ab34cd',
-      parentWorktreeId: 'local:/repo/../.helmx-worktrees/repo-12ab34cd',
-      dirtySource: true,
-    })
+    const ok = extractWorktreeExecutionMeta({ nodeId: 'local', executionId: 'e', meta: { [WORKTREE_META_NAMESPACE]: { worktree } } })
+    assert.deepEqual(ok.worktree, worktree)
+    assert.notEqual(ok.worktree, worktree)
     // 与其他命名空间正交
     const both = extractWorktreeExecutionMeta({
       nodeId: 'local',
@@ -76,14 +55,10 @@ describe('extractWorktreeExecutionMeta（worktree 命名空间业务形状）', 
       )
     bad({ worktree: null })
     bad({ worktree: [] })
-    bad({ worktree: { path: 'rel/path', branch: 'b' } })
-    bad({ worktree: { path: '/wt', branch: '' } })
-    bad({ worktree: { path: '/wt', branch: 'b', repoRoot: 'rel' } })
-    bad({ worktree: { path: '/wt', branch: 'b', dirtySource: 'yes' } })
-    bad({ worktree: { path: '/wt', branch: 'b', baseBranch: '' } })
-    bad({ worktree: { path: '/wt', branch: 'b', baseBranch: 7 } })
-    bad({ worktree: { path: '/wt', branch: 'b', parentWorktreeId: '' } })
-    bad({ worktree: { path: '/wt', branch: 'b', parentWorktreeId: false } })
+    for (const patch of [
+      { path: 'rel/path' }, { branch: '' }, { repoRoot: 'rel' }, { dirtySource: 'yes' },
+      { baseBranch: '' }, { baseBranch: 7 }, { parentWorktreeId: '' }, { parentWorktreeId: false },
+    ]) bad({ worktree: { path: '/wt', branch: 'b', ...patch } })
     bad({ worktree: { path: '/wt', branch: 'b' }, lease: 'x' })
   })
 
@@ -176,51 +151,28 @@ describe('collectCapabilityToolNames（协作工具能力清单投影）', () =>
     ])
   })
 
-  it('多能力汇总并去重，保持提供方声明顺序；无提供方返回空集', () => {
-    const ctx = makeCtx({
-      [DISPATCH_TOOLS_CAPABILITY_ID]: [
-        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'SubagentWorkflow'] } },
-        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_dispatch_worker'] } },
-      ],
-      [PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID]: [
-        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent', 'workflow_steer'] } },
-        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_create_group', 'swarm_dispatch_worker'] } },
-      ],
+  const collaboration = (dispatch: string[], planning: string[], swarmPlanning: string[]) => {
+    const workflow = (toolNames: string[]) => ({ pluginId: 'builtin:workflow', impl: { toolNames } })
+    const swarm = (toolNames: string[]) => ({ pluginId: 'builtin:swarm', impl: { toolNames } })
+    return makeCtx({
+      [DISPATCH_TOOLS_CAPABILITY_ID]: [workflow(dispatch), swarm(['swarm_dispatch_worker'])],
+      [PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID]: [workflow(planning), swarm(swarmPlanning)],
     })
-    assert.deepEqual([...collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS)], [
-      'subagent',
-      'SubagentWorkflow',
-      'swarm_dispatch_worker',
-      'workflow_steer',
-      'swarm_create_group',
-    ])
-    assert.deepEqual([...collectCapabilityToolNames(ctx, [DISPATCH_TOOLS_CAPABILITY_ID])], [
-      'subagent',
-      'SubagentWorkflow',
-      'swarm_dispatch_worker',
-    ])
+  }
+
+  it('多能力汇总并去重，保持提供方声明顺序；无提供方返回空集', () => {
+    const ctx = collaboration(['subagent', 'SubagentWorkflow'], ['subagent', 'workflow_steer'], ['swarm_create_group', 'swarm_dispatch_worker'])
+    const dispatch = ['subagent', 'SubagentWorkflow', 'swarm_dispatch_worker']
+    assert.deepEqual([...collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS)], [...dispatch, 'workflow_steer', 'swarm_create_group'])
+    assert.deepEqual([...collectCapabilityToolNames(ctx, [DISPATCH_TOOLS_CAPABILITY_ID])], dispatch)
     assert.equal(collectCapabilityToolNames(ctx, ['helmx.unknown-capability']).size, 0)
   })
 
   it('excludePluginId 仅保留该提供方的自家轨道工具（单轨守卫语义）', () => {
-    const ctx = makeCtx({
-      [DISPATCH_TOOLS_CAPABILITY_ID]: [
-        { pluginId: 'builtin:workflow', impl: { toolNames: ['subagent'] } },
-        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_dispatch_worker'] } },
-      ],
-      [PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID]: [
-        { pluginId: 'builtin:workflow', impl: { toolNames: ['workflow_steer'] } },
-        { pluginId: 'builtin:swarm', impl: { toolNames: ['swarm_board_post'] } },
-      ],
-    })
-    const keptOwn = collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS, { excludePluginId: 'builtin:swarm' })
-    assert.deepEqual([...keptOwn], ['subagent', 'workflow_steer'])
-    assert.deepEqual([...collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS, { excludePluginId: 'test:none' })], [
-      'subagent',
-      'swarm_dispatch_worker',
-      'workflow_steer',
-      'swarm_board_post',
-    ])
+    const ctx = collaboration(['subagent'], ['workflow_steer'], ['swarm_board_post'])
+    const except = (excludePluginId: string) => [...collectCapabilityToolNames(ctx, COLLABORATION_TOOL_CAPABILITY_IDS, { excludePluginId })]
+    assert.deepEqual(except('builtin:swarm'), ['subagent', 'workflow_steer'])
+    assert.deepEqual(except('test:none'), ['subagent', 'swarm_dispatch_worker', 'workflow_steer', 'swarm_board_post'])
   })
 
   it('形状不合规的提供方条目显式跳过（非数组 / 非字符串 / 空名），不影响其他提供方', () => {

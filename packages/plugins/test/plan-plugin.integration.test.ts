@@ -1,5 +1,3 @@
-import { createEnvFabric } from '@helmx/envfabric'
-import { withLocalSkillHome } from '@helmx/envfabric/testing'
 /**
  * builtin:plan real composition-root integration tests (`createHelmx` + `faux` provider):
  * - T3/T4: `/plan <task>`, standby inputMeta, strict 8-tool whitelist, `<available_profiles>` suppression, scope guards;
@@ -16,9 +14,7 @@ import { afterAll, beforeAll, test, vi } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { disableMemoryDreamSchedule } from '@helmx/test-kit'
-import { createHelmx } from '../../hub/src/app.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
 import { TITLE_PLUGIN_ID } from '../src/title/contracts.js'
@@ -30,8 +26,8 @@ import {
   type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffDraft, type PlanHandoffResult, type PlanSessionView,
 } from '../src/plan.js'
 import {
-  assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeFauxProvider, makeTempDir, openMinimalRuntime,
-  waitFor, type FauxProviderHandle,
+  assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeTempDir, openMinimalRuntime,
+  waitFor,
 } from './helpers/plugin-test-env.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
 
@@ -42,29 +38,26 @@ interface CapturedTurnRequest {
   messages: Array<{ role?: string; content?: unknown }>
 }
 
-type PlanKernel = Awaited<ReturnType<typeof createHelmx>>['kernel']
-
-let sharedEnv!: { dataDir: string; faux: FauxProviderHandle; app: Awaited<ReturnType<typeof createHelmx>>; close: () => Promise<void> }
+type PlanKernel = Awaited<ReturnType<typeof openHelmxApp>>['kernel']
+let sharedEnv: Awaited<ReturnType<typeof openHelmxApp>>
 
 beforeAll(async () => {
-  const dataDir = await makeTempDir('helmx-plan-it-')
-  const faux = makeFauxProvider({
-    models: [
+  sharedEnv = await openHelmxApp({
+    dataDir: await makeTempDir('helmx-plan-it-'),
+    fauxOptions: { models: [
       { id: 'faux-1', name: 'Primary', contextWindow: 100_000 },
       { id: 'coder', name: 'Coder', contextWindow: 200_000 },
       { id: 'disabled-target', contextWindow: 100_000 },
-    ],
+    ] },
   })
-  const app = await createHelmx({
-      buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, externalSkillRoots: [],
-      execution: (ports) => withLocalSkillHome(createEnvFabric(ports), dataDir), model: 'faux/faux-1', providers: [faux.provider],
-  })
-  await disableMemoryDreamSchedule(app.kernel)
-  if (app.kernel.plugins.get(TITLE_PLUGIN_ID)?.enabled) await app.kernel.plugins.setConfig(TITLE_PLUGIN_ID, { autoTitle: false })
-  sharedEnv = { dataDir, faux, app, close: async () => { await app.close().catch(() => {}); await cleanupDir(dataDir) } }
+  const { plugins } = sharedEnv.kernel
+  if (plugins.get(TITLE_PLUGIN_ID)?.enabled) await plugins.setConfig(TITLE_PLUGIN_ID, { autoTitle: false })
 })
 
-afterAll(async () => { await sharedEnv?.close() })
+afterAll(async () => {
+  await sharedEnv?.close()
+  if (sharedEnv) await cleanupDir(sharedEnv.dataDir)
+})
 
 function captureRequest(sink: CapturedTurnRequest[], reply: string | ReturnType<typeof fauxAssistantMessage> = 'acknowledged'): FauxResponseStep {
   return (context, _opts, _state, model) => {
@@ -84,6 +77,18 @@ function captureRequest(sink: CapturedTurnRequest[], reply: string | ReturnType<
   }
 }
 
+async function capturedTurn(id: number, text: string, reply: string, options?: Parameters<PlanKernel['conversations']['submitInput']>[2]) {
+  const { kernel, faux } = sharedEnv
+  const requests: CapturedTurnRequest[] = []
+  faux.setResponses([captureRequest(requests, reply)])
+  await kernel.conversations.submitInput(id, text, options)
+  await kernel.conversations.waitForIdle(id)
+  return requests[0]!
+}
+
+const propose = (summary: string) => () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary })
+const save = (title: string, markdown: string) => () => fauxToolMsg(PLAN_TOOL_SAVE, { title, markdown })
+
 const readPlanSession = (kernel: PlanKernel, cid: number) =>
   kernel.plugins.getPublicSessionDoc(PLAN_PLUGIN_ID, PLAN_SESSION_DOC, cid).value as PlanSessionView
 const readPlanBadges = (kernel: PlanKernel) =>
@@ -99,14 +104,15 @@ async function briefingCiting(kernel: PlanKernel, conversationId: number, goal: 
 }
 
 async function waitAndAnswerPendingAsk(kernel: PlanKernel, response: import('@helmx/protocol').AskResponse, cid?: number) {
-  await waitFor(() => (cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending')).length === 1, { timeoutMs: 10_000 })
-  const ask = (cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending'))[0]!
+  const pending = () => cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending')
+  await waitFor(() => pending().length === 1, { timeoutMs: 10_000 })
+  const ask = pending()[0]!
   await kernel.asks.answerAsk(ask.id, { ...response, expectedStateSeq: ask.expectedStateSeq })
   return ask
 }
 
 test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal mode & scope guards', async () => {
-  const { kernel } = sharedEnv.app
+  const { kernel } = sharedEnv
   assert.ok(kernel.plugins.get(PLAN_PLUGIN_ID)?.enabled)
   const uiList = kernel.plugins.listUi()
   const cmd = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'commandPalette' && (u.spec as { id?: unknown }).id === PLAN_COMMAND_ID)
@@ -125,11 +131,7 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
 
   // Normal mode hides plan tools, retains standard tools & mentions.catalog
   const convNormal = await kernel.conversations.createConversation({ title: 'Normal check' })
-  const normalReqs: CapturedTurnRequest[] = []
-  sharedEnv.faux.setResponses([captureRequest(normalReqs, 'normal reply')])
-  await kernel.conversations.submitInput(convNormal.id, 'inspect repo normally')
-  await kernel.conversations.waitForIdle(convNormal.id)
-  const nReq = normalReqs[0]!
+  const nReq = await capturedTurn(convNormal.id, 'inspect repo normally', 'normal reply')
   assert.equal(nReq.toolNames.includes(PLAN_TOOL_SAVE) || nReq.toolNames.includes(PLAN_TOOL_PROPOSE), false)
   for (const keep of ['read', 'write', 'edit', 'register_artifact', 'run_action', 'subagent']) assert.equal(nReq.toolNames.includes(keep), true)
   assert.equal(nReq.sectionsById[PLAN_MODE_SECTION_ID], undefined)
@@ -141,27 +143,20 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
   await assertRejectsCode(() => planAct(kernel, 'toggle', { conversationId: childConv.id }), 'plan_unsupported_conversation', 400)
   await assertRejectsCode(() => planAct(kernel, 'set_mode', { conversationId: childConv.id, mode: 'planning' }), 'plan_unsupported_conversation', 400)
 
-  const childReqs: CapturedTurnRequest[] = []
-  sharedEnv.faux.setResponses([captureRequest(childReqs, 'child normal')])
-  await kernel.conversations.submitInput(childConv.id, '/plan ignore me', { origin: 'human' })
-  await kernel.conversations.waitForIdle(childConv.id)
+  const childReq = await capturedTurn(childConv.id, '/plan ignore me', 'child normal', { origin: 'human' })
   assert.equal((await planAct(kernel, 'get', { conversationId: childConv.id })).mode, 'normal')
-  assert.equal(childReqs[0]!.sectionsById[PLAN_MODE_SECTION_ID], undefined)
+  assert.equal(childReq.sectionsById[PLAN_MODE_SECTION_ID], undefined)
 
   assert.equal((await planAct(kernel, 'toggle', { conversationId: helmxConv.id })).mode, 'planning')
   assert.equal((await planAct(kernel, 'toggle', { conversationId: helmxConv.id })).mode, 'normal')
 
   // T3: `/plan <task>` first turn derives clean title, enforces strict 8-tool whitelist, suppresses mentions.catalog
   const convPlan = await kernel.conversations.createConversation({ profileId: 'assistant' })
-  const planReqs: CapturedTurnRequest[] = []
-  sharedEnv.faux.setResponses([captureRequest(planReqs, 'planning response')])
-  await kernel.conversations.submitInput(convPlan.id, '/plan Audit auth flow and propose rollout')
-  await kernel.conversations.waitForIdle(convPlan.id)
+  const pReq = await capturedTurn(convPlan.id, '/plan Audit auth flow and propose rollout', 'planning response')
   assert.equal(kernel.conversations.getConversation(convPlan.id).title, 'Audit auth flow and propose rollout')
   assert.deepEqual(readPlanSession(kernel, convPlan.id), { mode: 'planning', awaitingApproval: false })
   assert.equal(readPlanBadges(kernel).byConversation[String(convPlan.id)]?.tone, 'accent')
 
-  const pReq = planReqs[0]!
   assert.equal(PLAN_MODE_TOOL_WHITELIST.size, 8)
   for (const allowed of [...PLAN_MODE_TOOL_WHITELIST]) assert.equal(pReq.toolNames.includes(allowed), true, allowed)
   assert.equal(pReq.toolNames.every((n) => PLAN_MODE_TOOL_WHITELIST.has(n)), true)
@@ -180,18 +175,15 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
   assert.equal(readPlanSession(kernel, bareConv.id).mode, 'planning')
 
   const metaConv = await kernel.conversations.createConversation({ profileId: 'assistant' })
-  const metaReqs: CapturedTurnRequest[] = []
-  sharedEnv.faux.setResponses([captureRequest(metaReqs, 'standby meta')])
-  await kernel.conversations.submitInput(metaConv.id, 'Review cache invalidation plan', { meta: { [PLAN_INPUT_META_KEY]: { mode: 'planning' } } })
-  await kernel.conversations.waitForIdle(metaConv.id)
+  const metaReq = await capturedTurn(metaConv.id, 'Review cache invalidation plan', 'standby meta', { meta: { [PLAN_INPUT_META_KEY]: { mode: 'planning' } } })
   assert.equal(kernel.conversations.getConversation(metaConv.id).title, 'Review cache invalidation plan')
   assert.equal(readPlanSession(kernel, metaConv.id).mode, 'planning')
-  assert.equal(metaReqs[0]!.toolNames.every((n) => PLAN_MODE_TOOL_WHITELIST.has(n)), true)
-  assert.ok(typeof metaReqs[0]!.sectionsById[PLAN_MODE_SECTION_ID] === 'string')
+  assert.equal(metaReq.toolNames.every((n) => PLAN_MODE_TOOL_WHITELIST.has(n)), true)
+  assert.ok(typeof metaReq.sectionsById[PLAN_MODE_SECTION_ID] === 'string')
 })
 
 test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/missing model honesty', async () => {
-  const { kernel } = sharedEnv.app
+  const { kernel } = sharedEnv
   const disposeSecret = kernel.stash.addRedaction('TOP_SECRET_PLAN_KEY')
   try {
     await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'coder', model: 'faux/coder', description: 'Coder tier' })
@@ -202,7 +194,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     // 1) No draft -> explicit error
     let noDraftSeen = ''
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'No draft yet' }),
+      propose('No draft yet'),
       (ctx) => { noDraftSeen = JSON.stringify(ctx.messages); return fauxAssistantMessage('Need draft.') },
     ])
     await kernel.conversations.submitInput(cid, 'propose without draft')
@@ -212,8 +204,8 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
 
     // 2) save v1 -> propose -> revise
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Cache Rollout', markdown: '# Cache Plan\n1. Add key TOP_SECRET_PLAN_KEY\n2. Verify' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Add cache rollout' }),
+      save('Cache Rollout', '# Cache Plan\n1. Add key TOP_SECRET_PLAN_KEY\n2. Verify'),
+      propose('Add cache rollout'),
       () => fauxAssistantMessage('Revising.'),
     ])
     const revTurn = kernel.conversations.submitInput(cid, 'draft and propose v1')
@@ -230,7 +222,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     assert.equal((await kernel.artifacts.list(cid)).length, 0)
 
     // 3) cancel & 4) Composer supersede
-    sharedEnv.faux.setResponses([() => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'For cancel' }), () => fauxAssistantMessage('Cancelled.')])
+    sharedEnv.faux.setResponses([propose('For cancel'), () => fauxAssistantMessage('Cancelled.')])
     await kernel.conversations.submitInput(cid, 'propose for cancel')
     await waitFor(() => kernel.asks.listAsks('pending').length === 1)
     await kernel.asks.cancelAsk(kernel.asks.listAsks('pending')[0]!.id, 'cancelled')
@@ -238,7 +230,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     assert.equal(readPlanSession(kernel, cid).mode, 'planning')
 
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'For supersede' }),
+      propose('For supersede'),
       (ctx) => {
         const s = JSON.stringify(ctx.messages)
         assert.match(s, /superseded/i)
@@ -255,7 +247,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     assert.equal((await kernel.artifacts.list(cid)).length, 0)
 
     // 5) Plain approve -> plan-v1.md + restores full tools
-    sharedEnv.faux.setResponses([() => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve plain' }), () => fauxAssistantMessage('Approved.')])
+    sharedEnv.faux.setResponses([propose('Approve plain'), () => fauxAssistantMessage('Approved.')])
     await kernel.conversations.submitInput(cid, 'propose for plain approve')
     await waitAndAnswerPendingAsk(kernel, { decision: 'approve', answers: {} })
     await kernel.conversations.waitForIdle(cid)
@@ -264,19 +256,16 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     assert.equal(arts[0]!.name, 'plan-v1.md')
     assert.equal(Buffer.from(await kernel.artifacts.readBuffer(arts[0]!.id)).toString('utf8'), '# Cache Plan\n1. Add key [REDACTED]\n2. Verify')
 
-    const restoredReqs: CapturedTurnRequest[] = []
-    sharedEnv.faux.setResponses([captureRequest(restoredReqs, 'tools restored')])
-    await kernel.conversations.submitInput(cid, 'verify tools restored')
-    await kernel.conversations.waitForIdle(cid)
-    assert.ok(restoredReqs[0]!.toolNames.includes('write') && restoredReqs[0]!.toolNames.includes('subagent') && !restoredReqs[0]!.toolNames.includes(PLAN_TOOL_SAVE))
+    const restored = await capturedTurn(cid, 'verify tools restored', 'tools restored')
+    assert.ok(restored.toolNames.includes('write') && restored.toolNames.includes('subagent') && !restored.toolNames.includes(PLAN_TOOL_SAVE))
 
     // 6) approve_handoff (same model) & 7) approve_handoff + tier/coder (auto-restores baseline after run)
     await planAct(kernel, 'set_mode', { conversationId: cid, mode: 'planning' })
     const seqBefore = kernel.conversations.getConversation(cid).completionSeq
     const handoffReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Cache Rollout v2', markdown: '# v2\nExecute cleanly.' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v2' }),
+      save('Cache Rollout v2', '# v2\nExecute cleanly.'),
+      propose('Propose v2'),
       captureRequest(handoffReqs, 'Executed on fresh handoff context.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v2 and propose handoff')
@@ -290,8 +279,8 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     await planAct(kernel, 'set_mode', { conversationId: cid, mode: 'planning' })
     const modelReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Coder Plan', markdown: '# v3\nImplement with tier/coder.' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v3' }),
+      save('Coder Plan', '# v3\nImplement with tier/coder.'),
+      propose('Propose v3'),
       captureRequest(modelReqs, 'Executed on coder model.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v3 and handoff to coder')
@@ -312,8 +301,8 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
       await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: execModel })
       let sawErr = ''
       sharedEnv.faux.setResponses([
-        ...(saveFirst ? [() => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Disabled Check', markdown: '# Plan' })] : []),
-        () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: `Propose ${execModel}` }),
+        ...(saveFirst ? [save('Disabled Check', '# Plan')] : []),
+        propose(`Propose ${execModel}`),
         (ctx) => { sawErr = JSON.stringify(ctx.messages); return fauxAssistantMessage('Staying planning.') },
       ])
       await kernel.conversations.submitInput(errCid, `propose ${execModel}`)
@@ -336,7 +325,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
 })
 
 test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('draft edits invalidate v1 approval before executing v2 (%s)', async (scenario) => {
-  const { kernel } = sharedEnv.app
+  const { kernel } = sharedEnv
   const { id: conversationId } = await kernel.conversations.createConversation({ title: 'Edit submitted plan' })
   const v1 = { title: 'First plan', markdown: '# Reviewed content' }
   const v2 = { title: 'Second plan', markdown: '# Changed content' }
@@ -363,7 +352,7 @@ test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('d
     let resultMessages = ''
     sharedEnv.faux.setResponses([
       () => fauxToolMsg(PLAN_TOOL_SAVE, v1),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Review the first draft' }),
+      propose('Review the first draft'),
       (ctx) => { resultMessages = JSON.stringify(ctx.messages); return fauxAssistantMessage('Ready to review the revision.') },
     ])
     await kernel.conversations.submitInput(conversationId, '/plan propose v1')
@@ -402,7 +391,7 @@ test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('d
 
     const executionRequests: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Review the second draft' }),
+      propose('Review the second draft'),
       captureRequest(executionRequests, 'Executing the approved revision.'),
     ])
     await kernel.conversations.submitInput(conversationId, 'propose v2')
@@ -448,8 +437,8 @@ test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconc
 
     // (a) Abort while pending ask
     f1.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Abortable Plan', markdown: '# Step 1' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Pending for abort' }),
+      save('Abortable Plan', '# Step 1'),
+      propose('Pending for abort'),
       () => fauxAssistantMessage('After abort'),
     ])
     await k1.conversations.submitInput(cid, 'propose then abort')
@@ -526,7 +515,7 @@ test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconc
 })
 
 test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask_user, update_draft CAS, resetConversation, and previousDraft anchoring', async () => {
-  const { kernel } = sharedEnv.app
+  const { kernel } = sharedEnv
   const pid = (await kernel.conversations.createConversation({ title: 'Parent plan' })).id
   await planAct(kernel, 'set_mode', { conversationId: pid, mode: 'planning' })
 
@@ -579,10 +568,10 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
 
   // T10: idempotent plan_save + anchored previousDraft + update_draft CAS -> approve
   sharedEnv.faux.setResponses([
-    () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Execution Spec', markdown: '# v1\nStep 1' }),
-    () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Execution Spec', markdown: '# v1\nStep 1' }),
-    () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Execution Spec v2', markdown: '# v2\nStep 1\nStep 2' }),
-    () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v2' }),
+    save('Execution Spec', '# v1\nStep 1'),
+    save('Execution Spec', '# v1\nStep 1'),
+    save('Execution Spec v2', '# v2\nStep 1\nStep 2'),
+    propose('Propose v2'),
     () => fauxAssistantMessage('Awaiting revision.'),
   ])
   await kernel.conversations.submitInput(pid, 'draft v1 dup v2 propose')
@@ -594,7 +583,7 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
   const edited = await planAct(kernel, 'update_draft', { conversationId: pid, title: 'Execution Spec v3', markdown: '# Execution Spec\n1. Update module A\n2. Run verification', expectedVersion: 2 })
   assert.deepEqual({ ver: edited.draft?.version, prev: edited.previousDraft?.version }, { ver: 3, prev: 2 })
 
-  sharedEnv.faux.setResponses([() => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve v3' }), () => fauxAssistantMessage('Approved.')])
+  sharedEnv.faux.setResponses([propose('Approve v3'), () => fauxAssistantMessage('Approved.')])
   await kernel.conversations.submitInput(pid, 'propose v3')
   await waitAndAnswerPendingAsk(kernel, { decision: 'approve', answers: {} }, pid)
   await kernel.conversations.waitForIdle(pid)
@@ -636,7 +625,7 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
 })
 
 test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd security boundary', async () => {
-  const { kernel } = sharedEnv.app
+  const { kernel } = sharedEnv
   const restrictedDir = join(sharedEnv.dataDir, 'restricted-notes')
   const projectDir = join(sharedEnv.dataDir, 'external-project')
   mkdirSync(restrictedDir, { recursive: true })
@@ -656,9 +645,9 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     const countBefore = kernel.conversations.listConversations({}).length
     const captured: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Audit Auth', markdown: '## Goal\nAudit token verification.' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Audit auth plan' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Retry with coder tier' }),
+      save('Audit Auth', '## Goal\nAudit token verification.'),
+      propose('Audit auth plan'),
+      propose('Retry with coder tier'),
       captureRequest(captured, 'Handed off.'),
       captureRequest(captured, 'Reviewer done.'),
     ])
@@ -742,8 +731,8 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     await planAct(kernel, 'set_mode', { conversationId: planSrc.id, mode: 'planning' })
     const propReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([
-      () => fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Cross-dir Fix', markdown: '## Goal\nFix outside.' }),
-      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve cross-profile' }),
+      save('Cross-dir Fix', '## Goal\nFix outside.'),
+      propose('Approve cross-profile'),
       captureRequest(propReqs, 'Handed off.'),
       captureRequest(propReqs, 'Executing.'),
     ])
@@ -762,7 +751,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
 })
 
 test('goal-driven handoff: handoff_draft distills around the goal, confirmed draft goes verbatim to the prepared environment, run_action parity', async () => {
-  const { kernel } = sharedEnv.app
+  const { kernel } = sharedEnv
   await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Independent code reviewer.' })
   try {
     // Source: an early decision that the user later reverses
