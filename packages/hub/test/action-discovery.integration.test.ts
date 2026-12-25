@@ -242,3 +242,34 @@ test('Skill-First 内置插件零默认 <available_actions>；internal/ui 403 �
   }
   assert.ok((await captureTurn(wtParent.id, 'after cleanup')).toolNames.includes('cleanup_worktree'))
 })
+
+test('卡片校验失败仅返回诊断，成功后从原会话与分叉历史取回同一份长源码', async () => {
+  const conversations = env.kernel.conversations
+  const source = await conversations.createConversation({ title: 'card-replay' })
+  const ui = { language: 'ui', code: `root = Card([${Array(4).fill(`Text("${'a'.repeat(17_000)}")`).join(',')}, Text("Last value")])` }
+  const visual = { language: 'svg', code: '<svg viewBox="0 0 80 20"><text x="0" y="14">Done</text></svg>' }
+  await runTurn(env, source.id, 'present two cards', [
+    tc('present_visual', { language: 'svg', code: '<svg><script>bad()</script></svg>' }),
+    tc('present_visual', visual),
+    tc('run_action', { actionId: 'builtin:openui.present', input: ui }),
+    () => fauxAssistantMessage('done'),
+  ])
+  const fork = await conversations.forkConversation(source.id)
+  for (const id of [source.id, fork.id]) {
+    const { entries } = await conversations.getConversationDetail(id)
+    const results = entries.filter(e => e.kind === 'pi.tool-result').map(e => e.model?.[0] as { isError?: boolean; content: { text: string }[]; details?: { accepted?: boolean; language?: string } })
+    assert.equal(results.length, 3)
+    assert.ok(results[0]!.isError && !results[0]!.details?.accepted)
+    const receipts = results.slice(1).map(x => x.details ?? JSON.parse(x.content[0]!.text))
+    assert.deepEqual(receipts.map(x => [x.accepted, x.language]), [[true, 'svg'], [true, 'ui']])
+    assert.doesNotMatch(JSON.stringify(results), /Last value/)
+    const preview = entries.find(e => e.kind === 'pi.assistant' && (e.data as { truncated?: boolean })?.truncated)
+    assert.ok(preview)
+    const summary = preview.model?.[0] as { content: { arguments: { actionId: string; _truncated?: boolean } }[] }
+    assert.equal(summary.content[0]!.arguments.actionId, 'builtin:openui.present')
+    assert.equal(summary.content[0]!.arguments._truncated, true)
+    const original = await conversations.getConversationEntry(id, preview.id)
+    const message = original.model?.[0] as { content: { arguments: unknown }[] }
+    assert.deepEqual(message.content[0]!.arguments, { actionId: 'builtin:openui.present', input: ui })
+  }
+})
