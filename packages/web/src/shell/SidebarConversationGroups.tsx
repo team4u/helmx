@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button, EmptyState, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger,
   HelmxIcon, IconButton, PointDropdownMenu, SearchBox, SegmentedControl, StatusLight, TabCount,
-  WorkingSetActionBar, WorkingSetControlRow, WorkingSetList, WorkingSetSection, isImeComposingEvent, useContextMenuTrigger, usePersistedState,
+  VirtualRows, WorkingSetActionBar, WorkingSetControlRow, WorkingSetList, WorkingSetSection, isImeComposingEvent, useContextMenuTrigger, usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
@@ -14,6 +14,7 @@ import { startNewTopic } from './contextual-new-topic.js'
 import { SidebarConversationList, type SidebarConversationListProps } from './SidebarConversationList.js'
 import { useAttentionTrees } from './use-attention-indicator.js'
 import { useCollapsibleGroups } from './use-collapsible-groups.js'
+import { useSidebarWindow } from './use-sidebar-window.js'
 import { useSidebarPosition, type SidebarNavigation } from './use-sidebar-navigation.js'
 
 interface NavigationProps extends SidebarConversationListProps { navigation: SidebarNavigation }
@@ -105,6 +106,21 @@ function Directory({ directory, navigation, background, viewedConversationIds, p
   const label = t('shell.sidebar.groupFilterPlaceholder', { name: directory.label })
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(query, { persistKey: 'sidebar-collapsed-groups', scopeKey: directory.key })
   const rows = useMemo(() => sidebarDirectoryRows(directory, trees, background, viewedConversationIds, pinned, query), [directory, trees, background, viewedConversationIds, pinned, query])
+  const sections = useMemo(() => (['pinned', 'recent'] as const).map(key => ({
+    key, members: rows.filter(row => row.pinned === (key === 'pinned')),
+  })).filter(section => section.members.length), [rows])
+  const entries = useMemo(() => sections.flatMap(section => [section, ...(activeCollapsedKeys.has(section.key) ? [] : section.members)]), [sections, activeCollapsedKeys])
+  const selector = '.sidebar-overview-section-toggle, .sidebar-directory-name'
+  const listWindow = useSidebarWindow(entries, root, selector)
+  const renderGroup = ({ key, group, pinned, attention }: typeof rows[number]) => (
+    <GroupRow key={key} directory={directory} group={group} pinned={pinned} attention={attention}
+      navigation={navigation} togglePin={togglePin} onNavigate={onNavigate} />
+  )
+  const renderSection = ({ key, members }: typeof sections[number]) => <WorkingSetSection key={key} headClassName="sidebar-overview-section-head" toggleClassName="sidebar-overview-section-toggle"
+    title={t(key === 'pinned' ? 'shell.sidebar.pinnedGroup' : 'shell.sidebar.recent')} count={members.length}
+    open={!activeCollapsedKeys.has(key)} onToggle={() => toggleGroupCollapsed(key)}>
+    {!listWindow.enabled && !activeCollapsedKeys.has(key) && members.map(renderGroup)}
+  </WorkingSetSection>
   const navigate = (params?: Record<string, string>) => { openTarget(conversationGroupTarget(directory, undefined, params)); onNavigate?.() }
   const archivedCount = Array.from(directory.groups.values()).filter(g => g.archived).length
   return <section ref={root} className="sidebar-directory" aria-label={directory.label}>
@@ -124,21 +140,21 @@ function Directory({ directory, navigation, background, viewedConversationIds, p
       ariaLabel={label} clearLabel={t('shell.agents.clearFilter')} onKeyDown={e => {
         if (e.defaultPrevented || isImeComposingEvent(e)) return
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (query) setQuery(''); else setFilter(false) }
-        if (e.key === 'ArrowDown') { e.preventDefault(); root.current?.querySelector<HTMLButtonElement>('.sidebar-directory-name')?.focus() }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          if (listWindow.enabled) listWindow.focusIndex(entries.findIndex(row => 'group' in row))
+          else root.current?.querySelector<HTMLButtonElement>('.sidebar-directory-name')?.focus()
+        }
       }} />}
     {!rows.length ? <EmptyState compact title={query ? t('shell.overview.emptyFiltered') : t('shell.sidebar.emptyGroups', { name: directory.label })} /> :
-      <WorkingSetList className="sidebar-overview-sections" itemSelector=".sidebar-overview-section-toggle, .sidebar-directory-name"
+      <WorkingSetList className="sidebar-overview-sections" itemSelector={selector} onKeyDown={listWindow.onKeyDown}
         rowSelector=".sidebar-overview-section-head, .sidebar-directory-row" rowActionSelector=".sidebar-directory-row .btn">
-        {(['pinned', 'recent'] as const).map(key => {
-          const members = rows.filter(row => row.pinned === (key === 'pinned'))
-          if (!members.length) return null
-          return <WorkingSetSection key={key} headClassName="sidebar-overview-section-head" toggleClassName="sidebar-overview-section-toggle"
-            title={t(key === 'pinned' ? 'shell.sidebar.pinnedGroup' : 'shell.sidebar.recent')} count={members.length}
-            open={!activeCollapsedKeys.has(key)} onToggle={() => toggleGroupCollapsed(key)}>
-            {members.map(({ key, group, pinned, attention }) => <GroupRow key={key} directory={directory} group={group} pinned={pinned} attention={attention}
-              navigation={navigation} togglePin={togglePin} onNavigate={onNavigate} />)}
-          </WorkingSetSection>
-        })}
+        {listWindow.enabled ? <VirtualRows count={entries.length} threshold={0} getKey={listWindow.getKey} apiRef={listWindow.apiRef}
+          pinnedIndices={[listWindow.pendingIndex]} anchorKey={query} gap={2} estimateSize={index => 'members' in entries[index]! ? (index ? 34 : 26) : 32}
+          renderRow={index => {
+            const entry = entries[index]!
+            return 'members' in entry ? renderSection(entry) : renderGroup(entry)
+          }} /> : sections.map(renderSection)}
       </WorkingSetList>}
   </section>
 }

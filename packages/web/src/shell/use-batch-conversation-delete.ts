@@ -18,6 +18,7 @@ export interface UseBatchConversationDeleteResult {
   selectedIds: ReadonlySet<number>
   isAllSelected: boolean
   toggleSelect: (id: number) => void
+  setRangeSelected: (ids: readonly number[], selected: boolean) => void
   toggleSelectAll: () => void
   deleting: boolean
   confirmOpen: boolean
@@ -80,6 +81,17 @@ export function useBatchConversationDelete({
     })
   }, [])
 
+  const setRangeSelected = useCallback((ids: readonly number[], selected: boolean) => {
+    setRawSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const id of ids) {
+        if (selected) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }, [])
+
   const toggleSelectAll = useCallback(
     () => setRawSelectedIds(isAllSelected ? new Set() : new Set(selectableIds)),
     [isAllSelected, selectableIds],
@@ -123,6 +135,7 @@ export function useBatchConversationDelete({
     selectedIds,
     isAllSelected,
     toggleSelect,
+    setRangeSelected,
     toggleSelectAll,
     deleting,
     confirmOpen,

@@ -632,14 +632,23 @@ export function useArrowItemNavigation<T extends HTMLElement = HTMLDivElement>(
   useEffect(() => {
     if (!roving || !enabled || containerRef.current === null) return
     const container = containerRef.current
-    const items = collectArrowNavigationItems(container, itemSelector)
-    if (items.length === 0) return
-    const active = container.ownerDocument.activeElement
-    let preferred: HTMLElement | null = lastStopRef.current !== null && active === lastStopRef.current ? lastStopRef.current : null
-    if (preferred === null && hasRowActions && active instanceof Element && container.contains(active)) {
-      preferred = resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, active)?.primaryTrigger ?? null
+    const sync = () => {
+      const items = collectArrowNavigationItems(container, itemSelector)
+      if (items.length === 0) return
+      const active = container.ownerDocument.activeElement
+      let preferred: HTMLElement | null = lastStopRef.current !== null && active === lastStopRef.current ? lastStopRef.current : null
+      if (preferred === null && hasRowActions && active instanceof Element && container.contains(active)) {
+        preferred = resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, active)?.primaryTrigger ?? null
+      }
+      syncRoving(container, items, preferred)
     }
-    syncRoving(container, items, preferred)
+    sync()
+    // A virtualizer can replace the mounted triggers without rendering this parent.
+    const windows = container.querySelectorAll('.helmx-virtual-rows')
+    if (!windows.length || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(sync)
+    for (const viewport of windows) observer.observe(viewport, { childList: true })
+    return () => observer.disconnect()
   })
 
   return { containerRef, onKeyDown, onFocusCapture }

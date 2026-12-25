@@ -299,7 +299,7 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
   const knownIds = new Set(profiles.map((p) => p.id))
 
   const pinMeta = new Map<string, { label?: LocalizedText; order?: number }>()
-  const convById = new Map(conversations.map((c) => [c.id, c] as const))
+  let convById: Map<number, ConversationSummary> | undefined
   for (const item of sidebarItems) {
     const t = item.spec.target
     if (!t) continue
@@ -307,7 +307,10 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
     if (t.startsWith('conversation:profile:')) pid = t.slice(21).trim() || null
     else if (t.startsWith('conversation:')) {
       const rest = t.slice(13).trim()
-      if (/^\d+$/.test(rest)) pid = convById.get(Number(rest))?.profileId ?? null
+      if (/^\d+$/.test(rest)) {
+        convById ??= new Map(conversations.map(c => [c.id, c]))
+        pid = convById.get(Number(rest))?.profileId ?? null
+      }
     }
     if (pid && !pinMeta.has(pid)) pinMeta.set(pid, { label: item.spec.label, order: item.spec.order })
   }
@@ -351,7 +354,11 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
 }
 
 export function buildNewTopicCandidates(input: AgentStandingsInput, lastCreatedProfileId?: string): AgentStanding[] {
-  const candidates = buildAgentStandings(input).filter((standing) => standing.canCreateConversation)
+  return orderNewTopicCandidates(buildAgentStandings(input), lastCreatedProfileId)
+}
+
+export function orderNewTopicCandidates(standings: readonly AgentStanding[], lastCreatedProfileId?: string): AgentStanding[] {
+  const candidates = standings.filter((standing) => standing.canCreateConversation)
   const preferredIndex = candidates.findIndex((standing) => standing.profileId === lastCreatedProfileId)
   if (preferredIndex > 0) candidates.unshift(...candidates.splice(preferredIndex, 1))
   return candidates

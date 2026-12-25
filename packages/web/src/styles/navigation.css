@@ -8,6 +8,7 @@
 .sidebar-working-set-scroll { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .sidebar-working-set-scroll > * { flex-shrink: 0; }
 .sidebar-overview-sections { gap: 10px; }
+.sidebar-overview-sections [data-virtual-index]:not([data-virtual-index="0"]) > .helmx-working-set-section { padding-top: 8px; }
 .sidebar-overview-group { min-height: 0; }
 .sidebar-scope-tabs { min-width: 0; flex: 1; }
 .sidebar-scope-tabs [role="tablist"] { display: flex; width: 100%; min-width: 0; }

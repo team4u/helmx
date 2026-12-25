@@ -58,15 +58,19 @@ function WindowedRows({ count, getKey, estimateSize, renderRow, scrollRef, apiRe
     return () => observer.disconnect()
   }, [getScrollElement, getKey])
 
-  const [engaged, setEngaged] = useState<RowKey>()
+  const [engaged, setEngaged] = useState<{ key: RowKey; index: number }>()
   const retain = (target: EventTarget) => {
     const row = target instanceof Element && target.closest<HTMLElement>('[data-virtual-index]')
-    if (row && row.parentElement === container.current) setEngaged(getKey(Number(row.dataset.virtualIndex)))
+    if (row && row.parentElement === container.current) {
+      const index = Number(row.dataset.virtualIndex)
+      if (engaged?.key !== getKey(index)) setEngaged({ key: getKey(index), index })
+    }
   }
   const rangeExtractor = useMemo(() => {
     const extras = new Set(pinnedIndices?.filter(i => i >= 0 && i < count))
     if (engaged !== undefined) {
-      for (let i = 0; i < count; i++) if (getKey(i) === engaged) { extras.add(i); break }
+      if (engaged.index < count && getKey(engaged.index) === engaged.key) extras.add(engaged.index)
+      else for (let i = 0; i < count; i++) if (getKey(i) === engaged.key) { extras.add(i); break }
     }
     if (!extras.size) return defaultRangeExtractor
     return (range: Range) => [...new Set([...defaultRangeExtractor(range), ...extras])].sort((a, b) => a - b)
@@ -89,7 +93,7 @@ function WindowedRows({ count, getKey, estimateSize, renderRow, scrollRef, apiRe
       // Only follow nearby shifts. Moving the leading item itself (pinning, status change)
       // must not send the reader across the entire list.
       const retained = items.find(item => item.key === previous.key)
-      if (retained && retained.index !== previous.index && retained.start !== previous.start) {
+      if (retained && Math.abs(retained.index - previous.index) <= overscan && retained.index !== previous.index && retained.start !== previous.start) {
         virtual.scrollBy(retained.start - previous.start)
       }
     }

@@ -787,3 +787,36 @@ test('App mobile drawer swipe-left archive keeps Undo toast reachable and restor
     window.history.replaceState(null, '', origHash || '#')
   }
 })
+
+test('万条会话只挂载窗口行，跨窗口键盘、定位、Shift 连选和分组操作使用完整工作集', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(680)
+  const rowHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(32)
+  try {
+    const count = 10_000
+    const store = makeTestStore({ locale: 'zh-CN', profiles: DEFAULT_PROFILES, primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: Array.from({ length: count }, (_, i) => conv({ id: i + 1 })),
+    })
+    const container = await renderList(store)
+    const mountedIds = () => rootIds(container)
+    assert.equal(store.getSidebarWorkingSet().length, count)
+    assert.ok(mountedIds().includes(count) && !mountedIds().includes(1) && mountedIds().length < 80)
+    await clickSidebarManageMenuItem('[data-sidebar-action="locate"]')
+    await flushMicrotasks()
+    const activeId = () => document.activeElement?.closest<HTMLElement>('[data-conversation-id]')?.dataset.conversationId
+    assert.equal(activeId(), '1')
+    await actKey(document.activeElement!, 'ArrowUp')
+    assert.equal(activeId(), '2')
+    await actKey(document.activeElement!, 'Home')
+    assert.ok(document.activeElement?.matches('.sidebar-overview-section-toggle'))
+    await setSidebarBatchMode(true)
+    const first = findRowByTitle(container, `会话 ${count}`)
+    await actClick(first)
+    await actKey(first.querySelector('.nav-open'), 'End')
+    assert.equal(activeId(), '1')
+    await actClick(findRowByTitle(container, '会话 1'), { shiftKey: true })
+    assert.ok(container.querySelector('.sidebar-batch-bar')?.textContent?.includes(`已选择 ${count} 项`))
+    assert.ok(mountedIds().length < 80)
+    await actClick(container.querySelector('.sidebar-group-batch-check'))
+    assert.ok(container.querySelector('.sidebar-batch-bar')?.textContent?.includes('已选择 0 项'))
+  } finally { height.mockRestore(); rowHeight.mockRestore() }
+})
