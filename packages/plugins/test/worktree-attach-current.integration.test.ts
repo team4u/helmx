@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -119,6 +119,55 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
       { allocLen: 1, reusedLen: 1, sameId: true, rSw: false, aSw: true })
     const a3 = await attach(kernel, conv2.id)
     assert.deepEqual({ reused: a3.reused, switched: a3.switched, id: a3.worktreeId, dirs: worktreeDirs(root).length }, { reused: true, switched: false, id: alloc[0]!.worktreeId, dirs: 2 })
+  })
+
+  test('保留的树不能把已切仓的会话带回旧仓，回到原仓后仍能复用', async t => {
+    const { kernel, repoDir, root } = envFor(useTempDir(t, 'helmx-wt-attach-repo-'))
+    const other = gitTemplate.cloneTo(join(root, 'other'))
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), git(other, ['rev-parse', 'HEAD']))
+    const { conversations } = kernel
+    const { id } = await conversations.createConversation({ cwd: repoDir })
+    const tree = await attach(kernel, id)
+    await detach(kernel, id)
+    await conversations.updateConversation(id, { cwd: other })
+    const before = conversations.getConversation(id)
+    await assertHelmxReject(() => attach(kernel, id), 'worktree_mismatch', e => {
+      assert.equal(e.status, 409)
+      assert.ok(e.message.includes(tree.path) && e.message.includes(other))
+    })
+    const after = conversations.getConversation(id)
+    assert.deepEqual([after.cwd, after.stateChangeSeq], [other, before.stateChangeSeq])
+    assert.deepEqual(activeFor(await listRecords(kernel), id), [])
+    assert.equal(worktreeDirs(root).length, 1)
+
+    const subdir = join(repoDir, 'src')
+    mkdirSync(subdir)
+    await conversations.updateConversation(id, { cwd: subdir })
+    const reused = await attach(kernel, id)
+    assert.deepEqual([reused.worktreeId, reused.reused, reused.switched], [tree.worktreeId, true, true])
+    const inside = join(tree.path, 'src')
+    mkdirSync(inside)
+    await conversations.updateConversation(id, { cwd: inside })
+    assert.equal((await attach(kernel, id)).switched, false)
+    assert.equal(conversations.getConversation(id).cwd, inside)
+
+    const nested = gitTemplate.cloneTo(join(tree.path, 'nested'))
+    await conversations.updateConversation(id, { cwd: nested })
+    await assertHelmxReject(() => attach(kernel, id), 'worktree_mismatch')
+    assert.equal(conversations.getConversation(id).cwd, nested)
+  })
+
+  test('原仓库仍登记旧路径时，拒绝复用被另一仓库替换的工作树目录', async t => {
+    const { kernel, repoDir, root } = envFor(useTempDir(t, 'helmx-wt-attach-replaced-'))
+    const { id } = await kernel.conversations.createConversation({ cwd: repoDir })
+    const tree = await attach(kernel, id)
+    await detach(kernel, id)
+    renameSync(tree.path, join(root, 'moved'))
+    gitTemplate.cloneTo(tree.path)
+    assert.ok(git(repoDir, ['worktree', 'list', '--porcelain']).includes(tree.branch))
+    await assertHelmxReject(() => attach(kernel, id), 'worktree_mismatch')
+    assert.equal(kernel.conversations.getConversation(id).cwd, repoDir)
+    assert.deepEqual(activeFor(await listRecords(kernel), id), [])
   })
 
   test('detach 恢复原目录、脏/未合入保护、重绑与外部清理后恢复、以及非法场景拒绝不留半成品', async (t) => {
