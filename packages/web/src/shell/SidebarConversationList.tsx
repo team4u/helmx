@@ -1130,7 +1130,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     <SidebarConversationGroups
       sections={sections} searching={workingSet.searchActive} expanded={expanded} onNavigate={onNavigate} onToggleExpanded={toggleExpanded}
       onTogglePin={key => setPinnedGroups(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}
-      renderCards={row => renderCards(row.cards, undefined, row.group.mainConversationId)}
+      renderCards={row => renderCards(row.cards, undefined, row.mainConversationId)}
     />
   )
   const list = (

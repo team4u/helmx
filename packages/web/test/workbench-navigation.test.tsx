@@ -1,0 +1,188 @@
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { act } from 'react'
+import { afterEach, test, vi } from 'vitest'
+import {
+  createPluginClientContext, PluginClientContext, useWorkbenchNavigation, type WorkbenchNavigation,
+} from '@helmx/plugin-client'
+import type { PluginUiContribution } from '@helmx/protocol/browser'
+import { setConversationFormDirty } from '../src/conversation/conversation-stores.js'
+import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
+import { applyTransientLiveFrame } from '../src/lib/live-state.js'
+import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
+import { ensureHappyDom, mockMatchMedia, resetHappyDom } from './helpers/dom-harness.js'
+import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { withStoreRoot } from './helpers/host-store.js'
+
+ensureHappyDom()
+afterEach(() => resetHappyDom())
+
+const pluginId = 'demo:teams'
+const tab = `plugin:${pluginId}/board`
+const panel = { kind: 'workbench' as const, conversationId: 1, tab }
+const primaryTarget = { kind: 'conversation' as const, conversationId: 1 }
+const fixture = {
+  primaryTarget, conversations: [makeConversation(1), makeConversation(2)], plugins: [makePlugin({ id: pluginId })],
+  uiContributions: [
+    { pluginId, surface: 'workbench.panel', spec: { id: 'board', label: 'Board', client: { module: 'client.js', export: 'Board' } } },
+    { pluginId, surface: 'screen', spec: { id: 'docs', label: 'Docs', client: { module: 'client.js', export: 'Docs' } } },
+  ] satisfies PluginUiContribution[],
+}
+
+function bind(store: ReturnType<typeof makeTestStore>, conversationId = 1, isSplit?: boolean) {
+  return createPluginClientHostPort(store).workbenchNavigation!({ pluginId, tab, conversationId, isSplit }).getSnapshot
+}
+
+test('首入判断读取实时状态，只有宽屏空白右栏能打开，不抢焦点，不订阅消息流', async t => {
+  let wide = false
+  const media = mockMatchMedia(query => wide && query.includes('min-width: 1024px'))
+  t.onTestFinished(media.restore)
+  const store = makeTestStore(fixture)
+  const ctx = createPluginClientContext(createPluginClientHostPort(store), pluginId, 1)
+  let view!: WorkbenchNavigation
+  let renders = 0
+  function Probe() { view = useWorkbenchNavigation('board'); renders++; return <input /> }
+  await withStoreRoot(store, <PluginClientContext.Provider value={ctx}><Probe /></PluginClientContext.Provider>, async ({ container }) => {
+    const { openIfEmpty, toggle } = view
+    assert.ok(!view.canCompare && !openIfEmpty())
+    wide = true
+    await act(async () => media.notify())
+    assert.ok(view.canCompare && !view.active)
+    const before = renders
+    for (let i = 0; i < 10; i++) act(() => store.updateLive(s => applyTransientLiveFrame(s, {
+      live: { conversationId: 1, text: `token ${i}`, tools: [], updatedAt: 1000 + i },
+    })))
+    assert.equal(renders, before)
+    act(() => store.actions.setFocusMode(true))
+    assert.ok(!view.canCompare && !openIfEmpty())
+    act(() => store.actions.setFocusMode(false))
+    act(() => store.actions.setActiveModal({ kind: 'shortcuts' }))
+    assert.ok(!openIfEmpty())
+    act(() => store.actions.setActiveModal(null))
+    const overlay = document.createElement('div')
+    overlay.setAttribute('role', 'dialog')
+    container.append(overlay)
+    assert.ok(!openIfEmpty())
+    overlay.setAttribute('role', 'complementary')
+    overlay.dataset.windowMode = 'docked'
+    assert.ok(!openIfEmpty())
+    overlay.remove()
+    act(() => setConversationFormDirty('workbench-probe', true, 1))
+    try { assert.ok(!openIfEmpty()) } finally { act(() => setConversationFormDirty('workbench-probe', false, 1)) }
+    act(() => store.actions.openTarget('conversation:2'))
+    assert.ok(!view.canCompare && !openIfEmpty())
+    act(toggle)
+    assert.equal(store.getRightStage().tabs.length, 0)
+    act(() => store.actions.openTarget('conversation:1'))
+    const input = container.querySelector('input')!
+    input.focus()
+    act(() => { assert.ok(openIfEmpty()); assert.ok(!openIfEmpty()) })
+    assert.ok(document.activeElement === input)
+    assert.ok(view.active && view.canCompare && view.toggle === toggle && view.openIfEmpty === openIfEmpty)
+    assert.equal(store.getFocusedPanel(), 'primary')
+    assert.deepEqual(store.getRightStage().tabs, [panel])
+    act(toggle)
+    assert.ok(!view.active && !openIfEmpty())
+    assert.equal(formatLocationHash(store.getLocationState()), '#/c/1')
+    act(toggle)
+    assert.ok(view.active)
+    assert.equal(store.getFocusedPanel(), 'split')
+  })
+})
+
+test('工作台和带条目锚点的会话保留平级标签，主区同一会话只聚焦，锁定时提示且不篡改来源', t => {
+  t.onTestFinished(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
+  const store = makeTestStore(fixture)
+  const ctx = createPluginClientContext(createPluginClientHostPort(store), pluginId, 1, undefined, 'preview')
+  const header = bind(store)
+  const board = bind(store, 1, true)
+  const other = bind(store, 2)
+  const { toggle } = header()
+  assert.ok(!board().canCompare && !other().canCompare)
+  toggle()
+  assert.ok(board().active && board().canCompare && !other().active)
+  store.actions.setScreenParams({ page: 'docs' }, { split: true })
+  const original = { ...panel, params: { page: 'docs' } }
+  ctx.openSplitScreen('conversation:2?entry=37')
+  const secondary = { kind: 'conversation' as const, conversationId: 2, entryId: 37 }
+  assert.deepEqual(store.getRightStage().tabs, [original, secondary])
+  assert.deepEqual(parseLocationHash(formatLocationHash(store.getLocationState())).rightFrame, secondary)
+  assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 37 })
+  assert.ok(!other().canCompare && !board().canCompare && header().canCompare)
+  store.actions.setRightLocked(true)
+  assert.ok(!header().canCompare)
+  toggle()
+  assert.match(store.getNotices().at(-1)!.title, /Unlock/)
+  assert.deepEqual(store.getLocationState().rightFrame, secondary)
+  store.actions.setRightLocked(false)
+  toggle()
+  assert.deepEqual(store.getLocationState().rightFrame, original)
+  assert.equal(store.getRightStage().tabs.length, 2)
+  ctx.openSplitScreen('conversation:1?entry=41')
+  assert.equal(store.getFocusedPanel(), 'primary')
+  assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 1, entryId: 41 })
+  assert.deepEqual(parseLocationHash(formatLocationHash(store.getLocationState())).primaryTarget, { ...primaryTarget, entryId: 41 })
+  assert.deepEqual(store.getRightStage().tabs, [original, secondary])
+  store.actions.setRightLocked(true)
+  store.actions.openTarget('conversation:2')
+  assert.ok(!other().active && board().active && !board().canCompare)
+  other().toggle()
+  assert.deepEqual(store.getLocationState().rightFrame, original)
+  store.actions.setRightLocked(false)
+  assert.ok(board().canCompare)
+  ctx.openArtifact('art', { conversationId: 2, mode: 'pinned' })
+  assert.deepEqual(store.getLocationState().rightFrame, { kind: 'artifact', artifactId: 'art', conversationId: 2 })
+  ctx.openArtifact('art', { conversationId: 2, mode: 'modal' })
+  assert.deepEqual(store.getActiveModal(), { kind: 'artifact-preview', artifactId: 'art', conversationId: 2 })
+})
+
+test('刷新和历史恢复无 right 的场景不补开，分屏草稿、放大、平铺不能对照', t => {
+  t.onTestFinished(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
+  const timing = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' } as PerformanceNavigationTiming])
+  try {
+    const reloaded = makeTestStore(fixture)
+    assert.ok(!bind(reloaded)().openIfEmpty())
+    reloaded.actions.openTarget('conversation:2')
+    assert.ok(bind(reloaded, 2)().openIfEmpty())
+  } finally { timing.mockRestore() }
+  const first = makeTestStore(fixture)
+  first.uiState.flushAll()
+  const store = makeTestStore({ ...fixture, uiState: first.uiState })
+  const header = bind(store)
+  assert.ok(!header().openIfEmpty())
+  store.actions.openTarget('conversation:2')
+  store.navActions.applyExternalLocation(parseLocationHash('#/c/1'))
+  assert.ok(!header().openIfEmpty())
+  store.actions.openRightConversation(2)
+  assert.ok(!header().openIfEmpty())
+  store.actions.setRightMaximized(true)
+  assert.ok(!header().canCompare)
+  store.actions.setRightMaximized(false)
+  setConversationFormDirty('secondary', true, 2)
+  try { assert.ok(!header().canCompare) } finally { setConversationFormDirty('secondary', false, 2) }
+  store.setWorkspaceTabDynamicMeta('c:2', { dirty: true }, 'split')
+  assert.ok(!header().canCompare)
+  store.setWorkspaceTabDynamicMeta('c:2', null, 'split')
+  assert.ok(header().canCompare)
+  store.actions.openTarget('screen:demo:teams/docs')
+  const screen = createPluginClientHostPort(store).workbenchNavigation!({ pluginId, tab, isSplit: false })
+  assert.ok(screen.getSnapshot().canCompare && !screen.getSnapshot().openIfEmpty())
+  store.actions.createSplitGroup([primaryTarget, { kind: 'conversation', conversationId: 2 }])
+  assert.equal(store.getPrimaryTarget().kind, 'group')
+  assert.ok(!header().canCompare && !header().openIfEmpty())
+})
+
+test('面板缺失或可见范围变化时不消耗首入机会', t => {
+  t.onTestFinished(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
+  const store = makeTestStore({ ...fixture, uiContributions: [] })
+  const { openIfEmpty } = bind(store)()
+  assert.ok(!openIfEmpty())
+  const panel = fixture.uiContributions[0]!
+  store.updateLive(prev => ({ ...prev, uiContributions: [{
+    ...panel, spec: { ...panel.spec, visibleFor: { doc: 'members', byConversationField: 'byId' } },
+  }], pluginDocs: { [`${pluginId}/members`]: { byId: { 2: 'team' } } } }))
+  assert.ok(!openIfEmpty())
+  assert.equal(store.getRightStage().tabs.length, 0)
+  store.updateLive(prev => ({ ...prev, pluginDocs: { [`${pluginId}/members`]: { byId: { 1: 'team' } } } }))
+  assert.ok(openIfEmpty())
+})

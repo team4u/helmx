@@ -11,6 +11,7 @@ const ROOT_LIMIT = 5
 export interface SidebarConversationGroup {
   key: string
   group: ConversationGroup
+  mainConversationId?: number
   pinned: boolean
   current: boolean
   attention?: GlobalAttentionIndicator
@@ -86,8 +87,9 @@ export function buildSidebarDirectories(input: {
     const previews = visible.map(({ members, group, key, pinned, current, attention }) => {
       // Claim entire trees even when collapsed or truncated, including across overlapping directories.
       for (const member of members) claimed.add(member)
-      const cards = needle ? [] : preview(members, group.mainConversationId, focusedRoot, updated)
-      return { key, group, pinned, current, attention, cards, total: members.length }
+      const mainConversationId = members.find(card => card.root.id === group.mainConversationId && card.root.parentConversationId === undefined)?.root.id
+      const cards = needle ? [] : preview(members, mainConversationId, focusedRoot, updated)
+      return { key, group, pinned, current, attention, cards, mainConversationId, total: members.length }
     })
     return { directory, rows: previews }
   })

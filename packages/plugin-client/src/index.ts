@@ -10,7 +10,7 @@ export type {
   PluginClientActionPort, PluginClientAuthPort, PluginClientClockPort, PluginClientConversationPort,
   PluginClientDocsPort, PluginClientHostPort, PluginClientLoadErrorPort, PluginClientModelsPort,
   PluginClientNavigationPort, PluginClientNodesPort, PluginClientPluginsPort, PluginClientPrefsPort,
-  PluginClientProfilesPort, PluginClientRenderPort, PluginSessionDocKey, PluginSessionDocState, PluginSlotPortItem,
+  PluginClientProfilesPort, PluginClientRenderPort, PluginSessionDocKey, PluginSessionDocState, PluginSlotPortItem, WorkbenchNavigation,
 } from './host-port.js'
 export type {
   ComposerToolbarSlotProps, ContextReference, DraftScope, HostModelEntry, HostModelsSlice, HostNodesSlice, HostProfilesSlice, OpenAgentStandbyOptions,
@@ -20,6 +20,7 @@ export type {
 export {
   PluginClientContext, assertValidPluginRoutePath, createPluginClientContext, resolveWorkbenchPanelTabId, usePluginContext,
 } from './plugin-context.js'
+export { useWorkbenchNavigation } from './workbench-navigation.js'
 export { ScreenParamsContext, useScreenParams } from './screen-params.js'
 export type { ScreenParamsScope } from '@helmx/protocol/browser'
 

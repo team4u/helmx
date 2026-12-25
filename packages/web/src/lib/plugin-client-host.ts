@@ -20,6 +20,7 @@ import type { HelmxExternalStore } from './helmx-store.js'
 import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
+import { createWorkbenchNavigation } from './workbench-navigation.js'
 
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
   let cachedLocale: HelmxLocale | undefined
@@ -180,6 +181,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         { conversationId: opts.conversationId, path: opts.path, ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) },
         { openFilePreview: store.actions.openFilePreview, pushNotice: store.actions.pushNotice, t: createWebTranslator(store.getLocale()) },
       )).ok,
+    workbenchNavigation: createWorkbenchNavigation(store),
     openWorkbench: (opts) => store.actions.openRightWorkbench(opts),
     setWorkbenchOpen: (open) => store.actions.setWorkbenchOpen(open),
     setWorkbenchTab: (tab) => store.actions.setWorkbenchTab(tab),

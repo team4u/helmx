@@ -1,6 +1,6 @@
 /** Pure workbench tab, badge, artifact organization, and workspace-changes discovery logic. */
 import {
-  DEFAULT_HELMX_LOCALE, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
+  DEFAULT_HELMX_LOCALE, isPlainObject, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
   type ArtifactKind, type PublicArtifactMetadata, type ConversationEntry, type ConversationSummary,
   type HelmxLocale, type PluginSummary, type WorkbenchPanelBadgeSpec, type WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
@@ -56,6 +56,19 @@ export function resolveWorkbenchPanelBadge(
   const count = badge.countField !== undefined ? safeCount(docValue[badge.countField]) : undefined
   if (count === undefined) return { count: 0, tone: 'neutral' }
   return { count, tone: (badge.toneField !== undefined ? toneValue(docValue[badge.toneField]) : undefined) ?? 'neutral' }
+}
+
+export function workbenchConversationMap(doc: unknown, field: string) {
+  const map = isPlainObject(doc) ? doc[field] : undefined
+  return isPlainObject(map) ? map : undefined
+}
+
+export function isWorkbenchPanelVisible(
+  { pluginId, spec }: GroupedUiSpecs['workbenchPanels'][number], conversationId: number | undefined, docs: Readonly<Record<string, unknown>>,
+): boolean {
+  if (!spec.visibleFor) return true
+  const map = workbenchConversationMap(docs[`${pluginId}/${spec.visibleFor.doc}`], spec.visibleFor.byConversationField)
+  return conversationId !== undefined && map !== undefined && Object.hasOwn(map, conversationId)
 }
 
 export function buildWorkbenchTabs(input: {
