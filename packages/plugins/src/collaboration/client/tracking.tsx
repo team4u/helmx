@@ -1,0 +1,55 @@
+import { useLayoutEffect, useState } from 'react'
+import type { ConversationHeaderSlotProps, ConversationMenuItem, OverviewCardMetaSlotProps } from '@helmx/protocol/browser'
+import { usePluginAction, usePluginSessionDoc, usePluginSessionDocState } from '@helmx/plugin-client'
+import { Badge, Button, Callout } from '@helmx/ui'
+import type { Tracking } from '../contracts.ts'
+import { DispatchDialog } from './history.tsx'
+import { useText } from './model.ts'
+
+export function TrackingHeader({ conversation, menuOpen, registerMenuItems }: ConversationHeaderSlotProps) {
+  const t = useText()
+  const conversationId = conversation.id
+  const [history, setHistory] = useState(false)
+  const { run, pending } = usePluginAction({ notifyError: true })
+  const { data, status, retry } = usePluginSessionDocState<Tracking | null>(menuOpen ? 'tracking' : '', conversationId)
+  const label = status === 'error' ? t('Retry loading follow-up', '重试加载跟进状态')
+    : status === 'loading' ? t('Loading follow-up…', '正在加载跟进状态…')
+    : data === 'open' ? t('Mark resolved', '标记已解决') : data === 'resolved' ? t('Reopen', '重新打开') : t('Follow up', '加入跟进')
+  const clear = t('Stop following', '取消跟进')
+  const requests = t('Request history', '委托记录')
+  useLayoutEffect(() => {
+    if (!menuOpen) return
+    const track = (tracking: Tracking | null) => void run('track', { conversationId, tracking })
+    const items: ConversationMenuItem[] = [{
+      id: 'track', label, icon: status === 'error' ? 'rotate-ccw' : status === 'loading' ? 'loader' : 'check-square',
+      disabled: pending || status === 'loading', onSelect: status === 'ready' ? () => track(data === 'open' ? 'resolved' : 'open') : retry,
+    }]
+    if (data) items.push({ id: 'untrack', label: clear, icon: 'x', disabled: pending, onSelect: () => track(null) })
+    items.push({ id: 'dispatches', label: requests, icon: 'history', onSelect: () => setHistory(true) })
+    return registerMenuItems(items)
+  }, [menuOpen, registerMenuItems, conversationId, run, pending, status, retry, data, label, clear, requests])
+  return history ? <DispatchDialog conversationId={conversationId} close={() => setHistory(false)} /> : null
+}
+
+export function TrackingBadge({ rootConversation }: OverviewCardMetaSlotProps) {
+  const t = useText()
+  const tracking = usePluginSessionDoc<Tracking | null>('tracking', { conversationId: rootConversation.id })
+  if (!tracking) return null
+  return tracking === 'open' ? <Badge tone="accent">{t('Following', '跟进中')}</Badge> : <Badge>{t('Resolved', '已解决')}</Badge>
+}
+
+export function TrackingActions({ conversationId, tracking, saved }: {
+  conversationId: number; tracking?: Tracking; saved: () => void
+}) {
+  const t = useText()
+  const { run, pending, error } = usePluginAction({ onSuccess: saved })
+  const track = (next: Tracking | null) => void run('track', { conversationId, tracking: next })
+  return <>
+    {tracking !== 'open' && <Button size="sm" icon="bookmark-plus" disabled={pending} onClick={() => track('open')}>{t('Follow up', '跟进')}</Button>}
+    {tracking !== 'resolved' && <Button size="sm" icon="check" disabled={pending} onClick={() => track('resolved')}>{t('Resolve', '标为已解决')}</Button>}
+    {tracking && <Button size="sm" disabled={pending} onClick={() => track(null)}>
+      {tracking === 'open' ? t('Stop following', '取消跟进') : t('Reopen', '取消已解决')}
+    </Button>}
+    {error && <Callout tone="err">{error}</Callout>}
+  </>
+}
