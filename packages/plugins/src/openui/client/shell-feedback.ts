@@ -1,10 +1,11 @@
+import { SourceLocations } from '../diagnostics.js'
 import { readProgram } from '../preflight-source.js'
 import { singleStep } from '../program.js'
 
 /** Read complete literal titles only. Pending statements never reach the renderer. */
 export function pendingTitle(code: string): string | undefined {
   try {
-    const { definitions } = readProgram(code, true)
+    const { definitions } = readProgram(code, true, new SourceLocations(code))
     const root = definitions.get('root')
     if (root?.k !== 'Comp' || root.name !== 'Card') return
     const title = root.args[1]

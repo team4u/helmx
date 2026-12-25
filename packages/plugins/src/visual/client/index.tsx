@@ -7,10 +7,11 @@ import {
 } from '@helmx/ui'
 import { copy as C } from './copy.ts'
 import { downloadCard } from './document.ts'
+import { Drawing, DrawingPreview } from './Drawing.tsx'
 import { Frame } from './Frame.tsx'
 import { newPin, parsePins, usePins } from './pins.ts'
 import { VisualError } from '../policy.js'
-import { validateCard, type CardSource } from '../sanitize.js'
+import { inspectCard, type CardSource } from '../sanitize.js'
 import './styles.css'
 
 type Detail = Pick<ToolViewProps, 'detail'>
@@ -46,16 +47,16 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
   const t = usePluginTranslator()
   const canPin = !readOnlyPreview && !panel && conversationId !== undefined
   const [pins, setPins] = usePins(canPin ? conversationId : undefined)
-  const card = useMemo(() => validateCard({ language, code }), [language, code])
+  const { card, layout } = useMemo(() => inspectCard({ language, code }), [language, code])
   const [failed, setFailed] = useState<typeof card>()
-  const [view, setView] = useState<'source' | 'expanded' | null>(null)
+  const [view, setView] = useState<'source' | 'expanded' | 'layout' | null>(null)
   const onFailure = useCallback(() => { setFailed(card); setView(null) }, [card])
   const trigger = useRef<HTMLButtonElement>(null)
   const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.visual-more', disabled: view !== null })
   const block = { language, code, conversationId, readOnlyPreview }
   if (card instanceof VisualError) {
     return <CodeBlockView.Failure {...block} summary={t(C[card.issue])}
-      diagnostic={[card.issue, t(C[card.issue]), card.detail].filter(Boolean).join(' · ')} />
+      diagnostic={[`L${card.line}:${card.column}`, card.code, t(C[card.issue]), card.detail, card.hint].filter(Boolean).join(' · ')} />
   }
   const title = card.title || t(C.preview)
   const existing = pins.find((p) => p.language === language && p.code === code)
@@ -71,6 +72,7 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
   const items = (
     <>
       <DropdownMenu.Item icon="maximize" onSelect={() => setView('expanded')}>{t(C.expand)}</DropdownMenu.Item>
+      {!readOnlyPreview && <DropdownMenu.Item icon="layout" onSelect={() => setView('layout')}>{t({ en: 'Check layout', 'zh-CN': '检查布局' })}</DropdownMenu.Item>}
       {canPin && <DropdownMenu.Item icon="pin" onSelect={pin}>{t(existing ? C.open : C.pin)}</DropdownMenu.Item>}
       <DropdownMenu.Item icon="code" onSelect={() => setView('source')}>{t(C.source)}</DropdownMenu.Item>
       <DropdownMenu.Item icon="copy" onSelect={() => {
@@ -95,8 +97,9 @@ function Card({ language, code, conversationId, readOnlyPreview, panel, detail }
       data-swipe-ignore="true" {...contextMenu.triggerProps}>
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(C.more)}>{items}</PointDropdownMenu>
       {failed === card ? <CodeBlockView.Failure {...block} summary={t(C.failed)} diagnostic={`frame_load_failed · ${t(C.failed)}`}
-        retry={() => setFailed(undefined)} /> : <Frame card={card} onFailure={onFailure} />}
-      {view && (
+        retry={() => setFailed(undefined)} /> : <Drawing card={card} layout={layout} onFailure={onFailure} />}
+      {view === 'layout' && <DrawingPreview card={card} layout={layout} onClose={() => setView(null)} />}
+      {(view === 'expanded' || view === 'source') && (
         <ModalDialog open dockable onClose={() => setView(null)} title={view === 'source' ? t(C.source) : title}
           size={view === 'source' ? 'lg' : 'fullscreen'} fullscreenOnMobile flushBody
           headerActions={<CopyButton text={code} label={t(C.copy)} responsiveLabel />}>

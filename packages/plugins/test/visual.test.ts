@@ -18,7 +18,7 @@ function rejected(code: string, language: Format = 'visual') {
   assert.ok(error instanceof VisualError, code.slice(0, 120))
   const { ok, issues } = validateVisual({ code, language })
   assert.ok(!ok && error.hint && error.line && error.column)
-  assert.deepEqual(issues[0], { severity: 'error', code: error.code, message: error.message, line: error.line, column: error.column, hint: error.hint })
+  assert.deepEqual(issues[0], { severity: 'error', code: error.code, message: error.message, line: error.line, column: error.column, suggestion: error.hint })
   return error
 }
 

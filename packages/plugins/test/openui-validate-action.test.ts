@@ -124,7 +124,7 @@ test('插件可独立停启，界面、校验动作和技能随对应插件撤�
     assert.ok(plugins.listUi().some(u => u.pluginId === other && u.surface === 'markdown.codeBlock'))
     await plugins.enable(id)
     assert.ok(await active())
-    assert.deepEqual(visible(), ['markdown.codeBlock', 'workbench.panel'])
+    assert.deepEqual(visible(), ['markdown.codeBlock', 'tool.view', 'workbench.panel'])
   }
   assert.ok((await skills.readFile('generative-ui', 'references/components.md')).includes('ChoiceGroup('))
   assert.ok((await invoke(lifecycle, { code: 'root = Card([Text("test")])' })).ok)
@@ -239,4 +239,24 @@ test('validate_spec 在动作启停后读取实时目录，校验成功也不调
   await app.kernel.plugins.enable('test:openui-probe')
   assert.ok((await invoke(app, input)).ok)
   assert.equal(calls, 0)
+})
+
+test('直接交付只返回短确认与警告，拒绝跳过校验，失败诊断不重复整份源码', async () => {
+  const plugins = app.kernel.plugins
+  const ui = { language: 'ui', code: `root = Card([Text("${'x'.repeat(1200)}")])` }
+  const svg = { language: 'svg', code: '<svg viewBox="0 0 560 100"><text font-size="11">Hello</text></svg>' }
+  for (const [id, source, tool] of [['builtin:openui', ui, 'present_ui'], ['builtin:visual', svg, 'present_visual']] as const) {
+    const invoke = (input: unknown) => plugins.invokeAction(id, 'present', input)
+    const manifest = plugins.listActions().find(a => a.pluginId === id && a.id === 'present')
+    assert.ok(manifest?.readOnly && manifest.toolName === tool)
+    const receipt = await invoke(source) as { accepted: boolean; language: string; warnings: string[] }
+    assert.ok(receipt.accepted && receipt.language === source.language && !('code' in receipt))
+    assert.deepEqual(await plugins.executeTool(tool, source, { conversationId: 1 }), receipt)
+    if (source === svg) assert.match(receipt.warnings[0]!, /small_text/)
+    await assert.rejects(() => invoke({ ...source, checkActions: false }))
+    await assert.rejects(() => invoke({ ...source, code: 'bogus' }), /Card rejected.*L1:/)
+  }
+  await assert.rejects(() => plugins.invokeAction('builtin:openui', 'present', {
+    language: 'ui', code: 'root = Card([Text("Hello")])\nunused = @Call("test:missing",{})',
+  }), /L2:.*invalid_action/)
 })

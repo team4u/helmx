@@ -16,7 +16,7 @@ const outputSchema = s.object({
   ok: s.boolean(),
   issues: s.array(s.object({
     code: s.string(), message: s.string(), severity: s.enum(['error', 'warning']),
-    line: s.optional(s.integer({ minimum: 1 })), column: s.optional(s.integer({ minimum: 1 })), hint: s.optional(s.string()),
+    line: s.optional(s.integer({ minimum: 1 })), column: s.optional(s.integer({ minimum: 1 })), suggestion: s.string(),
   })),
   stats: s.object({
     bytes: s.integer(), nodes: s.integer(), depth: s.integer(), coordinates: s.integer(), styles: s.integer(),

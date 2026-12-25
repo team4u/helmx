@@ -9,7 +9,7 @@ export interface VisualIssue {
   severity: 'error' | 'warning'
   line?: number
   column?: number
-  hint?: string
+  suggestion: string
 }
 
 function capabilities() {
@@ -47,7 +47,7 @@ export function validateVisual(source: CardSource) {
   const issues: VisualIssue[] = layout.warnings
   if (card instanceof VisualError) {
     const { code, message, line, column, hint } = card
-    issues.push({ code, message, severity: 'error', line, column, hint })
+    issues.push({ code, message, severity: 'error', line, column, suggestion: hint })
   }
   return { ok: !issues.some(issue => issue.severity === 'error'), issues, stats, limits: { ...limits }, capabilities: capabilities() }
 }

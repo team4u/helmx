@@ -18,6 +18,7 @@ const SHELL_COPY = {
   refreshFailed: { en: 'Refresh failed. The card may show old data.', 'zh-CN': '刷新失败，卡片可能仍显示旧数据。' },
   runtimeFailed: { en: 'The card could not display the updated data.', 'zh-CN': '卡片无法显示更新后的数据。' },
   paramsFailed: { en: 'The saved parameters cannot be applied.', 'zh-CN': '卡片无法使用已保存的参数。' },
+  layout: { en: 'Check layout', 'zh-CN': '检查布局' },
   fullscreen: { en: 'Fullscreen', 'zh-CN': '全屏' },
   pinnedBadge: { en: 'Pinned', 'zh-CN': '已固定' },
   pinToWorkbench: { en: 'Pin to workbench', 'zh-CN': '固定到工作台' },

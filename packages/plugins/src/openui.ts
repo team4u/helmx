@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { s, type Infer, type JsonSchema, type PluginDefinition } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
+import { registerCardPresentation } from './card-presentation.js'
 import { validateOpenUi } from './openui/validate.js'
 import { library } from './openui/library.js'
 
@@ -39,6 +40,11 @@ export function createOpenUiPlugin(): PluginDefinition {
       ? {}
       : { npmDependencies: { '@openuidev/lang-core': pkg, '@openuidev/lang-core/runtime': pkg, 'zod/v4': pkg } }),
     definePlugin(ctx) {
+      registerCardPresentation(ctx, {
+        languages: ['ui'], tool: 'present_ui',
+        description: 'Check and present an interactive OpenUI Lang card. Load generative-ui first. No embedded actions run during validation.',
+        validate: ({ code }) => validateOpenUi(code, ctx.host.listActions()),
+      })
       ctx.ui.markdownCodeBlock({ id: 'interactive-cards', languages: ['ui'], client: { module: 'index.tsx', export: 'OpenUiCodeBlock' } })
       ctx.ui.workbenchPanel({
         id: 'pinned-cards',

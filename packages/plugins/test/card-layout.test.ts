@@ -15,7 +15,7 @@ test('a 360-unit calculation on a 340-unit track is reported at the fill, not mi
   assert.deepEqual(warnings.map(i => [i.code, i.severity, i.line]), [['small_text', 'warning', 4], ['bar_ratio', 'warning', 3]])
   assert.match(warnings[0]!.message, /5\.5px/)
   assert.match(warnings[1]!.message, /72\.09%.*68\.1%/)
-  assert.match(warnings[1]!.hint, /231\.54/)
+  assert.match(warnings[1]!.suggestion, /231\.54/)
   for (const sample of [diagram(231.5), diagram(232), diagram(245.1, 'transform="translate(0 20)"')]) {
     assert.deepEqual(inspectDrawing(sample, 'svg').warnings.map(i => i.code), ['small_text'])
   }

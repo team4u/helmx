@@ -5,7 +5,7 @@ import {
   ModalDialog, PaneToolbar, PointDropdownMenu, copyToClipboard, useContextMenuTrigger, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { CardLayoutPreview, CodeBlockView, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { OpenUiCardView, type CardRefreshState } from './card-view.tsx'
 import { CardModalFeedbackContext } from './primitive-context.ts'
 import { shellTr } from './shell-copy.ts'
@@ -43,6 +43,7 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
   const bodyId = useId()
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
+  const [preview, setPreview] = useState(false)
   const [sourceOpen, setSourceOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [refresh, setRefresh] = useState<CardRefreshState>()
@@ -104,6 +105,7 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
         {shellTr(locale, 'pinnedEditParams')}
       </DropdownMenuItem>}
       {!fullscreen && <DropdownMenuItem icon="maximize" onSelect={() => setFullscreen(true)}>{shellTr(locale, 'fullscreen')}</DropdownMenuItem>}
+      {valid && !fullscreen && <DropdownMenuItem icon="layout" onSelect={() => setPreview(true)}>{shellTr(locale, 'layout')}</DropdownMenuItem>}
       {overflowing && !fullscreen && <DropdownMenuItem icon={folded ? 'chevron-down' : 'chevron-up'} aria-controls={bodyId}
         aria-expanded={!folded} onSelect={toggleFold}>{shellTr(locale, folded ? 'expandCard' : 'collapseCard')}</DropdownMenuItem>}
       {detail && <DropdownMenuItem icon="info" onSelect={() => {
@@ -147,6 +149,9 @@ export function CardShell({ cardId, code, title, conversationId, detail, embedde
         }}>
         <div ref={attachDialog} className="openui-body" />
       </ModalDialog>}
+      {preview && <CardLayoutPreview onClose={() => setPreview(false)}>
+        {() => <OpenUiCardView code={code} conversationId={conversationId} readOnlyPreview initialState={workbench?.initialState} />}
+      </CardLayoutPreview>}
       {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable fullscreenOnMobile
         headerActions={<CopyButton text={code} ariaLabel={shellTr(locale, 'copySource')} />}>
         <pre className="openui-source selectable" tabIndex={0}><code>{code}</code></pre>

@@ -6,13 +6,13 @@ interface Diagnostic {
   severity: 'error' | 'warning'
   line?: number
   column?: number
-  hint?: string
+  suggestion?: string
   path?: string
 }
 
 function describe(issue: Diagnostic) {
   const location = issue.line ? `L${issue.line}${issue.column ? `:${issue.column}` : ''}` : issue.path
-  return [location, issue.code, issue.message, issue.hint].filter(Boolean).join(' · ').slice(0, 600)
+  return [location, issue.code, issue.message, issue.suggestion].filter(Boolean).join(' · ').slice(0, 600)
 }
 
 /** The successful call already owns the source in history. A small receipt keeps it out of the model's result. */

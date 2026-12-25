@@ -4,13 +4,12 @@ export interface LayoutWarning {
   code: 'small_text' | 'bar_ratio' | 'fixed_width'
   severity: 'warning'
   message: string
-  hint: string
+  suggestion: string
   line?: number
   column?: number
 }
 export interface DrawingLayout { warnings: LayoutWarning[]; minWidth?: number }
 export const NARROW_WIDTH = 280
-export const WIDE_WIDTH = 900
 const labelFloor = 12
 
 const attr = (node: Tree.Element, name: string) => node.attrs.find(a => a.name === name)?.value
@@ -18,9 +17,9 @@ const scalar = (value: string | undefined) => value && /^-?(?:\d+\.?\d*|\.\d+)(?
 const inline = (node: Tree.Element, prop: string) => attr(node, 'style')?.split(';')
   .map(pair => pair.split(':')).find(([key]) => key?.trim() === prop)?.[1]?.trim()
 
-function warning(node: Tree.Element, code: LayoutWarning['code'], message: string, hint: string): LayoutWarning {
+function warning(node: Tree.Element, code: LayoutWarning['code'], message: string, suggestion: string): LayoutWarning {
   const loc = node.sourceCodeLocation
-  return { code, message, hint, severity: 'warning', ...(loc && { line: loc.startLine, column: loc.startCol }) }
+  return { code, message, suggestion, severity: 'warning', ...(loc && { line: loc.startLine, column: loc.startCol }) }
 }
 
 type Rect = { x: number; y: number; width: number; height: number; node: Tree.Element }
