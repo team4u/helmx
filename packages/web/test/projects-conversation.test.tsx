@@ -82,10 +82,13 @@ test('project breadcrumb follows a verified main conversation in its own pane an
     await actClick(review)
     await replace({ ...alpha, mainConversationId: 4 })
     await actClick(review)
+    await replace({ ...alpha, mainConversationId: 3 })
+    await act(async () => store.updateLive(s => ({ ...s, conversations: conversations.filter(c => c.id !== 3) })))
+    await actClick(review)
     await replace({ ...alpha, archived: true })
     await actClick(review)
     const target = 'screen:builtin:projects/projects?projectId=alpha'
-    assert.deepEqual(targets, ['conversation:1', 'conversation:3', target, target].map(link => [link, { split: true }]))
+    assert.deepEqual(targets, ['conversation:1', 'conversation:3', target, target, target].map(link => [link, { split: true }]))
   })
 })
 

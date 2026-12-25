@@ -12,7 +12,7 @@ import type { Project, ProjectDirectory } from '../contracts.ts'
 import { AttachConversation, ProjectConversations, ProjectHistory } from './activity.tsx'
 import { ProjectArtifacts } from './artifacts.tsx'
 import { ProjectList } from './catalog.tsx'
-import { useProjectLink, useProjectStandby, useText } from './project-model.ts'
+import { useProjectLink, useProjectStandby, useProjectSummaries, useText, type ProjectSummary } from './project-model.ts'
 import { ProjectResources } from './resources.tsx'
 import { CreateProject, ProjectSettings } from './settings.tsx'
 
@@ -22,20 +22,19 @@ function PrimaryAction({ label, onClick, disabled, hint }: { label: string; onCl
   </Button>
 }
 
-function mainTarget(project: Project, directory?: ProjectDirectory) {
-  const id = project.mainConversationId
-  if (project.archivedAt !== undefined || !id || !Number.isSafeInteger(id) || id < 1 || directory?.byConversation[id] !== project.id) return
-  const group = directory.groups.find(g => g.id === project.id)
-  if (group && !group.archived && group.mainConversationId === id) return `conversation:${id}`
+function mainTarget(project: Project, summary?: ProjectSummary) {
+  const id = summary?.mainId
+  if (id && project.archivedAt === undefined && project.mainConversationId === id) return `conversation:${id}`
 }
 
 interface PageProps {
   scope: ScreenParamsScope
   directory?: ProjectDirectory
+  summary?: ProjectSummary
   dialog: UseScreenDialogResult
 }
 
-function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { projectId: string }) {
+function ProjectPage({ scope, projectId, directory, summary, dialog }: PageProps & { projectId: string }) {
   const t = useText()
   const { params, setParams } = scope
   const result = usePluginQuery<Project>('get', { projectId }, { revision: directory?.revision })
@@ -54,7 +53,7 @@ function ProjectPage({ scope, projectId, directory, dialog }: PageProps & { proj
   const resources = params.tab === 'resources'
   const archived = project?.archivedAt !== undefined
   const q = params.q ?? ''
-  const main = project && mainTarget(project, directory)
+  const main = project && mainTarget(project, summary)
   const overview = !resources && (params.tab === 'overview' || archived || !!main)
   const home = !resources && !overview
   const bare = !params.tab && !params.dialog && !q
@@ -172,18 +171,19 @@ export function ProjectsScreen(props: ScreenProps) {
   const scope = useScreenParams() ?? props
   const doc = usePluginDocState<ProjectDirectory>('directory')
   const directory = doc.status === 'ready' ? doc.data : undefined
+  const summaries = useProjectSummaries(directory)
   const projectId = scope.params.projectId
   const openLink = useProjectLink()
   const dialog = useScreenDialog({ param: 'dialog', scope })
   const openProject = (project: Project) => {
-    const main = mainTarget(project, directory)
+    const main = mainTarget(project, summaries.get(project.id))
     if (main) openLink(main)
     else scope.setParams({ projectId: project.id, tab: undefined, q: undefined }, { push: true })
   }
   return <>
     {doc.error && <PluginQueryState query={doc} />}
-    {projectId ? <ProjectPage dialog={dialog} key={projectId} projectId={projectId} directory={directory} scope={scope} />
-      : <ProjectList openProject={openProject} dialog={dialog} scope={scope} directory={directory} />}
+    {projectId ? <ProjectPage summary={summaries.get(projectId)} dialog={dialog} key={projectId} projectId={projectId} directory={directory} scope={scope} />
+      : <ProjectList summaries={summaries} openProject={openProject} dialog={dialog} scope={scope} directory={directory} />}
     {dialog.itemId === 'create' && <CreateProject close={() => dialog.close()}
       created={p => dialog.close({ projectId: p.id, q: undefined, filter: undefined, archived: undefined, tab: undefined })} />}
   </>

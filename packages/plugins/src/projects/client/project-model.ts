@@ -1,6 +1,8 @@
-import { formatErrorMessage, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams, useWorkbenchNavigation } from '@helmx/plugin-client'
+import { useMemo } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import { formatErrorMessage, useConversations, useHostNodes, useHostProfiles, usePluginContext, usePluginLocale, useScreenParams, useWorkbenchNavigation } from '@helmx/plugin-client'
 import type { HostNodesSlice } from '@helmx/plugin-client'
-import type { Project, ProjectResource } from '../contracts.ts'
+import type { Project, ProjectDirectory, ProjectResource } from '../contracts.ts'
 
 export const projectsTarget = 'screen:builtin:projects/projects'
 export const projectTarget = (id: string) => `${projectsTarget}?projectId=${encodeURIComponent(id)}`
@@ -68,4 +70,54 @@ export function useProjectStandby(project: Project | undefined, selected?: Works
     catch (error) { ctx.notify(formatErrorMessage(error), 'error') }
   }
   return { open, issue }
+}
+
+export interface ProjectSummary {
+  mainId?: number
+  attention: Set<number>
+  count: number
+  recent?: ConversationSummary
+  waiting?: ConversationSummary
+  running: number
+}
+
+// Keep the catalog and title bar consistent without issuing activity queries for every project.
+function summarize(directory: ProjectDirectory | undefined, conversations: ConversationSummary[]) {
+  const groups = new Map<string, ProjectSummary>()
+  if (!directory) return groups
+  for (const id of Object.values(directory.byConversation)) {
+    const group = groups.get(id) ?? { count: 0, running: 0, attention: new Set<number>() }
+    group.count++
+    groups.set(id, group)
+  }
+  const byId = new Map(conversations.map(c => [c.id, c]))
+  for (const { id, archived, mainConversationId } of directory.groups) {
+    const group = groups.get(id)
+    if (!group || archived || !mainConversationId || directory.byConversation[mainConversationId] !== id) continue
+    const main = byId.get(mainConversationId)
+    if (main && main.parentConversationId === undefined) group.mainId = mainConversationId
+  }
+  for (const c of conversations) {
+    let root = c
+    const seen = new Set<number>()
+    while (root.parentConversationId !== undefined && !seen.has(root.id)) {
+      seen.add(root.id)
+      const parent = byId.get(root.parentConversationId)
+      if (!parent) break
+      root = parent
+    }
+    const id = directory.byConversation[root.id]
+    const group = id && groups.get(id)
+    if (!group) continue
+    if (c === root && (!group.recent || c.updatedAt > group.recent.updatedAt)) group.recent = c
+    if (c.pendingAskCount > 0 && (!group.waiting || c.updatedAt > group.waiting.updatedAt)) group.waiting = c
+    if (c.status === 'working') group.running++
+    if (c.pendingAskCount > 0 || c.status === 'blocked' || c.status === 'error') group.attention.add(root.id)
+  }
+  return groups
+}
+
+export function useProjectSummaries(directory?: ProjectDirectory) {
+  const conversations = useConversations()
+  return useMemo(() => summarize(directory, conversations), [directory, conversations])
 }

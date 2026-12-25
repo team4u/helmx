@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import type { ConversationHeaderSlotProps, ConversationMenuItem } from '@helmx/protocol/browser'
-import { useConversations, useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
+import { useWorkbenchNavigation, usePluginAction, usePluginContext, usePluginDocState, usePluginLocale, usePluginSessionDocState } from '@helmx/plugin-client'
 import {
   Button, ConfirmDialog, Dialog, DialogTitle, HelmxIcon, MobileSheet, ModalDialog,
   PopoverItem, SearchBox, Stack, useArrowItemNavigation, usePersistedState,
 } from '@helmx/ui'
 import type { ProjectDirectory, ProjectMembership } from '../contracts.js'
 import { ProjectOverview } from './overview.tsx'
-import { projectsTarget, projectTarget, useText } from './project-model.ts'
+import { projectsTarget, projectTarget, useProjectSummaries, useText } from './project-model.ts'
 
 type Group = ProjectDirectory['groups'][number]
 
@@ -45,28 +45,6 @@ function AssignmentPicker({ directory, fromProjectId, conversationId, mobile, cr
   </>
 }
 
-// Count affected top-level conversations once, including approvals waiting in their execution trees.
-function useAttentionCount(projectId: string, directory: ProjectDirectory) {
-  const conversations = useConversations()
-  return useMemo(() => {
-    const roots = new Set<number>()
-    const byId = new Map(conversations.map(c => [c.id, c]))
-    for (const c of conversations) {
-      if (!c.pendingAskCount && c.status !== 'blocked' && c.status !== 'error') continue
-      let root = c
-      const seen = new Set<number>()
-      while (root.parentConversationId !== undefined && !seen.has(root.id)) {
-        seen.add(root.id)
-        const parent = byId.get(root.parentConversationId)
-        if (!parent) break
-        root = parent
-      }
-      if (directory.byConversation[root.id] === projectId) roots.add(root.id)
-    }
-    return roots.size
-  }, [conversations, directory, projectId])
-}
-
 function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: {
   group: Group; directory: ProjectDirectory
 } & Pick<ConversationHeaderSlotProps, 'conversation' | 'isSplit' | 'mobile'>) {
@@ -74,9 +52,9 @@ function ProjectNavigation({ group, directory, conversation, isSplit, mobile }: 
   const ctx = usePluginContext()
   const { active, toggle, openIfEmpty } = useWorkbenchNavigation('projects')
   const [sheet, setSheet] = useState(false)
-  const count = useAttentionCount(group.id, directory)
-  const mainId = !group.archived && group.mainConversationId && directory.byConversation[group.mainConversationId] === group.id
-    ? group.mainConversationId : undefined
+  const summary = useProjectSummaries(directory).get(group.id)
+  const count = summary?.attention.size ?? 0
+  const mainId = summary?.mainId
   const main = mainId === conversation.id
   const [seen, setSeen] = usePersistedState<boolean>('overview-seen', false, {
     scopeKey: `project:${group.id}`, tier: 'local', parse: raw => typeof raw === 'boolean' ? raw : undefined,
