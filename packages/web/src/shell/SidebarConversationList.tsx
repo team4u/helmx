@@ -81,7 +81,7 @@ import type { ConversationBackgroundIndex } from './conversation-status-model.js
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
-import { conversationScopeKey, isIndependent, type ConversationDirectory } from '../overview/conversation-groups.js'
+import { conversationScopeKey, conversationRootFilter, type ConversationDirectory } from '../overview/conversation-groups.js'
 import type { SidebarScope } from '../overview/sidebar-conversation-groups.js'
 import { useSidebarTracking } from '../overview/use-sidebar-tracking.js'
 import { useSidebarPosition } from './use-sidebar-navigation.js'
@@ -823,9 +823,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const focusedTarget = activeTargetForPanel(navigation.primaryTarget, navigation.rightTarget, navigation.focusedPanel, navigation.rightOpen)
   const focusedConversationId = focusedTarget.kind === 'conversation' ? focusedTarget.conversationId : null
 
-  const includeRoot = useCallback(({ id }: ConversationSummary) => scope
-    ? scope.directory.byConversation.get(id) === scope.group
-    : isIndependent(directories, id), [scope, directories])
+  const includeRoot = useMemo(() => conversationRootFilter(scope, directories), [scope, directories])
   const baseCards = useMemo(
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, t, includeRoot }),
     [effectiveConversations, background, store.profiles, store.plugins, t, includeRoot],

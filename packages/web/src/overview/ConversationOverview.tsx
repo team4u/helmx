@@ -361,7 +361,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const routeTarget = isSplit ? rightTarget : primaryTarget
   const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
   const { bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: routeQueryFilter, groupBy: requestedGroupBy } = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
-  const { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, filterCards } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
+  const { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, includeRoot } = useConversationGrouping(requestedGroupBy, overviewParams?.scope)
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
@@ -429,8 +429,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     else if (repair) setScreenParams(repair, { split: isSplit })
   }, [overviewParams, isSplit, setScreenParams, scopeIssue?.status])
 
-  const allCards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t }), [conversations, background, profiles, plugins, viewedConversationIds, t])
-  const cards = useMemo(() => filterCards(allCards), [allCards, filterCards])
+  const cards = useMemo(() => buildOverviewCards({ conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot }),
+    [conversations, background, profiles, plugins, viewedConversationIds, t, includeRoot])
   const pendingAsksByConv = useMemo(() => {
     const map = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
@@ -448,7 +448,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }), [profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft, directories])
   const searchPending = searchDraft.trim() !== routeQueryFilter.trim()
   const archivePage = useArchivedOverview({
-    conversations, background, profiles, plugins, filters, scope, independent, enabled: isArchivedView && !scopeIssue && !searchPending,
+    conversations, background, profiles, plugins, filters, includeRoot, enabled: isArchivedView && !scopeIssue && !searchPending,
   })
   const visibleCards = useMemo(
     () => isArchivedView ? archivePage.cards : filterOverviewCards(cards, { ...filters, bucket: bucketFilter }),

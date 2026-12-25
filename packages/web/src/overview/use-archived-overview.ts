@@ -5,7 +5,6 @@ import { errorText } from '../lib/error-text.js'
 import { useHelmxSelector } from '../lib/store-context.js'
 import { visibleRootFilter, type AttentionTreeInput } from '../shell/attention-tree-index.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
-import { isIndependent, type ConversationScope } from './conversation-groups.js'
 import {
   buildArchivedOverviewCards, overviewCardMatchesQuery, overviewDescendantMatchesQuery, overviewNodeKey, overviewProjectKey,
   type OverviewCard, type OverviewCardFilter,
@@ -14,8 +13,6 @@ import {
 type ArchiveRoot = Pick<OverviewCard, 'root' | 'profileLabel' | 'bucket'>
 type ArchiveInput = AttentionTreeInput & {
   enabled: boolean
-  scope?: ConversationScope
-  independent: boolean
   filters: Omit<OverviewCardFilter, 'bucket'>
 }
 
@@ -70,21 +67,18 @@ function useArchivePage(ids: number[], restricted: boolean) {
   }
 }
 
-export function useArchivedOverview({ conversations, background, profiles, plugins, filters, enabled, scope, independent }: ArchiveInput) {
+export function useArchivedOverview({ conversations, background, profiles, plugins, filters, enabled, includeRoot }: ArchiveInput) {
   const byId = useHelmxSelector(state => state.summaryById)
   const { directories, nodeId, profileId, project } = filters
   const needle = filters.query?.trim().toLowerCase() ?? ''
   const candidates = useStableItems(useMemo(() => conversations.filter(c =>
     c.parentConversationId === undefined && c.ownedBy !== 'helmx' && isConversationArchived(c)), [conversations]))
   const roots = useMemo(() => {
-    const accept = visibleRootFilter({ profiles, plugins, includeRoot: root => {
-      if (scope) return scope.directory.byConversation.get(root.id) === scope.group
-      return !independent || isIndependent(directories ?? [], root.id)
-    } }, true)
+    const accept = visibleRootFilter({ profiles, plugins, includeRoot }, true)
     const labels = new Map(profiles.map(p => [p.id, p.name]))
     return candidates.filter(accept).sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
       .map((root): ArchiveRoot => ({ root, profileLabel: labels.get(root.profileId) ?? root.profileId, bucket: 'archived' }))
-  }, [candidates, profiles, plugins, scope, independent, directories])
+  }, [candidates, profiles, plugins, includeRoot])
 
   const matching = useMemo(() => {
     if (!profileId && !nodeId && !project && !needle) return roots

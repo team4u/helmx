@@ -19,7 +19,7 @@ import {
   SIDEBAR_DESCENDANT_AUTO_LIMIT,
   type OverviewCard,
 } from '../src/overview/overview-model.js'
-import { conversationScopeKey, readConversationDirectory, resolveConversationScope, scopedAgentTarget, scopeOverviewCards } from '../src/overview/conversation-groups.js'
+import { conversationScopeKey, readConversationDirectory, resolveConversationScope, scopedAgentTarget, conversationRootFilter } from '../src/overview/conversation-groups.js'
 import { buildAgentStandings, buildNewTopicCandidates } from '../src/shell/sidebar-model.js'
 import { formatLocationHash, hashHasPrimaryTarget, parseLocationHash, shouldPushLocationHistory } from '../src/lib/url-hash-model.js'
 import { spaceForTarget } from '../src/lib/types.js'
@@ -51,9 +51,12 @@ test('conversation grouping validates public documents and keeps same-named grou
   assert.ok(resolveConversationScope([directory], conversationScopeKey(directory, 'old'))?.group?.archived)
   const scope = resolveConversationScope([other, directory], key)
   const unlinked = resolveConversationScope([directory], conversationScopeKey(directory))
-  const cards = buildCards([conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 })])
-  assert.deepEqual(idsOf(scopeOverviewCards(cards, scope)), [1])
-  assert.deepEqual(idsOf(scopeOverviewCards(cards, unlinked)), [3])
+  const input = { conversations: [conv({ id: 1 }), conv({ id: 2 }), conv({ id: 3 }), conv({ id: 4, parentConversationId: 1 })],
+    profiles: [], plugins: [], t: enT, background: new Map() }
+  const scoped = buildOverviewCards({ ...input, includeRoot: conversationRootFilter(scope) })
+  assert.deepEqual(idsOf(scoped), [1])
+  assert.deepEqual(scoped[0]?.memberIds, [1, 4])
+  assert.deepEqual(idsOf(buildOverviewCards({ ...input, includeRoot: conversationRootFilter(unlinked) })), [3])
   assert.deepEqual(scopedAgentTarget('coder', scope), { kind: 'agent', profileId: 'coder', draftScope: { pluginId: 'demo', id: 'one/two' } })
   assert.deepEqual(scopedAgentTarget('coder', unlinked), { kind: 'agent', profileId: 'coder' })
   assert.deepEqual(overviewFilterParamsRepair({ group: directory.key, scope: key }), null)

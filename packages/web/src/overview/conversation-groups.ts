@@ -1,7 +1,6 @@
 import { readGroupDirectory, type ConversationGroup } from '../lib/conversation-directory.js'
 import { parseNavigationTarget, resolveLocalizedText, type HelmxLocale, type SidebarItemSpec } from '@helmx/protocol/browser'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
-import type { OverviewCard } from './overview-model.js'
 
 export type ConversationGroupKey = `groups:${string}/${string}`
 
@@ -63,8 +62,10 @@ export const isIndependent = (directories: readonly ConversationDirectory[], roo
   !directories.some(directory => directory.byConversation.has(rootId))
 
 // Keep attention, descendant jumps and bulk selection on the same complete root tree.
-export const scopeOverviewCards = (cards: OverviewCard[], scope?: ConversationScope): OverviewCard[] =>
-  scope ? cards.filter((card) => scope.directory.byConversation.get(card.root.id) === scope.group) : cards
+export function conversationRootFilter(scope?: ConversationScope, independentOf?: readonly ConversationDirectory[]) {
+  if (scope) return ({ id }: { id: number }) => scope.directory.byConversation.get(id) === scope.group
+  if (independentOf?.length) return ({ id }: { id: number }) => isIndependent(independentOf, id)
+}
 
 export function scopedAgentTarget(profileId: string, scope?: ConversationScope) {
   const target = { kind: 'agent' as const, profileId }

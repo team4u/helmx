@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useAuthenticated, useGroupedUi, useHelmxSelector, usePluginCatalogReady, usePluginDocsSubset, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
-import { isIndependent, isConversationGroupKey, readConversationDirectory, resolveConversationScope, scopeOverviewCards } from './conversation-groups.js'
-import type { OverviewCard } from './overview-model.js'
+import { conversationRootFilter, isConversationGroupKey, readConversationDirectory, resolveConversationScope } from './conversation-groups.js'
 
 export type ScopeIssue = { status: 'loading' | 'invalid' } | { status: 'error'; retry: () => void }
 
@@ -61,9 +60,7 @@ export function useConversationGrouping<T extends string>(requested: T, scopeKey
     ? { status: 'error', retry: () => { void retryPluginDoc(missing.item.pluginId, missing.doc) } }
     : { status: 'loading' }
   if (independent) scopeIssue = directoryIssue
-  const filterCards = useCallback((cards: OverviewCard[]) => {
-    if (unresolved || (independent && missing)) return []
-    return independent ? cards.filter(card => isIndependent(all, card.root.id)) : scopeOverviewCards(cards, scope)
-  }, [unresolved, independent, missing, all, scope])
-  return { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, filterCards, all, directoryIssue }
+  const includeRoot = useMemo(() => unresolved || (independent && missing)
+    ? () => false : conversationRootFilter(scope, independent ? all : undefined), [unresolved, independent, missing, all, scope])
+  return { directories, groupingDirectory, groupBy, scope, scopeIssue, independent, includeRoot, all, directoryIssue }
 }
