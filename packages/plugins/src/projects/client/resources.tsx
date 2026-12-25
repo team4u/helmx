@@ -193,11 +193,11 @@ function ActiveScopeRow({ resource, edit }: { resource: ScopeResource; edit: Rea
   const profile = profiles?.find(p => p.id === 'notes')
   const unavailable = t('Vault unavailable or changed', '笔记库不可用或已变更')
   const changed = vault === 'default'
-    ? profile && ((profile.nodeId || 'local') !== nodeId || (profile.cwd && profile.cwd !== vaultPath))
+    ? profile && (profile.nodeId || 'local') !== nodeId
     : sources.data && (!source || source.nodeId !== nodeId || source.path !== vaultPath)
   const issue = nodeIssue(nodes, nodeId, t) ?? (changed ? unavailable : undefined)
   const open = usePluginAction<NotesVaultsResult>({ notifyError: true, onSuccess: ({ vaults }) => {
-    // A user may have unmounted and reused the ID while this page was in the background.
+    // Compare resolved vault paths here. Profile cwd may use a different path spelling.
     const current = vaults.find(v => v.id === vault)
     if (!current?.online || !current.exists || current.nodeId !== nodeId || current.path !== vaultPath) {
       notify(unavailable, 'warning')
