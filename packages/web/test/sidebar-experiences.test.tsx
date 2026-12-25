@@ -18,7 +18,7 @@ import {
 import { getStandbyFocusRequest, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
-import { clickSidebarManageMenuItem, groupDirectoryFixture, setSidebarBatchMode } from './helpers/overview-harness.js'
+import { cardById, clickSidebarManageMenuItem, groupDirectoryFixture, setSidebarBatchMode, withOverview } from './helpers/overview-harness.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -26,7 +26,7 @@ ensureHappyDom()
 const e = React.createElement
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { SidebarConversationList } = await import('../src/shell/SidebarConversationList.js')
 const { useGlobalAttention } = await import('../src/shell/use-attention-indicator.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
@@ -158,6 +158,7 @@ test('项目主会话在前，按树最近活动排序，只预览五条，搜�
   const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
   await actType(input, 'tools')
   assert.ok(groupRow(container, 'a')?.textContent?.includes('Alpha'))
+  assert.deepEqual(rootIds(container).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
   await actType(input, 'Build 3')
   assert.deepEqual(rootIds(container), [3])
   await actKey(input, 'Enter')
@@ -177,6 +178,76 @@ test('项目主会话在前，按树最近活动排序，只预览五条，搜�
   assert.equal(container.querySelectorAll('.sidebar-overview-open[aria-pressed="true"]').length, 3)
   await setSidebarBatchMode(false)
   assert.deepEqual(rootIds(container), [1, 2, 10, 9, 8, 20])
+})
+
+test('项目名称、默认节点和目录在侧栏、回车总览与批量模式中命中同一批根会话', async () => {
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES, conversations: [
+    conv({ id: 1, title: 'Design' }), conv({ id: 2, title: 'Other' }), conv({ id: 3, title: 'Tools review' }),
+    conv({ id: 4, title: 'Build', pinned: true }), conv({ id: 11, parentConversationId: 1, title: 'Tools QA' }),
+  ] })
+  const container = await renderList(store)
+  await actClick(container.querySelector('.sidebar-filter-toggle'))
+  const input = container.querySelector<HTMLInputElement>('.sidebar-search-input')!
+  for (const [query, ids] of [['Alpha', [1, 4]], ['  REMOTE ', [1, 4]], ['/work/tools', [1, 4]], ['tools', [1, 3, 4]]] as const) {
+    await actType(input, query)
+    assert.ok(groupRow(container, 'a'))
+    await actKey(input, 'Enter')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: query.trim() } })
+    await withOverview(store, ({ container: overview }) => {
+      assert.equal(overview.querySelectorAll('.overview-card').length, ids.length, query)
+      for (const id of ids) assert.ok(cardById(overview, id))
+    })
+    assert.deepEqual(rootIds(container).sort(), ids)
+  }
+  await setSidebarBatchMode(true)
+  await actType(input, 'Alpha')
+  assert.ok(!container.querySelector('.sidebar-directory'))
+  assert.deepEqual(rootIds(container).sort(), [1, 4])
+  await actClick(findRowByTitle(container, 'Design'))
+  await actKey(input, 'Enter')
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: 'tools' } })
+  assert.equal(container.querySelectorAll('.sidebar-overview-open[aria-pressed="true"]').length, 1)
+})
+
+test('右侧分屏和阅读窗格切换时，最近五项之外的项目跟随首页、待命与子会话焦点', async () => {
+  const groups = Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), label: `Team ${i + 1}` }))
+  const home = (teamId: string) => ({ kind: 'screen' as const, pluginId: 'demo:teams', screenId: 'list', params: { teamId } })
+  const agent = { kind: 'agent' as const, profileId: 'coder', draftScope: { pluginId: 'demo:teams', id: '3' } }
+  const child = { kind: 'conversation' as const, conversationId: 11 }
+  const store = makeTestStore({ ...groupDirectoryFixture(), profiles: DEFAULT_PROFILES,
+    pluginDocs: { 'demo:teams/roster': { revision: 1, groups, byConversation: Object.fromEntries(groups.map(g => [g.id, g.id])) } },
+    primaryTarget: home('1'), rightTarget: home('2'),
+    conversations: [...groups.map(g => conv({ id: Number(g.id) })), conv({ id: 11, parentConversationId: 1, updatedAt: 10 })],
+  })
+  const container = await renderList(store)
+  const current = () => [...container.querySelectorAll('.sidebar-directory-name[aria-current="page"]')].map(el => el.textContent)
+  assert.deepEqual(current(), ['Team 1'])
+  await act(async () => store.actions.setFocusedPanel('split'))
+  assert.deepEqual(current(), ['Team 2'])
+  assert.ok(!groupRow(container, '1'))
+  await act(async () => store.actions.openTarget(agent, { split: true }))
+  assert.deepEqual(current(), ['Team 3'])
+  await act(async () => store.actions.setFocusedPanel('primary'))
+  assert.deepEqual(current(), ['Team 1'])
+  await act(async () => store.actions.openTarget(child, { split: true }))
+  assert.deepEqual(current(), [])
+  assert.ok(groupRow(container, '1')?.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
+  await act(async () => store.actions.collapseRightStage())
+  assert.deepEqual(current(), ['Team 1'])
+  await act(async () => store.actions.createSplitGroup([home('2'), child]))
+  assert.equal(store.getPrimaryTarget().kind, 'group')
+  const { WorkspacePanes, SplitGroupStage } = await import('../src/shell/WorkspacePanes.js')
+  await withStoreRoot(store, <WorkspacePanes><SplitGroupStage /></WorkspacePanes>, async ({ container: stage }) => {
+    const [projectPane, conversationPane] = stage.querySelectorAll<HTMLElement>('.workspace-pane-slot')
+    await act(async () => projectPane!.focus())
+    assert.deepEqual(current(), ['Team 2'])
+    await act(async () => conversationPane!.focus())
+    assert.ok(!groupRow(container, '2'))
+    assert.ok(groupRow(container, '1')?.querySelector('[data-conversation-id="11"] .nav-open[aria-current="page"]'))
+    await act(async () => projectPane!.focus())
+    assert.deepEqual(current(), ['Team 2'])
+    assert.ok(!groupRow(container, '1'))
+  }, { tooltip: true })
 })
 
 test('最近项目保留焦点和待审批树，置顶菜单支持键盘与右键，定位能重新展开手动收起的项目', async () => {

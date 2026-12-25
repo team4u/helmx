@@ -431,9 +431,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
 
   const isArchivedView = bucketFilter === 'archived'
   const activePoolCards = isArchivedView ? archivedCards : cards
+  const filters = useMemo(() => ({
+    profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft, directories,
+  }), [profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft, directories])
   const visibleCards = useMemo(
-    () => filterOverviewCards(activePoolCards, { bucket: isArchivedView ? 'all' : bucketFilter, profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: isArchivedView ? 'all' : sourceFilter, query: searchDraft }),
-    [activePoolCards, isArchivedView, bucketFilter, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
+    () => filterOverviewCards(activePoolCards, { ...filters, bucket: isArchivedView ? 'all' : bucketFilter, source: isArchivedView ? 'all' : filters.source }),
+    [activePoolCards, isArchivedView, bucketFilter, filters],
   )
   const splitAuto = !isArchivedView && sourceFilter === 'all'
   const partitionAutomatedCards = useMemo(() => (splitAuto ? visibleCards.filter((c) => c.automated) : []), [visibleCards, splitAuto])
@@ -478,10 +481,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     pendingToolbarFocusRef.current = 'filters'
     clearAllFilters()
   }, [clearAllFilters])
-  const bucketCounts = useMemo(
-    () => overviewBucketCounts(cards, { profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft }, archivedCards),
-    [cards, archivedCards, profileFilter, nodeFilter, projectFilter, sourceFilter, searchDraft],
-  )
+  const bucketCounts = useMemo(() => overviewBucketCounts(cards, filters, archivedCards), [cards, filters, archivedCards])
   const unreadVisibleCards = useMemo(() => visibleCards.filter((c) => c.bucket === 'unread_done' && c.root.unread), [visibleCards])
   const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
   const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])

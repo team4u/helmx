@@ -67,6 +67,34 @@ test('contributed overview groups, URL scope and bucket totals track directory c
   })
 })
 
+test('项目搜索同步运行和归档计数，目录更新及显式范围仍约束结果', async () => {
+  const fixture = groupDirectoryFixture()
+  const store = overviewStore({ ...fixture, primaryTarget: { kind: 'overview', params: { q: 'Alpha' } }, conversations: [
+    conv({ id: 1, status: 'working' }), conv({ id: 2, title: 'Alpha notes' }), conv({ id: 3 }),
+    conv({ id: 4, tags: [ARCHIVED_TAG] }), conv({ id: 5, tags: [ARCHIVED_TAG] }),
+  ] })
+  await withOverview(store, async ({ container }) => {
+    assert.equal(cardsCount(container), 2)
+    assert.ok(segTab(container, 'Running')?.textContent?.includes('1'))
+    assert.ok(segTab(container, 'Archived')?.textContent?.includes('1'))
+    await actClick(segTab(container, 'Archived')!)
+    assert.ok(cardsCount(container) === 1 && cardById(container, 4))
+    await applyHash(store, '#/overview?sp.q=Alpha&sp.scope=groups%3Ademo%3Ateams%2Froster%2Fa')
+    assert.ok(cardsCount(container) === 1 && cardById(container, 1))
+    const doc = fixture.pluginDocs['demo:teams/roster']
+    const updated = {
+      ...doc, revision: 3, byConversation: { ...doc.byConversation, 3: 'c' },
+      groups: doc.groups.map(g => g.id === 'a' ? { ...g, label: 'Renamed' } : g),
+    }
+    await runAct(() => store.updateLive(prev => ({ ...prev, pluginDocs: { 'demo:teams/roster': updated } })))
+    assert.equal(cardsCount(container), 0)
+    await applyHash(store, '#/overview?sp.q=Alpha')
+    assert.ok(cardsCount(container) === 1 && cardById(container, 2))
+    await applyHash(store, '#/overview?sp.q=Closed')
+    assert.equal(cardsCount(container), 0)
+  })
+})
+
 test('总览范围加载与失败不扩大批量操作，确认已归档才移除分屏 Hash 中的范围', async () => {
   const fixture = groupDirectoryFixture()
   const scope = 'groups:demo:teams/roster/a'

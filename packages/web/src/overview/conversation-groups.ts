@@ -41,6 +41,10 @@ export function readConversationDirectory(
 export const isConversationGroupKey = (value: string): value is ConversationGroupKey => /^groups:[^/]+\/[A-Za-z0-9._-]+$/.test(value)
 export const conversationScopeKey = (directory: ConversationDirectory, id = '') => `${directory.key}/${id}`
 
+export function conversationGroupMatchesQuery(group: ConversationGroup | undefined, needle: string): boolean {
+  return !!group && !group.archived && (!needle || [group.label, group.nodeId, group.cwd].some(value => value?.toLowerCase().includes(needle)))
+}
+
 export function resolveConversationScope(directories: readonly ConversationDirectory[], key?: string): ConversationScope | undefined {
   if (!key) return
   for (const directory of directories) {
