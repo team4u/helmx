@@ -17,6 +17,7 @@ async function fixture(t: TestContext) {
       { id: 'w', kind: 'workspace', name: 'Sources', nodeId: 'local', cwd: '/work' },
       { id: 'f', kind: 'file', name: 'Read me', nodeId: 'local', path: '/work/README.md' },
       { id: 'n', kind: 'reference', name: 'Design', reference: { provider: 'test:docs', id: 'read', label: 'Design' } },
+      { id: 'manual', kind: 'noteScope', name: 'Guides', vault: 'remote', folder: 'specs/A & B', vaultPath: '/private/root', nodeId: 'remote' },
       { id: 'us', kind: 'file', name: 'Other', nodeId: 'local', path: '/work-other/README.md' },
       { id: 'remote', kind: 'file', name: 'Elsewhere', nodeId: 'offline', path: '/work/README.md' },
     ],
@@ -105,6 +106,14 @@ test('原生与 ACP 动态读取项目说明，不自动加载资料；跨目录
   assert.ok(suggestion.includes(`offer suggest_topic with conversationId=${conversation.id}`))
   assert.doesNotMatch(suggestion, /search this project|projects_suggest_discussion/)
   assert.doesNotMatch((await cap.buildContext({ ...external, mcp, conversation: f.conversations.get(4)! }))[0]!.text, /suggest_topic/)
+  const reader = { connected: true, resolveActionTool: (key: string) => key === 'builtin:projects.read_resource'
+    ? { kind: 'direct' as const, toolName: 'inspect_resource' } : undefined }
+  const scoped = (await cap.buildContext({ ...external, mcp: reader }))[0]!.text
+  assert.match(scoped, /remote:\/specs\/A &amp; B/)
+  assert.match(scoped, /inspect_resource.*query.*path/)
+  assert.doesNotMatch(scoped, /private\/root/)
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'manual' }, 1), { code: 'reference_provider_unavailable' })
+  await assert.rejects(f.invoke('read_resource', { resourceId: 'f', query: 'name' }, 1), { code: 'validation_error' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'us' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }, 1), { code: 'path_outside_workspace' })
   await assert.rejects(f.invoke('read_resource', { resourceId: 'remote' }), { code: 'node_offline' })

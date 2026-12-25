@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
@@ -304,6 +304,59 @@ test('真实目录、UTF-8 文件和笔记按需读取，资料预览按实际�
   assert.match((await read('specs')).content, /来自共享笔记/)
   await plugins.disable('builtin:notes')
   await assertRejectsCode(() => read('specs'), 'reference_provider_unavailable')
+})
+
+test('项目引用整库或空目录只保存一个范围，按需列举、搜索和读取最新笔记，拒绝跨范围读取', async t => {
+  const { kernel, dataDir } = await openMinimalRuntime([createNotesPlugin(), createProjectsPlugin()], { t })
+  const { plugins } = kernel
+  const run = <T = unknown>(action: string, input: object) => plugins.invokeAction(pluginId, action, input) as Promise<T>
+  const notes = <T = unknown>(action: string, input: object) => plugins.invokeAction('builtin:notes', action, input) as Promise<T>
+  const path = join(dataDir, 'external')
+  await mkdir(join(path, 'review'), { recursive: true })
+  const source = await notes<{ id: string; path: string; nodeId: string }>('add_vault', { id: 'manuals', path })
+  const location = { kind: 'noteScope', nodeId: source.nodeId, vault: source.id, vaultPath: source.path } as const
+  const folder = { ...location, id: 'folder', name: 'Reviews', folder: 'review' }
+  const root = { ...location, id: 'root', name: 'Manuals', folder: '' }
+  const project = await run<Project>('create', { name: 'Research', resources: [folder] })
+  const book = await run<Project>('create', { name: 'Manuals', resources: [root] })
+  const read = (input: object = {}) => run<{ content: string; nextOffset?: number }>('read_resource', { projectId: project.id, resourceId: folder.id, ...input })
+  await read()
+  await notes('create', { vault: source.id, title: 'First', folder: 'review', content: 'bodyneedle inside' })
+  await notes('create', { vault: source.id, title: 'Other', folder: 'review-old', content: 'bodyneedle outside' })
+  await writeFile(join(path, 'flat.md'), 'bodyneedle root')
+  await mkdir(join(path, 'review', 'nested'))
+  await writeFile(join(path, 'review', 'nested', 'later.md'), 'bodyneedle later')
+  const list = (await read()).content
+  assert.match(list, /review\/First\.md/)
+  assert.match(list, /review\/nested\/later\.md/)
+  assert.doesNotMatch(list, /bodyneedle|Other\.md|flat\.md/)
+  const page = await read({ limit: 1 })
+  assert.equal(page.nextOffset, 2)
+  assert.equal(`${page.content}\n${(await read({ offset: page.nextOffset })).content}`, list)
+  const results = (await read({ query: 'bodyneedle' })).content
+  assert.match(results, /later\.md/)
+  assert.doesNotMatch(results, /Other\.md|flat\.md/)
+  assert.match((await read({ path: 'review/nested/later.md' })).content, /bodyneedle later/)
+  assert.match((await read({ projectId: book.id, resourceId: root.id, path: 'flat.md' })).content, /bodyneedle root/)
+  await assert.rejects(read({ path: 'review-old/Other.md' }))
+  await assert.rejects(read({ path: 'review/../flat.md' }))
+  await assertRejectsCode(() => read({ path: 'review/First.md', query: 'First' }), 'validation_error')
+  assert.deepEqual((await run<Project>('get', { projectId: project.id })).resources, [folder])
+  await assertRejectsCode(() => run('update', { projectId: project.id, resources: [folder, { ...folder, id: 'copy', name: 'Duplicate' }] }), 'validation_error')
+  await notes('remove_vault', { id: source.id })
+  await assert.rejects(read())
+  const replacement = join(dataDir, 'replacement')
+  await mkdir(join(replacement, 'review'), { recursive: true })
+  await writeFile(join(replacement, 'review', 'First.md'), 'different source')
+  await notes('add_vault', { id: source.id, path: replacement })
+  await assert.rejects(read({ path: 'review/First.md' }))
+  await assert.rejects(run('create', { name: 'Stale', resources: [folder] }))
+  await plugins.disable('builtin:notes')
+  await assertRejectsCode(() => read(), 'reference_provider_unavailable')
+  await assertRejectsCode(() => run('create', { name: 'Unavailable', resources: [root] }), 'reference_provider_unavailable')
+  const saved = await run<Project>('update', { projectId: project.id, name: 'Renamed' })
+  assert.deepEqual(saved.resources, [folder])
+  assert.deepEqual((await run<Project>('update', { projectId: project.id, resources: [] })).resources, [])
 })
 
 test('a discussion proposal is an inert timeline entry, scoped to its source and an optional peer', async t => {

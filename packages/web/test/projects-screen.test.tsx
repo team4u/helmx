@@ -470,6 +470,60 @@ const interview = 'Guide · Personal · Research/Interviews/one & two.md'
 const workGuide = 'Guide · Work · plan 2.md'
 const folder = 'Select Personal · Research'
 
+test('a flat remote vault and a directory each consume one live project resource', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await openNotes()
+    await actClick(labeled('Select Work'))
+    await actClick(labeled(folder))
+    assert.match(dialog().textContent!, /2 selected · 56 remaining/)
+    await click('Save', dialog())
+    const update = h.last('update')!
+    const saved = update.resources as Project['resources']
+    assert.deepEqual(saved.slice(0, -2), project.resources)
+    assert.equal(update.expectedUpdatedAt, project.updatedAt)
+    assert.deepEqual(saved.slice(-2).map(({ id, ...r }) => r), [
+      { kind: 'noteScope', name: 'Work', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work' },
+      { kind: 'noteScope', name: 'Research', vault: 'default', folder: 'Research', nodeId: 'local', vaultPath: '/notes' },
+    ])
+    assert.equal(h.logs.actions.filter(a => a.actionId === 'update').length, 1)
+  }, resources)
+})
+
+test('open a saved folder in Notes, block an unmounted vault, and allow removal without the provider', async () => {
+  const h = setup()
+  const saved = { id: 'scope', kind: 'noteScope' as const, name: 'Shared library', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work' }
+  const dir = { ...saved, id: 'folder', name: 'Design folder', vault: 'default', folder: 'Research/Interviews', nodeId: 'local', vaultPath: '/notes' }
+  h.state.project = { ...project, resources: [saved, dir] }
+  await h.withMount(<Page />, async ({ container }) => {
+    await click(/Design folder/, container)
+    assert.equal(h.logs.screens.at(-1), `${library}?vault=default&folder=Research%2FInterviews`)
+    await click(/Shared library/, container)
+    assert.equal(h.logs.screens.at(-1), `${library}?vault=work`)
+    await h.setOnline(false)
+    assert.match(container.textContent!, /Offline/)
+    await h.setOnline(true)
+    await h.setVaults(vaults.filter(v => v.id !== 'work'))
+    assert.match(container.textContent!, /Vault unavailable or changed/)
+    await h.enableNotes(false)
+    await actClick(labeled('Edit Shared library'))
+    await click('Remove resource', dialog())
+    await click('Remove', confirm())
+    assert.deepEqual(h.last('update')?.resources, [dir])
+  }, resources)
+})
+
+test('an individual note can become a scope and keep its project name and ID', async () => {
+  const h = setup()
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Milestones'))
+    await actClick(labeled(folder))
+    await click('Save', dialog())
+    const saved = h.last('update')!.resources as Project['resources']
+    assert.deepEqual(saved.at(-1), { kind: 'noteScope', id: 'note', name: 'Milestones', vault: 'default', folder: 'Research', nodeId: 'local', vaultPath: '/notes' })
+  }, resources)
+})
+
 test('project note tree selects across vaults and folders, filters by body, and writes one guarded batch of whole notes', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
@@ -494,12 +548,11 @@ test('project note tree selects across vaults and folders, filters by body, and 
     await actType(search, 'body only')
     await waitForCondition(() => !!dialog().querySelector(`[aria-label="${interview}"]`))
     assert.deepEqual(h.last('search'), { query: 'body only', limit: 100 })
-    assert.equal(checked(folder), 'false')
-    await actClick(labeled(folder))
+    await actClick(labeled(interview))
     assert.equal(checked(interview), 'true')
     await actType(search, '')
     assert.equal(labeled('Research').getAttribute('aria-expanded'), 'false')
-    assert.equal(checked(folder), 'true')
+    assert.equal(checked(folder), 'mixed')
     assert.equal(checked(workGuide), 'true')
     assert.match(dialog().textContent!, /3 selected · 55 remaining/)
     assert.ok(!h.logs.actions.some(a => a.actionId === 'index' && a.input.vault === 'away'))
@@ -618,6 +671,9 @@ test('note batches respect the combined 64 resource cap and keep the selection o
   await h.withMount(<Page />, async () => {
     await openNotes()
     await actClick(labeled(folder))
+    assert.match(dialog().textContent!, /1 selected · 0 remaining/)
+    assert.ok(!buttonByText(dialog(), 'Save').disabled)
+    await actClick(labeled('Select Work'))
     assert.match(dialog().textContent!, /Limit of 64 resources. You can add 1 more/)
     assert.ok(buttonByText(dialog(), 'Save').disabled)
     assert.equal(h.last('update'), undefined)

@@ -5,11 +5,14 @@ import {
   type HelmxPluginContext, type Infer, type PluginActionContext, type PluginContextResolver,
 } from '@helmx/protocol'
 import { PROJECTS_PLUGIN_ID, projectConversationIdSchema, projectIdSchema, type Project, type ProjectResource } from './contracts.js'
+import { notesScopeReader } from './store-fields.js'
 import { DISCUSSION_TOOL } from './discussion.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 
 const readInput = s.object({
   projectId: projectIdSchema, resourceId: projectIdSchema, conversationId: s.optional(projectConversationIdSchema),
+  query: s.optional(s.string({ minLength: 1, maxLength: 512, description: 'Search only inside this noteScope. Omit path.' })),
+  path: s.optional(s.string({ minLength: 1, maxLength: 512, description: 'Read one Markdown note within this noteScope using its vault-relative path. Omit query.' })),
   offset: s.optional(s.integer({ minimum: 1 })), limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
 })
 const readOutput = s.object({
@@ -53,7 +56,15 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
   let content: string
   let readMoreHint: string | undefined
   let sourceTruncated = false
-  if (resource.kind === 'workspace') {
+  const { query, path } = input
+  if (query !== undefined && (!query.trim() || path !== undefined)) {
+    throw new HelmxError('validation_error', '请提供非空搜索词，搜索和读取单篇笔记不能同时进行', 400)
+  }
+  if (resource.kind === 'noteScope') {
+    content = await notesScopeReader(ctx).read(resource, { query, path, signal: caller.signal })
+  } else if (query !== undefined || path !== undefined) {
+    throw new HelmxError('validation_error', '只有笔记库和笔记目录支持 query 或 path', 400)
+  } else if (resource.kind === 'workspace') {
     throw new HelmxError('validation_error', '工作目录用于新建会话，请选择具体的文件或笔记读取', 400)
   } else if (resource.kind === 'file') {
     content = await readFile(ctx, resource, caller)
@@ -69,7 +80,7 @@ export async function readResource(ctx: HelmxPluginContext, project: Project, in
     if (sourceTruncated) readMoreHint = result.readMoreHint
   }
   // Redact before slicing so a multi-line credential cannot leak through either page.
-  const lines = ctx.host.redact(content).split(/\r?\n/)
+  const lines = content === '' && resource.kind === 'noteScope' && !path ? [] : ctx.host.redact(content).split(/\r?\n/)
   const start = (input.offset ?? 1) - 1
   const selected: string[] = []
   let remaining = MAX_PAGE_CHARS
@@ -115,8 +126,14 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
   ]
   if (project.resources.length) {
     const listed = project.resources.slice(0, 12)
-    lines.push('Resources (references only, do not change the working directory):', ...listed.map((r) =>
-      `- ${r.id} · ${r.kind} · ${escapeXml(r.name)}${r.kind === 'workspace' ? ` (${escapeXml(r.nodeId)})` : ''}`))
+    lines.push('Resources (references only, do not change the working directory):', ...listed.map(r => {
+      const location = r.kind === 'noteScope' ? `${r.vault}:/${r.folder}` : r.kind === 'workspace' ? r.nodeId : ''
+      return `- ${r.id} · ${r.kind} · ${escapeXml(r.name)}${location ? ` (${escapeXml(location)})` : ''}`
+    }))
+    const read = tools.get('read_resource')
+    if (read && listed.some(r => r.kind === 'noteScope')) {
+      lines.push(`For noteScope use ${read} with projectId and resourceId to list current entries, add query to search, or path (vault-relative) to read one note.`)
+    }
     if (listed.length < project.resources.length) lines.push(`… ${project.resources.length - listed.length} more`)
   }
   if (tools.size) lines.push(`On demand via ${mcp ? 'MCP' : 'run_action'}: ${[...tools.values()].join(', ')}.`)
@@ -133,7 +150,7 @@ function projectBlock(project: Project, conv: ConversationSummary, pending: stri
 
 export function registerProjectContext(ctx: HelmxPluginContext, store: Pick<ProjectStore, 'require' | 'resolve'>, coordination: Pick<ProjectCoordination, 'instruction'>): void {
   ctx.action<Infer<typeof readInput>, Infer<typeof readOutput>>({
-    id: 'read_resource', description: 'Read a referenced project file or note on demand, in bounded line ranges (offset starts at 1).',
+    id: 'read_resource', description: 'Read a project file or note. For noteScope, list current entries, search with query, or read one note with path. Page by line using offset (starts at 1) and limit.',
     idempotent: true, readOnly: true, exposeToPrompt: false, inputSchema: readInput, outputSchema: readOutput,
     handler: (input, caller) => readResource(ctx, store.require(input.projectId), input, caller),
   })
