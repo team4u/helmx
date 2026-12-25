@@ -44,24 +44,7 @@ export {
   type ApplyGateInput,
   type ValidateWorkflowInputArgsOptions,
 } from './boundary.js'
-export {
-  actionJournalKey,
-  agentJournalKey,
-  journalCoordKey,
-  journalExists,
-  JournalReplay,
-  JournalWriteError,
-  JournalWriter,
-  nodeScriptJournalKey,
-  readJournal,
-  redactJournalEntry,
-  sleepJournalKey,
-  type AgentJournalKeyInput,
-  type JournalReadResult,
-  type ReplayResult,
-  type StartedAgentEntry,
-  type StartedSleepEntry,
-} from './journal.js'
+export * from './journal.js'
 export { DETERMINISM_PRELUDE, extractMeta, hasDefaultExport, hasMetaDeclaration, WorkflowMetaError } from './meta.js'
 export { settleInflightNodes } from './progress.js'
 export { runWorkflow, Semaphore } from './runtime.js'

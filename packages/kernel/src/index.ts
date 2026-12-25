@@ -91,11 +91,5 @@ export type {
   TemplateSaveHooks,
   TemplateStorePort,
 } from './platform-ports.js';
-export {
-  MAX_SCOPED_ALLOW_ACTIONS,
-  ProcessTokenAuthority,
-  SCOPED_PRINCIPAL_RE,
-  isPermanentlyForbiddenScopedAction,
-  type ProcessTokenVerification,
-} from './shared/process-token-authority.js';
+export * from './shared/process-token-authority.js'
 export { compactActionSignature } from './runtime/action-prompts.js';

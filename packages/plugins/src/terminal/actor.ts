@@ -180,12 +180,4 @@ export interface TerminalChannelClient {
 export interface TerminalDocStore<T> { get(): T; set(value: T): void; flush(): Promise<void> }
 
 export { TerminalActor, type TerminalActorOptions } from './actor-session.js'
-export {
-  TerminalManager,
-  type TerminalManagerOptions,
-  type CreateTerminalInput,
-  type DuplicateTerminalInput,
-  type ReadTerminalInput,
-  type SendTerminalInput,
-  type WaitTerminalInput,
-} from './actor-manager.js'
+export * from './actor-manager.js'
