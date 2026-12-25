@@ -2013,6 +2013,16 @@
       ]
     },
     {
+      "qualifiedId": "builtin:projects:artifacts",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "offset",
+        "projectId",
+        "q"
+      ]
+    },
+    {
       "qualifiedId": "builtin:projects:attach",
       "visibility": "public",
       "inputFields": [
