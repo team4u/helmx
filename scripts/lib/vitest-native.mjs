@@ -7,7 +7,7 @@ import { transformSync } from 'oxc-transform';
 
 const packages = new URL('../../packages/', import.meta.url).href;
 const useDist = process.env.VITEST_USE_DIST === '1';
-const built = /^(?:protocol|env-io|envfabric|platform|plugin-build|kernel|hub-http|plugins)\/src\//;
+const built = /^(?:protocol|env-io|envfabric|platform|plugin-build|kernel|hub-http)\/src\//;
 const workspace = (url) => url?.startsWith(packages) && !url.slice(packages.length).includes('/node_modules/');
 
 registerHooks({
@@ -16,10 +16,15 @@ registerHooks({
     if (!workspace(parent)) return next(specifier, context);
     // Entry files have independent CAS records. Shared fixtures belong in a helper module.
     if (/\.test(?:\.[jt]sx?)?$/.test(specifier)) throw new Error(`Test entry imported by ${parent}: ${specifier}`);
+    // CSS is a side effect only in browser modules. Preserve native import errors elsewhere.
+    if (specifier.endsWith('.css') && /^(?:(?:web|ui|plugin-client)\/src|plugins\/src\/[^/]+\/client)\//.test(parent.slice(packages.length))) {
+      const resolved = next(specifier, context);
+      return { url: `data:text/javascript,export%20{}#${encodeURIComponent(resolved.url)}`, shortCircuit: true };
+    }
     if (specifier.startsWith('@helmx/')) {
       const [, pkg, ...parts] = specifier.split('/');
-      // Source-mode tests exercise undeclared client entries that aren't shipped in dist-client.
-      if (pkg === 'test-kit' || (!useDist && (pkg === 'plugins' || pkg === 'kernel' || pkg === 'platform'))) {
+      // Plugin tests compile undeclared client entries and share contracts with frontend sources.
+      if (pkg === 'test-kit' || pkg === 'plugins' || (!useDist && (pkg === 'kernel' || pkg === 'platform'))) {
         return next(`${packages}${pkg}/src/${parts.join('/') || 'index'}.ts`, context);
       }
     }
@@ -27,8 +32,7 @@ registerHooks({
       const url = new URL(specifier, parent).href;
       if (workspace(url)) {
         const rel = url.slice(packages.length);
-        // An explicit .ts plugin entry requests a source build, including its relative assets.
-        if (useDist && built.test(rel) && !rel.includes('/client/') && !parent.startsWith(`${packages}plugins/src/`)) {
+        if (useDist && built.test(rel)) {
           return next(packages + rel.replace('/src/', '/dist/'), context);
         }
         if (!rel.includes('/dist/')) {
@@ -42,8 +46,6 @@ registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
-    // Match Vitest's default CSS stub for side-effect imports, including xterm's stylesheet.
-    if (url.startsWith('file:') && url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: '' };
     if (!workspace(url) || !/\.tsx?$/.test(url)) return next(url, context);
     const file = fileURLToPath(url);
     const result = transformSync(file, readFileSync(file, 'utf8'), {

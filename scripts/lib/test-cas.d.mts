@@ -3,7 +3,7 @@ import type { WorkspacePackage } from './workspace-meta.mjs'
 export interface TestCasUnit {
   id: string
   kind: 'package' | 'repo-guards'
-  entries?: Record<string, string>
+  entries: Record<string, string>
   fingerprint: string
   files: string[]
 }

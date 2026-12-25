@@ -12,7 +12,7 @@ import { hostBackendStub } from '@helmx/kernel/testing'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
 import { putBoundedCacheEntry } from '@helmx/plugin-client/pure'
-import { createMermaidPlugin } from '../src/mermaid.ts'
+import { createMermaidPlugin } from '../src/mermaid.js'
 import { getMermaidConfig } from '../src/mermaid/client/mermaid-theme.js'
 import { MemoryDocStore, deferred, waitFor } from './helpers/plugin-test-env.js'
 

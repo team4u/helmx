@@ -8,9 +8,8 @@
  *   is byte-for-byte identical to a verified passing run.
  * - A package key covers its production dependency closure, test helpers and file list. Each
  *   independent test entry is hashed separately within that key, so changing one test need not
- *   run its siblings. Cross-repo invariant tests that scan all
- *   packages (`REPO_WIDE_GUARD_FILES`) are tracked in a dedicated repo-wide guard unit keyed over
- *   all package sources, helpers and the test file list. Leaf edits still run these guards.
+ *   run its siblings. Repo guards depend on all package sources, helpers and the test file list.
+ *   The architecture check also reads test bodies.
  * - Bypassed unconditionally on `--force` / `HELMX_CLEAN_DIST=1` / `HELMX_TEST_CAS=0` /
  *   `HELMX_SHARED_CAS=0` / `CI=true|1`. Never writes cache entries on non-zero Vitest exit.
  */
@@ -267,12 +266,13 @@ export function planTestCasRun(opts) {
     sourceHashByPkg.set(pkg.dir, h.digest('hex'));
   }
 
-  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[], entries?: Record<string, string> }>} */
+  /** @type {Array<{ id: string, kind: 'package' | 'repo-guards', fingerprint: string, files: string[], entries: Record<string, string> }>} */
   const units = [];
   /** @type {string[]} */
   const allTestFiles = [];
   /** @type {string[]} */
   const presentGuardFiles = [];
+  const testBodies = createHash('sha256');
 
   for (const pkg of pkgs) {
     const pkgAllTests = testFilesOfPackage(repoRoot, pkg.dir);
@@ -303,7 +303,9 @@ export function planTestCasRun(opts) {
     const entries = Object.fromEntries(pkgTests.map((file) => {
       const digest = createHash('sha256');
       hashFileInto(digest, file, path.join(repoRoot, file));
-      return [file, digest.digest('hex')];
+      const key = digest.digest('hex');
+      testBodies.update(key);
+      return [file, key];
     }));
     units.push({
       entries,
@@ -320,6 +322,7 @@ export function planTestCasRun(opts) {
   if (presentGuardFiles.length > 0) {
     const h = createHash('sha256');
     h.update(`repo-guards-unit\0global:${globalHash}\0`);
+    for (const rel of ['Dockerfile', '.github/workflows/isolation.yml']) hashFileInto(h, rel, path.join(repoRoot, rel));
     const tests = new Set(allTestFiles);
     for (const pkg of pkgs) {
       h.update(`src:${pkg.dir}=${sourceHashByPkg.get(pkg.dir) ?? 'missing'}\0`);
@@ -327,10 +330,19 @@ export function planTestCasRun(opts) {
       hashTestDirExcluding(h, rel, path.join(repoRoot, rel), rel, tests);
     }
     h.update(`all-tests:${allTestFiles.length}\0${allTestFiles.join('\0')}\0`);
-    for (const rel of presentGuardFiles) {
-      hashFileInto(h, rel, path.join(repoRoot, rel));
-    }
+    const testDigest = testBodies.digest('hex');
+    const entries = Object.fromEntries(presentGuardFiles.map((file) => {
+      const digest = createHash('sha256');
+      hashFileInto(digest, file, path.join(repoRoot, file));
+      // The boundary guard reads sibling test sources as well as production code.
+      if (file === 'packages/kernel/test/package-boundaries.test.ts') {
+        digest.update(testDigest);
+        for (const guard of presentGuardFiles) hashFileInto(digest, guard, path.join(repoRoot, guard));
+      }
+      return [file, digest.digest('hex')];
+    }));
     units.push({
+      entries,
       id: REPO_GUARDS_UNIT_ID,
       kind: 'repo-guards',
       fingerprint: h.digest('hex'),
@@ -363,9 +375,7 @@ export function planTestCasRun(opts) {
         rec.fingerprint === unit.fingerprint &&
         rec.fileCount === unit.files.length
       ) {
-        pending = unit.entries
-          ? unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file])
-          : [];
+        pending = unit.files.filter((file) => rec.entries?.[file] !== unit.entries[file]);
       }
     }
     if (pending.length === 0) cachedUnits.push(unit);

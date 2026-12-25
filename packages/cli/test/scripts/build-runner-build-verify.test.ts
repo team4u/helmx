@@ -420,10 +420,33 @@ test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive inval
   assert.deepEqual(ids(plan({ env: { PAYLOAD_NPM_SMOKE: '1' } }).missedUnits), ['payload'])
   assert.deepEqual(plan().filesToRun, [])
 
+  for (const rel of ['Dockerfile', '.github/workflows/isolation.yml']) {
+    writeTree(dirA, { [rel]: 'updated' })
+    assert.deepEqual(ids(plan().missedUnits), [REPO_GUARDS_UNIT_ID])
+    assert.equal(recordTestCasPass(plan()), 1)
+  }
+
   const forced = plan({ force: true })
   assert.deepEqual([forced.enabled, forced.allowWrite, forced.missedUnits.length], [false, true, 5])
   for (const env of [{ HELMX_TEST_CAS: '0' }, { CI: 'true' }] as NodeJS.ProcessEnv[]) {
     const disabled = plan({ env })
     assert.deepEqual([disabled.enabled, disabled.allowWrite, recordTestCasPass(disabled)], [false, false, 0])
   }
+})
+
+test('an edited test invalidates itself and the architecture guard that reads its source', (t) => {
+  const repoRoot = useTempDir(t, 'helmx-guard-source-')
+  const casRoot = useTempDir(t, 'helmx-guard-cache-')
+  const edited = 'packages/cli/test/cli.test.ts'
+  const boundary = 'packages/kernel/test/package-boundaries.test.ts'
+  writeTree(repoRoot, {
+    'packages/kernel/package.json': JSON.stringify({ name: '@helmx/kernel' }),
+    'packages/cli/package.json': JSON.stringify({ name: '@helmx/cli' }),
+    [boundary]: 'export {}', 'packages/kernel/test/services.test.ts': 'export {}',
+    [edited]: 'export {}', 'packages/cli/test/other.test.ts': 'export {}',
+  })
+  const plan = () => planTestCasRun({ repoRoot, casRoot, env: {} })
+  assert.equal(recordTestCasPass(plan()), 2)
+  writeFileSync(path.join(repoRoot, edited), 'export const edited = true')
+  assert.deepEqual(plan().filesToRun, [edited, boundary])
 })

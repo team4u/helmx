@@ -57,16 +57,6 @@ const DOM_GLOBS = [
   ...DOM_PLUGINS_TS_FILES,
 ]
 
-const NODE_EXCLUDE_DOM_GLOBS = [
-  'packages/ui/test/!(radix-dialog-ssr|radix-overlays).test.{ts,tsx}',
-  'packages/ui/test/*/**/*.test.{ts,tsx}',
-  'packages/web/test/!(profile-binding|plugin-client-css-ssr).test.{ts,tsx}',
-  'packages/web/test/*/**/*.test.{ts,tsx}',
-  'packages/plugin-client/test/**/*.test.{ts,tsx}',
-  'packages/plugins/test/**/*.test.tsx',
-  ...DOM_PLUGINS_TS_FILES,
-]
-
 class SlowFirstSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     const sorted = await super.sort(files)
@@ -156,8 +146,8 @@ export default defineConfig({
           ...sharedProjectTestConfig,
           name: 'node',
           environment: 'node',
-          include: ['packages/*/test/**/*.test.ts', '.helmx/test-scratch/**/*.test.ts'],
-          exclude: ['**/node_modules/**', '**/dist/**', ...ISOLATED_FILES, ...NODE_EXCLUDE_DOM_GLOBS],
+          include: ['packages/!(ui|web|plugin-client)/test/**/*.test.{ts,tsx}', ...NODE_ONLY_FRONTEND_FILES, '.helmx/test-scratch/**/*.test.{ts,tsx}'],
+          exclude: ['**/node_modules/**', '**/dist/**', ...ISOLATED_FILES, 'packages/plugins/test/**/*.test.tsx', ...DOM_PLUGINS_TS_FILES],
           isolate: forceIsolate,
         },
       },
