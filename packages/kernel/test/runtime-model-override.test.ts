@@ -2,13 +2,14 @@
 import assert from 'node:assert/strict'
 import { describe, it, type TestContext } from 'vitest'
 import { createModels } from '@earendil-works/pi-ai/models'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationSummary, type ModelTierSpec, type ModelTiersCapability } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
 import { FULL_THINKING_MAP, createReasoningFauxProvider, installCleanModelEnv, recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
 import { apiCall } from './helpers/http-api.js'
-import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 installCleanModelEnv()
 
@@ -115,18 +116,15 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     const toolStarted = deferred<void>()
     const releaseTool = deferred<void>()
     t.onTestFinished(() => releaseTool.resolve())
-    await kernel.plugins.register({
-      id: 'test:observer-and-tool',
-      definePlugin(ctx) {
-        ctx.hook.onBeforeTurn((p) => { observedTurns.push({ model: p.conversation.model, thinking: p.conversation.thinkingLevel, runtimeOverride: p.conversation.runtimeModelOverride }); return { action: 'continue' } })
-        ctx.tool({
-          name: 'slow_probe', description: 'Waits for test gate', inputSchema: { type: 'object', additionalProperties: false },
-          async execute() { toolStarted.resolve(); await releaseTool.promise; return { content: [{ type: 'text', text: 'probe-ok' }] } },
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:observer-and-tool', (ctx) => {
+      ctx.hook.onBeforeTurn((p) => { observedTurns.push({ model: p.conversation.model, thinking: p.conversation.thinkingLevel, runtimeOverride: p.conversation.runtimeModelOverride }); return { action: 'continue' } })
+      ctx.tool({
+        name: 'slow_probe', description: 'Waits for test gate', inputSchema: { type: 'object', additionalProperties: false },
+        async execute() { toolStarted.resolve(); await releaseTool.promise; return { content: [{ type: 'text', text: 'probe-ok' }] } },
+      })
+    }))
 
-    core.setResponses([fauxAssistantMessage([fauxToolCall('slow_probe', {})], { stopReason: 'toolUse' }), fauxAssistantMessage('turn-1-answer'), fauxAssistantMessage('turn-2-baseline-answer')])
+    core.setResponses([fauxToolMsg('slow_probe', {}), fauxAssistantMessage('turn-1-answer'), fauxAssistantMessage('turn-2-baseline-answer')])
     assert.equal((await apiCall(kernel, 'POST', `/api/conversations/${conv.id}/input`, { text: 'run with deep tier once', model: 'tier/deep' })).status, 202)
     await toolStarted.promise
     assertConvFields(convs.getConversation(conv.id), { model: 'faux/alt', thinkingLevel: 'max', runtimeModelOverride: true })
@@ -154,17 +152,14 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     let blockNextInput = false
     const observedThinking: string[] = []
     const slowToolEntered = deferred<void>()
-    await kernel.plugins.register({
-      id: 'test:guard-hooks',
-      definePlugin(ctx) {
-        ctx.hook.onInput(() => { inputHookCount += 1; return blockNextInput ? { action: 'block', reason: 'blocked by policy' } : { action: 'continue' } })
-        ctx.hook.onBeforeTurn((p) => { observedThinking.push(`${p.conversation.model}@${p.conversation.thinkingLevel}`); return { action: 'continue' } })
-        ctx.tool({
-          name: 'hang_until_abort', description: 'Waits for abort', inputSchema: { type: 'object', additionalProperties: false },
-          async execute(_a, tc) { slowToolEntered.resolve(); await new Promise<void>((r) => tc.signal?.addEventListener('abort', () => r(), { once: true })); return { content: [{ type: 'text', text: 'aborted' }] } },
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:guard-hooks', (ctx) => {
+      ctx.hook.onInput(() => { inputHookCount += 1; return blockNextInput ? { action: 'block', reason: 'blocked by policy' } : { action: 'continue' } })
+      ctx.hook.onBeforeTurn((p) => { observedThinking.push(`${p.conversation.model}@${p.conversation.thinkingLevel}`); return { action: 'continue' } })
+      ctx.tool({
+        name: 'hang_until_abort', description: 'Waits for abort', inputSchema: { type: 'object', additionalProperties: false },
+        async execute(_a, tc) { slowToolEntered.resolve(); await new Promise<void>((r) => tc.signal?.addEventListener('abort', () => r(), { once: true })); return { content: [{ type: 'text', text: 'aborted' }] } },
+      })
+    }))
 
     await assertRejectsCode(() => convs.submitInput(conv.id, 'bad model', { model: 'faux/disabled-one' }), 'model_disabled', 409)
     assert.deepEqual([inputHookCount, convs.getConversation(conv.id).runtimeModelOverride], [0, undefined])
@@ -176,8 +171,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assertConvFields(convs.getConversation(conv.id), { runtimeModelOverride: undefined, model: 'faux/base' })
 
     core.setResponses([fauxAssistantMessage('thoughtful reply')])
-    await convs.submitInput(conv.id, 'think high once', { thinkingLevel: 'high' })
-    await convs.waitForIdle(conv.id)
+    await submitAndWait(convs, conv.id, 'think high once', { thinkingLevel: 'high' })
     assert.deepEqual(observedThinking, ['faux/base@high'])
     assertConvFields(convs.getConversation(conv.id), { model: 'faux/base', thinkingLevel: 'low', runtimeModelOverride: undefined })
 
@@ -202,7 +196,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     await waitFor(() => convs.getConversation(conv.id).status === 'error' && convs.getConversation(conv.id).runtimeModelOverride === undefined)
     assertConvFields(convs.getConversation(conv.id), { model: 'faux/base', thinkingLevel: 'low' })
 
-    core.setResponses([fauxAssistantMessage([fauxToolCall('hang_until_abort', {})], { stopReason: 'toolUse' })])
+    core.setResponses([fauxToolMsg('hang_until_abort', {})])
     await convs.submitInput(conv.id, 'abortable turn', { model: 'faux/alt', thinkingLevel: 'high' })
     await slowToolEntered.promise
     assert.equal(convs.getConversation(conv.id).runtimeModelOverride, true)
@@ -255,8 +249,7 @@ describe('transient setConversationRuntimeModel & one-turn submitInput overrides
     assert.equal((await convs.withdrawQueuedInput(id, { submissionId: follow.submissionId })).input?.text, 'pending follow-up')
     const upserts = recordUpserts(kernel, id)
     t.onTestFinished(upserts.stop)
-    await convs.submitInput(id, 'new draft', preset)
-    await convs.waitForIdle(id)
+    await submitAndWait(convs, id, 'new draft', preset)
     const firstWorking = upserts.frames.find((frame) => frame.status === 'working')
     assert.deepEqual([firstWorking?.model, firstWorking?.thinkingLevel], ['faux/alt', 'max'])
     await assertSdkState(kernel, id, 'faux/base', 'low')
@@ -297,8 +290,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     ]) assertConvFields(c, { modelOverride: 'faux/alt', effectiveModelRef: undefined })
 
     core.setResponses([fauxAssistantMessage('seed reply'), fauxAssistantMessage('child reply')])
-    await convs.submitInput(humanTop.id, 'seed turn')
-    await convs.waitForIdle(humanTop.id)
+    await submitAndWait(convs, humanTop.id, 'seed turn')
     assertConvFields(await convs.forkConversation(humanTop.id), frozenAlt)
     await kernel.agentSpawn.spawnAgent({ parentConversationId: humanTop.id, prompt: 'subtask', fork: true })
     assertConvFields(convs.listConversations().find((c) => c.parentConversationId === humanTop.id && c.ownedBy === 'helmx')!, frozenAlt)
@@ -380,22 +372,18 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     assert.equal(convs.getConversation(oldConv.id).updatedAt, 1_000)
 
     core.setResponses([fauxAssistantMessage('real turn reply')])
-    await convs.submitInput(oldConv.id, 'hello again')
-    await convs.waitForIdle(oldConv.id)
+    await submitAndWait(convs, oldConv.id, 'hello again')
     assert.ok(convs.getConversation(oldConv.id).updatedAt > 5_000)
   })
 
   it('cold restart defers alignment for unmounted plugin providers without superseding AskDoc', async (t) => {
     const dir = useTempDir(t, 'helmx-cold-provider-align-')
-    const regDynPlugin = (k: KernelRuntime) => k.plugins.register({
-      id: 'test:dyn-magpie',
-      definePlugin(ctx) {
-        ctx.provider(createReasoningFauxProvider({
-          provider: 'dyn-magpie',
-          models: [{ id: 'glm-5.4', name: 'GLM 5.4', reasoning: true, thinkingLevelMap: { ...FULL_THINKING_MAP, medium: null, xhigh: null, max: null } }],
-        }).provider)
-      },
-    })
+    const regDynPlugin = (k: KernelRuntime) => k.plugins.register(makeTestPlugin('test:dyn-magpie', (ctx) => {
+      ctx.provider(createReasoningFauxProvider({
+        provider: 'dyn-magpie',
+        models: [{ id: 'glm-5.4', name: 'GLM 5.4', reasoning: true, thinkingLevelMap: { ...FULL_THINKING_MAP, medium: null, xhigh: null, max: null } }],
+      }).provider)
+    }))
     const openOpts = { useFaux: false, autoResume: false, nodeJoinGraceMs: 0, externalSkillRoots: [] as string[] }
     let convId = 0, declaredSeq = 0, seqBeforeRestart = 0
     const k1 = await openRuntime(dir, openOpts)
@@ -429,13 +417,10 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     const { kernel, convs, core } = await openFixture(t)
     const observedModels: string[] = []
     let blockNextInput = false
-    await kernel.plugins.register({
-      id: 'test:session-scope-probe',
-      definePlugin(ctx) {
-        ctx.hook.onInput(() => (blockNextInput ? { action: 'block', reason: 'blocked by probe' } : { action: 'continue' }))
-        ctx.hook.onBeforeTurn((p) => { observedModels.push(`${p.conversation.model}@${p.conversation.thinkingLevel}`); return { action: 'continue' } })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:session-scope-probe', (ctx) => {
+      ctx.hook.onInput(() => (blockNextInput ? { action: 'block', reason: 'blocked by probe' } : { action: 'continue' }))
+      ctx.hook.onBeforeTurn((p) => { observedModels.push(`${p.conversation.model}@${p.conversation.thinkingLevel}`); return { action: 'continue' } })
+    }))
 
     const conv = await convs.createConversation({ title: 'session-scope' })
     assertConvFields(conv, { model: 'faux/base', thinkingLevel: 'low' })
@@ -447,12 +432,10 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     await convs.setConversationRuntimeModel(conv.id, { model: 'faux/base', thinkingLevel: 'medium' })
     assert.equal(convs.getConversation(conv.id).runtimeModelOverride, true)
     core.setResponses([fauxAssistantMessage('turn 1 ok'), fauxAssistantMessage('turn 2 ok')])
-    await convs.submitInput(conv.id, 'switch to alt persistently', { model: 'faux/alt', thinkingLevel: 'high', modelScope: 'session' })
-    await convs.waitForIdle(conv.id)
+    await submitAndWait(convs, conv.id, 'switch to alt persistently', { model: 'faux/alt', thinkingLevel: 'high', modelScope: 'session' })
     assertConvFields(convs.getConversation(conv.id), { model: 'faux/alt', thinkingLevel: 'high', modelOverride: 'faux/alt', thinkingLevelOverride: 'high', runtimeModelOverride: undefined })
 
-    await convs.submitInput(conv.id, 'follow-up turn')
-    await convs.waitForIdle(conv.id)
+    await submitAndWait(convs, conv.id, 'follow-up turn')
     assert.deepEqual(observedModels, ['faux/alt@high', 'faux/alt@high'])
 
     await assert.rejects(() => convs.submitInput(conv.id, 'bad rewind', { model: 'faux/base', thinkingLevel: 'low', modelScope: 'session', replaceFromEntryId: 999999 }), (e: unknown) => e instanceof HelmxError)

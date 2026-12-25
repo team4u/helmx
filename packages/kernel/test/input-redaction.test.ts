@@ -3,8 +3,9 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 import type { CleanupRegistrar } from './helpers.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 function sqliteTablesContaining(dbPath: string, needle: string): string[] {
   const db = new DatabaseSync(dbPath, { readOnly: true })
@@ -66,32 +67,24 @@ test('direct input with managed token & stash secret is redacted end-to-end acro
 
 test('input hook transform secrets are redacted across model, SQLite, and turn_settled while preserving transform semantics', async (t) => {
   const { runtime, dir, faux, managedToken } = await openEnv(t, 'helmx-input-redact-transform-')
-  await runtime.plugins.register({
-    id: 'test:inject-secret',
-    definePlugin: (ctx) => {
-      ctx.hook.onInput((payload) => ({
-        action: 'transform',
-        value: { ...payload, input: { ...payload.input, text: `${payload.input.text} additional secret ${managedToken}`, meta: { injected: managedToken } } },
-      }))
-    },
-  })
+  await runtime.plugins.register(makeTestPlugin('test:inject-secret', (ctx) => {
+    ctx.hook.onInput((payload) => ({
+      action: 'transform',
+      value: { ...payload, input: { ...payload.input, text: `${payload.input.text} additional secret ${managedToken}`, meta: { injected: managedToken } } },
+    }))
+  }))
 
   const requests: string[] = []
   faux.setResponses([(ctx) => { requests.push(JSON.stringify(ctx.messages)); return fauxAssistantMessage('received transform input') }])
-  await runtime.conversations.submitInput(1, 'original input')
-  await runtime.conversations.waitForIdle(1)
+  await submitAndWait(runtime.conversations, 1, 'original input')
 
   assert.equal(requests.length, 1)
   assert.ok(!requests[0]!.includes(managedToken) && requests[0]!.includes('additional secret') && requests[0]!.includes('[REDACTED]'))
   assert.deepEqual(sqliteTablesContaining(join(dir, 'state.sqlite'), managedToken), [])
 
   const settledTexts: string[] = []
-  await runtime.plugins.register({
-    id: 'test:settled-observer',
-    definePlugin: (ctx) => { ctx.hook.onTurnSettled((payload) => { settledTexts.push(...payload.inputs.map((i) => i.text)) }) },
-  })
+  await runtime.plugins.register(makeTestPlugin('test:settled-observer', (ctx) => { ctx.hook.onTurnSettled((payload) => { settledTexts.push(...payload.inputs.map((i) => i.text)) }) }))
   faux.setResponses([fauxAssistantMessage('second turn')])
-  await runtime.conversations.submitInput(1, `once again ${managedToken}`)
-  await runtime.conversations.waitForIdle(1)
+  await submitAndWait(runtime.conversations, 1, `once again ${managedToken}`)
   assert.ok(settledTexts.length >= 1 && settledTexts.every((text) => !text.includes(managedToken)))
 })

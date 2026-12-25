@@ -26,8 +26,9 @@ import {
 } from '../src/runtime/context-references.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import { assertRejectsCode, deferred, makeConversationSummary, useTempDir, waitFor } from './helpers.js'
-import { makeSkillFixtureDir, openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, makeSkillFixtureDir, openTestRuntime } from './helpers/runtime-fixture.js'
 import { collectSettled, extractContentText, findLive } from './helpers/conv-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 function lastUserPromptText(messages: ReadonlyArray<{ role?: string; content?: unknown }>): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -89,21 +90,18 @@ describe('KernelRuntime unified @ Context References', () => {
 
     const conv = await kernel.conversations.createConversation({ cwd: workDir })
     const ref: ContextReference = { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'src/demo.ts#L2-L4', label: 'Demo Slice', hint: 'src', icon: 'file-code' }
-    await kernel.conversations.submitInput(conv.id, '', { references: [ref, { ...ref, label: 'Duplicate Ignored' }] })
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '', { references: [ref, { ...ref, label: 'Duplicate Ignored' }] })
 
     assert.equal(prompts[0], '<referenced_context>\n<context_reference provider="core:workspace" id="src/demo.ts#L2-L4" label="Demo Slice" truncated="false">\nline 2\nline 3\nline 4\n</context_reference>\n</referenced_context>')
     assert.equal(kernel.conversations.getConversation(conv.id).title, 'Demo Slice')
     const data = (await kernel.conversations.getConversationDetail(conv.id, { limit: 50 })).entries.find((e) => e.kind === 'helmx.input')!.data as { text?: string; references?: ContextReference[] }
     assert.deepEqual([data.text, data.references, JSON.stringify(data).includes('line 2')], ['', [ref], false])
 
-    await kernel.conversations.submitInput(conv.id, 'Summarize lines 2 to 4', { references: [ref] })
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, 'Summarize lines 2 to 4', { references: [ref] })
     assert.ok(prompts[1]!.endsWith('</referenced_context>\n\nSummarize lines 2 to 4'))
 
     const skillConv = await kernel.conversations.createConversation({ title: 'skill+ref', cwd: workDir })
-    await kernel.conversations.submitInput(skillConv.id, '/skill:code-check Review x', { references: [{ provider: CORE_WORKSPACE_REF_PROVIDER, id: 'main.ts', label: 'main.ts' }] })
-    await kernel.conversations.waitForIdle(skillConv.id)
+    await submitAndWait(kernel.conversations, skillConv.id, '/skill:code-check Review x', { references: [{ provider: CORE_WORKSPACE_REF_PROVIDER, id: 'main.ts', label: 'main.ts' }] })
     const sp = prompts[2]!
     assert.ok(sp.indexOf('<skill id="code-check">') === 0 && sp.indexOf('<referenced_context>') > 0 && sp.indexOf('Review x') > sp.indexOf('<referenced_context>'))
   })
@@ -186,12 +184,12 @@ describe('KernelRuntime unified @ Context References', () => {
     const kernel = await openTestRuntime(t)
     const { id } = await kernel.conversations.createConversation({})
     const reference = { provider: 'ext:invalid-check', id: 'doc', label: 'Document' }
-    await kernel.plugins.register({ id: reference.provider, definePlugin(ctx) {
-      ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
-        async resolve() { return { content: 'ok' } },
-        async assertBeforeCommit() { throw new Error('too late') },
-      })
-    } })
+    await kernel.plugins.register(makeTestPlugin(reference.provider, (ctx) => {
+    ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+      async resolve() { return { content: 'ok' } },
+      async assertBeforeCommit() { throw new Error('too late') },
+    })
+  }))
     await assertRejectsCode(() => kernel.conversations.submitInput(id, 'read', { references: [reference] }), 'invalid_context_reference_result', 500)
   })
 

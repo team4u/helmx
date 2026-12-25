@@ -5,7 +5,7 @@ import type { Conversation, EntryRecord } from '@earendil-works/pi-durable'
 import type { ConversationGrepOptions } from '@helmx/protocol'
 import { grepConversationEntries } from '../src/runtime/conversation-grep.js'
 import { assertRejectsCode, deferred } from './helpers.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const input = (id: number, text: string) => ({ id, kind: 'helmx.input', data: { text } })
 
@@ -48,10 +48,8 @@ test('grep separates SDK tool events, redacts evidence and continues within one 
     fauxAssistantMessage('first done'),
     fauxAssistantMessage('second done'),
   ])
-  await runtime.conversations.submitInput(1, 'look for evidence')
-  await runtime.conversations.waitForIdle(1)
-  await runtime.conversations.submitInput(second.id, 'evidence elsewhere')
-  await runtime.conversations.waitForIdle(second.id)
+  await submitAndWait(runtime.conversations, 1, 'look for evidence')
+  await submitAndWait(runtime.conversations, second.id, 'evidence elsewhere')
 
   const query = { conversationIds: [1, second.id], toolPhase: 'call' as const }
   const page1 = await runtime.conversations.grepConversation({ ...query, limit: 1 })
@@ -79,8 +77,7 @@ test('grep separates SDK tool events, redacts evidence and continues within one 
   const originalInput = hits.find((hit) => hit.conversationId === 1 && hit.role === 'user')
   assert.ok(originalInput)
   runtime.__faux.setResponses([fauxAssistantMessage('replacement reply')])
-  await runtime.conversations.submitInput(1, 'replacement input', { origin: 'human', replaceFromEntryId: originalInput.entryId })
-  await runtime.conversations.waitForIdle(1)
+  await submitAndWait(runtime.conversations, 1, 'replacement input', { origin: 'human', replaceFromEntryId: originalInput.entryId })
   const visible = await runtime.conversations.grepConversation({ conversationIds: [1, second.id], pattern: 'evidence' })
   assert.deepEqual(visible.hits.map((hit) => hit.conversationId), [second.id])
 })

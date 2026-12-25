@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type ConversationSummary, type PluginDefinition, type PluginDocHandle } from '@helmx/protocol'
 import type { CleanupRegistrar } from './helpers.js'
-import { makeConversation, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, makeConversation, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 async function openContractHost(t: CleanupRegistrar) {
   const conversations = new Map<number, ConversationSummary>([
@@ -92,13 +92,10 @@ test('scope & timeline matchMeta registration boundaries validate strictly and r
   assert.equal(host.list().length, 0)
 
   await host.register(scopedPlugin('p:ok', { tool: { conversationIds: [1, 2], tags: ['worker'], ownedBy: 'human', topLevelOnly: true } }))
-  await host.register({
-    id: 'p:ui-ok',
-    definePlugin: (ctx) => {
-      ctx.ui.screen({ id: 's', label: 'x', scope: { profileIds: ['superagent'] } })
-      ctx.ui.timelineRenderer({ id: 'r', kinds: ['worker.report'], matchMeta: { renderer: 'card' } })
-    },
-  })
+  await host.register(makeTestPlugin('p:ui-ok', (ctx) => {
+    ctx.ui.screen({ id: 's', label: 'x', scope: { profileIds: ['superagent'] } })
+    ctx.ui.timelineRenderer({ id: 'r', kinds: ['worker.report'], matchMeta: { renderer: 'card' } })
+  }))
   assert.equal(host.list().length, 2)
   assert.deepEqual((host.listUi().find((u) => u.surface === 'screen')?.spec as { scope?: unknown }).scope, { profileIds: ['superagent'] })
   assert.deepEqual((host.listUi().find((u) => u.surface === 'timeline.renderer')?.spec as { matchMeta?: unknown }).matchMeta, { renderer: 'card' })
@@ -111,14 +108,11 @@ test('scope enforcement: ownedBy/topLevelOnly, modelProviders, profileIds/tags, 
 
   // ownedBy + topLevelOnly
   const hrScope = { topLevelOnly: true, ownedBy: 'human' as const }
-  await host.register({
-    id: 'p:human-root',
-    definePlugin: (ctx) => {
-      ctx.tool({ name: 'scoped_tool_human_root', description: 'x', inputSchema: { type: 'object' }, scope: hrScope, execute: () => ({ ok: true }) })
-      ctx.action({ id: 'scoped_action', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: hrScope, handler: () => ({ ok: true }) })
-      ctx.ui.workbenchPanel({ id: 'panel', label: 'Panel', scope: hrScope })
-    },
-  })
+  await host.register(makeTestPlugin('p:human-root', (ctx) => {
+    ctx.tool({ name: 'scoped_tool_human_root', description: 'x', inputSchema: { type: 'object' }, scope: hrScope, execute: () => ({ ok: true }) })
+    ctx.action({ id: 'scoped_action', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: hrScope, handler: () => ({ ok: true }) })
+    ctx.ui.workbenchPanel({ id: 'panel', label: 'Panel', scope: hrScope })
+  }))
   conversations.set(11, makeConversation(11, { profileId: 'worker', parentConversationId: 1, ownedBy: 'human' }))
   conversations.set(12, makeConversation(12, { profileId: 'assistant', ownedBy: 'helmx' }))
 
@@ -147,18 +141,12 @@ test('scope enforcement: ownedBy/topLevelOnly, modelProviders, profileIds/tags, 
   // profileIds / tags / exposeAsTool / empty array / undefined / no-conversationId / live delete 404
   const { host: h2, conversations: c2 } = await openContractHost(t)
   await h2.register(scopedPlugin('p:super', { tool: { profileIds: ['superagent', 'watchdog'] }, action: { profileIds: ['superagent', 'watchdog'] } }))
-  await h2.register({
-    id: 'p:worker',
-    definePlugin: (ctx) => {
-      ctx.action({ id: 'archive', description: 'a', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: { tags: ['worker'] }, exposeAsTool: true, handler: () => ({ archived: true }) })
-    },
-  })
-  await h2.register({
-    id: 'p:derived',
-    definePlugin: (ctx) => {
-      ctx.action({ id: 'patrol', description: 'p', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: { profileIds: ['watchdog'] }, exposeAsTool: true, handler: () => ({ patrolled: true }) })
-    },
-  })
+  await h2.register(makeTestPlugin('p:worker', (ctx) => {
+    ctx.action({ id: 'archive', description: 'a', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: { tags: ['worker'] }, exposeAsTool: true, handler: () => ({ archived: true }) })
+  }))
+  await h2.register(makeTestPlugin('p:derived', (ctx) => {
+    ctx.action({ id: 'patrol', description: 'p', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, scope: { profileIds: ['watchdog'] }, exposeAsTool: true, handler: () => ({ patrolled: true }) })
+  }))
   await h2.register(scopedPlugin('p:none', { tool: { conversationIds: [] } }))
   await h2.register(scopedPlugin('p:partial', { tool: { profileIds: ['superagent'], tags: [] } }))
   await h2.register(scopedPlugin('p:open', { tool: { profileIds: undefined } }))
@@ -197,10 +185,7 @@ test('public docs: events, getPublicDoc 404 unification, JSON validation, duplic
     eventPayloads.filter((e) => e.type === 'plugin.doc.updated').map((e) => (e.payload as { doc: { pluginId: string; name: string; value: { n: number } } }).doc)
 
   // Duplicate doc rolls back completely
-  await rejectsCode(() => host.register({
-    id: 'p:dup',
-    definePlugin: (ctx) => { ctx.doc('w', { n: 0 }, { public: true }); ctx.doc('w', { n: 0 }, { public: true }) },
-  }), 'duplicate_doc')
+  await rejectsCode(() => host.register(makeTestPlugin('p:dup', (ctx) => { ctx.doc('w', { n: 0 }, { public: true }); ctx.doc('w', { n: 0 }, { public: true }) })), 'duplicate_doc')
   assert.equal(host.list().length, 0)
 
   // Invalid opts rejected
@@ -210,14 +195,11 @@ test('public docs: events, getPublicDoc 404 unification, JSON validation, duplic
 
   let pubH!: PluginDocHandle<{ n: number }>
   let privH!: PluginDocHandle<{ n: number }>
-  await host.register({
-    id: 'p:docs',
-    definePlugin: (ctx) => {
-      ctx.doc('fresh', { n: 7 }, { public: true })
-      pubH = ctx.doc('pub', { n: 0 }, { public: true })
-      privH = ctx.doc('secret', { n: 0 })
-    },
-  })
+  await host.register(makeTestPlugin('p:docs', (ctx) => {
+    ctx.doc('fresh', { n: 7 }, { public: true })
+    pubH = ctx.doc('pub', { n: 0 }, { public: true })
+    privH = ctx.doc('secret', { n: 0 })
+  }))
 
   assert.deepEqual(host.getPublicDoc('p:docs', 'fresh'), { pluginId: 'p:docs', name: 'fresh', value: { n: 7 } })
   assert.deepEqual(host.getPublicDoc('p:docs', 'pub'), { pluginId: 'p:docs', name: 'pub', value: { n: 0 } })
@@ -253,25 +235,19 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
   assert.ok(!managed.has('3:p:mgr2'))
 
   // definePlugin throw & service.start failure roll back lifecycle assets
-  await rejectsCode(() => host.register({
-    id: 'p:leak',
-    definePlugin: (ctx) => {
-      void ctx.host.manageConversation(2)
-      void ctx.host.onEvent('workflow.settled', () => {})
-      throw new Error('definePlugin crash')
-    },
-  }), 'plugin_registration_failed')
+  await rejectsCode(() => host.register(makeTestPlugin('p:leak', (ctx) => {
+    void ctx.host.manageConversation(2)
+    void ctx.host.onEvent('workflow.settled', () => {})
+    throw new Error('definePlugin crash')
+  })), 'plugin_registration_failed')
   assert.equal(managed.size, 0)
   assert.equal(workflowListeners.size, 0)
 
   let failStart = false
-  await host.register({
-    id: 'p:leak2',
-    definePlugin: (ctx) => {
-      void ctx.host.manageConversation(5)
-      ctx.service({ id: 'svc', start: () => { if (failStart) throw new Error('start failed') }, stop: () => {} })
-    },
-  })
+  await host.register(makeTestPlugin('p:leak2', (ctx) => {
+    void ctx.host.manageConversation(5)
+    ctx.service({ id: 'svc', start: () => { if (failStart) throw new Error('start failed') }, stop: () => {} })
+  }))
   await host.disable('p:leak2')
   failStart = true
   await rejectsCode(() => host.enable('p:leak2'), 'plugin_service_start_failed')
@@ -279,15 +255,12 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
 
   // onEvent(workflow.settled): dispatch, live-task disable block, auto-unsubscribe
   const settledRuns: string[] = []
-  await host.register({
-    id: 'p:wf',
-    definePlugin: (ctx) => {
-      void ctx.host.onEvent('workflow.settled', async (raw) => {
-        await new Promise((r) => setTimeout(r, 10))
-        settledRuns.push((raw as { id: string }).id)
-      })
-    },
-  })
+  await host.register(makeTestPlugin('p:wf', (ctx) => {
+    void ctx.host.onEvent('workflow.settled', async (raw) => {
+      await new Promise((r) => setTimeout(r, 10))
+      settledRuns.push((raw as { id: string }).id)
+    })
+  }))
   for (const l of workflowListeners) await l({ id: 'wf_a' })
   assert.deepEqual(settledRuns, ['wf_a'])
   const firing = Promise.all([...workflowListeners].map((l) => l({ id: 'wf_b' })))
@@ -309,14 +282,11 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
   throwsCode(() => stolenHost.onEvent('workflow.settled', () => {}), 'plugin_context_expired')
 
   // Forwarding updateConversation / markConversationOwnership / createAsk for builtin:* and external
-  await host.register({
-    id: 'builtin:fwd',
-    definePlugin: (ctx) => {
-      void ctx.host.updateConversation(1, { title: 'renamed' })
-      ctx.host.markConversationOwnership(5, 'helmx')
-      void ctx.host.createAsk({ conversationId: 1, title: 'confirm', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
-    },
-  })
+  await host.register(makeTestPlugin('builtin:fwd', (ctx) => {
+    void ctx.host.updateConversation(1, { title: 'renamed' })
+    ctx.host.markConversationOwnership(5, 'helmx')
+    void ctx.host.createAsk({ conversationId: 1, title: 'confirm', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
+  }))
   let extHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']
   await host.register({ id: 'ext:fwd', definePlugin: (ctx) => { extHost = ctx.host } })
   extHost.markConversationOwnership(5, 'human')
@@ -328,10 +298,10 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
 test('an event queued behind another listener cannot enter a disposed plugin host', async t => {
   const { host, workflowListeners } = await openContractHost(t)
   const received: unknown[] = []
-  await host.register({ id: 'p:subscriber', definePlugin(ctx) {
-    const doc = ctx.doc('index', {}, { durable: false })
-    ctx.host.onEvent('conversation.deleted', () => { received.push(doc.get()) })
-  } })
+  await host.register(makeTestPlugin('p:subscriber', (ctx) => {
+  const doc = ctx.doc('index', {}, { durable: false })
+  ctx.host.onEvent('conversation.deleted', () => { received.push(doc.get()) })
+}))
   const snapshot = [...workflowListeners]
   assert.equal(snapshot.length, 1)
   const closing = host.dispose()
@@ -359,16 +329,13 @@ test('relative routes and action CLI extensions (defaultCwd, jsonFileFields, res
     type: 'object',
     properties: { cwd: { type: 'string' }, nodeId: { type: 'string' }, conversationId: { type: 'integer' }, args: {}, wait: { type: 'boolean' } },
   } as const
-  await host.register({
-    id: 'builtin:cliok',
-    definePlugin: (ctx) => {
-      ctx.action({
-        id: 'run', description: 'ok', inputSchema: baseSchema, outputSchema: { type: 'object' },
-        cli: { command: ['cliok', 'run'], defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId'] }, jsonFileFields: ['args'], resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' } },
-        handler: async () => ({ ok: true }),
-      })
-    },
-  })
+  await host.register(makeTestPlugin('builtin:cliok', (ctx) => {
+    ctx.action({
+      id: 'run', description: 'ok', inputSchema: baseSchema, outputSchema: { type: 'object' },
+      cli: { command: ['cliok', 'run'], defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['conversationId'] }, jsonFileFields: ['args'], resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' } },
+      handler: async () => ({ ok: true }),
+    })
+  }))
   const m = host.listActions().find((x) => x.pluginId === 'builtin:cliok' && x.id === 'run')
   assert.deepEqual([m?.cli?.defaultCwd?.field, m?.cli?.jsonFileFields, m?.cli?.resultExtract], ['cwd', ['args'], { path: ['run', 'result'], requiresFlag: 'wait' }])
 
@@ -387,24 +354,18 @@ test('relative routes and action CLI extensions (defaultCwd, jsonFileFields, res
   ]
   for (const [id, inputSchema, cli, visibility] of invalidCases) {
     await rejectsCode(
-      () => host.register({
-        id,
-        definePlugin: (ctx) => {
-          ctx.action({ id: 'a', description: 'bad', ...(visibility ? { visibility } : {}), inputSchema, outputSchema: { type: 'object' }, cli: cli as never, handler: async () => ({}) })
-        },
-      }),
+      () => host.register(makeTestPlugin(id, (ctx) => {
+        ctx.action({ id: 'a', description: 'bad', ...(visibility ? { visibility } : {}), inputSchema, outputSchema: { type: 'object' }, cli: cli as never, handler: async () => ({}) })
+      })),
       'invalid_action_spec',
     )
   }
 
   // Kernel boundary accepts positional `current` (reserved CLI flag guard belongs to CLI)
-  await host.register({
-    id: 'p:pos-reserved-ok',
-    definePlugin: (ctx) => {
-      ctx.action({
-        id: 'a', description: 'ok', inputSchema: { type: 'object', properties: { current: { type: 'string' } } },
-        outputSchema: { type: 'object' }, cli: { command: ['posres', 'a'], positional: [{ field: 'current' }] }, handler: async () => ({}),
-      })
-    },
-  })
+  await host.register(makeTestPlugin('p:pos-reserved-ok', (ctx) => {
+    ctx.action({
+      id: 'a', description: 'ok', inputSchema: { type: 'object', properties: { current: { type: 'string' } } },
+      outputSchema: { type: 'object' }, cli: { command: ['posres', 'a'], positional: [{ field: 'current' }] }, handler: async () => ({}),
+    })
+  }))
 })

@@ -3,11 +3,17 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { openHelmxDatabase, type HelmxDatabase } from '../../src/runtime/sqlite.js'
 import { HelmxStore } from '../../src/runtime/store.js'
 import { cleanupDir, makeTempDir, type CleanupRegistrar } from '../helpers.js'
+
+export function withRawDb<T>(dbPath: string, fn: (db: DatabaseSync) => T, readOnly = false): T {
+  const db = new DatabaseSync(dbPath, { readOnly })
+  try { return fn(db) } finally { db.close() }
+}
 
 export interface TestStoreHandle {
   dir: string
@@ -31,9 +37,11 @@ export async function openStoreAt(dir: string): Promise<{ store: HelmxStore; dat
   return { store, database }
 }
 
-async function createTempStoreSession(
+/** Opens a temporary SQLite `HelmxStore` auto-cleaned via `t.onTestFinished`. */
+export async function openTestStore(
+  t: CleanupRegistrar,
   options: { parentDir?: string; prefix?: string } = {},
-): Promise<{ handle: TestStoreHandle; dispose: () => Promise<void> }> {
+): Promise<TestStoreHandle> {
   const dir = await mkdtemp(join(options.parentDir ?? tmpdir(), options.prefix ?? 'helmx-store-'))
   const openDbs: HelmxDatabase[] = []
   const reopen = async () => {
@@ -41,37 +49,11 @@ async function createTempStoreSession(
     openDbs.push(opened.database)
     return opened
   }
-  const initial = await reopen()
-  return {
-    handle: { dir, store: initial.store, database: initial.database, reopen },
-    dispose: async () => {
-      for (const db of openDbs.reverse()) await db.close().catch(() => {})
-      await cleanupDir(dir)
-    },
-  }
-}
-
-/** Opens a temporary SQLite `HelmxStore` auto-cleaned via `t.onTestFinished`. */
-export async function openTestStore(
-  t: CleanupRegistrar,
-  options?: { parentDir?: string; prefix?: string },
-): Promise<TestStoreHandle> {
-  const { handle, dispose } = await createTempStoreSession(options)
-  t.onTestFinished(dispose)
-  return handle
-}
-
-/** Runs `fn` against a fresh temporary SQLite `HelmxStore`, closing handles and removing temp dir in `finally`. */
-export async function withTempStore<T>(
-  fn: (ctx: TestStoreHandle) => Promise<T>,
-  options?: { parentDir?: string; prefix?: string },
-): Promise<T> {
-  const { handle, dispose } = await createTempStoreSession(options)
-  try {
-    return await fn(handle)
-  } finally {
-    await dispose()
-  }
+  t.onTestFinished(async () => {
+    for (const db of openDbs.reverse()) await db.close().catch(() => {})
+    await cleanupDir(dir)
+  })
+  return { dir, ...await reopen(), reopen }
 }
 
 /** Writes a profile (`profile.json`) under `dataDir`. */

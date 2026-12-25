@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -11,14 +10,9 @@ import { purgeUnreferencedTombstones } from '../src/runtime/store/pi-gc.js'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../src/runtime/conversation-reachability.js'
 import { createDiagnosticEmitter } from '../src/runtime/diagnostics.js'
 import { useTempDir } from './helpers.js'
-import { openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { withRawDb, submitAndWait, openRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 const ZERO_COUNTS = { conversations: 0, entries: 0, tasks: 0, submissions: 0, documents: 0, documentRevisions: 0, recordIds: 0, artifacts: 0 }
-
-function withRawDb<T>(dbPath: string, fn: (db: DatabaseSync) => T, readOnly = false): T {
-  const db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath)
-  try { return fn(db) } finally { db.close() }
-}
 
 async function withRuntime<T>(dir: string, fn: (rt: TestRuntime) => Promise<T>): Promise<T> {
   const rt = await openRuntime(dir)
@@ -70,12 +64,10 @@ describe('boot-time pi_* tombstone GC & reachability', () => {
     const dbPath = join(dir, 'state.sqlite')
     const conv2Id = await withRuntime(dir, async (rt1) => {
       rt1.__faux.setResponses([fauxAssistantMessage('reply on root #1'), fauxAssistantMessage('reply on conv #2')])
-      await rt1.conversations.submitInput(1, 'hello root')
-      await rt1.conversations.waitForIdle(1)
+      await submitAndWait(rt1.conversations, 1, 'hello root')
       await rt1.artifacts.writeUploaded(1, { name: 'root.txt', bytes: Buffer.from('root body'), mimeType: 'text/plain' })
       const conv2 = await rt1.conversations.createConversation({ title: 'conv-two' })
-      await rt1.conversations.submitInput(conv2.id, 'hello conv2')
-      await rt1.conversations.waitForIdle(conv2.id)
+      await submitAndWait(rt1.conversations, conv2.id, 'hello conv2')
       await rt1.artifacts.writeUploaded(conv2.id, { name: 'two.txt', bytes: Buffer.from('conv2 body'), mimeType: 'text/plain' })
       await rt1.conversations.deleteConversation(1)
       await rt1.conversations.deleteConversation(conv2.id)

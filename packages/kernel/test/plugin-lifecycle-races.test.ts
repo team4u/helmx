@@ -6,25 +6,14 @@ import { join } from 'node:path'
 import { JsonConfigFile } from '@helmx/env-io'
 import { CredentialService } from '@helmx/platform'
 import { HelmxPluginConfigStore } from '../src/runtime/plugin-config-store.js'
-import { HelmxError, type PluginDefinition } from '@helmx/protocol'
-import type { PluginConfigStore } from '../src/plugins/index.js'
+import { HelmxError } from '@helmx/protocol'
 import { pluginDataDirName } from '../src/plugins/plugin-dir-name.js'
 import { deferred, useTempDir } from './helpers.js'
-import { makeInput, makeTestPlugin, openTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
+import { MemoryToggleStore, servicePlugin, makeInput, makeTestPlugin, openTestPluginHost, rejectsCode } from './helpers/plugin-fixture.js'
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 const inputPayload = (id = 'e1') => makeInput({ input: { id, text: 'x', origin: 'human', whenBusy: 'steer', createdAt: 1 } })
 const spawnPayload = (prompt = 'run task') => ({ parentConversationId: 1, prompt })
-
-class GatedStore implements PluginConfigStore {
-  enabled = new Map<string, boolean>()
-  configs = new Map<string, Record<string, unknown>>()
-  onSetEnabled: (pluginId: string, enabled: boolean) => Promise<void> | void = () => {}
-  get(pluginId: string) { return { ...(this.configs.get(pluginId) ?? {}) } }
-  set(pluginId: string, value: Record<string, unknown>) { this.configs.set(pluginId, { ...value }) }
-  getEnabled(pluginId: string) { return this.enabled.get(pluginId) }
-  async setEnabled(pluginId: string, on: boolean) { await this.onSetEnabled(pluginId, on); this.enabled.set(pluginId, on) }
-}
 
 class InterposingConfigFile extends JsonConfigFile {
   interpose: (() => Promise<void>) | undefined
@@ -35,16 +24,11 @@ class InterposingConfigFile extends JsonConfigFile {
   }
 }
 
-function racePlugin(id: string, marks: string[]): PluginDefinition {
-  return makeTestPlugin(id, (ctx) => {
-    ctx.configSchema({ type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
-    ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
-    ctx.hook.onInput(() => { marks.push('hook-ran'); return { action: 'continue' } })
-    ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
-    void ctx.host.manageConversation(7)
-    ctx.service({ id: 'daemon', start: () => { marks.push('svc-start') }, stop: () => { marks.push('svc-stop') } })
-  })
-}
+const racePlugin = (id: string, marks: string[]) => servicePlugin(id, {
+  onInput: () => marks.push('hook-ran'),
+  onStart: () => marks.push('svc-start'),
+  onStop: () => marks.push('svc-stop'),
+})
 
 async function openInterposingStore(dataDir: string, credSub = 'cred') {
   const credDir = join(dataDir, credSub)
@@ -58,7 +42,7 @@ async function openInterposingStore(dataDir: string, credSub = 'cred') {
 }
 
 test('enable persistence window hides capabilities until commit, and rolls back cleanly on persistence failure', async (t) => {
-  const store = new GatedStore()
+  const store = new MemoryToggleStore()
   const { host, events } = await openTestPluginHost(t, { prefix: 'helmx-plugin-races-', config: store })
   const marks: string[] = []
   await host.register(racePlugin('builtin:herdr', marks), { enabled: false })

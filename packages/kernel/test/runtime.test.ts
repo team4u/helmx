@@ -5,23 +5,18 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { FileNotFoundError } from '@helmx/env-io'
 import { HelmxError, type HelmxEventFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { LateBound } from '../src/runtime/late-bound.js'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
-import { assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
-import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
-
-function withRawDb<T>(dbPath: string, fn: (db: DatabaseSync) => T, readOnly = false): T {
-  const db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath)
-  try { return fn(db) } finally { db.close() }
-}
+import { withRawDb, submitAndWait, openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 describe('KernelRuntime basic lifecycle', () => {
   it('auto-creates root #1 (deletable), ensures assistant profile, handles completion/auto-title/attachments/error', async (t) => {
@@ -45,8 +40,7 @@ describe('KernelRuntime basic lifecycle', () => {
     assert.equal(await kernel.conversations.getLastAssistantText(1), '你好, here is the answer.')
 
     const fresh = await kernel.conversations.createConversation({})
-    await kernel.conversations.submitInput(fresh.id, '```code```\nplease say hello\nline two')
-    await kernel.conversations.waitForIdle(fresh.id)
+    await submitAndWait(kernel.conversations, fresh.id, '```code```\nplease say hello\nline two')
     const freshConv = kernel.conversations.getConversation(fresh.id)
     assert.equal(freshConv.title, 'please say hello line two'.slice(0, 36))
     assert.equal(freshConv.completionSeq, 1)
@@ -56,8 +50,7 @@ describe('KernelRuntime basic lifecycle', () => {
     const art = await kernel.artifacts.writeUploaded(attConv.id, {
       name: 'screenshot-ux.png', mimeType: 'image/png', bytes: Uint8Array.from([137, 80, 78, 71]),
     })
-    await kernel.conversations.submitInput(attConv.id, '', { attachments: [art.id] })
-    await kernel.conversations.waitForIdle(attConv.id)
+    await submitAndWait(kernel.conversations, attConv.id, '', { attachments: [art.id] })
     assert.equal(kernel.conversations.getConversation(attConv.id)?.title, 'screenshot-ux.png')
 
     // Failure path maps to error status
@@ -74,7 +67,7 @@ describe('KernelRuntime basic lifecycle', () => {
     const kernel = await openTestRuntime(t)
     const settled = await collectSettled(kernel, 'test:abort')
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'sleep 5 && echo done' }),
       fauxAssistantMessage('unneeded second answer'),
     ])
     void kernel.conversations.submitInput(1, 'question to abort').catch(() => {})
@@ -106,8 +99,7 @@ describe('restart recovery & event stream', () => {
     const k1 = await openRuntime(dir)
     k1.__faux.setResponses([fauxAssistantMessage('pre-restart answer')])
     const fresh = await k1.conversations.createConversation({})
-    await k1.conversations.submitInput(fresh.id, 'pre-restart question')
-    await k1.conversations.waitForIdle(fresh.id)
+    await submitAndWait(k1.conversations, fresh.id, 'pre-restart question')
     const seqBefore = k1.conversations.getConversation(fresh.id).stateChangeSeq
     const eventSeqBefore = k1.events.seq
     await k1.close()
@@ -130,8 +122,7 @@ describe('restart recovery & event stream', () => {
     const { hits } = await k2.conversations.search('pre-restart question')
     assert.ok(hits.length >= 1 && Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
     k2.__faux.setResponses([fauxAssistantMessage('post-restart answer')])
-    await k2.conversations.submitInput(fresh.id, 'post-restart question')
-    await k2.conversations.waitForIdle(fresh.id)
+    await submitAndWait(k2.conversations, fresh.id, 'post-restart question')
     assert.equal(await k2.conversations.getLastAssistantText(fresh.id), 'post-restart answer')
   })
 
@@ -167,16 +158,13 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     const k2 = await openTestRuntime(t, { useFaux: false, autoResume: false })
     const order: string[] = []
     const startEntered = deferred(), startGate = deferred()
-    await k2.plugins.register({
-      id: 'test:slow-start',
-      definePlugin(ctx) {
-        ctx.service({
-          id: 'svc',
-          async start() { order.push('start-begin'); startEntered.resolve(); await startGate.promise; order.push('start-end') },
-          stop() { order.push('stop') },
-        })
-      },
-    })
+    await k2.plugins.register(makeTestPlugin('test:slow-start', (ctx) => {
+      ctx.service({
+        id: 'svc',
+        async start() { order.push('start-begin'); startEntered.resolve(); await startGate.promise; order.push('start-end') },
+        stop() { order.push('stop') },
+      })
+    }))
     const starting = k2.start()
     await startEntered.promise
     const closing = k2.close()
@@ -195,8 +183,7 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     try {
       convId = (await k1.conversations.createConversation({ title: '数据库排障指南' })).id
       k1.__faux.setResponses([fauxAssistantMessage('排查确认是数据库连接池超时导致登录失败，建议调大上限。')])
-      await k1.conversations.submitInput(convId, '帮我定位数据库连接池和登录报错原因')
-      await k1.conversations.waitForIdle(convId)
+      await submitAndWait(k1.conversations, convId, '帮我定位数据库连接池和登录报错原因')
     } finally {
       await k1.close()
     }
@@ -282,8 +269,7 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     try {
       const parent = await k1.conversations.createConversation({ title: 'Parent with turn', ownedBy: 'helmx' })
       k1.__faux.setResponses([fauxAssistantMessage('parent turn ok')])
-      await k1.conversations.submitInput(parent.id, 'seed parent')
-      await k1.conversations.waitForIdle(parent.id)
+      await submitAndWait(k1.conversations, parent.id, 'seed parent')
 
       orphanId = (await k1.conversations.createConversation({ title: 'Remote Helmx Orphan', nodeId: 'remote-orphan', cwd: '/remote/work', ownedBy: 'helmx' })).id
       forkOrphanId = (await k1.conversations.forkConversation(parent.id, { title: 'Forked Zero Own Entry Orphan', ownedBy: 'helmx' })).id
@@ -338,15 +324,12 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
     let first = 0, flaky = 0, last = 0, failOnce = true
     const observed: boolean[] = []
     const registerRec = (id: string, svcId: string, reconcileAfter: string[] | undefined, onRec: () => void) =>
-      runtime.plugins.register({
-        id,
-        definePlugin: (ctx) => {
-          ctx.service({
-            id: svcId, ...(reconcileAfter ? { reconcileAfter } : {}), start() {}, stop() {},
-            reconcile() { observed.push(runtime.started); onRec() },
-          })
-        },
-      })
+      runtime.plugins.register(makeTestPlugin(id, (ctx) => {
+        ctx.service({
+          id: svcId, ...(reconcileAfter ? { reconcileAfter } : {}), start() {}, stop() {},
+          reconcile() { observed.push(runtime.started); onRec() },
+        })
+      }))
     await registerRec('builtin:rec-first', 'first-svc', undefined, () => { first += 1 })
     await registerRec('builtin:rec-flaky', 'flaky-svc', ['builtin:rec-first'], () => {
       flaky += 1
@@ -368,16 +351,13 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
 
   it('SQLite turns pagination aligns multi-step tool runs and forked chains', async (t) => {
     const kernel = await openTestRuntime(t)
-    await kernel.plugins.register({
-      id: 'test:turns-tool',
-      definePlugin: (ctx) => {
-        ctx.tool({
-          name: 'step_tool', description: 'records a tool step',
-          inputSchema: { type: 'object', properties: { step: { type: 'string' } }, required: ['step'] },
-          execute: (input: { step: string }) => ({ output: `done:${input.step}` }),
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:turns-tool', (ctx) => {
+      ctx.tool({
+        name: 'step_tool', description: 'records a tool step',
+        inputSchema: { type: 'object', properties: { step: { type: 'string' } }, required: ['step'] },
+        execute: (input: { step: string }) => ({ output: `done:${input.step}` }),
+      })
+    }))
     kernel.refreshPluginTools()
     const hasData = (entries: Array<{ kind: string; data?: unknown }>, text: string, kind?: string) =>
       entries.some((e) => (kind === undefined || e.kind === kind) && (JSON.stringify(e.data) ?? '').includes(text))
@@ -386,16 +366,15 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
 
     const runTurn = async (convId: number, prompt: string, responses: ReturnType<typeof fauxAssistantMessage>[]) => {
       kernel.__faux.setResponses(responses)
-      await kernel.conversations.submitInput(convId, prompt)
-      await kernel.conversations.waitForIdle(convId)
+      await submitAndWait(kernel.conversations, convId, prompt)
     }
     await runTurn(1, 'turn 1 prompt', [
-      fauxAssistantMessage([fauxToolCall('step_tool', { step: '1a' }, { id: 'tc-1a' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('step_tool', { step: '1b' }, { id: 'tc-1b' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('step_tool', { step: '1a' }, { id: 'tc-1a' }),
+      fauxToolMsg('step_tool', { step: '1b' }, { id: 'tc-1b' }),
       fauxAssistantMessage('turn 1 answer'),
     ])
     await runTurn(1, 'turn 2 prompt', [
-      fauxAssistantMessage([fauxToolCall('step_tool', { step: '2a' }, { id: 'tc-2a' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('step_tool', { step: '2a' }, { id: 'tc-2a' }),
       fauxAssistantMessage('turn 2 answer'),
     ])
     await runTurn(1, 'turn 3 prompt', [fauxAssistantMessage('turn 3 answer')])
@@ -413,7 +392,7 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
 
     const forked = await kernel.conversations.forkConversation(1, { entryId: Number(p2.entries.at(-1)!.id), title: 'forked turns check' })
     await runTurn(forked.id, 'fork turn 4 prompt', [
-      fauxAssistantMessage([fauxToolCall('step_tool', { step: '4a' }, { id: 'tc-4a' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('step_tool', { step: '4a' }, { id: 'tc-4a' }),
       fauxAssistantMessage('fork turn 4 answer'),
     ])
     const fp1 = await kernel.conversations.getConversationDetail(forked.id, { turns: 1 })
@@ -432,12 +411,11 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
       name: 'notes.txt', mimeType: 'text/plain', bytes: Buffer.from('hub-artifact-ok', 'utf8'),
     })
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('read_artifact', { id: art.id }, { id: 'tc-art' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('read', { path: 'remote.txt' }, { id: 'tc-read' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('read_artifact', { id: art.id }, { id: 'tc-art' }),
+      fauxToolMsg('read', { path: 'remote.txt' }, { id: 'tc-read' }),
       fauxAssistantMessage('completed despite offline node'),
     ])
-    await kernel.conversations.submitInput(conv.id, 'check artifact then remote file')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, 'check artifact then remote file')
 
     const toolMsgs = (await kernel.conversations.getConversationDetail(conv.id)).entries
       .filter((e) => e.kind === 'pi.tool-result')
@@ -458,21 +436,18 @@ describe('KernelRuntime start/close concurrency, FTS rebuild, orphans & node iso
       convSId = convS.id
       artSId = (await k1.artifacts.writeUploaded(convS.id, { name: 's.txt', mimeType: 'text/plain', bytes: Buffer.from('from-source-S', 'utf8') })).id
       k1.__faux.setResponses([fauxAssistantMessage('reply from S'), fauxAssistantMessage('reply from F1'), fauxAssistantMessage('fork2 reply')])
-      await k1.conversations.submitInput(convS.id, 'seed S')
-      await k1.conversations.waitForIdle(convS.id)
+      await submitAndWait(k1.conversations, convS.id, 'seed S')
 
       const fork1 = await k1.conversations.forkConversation(convS.id, { title: 'fork F1' })
       fork1Id = fork1.id
       assert.equal(fork1.parentConversationId, undefined)
       artF1Id = (await k1.artifacts.writeUploaded(fork1.id, { name: 'f1.txt', mimeType: 'text/plain', bytes: Buffer.from('from-fork-F1', 'utf8') })).id
-      await k1.conversations.submitInput(fork1.id, 'seed F1')
-      await k1.conversations.waitForIdle(fork1.id)
+      await submitAndWait(k1.conversations, fork1.id, 'seed F1')
 
       const fork2 = await k1.conversations.forkConversation(fork1.id, { title: 'fork F2' })
       fork2Id = fork2.id
       assert.equal(fork2.parentConversationId, undefined)
-      await k1.conversations.submitInput(fork2.id, 'seed F2')
-      await k1.conversations.waitForIdle(fork2.id)
+      await submitAndWait(k1.conversations, fork2.id, 'seed F2')
 
       await k1.conversations.deleteConversation(convS.id)
       await k1.conversations.deleteConversation(fork1.id)

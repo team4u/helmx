@@ -9,7 +9,7 @@ import { HelmxError, type PluginDocHandle, type PluginSessionDocHandle } from '@
 import { PLUGIN_DOC_MAX_JSON_BYTES, type PluginHostBackend } from '../src/plugins/index.js'
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { MemoryDocStore } from './helpers.js'
-import { MemorySessionDocStore, createTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, MemorySessionDocStore, createTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const MAX = PLUGIN_DOC_MAX_JSON_BYTES
 
@@ -29,27 +29,14 @@ test('initial values exceeding 2 MiB reject with 413 plugin_doc_too_large and co
   assert.equal(MAX, 2 * 1024 * 1024)
   const { host, docs, sessionDocs } = setupHost()
 
-  const docErr = await rejectsCode(
-    () => host.register({ id: 'p:big', definePlugin: (ctx) => { ctx.doc('big', 'x'.repeat(MAX)) } }),
-    'plugin_doc_too_large',
-    413,
-  )
-  assert.deepEqual({ ...(docErr.details as Record<string, unknown>) }, {
-    pluginId: 'p:big', name: 'big', kind: 'doc', bytes: MAX + 2, maxBytes: MAX,
-  })
-  assert.equal(host.list().length, 0)
-  assert.equal(docs.store.size, 0)
-
-  const sdErr = await rejectsCode(
-    () => host.register({ id: 'p:sbig', definePlugin: (ctx) => { ctx.sessionDoc('big', 'q'.repeat(MAX)) } }),
-    'plugin_doc_too_large',
-    413,
-  )
-  const sdDetails = sdErr.details as Record<string, unknown>
-  assert.equal(sdDetails.kind, 'sessionDoc')
-  assert.equal(sdDetails.pluginId, 'p:sbig')
-  assert.equal(sdDetails.maxBytes, MAX)
-  assert.equal(sessionDocs.store.size, 0)
+  for (const [pluginId, kind, char] of [['p:big', 'doc', 'x'], ['p:sbig', 'sessionDoc', 'q']] as const) {
+    const plugin = makeTestPlugin(pluginId, (ctx) => { ctx[kind]('big', char.repeat(MAX)) })
+    const err = await rejectsCode(host.register(plugin), 'plugin_doc_too_large', 413)
+    assert.deepEqual({ ...(err.details as object) }, { pluginId, name: 'big', kind, bytes: MAX + 2, maxBytes: MAX })
+    assert.equal(host.list().length, 0)
+    assert.equal(docs.store.size, 0)
+    assert.equal(sessionDocs.store.size, 0)
+  }
 })
 
 test('set/update exceeding cap reject leaving prior value, store, and events untouched; exact boundary succeeds', async () => {
@@ -63,15 +50,12 @@ test('set/update exceeding cap reject leaving prior value, store, and events unt
       return { id } as never
     },
   })
-  await host.register({
-    id: 'p:doc',
-    definePlugin: (ctx) => {
-      docH = ctx.doc('state', { keep: 'old' }, { public: true })
-      docEdge = ctx.doc('edge', '')
-      sdH = ctx.sessionDoc('runs', { n: 0 }, { public: true })
-      sdEdge = ctx.sessionDoc('sedge', '')
-    },
-  })
+  await host.register(makeTestPlugin('p:doc', (ctx) => {
+    docH = ctx.doc('state', { keep: 'old' }, { public: true })
+    docEdge = ctx.doc('edge', '')
+    sdH = ctx.sessionDoc('runs', { n: 0 }, { public: true })
+    sdEdge = ctx.sessionDoc('sedge', '')
+  }))
 
   // Global doc: oversized set & update preserve state, store, and event count
   docH.set({ keep: 'v1' })

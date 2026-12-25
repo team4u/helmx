@@ -10,7 +10,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
 import { apiCall } from './helpers/http-api.js'
-import { openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 async function failTurn(k: TestRuntime, cid: number, text: string, detail: string): Promise<void> {
   k.__faux.setResponses([fauxAssistantMessage('x', { errorMessage: detail, stopReason: 'error' })])
@@ -46,8 +46,7 @@ test('lastError passes through to summary & upsert, updates on changed error, cl
 
   // Recovery clears lastError; no non-error upsert ever carries lastError.
   k.__faux.setResponses([fauxAssistantMessage('recovered answer')])
-  await k.conversations.submitInput(1, 'ask again')
-  await k.conversations.waitForIdle(1)
+  await submitAndWait(k.conversations, 1, 'ask again')
   await waitFor(() => k.conversations.getConversation(1).status === 'done')
   assert.equal(k.conversations.getConversation(1).lastError, undefined)
   assert.ok(upserts.filter((c) => c.lastError !== undefined).every((c) => c.status === 'error'))

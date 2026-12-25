@@ -10,7 +10,8 @@ import { AskService } from '../src/runtime/asks.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import { SecretStash } from '../src/services/index.js'
-import { assertRejectsCode, deferred, sleep, waitFor, type CleanupRegistrar } from './helpers.js'
+import { assertRejectsCode, deferred, waitFor, type CleanupRegistrar } from './helpers.js'
+import { rejectsCode } from './helpers/plugin-fixture.js'
 import { makeConvMeta } from './helpers/conv-fixture.js'
 import { createTempDir } from './helpers/runtime-fixture.js'
 
@@ -50,7 +51,17 @@ async function openService(
     validateConversation: options.validateConversation,
     redact: options.redact,
   })
-  return { service, store, database, events, pendingChanged }
+  // Wait for the post-flush event before injecting a settlement failure or changing the watermark.
+  async function pending(spec: Parameters<AskService['createAsk']>[0] = BASE_SPEC) {
+    const start = events.length
+    const result = service.createAsk(spec)
+    const published = () => events.slice(start).find((event) => event.type === 'ask.upsert')
+    await Promise.race([waitFor(() => !!published()), result])
+    const { id } = published()!.payload as { id: string }
+    assert.ok(service.listAsks('pending').some((ask) => ask.id === id))
+    return { id, result }
+  }
+  return { service, store, database, events, pendingChanged, pending }
 }
 
 const settlesWithin = <T>(p: Promise<T>, label: string, ms = 2_000): Promise<T> =>
@@ -86,7 +97,7 @@ describe('Ask lifecycle: synchronous & async settlement', () => {
   })
 
   it('all three terminal outcomes resolve accurately; validation and sync putAsk failures reject without leaking waiters', async (t) => {
-    const { service, store } = await openService(t, { validateConversation: (id) => id === 1 })
+    const { service, pending, store } = await openService(t, { validateConversation: (id) => id === 1 })
 
     const outcomes: Array<['answered' | 'cancelled' | 'superseded', Record<string, string>]> = [
       ['answered', { x: 'ok' }],
@@ -94,9 +105,7 @@ describe('Ask lifecycle: synchronous & async settlement', () => {
       ['superseded', {}],
     ]
     for (const [status, expected] of outcomes) {
-      const p = service.createAsk({ ...BASE_SPEC, title: status })
-      await sleep(15)
-      const id = service.listAsks('pending')[0]!.id
+      const { id, result: p } = await pending({ ...BASE_SPEC, title: status })
       if (status === 'answered') await service.answerAsk(id, { answers: { x: 'ok' } })
       else await service.cancelAsk(id, status)
       const res = await settlesWithin(p, status)
@@ -114,14 +123,12 @@ describe('Ask lifecycle: synchronous & async settlement', () => {
     )
 
     // Invalid answer leaves ask pending
-    const pa = service.createAsk(BASE_SPEC)
-    void pa.catch(() => {})
-    await sleep(15)
-    const pendingId = service.listAsks('pending')[0]!.id
+    const { id: pendingId, result: pa } = await pending()
     await assertRejectsCode(() => service.answerAsk(pendingId, { answers: { x: 'v', rogue: 'y' } as never }), 'validation_error')
     assert.equal(store.getAsk(pendingId)!.status, 'pending')
     await service.cancelAsk(pendingId)
-    await pa
+    const cancelled = await pa
+    assert.deepEqual([cancelled.status, cancelled.answers], ['cancelled', {}])
 
     // Synchronous putAsk failure reclaims waiter cleanly
     const raw = store as unknown as { putAsk: (row: unknown) => void }
@@ -130,8 +137,7 @@ describe('Ask lifecycle: synchronous & async settlement', () => {
     await assertRejectsCode(() => service.createAsk(BASE_SPEC), 'store_flush_failed')
     raw.putAsk = origPut
     assert.equal(service.listAsks('pending').length, 0)
-    const okP = service.createAsk(BASE_SPEC)
-    await sleep(15)
+    const { result: okP } = await pending()
     await service.answerAsk(service.listAsks('pending')[0]!.id, { answers: { x: 'v' } })
     assert.equal((await settlesWithin(okP, 'rebuild after reclaim')).status, 'answered')
   })
@@ -216,22 +222,18 @@ describe('Ask persistence & event publish failures: never return false success',
 
   it('settlement UPDATE failure rejects answerAsk & createAsk waiter without ask.resolved; cancelByConversation rejects batch', async (t) => {
     const reported: unknown[] = []
-    const { service, store, events } = await openService(t, { onError: (e) => reported.push(e) })
+    const { service, pending, store, events } = await openService(t, { onError: (e) => reported.push(e) })
     patchDbRun(store, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
 
-    const askP = service.createAsk(BASE_SPEC)
-    await sleep(15)
-    const ask = service.listAsks('pending')[0]!
-    await assertRejectsCode(() => service.answerAsk(ask.id, { answers: { x: 'real answer' } }), 'store_flush_failed')
+    const { id: askId, result: askP } = await pending()
+    await assertRejectsCode(() => service.answerAsk(askId, { answers: { x: 'real answer' } }), 'store_flush_failed')
     await assertRejectsCode(() => settlesWithin(askP, 'settlement failure'), 'store_flush_failed')
     assert.equal(events.find((e) => e.type === 'ask.resolved'), undefined)
     assert.ok(reported.length >= 1)
 
-    const { service: s2, store: st2 } = await openService(t)
-    const p1 = s2.createAsk(BASE_SPEC)
-    await sleep(15)
-    const p2 = s2.createAsk({ ...BASE_SPEC, title: 'second' })
-    await sleep(15)
+    const { service: s2, store: st2, pending: pending2 } = await openService(t)
+    const { result: p1 } = await pending2()
+    const { result: p2 } = await pending2({ ...BASE_SPEC, title: 'second' })
     patchDbRun(st2, (sql, params) => sql.includes('helmx_asks') && typeof params[8] === 'number')
     await assertRejectsCode(() => s2.cancelByConversation(1), 'store_flush_failed')
     const outcomes = await Promise.allSettled([p1, p2])
@@ -240,31 +242,26 @@ describe('Ask persistence & event publish failures: never return false success',
   })
 
   it('terminal sync putAsk throw and ask.resolved publish throw both reject caller and createAsk waiter without hanging', async (t) => {
-    const { service, store } = await openService(t)
+    const { service, pending, store } = await openService(t)
     const raw = store as unknown as { putAsk: (row: unknown) => void }
     const origPut = raw.putAsk.bind(store)
 
-    const pAns = service.createAsk(BASE_SPEC)
-    await sleep(15)
-    const askId = service.listAsks('pending')[0]!.id
+    const { id: askId, result: pAns } = await pending()
     raw.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
     await assertRejectsCode(() => service.answerAsk(askId, { answers: { x: 'v' } }), 'store_closed')
     await assertRejectsCode(() => settlesWithin(pAns, 'answer sync put fail'), 'store_closed')
     raw.putAsk = origPut
 
-    const pCan = service.createAsk({ ...BASE_SPEC, id: 'cancel-put-fail', title: 'cancel' })
-    await sleep(15)
+    const { result: pCan } = await pending({ ...BASE_SPEC, id: 'cancel-put-fail', title: 'cancel' })
     raw.putAsk = () => { throw new HelmxError('store_closed', 'sync write failure', 409) }
     await assertRejectsCode(() => service.cancelAsk('cancel-put-fail'), 'store_closed')
     await assertRejectsCode(() => settlesWithin(pCan, 'cancel sync put fail'), 'store_closed')
     raw.putAsk = origPut
 
-    const { service: failing } = await openService(t, {
+    const { service: failing, pending: pendingEvent } = await openService(t, {
       onEvent: (type) => { if (type === 'ask.resolved') throw new Error('event publish fault') },
     })
-    const pEvt = failing.createAsk(BASE_SPEC)
-    await sleep(15)
-    const evtAskId = failing.listAsks('pending')[0]!.id
+    const { id: evtAskId, result: pEvt } = await pendingEvent()
     await assert.rejects(() => failing.answerAsk(evtAskId, { answers: { x: 'v' } }), /event publish fault/)
     await assert.rejects(() => settlesWithin(pEvt, 'event publish failed'), /event publish fault/)
   })
@@ -272,14 +269,13 @@ describe('Ask persistence & event publish failures: never return false success',
 
 describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () => {
   it('preserves spec.id, rejects duplicate (answered/pending/cancelled) with 409 ask_id_conflict, rejects invalid formats', async (t) => {
-    const { service, store } = await openService(t)
+    const { service, pending, store } = await openService(t)
     for (const bad of ['', '   ', 123 as never]) {
       await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: bad }), 'validation_error')
     }
     assert.equal(service.listAsks().length, 0)
 
-    const p1 = service.createAsk({ ...BASE_SPEC, id: 'dup-1' })
-    await sleep(15)
+    const { result: p1 } = await pending({ ...BASE_SPEC, id: 'dup-1' })
     assert.equal(service.listAsks('pending')[0]!.id, 'dup-1')
     await service.answerAsk('dup-1', { answers: { x: 'original answer' } })
     const r1 = await p1
@@ -289,9 +285,7 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     assert.equal(store.getAsk('dup-1')!.status, 'answered')
     assert.equal(JSON.parse(store.getAsk('dup-1')!.resultJson!).answers.x, 'original answer')
 
-    const p2 = service.createAsk({ ...BASE_SPEC, id: 'dup-2' })
-    void p2.catch(() => {})
-    await sleep(15)
+    const { result: p2 } = await pending({ ...BASE_SPEC, id: 'dup-2' })
     await assertRejectsCode(() => service.createAsk({ ...BASE_SPEC, id: 'dup-2' }), 'ask_id_conflict', 409)
     await service.cancelAsk('dup-2')
     await p2
@@ -299,19 +293,15 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
   })
 
   it('CAS expectedStateSeq: stale client seq 409, live seq advance supersedes, unwatermarked guard, concurrent race settles once', async (t) => {
-    const { service, store } = await openService(t)
+    const { service, pending, store } = await openService(t)
 
     // 1. Static expectedStateSeq without conv row: stale 9 -> 409, matching 10 / omitted -> answered
-    const pa = service.createAsk({ ...BASE_SPEC, expectedStateSeq: 10, title: 'CAS' })
-    void pa.catch(() => {})
-    await sleep(15)
-    const askA = service.listAsks('pending')[0]!
-    await assertRejectsCode(() => service.answerAsk(askA.id, { answers: { x: 'v' }, expectedStateSeq: 9 }), 'ask_state_conflict', 409)
-    assert.equal((await service.answerAsk(askA.id, { answers: { x: 'v' }, expectedStateSeq: 10 })).status, 'answered')
+    const { id: askA, result: pa } = await pending({ ...BASE_SPEC, expectedStateSeq: 10, title: 'CAS' })
+    await rejectsCode(service.answerAsk(askA, { answers: { x: 'v' }, expectedStateSeq: 9 }), 'ask_state_conflict', 409)
+    assert.equal((await service.answerAsk(askA, { answers: { x: 'v' }, expectedStateSeq: 10 })).status, 'answered')
     assert.equal((await settlesWithin(pa, 'matching seq')).status, 'answered')
 
-    const pb = service.createAsk({ ...BASE_SPEC, expectedStateSeq: 5, title: 'CAS omitted' })
-    await sleep(15)
+    const { result: pb } = await pending({ ...BASE_SPEC, expectedStateSeq: 5, title: 'CAS omitted' })
     assert.equal((await service.answerAsk(service.listAsks('pending')[0]!.id, { answers: { x: 'v' } })).status, 'answered')
     assert.equal((await settlesWithin(pb, 'omitted seq')).status, 'answered')
 
@@ -319,13 +309,11 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     store.upsertConv(makeConvMeta(1, { stateChangeSeq: 5, model: '' }))
     await store.flushPublic()
 
-    const p1 = service.createAsk({ ...BASE_SPEC, id: 'cas-match', expectedStateSeq: 5 })
-    await sleep(15)
+    const { result: p1 } = await pending({ ...BASE_SPEC, id: 'cas-match', expectedStateSeq: 5 })
     assert.equal((await service.answerAsk('cas-match', { answers: { x: 'ok' }, expectedStateSeq: 5 })).status, 'answered')
     assert.equal((await settlesWithin(p1, 'cas-match')).status, 'answered')
 
-    const p2 = service.createAsk({ ...BASE_SPEC, id: 'cas-stale', expectedStateSeq: 5 })
-    await sleep(15)
+    const { result: p2 } = await pending({ ...BASE_SPEC, id: 'cas-stale', expectedStateSeq: 5 })
     store.upsertConv(makeConvMeta(1, { stateChangeSeq: 6, model: '' }))
     await store.flushPublic()
     await assertRejectsCode(() => service.answerAsk('cas-stale', { answers: { x: 'late' }, expectedStateSeq: 5 }), 'ask_state_conflict', 409)
@@ -334,16 +322,14 @@ describe('Ask pre-allocated ID, CAS expectedStateSeq & corruption handling', () 
     assert.deepEqual([store.getAsk('cas-stale')!.status, store.getAsk('cas-stale')!.resultJson], ['superseded', undefined])
 
     // 3. Unwatermarked ask + client seq vs live seq (6): 5 -> 409 pending, 6 -> answered
-    const p3 = service.createAsk({ ...BASE_SPEC, id: 'cas-client-only' })
-    await sleep(15)
+    const { result: p3 } = await pending({ ...BASE_SPEC, id: 'cas-client-only' })
     await assertRejectsCode(() => service.answerAsk('cas-client-only', { answers: { x: 'old' }, expectedStateSeq: 5 }), 'ask_state_conflict', 409)
     assert.equal(store.getAsk('cas-client-only')!.status, 'pending')
     assert.equal((await service.answerAsk('cas-client-only', { answers: { x: 'fresh' }, expectedStateSeq: 6 })).status, 'answered')
     assert.deepEqual((await settlesWithin(p3, 'cas-client-only')).answers, { x: 'fresh' })
 
     // 4. Concurrent answerAsk in same tick: exactly one wins, other gets ask_already_settled
-    const p4 = service.createAsk({ ...BASE_SPEC, id: 'cas-race', expectedStateSeq: 6 })
-    await sleep(15)
+    const { result: p4 } = await pending({ ...BASE_SPEC, id: 'cas-race', expectedStateSeq: 6 })
     const [first, second] = await Promise.allSettled([
       service.answerAsk('cas-race', { answers: { x: 'winner' }, expectedStateSeq: 6 }),
       service.answerAsk('cas-race', { answers: { x: 'loser' }, expectedStateSeq: 6 }),
@@ -521,5 +507,72 @@ describe('AskDoc schema and decision boundaries', () => {
     assert.ok(!store.getAsk('safe')?.specJson.includes('SECRET_VALUE'))
     await service.answerAsk('safe', { answers: { x: 'safe' } })
     assert.deepEqual((await done).answers, { x: 'safe' })
+  })
+})
+
+describe('Ask schema, restart and localized copy', () => {
+  it('answer and createAsk boundary validation, missing conversation 404, orphan report, and LocalizedText', async (t) => {
+    const { service, events } = await openService(t, { validateConversation: (id) => id === 1 })
+
+    // 1. Answer validation matrix.
+    void service.createAsk({
+      conversationId: 1,
+      title: 'form',
+      kind: 'question', inputSchema: { type: 'object', additionalProperties: false, required: ['agree'], properties: {
+        color: { type: 'string', enum: ['red', 'blue'] }, agree: { type: 'boolean' }, note: { type: 'string' },
+      } },
+    }).catch(() => {})
+    await waitFor(() => service.listAsks('pending').length > 0)
+    const form = service.listAsks('pending')[0]!
+    for (const bad of [
+      { agree: true, rogue: 'x' },
+      { agree: 1 },
+      { agree: true, color: 'green' },
+      { agree: 'yes' },
+      { color: 'red' },
+    ]) {
+      await rejectsCode(service.answerAsk(form.id, { answers: bad as never }), 'validation_error')
+    }
+    assert.equal((await service.answerAsk(form.id, { answers: { agree: true, color: 'red', note: '' } })).status, 'answered')
+
+    // 2. createAsk boundary matrix.
+    const question = { conversationId: 1, kind: 'question' as const, inputSchema: { type: 'object' } }
+    const badCreates = [
+      { ...question, title: '', inputSchema: { type: 'object' } },
+      { ...question, title: {} }, { ...question, title: { fr: 'Oui' } }, { ...question, title: { en: '   ' } },
+      { ...question, title: 'invalid root', inputSchema: { type: 'array' } },
+      { ...question, title: 'invalid decision', decisions: [{ label: '', value: 'v', validateAnswers: true }] },
+    ]
+    for (const spec of badCreates) {
+      await rejectsCode(service.createAsk(spec as never), 'validation_error')
+    }
+    await rejectsCode(service.createAsk({ ...question, conversationId: 424242, title: 'missing conv' }), 'not_found')
+
+    // 3. Orphan notification after restart.
+    void service.createAsk({ ...question, title: 'orphaned' }).catch(() => {})
+    await waitFor(() => service.listAsks('pending').length > 0)
+    await service.reconcileAfterRestart()
+    const notice = events.find((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('Pending AskDoc remaining after restart'))
+    assert.ok(notice)
+    assert.ok(String((notice.payload as { body?: string }).body).includes('pending'))
+    await service.cancelAsk(service.listAsks('pending')[0]!.id)
+
+    // 4. LocalizedText bilingual round-trip.
+    void service.createAsk({
+      id: 'ask-i18n-1',
+      conversationId: 1,
+      title: { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' },
+      description: { en: 'Review plan', 'zh-CN': '审阅方案' },
+      kind: 'approval', inputSchema: { type: 'object', properties: { feedback: { type: 'string', 'x-helmx': { title: { en: 'Feedback', 'zh-CN': '意见' } } } } },
+      decisions: [{ value: 'approve', label: { en: 'Approve', 'zh-CN': '批准' }, validateAnswers: true }, { value: 'revise', label: { en: 'Revise', 'zh-CN': '修订' }, validateAnswers: false }],
+    }).catch(() => {})
+    await waitFor(() => service.listAsks('pending').length > 0)
+    const persisted = service.listAsks('pending')[0]!
+    assert.deepEqual(persisted.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
+    assert.deepEqual(persisted.description, { en: 'Review plan', 'zh-CN': '审阅方案' })
+    assert.deepEqual(persisted.decisions?.[0]?.label, { en: 'Approve', 'zh-CN': '批准' })
+    const settled = await service.answerAsk('ask-i18n-1', { decision: 'approve', answers: { feedback: 'ok' } })
+    assert.equal(settled.status, 'answered')
+    assert.deepEqual(settled.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
   })
 })

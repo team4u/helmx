@@ -14,7 +14,8 @@ import { MAX_QUEUED_INPUTS } from '../src/runtime/conversation-service/input-rew
 import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { extractContentText, findLive } from './helpers/conv-fixture.js'
-import { openRuntime, openTestRuntime, type FauxHandle } from './helpers/runtime-fixture.js'
+import { submitAndWait, openRuntime, openTestRuntime, type FauxHandle } from './helpers/runtime-fixture.js'
+import { spawnChild } from './helpers/spawn-fixture.js'
 
 interface Notice { level: string; title: string; body?: string; conversationId?: number }
 
@@ -43,8 +44,7 @@ async function seedLargeContext(k: KernelRuntime, faux: FauxHandle): Promise<voi
   const big = '大规模上下文历史素材。'.repeat(5_000)
   faux.setResponses([fauxAssistantMessage('a1'), fauxAssistantMessage('a2'), fauxAssistantMessage('a3')])
   for (const m of ['round-1-unique-marker', 'round-2-unique-marker', 'round-3-unique-marker']) {
-    await k.conversations.submitInput(1, `${m}: ${big}`)
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, `${m}: ${big}`)
   }
   await waitFor(() => (k.conversations.getConversation(1).contextUsage?.tokens ?? 0) > 30_000, 20_000)
 }
@@ -169,8 +169,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const kShort = await openCompact(t)
     const nShort = recordNotices(t, kShort)
     kShort.__faux.setResponses([fauxAssistantMessage('short answer')])
-    await kShort.conversations.submitInput(1, 'short issue')
-    await kShort.conversations.waitForIdle(1)
+    await submitAndWait(kShort.conversations, 1, 'short issue')
     await kShort.conversations.compactConversation(1)
     await waitFor(() => nShort.some((n) => n.title === 'Current context does not need compaction'), 10_000)
     const info = nShort.find((n) => n.title === 'Current context does not need compaction')!
@@ -230,8 +229,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const targetEntryId = Number([...pre.entries].reverse().find((e) => e.kind === 'helmx.input')!.id)
 
     await startGatedCompaction(k, k.__faux, t, () => fauxAssistantMessage('must not finish'), [fauxAssistantMessage('new reply after overwrite')], true)
-    await k.conversations.submitInput(1, 'new issue replacing history', { replaceFromEntryId: targetEntryId })
-    await k.conversations.waitForIdle(1)
+    await submitAndWait(k.conversations, 1, 'new issue replacing history', { replaceFromEntryId: targetEntryId })
     await sleep(80)
     const final = await k.conversations.getConversationDetail(1, { limit: 50 })
     assert.ok(final.entries.some((e) => e.kind === 'helmx.rewind') && hasInput(final.entries, 'new issue replacing history') && hasReply(final.entries, 'new reply after overwrite'))
@@ -252,8 +250,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
         sections.push(...systemSectionsOf(ctx.messages).map((section) => section.text))
         return fauxAssistantMessage('ok')
       }])
-      await k.conversations.submitInput(1, 'continue')
-      await k.conversations.waitForIdle(1)
+      await submitAndWait(k.conversations, 1, 'continue')
       assert.equal(sections.filter((text) => text.includes('core:conversations.grep')).length, 1)
       const { entries } = await k.conversations.getConversationDetail(1, { limit: 100 })
       assert.equal(entries.filter((e) => e.kind === 'pi.compaction').length, round)
@@ -332,9 +329,7 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const k = await openCompact(t)
     const big = '子会话大规模上下文历史素材。'.repeat(5_000)
     k.__faux.setResponses([fauxAssistantMessage('c1'), fauxAssistantMessage('c2'), fauxAssistantMessage('c3')])
-    let childId = 0
-    await k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: `child-round-1-marker: ${big}`, onResolved: (info) => { childId = info.conversationId ?? 0 } })
-    assert.ok(childId > 0)
+    const { childId } = await spawnChild(k, { prompt: `child-round-1-marker: ${big}` })
     for (const m of ['child-round-2-marker', 'child-round-3-marker']) {
       await k.agentSpawn.spawnAgent({ parentConversationId: 1, resume: String(childId), prompt: `${m}: ${big}` })
     }

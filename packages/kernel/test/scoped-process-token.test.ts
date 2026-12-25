@@ -4,7 +4,7 @@ import type { PluginActionContext, ScopedProcessTokenHandle } from '@helmx/proto
 import { MAX_SCOPED_ALLOW_ACTIONS, ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import { SecretStash } from '../src/services/index.js'
 import { useTempDir } from './helpers.js'
-import { createTestPluginHost, throwsCode } from './helpers/plugins-fixture.js'
+import { makeTestPlugin, createTestPluginHost, throwsCode } from './helpers/plugin-fixture.js'
 
 const EMPTY_OBJ = { type: 'object', properties: {}, additionalProperties: false } as const
 const ANY_OBJ = { type: 'object', additionalProperties: true } as const
@@ -89,22 +89,13 @@ test('PluginHost: issueScopedProcessToken boundaries/redaction/auto-revoke and i
   let builtinIssue!: IssueFn
   const seenContexts: PluginActionContext[] = []
 
-  await host.register({
-    id: 'ext:alpha',
-    definePlugin(ctx) {
-      ctx.action({ id: 'ping', description: 'Public ping', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: (_i, aCtx) => { seenContexts.push({ ...aCtx }); return { callerPrincipal: aCtx.callerPrincipal ?? null } } })
-      ctx.action({ id: 'ui_only', description: 'UI action', visibility: 'ui', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ ok: true }) })
-      extIssue = (scope) => ctx.host.issueScopedProcessToken(scope)
-    },
-  }, { enabled: true })
-  await host.register({
-    id: 'ext:beta',
-    definePlugin(ctx) { ctx.action({ id: 'read', description: 'Public beta', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ ok: true }) }) },
-  }, { enabled: true })
-  await host.register({
-    id: 'builtin:acp-test',
-    definePlugin(ctx) { builtinIssue = (scope) => ctx.host.issueScopedProcessToken(scope) },
-  }, { enabled: true })
+  await host.register(makeTestPlugin('ext:alpha', (ctx) => {
+    ctx.action({ id: 'ping', description: 'Public ping', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: (_i, aCtx) => { seenContexts.push({ ...aCtx }); return { callerPrincipal: aCtx.callerPrincipal ?? null } } })
+    ctx.action({ id: 'ui_only', description: 'UI action', visibility: 'ui', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ ok: true }) })
+    extIssue = (scope) => ctx.host.issueScopedProcessToken(scope)
+  }), { enabled: true })
+  await host.register(makeTestPlugin('ext:beta', (ctx) => { ctx.action({ id: 'read', description: 'Public beta', inputSchema: EMPTY_OBJ, outputSchema: ANY_OBJ, handler: () => ({ ok: true }) }) }), { enabled: true })
+  await host.register(makeTestPlugin('builtin:acp-test', (ctx) => { builtinIssue = (scope) => ctx.host.issueScopedProcessToken(scope) }), { enabled: true })
 
   // Non-builtin plugin auto-prefixes bare subject & cannot spoof foreign principal/action or ui action
   const extHandle = extIssue({ nodeId: 'local', principal: 'term-1', allowActions: ['ext:alpha.ping'] })

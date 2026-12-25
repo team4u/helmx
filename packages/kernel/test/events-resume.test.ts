@@ -7,7 +7,7 @@ import {
   type HelmxResumedFrame,
   type HelmxSnapshot,
 } from '@helmx/protocol'
-import { EventHub, type EventResumeCredentials, type EventStreamHandle, type HostDispatchedEvent } from '../src/runtime/events.js'
+import { EventHub, type EventResumeCredentials, type HostDispatchedEvent } from '../src/runtime/events.js'
 import { SecretStash } from '../src/services/secret-stash.js'
 import { RecordingEventSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { waitFor } from './helpers.js'
@@ -31,12 +31,7 @@ function makeHub(opts?: {
   return { hub, persisted }
 }
 
-function connect(hub: EventHub, resume?: EventResumeCredentials): {
-  handle: EventStreamHandle
-  sink: RecordingEventSink
-  frames: RecordedFrame[]
-  abort: () => void
-} {
+function connect(hub: EventHub, resume?: EventResumeCredentials) {
   const sink = new RecordingEventSink()
   const handle = hub.openStream(sink, resume)
   startStream(handle, sink)
@@ -72,6 +67,21 @@ function sampleSummary(id: number, status: ConversationSummary['status']): Conve
     model: 'anthropic/claude-sonnet-4', thinkingLevel: 'medium', status, unread: false, pinned: false,
     pendingAskCount: 0, stateChangeSeq: 1, completionSeq: 0, lastEntryId: 0, createdAt: 1000, updatedAt: 2000,
   }
+}
+
+// Handshake and replay frames are delivered synchronously by startStream.
+function assertSnapshot(hub: EventHub, afterSeq: number, bootId = hub.bootId) {
+  const { frames, abort } = connect(hub, { afterSeq, bootId })
+  abort()
+  assert.equal(frames[0]?.name, 'snapshot')
+  return frames[0]!.data as HelmxSnapshot
+}
+
+function assertReplay(hub: EventHub, afterSeq: number, expected: readonly number[]) {
+  const { frames, abort } = connect(hub, { afterSeq, bootId: 'b1' })
+  abort()
+  assertResumedFrame(frames[0], { bootId: 'b1', seq: afterSeq, headSeq: expected.at(-1)!, conversationLives: [] })
+  assert.deepEqual(noteSeqs(frames), expected)
 }
 
 describe('EventHub resume: same-process catch-up and bootId semantics', () => {
@@ -161,74 +171,38 @@ describe('EventHub resume: same-process catch-up and bootId semantics', () => {
 })
 
 describe('EventHub resume: snapshot fallbacks (cross-process, eviction, oversized, future, unknown bootId)', () => {
-  it('cross-instance bootId, unknown bootId, and future seq fall back to snapshot', async () => {
+  it('cross-instance bootId, unknown bootId, and future seq fall back to snapshot', () => {
     const { hub: hub1 } = makeHub({ bootId: 'b1' })
     publishNotes(hub1, 5)
     const { hub: hub2 } = makeHub({ bootId: 'b2', initialSeq: 5 })
     publishNotes(hub2, 2, { startTitle: 6 })
 
-    const cross = connect(hub2, { afterSeq: 5, bootId: 'b1' })
-    await waitFor(() => cross.frames.length >= 1)
-    cross.abort()
-    assert.equal(cross.frames[0]?.name, 'snapshot')
-    assert.equal((cross.frames[0]?.data as HelmxSnapshot).bootId, 'b2')
-    assert.equal((cross.frames[0]?.data as HelmxSnapshot).seq, 7)
-
-    const unknown = connect(hub1, { afterSeq: 0, bootId: 'other-boot' })
-    await waitFor(() => unknown.frames.length >= 1)
-    unknown.abort()
-    assert.equal(unknown.frames[0]?.name, 'snapshot')
-
-    const future = connect(hub1, { afterSeq: 6, bootId: 'b1' })
-    await waitFor(() => future.frames.length >= 1)
-    future.abort()
-    assert.equal(future.frames[0]?.name, 'snapshot')
+    const cross = assertSnapshot(hub2, 5, 'b1')
+    assert.equal(cross.bootId, 'b2')
+    assert.equal(cross.seq, 7)
+    assertSnapshot(hub1, 0, 'other-boot')
+    assertSnapshot(hub1, 6)
   })
 
-  it('eviction by frame count, byte budget, and oversized frame force snapshot for gaps while covered ranges resume', async () => {
-    // Count eviction: ringMaxFrames=3 retains [3,4,5]
-    const { hub: hCount } = makeHub({ bootId: 'b1', ringMaxFrames: 3 })
-    publishNotes(hCount, 5)
-    const cMiss = connect(hCount, { afterSeq: 1, bootId: 'b1' })
-    await waitFor(() => cMiss.frames.length >= 1)
-    cMiss.abort()
-    assert.equal(cMiss.frames[0]?.name, 'snapshot')
-    const cHit = connect(hCount, { afterSeq: 2, bootId: 'b1' })
-    await waitFor(() => noteSeqs(cHit.frames).length >= 3)
-    cHit.abort()
-    assertResumedFrame(cHit.frames[0], { bootId: 'b1', seq: 2, headSeq: 5, conversationLives: [] })
-    assert.deepEqual(noteSeqs(cHit.frames), [3, 4, 5])
+  it('eviction by frame count, byte budget, and oversized frame force snapshot for gaps while covered ranges resume', () => {
+    const { hub: count } = makeHub({ bootId: 'b1', ringMaxFrames: 3 })
+    publishNotes(count, 5)
+    const { hub: bytes } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
+    publishNotes(bytes, 3, { bodyLength: 950 })
+    const { hub: big } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
+    publishNotes(big, 2)
+    big.publish('notification', { level: 'info', title: 'big', body: 'x'.repeat(2000) })
+    publishNotes(big, 2, { startTitle: 4 })
 
-    // Byte eviction: ringMaxBytes=1500 retains [3]
-    const { hub: hBytes } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
-    publishNotes(hBytes, 3, { bodyLength: 950 })
-    const bMiss = connect(hBytes, { afterSeq: 1, bootId: 'b1' })
-    await waitFor(() => bMiss.frames.length >= 1)
-    bMiss.abort()
-    assert.equal(bMiss.frames[0]?.name, 'snapshot')
-    const bHit = connect(hBytes, { afterSeq: 2, bootId: 'b1' })
-    await waitFor(() => noteSeqs(bHit.frames).length >= 1)
-    bHit.abort()
-    assert.deepEqual(noteSeqs(bHit.frames), [3])
-
-    // Oversized single frame clears ring (no skip-resume), subsequent frames still resume
-    const { hub: hBig } = makeHub({ bootId: 'b1', ringMaxBytes: 1500 })
-    publishNotes(hBig, 2)
-    hBig.publish('notification', { level: 'info', title: 'big', body: 'x'.repeat(2000) })
-    publishNotes(hBig, 2, { startTitle: 4 })
-    const oMiss = connect(hBig, { afterSeq: 2, bootId: 'b1' })
-    await waitFor(() => oMiss.frames.length >= 1)
-    oMiss.abort()
-    assert.equal(oMiss.frames[0]?.name, 'snapshot')
-    const oHit = connect(hBig, { afterSeq: 3, bootId: 'b1' })
-    await waitFor(() => noteSeqs(oHit.frames).length >= 2)
-    oHit.abort()
-    assert.deepEqual(noteSeqs(oHit.frames), [4, 5])
+    for (const [hub, afterSeq, retained] of [[count, 2, [3, 4, 5]], [bytes, 2, [3]], [big, 3, [4, 5]]] as const) {
+      assertSnapshot(hub, afterSeq - 1)
+      assertReplay(hub, afterSeq, retained)
+    }
   })
 })
 
 describe('EventHub persistence ordering and ring contiguity defense-in-depth', () => {
-  it('persistSeq failure leaves state untouched and next publishes resume contiguously', async () => {
+  it('persistSeq failure leaves state untouched and next publishes resume contiguously', () => {
     const successes: number[] = []
     let failNext = true
     const { hub } = makeHub({
@@ -250,43 +224,26 @@ describe('EventHub persistence ordering and ring contiguity defense-in-depth', (
     assert.deepEqual(successes, [1, 2])
     assert.deepEqual(frames.map((f) => f.seq), [1, 2])
 
-    const resumed = connect(hub, { afterSeq: 0, bootId: 'b1' })
-    await waitFor(() => noteSeqs(resumed.frames).length >= 2)
-    resumed.abort()
-    assertResumedFrame(resumed.frames[0], { bootId: 'b1', seq: 0, headSeq: 2, conversationLives: [] })
-    assert.deepEqual(noteSeqs(resumed.frames), [1, 2])
+    assertReplay(hub, 0, [1, 2])
   })
 
-  it('middle hole, dropped tail, and non-contiguous append defend ring integrity', async () => {
-    const { hub: hMid } = makeHub({ bootId: 'b1' })
-    publishNotes(hMid, 4)
-    ringOf(hMid).splice(1, 1)
-    const cMid = connect(hMid, { afterSeq: 1, bootId: 'b1' })
-    await waitFor(() => cMid.frames.length >= 1)
-    cMid.abort()
-    assert.equal(cMid.frames[0]?.name, 'snapshot')
+  it('middle hole, dropped tail, and non-contiguous append defend ring integrity', () => {
+    const { hub: mid } = makeHub({ bootId: 'b1' })
+    publishNotes(mid, 4)
+    ringOf(mid).splice(1, 1)
+    assertSnapshot(mid, 1)
 
-    const { hub: hTail } = makeHub({ bootId: 'b1' })
-    publishNotes(hTail, 3)
-    ringOf(hTail).pop()
-    const cTail = connect(hTail, { afterSeq: 0, bootId: 'b1' })
-    await waitFor(() => cTail.frames.length >= 1)
-    cTail.abort()
-    assert.equal(cTail.frames[0]?.name, 'snapshot')
+    const { hub: tail } = makeHub({ bootId: 'b1' })
+    publishNotes(tail, 3)
+    ringOf(tail).pop()
+    assertSnapshot(tail, 0)
 
-    const { hub: hReset } = makeHub({ bootId: 'b1' })
-    publishNotes(hReset, 2)
-    ringOf(hReset).pop()
-    publishNotes(hReset, 1, { startTitle: 3 })
-    const cMiss = connect(hReset, { afterSeq: 1, bootId: 'b1' })
-    await waitFor(() => cMiss.frames.length >= 1)
-    cMiss.abort()
-    assert.equal(cMiss.frames[0]?.name, 'snapshot')
-    const cHit = connect(hReset, { afterSeq: 2, bootId: 'b1' })
-    await waitFor(() => noteSeqs(cHit.frames).length >= 1)
-    cHit.abort()
-    assertResumedFrame(cHit.frames[0], { bootId: 'b1', seq: 2, headSeq: 3, conversationLives: [] })
-    assert.deepEqual(noteSeqs(cHit.frames), [3])
+    const { hub: reset } = makeHub({ bootId: 'b1' })
+    publishNotes(reset, 2)
+    ringOf(reset).pop()
+    publishNotes(reset, 1, { startTitle: 3 })
+    assertSnapshot(reset, 1)
+    assertReplay(reset, 2, [3])
   })
 })
 
@@ -384,16 +341,7 @@ describe('EventHub transient conversation.live separation and default ring capac
     const { hub: h300 } = makeHub({ bootId: 'b1' })
     try {
       publishNotes(h300, 300)
-      const r300 = connect(h300, { afterSeq: 0, bootId: 'b1' })
-      try {
-        await waitFor(() => noteSeqs(r300.frames).length >= 300)
-        assert.equal(r300.frames[0]?.name, 'resumed')
-        const head = r300.frames[0]?.data as HelmxResumedFrame
-        assert.equal(head.seq, 0)
-        assert.equal(head.headSeq, 300)
-      } finally {
-        r300.abort()
-      }
+      assertReplay(h300, 0, Array.from({ length: 300 }, (_, i) => i + 1))
     } finally {
       h300.close()
     }

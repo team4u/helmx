@@ -20,9 +20,9 @@ import type { PluginHostOptionalFunctionPort } from '../src/plugins/types.js'
 import { projectToolPromptSections } from '../src/runtime/hook-projection.js'
 import { MAX_ARTIFACT_BYTES } from '../src/services/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, createTestPluginHost, makeConversation, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 import { holdNextTurn } from './helpers/conv-fixture.js'
-import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 const dec = (b: Uint8Array) => new TextDecoder().decode(b)
@@ -219,20 +219,17 @@ describe('host public mechanism suite', () => {
       withFileLock: async <T,>(path: string, fn: () => Promise<T>) => { if (path === '/tmp/hold') await gate.promise; return fn() },
     })
     let second: Promise<unknown> | undefined
-    await lockHost.register({
-      id: 'p:lock',
-      definePlugin(ctx) {
-        ctx.service({
-          id: 's',
-          async start() {
-            void ctx.host.withFileLock('/tmp/hold', async () => 'first').catch(() => {})
-            await delay(10)
-            second = ctx.host.withFileLock('/tmp/hold', async () => 'should-not-run')
-          },
-          async stop() {},
-        })
-      },
-    }, { enabled: true })
+    await lockHost.register(makeTestPlugin('p:lock', (ctx) => {
+      ctx.service({
+        id: 's',
+        async start() {
+          void ctx.host.withFileLock('/tmp/hold', async () => 'first').catch(() => {})
+          await delay(10)
+          second = ctx.host.withFileLock('/tmp/hold', async () => 'should-not-run')
+        },
+        async stop() {},
+      })
+    }), { enabled: true })
     await delay(30)
     assert.ok(second)
     void lockHost.dispose()
@@ -315,8 +312,7 @@ describe('host public mechanism suite', () => {
     const realHost = await captureHostApi(runtime.plugins, 'p:fork-real')
     await runtime.services.profiles.save({ id: 'reviewer', name: 'review', model: 'faux/faux-1', cwd: rtDir })
     const parent = await runtime.conversations.createConversation({ profileId: 'reviewer', cwd: rtDir, title: 'parent conversation' })
-    await runtime.conversations.submitInput(parent.id, 'please remember passcode ALPHA-99')
-    await runtime.conversations.waitForIdle(parent.id)
+    await submitAndWait(runtime.conversations, parent.id, 'please remember passcode ALPHA-99')
     const lastEntryId = Number((await runtime.conversations.getConversationDetail(parent.id)).entries.at(-1)!.id)
     assert.ok(Number.isSafeInteger(lastEntryId) && lastEntryId > 0)
 
@@ -354,11 +350,11 @@ describe('host public mechanism suite', () => {
     } as const
     const entered = deferred<void>(), release = deferred<void>()
     t.onTestFinished(() => release.resolve())
-    await runtime.plugins.register({ id: 'test:report-delay', definePlugin(ctx) {
-      ctx.hook.onInput(async ({ input }) => {
-        if (input.text === 'delayed') { entered.resolve(); await release.promise }
-      })
-    } })
+    await runtime.plugins.register(makeTestPlugin('test:report-delay', (ctx) => {
+    ctx.hook.onInput(async ({ input }) => {
+      if (input.text === 'delayed') { entered.resolve(); await release.promise }
+    })
+  }))
     faux.setResponses([fauxAssistantMessage('received')])
     const concurrent = host.deliverAgentReport(id, 'delayed', options)
     await entered.promise
@@ -398,15 +394,15 @@ describe('host public mechanism suite', () => {
     const meta = { renderer: 'test:report' }
     const askId = 'report-approval'
     let pending: ReturnType<typeof runtime.asks.createAsk> | undefined
-    await runtime.plugins.register({ id: 'test:concurrent-change', definePlugin(ctx) {
-      ctx.hook.onInput(async payload => {
-        if (payload.input.id === 'ask-race') {
-          pending = runtime.asks.createAsk({ id: askId, conversationId: id, title: 'Proceed?', kind: 'approval', inputSchema: { type: 'object' } })
-          await waitFor(() => runtime.asks.getAsk(askId)?.status === 'pending')
-          return { action: 'transform', value: { ...payload, input: { ...payload.input, whenPendingAsk: 'supersede' } } }
-        }
-      })
-    } })
+    await runtime.plugins.register(makeTestPlugin('test:concurrent-change', (ctx) => {
+    ctx.hook.onInput(async payload => {
+      if (payload.input.id === 'ask-race') {
+        pending = runtime.asks.createAsk({ id: askId, conversationId: id, title: 'Proceed?', kind: 'approval', inputSchema: { type: 'object' } })
+        await waitFor(() => runtime.asks.getAsk(askId)?.status === 'pending')
+        return { action: 'transform', value: { ...payload, input: { ...payload.input, whenPendingAsk: 'supersede' } } }
+      }
+    })
+  }))
     // Advance the watermark after both locks have been acquired, before durable admission.
     const admission = runtime.asks.withInputAdmission.bind(runtime.asks)
     runtime.asks.withInputAdmission = (cid, operation) => admission(cid, async () => {
@@ -438,9 +434,9 @@ describe('host public mechanism suite', () => {
     await turn.started
     const meta = { renderer: 'test:report' }
     const options = { requestId: 'report-busy', meta }
-    await runtime.plugins.register({ id: 'test:report-transform', definePlugin(ctx) {
-      ctx.hook.onInput(payload => ({ action: 'transform', value: { ...payload, input: { ...payload.input, whenBusy: 'followUp' } } }))
-    } })
+    await runtime.plugins.register(makeTestPlugin('test:report-transform', (ctx) => {
+    ctx.hook.onInput(payload => ({ action: 'transform', value: { ...payload, input: { ...payload.input, whenBusy: 'followUp' } } }))
+  }))
     await rejectsCode(() => host.deliverAgentReport(id, 'rejected', { ...options, whenBusy: 'reject' }), 'conversation_busy', 409)
     assert.equal(await host.getConversationSubmission(id, options.requestId), undefined)
     await runtime.plugins.disable('test:report-transform')
@@ -524,8 +520,7 @@ describe('host public mechanism suite', () => {
     await writeFile(join(rtDir, textMeta.path), readText.bytes)
 
     // Full relay with attachments -> model receives [Attached Files]
-    await convs.submitInput(conv.id, 'please review the attached files', { origin: 'trigger', attachments: [textMeta.id, imageMeta.id] })
-    await convs.waitForIdle(conv.id)
+    await submitAndWait(convs, conv.id, 'please review the attached files', { origin: 'trigger', attachments: [textMeta.id, imageMeta.id] })
     const detail = await convs.getConversationDetail(conv.id)
     const inputEntry = detail.entries.find((e) => e.kind === 'user' || JSON.stringify(e).includes('please review the attached files'))
     assert.ok(inputEntry && JSON.stringify(inputEntry).includes('note.md') && JSON.stringify(inputEntry).includes('photo.png'))
@@ -631,8 +626,7 @@ describe('host public mechanism suite', () => {
 
     const tombstoned = await realHost.createConversation({ profileId: 'courier', cwd: rtDir, title: 'tombstone-auth' })
     faux.setResponses([() => fauxAssistantMessage('tombstone-seed')])
-    await convs.submitInput(tombstoned.id, 'seed')
-    await convs.waitForIdle(tombstoned.id)
+    await submitAndWait(convs, tombstoned.id, 'seed')
     const tombArt = await realHost.createArtifact(tombstoned.id, { name: 'secret.txt', bytes: enc('cannot cross') })
     const tombFork = await realHost.forkConversation(tombstoned.id, { title: 'tomb-survivor' })
     await convs.deleteConversation(tombstoned.id)
@@ -660,14 +654,11 @@ describe('host public mechanism suite', () => {
     let realHost!: HelmxHostApi
     const deletedIds: number[] = []
     const notifications: string[] = []
-    await runtime.plugins.register({
-      id: 'p:nodes-events',
-      definePlugin(ctx) {
-        realHost = ctx.host
-        ctx.host.onEvent('conversation.deleted', (ev) => { deletedIds.push(ev.conversationId) })
-        ctx.host.onEvent('notification', (ev) => { notifications.push(`${ev.level}:${ev.title}`) })
-      },
-    }, { enabled: true })
+    await runtime.plugins.register(makeTestPlugin('p:nodes-events', (ctx) => {
+      realHost = ctx.host
+      ctx.host.onEvent('conversation.deleted', (ev) => { deletedIds.push(ev.conversationId) })
+      ctx.host.onEvent('notification', (ev) => { notifications.push(`${ev.level}:${ev.title}`) })
+    }), { enabled: true })
 
     const stream = await realHost.openTunnel('local', { host: '127.0.0.1', port })
     const echoed = await new Promise<string>((resolve, reject) => {

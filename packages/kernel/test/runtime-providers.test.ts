@@ -13,6 +13,7 @@ import { createFileModelsStore } from '../src/runtime/models-store.js'
 import { SecretStash, ensureDataDir } from '../src/services/index.js'
 import { assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const openBare = (t: TestContext, opts: { dir?: string; prefix?: string } = {}) => openTestRuntime(t, { useFaux: false, autoResume: false, ...opts })
 const fauxP = (provider: string, id = 'm1') => fauxProvider({ provider, models: [{ id }] })
@@ -114,13 +115,10 @@ test('runtime provider in-flight stream teardown preflight (409 when busy) and s
   const stopping = deferred<void>(), stopGate = deferred<void>()
   let disabling: Promise<void> | undefined
   t.onTestFinished(async () => { stopGate.resolve(); await disabling?.catch(() => {}) })
-  await kernel.plugins.register({
-    id: 'test:provider-stop',
-    definePlugin(ctx) {
-      ctx.provider(fauxP('stopping-provider', 'fixture').provider)
-      ctx.service({ id: 'fixture', start() {}, async stop() { stopping.resolve(); await stopGate.promise } })
-    },
-  })
+  await kernel.plugins.register(makeTestPlugin('test:provider-stop', (ctx) => {
+    ctx.provider(fauxP('stopping-provider', 'fixture').provider)
+    ctx.service({ id: 'fixture', start() {}, async stop() { stopping.resolve(); await stopGate.promise } })
+  }))
   await kernel.start()
   disabling = kernel.plugins.disable('test:provider-stop')
   await stopping.promise

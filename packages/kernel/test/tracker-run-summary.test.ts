@@ -5,11 +5,11 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary } from '@helmx/protocol'
-import { deferred, sleep, waitFor, type CleanupRegistrar } from './helpers.js'
+import { fauxToolMsg, deferred, sleep, waitFor, type CleanupRegistrar } from './helpers.js'
 import { recordUpserts } from './helpers/conv-fixture.js'
-import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 const usageKeyOf = (c: ConversationSummary) => JSON.stringify(c.contextUsage ?? null)
 
@@ -55,11 +55,10 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
   it('deduplicates doing transitions: thinking -> tool -> thinking once each, no extra frames per token', async (t) => {
     const { kernel, frames } = await openTracked(t, 'helmx-run-summary-dedup-')
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'echo hi' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'echo hi' }),
       fauxAssistantMessage('one two three four five six seven eight nine ten '.repeat(2).trim()),
     ])
-    await kernel.conversations.submitInput(1, 'trigger tool round')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'trigger tool round')
     await waitFor(() => frames.some((f) => f.status === 'done'))
 
     const doingTransitions: Array<{ doing: string; seq: number; usageKey: string }> = []
@@ -85,7 +84,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     const gate = deferred<void>()
     t.onTestFinished(() => gate.resolve())
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'echo tool-round' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'echo tool-round' }),
       async () => { await gate.promise; return fauxAssistantMessage('run1 answer') },
       fauxAssistantMessage('run2 answer'),
     ])
@@ -125,7 +124,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     const rec2 = recordUpserts(kernel, 1)
     t.onTestFinished(rec2.stop)
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'sleep 5 && echo done' }),
     ])
     void kernel.conversations.submitInput(1, 'prompt to be aborted').catch(() => {})
     await waitFor(() => kernel.conversations.getConversation(1).status === 'working')
@@ -141,7 +140,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
 
   it('blocked overrides working: pendingAsk summary is not regressed by emitRunSummary', async (t) => {
     const { kernel, frames } = await openTracked(t, 'helmx-run-summary-blocked-')
-    kernel.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 3' })], { stopReason: 'toolUse' })])
+    kernel.__faux.setResponses([fauxToolMsg('bash', { command: 'sleep 3' })])
     void kernel.conversations.submitInput(1, 'prompt triggering approval').catch(() => {})
     await waitFor(() => kernel.conversations.getConversation(1).status === 'working')
     confirmAsk(kernel)

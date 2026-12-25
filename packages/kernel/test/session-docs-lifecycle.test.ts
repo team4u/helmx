@@ -11,6 +11,7 @@ import type { PluginSessionDocHandle } from '@helmx/protocol'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import type { CleanupRegistrar } from './helpers.js'
 import { openTestRuntimeCtx, type TestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 interface App {
   kernel: TestRuntime
@@ -30,10 +31,7 @@ async function openApp(t: CleanupRegistrar): Promise<App> {
     prefix: 'helmx-sd-lifecycle-', useFaux: false, model: 'faux/faux-1', models: createModels() as never, autoResume: false,
   })
   let metrics!: PluginSessionDocHandle<{ n: number }>
-  await kernel.plugins.register({
-    id: 'p:lifecycle',
-    definePlugin: (ctx) => { metrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true }) },
-  })
+  await kernel.plugins.register(makeTestPlugin('p:lifecycle', (ctx) => { metrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true }) }))
   await kernel.start()
   const hub = await startHub({ kernel: kernel as never, port: 0 })
   t.onTestFinished(() => hub.close().catch(() => {}))
@@ -113,10 +111,7 @@ test('dedicated SSE: closes on plugin disable (with 404 reconnect), conversation
 test('transient sessionDoc (durable: false): HTTP GET + dedicated SSE + conversation.deleted cleanup with zero SQLite rows', async (t) => {
   const app = await openApp(t)
   let transient!: PluginSessionDocHandle<{ step: number } | null>
-  await app.kernel.plugins.register({
-    id: 'p:transient-http',
-    definePlugin: (ctx) => { transient = ctx.sessionDoc('live', null, { public: true, durable: false }) },
-  })
+  await app.kernel.plugins.register(makeTestPlugin('p:transient-http', (ctx) => { transient = ctx.sessionDoc('live', null, { public: true, durable: false }) }))
   const conv = await app.kernel.conversations.createConversation({})
   transient.set(conv.id, { step: 1 })
 
@@ -152,10 +147,7 @@ test('dedicated & multiplexed SSE: failed-while-enabled dependent closes matchin
       depMetrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true })
     },
   })
-  await app.kernel.plugins.register({
-    id: 'p:other',
-    definePlugin: (ctx) => { otherMetrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true }) },
-  })
+  await app.kernel.plugins.register(makeTestPlugin('p:other', (ctx) => { otherMetrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true }) }))
   depMetrics.set(1, { n: 1 })
   otherMetrics.set(1, { n: 10 })
 

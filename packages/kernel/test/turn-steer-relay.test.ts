@@ -16,6 +16,7 @@ import type { ConsumedTurnSteer, ConversationEntry, QueuedTurnSteer, TurnRequest
 import { deferred, type CleanupRegistrar } from './helpers.js'
 import { makeAssistantReply, makeTestModel } from './helpers/conv-fixture.js'
 import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const steerModel = (provider: string, id: string): Model<Api> =>
   makeTestModel(provider, id, { api: 'custom-steer-api' as Api, input: ['text', 'image'] })
@@ -52,35 +53,32 @@ async function openSteerDriver(
   let turnCount = 0
 
   if (opts.extraProvider) await kernel.models.registerRuntimeProvider(opts.extraProvider, 'test:extra-provider')
-  await kernel.plugins.register({
-    id: opts.pluginId,
-    definePlugin(ctx) {
-      const resolveTurn = (signal?: AbortSignal) => ctx.host.resolveTurnRequest(signal)
-      ctx.hook.onTurnSettled((p) => { settled.push(p) })
-      ctx.host.onEvent('conversation.entry', (ev) => { committedEntries.push(ev.entry) })
-      const provider: Provider = createProvider({
-        id: opts.providerId,
-        name: opts.providerId,
-        baseUrl: 'http://localhost:0',
-        auth: { apiKey: { name: 'local', resolve: async () => ({ auth: { apiKey: 'ok' }, source: 'test' }) } },
-        models: (opts.modelIds ?? ['m1']).map((id) => steerModel(opts.providerId, id)),
-        api: {
-          stream: () => createAssistantMessageEventStream(),
-          streamSimple: (model, _ctx, options) => {
-            const turnIndex = ++turnCount
-            const stream = createAssistantMessageEventStream()
-            const turnCtx = resolveTurn(options?.signal)!
-            void (async () => {
-              stream.push({ type: 'start', partial: steerReply(model.provider, model.id, '') })
-              await opts.onTurn({ model, stream, turnCtx, resolveTurn, signal: options?.signal, turnIndex })
-            })()
-            return stream
-          },
+  await kernel.plugins.register(makeTestPlugin(opts.pluginId, (ctx) => {
+    const resolveTurn = (signal?: AbortSignal) => ctx.host.resolveTurnRequest(signal)
+    ctx.hook.onTurnSettled((p) => { settled.push(p) })
+    ctx.host.onEvent('conversation.entry', (ev) => { committedEntries.push(ev.entry) })
+    const provider: Provider = createProvider({
+      id: opts.providerId,
+      name: opts.providerId,
+      baseUrl: 'http://localhost:0',
+      auth: { apiKey: { name: 'local', resolve: async () => ({ auth: { apiKey: 'ok' }, source: 'test' }) } },
+      models: (opts.modelIds ?? ['m1']).map((id) => steerModel(opts.providerId, id)),
+      api: {
+        stream: () => createAssistantMessageEventStream(),
+        streamSimple: (model, _ctx, options) => {
+          const turnIndex = ++turnCount
+          const stream = createAssistantMessageEventStream()
+          const turnCtx = resolveTurn(options?.signal)!
+          void (async () => {
+            stream.push({ type: 'start', partial: steerReply(model.provider, model.id, '') })
+            await opts.onTurn({ model, stream, turnCtx, resolveTurn, signal: options?.signal, turnIndex })
+          })()
+          return stream
         },
-      })
-      ctx.provider(provider, { executionMode: 'agent_turn', disableAutoCompaction: true })
-    },
-  })
+      },
+    })
+    ctx.provider(provider, { executionMode: 'agent_turn', disableAutoCompaction: true })
+  }))
   await kernel.start()
   return { kernel, dir, settled, committedEntries, getTurnCount: () => turnCount }
 }

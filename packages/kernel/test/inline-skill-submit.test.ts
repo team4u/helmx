@@ -12,7 +12,8 @@ import {
   extractContentText,
   installCleanModelEnv,
 } from './helpers/conv-fixture.js'
-import { makeSkillFixtureDir, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { submitAndWait, makeSkillFixtureDir, openTestRuntimeCtx } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 installCleanModelEnv()
 
@@ -60,8 +61,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     const prompts = capturePrompts(['skill applied', 'bare skill applied', 'rewound skill applied'])
     const conv = await kernel.conversations.createConversation({})
 
-    await kernel.conversations.submitInput(conv.id, '/skill:my-skill please check src/app.ts')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:my-skill please check src/app.ts')
     assert.equal(prompts.length, 1)
     assert.ok(prompts[0]!.startsWith('<skill id="my-skill">\n'))
     assert.ok(prompts[0]!.includes('Follow these steps carefully.'))
@@ -76,13 +76,11 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     assert.equal((inputEntries[0]!.data as { text: string }).text, '/skill:my-skill please check src/app.ts')
 
     // Bare /skill:my-skill injects fallback instruction
-    await kernel.conversations.submitInput(conv.id, '/skill:my-skill')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:my-skill')
     assert.ok(prompts[1]!.endsWith('\n</skill>\n\nFollow the instructions in the <skill> block above.'))
 
     // Rewind path (replaceFromEntryId) expands /skill:<id> while storing clean input
-    await kernel.conversations.submitInput(conv.id, '/skill:my-skill edited follow-up', { replaceFromEntryId: Number(inputEntries[0]!.id) })
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:my-skill edited follow-up', { replaceFromEntryId: Number(inputEntries[0]!.id) })
     assert.equal(prompts.length, 3)
     assert.ok(prompts[2]!.includes('<skill id="my-skill">') && prompts[2]!.endsWith('\n</skill>\n\nedited follow-up'))
   })
@@ -94,8 +92,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     const prompts = capturePrompts(['two skills applied', 'two skills bare', 'duplicate collapsed'])
     const conv = await kernel.conversations.createConversation({})
 
-    await kernel.conversations.submitInput(conv.id, '/skill:skill-a /skill:skill-b 请审查')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:skill-a /skill:skill-b 请审查')
     assert.ok(prompts[0]!.startsWith('<skill id="skill-a">\n'))
     assert.ok(prompts[0]!.includes('Body A.') && prompts[0]!.includes('Body B.'))
     assert.ok(prompts[0]!.includes('\n\n<skill_files>\nreferences/a.md\n</skill_files>\n</skill>'))
@@ -105,12 +102,10 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     const inputEntries = (await kernel.conversations.getConversationDetail(conv.id)).entries.filter((e) => e.kind === 'helmx.input')
     assert.equal((inputEntries[0]!.data as { text: string }).text, '/skill:skill-a /skill:skill-b 请审查')
 
-    await kernel.conversations.submitInput(conv.id, '/skill:skill-a  /skill:skill-b')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:skill-a  /skill:skill-b')
     assert.ok(prompts[1]!.endsWith('\n</skill>\n\nFollow the instructions in all <skill> blocks above.'))
 
-    await kernel.conversations.submitInput(conv.id, '/skill:skill-a /skill:skill-a 再次')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:skill-a /skill:skill-a 再次')
     assert.equal(prompts[2]!.split('<skill id="skill-a">').length - 1, 1)
     assert.ok(prompts[2]!.endsWith('\n</skill>\n\n再次'))
 
@@ -149,12 +144,9 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     writeSkill('my-skill', '---\nname: My Skill\ndescription: Skill\n---\n\n# Body\n')
 
     const observedModels: string[] = []
-    await kernel.plugins.register({
-      id: 'test:skill-model-observer',
-      definePlugin(ctx) {
-        ctx.hook.onBeforeTurn((payload) => { observedModels.push(payload.conversation.model); return { action: 'continue' } })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:skill-model-observer', (ctx) => {
+      ctx.hook.onBeforeTurn((payload) => { observedModels.push(payload.conversation.model); return { action: 'continue' } })
+    }))
     const prompts = capturePrompts(['agent ok', 'nextTurn ok', 'session ok'])
 
     const helmxConv = await kernel.conversations.createConversation({ ownedBy: 'helmx' })
@@ -163,14 +155,12 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     assert.equal(prompts[0], '/skill:../not-a-skill agent report text')
 
     const humanConv = await kernel.conversations.createConversation({ model: 'faux/base' })
-    await kernel.conversations.submitInput(humanConv.id, '/skill:my-skill check diff', { model: 'faux/alt', modelScope: 'nextTurn' })
-    await kernel.conversations.waitForIdle(humanConv.id)
+    await submitAndWait(kernel.conversations, humanConv.id, '/skill:my-skill check diff', { model: 'faux/alt', modelScope: 'nextTurn' })
     assert.equal(observedModels[1], 'faux/alt')
     assert.ok(prompts[1]!.includes('<skill id="my-skill">'))
     assert.equal(kernel.conversations.getConversation(humanConv.id).model, 'faux/base')
 
-    await kernel.conversations.submitInput(humanConv.id, '/skill:my-skill persist model', { model: 'faux/alt', modelScope: 'session' })
-    await kernel.conversations.waitForIdle(humanConv.id)
+    await submitAndWait(kernel.conversations, humanConv.id, '/skill:my-skill persist model', { model: 'faux/alt', modelScope: 'session' })
     await waitFor(() => kernel.conversations.getConversation(humanConv.id).model === 'faux/alt')
     assert.equal(observedModels[2], 'faux/alt')
     assert.ok(prompts[2]!.includes('<skill id="my-skill">'))
@@ -200,8 +190,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', () => {
     const prompts = capturePrompts(['kit synced'])
 
     const conv = await kernel.conversations.createConversation({})
-    await kernel.conversations.submitInput(conv.id, '/skill:kit-app inspect plugin')
-    await kernel.conversations.waitForIdle(conv.id)
+    await submitAndWait(kernel.conversations, conv.id, '/skill:kit-app inspect plugin')
     const prompt = prompts[0]!
     for (const expected of [
       '<skill_files>\n', 'references/guide.md', 'workflows/audit.js', 'helmx/kit.json', 'helmx/profiles/reviewer/SYSTEM.md',

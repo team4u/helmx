@@ -3,23 +3,20 @@
  * transient ctx.doc/ctx.sessionDoc (durable: false), 2 MiB single-pass writes, ctx.getConfig(), and publicConfig redaction.
  */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import type { PluginDocHandle, PluginSessionDocHandle, PluginSummary } from '@helmx/protocol'
 import type { PluginDocStore, PluginSessionDocStore } from '../src/plugins/index.js'
 import { MemoryConfigStore, MemoryDocStore } from './helpers.js'
-import { openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 test('doc namespace isolation, clone safety, and setConfig 501 / persistence', async (t) => {
   const { host, docs } = await openTestPluginHost(t)
-  await host.register({
-    id: 'p:docs',
-    definePlugin: (ctx) => {
-      const doc = ctx.doc('counter', { n: 0, items: [] as string[] })
-      doc.update((s) => ({ ...s, n: s.n + 1 }))
-      doc.set({ n: 99, items: ['a'] })
-      doc.get().items.push('MUTANT')
-    },
-  })
+  await host.register(makeTestPlugin('p:docs', (ctx) => {
+    const doc = ctx.doc('counter', { n: 0, items: [] as string[] })
+    doc.update((s) => ({ ...s, n: s.n + 1 }))
+    doc.set({ n: 99, items: ['a'] })
+    doc.get().items.push('MUTANT')
+  }))
   await host.register({ id: 'p:docs2', definePlugin: (ctx) => { ctx.doc('counter', { n: 0, items: [] as string[] }).update((s) => ({ ...s, n: s.n + 5 })) } })
   assert.deepEqual(docs.get('p:docs:counter', { n: -1, items: [] as string[] }), { n: 99, items: ['a'] })
   assert.equal(docs.get('p:docs2:counter', { n: -1, items: [] as string[] }).n, 5)
@@ -68,14 +65,11 @@ test('JSON-safe boundaries reject non-JSON values across ui specs, docs, and act
   doc.get().items.push('MUT')
   assert.deepEqual(docs.get('p:doc:k', { n: -1, items: [] }).items, ['a'])
 
-  await host.register({
-    id: 'p:out',
-    definePlugin: (ctx) => {
-      for (const [id, result] of [['map-out', { m: new Map([[1, 2]]) }], ['undef-out', { a: 1, b: undefined }]] as const) {
-        ctx.action({ id, description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => result as never })
-      }
-    },
-  })
+  await host.register(makeTestPlugin('p:out', (ctx) => {
+    for (const [id, result] of [['map-out', { m: new Map([[1, 2]]) }], ['undef-out', { a: 1, b: undefined }]] as const) {
+      ctx.action({ id, description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => result as never })
+    }
+  }))
   await rejectsCode(() => host.invokeAction('p:out', 'map-out', {}), 'invalid_json_value')
   await rejectsCode(() => host.invokeAction('p:out', 'undef-out', {}), 'invalid_json_value')
 })
@@ -107,39 +101,41 @@ test('doc lifecycle regression: unregister + re-register expires old handle with
 
 test('transient durable: false on ctx.doc & ctx.sessionDoc performs zero store I/O and cleans up on delete/disable', async (t) => {
   // 1. Global transient ctx.doc
-  const ops: string[] = []
-  const memDocs = new MemoryDocStore()
-  const spyDocs: PluginDocStore = {
-    get: (k, init) => { ops.push(`get:${k}`); return memDocs.get(k, init) },
-    set: (k, v) => { ops.push(`set:${k}`); memDocs.set(k, v) },
-    deletePlugin: (id) => { ops.push(`deletePlugin:${id}`); memDocs.deletePlugin(id) },
-    flush: async () => { ops.push('flush') },
+  const spyDocs = new MemoryDocStore()
+  const reads = vi.spyOn(spyDocs, 'get')
+  const deletes = vi.spyOn(spyDocs, 'deletePlugin')
+  const assertNoIO = () => {
+    assert.deepEqual([reads.mock.calls, deletes.mock.calls, spyDocs.writes, spyDocs.flushCount], [[], [], [], 0])
   }
-  const { host: docHost, eventPayloads: docEvs } = await openTestPluginHost(t, { docs: spyDocs as never })
+  const { host: docHost, eventPayloads: docEvs } = await openTestPluginHost(t, { docs: spyDocs })
   let privDoc!: PluginDocHandle<{ count: number }>
   let pubDoc!: PluginDocHandle<{ phase: string; items: string[] }>
-  await docHost.register({
-    id: 'p:tg',
-    definePlugin: (ctx) => {
-      privDoc = ctx.doc('priv', { count: 0 }, { durable: false })
-      pubDoc = ctx.doc('pub', { phase: 'idle', items: [] as string[] }, { public: true, durable: false })
-    },
-  })
+  await docHost.register(makeTestPlugin('p:tg', (ctx) => {
+    privDoc = ctx.doc('priv', { count: 0 }, { durable: false })
+    pubDoc = ctx.doc('pub', { phase: 'idle', items: [] as string[] }, { public: true, durable: false })
+  }))
   await rejectsCode(() => docHost.register({ id: 'p:bad-d', definePlugin: (ctx) => { ctx.doc('bad', {}, { durable: 'yes' as never }) } }), 'invalid_doc_spec')
+  const initial = { phase: 'idle', items: [] }
+  assert.deepEqual(docHost.listPublicDocs(), [{ pluginId: 'p:tg', name: 'pub', value: initial }])
   privDoc.set({ count: 7 })
-  pubDoc.update((p) => ({ ...p, phase: 'active', items: ['x'] }))
+  pubDoc.set({ phase: 'starting', items: ['x'] })
+  pubDoc.update((p) => ({ ...p, phase: 'active' }))
   pubDoc.get().items.push('MUTATED')
   assert.deepEqual([privDoc.get(), pubDoc.get(), docHost.getPublicDoc('p:tg', 'pub').value], [{ count: 7 }, { phase: 'active', items: ['x'] }, { phase: 'active', items: ['x'] }])
-  assert.ok(docHost.listPublicDocs().some((d) => d.pluginId === 'p:tg' && d.name === 'pub'))
-  assert.equal(docEvs.filter((e) => e.type === 'plugin.doc.updated').length, 1)
+  const updates = docEvs.filter((e) => e.type === 'plugin.doc.updated')
+  assert.deepEqual(updates.map((e) => (e.payload as { doc: { name: string } }).doc.name), ['pub', 'pub'])
+  assert.deepEqual(docHost.listPublicDocs(), [{ pluginId: 'p:tg', name: 'pub', value: pubDoc.get() }])
   throwsCode(() => pubDoc.set({ phase: 'bad', items: [undefined as never] }), 'invalid_json_value')
   throwsCode(() => pubDoc.set({ phase: 'huge', items: ['a'.repeat(2 * 1024 * 1024 + 100)] }), 'plugin_doc_too_large')
   await pubDoc.flush()
-  assert.deepEqual(ops.filter((op) => !op.startsWith('flush')), [])
+  assertNoIO()
   await docHost.disable('p:tg')
+  throwsCode(() => pubDoc.get(), 'plugin_context_expired')
   throwsCode(() => docHost.getPublicDoc('p:tg', 'pub'), 'plugin_doc_not_found')
   await docHost.enable('p:tg')
-  assert.deepEqual(docHost.getPublicDoc('p:tg', 'pub').value, { phase: 'idle', items: [] })
+  assert.deepEqual(docHost.getPublicDoc('p:tg', 'pub').value, initial)
+  assert.deepEqual(pubDoc.get(), initial)
+  assertNoIO()
 
   // 2. Session transient ctx.sessionDoc (with and without sessionDocs store)
   const sessionOps: string[] = []
@@ -187,17 +183,14 @@ test('PluginSummary.publicConfig redaction, ctx.doc.set single-pass setJson, and
   })
   await host.register({ id: 'p:cfg-no-schema', definePlugin: () => {} })
   await host.register({ id: 'p:cfg-secret-only', definePlugin: (ctx) => { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } }) } })
-  await host.register({
-    id: 'p:cfg-mixed',
-    definePlugin: (ctx) => {
-      ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
-        windowMs: { type: 'number', default: 1_000 },
-        label: { type: 'string', default: 'fast' },
-        note: { type: 'string' },
-        apiKey: { type: 'string', 'x-helmx': { secret: true } },
-      } })
-    },
-  })
+  await host.register(makeTestPlugin('p:cfg-mixed', (ctx) => {
+    ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+      windowMs: { type: 'number', default: 1_000 },
+      label: { type: 'string', default: 'fast' },
+      note: { type: 'string' },
+      apiKey: { type: 'string', 'x-helmx': { secret: true } },
+    } })
+  }))
   assert.deepEqual([host.get('p:cfg-no-schema')?.publicConfig, host.get('p:cfg-secret-only')?.publicConfig], [undefined, undefined])
   assert.deepEqual(host.get('p:cfg-mixed')?.publicConfig, { windowMs: 2_000, label: 'fast', note: 'token is [REDACTED]' })
   assert.equal('apiKey' in (host.get('p:cfg-mixed')?.publicConfig ?? {}) || 'undeclaredKey' in (host.get('p:cfg-mixed')?.publicConfig ?? {}), false)
@@ -243,23 +236,20 @@ test('PluginSummary.publicConfig redaction, ctx.doc.set single-pass setJson, and
   let defineCfg: Record<string, unknown> | undefined
   let stopCfg: Record<string, unknown> | undefined
   let capturedGet!: () => Record<string, unknown>
-  await h2.register({
-    id: 'p:cfg-ctx',
-    definePlugin(ctx) {
-      capturedGet = () => ctx.getConfig()
-      ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
-        mode: { type: 'string', default: 'fast' },
-        retries: { type: 'number', default: 2 },
-        tags: { type: 'array', items: { type: 'string' }, default: ['alpha'] },
-        unsetKey: { type: 'string', default: 'fallback' },
-        apiKey: { type: 'string', 'x-helmx': { secret: true } },
-        custom: { type: 'string' },
-      } })
-      defineCfg = ctx.getConfig()
-      ctx.action({ id: 'read_cfg', description: 'R', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ctx.getConfig() })
-      ctx.service({ id: 'svc', start() {}, stop() { stopCfg = ctx.getConfig() } })
-    },
-  })
+  await h2.register(makeTestPlugin('p:cfg-ctx', (ctx) => {
+    capturedGet = () => ctx.getConfig()
+    ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+      mode: { type: 'string', default: 'fast' },
+      retries: { type: 'number', default: 2 },
+      tags: { type: 'array', items: { type: 'string' }, default: ['alpha'] },
+      unsetKey: { type: 'string', default: 'fallback' },
+      apiKey: { type: 'string', 'x-helmx': { secret: true } },
+      custom: { type: 'string' },
+    } })
+    defineCfg = ctx.getConfig()
+    ctx.action({ id: 'read_cfg', description: 'R', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ctx.getConfig() })
+    ctx.service({ id: 'svc', start() {}, stop() { stopCfg = ctx.getConfig() } })
+  }))
   assert.deepEqual(defineCfg, { mode: 'fast', retries: 5, tags: ['alpha'], unsetKey: 'fallback', custom: 'persisted' })
   const runtimeCfg = capturedGet()
   assert.deepEqual(runtimeCfg, h2.getConfig('p:cfg-ctx'))
@@ -279,10 +269,7 @@ test('PluginSummary.publicConfig redaction, ctx.doc.set single-pass setJson, and
 
   let disabledDefCfg: Record<string, unknown> | undefined
   let disabledStale!: () => Record<string, unknown>
-  await h2.register({
-    id: 'p:cfg-disabled',
-    definePlugin(ctx) { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { level: { type: 'string', default: 'info' } } }); disabledDefCfg = ctx.getConfig(); disabledStale = () => ctx.getConfig() },
-  }, { enabled: false })
+  await h2.register(makeTestPlugin('p:cfg-disabled', (ctx) => { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { level: { type: 'string', default: 'info' } } }); disabledDefCfg = ctx.getConfig(); disabledStale = () => ctx.getConfig() }), { enabled: false })
   assert.deepEqual(disabledDefCfg, { level: 'info' })
   throwsCode(() => disabledStale(), 'plugin_context_closed', 409)
 })

@@ -2,27 +2,20 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext } from '@helmx/protocol'
 import { ActionRegistry } from '../src/plugins/capability-registry/action-registry.js'
-import { assertRejectsCode, cleanupDir, createPluginHostBackendFixture, makeTempDir, type CleanupRegistrar } from './helpers.js'
-import { createTestPluginHost, makeTestPlugin } from './helpers/plugins-fixture.js'
+import { assertRejectsCode, createPluginHostBackendFixture, deferred, useTempDir, type CleanupRegistrar } from './helpers.js'
+import { createTestPluginHost, makeTestPlugin, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const ECHO_INPUT = { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }
 const ECHO_OUTPUT = { type: 'object', properties: { value: { type: 'number' }, by: { type: 'string' } }, required: ['value', 'by'] }
 const coreEchoSpec = (id: string) => ({ id, description: `Delegated ${id}`, exposeToPrompt: false, idempotent: true, cli: { hidden: true }, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT })
 
-async function openDelegationHost(t: CleanupRegistrar, prefix: string) {
-  const dataDir = await makeTempDir(prefix)
-  const bundle = createTestPluginHost({
-    dataDir,
+function useDelegationHost(t: CleanupRegistrar, prefix: string) {
+  const { host } = createTestPluginHost({
+    dataDir: useTempDir(t, prefix),
     host: { ...createPluginHostBackendFixture(), onEvent: () => () => {}, emitEvent: () => {} },
   })
-  t.onTestFinished(async () => {
-    try {
-      await bundle.host.dispose()
-    } finally {
-      await cleanupDir(dataDir)
-    }
-  })
-  return bundle
+  t.onTestFinished(() => host.dispose())
+  return host
 }
 
 const recordPlanModeGuard = (calls: unknown[]) => makeTestPlugin('test:guard', (ctx) => {
@@ -34,30 +27,24 @@ const recordPlanModeGuard = (calls: unknown[]) => makeTestPlugin('test:guard', (
 test('delegated core actions: catalog/visibility/guard/missing-target/disable-enable lifecycle and live-task tracking', async (t) => {
   const seen: Array<{ input: unknown; context: PluginActionContext }> = []
   const guardCalls: unknown[] = []
-  let release!: () => void
-  const gate = new Promise<void>((r) => { release = r })
+  const entered = deferred<void>()
+  const gate = deferred<void>()
+  const host = useDelegationHost(t, 'helmx-core-delegate-')
+  t.onTestFinished(() => gate.resolve())
 
-  const { host } = await openDelegationHost(t, 'helmx-core-delegate-')
-
-  await host.register({
-    id: 'test:impl',
-    definePlugin(ctx) {
-      ctx.action({
-        id: 'echo', description: 'Internal impl', visibility: 'internal', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }, context) => { seen.push({ input, context }); return { value: input.value, by: 'plugin' } },
-      })
-    },
-  }, { enabled: true })
+  await host.register(makeTestPlugin('test:impl', (ctx) => {
+    ctx.action({
+      id: 'echo', description: 'Internal impl', visibility: 'internal', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+      handler: (input: { value: number }, context) => { seen.push({ input, context }); return { value: input.value, by: 'plugin' } },
+    })
+  }), { enabled: true })
   await host.register(recordPlanModeGuard(guardCalls), { enabled: true })
-  await host.register({
-    id: 'test:slow',
-    definePlugin(ctx) {
-      ctx.action({
-        id: 'wait', description: 'Slow impl', visibility: 'internal', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        async handler(input: { value: number }) { await gate; return { value: input.value, by: 'slow' } },
-      })
-    },
-  }, { enabled: true })
+  await host.register(makeTestPlugin('test:slow', (ctx) => {
+    ctx.action({
+      id: 'wait', description: 'Slow impl', visibility: 'internal', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+      async handler(input: { value: number }) { entered.resolve(); await gate.promise; return { value: input.value, by: 'slow' } },
+    })
+  }), { enabled: true })
 
   host.registerCoreAction('core:demo', coreEchoSpec('echo'), { delegate: { pluginId: 'test:impl', actionId: 'echo' } })
   host.registerCoreAction('core:demo', coreEchoSpec('missing_action'), { delegate: { pluginId: 'test:impl', actionId: 'nope' } })
@@ -110,18 +97,18 @@ test('delegated core actions: catalog/visibility/guard/missing-target/disable-en
 
   // 6. Live task tracking lands on delegate plugin & blocks disable; core target rejected
   const pending = host.invokeAction('core:demo', 'wait', { value: 1 }, {}, { surface: 'http' })
-  await new Promise((r) => setImmediate(r))
+  await entered.promise
   assert.equal(host.activeTaskCount('core:demo'), 0)
   assert.equal(host.activeTaskCount('test:slow'), 1)
   await assertRejectsCode(() => host.disable('test:slow'), 'plugin_has_live_tasks', 409)
-  release()
+  gate.resolve()
   assert.deepEqual(await pending, { value: 1, by: 'slow' })
   await host.disable('test:slow')
   assert.equal(host.activeTaskCount('test:slow'), 0)
 
-  assert.throws(
-    () => host.registerCoreAction('core:demo', coreEchoSpec('bad1'), { delegate: { pluginId: 'core:other', actionId: 'x' } }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_action_spec' && err.status === 400,
+  throwsCode(
+    () => host.registerCoreAction('core:demo', coreEchoSpec('nested'), { delegate: { pluginId: 'core:other', actionId: 'x' } }),
+    'invalid_action_spec', 400, /delegate\.pluginId must be a non-core plugin id/,
   )
 })
 
@@ -140,161 +127,103 @@ test('ActionRegistry rejects handler + delegate together without registering eit
   assert.equal(registry.get('core:demo', 'echo')?.handler, undefined)
 })
 
-test('readOnly declaration + intent:query gate: server-side, re-checked on the final delegate target, never borrowed from Plan Mode', async (t) => {
+const query = { surface: 'http', intent: 'query' } as const
+const conversation = { conversationId: 7 }
+
+test('readOnly distinguishes idempotent writes and undeclared actions and validates input first', async (t) => {
+  const host = useDelegationHost(t, 'helmx-readonly-gate-')
   const executed: string[] = []
-  const guardCalls: unknown[] = []
-
-  const { host } = await openDelegationHost(t, 'helmx-readonly-gate-')
-
-  await host.register({
-    id: 'test:ro',
-    definePlugin(ctx) {
+  const cases = [
+    ['pure_read', { idempotent: true, readOnly: true }],
+    ['idempotent_write', { idempotent: true }],
+    ['plain', {}],
+  ] as const
+  await host.register(makeTestPlugin('test:ro', (ctx) => {
+    for (const [id, flags] of cases) {
       ctx.action({
-        id: 'pure_read', description: 'Read only', idempotent: true, readOnly: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }) => { executed.push('pure_read'); return { value: input.value, by: 'plugin' } },
+        id, description: id, ...flags, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+        handler: ({ value }: { value: number }) => { executed.push(id); return { value, by: 'plugin' } },
       })
-      // Idempotent *write* (e.g. mark-as-read): replay-safe but NOT read-only. Must be refused for `query`.
-      ctx.action({
-        id: 'idempotent_write', description: 'Idempotent write', idempotent: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }) => { executed.push('idempotent_write'); return { value: input.value, by: 'plugin' } },
-      })
-      // Undeclared action: neither idempotent nor readOnly.
-      ctx.action({
-        id: 'plain', description: 'Plain', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }) => { executed.push('plain'); return { value: input.value, by: 'plugin' } },
-      })
-    },
-  }, { enabled: true })
-  await host.register(recordPlanModeGuard(guardCalls), { enabled: true })
-
-  // A delegating core action: its own metadata is irrelevant to the gate — the *final* target decides.
-  host.registerCoreAction('core:demo', { ...coreEchoSpec('to_pure'), readOnly: false }, { delegate: { pluginId: 'test:ro', actionId: 'pure_read' } })
-  host.registerCoreAction('core:demo', { ...coreEchoSpec('to_write'), readOnly: true }, { delegate: { pluginId: 'test:ro', actionId: 'idempotent_write' } })
-
-  // 1. Declaration is in the catalog (same trust level as `idempotent`: plugin self-declared, but hard-constrained server-side)
+    }
+  }))
   const listed = host.listActions()
   assert.equal(listed.find((m) => m.pluginId === 'test:ro' && m.id === 'pure_read')?.readOnly, true)
   assert.equal(listed.find((m) => m.pluginId === 'test:ro' && m.id === 'idempotent_write')?.readOnly, undefined)
   assert.deepEqual(host.prepareAction('test:ro', 'pure_read', { value: 1 }, {}), { idempotent: true, readOnly: true })
-
-  // 2. Default intent: zero behaviour change — every action still runs as before
-  for (const id of ['pure_read', 'idempotent_write', 'plain']) {
+  for (const [id] of cases) {
     assert.deepEqual(await host.invokeAction('test:ro', id, { value: 1 }, {}, { surface: 'http' }), { value: 1, by: 'plugin' })
   }
-  assert.deepEqual(await host.invokeAction('core:demo', 'to_write', { value: 1 }, {}, { surface: 'http' }), { value: 1, by: 'plugin' })
   executed.length = 0
-
-  // 3. intent:query — only `readOnly: true` runs; idempotent writes and undeclared actions are refused 403 before any handler runs
-  assert.deepEqual(await host.invokeAction('test:ro', 'pure_read', { value: 2 }, {}, { surface: 'http', intent: 'query' }), { value: 2, by: 'plugin' })
+  assert.deepEqual(await host.invokeAction('test:ro', 'pure_read', { value: 2 }, {}, query), { value: 2, by: 'plugin' })
   for (const action of ['idempotent_write', 'plain']) {
-    await assertRejectsCode(() => host.invokeAction('test:ro', action, { value: 2 }, {}, { surface: 'http', intent: 'query' }), 'action_not_read_only', 403)
+    await rejectsCode(host.invokeAction('test:ro', action, { value: 2 }, {}, query), 'action_not_read_only', 403)
   }
+  await rejectsCode(host.invokeAction('test:ro', 'pure_read', { value: 'x' }, {}, query), 'validation_error', 400)
   assert.deepEqual(executed, ['pure_read'])
 
-  // 4. Delegation: intent survives the hop and is re-verified against the FINAL action, not the delegating entry's metadata
-  assert.deepEqual(await host.invokeAction('core:demo', 'to_pure', { value: 3 }, {}, { surface: 'http', intent: 'query' }), { value: 3, by: 'plugin' })
-  const refused = await host.invokeAction('core:demo', 'to_write', { value: 3 }, {}, { surface: 'http', intent: 'query' }).then(() => 'ran', (err: unknown) => err)
-  assert.ok(refused instanceof HelmxError && refused.code === 'action_not_read_only' && refused.status === 403)
-  const details = (refused as HelmxError).details as Record<string, unknown>
-  assert.equal(details['pluginId'], 'test:ro')
-  assert.equal(details['actionId'], 'idempotent_write')
-  assert.deepEqual(executed, ['pure_read', 'pure_read'])
-
-  // 5. Normal permission checks still run first: `query` never widens visibility or input validation
-  await host.register({
-    id: 'test:internal',
-    definePlugin(ctx) {
-      ctx.action({
-        id: 'hidden_read', description: 'Hidden', visibility: 'internal', idempotent: true, readOnly: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }) => ({ value: input.value, by: 'plugin' }),
-      })
-    },
-  }, { enabled: true })
-  await assertRejectsCode(() => host.invokeAction('test:internal', 'hidden_read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), 'action_visibility_forbidden', 403)
-  await assertRejectsCode(() => host.invokeAction('test:ro', 'pure_read', { value: 'x' }, {}, { surface: 'http', intent: 'query' }), 'validation_error', 400)
-
-  // 6. The read-only gate is NOT the Plan Mode guard: a `query` refusal happens even for a user-surface HTTP call
-  //    (where the conversation guard is not invoked at all) and the guard still receives the unchanged `idempotent` flag.
-  guardCalls.length = 0
-  executed.length = 0
-  await assertRejectsCode(() => host.invokeAction('test:ro', 'idempotent_write', { value: 4 }, { conversationId: 7 }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only', 403)
-  assert.equal(guardCalls.length, 0)
-  assert.deepEqual(executed, [])
-  await host.invokeAction('test:ro', 'pure_read', { value: 5 }, { conversationId: 7 }, { surface: 'http', authKind: 'process', intent: 'query' })
-  assert.deepEqual(guardCalls, [{ conversationId: 7, pluginId: 'test:ro', actionId: 'pure_read', idempotent: true, surface: 'run_action' }])
-
-  // 7. Declaration validation: readOnly must be boolean, and readOnly:true requires idempotent:true
-  assert.throws(
-    () => host.registerCoreAction('core:demo', { ...coreEchoSpec('bad_ro'), idempotent: undefined, readOnly: true, handler: () => ({ value: 0, by: 'k' }) }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && /readOnly: true requires idempotent: true/.test(err.message),
-  )
-  assert.throws(
-    () => host.registerCoreAction('core:demo', { ...coreEchoSpec('bad_ro2'), readOnly: 'yes' as unknown as boolean, handler: () => ({ value: 0, by: 'k' }) }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400 && /readOnly must be a boolean/.test(err.message),
-  )
-  await assertRejectsCode(() => host.invokeAction('core:demo', 'bad_ro', { value: 1 }, {}, { surface: 'http' }), 'unknown_action', 404)
+  // Keep the owner registered so a rejected declaration must resolve as unknown_action.
+  host.registerCoreAction('core:demo', coreEchoSpec('to_pure'), { delegate: { pluginId: 'test:ro', actionId: 'pure_read' } })
+  for (const [id, flags, message] of [
+    ['bad_ro', { idempotent: undefined, readOnly: true }, /readOnly: true requires idempotent: true/],
+    ['bad_ro2', { readOnly: 'yes' as never }, /readOnly must be a boolean/],
+  ] as const) {
+    throwsCode(() => host.registerCoreAction('core:demo', {
+      ...coreEchoSpec(id), ...flags, handler: () => ({ value: 0, by: 'k' }),
+    }), 'validation_error', 400, message)
+    await rejectsCode(host.invokeAction('core:demo', id, { value: 1 }, {}, { surface: 'http' }), 'unknown_action', 404)
+  }
 })
 
-test('intent=query delegate hop: invocable range is preserved per hop (liveness, visibility, scope) and the guard runs on the true caller exactly once', async (t) => {
-  const executed: string[] = []
-  const guardCalls: unknown[] = []
+// The final action decides read-only access. Plan Mode sees only the entry and the true caller.
+for (const [visibility, target, read, write, writeFlags, entryFlags] of [
+  ['internal', 'test:leaf', 'read', 'write', {}, { visibility: 'public' }],
+  ['public', 'test:ro', 'pure_read', 'idempotent_write', { idempotent: true }, { readOnly: false }],
+] as const) {
+  test(`intent=query checks ${visibility} delegate access, liveness and the real caller once`, async (t) => {
+    const host = useDelegationHost(t, 'helmx-readonly-hop-')
+    const guardCalls: unknown[] = []
+    const executed: string[] = []
+    const internal = visibility === 'internal'
+    await host.register(makeTestPlugin(target, (ctx) => {
+      for (const [id, flags] of [[read, { idempotent: true, readOnly: true }], [write, writeFlags]] as const) {
+        ctx.action({
+          id, description: id, visibility, ...flags, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
+          handler: ({ value }: { value: number }, context) => {
+            executed.push(`${id}:${context.callerPluginId}`)
+            return { value, by: target }
+          },
+        })
+      }
+    }))
+    await host.register(recordPlanModeGuard(guardCalls))
+    host.registerCoreAction('core:demo', { ...coreEchoSpec('to_pure'), ...entryFlags }, { delegate: { pluginId: target, actionId: read } })
+    host.registerCoreAction('core:demo', { ...coreEchoSpec('to_write'), visibility: 'public', readOnly: true }, { delegate: { pluginId: target, actionId: write } })
+    const invoke = (id: string) => host.invokeAction('core:demo', id, { value: 3 }, {}, query)
+    assert.deepEqual(await host.invokeAction('core:demo', 'to_write', { value: 1 }, {}, { surface: 'http' }), { value: 1, by: target })
+    executed.length = 0
+    assert.deepEqual(await invoke('to_pure'), { value: 3, by: target })
+    assert.deepEqual(executed, [`${read}:core:demo`])
+    executed.length = 0
+    if (internal) {
+      await rejectsCode(host.invokeAction(target, read, { value: 1 }, {}, query), 'action_visibility_forbidden', 403)
+      assert.deepEqual(executed, [])
+    }
+    await host.disable(target)
+    await rejectsCode(invoke('to_pure'), 'plugin_disabled', 409)
+    await host.enable(target)
+    const refused = await rejectsCode(invoke('to_write'), 'action_not_read_only', 403)
+    const details = refused.details as Record<string, unknown>
+    assert.equal(details.pluginId, target)
+    assert.equal(details.actionId, write)
+    assert.deepEqual(executed, [])
 
-  const { host } = await openDelegationHost(t, 'helmx-readonly-hop-')
-
-  await host.register({
-    id: 'test:leaf',
-    definePlugin(ctx) {
-      ctx.action({
-        id: 'read', description: 'Leaf read', visibility: 'internal', idempotent: true, readOnly: true, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }, context: PluginActionContext) => { executed.push(`leaf:${String(context.callerPluginId)}`); return { value: input.value, by: 'leaf' } },
-      })
-      ctx.action({
-        id: 'write', description: 'Leaf write', visibility: 'internal', inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT,
-        handler: (input: { value: number }) => { executed.push('write'); return { value: input.value, by: 'leaf' } },
-      })
-    },
-  }, { enabled: true })
-  await host.register(recordPlanModeGuard(guardCalls), { enabled: true })
-
-  // Production shape of a delegate: core action → plugin action (a 2nd hop is impossible by construction, asserted below)
-  host.registerCoreAction('core:chain', { ...coreEchoSpec('read'), visibility: 'public' }, { delegate: { pluginId: 'test:leaf', actionId: 'read' } })
-  host.registerCoreAction('core:chain', { ...coreEchoSpec('write'), visibility: 'public', readOnly: true }, { delegate: { pluginId: 'test:leaf', actionId: 'write' } })
-  // A core delegate can only target a non-core plugin, so no chain can exceed one hop and no hop can hide behind another
-  assert.throws(
-    () => host.registerCoreAction('core:chain', coreEchoSpec('nested'), { delegate: { pluginId: 'core:other', actionId: 'x' } }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_action_spec' && /delegate\.pluginId must be a non-core plugin id/.test(err.message),
-  )
-
-  // 1. `query` crosses the hop; the leaf is stamped with the delegating plugin (existing), not the HTTP caller
-  assert.deepEqual(await host.invokeAction('core:chain', 'read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), { value: 1, by: 'leaf' })
-  assert.deepEqual(executed, ['leaf:core:chain'])
-  executed.length = 0
-
-  // 2. Visibility is re-checked at the hop: the internal leaf is not HTTP-callable even with `query` (intent grants no visibility)
-  await assertRejectsCode(() => host.invokeAction('test:leaf', 'read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), 'action_visibility_forbidden', 403)
-  assert.deepEqual(executed, [])
-
-  // 3. Liveness is re-checked at the hop: disabling the leaf stops the chain with 409 before any handler
-  await host.disable('test:leaf')
-  await assertRejectsCode(() => host.invokeAction('core:chain', 'read', { value: 1 }, {}, { surface: 'http', intent: 'query' }), 'plugin_disabled', 409)
-  await host.enable('test:leaf')
-
-  // 4. A write at the end of a read-only-looking entry is refused at the hop target; details name the FINAL action, not the entry
-  const refused = await host.invokeAction('core:chain', 'write', { value: 1 }, {}, { surface: 'http', intent: 'query' }).then(() => 'ran', (err: unknown) => err)
-  assert.ok(refused instanceof HelmxError && refused.code === 'action_not_read_only' && refused.status === 403)
-  const details = (refused as HelmxError).details as Record<string, unknown>
-  assert.equal(details['pluginId'], 'test:leaf')
-  assert.equal(details['actionId'], 'write')
-  assert.deepEqual(executed, [])
-
-  // 5. The guard runs exactly once per call, on the entry with the true caller identity; `query` neither skips nor duplicates it
-  guardCalls.length = 0
-  await host.invokeAction('core:chain', 'read', { value: 2 }, { conversationId: 7 }, { surface: 'http', authKind: 'process', intent: 'query' })
-  assert.deepEqual(guardCalls, [{ conversationId: 7, pluginId: 'core:chain', actionId: 'read', idempotent: true, surface: 'run_action' }])
-  // And a `query` refusal still happens when the guard is NOT invoked (plain user surface) — the two mechanisms are independent
-  guardCalls.length = 0
-  executed.length = 0
-  await assertRejectsCode(() => host.invokeAction('core:chain', 'write', { value: 2 }, { conversationId: 7 }, { surface: 'http', authKind: 'user', intent: 'query' }), 'action_not_read_only', 403)
-  assert.equal(guardCalls.length, 0)
-  assert.deepEqual(executed, [])
-})
+    const [owner, allowed, denied] = internal ? ['core:demo', 'to_pure', 'to_write'] : [target, read, write]
+    await host.invokeAction(owner, allowed, { value: 5 }, conversation, { ...query, authKind: 'process' })
+    assert.deepEqual(guardCalls, [{ ...conversation, pluginId: owner, actionId: allowed, idempotent: true, surface: 'run_action' }])
+    guardCalls.length = 0
+    executed.length = 0
+    await rejectsCode(host.invokeAction(owner, denied, { value: 4 }, conversation, { ...query, authKind: 'user' }), 'action_not_read_only', 403)
+    assert.deepEqual(guardCalls, [])
+    assert.deepEqual(executed, [])
+  })
+}

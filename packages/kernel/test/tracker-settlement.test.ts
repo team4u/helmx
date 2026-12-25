@@ -8,27 +8,24 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness } from '@earendil-works/pi-durable'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary } from '@helmx/protocol'
 import { isContinuedRun, type ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
-import { deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConvMeta, openRawTracker, openTrackerHarness } from './helpers/conv-fixture.js'
+import { fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { openRawTracker, openTrackerHarness } from './helpers/conv-fixture.js'
 
 interface SettlementRecord { outcome: string; error: string | undefined; inputIds: string[]; settledAt: number; conversation: ConversationSummary }
 
 async function openTracker(t: CleanupRegistrar) {
   const settled: SettlementRecord[] = []
   const summaries: ConversationSummary[] = []
-  const raw = await openRawTracker(allocTempDir(t, 'helmx-tracker-settlement-'), {
+  const raw = await openRawTracker(t, allocTempDir(t, 'helmx-tracker-settlement-'), {
     onSummaryChanged: (s) => { summaries.push(s) },
     onTurnSettled: (p, inputs) => { settled.push({ outcome: p.outcome, error: p.error, inputIds: inputs.map((i) => i.id), settledAt: p.settledAt, conversation: p.conversation }) },
   })
-  t.onTestFinished(() => raw.close())
-  const conv = await raw.harness.conversation(raw.conversationId as never, BACKGROUND_CONTEXT)
-  assert.ok(conv)
-  return { ...raw, conv, settled, summaries }
+  return { ...raw, settled, summaries }
 }
 
 async function submitBound(conv: NonNullable<Awaited<ReturnType<Harness['conversation']>>>, tracker: ConversationTracker, cid: number, id: string, text: string) {
@@ -37,20 +34,8 @@ async function submitBound(conv: NonNullable<Awaited<ReturnType<Harness['convers
   tracker.bindSubmission(cid, id, sub.id as number)
 }
 
-async function openHarnessDir(dir: string, resume = false, events: Partial<TrackerEvents> = {}) {
-  const { database, store, harness, faux, makeTracker } = await openTrackerHarness(dir, { autoResume: resume })
-  const tracker = makeTracker(events)
-  return {
-    database, store, harness, faux, tracker,
-    close: async (cid?: number) => {
-      if (cid !== undefined) tracker.stopObserving(cid)
-      tracker.close()
-      await harness.close(BACKGROUND_CONTEXT)
-      await store.close()
-      await database.close()
-    },
-  }
-}
+const openHarnessDir = (dir: string, autoResume = false, events?: Partial<TrackerEvents>) =>
+  openTrackerHarness(dir, { autoResume }, events)
 
 describe('isContinuedRun: logical-run identity (generic facts, zero policy)', () => {
   const cases: Array<[string, Parameters<typeof isContinuedRun>[0], Parameters<typeof isContinuedRun>[1], boolean]> = [
@@ -71,8 +56,8 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
   it('multi-round tool turn settles once; back-to-back turns each settle once', async (t) => {
     const { tracker, harness, conv, settled, faux, conversationId: cid } = await openTracker(t)
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'echo one' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('bash', { command: 'echo two' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('bash', { command: 'echo one' }),
+      fauxToolMsg('bash', { command: 'echo two' }),
       fauxAssistantMessage('final answer'),
       fauxAssistantMessage('second answer'),
     ])
@@ -95,8 +80,8 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
     const { tracker, store, harness, conv, settled, summaries, faux, conversationId: cid } = await openTracker(t)
     const delayed = (msg: ReturnType<typeof fauxAssistantMessage>) => async () => { await sleep(20); return msg }
     faux.setResponses([
-      delayed(fauxAssistantMessage([fauxToolCall('bash', { command: 'echo one' })], { stopReason: 'toolUse' })),
-      delayed(fauxAssistantMessage([fauxToolCall('bash', { command: 'echo two' })], { stopReason: 'toolUse' })),
+      delayed(fauxToolMsg('bash', { command: 'echo one' })),
+      delayed(fauxToolMsg('bash', { command: 'echo two' })),
       delayed(fauxAssistantMessage('final answer')),
     ])
     await submitBound(conv, tracker, cid, 'timing-1', 'multi-round')
@@ -158,8 +143,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
     {
       const p1 = await openHarnessDir(dir)
       try {
-        cid = (await p1.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)).id as number
-        p1.store.upsertConv(makeConvMeta(cid, { runDurationMs: 4_200, runStartedAt: Date.now() - 600_000 }))
+        cid = (await p1.createConv({ runDurationMs: 4_200, runStartedAt: Date.now() - 600_000 })).id
         await p1.store.flushPublic()
       } finally { await p1.close() }
     }
@@ -171,7 +155,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
         assert.ok(p2.store.getConv(cid)?.runStartedAt === undefined && p2.store.getConv(cid)?.runDurationMs === 4_200)
         assert.ok(p2.tracker.summaryOf(cid).runStartedAt === undefined && p2.tracker.summaryOf(cid).runDurationMs === 4_200)
         await p2.store.flushPublic()
-      } finally { await p2.close(cid) }
+      } finally { await p2.close() }
     }
     {
       const db = await openHelmxDatabase(dir)
@@ -212,9 +196,8 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
     let cid = 0
     {
       const p1 = await openHarnessDir(dir, true)
-      const conv = await p1.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
+      const { conv } = await p1.createConv({})
       cid = conv.id as number
-      p1.store.upsertConv(makeConvMeta(cid))
       await p1.store.flushPublic()
       const entered = deferred<void>()
       p1.faux.setResponses([async () => { entered.resolve(); return await new Promise<ReturnType<typeof fauxAssistantMessage>>(() => {}) }])
@@ -242,7 +225,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
         const rec = settled[0]!
         assert.ok(rec.conversation.runStartedAt === undefined && rec.conversation.runDurationMs === rec.settledAt - inputCreatedAt && (rec.conversation.runDurationMs ?? 0) >= 4_500 && p2.store.getConv(cid)?.runStartedAt === undefined)
       } finally {
-        await p2.close(cid)
+        await p2.close()
       }
     }
   })

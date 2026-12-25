@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { GenerationTask, type Harness, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
@@ -17,9 +17,9 @@ import type { ConversationTracker, TrackerEvents } from '../src/runtime/conversa
 import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
 import { HelmxStore, summaryOf } from '../src/runtime/store.js'
-import { deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConvMeta, openTrackerHarness } from './helpers/conv-fixture.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { fauxToolMsg, deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { openTrackerHarness } from './helpers/conv-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 import { MAX_PUBLIC_ENTRY_BYTES } from '../src/runtime/entry-projection.js'
 
 describe('toConversationEntry & deriveConversationLive', () => {
@@ -167,30 +167,8 @@ describe('EventHub core event types', () => {
 })
 
 describe('ConversationTracker real SDK timeline and live events', () => {
-  async function openSdkHarness(dir: string, events: Partial<TrackerEvents> = {}) {
-    const { database: db, store, harness, faux, makeTracker } = await openTrackerHarness(dir, { settings: { followUpMode: 'all' } })
-    const tracker = makeTracker(events)
-    return {
-      db,
-      store,
-      harness,
-      faux,
-      tracker,
-      createConv: async (upsertMeta = false) => {
-        const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
-        const id = conv.id as number
-        if (upsertMeta) store.upsertConv(makeConvMeta(id))
-        return { conv, id }
-      },
-      close: async () => {
-        tracker.close()
-        await harness.close(BACKGROUND_CONTEXT)
-        const err = await store.close()
-        await db.close()
-        if (err !== undefined) throw new HelmxError('store_flush_failed', String(err), 500)
-      },
-    }
-  }
+  const openSdkHarness = (dir: string, events?: Partial<TrackerEvents>) =>
+    openTrackerHarness(dir, { settings: { followUpMode: 'all' } }, events)
 
   async function openCollected(t: CleanupRegistrar, prefix = 'helmx-timeline-') {
     const entries: Array<{ conversationId: number; entry: ConversationEntry }> = []
@@ -207,7 +185,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
 
   it('observes the full commit in order with a one-entry observer window', async (t) => {
     const { tracker, createConv, entries } = await openCollected(t)
-    const { conv, id } = await createConv(true)
+    const { conv, id } = await createConv({})
     await Promise.all([tracker.observe(id), tracker.observe(id)])
     const ids = await conv.commit(async (tx) => {
       const appended = []
@@ -228,8 +206,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'helmx.input') committed.resolve(event.entry)
     }))
     kernel.__faux.setResponses([fauxAssistantMessage('received')])
-    await kernel.conversations.submitInput(1, '', { attachments: [id] })
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, '', { attachments: [id] })
 
     const live = await committed.promise
     const history = (await kernel.conversations.getConversationDetail(1)).entries.find(entry => entry.id === live.id)
@@ -334,7 +311,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     })
     const path = 'src/config.ts'
     kernel.__faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('hold_for_preview', { path })], { stopReason: 'toolUse' }),
+      fauxToolMsg('hold_for_preview', { path }),
       fauxAssistantMessage('Done'),
     ])
     const snapshots: ConversationLive[] = []
@@ -398,7 +375,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     })
     t.onTestFinished(() => sdk.close())
 
-    const { conv, id } = await sdk.createConv(true)
+    const { conv, id } = await sdk.createConv({})
     await sdk.tracker.observe(id)
     sdk.faux.setResponses([fauxAssistantMessage('ok')])
     const meta = { from: 'superagent', turn: 3 }
@@ -427,7 +404,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       const sdk = await openSdkHarness(dir, { onSummaryChanged: (s) => emitted.push({ lastEntryId: s.lastEntryId }) })
       try {
         sdk.faux.setResponses([fauxAssistantMessage('hello back')])
-        const { conv, id } = await sdk.createConv(true)
+        const { conv, id } = await sdk.createConv({})
         convId = id
         const latestVisible = async () => {
           const view = await conv.entries({ order: 'ascending' }, 50, undefined, BACKGROUND_CONTEXT)
@@ -481,7 +458,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     })
     t.onTestFinished(() => sdk.close())
 
-    const { conv, id } = await sdk.createConv(true)
+    const { conv, id } = await sdk.createConv({})
     // Turn 1 before observe: creates historical pi.assistant.
     sdk.faux.setResponses([fauxAssistantMessage('historical answer from turn 1')])
     await conv.submit({ type: 'input', content: 'turn 1' }, BACKGROUND_CONTEXT)

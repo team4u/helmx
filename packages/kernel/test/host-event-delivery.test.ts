@@ -11,8 +11,8 @@ import type { ConversationEntry, HelmxEventFrame } from '@helmx/protocol'
 import { EventHub } from '../src/runtime/events.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConversation } from './helpers/plugin-fixture.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin, makeConversation } from './helpers/plugin-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const tick = () => new Promise<void>((r) => setImmediate(r))
 const openKernel = (t: CleanupRegistrar, name: string) =>
@@ -40,17 +40,14 @@ describe('host event single-delivery contract', () => {
     t.onTestFinished(() => gate.resolve())
     let entered = 0
     let completed = 0
-    await kernel.plugins.register({
-      id: 'test:entry-listener',
-      definePlugin(ctx) {
-        ctx.host.onEvent('conversation.entry', async (raw) => {
-          assert.ok((raw as { entry?: { id?: number } }).entry?.id !== undefined)
-          entered += 1
-          await gate.promise
-          completed += 1
-        })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:entry-listener', (ctx) => {
+      ctx.host.onEvent('conversation.entry', async (raw) => {
+        assert.ok((raw as { entry?: { id?: number } }).entry?.id !== undefined)
+        entered += 1
+        await gate.promise
+        completed += 1
+      })
+    }))
     const frames: HelmxEventFrame[] = []
     kernel.events.subscribe((frame) => { if (frame.event.type === 'conversation.entry') frames.push(frame) })
 
@@ -126,10 +123,8 @@ describe('host event single-delivery contract', () => {
     const { internalEntries, sseEntries, release } = captureEntries(kernel)
 
     kernel.__faux.setResponses([fauxAssistantMessage('answer one'), fauxAssistantMessage('answer two')])
-    await kernel.conversations.submitInput(1, 'first question')
-    await kernel.conversations.waitForIdle(1)
-    await kernel.conversations.submitInput(1, 'second question')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'first question')
+    await submitAndWait(kernel.conversations, 1, 'second question')
     await waitFor(() => internalEntries.filter((e) => e.kind === 'pi.assistant').length >= 2)
 
     assert.ok(internalEntries.length >= 2)
@@ -148,8 +143,7 @@ describe('host event single-delivery contract', () => {
       ], { stopReason: 'toolUse' }),
       fauxAssistantMessage('done'),
     ])
-    await kernel.conversations.submitInput(1, 'run projection test')
-    await kernel.conversations.waitForIdle(1)
+    await submitAndWait(kernel.conversations, 1, 'run projection test')
     await waitFor(() =>
       internalEntries.some((e) => e.kind === 'pi.tool-result') &&
       sseEntries.some((e) => e.kind === 'pi.tool-result') &&
@@ -188,10 +182,7 @@ describe('host event single-delivery contract', () => {
 
     // 1. broadcast:false skips SSE without advancing seq and invokes internal listener once
     const received: unknown[] = []
-    await kernel.plugins.register({
-      id: 'test:private-listener',
-      definePlugin(ctx) { ctx.host.onEvent('conversation.upsert', (raw) => { received.push(raw) }) },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:private-listener', (ctx) => { ctx.host.onEvent('conversation.upsert', (raw) => { received.push(raw) }) }))
     const frames: HelmxEventFrame[] = []
     kernel.events.subscribe((frame) => frames.push(frame))
     const seqBefore = kernel.events.seq
@@ -205,13 +196,10 @@ describe('host event single-delivery contract', () => {
     const gate = deferred()
     t.onTestFinished(() => gate.resolve())
     let slowEntered = 0
-    await kernel.plugins.register({
-      id: 'test:slow-listener',
-      definePlugin(ctx) {
-        ctx.host.onEvent('conversation.entry', async () => { slowEntered += 1; await gate.promise })
-        ctx.host.onEvent('conversation.entry', async () => { throw new Error('listener exploded') })
-      },
-    })
+    await kernel.plugins.register(makeTestPlugin('test:slow-listener', (ctx) => {
+      ctx.host.onEvent('conversation.entry', async () => { slowEntered += 1; await gate.promise })
+      ctx.host.onEvent('conversation.entry', async () => { throw new Error('listener exploded') })
+    }))
     kernel.__faux.setResponses([fauxAssistantMessage('answer')])
     const submitted = kernel.conversations.submitInput(1, 'prompt under slow listener')
     await waitFor(() => slowEntered >= 1, 5_000)

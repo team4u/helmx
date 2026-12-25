@@ -6,12 +6,13 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { ARCHIVED_TAG, HelmxError } from '@helmx/protocol'
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { fauxToolMsg, assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 type AsyncLookupFn = (id: never, ctx: unknown) => Promise<unknown>
 
@@ -37,7 +38,7 @@ test('mid-await ownership flip races reject 409 with zero side effects (abort, s
   {
     const k = await openTestRuntime(t)
     k.ownership.markOwnership(1, 'helmx')
-    k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5 && echo done' })], { stopReason: 'toolUse' }), fauxAssistantMessage('unused')])
+    k.__faux.setResponses([fauxToolMsg('bash', { command: 'sleep 5 && echo done' }), fauxAssistantMessage('unused')])
     void k.conversations.submitInput(1, 'q').catch(() => {})
     await waitFor(() => k.conversations.getConversation(1).status === 'working')
 
@@ -186,7 +187,7 @@ test('guarded rejection matrices, success paths, serial gate, untitled CAS, bulk
 
   // Guarded abort success + serial gate + untitled CAS
   const cAb = await convs.createConversation({ ownedBy: 'helmx' })
-  k.__faux.setResponses([fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 5' })], { stopReason: 'toolUse' })])
+  k.__faux.setResponses([fauxToolMsg('bash', { command: 'sleep 5' })])
   void convs.submitInput(cAb.id, 'sleep').catch(() => {})
   await waitFor(() => convs.getConversation(cAb.id).status === 'working')
   await convs.abortConversationGuarded(cAb.id, { expectedOwnership: 'helmx' })
@@ -373,20 +374,17 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
   }
 
   // 3. Deleting active parent with live spawned child completes without deadlocking
-  await k.plugins.register({
-    id: 'test:delegate-child',
-    definePlugin(ctx) {
-      ctx.tool({
-        name: 'delegate_child', description: 'spawn child', inputSchema: { type: 'object', properties: {} },
-        execute: (_a, c) => ctx.host.spawnAgent({ parentConversationId: c.conversationId!, prompt: 'long', title: 'Child', signal: c.signal }),
-      })
-    },
-  })
+  await k.plugins.register(makeTestPlugin('test:delegate-child', (ctx) => {
+    ctx.tool({
+      name: 'delegate_child', description: 'spawn child', inputSchema: { type: 'object', properties: {} },
+      execute: (_a, c) => ctx.host.spawnAgent({ parentConversationId: c.conversationId!, prompt: 'long', title: 'Child', signal: c.signal }),
+    })
+  }))
   k.refreshPluginTools()
   const par = await k.conversations.createConversation({ title: 'Parent' })
   k.__faux.setResponses([
-    fauxAssistantMessage([fauxToolCall('delegate_child', {})], { stopReason: 'toolUse' }),
-    fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 10 && echo never' })], { stopReason: 'toolUse' }),
+    fauxToolMsg('delegate_child', {}),
+    fauxToolMsg('bash', { command: 'sleep 10 && echo never' }),
     fauxAssistantMessage('never'),
   ])
   k.conversations.submitInput(par.id, 'delegate').catch(() => {})

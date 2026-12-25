@@ -26,7 +26,8 @@ import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, waitFor, type CleanupRegistrar } from './helpers.js'
 import { apiCall, type ApiCallResult } from './helpers/http-api.js'
-import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { submitAndWait, openTestRuntime } from './helpers/runtime-fixture.js'
+import { makeTestPlugin } from './helpers/plugin-fixture.js'
 
 const useCoreRuntime = (t: CleanupRegistrar) =>
   openTestRuntime(t, { pluginManagementProvider: createPluginManagement, prefix: 'helmx-core-actions-' })
@@ -174,19 +175,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     // The history hint is tool guidance. The action catalog still excludes core:* manifests.
     let stripRunAction = false
-    await k.plugins.register({
-      id: 'test:prompt-spy',
-      definePlugin: (ctx) => {
-        ctx.hook.onBeforeTurn((turn) => stripRunAction
-          ? { action: 'transform', value: { ...turn, tools: turn.tools.filter((tool) => tool.name !== 'run_action') } }
-          : undefined)
-        ctx.action({
-          id: 'ping', description: 'probe', inputSchema: { type: 'object', additionalProperties: false },
-          outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
-          handler: async () => ({ ok: true }),
-        })
-      },
-    })
+    await k.plugins.register(makeTestPlugin('test:prompt-spy', (ctx) => {
+      ctx.hook.onBeforeTurn((turn) => stripRunAction
+        ? { action: 'transform', value: { ...turn, tools: turn.tools.filter((tool) => tool.name !== 'run_action') } }
+        : undefined)
+      ctx.action({
+        id: 'ping', description: 'probe', inputSchema: { type: 'object', additionalProperties: false },
+        outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+        handler: async () => ({ ok: true }),
+      })
+    }))
     const turns: ReturnType<typeof systemSectionsOf>[] = []
     for (const strip of [false, true]) {
       stripRunAction = strip
@@ -194,8 +192,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         turns.push(systemSectionsOf(ctx.messages))
         return fauxAssistantMessage('ok')
       }])
-      await k.conversations.submitInput(1, 'check prompt')
-      await k.conversations.waitForIdle(1)
+      await submitAndWait(k.conversations, 1, 'check prompt')
     }
     const promptActions = turns[0]!.find((s) => s.id === 'prompt.actions')
     assert.ok(promptActions && promptActions.text.includes('test:prompt-spy.ping') && !promptActions.text.includes('core:'))
@@ -332,13 +329,11 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       fauxAssistantMessage('rewritten reply needle_gamma'),
     ])
     await k.conversations.submitInput(rwConv.id, 'initial user needle_one')
-    await k.conversations.submitInput(rwConv.id, 'queued user needle_two', { whenBusy: 'followUp' })
-    await k.conversations.waitForIdle(rwConv.id)
+    await submitAndWait(k.conversations, rwConv.id, 'queued user needle_two', { whenBusy: 'followUp' })
     const queuedId = await assertSearchResolvesEntry(k, rwConv.id, 'needle_two', 'helmx.input', (e) => assert.equal((e.data as { text?: string }).text, 'queued user needle_two'))
     await assertSearchResolvesEntry(k, rwConv.id, 'needle_beta', 'pi.assistant', (e) => assert.match(JSON.stringify(e.model), /needle_beta/))
 
-    await k.conversations.submitInput(rwConv.id, 'rewritten user needle_three', { replaceFromEntryId: queuedId })
-    await k.conversations.waitForIdle(rwConv.id)
+    await submitAndWait(k.conversations, rwConv.id, 'rewritten user needle_three', { replaceFromEntryId: queuedId })
     for (const stale of ['needle_two', 'needle_beta']) {
       assert.equal(((await postOk(k, 'conversations', 'search', { q: stale })) as { hits: unknown[] }).hits.length, 0)
     }
@@ -637,12 +632,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       // 2. Deterministic onInput-hook TOCTOU race on send
       const sendRaceTarget = await k.conversations.createConversation({ title: 'Send Race', ownedBy: 'human' })
       const hookEntered = deferred<void>(); const hookGate = deferred<void>()
-      await k.plugins.register({
-        id: 'test:send-race-barrier',
-        definePlugin: (ctx) => {
-          ctx.hook.onInput(async (p) => { if (p.conversationId === sendRaceTarget.id) { hookEntered.resolve(); await hookGate.promise } })
-        },
-      })
+      await k.plugins.register(makeTestPlugin('test:send-race-barrier', (ctx) => {
+        ctx.hook.onInput(async (p) => { if (p.conversationId === sendRaceTarget.id) { hookEntered.resolve(); await hookGate.promise } })
+      }))
       const sendSeq = k.conversations.getConversation(sendRaceTarget.id).stateChangeSeq
       const sendRace = postErr(k, 'conversations', 'send', { conversationId: sendRaceTarget.id, text: 'race payload', expectedStateSeq: sendSeq }, 409, 'state_seq_conflict', helmxCaller.id)
       await hookEntered.promise
@@ -932,13 +924,13 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const entered = deferred<void>()
     const release = deferred<void>()
     t.onTestFinished(() => release.resolve())
-    await k.plugins.register({ id: 'test:rewrite-cas', definePlugin(ctx) {
-      ctx.hook.onInput(async ({ input }) => {
-        if (input.text !== 'stale rewrite') return
-        entered.resolve()
-        await release.promise
-      })
-    } })
+    await k.plugins.register(makeTestPlugin('test:rewrite-cas', (ctx) => {
+    ctx.hook.onInput(async ({ input }) => {
+      if (input.text !== 'stale rewrite') return
+      entered.resolve()
+      await release.promise
+    })
+  }))
     const stale = postErr(k, 'conversations', 'rewrite', {
       ...rewrite, text: 'stale rewrite', expectedStateSeq: k.conversations.getConversation(target.id).stateChangeSeq,
     }, 409, 'state_seq_conflict')
@@ -969,8 +961,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       fauxAssistantMessage('Post-reset reply #2 with needle_multi'),
       fauxAssistantMessage('Post-reset reply #3 with needle_multi'),
     ])
-    await k.conversations.submitInput(conv.id, `Investigate pre_reset_marker ${secretVal}`, { origin: 'human' })
-    await k.conversations.waitForIdle(conv.id)
+    await submitAndWait(k.conversations, conv.id, `Investigate pre_reset_marker ${secretVal}`, { origin: 'human' })
     await k.conversations.resetConversation(conv.id)
     for (const msg of ['Turn 2 mentions needle_multi and needle_beta', 'Turn 3 mentions needle_multi again', 'Turn 4 mentions needle_multi once more']) {
       await k.conversations.submitInput(conv.id, msg, { origin: 'human' }); await k.conversations.waitForIdle(conv.id)

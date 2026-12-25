@@ -7,41 +7,21 @@
  *    with zero duplicate user entries.
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'vitest'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { AgentExecutionInfo, AgentGateResult } from '@helmx/protocol'
-import { isForcedKillExit, registerClosableTempDir, sanitizedHostEnv } from '@helmx/test-kit/node'
+import { registerClosableTempDir } from '@helmx/test-kit/node'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { deferred } from './helpers.js'
+import { fauxToolMsg, deferred } from './helpers.js'
 import { rejectsCode } from './helpers/plugin-fixture.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
 import { collectToolResultTexts } from './helpers/spawn-fixture.js'
-
-const require = createRequire(import.meta.url)
-const KERNEL_DIR = fileURLToPath(new URL('../', import.meta.url))
-const REPO_ROOT = join(KERNEL_DIR, '..', '..')
-const SEEDER_USE_DIST =
-  existsSync(join(REPO_ROOT, 'packages/protocol/dist/index.js')) &&
-  existsSync(join(REPO_ROOT, 'packages/env-io/dist/index.js')) &&
-  existsSync(join(KERNEL_DIR, 'dist/index.js'))
-const PI_AI_DIR = join(KERNEL_DIR, 'node_modules/@earendil-works/pi-ai')
-const KERNEL_RUNTIME_SRC = pathToFileURL(join(KERNEL_DIR, SEEDER_USE_DIST ? 'dist/index.js' : 'src/runtime/index.ts')).href
-const PLATFORM_SRC = pathToFileURL(join(KERNEL_DIR, '..', 'platform', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')).href
-const ENVFABRIC_SRC = pathToFileURL(join(KERNEL_DIR, '..', 'envfabric', SEEDER_USE_DIST ? 'dist/index.js' : 'src/index.ts')).href
-const PI_AI_MODELS_URL = pathToFileURL(join(PI_AI_DIR, 'dist/models.js')).href
-const PI_AI_FAUX_URL = pathToFileURL(join(PI_AI_DIR, 'dist/providers/faux.js')).href
-
-let cachedTsxArgs: readonly string[] | undefined
-const tsxDirectArgs = () =>
-  (cachedTsxArgs ??= ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href])
+import { runSeederUntilSigkill } from './helpers/crash-seeder.js'
 
 async function countUserEntries(runtime: KernelRuntime, conversationId: number): Promise<number> {
   const { entries } = await runtime.conversations.getConversationDetail(conversationId, { limit: 200 })
@@ -69,63 +49,6 @@ async function registerTool(
       }
     },
   })
-}
-
-async function runSeederUntilSigkill(
-  seedDir: string,
-  dataDir: string,
-  body: string,
-  readyToken: string,
-): Promise<void> {
-  const script = `
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_SRC)}
-import { KernelRuntime } from ${JSON.stringify(KERNEL_RUNTIME_SRC)}
-import { createPlatform } from ${JSON.stringify(PLATFORM_SRC)}
-import { createModels } from ${JSON.stringify(PI_AI_MODELS_URL)}
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(PI_AI_FAUX_URL)}
-const dataDir = process.env.HELMX_DATA_DIR
-const faux = fauxProvider()
-const models = createModels()
-models.setProvider(faux.provider)
-${body}
-`
-  const seederPath = join(seedDir, SEEDER_USE_DIST ? 'seeder.mjs' : 'seeder.mts')
-  writeFileSync(seederPath, script, 'utf8')
-  const child = spawn(process.execPath, SEEDER_USE_DIST ? [seederPath] : [...tsxDirectArgs(), seederPath], {
-    cwd: KERNEL_DIR,
-    env: sanitizedHostEnv({ HOME: seedDir, HELMX_DATA_DIR: dataDir }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  try {
-    let stdout = '', stderr = '', killedByParent = false
-    const exited = new Promise<void>((resolve, reject) => {
-      child.stdout?.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString()
-        if (!killedByParent && stdout.includes(readyToken)) {
-          killedByParent = true
-          child.kill('SIGKILL')
-        }
-      })
-      child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
-      child.on('close', (code, signal) => {
-        if (killedByParent && isForcedKillExit({ code, signal }, { killedByParent: true })) resolve()
-        else reject(new Error(`seeder exited unexpectedly (code=${code}, signal=${signal}, killed=${killedByParent}): ${stdout}${stderr}`.slice(0, 2000)))
-      })
-      child.on('error', reject)
-    })
-    await Promise.race([
-      exited,
-      delay(25_000, undefined, { ref: false }).then(() => {
-        throw new Error(`seeder timed out before ${readyToken}: ${stdout}${stderr}`.slice(0, 2000))
-      }),
-    ])
-  } finally {
-    if (child.pid !== undefined) { try { child.kill('SIGKILL') } catch {} }
-    child.stdout?.destroy()
-    child.stderr?.destroy()
-  }
 }
 
 test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', async (t) => {
@@ -177,7 +100,7 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
     execute: async () => { entered.resolve(); await gate.promise; return 'released' },
   }])
   runtime.__faux.setResponses([
-    fauxAssistantMessage([fauxToolCall('hold_tool', {}, { id: 'hold-1' })], { stopReason: 'toolUse' }),
+    fauxToolMsg('hold_tool', {}, { id: 'hold-1' }),
     fauxAssistantMessage('slow child done'),
   ])
   let slowChildId = 0
@@ -213,7 +136,7 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
     execute: async (input: { key: string }) => { firstCalls += 1; enteredSafe.resolve(); await gateFirst.promise; return `never:${input.key}` },
   }])
   await r1.start()
-  r1.__faux.setResponses([fauxAssistantMessage([fauxToolCall('safe_lookup', { key: 'alpha' }, { id: 'plugin-call-1' })], { stopReason: 'toolUse' })])
+  r1.__faux.setResponses([fauxToolMsg('safe_lookup', { key: 'alpha' }, { id: 'plugin-call-1' })])
   void r1.conversations.submitInput(1, 'invoke safe plugin tool').catch(() => {})
   await enteredSafe.promise
   const closing = r1.close()
@@ -250,7 +173,7 @@ faux.setResponses([fauxAssistantMessage([
   fauxToolCall('plugin_safe', { item: 'k1' }, { id: 'sigkill-safe-1' }),
   fauxToolCall('plugin_unsafe', { item: 'u1' }, { id: 'sigkill-unsafe-1' }),
 ], { stopReason: 'toolUse' })])
-const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: false })
+const runtime = await openSeeder(false)
 const itemSchema = { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] }
 await runtime.plugins.register({
   id: 'test:replay-sigkill', name: 'SIGKILL check',
@@ -371,9 +294,9 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     prefix: 'helmx-reattach-close-schema-',
     pluginId: 'test:pause-helper',
     toolName: 'safe_pause',
-    firstResponses: [fauxAssistantMessage([fauxToolCall('safe_pause', {}, { id: 'p1' })], { stopReason: 'toolUse' })],
+    firstResponses: [fauxToolMsg('safe_pause', {}, { id: 'p1' })],
     secondResponses: [
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'resumed', count: 7 } })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: { status: 'resumed', count: 7 } }),
       fauxAssistantMessage('structured submission completed'),
     ],
     spawnReq: { prompt: 'produce structured status', requestId: 'req-close-schema-1', schema, gate: 'test -f gate-ok.txt' },
@@ -398,8 +321,8 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     pluginId: 'test:prefill-pause',
     toolName: 'after_structured_pause',
     firstResponses: [
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'pre-crash', count: 9 } })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage([fauxToolCall('after_structured_pause', {}, { id: 'p2' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: { status: 'pre-crash', count: 9 } }),
+      fauxToolMsg('after_structured_pause', {}, { id: 'p2' }),
     ],
     secondResponses: [fauxAssistantMessage('closing plain text without re-calling')],
     spawnReq: { prompt: 'submit structured output first', requestId: 'req-prefilled-1', schema },
@@ -415,10 +338,10 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
     toolName: 'heal_pause',
     firstResponses: [
       fauxAssistantMessage('forgot structured tool on first turn'),
-      fauxAssistantMessage([fauxToolCall('heal_pause', {}, { id: 'hp1' })], { stopReason: 'toolUse' }),
+      fauxToolMsg('heal_pause', {}, { id: 'hp1' }),
     ],
     secondResponses: [
-      fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { status: 'healed', count: 2 } })], { stopReason: 'toolUse' }),
+      fauxToolMsg('register_structured_output', { output: { status: 'healed', count: 2 } }),
       fauxAssistantMessage('done after heal'),
     ],
     spawnReq: { prompt: 'output structured JSON', requestId: 'req-heal-close', schema },
@@ -491,7 +414,7 @@ faux.setResponses(Array.from({ length: 16 }, () => (ctx) => {
   }
   return fauxAssistantMessage([fauxToolCall('bash', { command: 'printf y >> step.txt; sleep 10' })], { stopReason: 'toolUse' })
 }))
-const runtime = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models, autoResume: true })
+const runtime = await openSeeder(true)
 await runtime.start()
 void runtime.agentSpawn.spawnAgent({
   parentConversationId: 1, prompt: 'submit structured result then run command', requestId: 'req-sigkill-reattach',
@@ -532,7 +455,7 @@ await new Promise(() => {})
       const alreadyReg = ctx.messages.some((m) => m.role === 'assistant' && JSON.stringify(m.content).includes('after-sigkill'))
       return alreadyReg
         ? fauxAssistantMessage('completed after SIGKILL')
-        : fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { ok: true, stage: 'after-sigkill' } })], { stopReason: 'toolUse' })
+        : fauxToolMsg('register_structured_output', { output: { ok: true, stage: 'after-sigkill' } })
     }))
 
     let reattachedInfo: AgentExecutionInfo | undefined
