@@ -4,7 +4,7 @@ import { defineOmniboxContributor, omniboxCenterCommands, omniboxCreateCommand, 
 import type { OmniboxItem } from '../omnibox/types.js'
 import { isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 
-function buildProfilesPageItems({ profiles, enabledPluginIds, templates, t }: OmniboxDomainBuildContext): OmniboxItem[] {
+function buildProfilesPageItems({ profiles, enabledPluginIds, templates, displayModel, t }: OmniboxDomainBuildContext): OmniboxItem[] {
   const crumb = t('shell.center.profiles')
   const tplTitle = t('modals.omnibox.page.promptTemplates')
   return [
@@ -31,7 +31,7 @@ function buildProfilesPageItems({ profiles, enabledPluginIds, templates, t }: Om
         affinity: { profileId: p.id, entityId: p.id },
         search: {
           primary: [openTitle, displayName, p.id], breadcrumb: [crumb, 'Profiles', 'Agents', '智能体', '角色'],
-          aliases: ['agent', 'profile', 'standby', 'new', '智能体', '角色', '待命', 'setting', 'settings', 'config', 'configuration', '配置', '设置', p.model, ...(p.tags ?? [])],
+          aliases: ['agent', 'profile', 'standby', 'new', '智能体', '角色', '待命', 'setting', 'settings', 'config', 'configuration', '配置', '设置', p.model, displayModel?.(p.model).label, ...(p.tags ?? [])],
           exactTokens: [p.id, displayName],
         },
         target: { kind: 'agent', profileId: p.id },
@@ -52,7 +52,7 @@ function buildProfilesPageItems({ profiles, enabledPluginIds, templates, t }: Om
         ...(summary ? { subtitle: summary } : {}), icon: 'sliders', affinity: { entityId: tpl.id },
         search: {
           primary: [tpl.label, tpl.id], breadcrumb: [tplTitle, crumb, 'Prompt templates', '通用模板', '提示模板'],
-          aliases: [tpl.id, tpl.label, tpl.model, summary, 'template', 'templates', 'prompt', '模板', '提示模板', '通用模板'],
+          aliases: [tpl.id, tpl.label, tpl.model, displayModel?.(tpl.model).label, summary, 'template', 'templates', 'prompt', '模板', '提示模板', '通用模板'],
           exactTokens: [tpl.id, `template:${tpl.id}`],
         },
         target: { kind: 'profiles', tab: 'templates', templateId: tpl.id },

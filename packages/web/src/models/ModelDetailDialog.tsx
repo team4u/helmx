@@ -3,7 +3,7 @@ import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, 
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, ConfirmDialog, ModalDialog, EmptyState, Field, HelperText,
-  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect,
+  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup, useIsomorphicLayoutEffect, useModelDisplay,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { notify, useAsyncOps, useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
@@ -74,6 +74,7 @@ export function ModelDetailDialog({
   const jump = useCallback((target: ResolvedTarget) => (navigate ? navigate(target) : actions?.openTarget(target)), [navigate, actions])
   const { t } = useWebLocale()
   const ops = useAsyncOps<ProviderOpKind>()
+  const displayModel = useModelDisplay()
   const catalogModels = availableModels ?? storeModels ?? []
   const providerRef = useRef(provider)
   providerRef.current = provider
@@ -398,7 +399,7 @@ export function ModelDetailDialog({
                     <div className="model-dialog-default-bar">
                       <div className="model-dialog-default-bar-head">
                         <span className="model-dialog-default-bar-title">{t('models.drawer.defaultModelTitle')}</span>
-                        {currentDefaultBelongsHere && modelDefaults?.defaultModel && <Badge tone="ok" mono>{t('models.drawer.currentGlobalDefault', { model: modelDefaults.defaultModel })}</Badge>}
+                        {currentDefaultBelongsHere && modelDefaults?.defaultModel && <Badge tone="ok" mono>{t('models.drawer.currentGlobalDefault', { model: displayModel(modelDefaults.defaultModel).title })}</Badge>}
                       </div>
                       {defaultCandidates.length > 0 && (
                         <Stack direction="horizontal" gap="sm" align="center" wrap>
@@ -407,7 +408,7 @@ export function ModelDetailDialog({
                             onClick={() => void runOp('default', 'settingDefault', async (isCurrent) => {
                               await assetsApi.setDefaultModel(resolvedSelectedDefaultId)
                               await actions?.refreshAssets?.()
-                              reportSuccess(isCurrent, t('models.defaults.noticeSetTo', { model: resolvedSelectedDefaultId }))
+                              reportSuccess(isCurrent, t('models.defaults.noticeSetTo', { model: displayModel(resolvedSelectedDefaultId).title }))
                             })}>
                             {t('models.drawer.setDefaultAction')}
                           </Button>

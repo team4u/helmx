@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationScopeTarget } from '@helmx/protocol/browser'
 import {
   Button, HelmxIcon, Stack, UiScopeContext, UiStateScopeContext, useScreenTabHost,
-  useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader,
+  useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader, useModelDisplay,
 } from '@helmx/ui'
 import { ComposerCommandContext, PluginClientContext, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -80,6 +80,7 @@ export function AgentStandbyPane(props: AgentStandbyPaneProps) {
 function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, embedded = false }: AgentStandbyPaneProps) {
   const externalStore = useHelmxExternalStore()
   const { active } = useScreenTabHost()
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const hostTopbarTrailing = useScreenTopbarTrailing()
   const hostNavigation = useScreenTopbarNavigation()
@@ -113,7 +114,7 @@ function StandbyPaneContent({ profileId, nodeId, cwd, draftScope, isSplit, embed
     () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId),
     [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
   )
-  const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles), [profileCandidates, profiles])
+  const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles, displayModel), [profileCandidates, profiles, displayModel])
   const focus = useCallback(() => {
     if (templateHandleRef.current) templateHandleRef.current.focusFirstSlot()
     else focusComposerInput(textareaRef)

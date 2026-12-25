@@ -1,4 +1,4 @@
-import { isAbsoluteTargetPath, type ConversationSummary, type HostModelsSlice, type NodeInfo } from '@helmx/protocol/browser'
+import { isAbsoluteTargetPath, type ConversationSummary, type HostModelsSlice, type ModelDisplayResolver, type NodeInfo } from '@helmx/protocol/browser'
 import type { SelectOption } from '@helmx/ui'
 import type { OverrideChainLayer } from '../../centers/CenterPrimitives.js'
 import { countConversationModelOverrides, resolveTierModelTarget } from '../../centers/center-utils.js'
@@ -131,7 +131,7 @@ export function matchProfileDialogSections(query: string, t: WebMessageTranslato
 }
 
 export function buildProfileOverrideSummary(input: {
-  form: ProfileFormState; modelDefaults?: ModelCatalogDefaults
+  form: ProfileFormState; modelDefaults?: ModelCatalogDefaults; displayModel?: ModelDisplayResolver
   catalog?: Pick<HostModelsSlice, 'models' | 'modelTiers' | 'modelThinkingLevels'>
   conversations: ReadonlyArray<ConversationSummary>; t: WebMessageTranslator
 }): ProfileOverrideSummary {
@@ -146,13 +146,15 @@ export function buildProfileOverrideSummary(input: {
   const { sessionOverrideCount, tempOverrideCount } = profileId ? countConversationModelOverrides(conversations, profileId) : { sessionOverrideCount: 0, tempOverrideCount: 0 }
   const globalModel = modelDefaults?.defaultModel?.trim() ?? ''
   const profileBound = form.model.trim()
+  const title = (ref: string) => input.displayModel?.(ref).title ?? ref
+  const tierTarget = resolveTierModelTarget(effective.model, catalog)
   return {
-    effectiveDisplay: effective.model ? `${effective.model}${effective.thinkingLevel ? ` (${effective.thinkingLevel})` : ''}` : t('profiles.drawer.overrideUnset'),
+    effectiveDisplay: effective.model ? `${title(effective.model)}${effective.thinkingLevel ? ` (${effective.thinkingLevel})` : ''}` : t('profiles.drawer.overrideUnset'),
     sourceLabel: t(effective.source === 'bound' ? 'profiles.drawer.overrideSourceProfile' : effective.source === 'global' ? 'profiles.drawer.overrideSourceGlobal' : 'profiles.drawer.overrideUnset'),
-    resolvedTierTarget: resolveTierModelTarget(effective.model, catalog),
+    resolvedTierTarget: tierTarget ? title(tierTarget) : undefined,
     layers: [
-      { id: 'global', label: t('profiles.override.layerGlobal'), value: globalModel || t('profiles.drawer.overrideUnset'), state: !globalModel ? 'unset' : profileBound ? 'overridden' : 'active' },
-      { id: 'profile', label: t('profiles.override.layerProfile'), value: profileBound || t('profiles.override.followGlobal'), state: profileBound ? 'active' : 'unset' },
+      { id: 'global', label: t('profiles.override.layerGlobal'), value: title(globalModel) || t('profiles.drawer.overrideUnset'), state: !globalModel ? 'unset' : profileBound ? 'overridden' : 'active' },
+      { id: 'profile', label: t('profiles.override.layerProfile'), value: title(profileBound) || t('profiles.override.followGlobal'), state: profileBound ? 'active' : 'unset' },
       { id: 'session', label: t('profiles.override.layerSession'), value: sessionOverrideCount > 0 ? t('profiles.override.activeCount', { count: sessionOverrideCount }) : t('profiles.override.none'), state: sessionOverrideCount > 0 ? 'summary' : 'unset' },
       { id: 'temp', label: t('profiles.override.layerTemp'), value: tempOverrideCount > 0 ? t('profiles.override.activeCount', { count: tempOverrideCount }) : t('profiles.override.none'), state: tempOverrideCount > 0 ? 'summary' : 'unset' },
     ],

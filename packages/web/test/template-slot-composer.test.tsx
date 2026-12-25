@@ -468,11 +468,11 @@ describe('TemplateSlotComposer & starter integration', () => {
       id: 'architect', name: 'Architect', tags: [],
       starters: [{ label: '系统架构评审', prompt: '评审 {{服务名}}', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' }],
     }
-    const archStore = makeStore({ locale: 'zh-CN', models: twoModels, profiles: [archProfile] })
+    const archStore = makeStore({ locale: 'zh-CN', models: twoModels.map((m) => ({ ...m, label: m.provider === 'anthropic' ? 'Claude Sonnet 4' : 'GPT-5' })), profiles: [archProfile] })
     mounted = await mountDomRoot(e(HostStoreProviders, { value: archStore }, e(ProfileDetailDialog, { profile: archProfile, isNew: false, open: true, inline: true, onClose: () => {} })))
     const toggleBtn = mounted.host.querySelector<HTMLButtonElement>('.profile-starter-toggle')!
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
-    for (const pat of [/系统架构评审/, /置顶/, /claude-sonnet-4 · high · 会话/, /1 个变量/]) assert.match(toggleBtn.textContent ?? '', pat)
+    for (const pat of [/系统架构评审/, /置顶/, /Claude Sonnet 4 · high · 会话/, /1 个变量/]) assert.match(toggleBtn.textContent ?? '', pat)
     assert.ok(mounted.host.querySelector('.profile-starter-fields') === null)
     await actClick(toggleBtn)
     assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
@@ -508,13 +508,13 @@ describe('TemplateSlotComposer & starter integration', () => {
     stubMatchMediaFalse()
     // Standby nextTurn preset
     await withConvApiStub({ createId: 88, submissionIdPrefix: 's-standby' }, async ({ submitted }) => {
-      const m = await mountStandby(makeStore({ templates: [{ id: 'deep-review', label: '深度代码评审', prompt: '请评审 {{模块}} 的安全性', model: 'openai/gpt-5', thinkingLevel: 'high' }] }))
+      const m = await mountStandby(makeStore({ models: [{ ...defaultModels[0]!, label: 'GPT-5' }], templates: [{ id: 'deep-review', label: '深度代码评审', prompt: '请评审 {{模块}} 的安全性', model: 'openai/gpt-5', thinkingLevel: 'high' }] }))
       const picker = await openTemplatePicker()
       assert.deepEqual(templateOptionLabels(picker), ['纯文本引导', '剪藏摘录', '整理笔记', '双槽联动', '深度代码评审'])
       const gItem = getByRole(picker, 'option', { name: '深度代码评审' })
       // Global badge + next-turn model preset + slot count stay visible on the single picker row
       assert.match(gItem.querySelector('.popover-item-badge')?.textContent ?? '', /Global/)
-      assert.match(gItem.querySelector('.popover-item-meta')?.textContent ?? '', /gpt-5 · high · Temp/)
+      assert.match(gItem.querySelector('.popover-item-meta')?.textContent ?? '', /GPT-5 · high · Temp/)
       await actClick(gItem)
       const key = standbyDraftKey({ panel: 'primary', profileId: 'notes' })
       assert.deepEqual([getStandbyDraft(key).nextTurnModel, getStandbyDraft(key).nextTurnThinkingLevel], ['openai/gpt-5', 'high'])

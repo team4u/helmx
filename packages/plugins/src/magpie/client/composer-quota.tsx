@@ -6,7 +6,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import './styles.css'
 import type { ComposerStatusSlotProps } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent, PopoverHeader, PopoverTrigger, StatusLight } from '@helmx/ui'
+import { Badge, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent, PopoverHeader, PopoverTrigger, StatusLight, useModelDisplay } from '@helmx/ui'
 import {
   useHostModels, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc,
   usePluginLocale, usePluginTranslator, useSharedNowMs,
@@ -86,6 +86,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const doc = usePluginDoc<MagpieStatusView>('status')
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const config = usePluginConfig()
   const [open, setOpen] = useState(false)
@@ -126,6 +127,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
 
   const handleManualRefresh = useCallback(() => void refreshAction.run('refresh', {}), [refreshAction])
   if (!activeModel) return null
+  const model = displayModel(`magpie/${activeModel.bareModelId}`)
 
   const status = parseStatus(doc)
   const summary = selectModelQuotas(activeModel, status, nowMs)
@@ -179,7 +181,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
         <PopoverHeader
           divider
           className="magpie-quota-popover-header"
-          title={<span className="magpie-quota-popover-title truncate">{activeModel.displayModelName}</span>}
+          title={<span className="magpie-quota-popover-title truncate" title={model.title}>{model.label ?? activeModel.displayModelName}</span>}
           subtitle={
             activeModel.isRoutingGroup && summary.providers.length > 0 ? (
               <span className="magpie-quota-popover-subtitle text-xs truncate">

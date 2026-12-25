@@ -1,4 +1,4 @@
-import { GLOBAL_TEMPLATES_MAX_ITEMS, hasTemplateSlots, isValidTemplateId, type PromptModelScope, type PromptTemplate } from '@helmx/protocol/browser'
+import { GLOBAL_TEMPLATES_MAX_ITEMS, hasTemplateSlots, isValidTemplateId, type ModelDisplayResolver, type PromptModelScope, type PromptTemplate } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { assetsApi, coreRpc } from '../lib/api.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
@@ -9,8 +9,8 @@ export interface TemplateFormState {
 }
 
 export const templateIdValid = (id: string): boolean => id !== 'new' && isValidTemplateId(id)
-export const filterTemplates = (templates: ReadonlyArray<PromptTemplate>, query: string): PromptTemplate[] =>
-  templates.filter((tpl) => matchesNormalizedQuery(query, [tpl.id, tpl.label, tpl.prompt, tpl.model]))
+export const filterTemplates = (templates: ReadonlyArray<PromptTemplate>, query: string, displayModel?: ModelDisplayResolver): PromptTemplate[] =>
+  templates.filter((tpl) => matchesNormalizedQuery(query, [tpl.id, tpl.label, tpl.prompt, tpl.model, displayModel?.(tpl.model).label]))
 export const templatesAtLimit = (templates: ReadonlyArray<PromptTemplate>): boolean => templates.length >= GLOBAL_TEMPLATES_MAX_ITEMS
 
 export const createInitialTemplateForm = (template: PromptTemplate | null, isNew: boolean): TemplateFormState =>

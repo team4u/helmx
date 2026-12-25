@@ -2,7 +2,7 @@
  * Timeline normalization, helpers, folding, and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
-import { MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol/browser'
+import { MCP_META_TOOL_NAME, TURN_FAILURE_ENTRY_KIND, formatModelDisplay, formatModelShortName, type ModelDisplayResolver } from '@helmx/protocol/browser'
 import type {
   ContextReference,
   ConversationAttachmentRef,
@@ -449,39 +449,36 @@ export function parseLiveModelIdentity(live: ConversationLive | undefined): Assi
   return { provider, model, ...(thinkingLevel ? { thinkingLevel } : {}) }
 }
 
-export function assistantModelShortLabel(identity: AssistantModelIdentity): string {
-  const model = identity.model.trim()
-  const slashIdx = model.lastIndexOf('/')
-  if (slashIdx >= 0 && slashIdx < model.length - 1) {
-    const last = model.slice(slashIdx + 1)
-    if (last.toLowerCase() === 'default' && slashIdx > 0) {
-      const prev = model.slice(model.lastIndexOf('/', slashIdx - 1) + 1, slashIdx)
-      if (prev.trim() !== '') return `${prev}/${last}`
-    }
-    return last
-  }
-  return model
+const assistantModelRef = ({ provider, model }: AssistantModelIdentity): string => `${provider}/${model}`
+
+export function assistantModelShortLabel(identity: AssistantModelIdentity, display: ModelDisplayResolver = formatModelDisplay): string {
+  return display(assistantModelRef(identity)).label ?? formatModelShortName(identity.model)
 }
 
-export function assistantModelBoundaryLabel(next: AssistantModelIdentity, prev?: AssistantModelIdentity): string {
-  const nextShort = assistantModelShortLabel(next)
+export function assistantModelBoundaryLabel(next: AssistantModelIdentity, prev?: AssistantModelIdentity, display: ModelDisplayResolver = formatModelDisplay): string {
+  const nextShort = assistantModelShortLabel(next, display)
   if (!prev) return nextShort
-  const sameShort = assistantModelShortLabel(prev) === nextShort
-  if (prev.provider !== next.provider && (sameShort || next.model.includes('/'))) return `${next.provider}/${next.model}`
+  const sameShort = assistantModelShortLabel(prev, display) === nextShort
+  const { label, title } = display(assistantModelRef(next))
+  if (label) return sameShort ? title : label
+  if (sameShort && next.model === nextShort) return title
+  if (prev.provider !== next.provider && (sameShort || next.model.includes('/'))) return title
   return sameShort ? next.model : nextShort
 }
 
-export const assistantModelFullLabel = (identity: AssistantModelIdentity, t: WebMessageTranslator): string =>
-  identity.thinkingLevel ? t('conv.model.thinkingSuffix', { base: `${identity.provider}/${identity.model}`, level: identity.thinkingLevel }) : `${identity.provider}/${identity.model}`
+export function assistantModelFullLabel(identity: AssistantModelIdentity, t: WebMessageTranslator, display: ModelDisplayResolver = formatModelDisplay): string {
+  const base = display(assistantModelRef(identity)).title
+  return identity.thinkingLevel ? t('conv.model.thinkingSuffix', { base, level: identity.thinkingLevel }) : base
+}
 
-export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>): Map<string, AssistantModelBoundaryInfo> {
+export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>, display?: ModelDisplayResolver): Map<string, AssistantModelBoundaryInfo> {
   const out = new Map<string, AssistantModelBoundaryInfo>()
   let prev: AssistantTurn | undefined
   for (const item of items) {
     if (item.kind === 'divider') { prev = undefined; continue }
     if (item.kind !== 'assistant') continue
     if (prev?.model && item.model && !sameAssistantModelIdentity(prev.model, item.model)) {
-      out.set(item.key, { model: item.model, label: assistantModelBoundaryLabel(item.model, prev.model) })
+      out.set(item.key, { model: item.model, label: assistantModelBoundaryLabel(item.model, prev.model, display) })
     }
     prev = item
   }

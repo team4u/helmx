@@ -1,6 +1,6 @@
 import * as React from 'react'
 import type { ReactNode } from 'react'
-import { formatModelShortName } from '@helmx/protocol/browser'
+import { useModelDisplay } from '../model-display.js'
 import { CopyButton } from '../copy-button.js'
 import { hasRenderable } from '../has-renderable.js'
 import { HelmxIcon } from '../icons.js'
@@ -66,13 +66,13 @@ export interface ModelBadgeProps {
 }
 
 export function ModelBadge({ model, thinkingLevel, className }: ModelBadgeProps): ReactNode {
-  const shortName = formatModelShortName(model)
+  const displayModel = useModelDisplay()
+  const { name: shortName, title } = displayModel(model?.trim())
   if (shortName === '') return null
-  const rawModel = model?.trim() ?? shortName
   const rawLevel = thinkingLevel?.trim() ?? ''
   const showLevel = rawLevel !== '' && rawLevel !== 'off'
   return (
-    <Badge tone="neutral" mono className={joinClass('helmx-model-badge', className)} title={showLevel ? `${rawModel} · thinking: ${rawLevel}` : rawModel}>
+    <Badge tone="neutral" mono className={joinClass('helmx-model-badge', className)} title={showLevel ? `${title} · thinking: ${rawLevel}` : title}>
       <span className="helmx-model-badge-name">{shortName}</span>
       {showLevel ? (
         <>

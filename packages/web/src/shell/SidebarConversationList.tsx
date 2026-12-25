@@ -35,7 +35,7 @@ import {
   WorkingSetControlRow,
   WorkingSetList,
   WorkingSetRow,
-  WorkingSetSection,
+  WorkingSetSection, useModelDisplay,
 } from '@helmx/ui'
 import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
@@ -246,13 +246,14 @@ function SidebarHoverPreviewContent({
   card: OverviewCard; statusText: string; readConversationCache: (id: number) => { detail?: ConversationDetail; live?: ConversationLive }
 }): ReactNode {
   const { t } = useWebLocale()
+  const displayModel = useModelDisplay()
   const cached = readConversationCache(card.root.id)
-  const preview = buildConversationHoverPreview({ card, statusText, detail: cached.detail, live: cached.live, t })
+  const preview = buildConversationHoverPreview({ card, statusText, displayModel, detail: cached.detail, live: cached.live, t })
   const facts = [preview.profileLabel, preview.nodeLabel, preview.turnsText, preview.subCountText].filter(Boolean)
   return (
     <ConversationPreviewCard title={preview.title} idText={preview.idText} pinned={preview.pinned} status={preview.statusText} facts={facts.join(' · ')}>
       {preview.modelText && (
-        <ConversationPreviewRow label={t('common.model')}><div className="mono truncate">{preview.modelText}</div></ConversationPreviewRow>
+        <ConversationPreviewRow label={t('common.model')}><div className="mono truncate" title={preview.modelText}>{preview.modelText}</div></ConversationPreviewRow>
       )}
       {preview.cwd && (
         <ConversationPreviewRow label={t('conv.preview.directory')}><div className="mono truncate">{preview.cwd}</div></ConversationPreviewRow>

@@ -1,6 +1,6 @@
 import {
   matchesConversationScope, RESERVED_SLASH_COMMANDS, resolveLocalizedText,
-  type CommandSpec, type ConversationScopeTarget, type ConversationSummary, type HelmxLocale,
+  type CommandSpec, type ConversationScopeTarget, type ConversationSummary, type HelmxLocale, type ModelDisplayResolver,
 } from '@helmx/protocol/browser'
 import { formatTemplateModelBadge, templateActionIcon, type ResolvedPromptTemplate } from '../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../conversation/template-slots-model.js'
@@ -24,6 +24,7 @@ export interface SlashMenuItem {
   template?: ResolvedPromptTemplate
 }
 export interface BuildSlashMenuOptions {
+  displayModel?: ModelDisplayResolver
   templates?: ReadonlyArray<ResolvedPromptTemplate>
   onSelectTemplate?: (template: ResolvedPromptTemplate) => void
 }
@@ -119,10 +120,10 @@ export function buildSlashMenuItems(
         const parsed = parsePromptTemplate(tpl.prompt)
         const hint = [
           !parsed.hasSlots && tpl.autoSend === true ? t('composer.starter.autoSendBadge') : undefined,
-          formatTemplateModelBadge(tpl, scopeLabels),
+          formatTemplateModelBadge(tpl, scopeLabels, options.displayModel),
           summarizeSingleLine(tpl.prompt) || undefined,
         ].filter(Boolean).join(' · ')
-        const searchText = [tpl.label, tpl.templateId].filter(Boolean).join(' ')
+        const searchText = [tpl.label, tpl.templateId, tpl.model, options.displayModel?.(tpl.model).label].filter(Boolean).join(' ')
         return {
           id: `template:${tpl.key}`, label: tpl.label, plainLabel: true, kind: 'template', template: tpl,
           icon: templateActionIcon(parsed.hasSlots, tpl.autoSend),

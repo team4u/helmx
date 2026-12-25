@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { Profile } from '@helmx/protocol/browser'
-import { Button, SplitButton } from '@helmx/ui'
+import { Button, SplitButton, useModelDisplay } from '@helmx/ui'
 import { buildStandbyProfileOptions } from '../conversation/conversation-stores.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useCommandFocus } from '../lib/command-focus.js'
@@ -26,6 +26,7 @@ export interface NewTopicButtonProps {
 
 export function NewTopicButton({ candidates, profiles, variant, className, active, scope, panel, onNavigate }: NewTopicButtonProps): ReactNode {
   const { t } = useWebLocale()
+  const displayModel = useModelDisplay()
   const store = useHelmxExternalStore()
   const focus = useCommandFocus()
   const [open, setOpen] = useState(false)
@@ -47,7 +48,7 @@ export function NewTopicButton({ candidates, profiles, variant, className, activ
   )
   const options = buildStandbyProfileOptions(candidates, group ? profiles.map(p => ({
     ...p, nodeId: group.nodeId ?? p.nodeId, cwd: group.cwd ?? p.cwd,
-  })) : profiles)
+  })) : profiles, displayModel)
   const pick = (profileId?: string) => {
     setOpen(false)
     void startNewTopic(store, { ...origin, profileId, scope: profileId ? origin.scope : null, flush: false })

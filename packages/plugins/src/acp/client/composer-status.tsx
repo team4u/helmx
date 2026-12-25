@@ -15,6 +15,7 @@ import {
   PopoverTrigger,
   StatusLight,
   resolveLocalizedText,
+  useModelDisplay,
   type LocalizedText,
 } from '@helmx/ui'
 import { useHostModels, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
@@ -61,6 +62,7 @@ export interface AcpComposerStatusProps extends ComposerStatusSlotProps {
 export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
+  const displayModel = useModelDisplay()
   const hostModels = useHostModels()
   const conversationId = props.conversation?.id
   const rawModel = props.conversation?.model || props.effectiveModel
@@ -85,6 +87,7 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
   }, [conversationId])
 
   if (resolved === null) return null
+  const model = displayModel(resolved.canonicalModel)
 
   const matchingRuntime = runtime?.agentId === resolved.agentId ? runtime : null
   const matchingActiveTurn = matchingRuntime?.activeTurn?.agentId === resolved.agentId ? matchingRuntime.activeTurn : null
@@ -182,7 +185,7 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
           divider
           className="acp-context-popover-header"
           title={<span className="acp-context-popover-title">{t(ACP_CONTEXT_POPOVER_TITLE)}</span>}
-          subtitle={<span className="acp-context-popover-subtitle truncate text-xs mono" title={resolved.canonicalModel}>{resolved.canonicalModel}</span>}
+          subtitle={<span className="acp-context-popover-subtitle truncate text-xs mono" title={model.title}>{model.label ?? resolved.canonicalModel}</span>}
           trailing={
             <PopoverClose asChild>
               <IconButton variant="ghost" size="xs" icon="x" label={t(ACP_CONTEXT_CLOSE)} />

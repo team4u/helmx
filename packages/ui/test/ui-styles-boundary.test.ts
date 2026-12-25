@@ -27,7 +27,7 @@ const UI_SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), '../src')
 const UI_HOST_EXPORTS = [
   'UiScopeContext', 'UI_STATE_STORAGE_PREFIX', 'DEFAULT_UI_STATE_MAX_BYTES', 'DEFAULT_UI_STATE_MAX_SCOPES',
   'UiStateStore', 'UiStateStoreContext', 'UiStateScopeContext', 'useUiStateStore', 'useUiStateScope', 'UiStateProvider',
-  'UiLocaleContext', 'ScreenHostContext', 'useScreenHost', 'ScreenTopbarTrailingContext', 'useScreenTopbarTrailing',
+  'UiLocaleContext', 'ModelDisplayContext', 'ScreenHostContext', 'useScreenHost', 'ScreenTopbarTrailingContext', 'useScreenTopbarTrailing',
   'ScreenTopbarNavigationContext', 'useScreenTopbarNavigation',
   'ScreenFrame', 'TabCountButton', 'TabSwitcherDialog', 'MobileActionSheet', 'useNavigationDismiss',
   'HORIZONTAL_SWIPE_EDGE_GUARD_PX', 'HORIZONTAL_SWIPE_LOCK_DISTANCE_PX', 'HORIZONTAL_SWIPE_DIRECTION_RATIO',

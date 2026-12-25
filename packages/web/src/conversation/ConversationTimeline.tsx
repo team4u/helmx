@@ -1,6 +1,6 @@
 import { Component, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationEntry, ConversationForkSource, ConversationLive, ConversationSummary, ProfileStarterPrompt } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect, useModelDisplay } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesVisiblePaneShortcut, PaneShortcutContext } from '../lib/pane-shortcuts.js'
@@ -133,7 +133,8 @@ export function ConversationTimeline({
   const [toolCallsStore] = useState(() => createTimelineToolCallsStore(collectToolCallsByName(items)))
   useIsomorphicLayoutEffect(() => { toolCallsStore.update(collectToolCallsByName(items)) }, [toolCallsStore, items])
 
-  const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items), [items])
+  const displayModel = useModelDisplay()
+  const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items, displayModel), [items, displayModel])
   const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
   // Without the live end no rendered turn is the latest one, so latest-turn affordances (regenerate, retry) stay off.
   const lastAssistantKey = useMemo(() => (tailTrimmed ? undefined : findLastKey(items, (i) => i.kind === 'assistant')), [items, tailTrimmed])

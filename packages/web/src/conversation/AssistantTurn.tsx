@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useId, useMemo, useRef, useState, type Rea
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
-  TimelineRow, useContextMenuTrigger,
+  TimelineRow, useContextMenuTrigger, useModelDisplay,
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -35,12 +35,13 @@ import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 
 export function AssistantModelBoundary({ model, label }: { model: AssistantModelIdentity; label?: string }) {
   const { t } = useWebLocale()
-  const full = assistantModelFullLabel(model, t)
+  const displayModel = useModelDisplay()
+  const full = assistantModelFullLabel(model, t, displayModel)
   return (
     <div className="model-boundary" role="separator" aria-label={t('conv.model.boundarySwitchedTo', { model: full })} title={t('conv.model.boundarySwitched', { model: full })}>
       <span className="model-boundary-label">
         <HelmxIcon name="cpu" size={11} />
-        <span className="mono">{label ?? assistantModelShortLabel(model)}</span>
+        <span className="mono">{label ?? assistantModelShortLabel(model, displayModel)}</span>
       </span>
     </div>
   )
@@ -147,8 +148,9 @@ function AssistantTurnContent({
   const tooltipText = [baseTooltip, breakdownParts.join(' · ')].filter(Boolean).join('\n')
 
   const showHoverBar = !isGenerating && (lastText !== '' || turn.entryIds.length > 0)
-  const modelFull = turn.model ? assistantModelFullLabel(turn.model, t) : ''
-  const modelShort = turn.model ? assistantModelShortLabel(turn.model) : ''
+  const displayModel = useModelDisplay()
+  const modelFull = turn.model ? assistantModelFullLabel(turn.model, t, displayModel) : ''
+  const modelShort = turn.model ? assistantModelShortLabel(turn.model, displayModel) : ''
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
   const liveStatus = isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
   const hasLiveProgress = liveStatus !== undefined
