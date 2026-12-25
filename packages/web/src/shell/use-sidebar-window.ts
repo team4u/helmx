@@ -8,7 +8,9 @@ export function useSidebarWindow(rows: readonly SidebarEntry[], container: RefOb
   const apiRef = useRef<VirtualRowsHandle>(null)
   const [pending, setPending] = useState<SidebarEntry['key']>()
   const pendingIndex = pending === undefined ? -1 : rows.findIndex(row => row.key === pending)
-  const enabled = rows.length > 60
+  // Switching back to nested markup would unmount the focused section on collapse.
+  const [enabled, setEnabled] = useState(rows.length > 60)
+  if (!enabled && rows.length > 60) setEnabled(true)
   const getKey = useCallback((index: number) => rows[index]!.key, [rows])
   const focusIndex = (index: number) => {
     const row = rows[index]

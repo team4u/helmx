@@ -810,6 +810,11 @@ test('万条会话只挂载窗口行，跨窗口键盘、定位、Shift 连选�
     assert.equal(activeId(), '2')
     await actKey(document.activeElement!, 'Home')
     assert.ok(document.activeElement?.matches('.sidebar-overview-section-toggle'))
+    const heading = document.activeElement!
+    await actKey(heading, 'ArrowLeft')
+    assert.ok(document.activeElement === heading && heading.getAttribute('aria-expanded') === 'false')
+    await actKey(heading, 'ArrowRight')
+    assert.ok(document.activeElement === heading && heading.getAttribute('aria-expanded') === 'true')
     await setSidebarBatchMode(true)
     const first = findRowByTitle(container, `会话 ${count}`)
     await actClick(first)

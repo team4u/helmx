@@ -1038,12 +1038,13 @@ export function SidebarConversationList({ store, background, viewedConversationI
       const owner = cardGroups.find(g => g.cards.some(card => card.memberIds.includes(pendingLocate)))
       if (owner && activeCollapsedKeys.has(owner.key)) { toggleGroupCollapsed(owner.key); return }
     } else {
-      row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+      if (listWindow.apiRef.current) listWindow.apiRef.current.scrollToIndex(entries.findIndex(entry => entry.key === pendingLocate))
+      else row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
       row.querySelector<HTMLButtonElement>('.nav-open')?.focus({ preventScroll: true })
       setLocatedConversationId(pendingLocate)
     }
     setPendingLocate(null)
-  }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed])
+  }, [pendingLocate, cardGroups, activeCollapsedKeys, toggleGroupCollapsed, listWindow.apiRef, entries])
 
   const primary = usePrimaryPaneTarget(store.primaryTarget)
   const primaryId = primary.kind === 'conversation' ? primary.conversationId : undefined
