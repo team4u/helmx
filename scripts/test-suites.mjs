@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseShardSpec, selectShardFiles } from './lib/slow-test-weights.mjs';
 import { createDiagLogger } from './lib/test-runtime.mjs';
-import { SUITES, TEST_SUFFIXES } from './lib/test-tiers.mjs';
+import { ISOLATED_FILES, SUITES, TEST_SUFFIXES } from './lib/test-tiers.mjs';
 import { testFilesOfPackage } from './lib/workspace-meta.mjs';
 import { runVitestSupervised } from './run-tests.mjs';
 
@@ -232,6 +232,17 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   }
   const isoTag = selection.forceIsolate ? ' [force-process-isolation]' : '';
   log(`suite ${selection.label}: ${selection.files.length} file(s)${isoTag}`);
+  // Vitest 3 recycles the entire fork pool between isolated projects. Run those files
+  // in parallel under their own supervisor without racing the main results cache.
+  const isolated = selection.files.filter((file) => ISOLATED_FILES.includes(file));
+  if (selection.useDist && !selection.forceIsolate && selection.passthrough.length === 0 &&
+      isolated.length && selection.files.length > isolated.length && process.env.TEST_CONCURRENCY !== '1') {
+    const codes = await Promise.all([
+      runVitestSupervised({ argv: ['--project=node', '--project=dom', ...selection.vitestArgs], useDist: true, prefix: 'test-suites' }),
+      runVitestSupervised({ argv: ['--no-cache', '--maxWorkers=' + isolated.length, '--minWorkers=1', ...isolated], forceIsolate: true, useDist: true, prefix: 'test-isolated' }),
+    ]);
+    process.exit(codes.find((code) => code !== 0) ?? 0);
+  }
   const code = await runVitestSupervised({
     argv: [...selection.passthrough, ...selection.vitestArgs],
     forceIsolate: selection.forceIsolate,

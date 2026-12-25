@@ -55,7 +55,7 @@ function usePrivateTmuxSocketDir(t: CleanupRegistrar): string {
  * `SIGKILL` leaves the socket file behind exactly like a crashed server would.
  */
 function spawnUnstoppableListener(path: string) {
-  return spawn(process.execPath, ['-e', "require('node:net').createServer((c) => c.end()).listen(process.argv[1])", path], { stdio: 'ignore' })
+  return spawn(process.execPath, ['-e', "require('node:net').createServer((c) => c.destroy()).listen(process.argv[1])", path], { stdio: 'ignore' })
 }
 
 async function stopListener(child: ReturnType<typeof spawn>): Promise<void> {

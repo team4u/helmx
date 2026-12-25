@@ -40,6 +40,7 @@
     "packages/hub-http/test/**/*.ts",
     "packages/plugins/src/client-css.d.ts",
     "packages/plugins/test/**/*.ts",
+    "packages/plugins/test/**/*.tsx",
     "packages/hub/test/**/*.ts",
     "packages/node/test/**/*.ts",
     "packages/cli/src/**/*.ts",

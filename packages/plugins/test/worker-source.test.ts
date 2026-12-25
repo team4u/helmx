@@ -9,6 +9,7 @@ import {
   type AgentWithMetaResult, type WorkerAgentCallPayload, type WorkflowHost, type WorkflowSpawnRequest,
 } from '../src/workflow/dsl/index.js'
 
+import { validateAgentCallOptions } from '../src/workflow/dsl/boundary.js'
 import type { WorkerMessage } from '../src/workflow/dsl/types.js'
 
 const META = 'export const meta = { name: "worker-test", description: "test" }\n'
@@ -126,11 +127,13 @@ describe('thin worker RPC protocol & nesting', () => {
       ['await workflow({ skill: { skillId: "", path: "w.js" } })', /expects non-empty string `skillId` and `path`/],
       ['await workflow({ skill: { skillId: "s", path: "  " } })', /expects non-empty string `skillId` and `path`/],
     ]
-    for (const [body, pattern] of invalidRefs) {
-      const bad = await runWorkerRaw(body, { onWorkflow: () => ({ name: 'x', body: 'return 1' }) })
-      assert.equal(bad.status, 'error', body)
-      assert.match(bad.error ?? '', pattern, body)
-    }
+    // Invalid calls never reach the host. Exercise the whole matrix in a single real VM.
+    const checks = invalidRefs.map(([body]) => `try { ${body}; errors.push(null) } catch (error) { errors.push(error.message) }`)
+    const bad = await runWorkerRaw(`const errors = []; ${checks.join('\n')}; return errors`)
+    assert.equal(bad.status, 'complete', bad.error)
+    assert.deepEqual(bad.workflowRefs, [])
+    const errors = bad.value as string[]
+    invalidRefs.forEach(([body, pattern], i) => assert.match(errors[i]!, pattern, body))
   })
 })
 
@@ -144,26 +147,30 @@ describe('single-source host option validation, schema parsing & redaction', () 
     assert.equal(ok.status, 'completed', ok.error)
     assert.deepEqual([spawns[0]?.cwd, spawns[0]?.nodeId, spawns[0]?.effort, spawns[0]?.isolation, spawns[0]?.timeoutMs, spawns[0]?.gateTimeoutMs], ['/repo/a', 'gpu-1.us_west', 'off', 'worktree', 300000, 1800000])
 
-    const cases: Array<[string, RegExp]> = [
-      ['await agent("hi", { nope: 1 })', /opts\.nope is not a recognised option/],
-      ['await agent("fix", { resume: "impl", cwd: "/repo" })', /opts\.resume and opts\.cwd are mutually exclusive/],
-      ['await agent("fix", { resume: "impl", nodeId: "gpu-1" })', /opts\.resume and opts\.nodeId are mutually exclusive/],
-      ['await agent("x", { cwd: "  " })', /opts\.cwd requires a non-empty string/],
-      ['await agent("x", { nodeId: "_bad" })', /opts\.nodeId/],
-      ['await agent("x", { timeoutMs: 999 })', /opts\.timeoutMs must be an integer between 1000 and 3600000/],
-      ['await agent("x", { gateTimeoutMs: 60000 })', /opts\.gateTimeoutMs requires opts\.gate/],
-      ['await agent("x", { gate: "true", gateTimeoutMs: 999 })', /opts\.gateTimeoutMs must be an integer between 1000 and 1800000/],
-      ['await agent("x", { gate: "true", gateTimeoutMs: 1800001 })', /opts\.gateTimeoutMs must be an integer between 1000 and 1800000/],
-      ['await agent("x", { maxAttempts: 11 })', /opts\.maxAttempts must be an integer between 1 and 10/],
-      ['await goal("ship it")', /goal\(spec\) expects an options object/],
-      ['await goal({ label: "x" })', /goal\(\) spec\.objective requires a non-empty string/],
-      ['await goal({ objective: "o", wish: 1 })', /goal\(\) spec\.wish is not a recognised option/],
+    const cases: Array<[unknown, RegExp, boolean?]> = [
+      [{ nope: 1 }, /opts\.nope is not a recognised option/],
+      [{ resume: 'impl', cwd: '/repo' }, /opts\.resume and opts\.cwd are mutually exclusive/],
+      [{ resume: 'impl', nodeId: 'gpu-1' }, /opts\.resume and opts\.nodeId are mutually exclusive/],
+      [{ cwd: '  ' }, /opts\.cwd requires a non-empty string/],
+      [{ nodeId: '_bad' }, /opts\.nodeId/],
+      [{ timeoutMs: 999 }, /opts\.timeoutMs must be an integer between 1000 and 3600000/],
+      [{ gateTimeoutMs: 60000 }, /opts\.gateTimeoutMs requires opts\.gate/],
+      [{ gate: 'true', gateTimeoutMs: 999 }, /opts\.gateTimeoutMs must be an integer between 1000 and 1800000/],
+      [{ gate: 'true', gateTimeoutMs: 1800001 }, /opts\.gateTimeoutMs must be an integer between 1000 and 1800000/],
+      [{ maxAttempts: 11 }, /opts\.maxAttempts must be an integer between 1 and 10/],
+      ['ship it', /goal\(spec\) expects an options object/, true],
+      [{ label: 'x' }, /goal\(\) spec\.objective requires a non-empty string/, true],
+      [{ objective: 'o', wish: 1 }, /goal\(\) spec\.wish is not a recognised option/, true],
     ]
-    for (const [body, pattern] of cases) {
+    for (const [opts, pattern, goal] of cases) {
+      assert.throws(() => validateAgentCallOptions('x', opts, goal), pattern)
+    }
+    for (const body of ['await agent("hi", { nope: 1 })', 'await goal("ship it")']) {
       const res = await runWorkflow({ script: META + body, host })
       assert.equal(res.status, 'failed', body)
-      assert.match(res.error ?? '', pattern, body)
+      assert.match(res.error ?? '', body.includes('agent') ? cases[0]![1] : cases[10]![1], body)
     }
+    assert.equal(spawns.length, 1)
   })
 
   it('parses withMeta/goal JSON schemas, blocks VM boundary functions, and redacts terminal failures', async () => {

@@ -10,3 +10,5 @@ export declare const SUITES: Readonly<{
 export declare const ALL_SUITE_ENTRIES: readonly string[]
 
 export declare const PACKAGE_TIERS: Readonly<Record<string, TestTier>>
+
+export declare const ISOLATED_FILES: readonly string[]

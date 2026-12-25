@@ -29,7 +29,7 @@ import {
   PREBUILT_CLIENT_MANIFEST_FILE,
   prebuiltChunkFileName,
 } from '@helmx/protocol'
-import { createMermaidPlugin } from '../src/mermaid.js'
+import { createMermaidPlugin } from '../src/mermaid.ts'
 import { createMermaidLoader, renderMermaidSvg } from '../src/mermaid/client/mermaid-loader.js'
 import { MemoryDocStore, assertRejectsCode, deferred, useTempDir } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'

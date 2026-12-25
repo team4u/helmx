@@ -46,3 +46,9 @@ export const PACKAGE_TIERS = Object.freeze(
     ...SUITES.integration.map((entry) => [entry, /** @type {'integration'} */ ('integration')]),
   ]),
 );
+
+export const ISOLATED_FILES = [
+  'packages/node/test/node-cli-sigint.test.ts',
+  'packages/test-kit/test/cleanup-test-tmux.test.ts',
+  'packages/test-kit/test/test-kit.test.ts',
+];

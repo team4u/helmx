@@ -118,7 +118,7 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   assert.deepEqual([fullVerify.buildPlan.mode, fullVerify.buildPlan.force], ['full', true])
   assert.deepEqual(fullVerify.lintCommand.args, ['/oxlint'])
   assert.deepEqual(fullVerify.hygieneCommand.args, [path.join(repoRoot, 'scripts', 'check-test-hygiene.mjs')])
-  assert.deepEqual(fullVerify.testsCommand?.args, [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all'])
+  assert.deepEqual(fullVerify.testsCommand?.args, [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all', '--use-dist'])
   assert.equal(planVerifyStages({ repoRoot, execPath: '/node', tscBin: '/tsc.js', oxlintBin: '/oxlint', skipTests: true }).testsCommand, null)
 
   const cliErr = runScriptSync('verify.mjs', ['--unknown-flag'])

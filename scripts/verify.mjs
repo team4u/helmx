@@ -108,7 +108,7 @@ export function planVerifyStages(options = {}) {
       ? null
       : {
           cmd: execPath,
-          args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all'],
+          args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), 'all', '--use-dist'],
           label: 'test:all',
         },
   };
@@ -336,7 +336,7 @@ export async function runVerify(options = {}) {
           }
           effectiveTestsCommand = {
             cmd: plan.testsCommand.cmd,
-            args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--files', ...testCasPlan.filesToRun],
+            args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--use-dist', '--files', ...testCasPlan.filesToRun],
             label: `test:cas(${testCasPlan.filesToRun.length})`,
           };
         }

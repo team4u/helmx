@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useMemo, type CSSProperties } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import Activity from 'lucide-react/icons/activity'
 import AlertCircle from 'lucide-react/icons/alert-circle'
@@ -197,5 +197,5 @@ export interface HelmxIconProps {
 export function HelmxIcon({ name, size = 14, className, style }: HelmxIconProps) {
   const key = (name ?? 'circle').toLowerCase().trim()
   const Comp = Object.hasOwn(ICON_MAP, key) ? (ICON_MAP as Record<string, LucideIcon>)[key]! : Circle
-  return <Comp size={size} strokeWidth={1.75} className={className} style={style} />
+  return useMemo(() => <Comp size={size} strokeWidth={1.75} className={className} style={style} />, [Comp, size, className, style])
 }

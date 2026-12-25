@@ -38,6 +38,7 @@
     "@helmx/node": "workspace:*",
     "@helmx/typecheck": "file:scripts/typecheck",
     "@types/node": "^24.0.0",
+    "oxc-transform": "0.164.0",
     "oxlint": "^1.93.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
