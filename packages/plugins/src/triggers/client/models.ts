@@ -3,14 +3,14 @@
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type StatusLightTone } from '@helmx/ui'
-import type { TriggerSessionMode, WebhookMeta } from '../contracts.js'
+import type { NormalizedTriggerTarget, TriggerKind, TriggerSessionMode, WebhookMeta } from '../contracts.js'
 import type { CronJob } from '../cron/contracts.js'
 import { TRIGGERS_COPY, triggerModeIsolated, triggerTargetConversation, triggerTargetProfile } from './copy.ts'
 
 export type { TriggerSessionMode }
 export type CronJobRow = Omit<CronJob, 'rev'>
 export type WebhookRow = Omit<WebhookMeta, 'rev'>
-export type TriggersManagerTab = 'cron' | 'webhook'
+export type TriggersManagerTab = TriggerKind
 export interface TriggerDetailSelection { kind: TriggersManagerTab; id: string }
 
 export const encodeTriggerSelection = (selection: TriggerDetailSelection): string => `${selection.kind}:${selection.id}`
@@ -24,12 +24,12 @@ export function parseTriggerSelection(raw: string | undefined): TriggerDetailSel
 }
 
 export function formatTriggerTargetSummary(
-  row: { targetConversationId?: number; mode?: TriggerSessionMode; profileId?: string; keepLast?: number },
+  row: NormalizedTriggerTarget,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
 ): string {
   if (row.targetConversationId !== undefined) return triggerTargetConversation(row.targetConversationId, locale)
   const modeLabel = row.mode === 'dedicated' ? resolveLocalizedText(TRIGGERS_COPY.modeDedicated, locale) : triggerModeIsolated(row.keepLast, locale)
-  return `${modeLabel} · ${triggerTargetProfile(row.profileId || 'assistant', locale)}`
+  return `${modeLabel} · ${triggerTargetProfile(row.profileId || DEFAULT_TRIGGER_PROFILE_ID, locale)}`
 }
 
 export function indexTriggerRuns(conversations: ReadonlyArray<ConversationSummary>): Map<string, ConversationSummary[]> {

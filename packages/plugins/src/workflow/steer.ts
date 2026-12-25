@@ -1,16 +1,29 @@
 /**
  * builtin:workflow 后台子代理安全插话（steer）纯逻辑（零引擎依赖）。
  */
-import { HelmxError, type ConversationSummary } from '@helmx/protocol'
+import { HelmxError, s, type Infer } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
-import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
+import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup, type ChildEligibilityPorts } from './lineage.js'
 import { compactObj } from './runs/run-repository.js'
 
 export const SUBAGENT_STEER_RENDERER = 'workflow:subagent-steer'
 
-interface SteerPorts {
-  getConversation(id: number): ConversationSummary
-  getConversationOwnership(id: number): 'helmx' | 'human'
+export const STEER_INPUT_SCHEMA = s.object({
+  runId: s.string({ description: 'Running background subagent runId' }),
+  text: s.string({ description: 'Non-empty guidance text to inject' }),
+})
+
+export const STEER_OUTPUT_SCHEMA = s.object({
+  steered: s.literal(true),
+  runId: s.string(),
+  targetKind: s.literal('native'),
+  conversationId: s.number({ description: 'Steered native sub-conversation ID' }),
+  ownership: s.literal('helmx'),
+  stateChangeSeq: s.number({ description: 'Authoritative watermark that passed the recheck at commit' }),
+  guardLevel: s.literal('cas', { description: 'Guard level (kernel CAS recheck)' }),
+})
+
+interface SteerPorts extends ChildEligibilityPorts {
   submitInputGuarded(
     conversationId: number,
     text: string,
@@ -18,7 +31,6 @@ interface SteerPorts {
     guard: { expectedOwnership: 'helmx'; expectedStateSeq: number },
   ): Promise<unknown>
   getRun(runId: string): WorkflowRunSummary
-  isConversationCancelling(conversationId: number): boolean
 }
 
 const steerError = (code: string, message: string, status: number, details?: Record<string, unknown>) =>
@@ -26,17 +38,9 @@ const steerError = (code: string, message: string, status: number, details?: Rec
 
 export async function steerBackgroundSubagent(
   ports: SteerPorts,
-  input: { runId: string; text: string },
+  input: Infer<typeof STEER_INPUT_SCHEMA>,
   context: { conversationId?: number; signal?: AbortSignal },
-): Promise<{
-  steered: true
-  runId: string
-  targetKind: 'native'
-  conversationId: number
-  ownership: 'helmx'
-  stateChangeSeq: number
-  guardLevel: 'cas'
-}> {
+): Promise<Infer<typeof STEER_OUTPUT_SCHEMA>> {
   const runId = typeof input.runId === 'string' ? input.runId.trim() : ''
   const text = typeof input.text === 'string' ? input.text.trim() : ''
   if (runId === '') throw steerError('validation_error', 'runId 不能为空', 400, { field: 'runId' })

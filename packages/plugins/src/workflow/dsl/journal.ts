@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { appendFile, open, type FileHandle } from 'node:fs/promises'
-import { errorMessageOf } from '@helmx/protocol'
+import { errorMessageOf, type AgentSpawnRequest } from '@helmx/protocol'
 import { checkJsonBudget, encodeBoundedJson, MAX_JOURNAL_BYTES, MAX_JOURNAL_LINE_BYTES, MAX_JOURNAL_ROWS, WorkflowBudgetError } from '../budgets.js'
 import { canonicalJsonStringify, hasValidScopeIdentity, omitUndefined, redactPlainValue } from './boundary.js'
 import type {
@@ -16,20 +16,12 @@ import type {
   WorkflowJournalEntry,
 } from './types.js'
 
-export interface AgentJournalKeyInput {
-  prompt: string
+export interface AgentJournalKeyInput extends Pick<AgentSpawnRequest,
+  'prompt' | 'model' | 'agentType' | 'effort' | 'isolation' | 'gate' | 'resume' | 'attachments' | 'cwd' | 'nodeId'
+> {
   label?: string
-  model?: string
-  agentType?: string
-  effort?: string
-  isolation?: string
-  gate?: string
-  resume?: string
   schema?: unknown
-  attachments?: string[]
   maxSubagentDepth?: number
-  cwd?: string
-  nodeId?: string
 }
 
 const AGENT_KEY_OPTIONAL_FIELDS = [

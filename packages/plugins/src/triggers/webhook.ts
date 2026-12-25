@@ -5,10 +5,11 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
   BodyError, HelmxError, SCHEMA_PRIMITIVES, readBody, s,
-  type HelmxPluginContext, type Infer, type PluginActionContext, type PluginKvHandle,
+  type HelmxPluginContext, type Infer, type PluginActionContext, type PluginKvHandle, type Schema,
 } from '@helmx/protocol'
 import { createSerialQueue, errorMessageOf, listAllKvEntries } from '../shared-helpers.js'
 import {
+  TRIGGER_ID_SCHEMA, TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, hasTargetPatch, triggerActions,
   MAX_DESCRIPTION, MAX_TRIGGER_KEEP_LAST, TRIGGERS_PLUGIN_ID, TRIGGER_ID_RE,
   assertDescription, assertTriggerId, assertTriggerTargetPatchSyntax, assertWebhookSecret,
   assertWebhooksDoc, mergeTriggerTargetPatch, normalizeTriggerTargetInput, pickTriggerTarget,
@@ -31,12 +32,11 @@ const SIGNATURE_FORMAT_RE = /^sha256=[0-9a-f]{64}$/i
 const TIMESTAMP_FORMAT_RE = /^(?:0|[1-9]\d{0,15})$/
 const DELIVERY_ID_FORMAT_RE = /^[A-Za-z0-9._:-]{1,128}$/
 
-const WEBHOOK_ID_PROP = s.string({ pattern: '^[A-Za-z0-9_-]{1,64}$' })
 const WEBHOOK_RECORD_OUTPUT_SCHEMA = s.object({
   webhook: s.object({ id: s.string(), rev: s.string(), hasSecret: s.boolean(), createdAt: s.number() }, { additionalProperties: true }),
 })
 const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
-  id: WEBHOOK_ID_PROP,
+  id: TRIGGER_ID_SCHEMA,
   description: s.optional(s.string({ maxLength: MAX_DESCRIPTION })),
   mode: s.optional(s.enum(['isolated', 'dedicated'] as const)),
   profileId: s.optional(s.string({ minLength: 1, maxLength: 64 })),
@@ -44,20 +44,14 @@ const WEBHOOK_UPDATE_INPUT_SCHEMA = s.object({
   targetConversationId: s.optional(s.integer({ minimum: 1 })),
 })
 const WEBHOOK_CREATE_INPUT_SCHEMA = s.extend(WEBHOOK_UPDATE_INPUT_SCHEMA, { secret: s.string({ minLength: 1, maxLength: 512 }) })
-const WEBHOOK_LIST_OUTPUT_SCHEMA = s.object({ webhooks: s.array(s.anyObject()) })
-const WEBHOOK_DELETE_INPUT_SCHEMA = s.object({ id: WEBHOOK_ID_PROP })
-const WEBHOOK_DELETE_OUTPUT_SCHEMA = s.object({ deleted: s.boolean() })
+const WEBHOOK_LIST_OUTPUT_SCHEMA: Schema<{ webhooks: object[] }> = s.object({ webhooks: s.array(s.anyObject()) })
 
 type CreateWebhookInput = Infer<typeof WEBHOOK_CREATE_INPUT_SCHEMA>
 type UpdateWebhookInput = Infer<typeof WEBHOOK_UPDATE_INPUT_SCHEMA>
 
-export interface RegisterWebhookResult {
-  createWebhook(input: CreateWebhookInput, context: PluginActionContext): Promise<{ webhook: WebhookMeta }>
-  updateWebhook(input: UpdateWebhookInput): Promise<{ webhook: WebhookMeta }>
-  listWebhooks(): { webhooks: WebhookMeta[] }
-  deleteWebhook(input: Infer<typeof WEBHOOK_DELETE_INPUT_SCHEMA>): Promise<{ deleted: true }>
-  getWebhook(id: string): WebhookMeta | undefined
-}
+export interface RegisterWebhookResult extends Pick<ReturnType<typeof createWebhookStore>,
+  'createWebhook' | 'updateWebhook' | 'listWebhooks' | 'deleteWebhook' | 'getWebhook'
+> {}
 
 class WebhookDeliveryDedupCache {
   private readonly seen = new Map<string, number>()
@@ -317,9 +311,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       const secret = assertWebhookSecret(input.secret)
       const rawDesc = input.description === undefined ? undefined : assertDescription(input.description)
       const description = rawDesc === undefined ? undefined : assertDescription(host.redact(rawDesc).replaceAll(secret, '[REDACTED]'))
-      const target = normalizeTriggerTargetInput({
-        targetConversationId: input.targetConversationId, mode: input.mode, profileId: input.profileId, keepLast: input.keepLast,
-      })
+      const target = normalizeTriggerTargetInput(input)
       await assertTriggerProfileExists(host.profiles, target.profileId, 'refusing to point at the wrong role')
       const meta: WebhookMeta = {
         id, rev: randomUUID(), hasSecret: true,
@@ -358,7 +350,7 @@ function createWebhookStore(ctx: HelmxPluginContext) {
       const targetPatch = {
         targetConversationId: input.targetConversationId, mode: input.mode, profileId: input.profileId, keepLast: input.keepLast,
       }
-      if (input.description === undefined && targetPatch.mode === undefined && targetPatch.profileId === undefined && targetPatch.keepLast === undefined && targetPatch.targetConversationId === undefined) {
+      if (input.description === undefined && !hasTargetPatch(targetPatch)) {
         throw new HelmxError('validation_error', 'webhook_update requires at least one updatable field besides id', 400, { field: 'id' })
       }
       const rawDesc = input.description === undefined ? undefined : assertDescription(input.description)
@@ -541,43 +533,24 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
       }),
   })
 
-  ctx.action<CreateWebhookInput, { webhook: WebhookMeta }>({
-    id: 'webhook_create',
+  const action = triggerActions(ctx, 'webhook')
+  action('create', WEBHOOK_CREATE_INPUT_SCHEMA, WEBHOOK_RECORD_OUTPUT_SCHEMA, {
     description: 'Create a webhook inbound endpoint (HMAC-SHA256 verified); defaults to isolated automated sessions with keepLast=10, or dedicated / explicit targetConversationId; secret is CLI/HTTP-only',
-    exposeToPrompt: false,
     scope: { conversationIds: [] },
-    cli: { command: ['webhook', 'create'] },
-    inputSchema: WEBHOOK_CREATE_INPUT_SCHEMA,
-    outputSchema: WEBHOOK_RECORD_OUTPUT_SCHEMA,
-    handler: (input, context) => store.createWebhook(input, context),
+    handler: store.createWebhook,
   })
-  ctx.action<UpdateWebhookInput, { webhook: WebhookMeta }>({
-    id: 'webhook_update',
+  action('update', WEBHOOK_UPDATE_INPUT_SCHEMA, WEBHOOK_RECORD_OUTPUT_SCHEMA, {
     description: 'Update webhook endpoint metadata or delivery target (description, mode, profileId, keepLast, targetConversationId); secret is untouched and cannot be passed here',
-    exposeToPrompt: false,
-    cli: { command: ['webhook', 'update'] },
-    inputSchema: WEBHOOK_UPDATE_INPUT_SCHEMA,
-    outputSchema: WEBHOOK_RECORD_OUTPUT_SCHEMA,
-    handler: (input) => store.updateWebhook(input),
+    handler: store.updateWebhook,
   })
-  ctx.action<Record<string, never>, { webhooks: WebhookMeta[] }>({
-    id: 'webhook_list',
+  action('list', SCHEMA_PRIMITIVES.emptyObject, WEBHOOK_LIST_OUTPUT_SCHEMA, {
     description: 'List all webhook endpoint metadata (no secrets)',
-    exposeToPrompt: false,
     idempotent: true,
-    cli: { command: ['webhook', 'list'] },
-    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
-    outputSchema: WEBHOOK_LIST_OUTPUT_SCHEMA,
-    handler: () => store.listWebhooks(),
+    handler: store.listWebhooks,
   })
-  ctx.action<{ id: string }, { deleted: true }>({
-    id: 'webhook_delete',
+  action('delete', TRIGGER_ID_INPUT, TRIGGER_DELETE_OUTPUT, {
     description: 'Delete a webhook endpoint (incl. secret cleanup)',
-    exposeToPrompt: false,
-    cli: { command: ['webhook', 'delete'] },
-    inputSchema: WEBHOOK_DELETE_INPUT_SCHEMA,
-    outputSchema: WEBHOOK_DELETE_OUTPUT_SCHEMA,
-    handler: (input) => store.deleteWebhook(input),
+    handler: store.deleteWebhook,
   })
 
   ctx.service({
@@ -588,11 +561,6 @@ export function registerWebhook(ctx: HelmxPluginContext, shared: { dispatch: Dis
     inUse: () => store.readDoc().webhooks.map((w) => ({ kind: 'webhook_endpoint', id: w.id, label: `Webhook endpoint "${w.id}"` })),
   })
 
-  return {
-    createWebhook: (input, context) => store.createWebhook(input, context),
-    updateWebhook: (input) => store.updateWebhook(input),
-    listWebhooks: () => store.listWebhooks(),
-    deleteWebhook: (input) => store.deleteWebhook(input),
-    getWebhook: (id) => store.getWebhook(id),
-  }
+  const { createWebhook, updateWebhook, listWebhooks, deleteWebhook, getWebhook } = store
+  return { createWebhook, updateWebhook, listWebhooks, deleteWebhook, getWebhook }
 }

@@ -12,7 +12,8 @@ import {
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
-import { COPY, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeInvalidResult, workbenchResumeOutcome } from './copy.js'
+import { buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, type WorkflowDateRuleDraft } from './date-rule-model.js'
+import { COPY, dateRuleIssueMessage, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeInvalidResult, workbenchResumeOutcome } from './copy.js'
 import {
   buildInitialFormState, compileFormValuesToArgs, extractSchemaFormFields, hydrateFormValuesFromJson,
   type ArgsFormFieldSpec, type ArgsFormValue,
@@ -51,13 +52,32 @@ export function useWorkflowAction(labelFor: (actionId: string) => LocalizedText,
   return { ...action, run: runWithFeedback }
 }
 
-export function buildTargetPayload(input: { nodeId: string; cwd: string; profileId: string; args?: unknown }): Record<string, unknown> {
+interface LaunchTarget { nodeId: string; cwd: string; profileId: string }
+
+export function buildTargetPayload(input: LaunchTarget & { args?: unknown }): Record<string, unknown> {
   const cwd = input.cwd.trim()
   return {
     ...(input.nodeId && input.nodeId !== 'local' ? { nodeId: input.nodeId } : {}),
     ...(cwd ? { cwd } : {}),
     ...(input.profileId && input.profileId !== PROFILE_DEFAULT_OPTION ? { profileId: input.profileId } : {}),
     ...(input.args !== undefined ? { args: input.args } : {}),
+  }
+}
+
+/** Launch, save-as-preset and preset editing must omit the same date-controlled arguments. */
+export function resolveLaunchPayload(
+  target: LaunchTarget, state: WorkflowArgsStateResult, drafts: WorkflowDateRuleDraft[], locale: HelmxLocale, objectOnly: boolean,
+) {
+  const built = buildWorkflowDateRules(drafts, collectWorkflowDateFields(state.fields))
+  if (!built.ok) {
+    state.setError(dateRuleIssueMessage(built.reason, built.index + 1, locale))
+    return undefined
+  }
+  const resolved = state.resolveArgs({ objectOnly, omitPaths: [...dateRuleDraftPointers(drafts)] })
+  if (!resolved.ok) return undefined
+  return {
+    ...buildTargetPayload({ ...target, args: resolved.args }),
+    ...(built.rules.length ? { dateRules: built.rules } : {}),
   }
 }
 

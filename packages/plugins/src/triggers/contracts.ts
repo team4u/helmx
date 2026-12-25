@@ -2,8 +2,7 @@
  * builtin:triggers shared contracts: dependency ports, public doc shapes, session modes, and boundary validation.
  */
 import {
-  pickDefinedFields,
-  HelmxError, isJsonObject,
+  pickDefinedFields, HelmxError, isJsonObject, s, type HelmxPluginContext, type PluginActionSpec, type Schema,
   type ConversationInit, type ConversationListFilter, type ConversationSummary, type HelmxHostApi,
 } from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
@@ -22,6 +21,25 @@ export type TriggerSessionMode = 'isolated' | 'dedicated'
 export type TriggerKind = 'cron' | 'webhook'
 
 export const TRIGGER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+export const TRIGGER_ID_SCHEMA = s.string({ pattern: TRIGGER_ID_RE.source })
+export const TRIGGER_ID_INPUT = s.object({ id: TRIGGER_ID_SCHEMA })
+export const TRIGGER_DELETE_OUTPUT = s.object({ deleted: s.boolean() })
+
+export function triggerActions(ctx: HelmxPluginContext, kind: TriggerKind) {
+  return function register<I, O>(
+    command: string, inputSchema: Schema<I>, outputSchema: Schema<O>,
+    spec: Pick<PluginActionSpec<NoInfer<I>, NoInfer<O>>, 'description' | 'scope' | 'idempotent' | 'handler'>,
+  ): void {
+    ctx.action<I, O>({
+      id: `${kind}_${command}`,
+      exposeToPrompt: false,
+      cli: { command: [kind, command] },
+      inputSchema, outputSchema,
+      ...spec,
+    })
+  }
+}
+
 export const isValidProfileId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 64 && !/\s|[/\\]/.test(v)
 const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0
 const isFiniteTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -94,9 +112,11 @@ export interface TriggerTargetState extends NormalizedTriggerTarget {
 
 export type TriggerTargetPatch = NormalizedTriggerTarget
 
-export const pickTriggerTarget = (src: TriggerTargetState): TriggerTargetState => ({
-  ...pickDefinedFields(src, 'targetConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId'),
-})
+export const pickTriggerTarget = (src: TriggerTargetState): TriggerTargetState =>
+  pickDefinedFields(src, 'targetConversationId', 'mode', 'profileId', 'keepLast', 'dedicatedConversationId')
+
+export const hasTargetPatch = (patch: TriggerTargetPatch): boolean =>
+  patch.targetConversationId !== undefined || patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
 
 export function assertTriggerTargetPatchSyntax(patch: TriggerTargetPatch): void {
   const hasConv = patch.targetConversationId !== undefined
@@ -117,41 +137,30 @@ export function assertTriggerTargetPatchSyntax(patch: TriggerTargetPatch): void 
 
 export function normalizeTriggerTargetInput(input: TriggerTargetPatch): NormalizedTriggerTarget {
   assertTriggerTargetPatchSyntax(input)
-  if (input.targetConversationId !== undefined) return { targetConversationId: input.targetConversationId }
-  const mode: TriggerSessionMode = input.mode ?? 'isolated'
-  if (mode === 'dedicated') {
-    if (input.keepLast !== undefined) {
-      throw new HelmxError('validation_error', 'keepLast is only valid when mode is "isolated"', 400, { field: 'keepLast' })
-    }
-    return { mode, ...(input.profileId !== undefined ? { profileId: input.profileId } : {}) }
-  }
-  return { mode, ...(input.profileId !== undefined ? { profileId: input.profileId } : {}), keepLast: input.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST }
+  return resolveTriggerTarget({}, input)
 }
 
 export function mergeTriggerTargetPatch(existing: TriggerTargetState, patch: TriggerTargetPatch): TriggerTargetState {
   assertTriggerTargetPatchSyntax(patch)
-  const hasConv = patch.targetConversationId !== undefined
-  const hasAutomated = patch.mode !== undefined || patch.profileId !== undefined || patch.keepLast !== undefined
-  if (!hasConv && !hasAutomated) return pickTriggerTarget(existing)
-  if (hasConv) return { targetConversationId: patch.targetConversationId }
-  if (existing.targetConversationId !== undefined) return normalizeTriggerTargetInput(patch)
+  if (!hasTargetPatch(patch)) return pickTriggerTarget(existing)
+  return resolveTriggerTarget(existing.targetConversationId === undefined ? existing : {}, patch)
+}
 
-  const existingMode: TriggerSessionMode = existing.mode ?? 'isolated'
-  const nextMode: TriggerSessionMode = patch.mode ?? existingMode
-  const nextProfileId = patch.profileId ?? existing.profileId
-  if (nextMode === 'dedicated') {
-    if (patch.keepLast !== undefined) {
-      throw new HelmxError('validation_error', 'keepLast is only valid when mode is "isolated"', 400, { field: 'keepLast' })
-    }
-    const preserveDedicated = existingMode === 'dedicated' && nextProfileId === existing.profileId && existing.dedicatedConversationId !== undefined
-    return {
-      mode: 'dedicated',
-      ...(nextProfileId !== undefined ? { profileId: nextProfileId } : {}),
-      ...(preserveDedicated ? { dedicatedConversationId: existing.dedicatedConversationId } : {}),
-    }
+function resolveTriggerTarget(existing: TriggerTargetState, patch: TriggerTargetPatch): TriggerTargetState {
+  if (patch.targetConversationId !== undefined) return { targetConversationId: patch.targetConversationId }
+  const previousMode = existing.mode ?? 'isolated'
+  const mode = patch.mode ?? previousMode
+  const profileId = patch.profileId ?? existing.profileId
+  const target = { mode, ...(profileId !== undefined ? { profileId } : {}) }
+  if (mode === 'isolated') {
+    const keepLast = patch.keepLast ?? (previousMode === mode ? existing.keepLast : undefined) ?? DEFAULT_TRIGGER_KEEP_LAST
+    return { ...target, keepLast }
   }
-  const nextKeepLast = patch.keepLast ?? (existingMode === 'isolated' && existing.keepLast !== undefined ? existing.keepLast : DEFAULT_TRIGGER_KEEP_LAST)
-  return { mode: 'isolated', ...(nextProfileId !== undefined ? { profileId: nextProfileId } : {}), keepLast: nextKeepLast }
+  if (patch.keepLast !== undefined) {
+    throw new HelmxError('validation_error', 'keepLast is only valid when mode is "isolated"', 400, { field: 'keepLast' })
+  }
+  return previousMode === mode && profileId === existing.profileId && existing.dedicatedConversationId !== undefined
+    ? { ...target, dedicatedConversationId: existing.dedicatedConversationId } : target
 }
 
 /** Shared strict validation of persisted target fields for both `webhooks` and `crons` docs. */

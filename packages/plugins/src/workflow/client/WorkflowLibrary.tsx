@@ -17,17 +17,14 @@ import { WorkflowPresetDialog, type PresetDraftSeed } from './WorkflowPresetDial
 import { RetryableErrorCallout, WorkflowRunListSection } from './WorkflowRunDetail.js'
 import { WorkflowRunDialog } from './WorkflowRunDialog.js'
 import {
-  COPY, SPIN_CLASS, dateRuleIssueMessage, libDeleteConfirmDesc, libDeletedNotice, libDetailInvalid, libImportEmptyFile,
+  COPY, SPIN_CLASS, libDeleteConfirmDesc, libDeletedNotice, libDetailInvalid, libImportEmptyFile,
   libImportInvalidResponse, libImportOverwriteDesc, libImportReadFailed, libImportSavedNotice, libImportTooLarge,
   libMetadataErrorText, libNoMatch, libPhasesSummary, libRunsNoMatch,
   libRunsResumeFailedStandaloneLabel, libRunsSubtitle, libSchemaFieldsBadge, libSubtitle, presetRunConfirmDesc, statusLabel,
 } from './copy.js'
+import type { WorkflowDateRuleDraft } from './date-rule-model.js'
 import {
-  buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers,
-  type WorkflowDateRuleDraft,
-} from './date-rule-model.js'
-import {
-  buildTargetPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
+  resolveLaunchPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
   useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunsQuery, useWorkflowRunsSignal,
 } from './hooks.js'
 import { executionLightStatus, extractSchemaFormFields, statusFromRun } from './models.js'
@@ -109,23 +106,10 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
   const editRequestText = useMemo(() => buildWorkflowEditRequest(item.name, { description: detail?.description }, locale), [item.name, detail?.description, locale])
   const effectiveBrowseNodeId = draft.nodeId || currentConversation?.nodeId || 'local'
 
-  const governedDateFields = useMemo(() => dateRuleDraftPointers(dateRules), [dateRules])
-  const dateFields = useMemo(() => collectWorkflowDateFields(argsState.fields), [argsState.fields])
-  const buildDateRules = () => {
-    const built = buildWorkflowDateRules(dateRules, dateFields)
-    if (built.ok) return built.rules
-    argsState.setError(dateRuleIssueMessage(built.reason, built.index + 1, locale))
-    return undefined
-  }
-
   const handleRun = () => {
-    const rules = buildDateRules()
-    if (rules === undefined) return
-    const resolved = argsState.resolveArgs({ omitPaths: [...governedDateFields] })
-    if (!resolved.ok) return
-    const dateRulePayload = rules.length > 0 ? { dateRules: rules } : {}
-    const payload: Record<string, unknown> = { name: item.name, ...buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }), ...dateRulePayload }
-    void runCtl.run('run', payload, {
+    const payload = resolveLaunchPayload(draft, argsState, dateRules, locale, false)
+    if (!payload) return
+    void runCtl.run('run', { name: item.name, ...payload }, {
       onSuccess: (raw) => onRunStarted(parseWorkflowRunResult(raw)),
       onError: argsState.applyServerError,
     })
@@ -147,15 +131,8 @@ function WorkflowLibraryDialog({ item, importNotice, initialRunSeed, inline, onC
     }
   }
   const handleSaveAsPreset = () => {
-    const rules = buildDateRules()
-    if (rules === undefined) return
-    const resolved = argsState.resolveArgs({ objectOnly: true, omitPaths: [...governedDateFields] })
-    if (!resolved.ok) return
-    onSaveAsPreset({
-      name: item.name, workflowName: item.name,
-      ...(buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }) as Partial<PresetDraftSeed>),
-      ...(rules.length > 0 ? { dateRules: rules } : {}),
-    })
+    const payload = resolveLaunchPayload(draft, argsState, dateRules, locale, true)
+    if (payload) onSaveAsPreset({ name: item.name, workflowName: item.name, ...payload })
   }
 
   const phases = detail?.phases ?? item.phases, whenToUse = detail?.whenToUse ?? item.whenToUse

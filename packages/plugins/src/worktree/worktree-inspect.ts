@@ -15,15 +15,11 @@ import {
   verifyRegisteredWorktree,
   type WorktreeNodePorts,
 } from './worktree-git.js'
-import type { ManagedWorktreeRecord, WorktreeStore } from './worktree-store.js'
+import type { ManagedWorktreeRecord, WorktreeRecordSelector, WorktreeStore } from './worktree-store.js'
 
 export type { WorktreeInspectResult }
 
-export interface WorktreeInspectInput {
-  worktreeId?: string
-  conversationId?: number
-  path?: string
-  nodeId?: string
+export interface WorktreeInspectInput extends WorktreeRecordSelector {
   scope?: WorktreeDiffScope
   commit?: string
   signal?: AbortSignal

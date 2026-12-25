@@ -21,6 +21,8 @@ export interface IsolationSpawnContext {
   store: WorktreeStore
 }
 
+type SpawnNext = (finalRequest: AgentSpawnRequest) => Promise<unknown>
+
 export type ResumeWorktreeTarget =
   | { kind: 'conversation'; childId: number }
   | { kind: 'execution'; executionId: string }
@@ -44,7 +46,7 @@ async function runNextWithWorktreeLease(params: {
   overrideCwd: boolean
   bindConversation?: boolean
   clearStale?: boolean
-  next: (finalRequest: AgentSpawnRequest) => Promise<unknown>
+  next: SpawnNext
 }): Promise<unknown> {
   const { ctx, request, record, fallbackNodeId, leaseToken, overrideCwd, bindConversation, clearStale, next } = params
   const descriptor = toExecutionDescriptor(record)
@@ -94,7 +96,7 @@ async function runNextWithWorktreeLease(params: {
 export async function spawnWithWorktree(
   ctx: IsolationSpawnContext,
   request: AgentSpawnRequest,
-  next: (finalRequest: AgentSpawnRequest) => Promise<unknown>,
+  next: SpawnNext,
 ): Promise<unknown> {
   if (request.nodeId !== undefined && !isValidNodeId(request.nodeId)) {
     throw new HelmxError('validation_error', `nodeId must match ${NODE_ID_PATTERN} (received ${String(request.nodeId)})`, 400, { nodeId: request.nodeId })
@@ -135,75 +137,64 @@ export async function resumeWithWorktree(
   request: AgentSpawnRequest,
   target: ResumeWorktreeTarget,
   record: ManagedWorktreeRecord,
-  next: (finalRequest: AgentSpawnRequest) => Promise<unknown>,
+  next: SpawnNext,
 ): Promise<unknown> {
   if (request.nodeId !== undefined) {
     throw new HelmxError('validation_error', 'nodeId and resume are mutually exclusive: cannot switch compute node when resuming an existing subagent', 400, {
       nodeId: request.nodeId, resume: request.resume,
     })
   }
-  const subjectLabel = target.kind === 'conversation' ? '子会话' : `外部执行 ${target.executionId}`
-  let currentRecord = record
-  let leaseToken = ''
-  await ctx.store.withWorktreeLock(record.id, async () => {
-    const fresh = (currentRecord = ctx.store.requireById(record.id))
+  return continueWithWorktree(ctx, request, record, next, target)
+}
+
+export function reattachWithWorktree(
+  ctx: IsolationSpawnContext,
+  request: AgentSpawnRequest,
+  record: ManagedWorktreeRecord,
+  next: SpawnNext,
+): Promise<unknown> {
+  return continueWithWorktree(ctx, request, record, next, { kind: 'reattach', childId: request.reattach?.conversationId })
+}
+
+async function continueWithWorktree(
+  ctx: IsolationSpawnContext,
+  request: AgentSpawnRequest,
+  record: ManagedWorktreeRecord,
+  next: SpawnNext,
+  target: ResumeWorktreeTarget | { kind: 'reattach'; childId?: number },
+): Promise<unknown> {
+  const { store } = ctx
+  const subjectLabel = target.kind === 'execution' ? `外部执行 ${target.executionId}` : '子会话'
+  const reattach = target.kind === 'reattach'
+  const { fresh, leaseToken } = await store.withWorktreeLock(record.id, async () => {
+    const fresh = store.requireById(record.id)
     if (fresh.status === 'removed') {
       throw new HelmxError('worktree_missing', `${subjectLabel}绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
     }
     if (target.kind === 'conversation' && (ctx.deps.host.getConversation(target.childId).nodeId ?? 'local') !== fresh.nodeId) {
       throw new HelmxError('resume_cwd_conflict', '隔离子会话必须在原节点和工作树上续接，不能切换节点', 409, { conversationId: target.childId, nodeId: fresh.nodeId })
     }
-    if (request.cwd !== undefined && request.cwd !== fresh.path) {
+    if (!reattach && request.cwd !== undefined && request.cwd !== fresh.path) {
       throw new HelmxError('resume_cwd_conflict', `${subjectLabel}已绑定隔离 worktree '${fresh.path}'，不支持在 resume 时改写 cwd 为 '${request.cwd}'`, 409, {
         existingCwd: fresh.path, requestedCwd: request.cwd,
       })
     }
-    leaseToken = await ctx.store.openPendingLease({ nodeId: fresh.nodeId, path: fresh.path, worktreeId: fresh.id })
+    const coords = { worktreeId: fresh.id, nodeId: fresh.nodeId, path: fresh.path }
+    const conversationId = reattach ? target.childId : undefined
+    const match = conversationId !== undefined ? { conversationId } : {}
+    const previous = conversationId !== undefined ? store.findConversationLease(fresh.id, conversationId) : undefined
+    const leaseToken = reattach
+      ? await store.acquireReattachLease(coords, match, { nodeId: fresh.nodeId, ...match, effectiveCwd: fresh.path })
+      : await store.openPendingLease(coords)
     try {
-      await ctx.allocator.verifyForResume(fresh, request.cwd, request.signal)
+      await ctx.allocator.verifyForResume(fresh, reattach ? undefined : request.cwd, request.signal)
+      return { fresh, leaseToken }
     } catch (error) {
-      await ctx.store.settleLease(leaseToken, false, true).catch(() => {})
+      await (previous ? store.restoreLease(previous.token, previous.lease) : store.settleLease(leaseToken, false, true)).catch(() => {})
       throw error
     }
   })
-
   return runNextWithWorktreeLease({
-    ctx, request, record: currentRecord, fallbackNodeId: currentRecord.nodeId, leaseToken, overrideCwd: true, clearStale: true, next,
-  })
-}
-
-export async function reattachWithWorktree(
-  ctx: IsolationSpawnContext,
-  request: AgentSpawnRequest,
-  record: ManagedWorktreeRecord,
-  next: (finalRequest: AgentSpawnRequest) => Promise<unknown>,
-): Promise<unknown> {
-  const convId = request.reattach?.conversationId
-  let currentRecord = record
-  let leaseToken = ''
-  await ctx.store.withWorktreeLock(record.id, async () => {
-    const fresh = (currentRecord = ctx.store.requireById(record.id))
-    if (fresh.status === 'removed') {
-      throw new HelmxError('worktree_missing', `子会话绑定的隔离 worktree '${fresh.path}' 已被清理（branch: ${fresh.branch}）`, 409)
-    }
-    const previousLease = convId !== undefined ? ctx.store.findConversationLease(fresh.id, convId) : undefined
-    leaseToken = await ctx.store.acquireReattachLease(
-      { worktreeId: fresh.id, nodeId: fresh.nodeId, path: fresh.path },
-      { ...(convId !== undefined ? { conversationId: convId } : {}) },
-      { nodeId: fresh.nodeId, ...(convId !== undefined ? { conversationId: convId } : {}), effectiveCwd: fresh.path },
-    )
-    try {
-      await ctx.allocator.verifyForResume(fresh, undefined, request.signal)
-    } catch (error) {
-      await (previousLease !== undefined
-        ? ctx.store.restoreLease(previousLease.token, previousLease.lease)
-        : ctx.store.settleLease(leaseToken, false, true)
-      ).catch(() => {})
-      throw error
-    }
-  })
-
-  return runNextWithWorktreeLease({
-    ctx, request, record: currentRecord, fallbackNodeId: currentRecord.nodeId, leaseToken, overrideCwd: false, clearStale: true, next,
+    ctx, request, record: fresh, fallbackNodeId: fresh.nodeId, leaseToken, overrideCwd: !reattach, clearStale: true, next,
   })
 }

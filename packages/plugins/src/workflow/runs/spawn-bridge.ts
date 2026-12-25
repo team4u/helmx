@@ -18,6 +18,7 @@ import {
   type AgentGateResult,
   type AgentSpawnRequest,
   type ConversationSummary,
+  type EnvExecRequest,
   type EnvExecResponse,
   type HelmxHostApi,
   type HostSkillReadOptions,
@@ -44,12 +45,7 @@ export type { WorkflowServiceHost } from './types.js'
 export const BUILTIN_ENV_EXEC_PLUGIN = 'env'
 export const BUILTIN_ENV_EXEC_ACTION = 'exec'
 
-export interface ValidatedEnvExecInput {
-  command: string | string[]
-  nodeId?: string
-  cwd?: string
-  env?: Record<string, string>
-  timeoutMs?: number
+export interface ValidatedEnvExecInput extends Omit<EnvExecRequest, 'conversationId' | 'stream'> {
   allowFailure?: boolean
 }
 
@@ -266,12 +262,8 @@ type EngineHostPorts = Pick<
   | 'runGate'
   | 'isClosing'
 > &
-  Partial<Pick<HelmxHostApi, 'createConversation' | 'executionEnv'>> & {
-    hasProfile?: (profileId: string) => boolean | Promise<boolean>
-    isProfileRestrictedToCwd?: (profileId: string) => boolean | Promise<boolean>
-    isNodeOnline?: (nodeId: string) => boolean
-    readSkillFile?: (skillId: string, path?: string, options?: HostSkillReadOptions) => Promise<string>
-  }
+  Partial<Pick<HelmxHostApi, 'createConversation' | 'executionEnv'>> &
+  Pick<WorkflowServiceHost, 'hasProfile' | 'isProfileRestrictedToCwd' | 'isNodeOnline' | 'readSkillFile'>
 
 /** Shared readable title derivation from a subagent prompt. */
 export function deriveSubagentNameFromPrompt(prompt: string, redact: (text: string) => string): string | undefined {

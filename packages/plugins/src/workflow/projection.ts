@@ -10,12 +10,12 @@ import {
   type PluginSessionDocHandle,
   type ScreenActivityItem,
 } from '@helmx/protocol'
+import { firstNonEmptyLine, resolveDisplayName } from './standalone-notify.js'
 import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../contracts.js'
 import {
   compactObj,
   formatResultPreview,
   compactRunPresentation,
-  truncateText,
 } from './runs/run-repository.js'
 
 export const MAX_PROJECTED_RUNS_PER_CONVERSATION = 100
@@ -60,12 +60,6 @@ export interface RunsProjection {
   markAllStandaloneRunsRead(): number
   reprojectOnConversationTreeChange(): void
   reprojectOnConversationDeleted(deletedConversationId?: number, purgedRunIds?: readonly string[]): void
-}
-
-function firstLinePreview(raw: string | undefined, maxChars = ACTIVITY_SUBTITLE_MAX_CHARS): string | undefined {
-  if (raw === undefined) return undefined
-  const first = raw.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0)
-  return first === undefined ? undefined : truncateText(first, maxChars)
 }
 
 export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
@@ -171,9 +165,9 @@ function buildStandaloneActivityItem(run: WorkflowRunSummary, tone: 'blocked' | 
         ? nodeId
         : undefined
       : tone === 'failed'
-        ? firstLinePreview(run.error)
-        : firstLinePreview(run.resultPreview ?? (run.result !== undefined ? formatResultPreview(run.result) : undefined))
-  const title = run.presetName?.trim() || run.name.trim() || run.id
+        ? firstNonEmptyLine(run.error, ACTIVITY_SUBTITLE_MAX_CHARS)
+        : firstNonEmptyLine(run.resultPreview ?? (run.result !== undefined ? formatResultPreview(run.result) : undefined), ACTIVITY_SUBTITLE_MAX_CHARS)
+  const title = resolveDisplayName(run)
   return compactObj({ id: run.id, title, subtitle, statusTone: tone, statusLabel: WORKFLOW_ACTIVITY_LABELS[tone] })
 }
 
