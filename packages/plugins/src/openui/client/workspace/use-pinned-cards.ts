@@ -1,64 +1,48 @@
-/**
- * `usePinnedCards`: per-conversation pinned-card store backed by `usePersistedState`.
- *
- * Scope is `conv:<id>` (durable `local` tier) so entries are isolated per conversation and garbage
- * collected by the host when the conversation is deleted. Falls back to component state when no
- * conversation is in context (never persists to an unscoped global bucket).
- */
-import { useCallback, useMemo } from 'react'
 import { usePersistedState } from '@helmx/ui'
+import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { shellTr } from '../shell-copy.ts'
 import {
-  PINNED_CARDS_MAX_BYTES, PINNED_CARDS_PERSIST_KEY, createPinnedCardEntry, parsePersistedPinnedCards, pinnedCardsEqual, removePinnedCard, upsertPinnedCard,
-  type PinnedCardEntry,
+  PINNED_CARDS_MAX_BYTES, PINNED_CARDS_PERSIST_KEY, containsCredential, createPinnedCardEntry, parsePersistedPinnedCards,
+  pinnedCardsByteSize, upsertPinnedCard, type CardParams, type PinnedCardEntry,
 } from './pinned-model.ts'
 
-export interface PinnedCardsStore {
-  entries: readonly PinnedCardEntry[]
-  isPinned: (id: string) => boolean
-  pin: (input: {
-    id: string; title: string; code: string
-    params: Readonly<Record<string, unknown>> | undefined
-    /** Safe `$state` keys bound by controls in the spec; only these are persisted (undefined = keep all safe scalars). */
-    bindKeys?: ReadonlySet<string>
-  }) => void
-  unpin: (id: string) => void
-  saveParams: (id: string, params: Readonly<Record<string, unknown>>) => void
-}
-
-export function usePinnedCards(conversationId: number | undefined, now: () => number = () => Date.now()): PinnedCardsStore {
-  const scoped = conversationId !== undefined
-  const [entries, setEntries] = usePinnedCardsState(scoped ? conversationId : undefined)
-
-  const pin = useCallback<PinnedCardsStore['pin']>((input) => {
-    const entry = createPinnedCardEntry({ ...input, conversationId, createdAt: now() })
-    setEntries((prev) => upsertPinnedCard(prev, entry))
-  }, [conversationId, now, setEntries])
-
-  const unpin = useCallback((id: string) => {
-    setEntries((prev) => removePinnedCard(prev, id))
-  }, [setEntries])
-
-  const saveParams = useCallback((id: string, params: Readonly<Record<string, unknown>>) => {
-    setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, params: createPinnedCardEntry({ id: e.id, title: e.title, code: e.code, params, conversationId: e.conversationId, createdAt: e.createdAt }).params } : e)))
-  }, [setEntries])
-
-  const isPinned = useCallback((id: string) => entries.some((e) => e.id === id), [entries])
-
-  return useMemo<PinnedCardsStore>(() => ({ entries, isPinned, pin, unpin, saveParams }), [entries, isPinned, pin, unpin, saveParams])
-}
-
-function usePinnedCardsState(conversationId: number | undefined): readonly [readonly PinnedCardEntry[], (next: (prev: readonly PinnedCardEntry[]) => readonly PinnedCardEntry[]) => void] {
-  const scopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
-  // Byte budget matches the model so the store never silently drops the whole list for exceeding its default quota.
+export function usePinnedCards(conversationId: number | undefined) {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
   const [entries, setEntries] = usePersistedState<readonly PinnedCardEntry[]>(PINNED_CARDS_PERSIST_KEY, [], {
-    tier: 'local', scopeKey, enabled: conversationId !== undefined, parse: parsePersistedPinnedCards, maxBytes: PINNED_CARDS_MAX_BYTES,
+    tier: 'local', enabled: conversationId !== undefined, scopeKey: conversationId === undefined ? undefined : `conv:${conversationId}`,
+    parse: (raw) => conversationId === undefined ? undefined : parsePersistedPinnedCards(raw, conversationId),
+    maxBytes: PINNED_CARDS_MAX_BYTES,
   })
-  const set = useCallback((next: (prev: readonly PinnedCardEntry[]) => readonly PinnedCardEntry[]) => {
-    setEntries((prev) => {
-      const resolved = parsePersistedPinnedCards(prev) ?? []
-      const nextValue = next(resolved)
-      return pinnedCardsEqual(resolved, nextValue) ? resolved : nextValue
-    })
-  }, [setEntries])
-  return [entries, set]
+  const reject = (key: 'pinInvalid' | 'pinTooLarge' | 'pinSecret'): false => {
+    ctx.notify(shellTr(locale, key), 'warning')
+    return false
+  }
+  const pin = (input: { code: string; title: string; params: CardParams }): boolean => {
+    if (conversationId === undefined) return false
+    if (containsCredential(input.code) || containsCredential(input.title)) return reject('pinSecret')
+    const entry = createPinnedCardEntry({ ...input, conversationId, createdAt: Date.now() })
+    if (!entry) return reject('pinInvalid')
+    if (pinnedCardsByteSize([entry]) > PINNED_CARDS_MAX_BYTES) return reject('pinTooLarge')
+    setEntries((prev) => upsertPinnedCard(prev, entry))
+    return true
+  }
+  const update = (id: string, changes: { title: string } | { params: CardParams }): boolean => {
+    const current = entries.find((e) => e.id === id)
+    if (!current) return false
+    if ('title' in changes && containsCredential(changes.title)) return reject('pinSecret')
+    const next = createPinnedCardEntry({ ...current, ...changes })
+    if (!next) return reject('pinInvalid')
+    const updated = entries.map((entry) => entry.id === id ? next : entry)
+    // Editing a single pin must never evict other cards to make room for a longer field.
+    if (pinnedCardsByteSize(updated) > PINNED_CARDS_MAX_BYTES) return reject('pinTooLarge')
+    setEntries(updated)
+    return true
+  }
+  return {
+    entries, pin,
+    unpin: (id: string) => setEntries((prev) => prev.filter((entry) => entry.id !== id)),
+    rename: (id: string, title: string) => update(id, { title }),
+    saveParams: (id: string, params: CardParams) => update(id, { params }),
+  }
 }
