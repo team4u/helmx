@@ -53,7 +53,7 @@ test('CORE_CLI_COMMAND_PATHS and UI/PLUGIN_CLIENT shared exports stay unique and
 
   const shared: readonly string[] = PLUGIN_CLIENT_SHARED_EXPORTS
   const ui: readonly string[] = UI_SHARED_EXPORTS
-  for (const s of ['useHostModels', 'useHostNodes', 'useHostProfiles', 'SchemaForm', 'extractSchemaFormFields', 'buildSchemaFormInitialValues', 'validateAndBuildSchemaFormPayload']) assert.ok(shared.includes(s))
+  for (const s of ['useHostModels', 'useHostNodes', 'useHostProfiles', 'useConversationLink', 'useConversationComparison', 'SchemaForm', 'extractSchemaFormFields', 'buildSchemaFormInitialValues', 'validateAndBuildSchemaFormPayload']) assert.ok(shared.includes(s))
   for (const s of ['Button', 'Screen', 'UiScope', 'UiLocaleProvider']) assert.ok(ui.includes(s))
   assert.equal(new Set(shared).size, shared.length)
   assert.equal(new Set(ui).size, ui.length)

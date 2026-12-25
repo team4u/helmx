@@ -64,7 +64,7 @@ test('timeline-model & workbench-model 产物分类、i18n 标签、回合关联
 
   // Turn correlation + filter + subtask artifacts
   const entries: ConversationEntry[] = [
-    { id: 1, createdAt: 1, kind: 'helmx.input', data: { text: 'read upload', attachments: [{ artifactId: 'art-up', name: 'spec.txt' }] }, model: [] },
+    { id: 1, createdAt: 1, kind: 'helmx.input', data: { text: 'read upload', attachments: [{ id: 'art-up', name: 'spec.txt' }] }, model: [] },
     { id: 2, createdAt: 2, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'wrote artifact://art-reg' }] }] },
     { id: 3, createdAt: 3, kind: 'helmx.input', data: { text: 'rewound input' }, model: [] },
     { id: 4, createdAt: 4, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', content: [{ type: 'text', text: '[Artifact] id=art_spill_99' }] }] },
@@ -72,7 +72,7 @@ test('timeline-model & workbench-model 产物分类、i18n 标签、回合关联
   ]
   const turns = buildArtifactTurnCorrelationMap(entries)
   assert.deepEqual(turns.get('art-up'), { turnNumber: 1, entryId: 1 })
-  assert.deepEqual(turns.get('art-reg'), { turnNumber: 1, entryId: 1 })
+  assert.deepEqual(turns.get('art-reg'), { turnNumber: 1, entryId: 2 })
   assert.equal(turns.get('art_spill_99'), undefined)
 
   const spill99 = makeArtifact('art_spill_99', 'spill', 'stdout.log', 'text/plain', 8192)

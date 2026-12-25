@@ -6,7 +6,7 @@ import {
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
-import { filterRewoundEntries, isStringRecord } from './timeline-model.js'
+import { filterRewoundEntries, isStringRecord, parseHelmxInputData } from './timeline-model.js'
 
 export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
 export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
@@ -197,15 +197,16 @@ function collectArtifactIds(value: unknown, found: Set<string>, depth: number): 
 export function buildArtifactTurnCorrelationMap(entries: ReadonlyArray<ConversationEntry> | undefined): Map<string, ArtifactTurnCorrelation> {
   const map = new Map<string, ArtifactTurnCorrelation>()
   if (!Array.isArray(entries) || entries.length === 0) return map
-  let turnNumber = 0, currentTurnEntryId: number | undefined
+  let turnNumber = 0
   for (const entry of filterRewoundEntries(entries)) {
-    if (entry.kind === 'helmx.input') { turnNumber += 1; currentTurnEntryId = entry.id }
-    else if (turnNumber === 0) { turnNumber = 1; currentTurnEntryId = entry.id }
     const found = new Set<string>()
+    if (entry.kind === 'helmx.input') {
+      turnNumber++
+      for (const attachment of parseHelmxInputData(entry.data)?.attachments ?? []) found.add(attachment.id)
+    } else if (turnNumber === 0) turnNumber = 1
     collectArtifactIds(entry.data, found, 0)
     collectArtifactIds(entry.model, found, 0)
-    const targetEntryId = currentTurnEntryId ?? entry.id
-    for (const id of found) if (!map.has(id)) map.set(id, { turnNumber, entryId: targetEntryId })
+    for (const id of found) if (!map.has(id)) map.set(id, { turnNumber, entryId: entry.id })
   }
   return map
 }

@@ -8,7 +8,7 @@ import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
-  canRestoreStandbyDraft, getComposerDirtySummary, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
   updateStandbyDraft, type StandbyDraftState,
 } from '../conversation/conversation-stores.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
@@ -20,7 +20,7 @@ import type { HelmxExternalStore } from './helmx-store.js'
 import { serverNow } from './server-clock.js'
 import { agentStandbyTarget } from './target-path-model.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
-import { createWorkbenchNavigation } from './workbench-navigation.js'
+import { createWorkbenchNavigation, resolveConversationSplit } from './workbench-navigation.js'
 
 export function createPluginClientHostPort(store: HelmxExternalStore): PluginClientHostPort {
   let cachedLocale: HelmxLocale | undefined
@@ -122,11 +122,9 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     openTarget: (target, options) => {
       const link = parseNavigationTarget(target)
-      // A link may be clicked again after typing in the comparison pane has disabled new comparisons.
-      const draftId = link?.kind === 'conversation' && getComposerDirtySummary().conversationIds.includes(link.conversationId)
-        ? link.conversationId : undefined
-      const split = resolveSplit(draftId === undefined ? options?.split === true
-        : store.getRightStage().tabs.some(frame => frame.kind === 'conversation' && frame.conversationId === draftId))
+      const split = resolveSplit(link?.kind === 'conversation'
+        ? resolveConversationSplit(store, link.conversationId, options?.split === true)
+        : options?.split === true)
       const openOpts = {
         ...(split ? { split: true } : {}),
         ...(options?.tabMode !== undefined ? { tabMode: options.tabMode } : {}),

@@ -860,3 +860,36 @@ test('useWorkbenchNavigation binds the plugin and conversation once and works wi
   })
   assert.deepEqual(calls, ['open', 'toggle'])
 })
+
+test('conversation links share the panel selector without requiring a panel, and recheck it on invocation', async () => {
+  const state = createReactivePort<SDK.WorkbenchNavigation>({ active: false, canCompare: true, openIfEmpty: () => false, toggle() {} })
+  const { port, log } = createReactiveHostPort({ overrides: {
+    workbenchNavigation: source => {
+      assert.equal(source.pluginId, 'p1')
+      assert.equal(source.tab, undefined)
+      return { subscribe: state.subscribe, getSnapshot: state.get }
+    },
+  } })
+  let link!: ReturnType<typeof SDK.useConversationLink>
+  let compare!: boolean
+  function Probe() {
+    link = SDK.useConversationLink()
+    compare = SDK.useConversationComparison()
+    return null
+  }
+  const target = 'conversation:3?entry=19'
+  await withMountedRoot(withPlugin(port, 'p1', undefined, e(Probe)), async () => {
+    assert.ok(compare)
+    const saved = link
+    saved(target)
+    await actRender(() => { state.set({ ...state.get(), canCompare: false }) })
+    assert.ok(!compare)
+    saved(target)
+  })
+  assert.equal(state.listenerCount, 0)
+  await withMountedRoot(withPlugin({ ...port, workbenchNavigation: undefined }, 'p1', 7, e(Probe)), () => {
+    assert.ok(!compare)
+    link(target)
+  })
+  assert.deepEqual(log.targets, [{ target, split: true }, { target, split: undefined }, { target, split: undefined }])
+})

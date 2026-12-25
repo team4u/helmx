@@ -20,6 +20,24 @@ function rightStageDirty({ nav, rightTabMeta }: HelmxZustandState): boolean {
     || (frame.kind === 'agent' && isStandbyDraftDirty(standbyDraftKey({ ...frame, panel: 'split' }))))
 }
 
+export function canCompareConversations(state: HelmxZustandState, inline = isInlineRightStageViewport()): boolean {
+  const { nav, readingPaneTarget, floatingPages } = state
+  return inline && !nav.rightMaximized && !nav.focusMode && !nav.rightLocked && !nav.activeModal && nav.primaryTarget.kind !== 'group'
+    && !readingPaneTarget && !floatingPages.some(page => page.mode !== 'minimized') && !rightStageDirty(state)
+}
+
+/** Reuse the editor holding the draft even if it now prevents opening new comparisons. */
+export function resolveConversationSplit(store: HelmxExternalStore, conversationId: number, preferSplit: boolean): boolean {
+  return getComposerDirtySummary().conversationIds.includes(conversationId)
+    ? store.getRightStage().tabs.some(frame => frame.kind === 'conversation' && frame.conversationId === conversationId)
+    : preferSplit
+}
+
+export function openConversationLink(store: HelmxExternalStore, conversationId: number, entryId?: number): void {
+  const split = resolveConversationSplit(store, conversationId, canCompareConversations(store.getState()))
+  store.actions.openTarget({ kind: 'conversation', conversationId }, { split, highlightEntryId: entryId })
+}
+
 // A timeline may render many plugin views. Share the underlying subscriptions across a host.
 export function createWorkbenchNavigation(store: HelmxExternalStore): BindNavigation {
   const listeners = new Set<() => void>()
@@ -48,24 +66,23 @@ export function createWorkbenchNavigation(store: HelmxExternalStore): BindNaviga
 function workbenchSnapshot(store: HelmxExternalStore, { pluginId, tab, conversationId, isSplit }: Parameters<BindNavigation>[0]) {
   function read() {
     const state = store.getState()
-    const { nav, readingPaneTarget, floatingPages } = state
+    const { nav } = state
     const { primaryTarget, rightStage } = nav
     const primaryId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
     const frame = activeRightStageFrame(rightStage)
-    const matches = conversationId !== undefined && frame?.kind === 'workbench' && frame.tab === tab
+    const matches = conversationId !== undefined && frame?.kind === 'workbench'
+      && (tab === undefined ? frame.tab.startsWith(`plugin:${pluginId}/`) : frame.tab === tab)
       && resolveRightWorkbenchConversationId(frame, primaryId) === conversationId
     const active = nav.rightOpen && matches
     const primary = isSplit !== true && conversationId !== undefined && conversationId === primaryId
     const screen = isSplit === false && primaryTarget.kind === 'screen' && primaryTarget.pluginId === pluginId
-    const inline = !nav.rightMaximized && !nav.focusMode && !nav.rightLocked && !nav.activeModal && primaryTarget.kind !== 'group'
-      && !readingPaneTarget && !floatingPages.some(page => page.mode !== 'minimized') && isInlineRightStageViewport()
-    const canCompare = inline && (primary || screen || (isSplit === true && active)) && !rightStageDirty(state)
+    const canCompare = (primary || screen || (isSplit === true && active)) && canCompareConversations(state)
     return { active, matches, primary, canCompare, frame, nav }
   }
 
   function openIfEmpty(): boolean {
     const { primary, canCompare, nav } = read()
-    if (!primary || !canCompare || conversationId === undefined || nav.restoredRightStage || nav.rightStage.tabs.length
+    if (tab === undefined || !primary || !canCompare || conversationId === undefined || nav.restoredRightStage || nav.rightStage.tabs.length
       || store.isDisposed() || !store.getAuthenticated() || hasAnyOpenOverlay(nav.activeModal, false)) return false
     if (typeof document !== 'undefined' && hasVisibleOverlayElement(document, '[data-window-mode="docked"]')) return false
     const conversation = store.getConversationSummary(conversationId) ?? store.getConversationDetail(conversationId)
@@ -83,7 +100,7 @@ function workbenchSnapshot(store: HelmxExternalStore, { pluginId, tab, conversat
 
   function toggle(): void {
     const { active, matches, primary, nav, frame } = read()
-    if (conversationId === undefined || store.isDisposed() || nav.primaryTarget.kind === 'group' || nav.activeModal) return
+    if (tab === undefined || conversationId === undefined || store.isDisposed() || nav.primaryTarget.kind === 'group' || nav.activeModal) return
     const fromRightConversation = nav.rightOpen && frame?.kind === 'conversation' && frame.conversationId === conversationId
     if (!primary && !fromRightConversation && !(isSplit && active)) return
     if (active) return store.actions.collapseRightStage()

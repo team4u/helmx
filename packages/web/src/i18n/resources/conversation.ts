@@ -182,6 +182,7 @@ export const conversationMessages = defineMessages({
   'conv.pane.newTopicWithShortcut': ['New topic ({shortcut})', '新话题 ({shortcut})'],
   'conv.pane.newStandalone': ['New standalone conversation', '新建独立会话'],
   'conv.pane.chooseNewProfile': ['Choose a profile for a new conversation', '选择新会话角色'],
+  'conv.pane.compareConversation': ['Compare with another conversation', '选择会话在右侧对照'],
   'conv.pane.newTopicCmd': ['New topic (/new)', '新建话题 (/new)'],
   'conv.pane.newTopicDraftDisplacedTitle': ['Unsent draft on the previous standby page', '上一待命页有未发送草稿'],
   'conv.pane.newTopicDraftDisplacedBody': ['{profileId} still has an unsent draft on the standby page for {environment}. It was not brought into this new topic.', '{profileId} 在 {environment} 对应的待命页上仍有未发送草稿，未带入这个新话题。'],

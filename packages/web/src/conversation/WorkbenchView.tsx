@@ -1,14 +1,15 @@
 import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react'
 import type { PublicArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, LoadingState, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
 import { formatBytes, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import {
-  HelmxExternalStoreContext, useConversationArtifacts, useConversationDetail, useConversationSummary,
+  useConversationArtifacts, useConversationDetail, useConversationSummary, useHelmxExternalStore, useHelmxSelector,
   useConversations, useSseConnected, useStoreActions,
 } from '../lib/store-context.js'
+import { openConversationLink } from '../lib/workbench-navigation.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { isArtifactLineageAuthorized } from './composer-drag-drop.js'
 import { dispatchComposerInsert, type ComposerInsertAttachment } from './conversation-stores.js'
@@ -16,13 +17,11 @@ import { usePendingWorkbenchPanel } from './workbench-hooks.js'
 import { useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 import { buildArtifactTextReference, writeArtifactDragData } from './preview-selection-model.js'
 import {
-  artifactFormatLabel, artifactIconName, artifactKindLabel, artifactMimeRedundant, buildWorkbenchFooter,
+  artifactFormatLabel, artifactIconName, artifactKindLabel, artifactMimeRedundant, buildArtifactTurnCorrelationMap, buildWorkbenchFooter,
   collectRelatedSubtaskArtifacts, isImageArtifact, organizeConversationArtifacts, resolveActiveWorkbenchTab,
   type CorrelatedArtifactItem, type WorkbenchArtifactFilter, type WorkbenchTab,
 } from './workbench-model.js'
 
-const EMPTY_ARTIFACTS_MAP: Readonly<Record<number, PublicArtifactMetadata[] | undefined>> = {}
-const NOOP_UNSUB = (): void => {}
 const WORKBENCH_COMPOSER_INSERT_EVENT = 'helmx:workbench-composer-insert'
 const WORKBENCH_LOCATE_ENTRY_EVENT = 'helmx:workbench-locate-entry'
 
@@ -37,12 +36,17 @@ function ArtifactThumb({ artifactId, filename }: { artifactId: string; filename:
   return url !== null ? <img src={url} alt={filename} className="artifact-thumb-img" loading="lazy" /> : <HelmxIcon name="file" size={16} />
 }
 
+interface ArtifactActions {
+  onPreview: (a: PublicArtifactMetadata, cid: number, event: PreviewModifiers) => void
+  onDownload: (a: PublicArtifactMetadata) => void
+  onReference: (a: PublicArtifactMetadata, cid: number) => void
+  onLocate: (conversationId: number, entryId?: number) => void
+}
+
 function ArtifactCard({
-  item, sourceConversationId, compact = false, isDownloading, onPreview, onDownload, onReference, onLocateTurn,
-}: {
+  item, sourceConversationId, compact = false, isDownloading, onPreview, onDownload, onReference, onLocate,
+}: ArtifactActions & {
   item: CorrelatedArtifactItem; sourceConversationId: number; compact?: boolean; isDownloading: boolean
-  onPreview: (a: PublicArtifactMetadata, cid: number, event: PreviewModifiers) => void; onDownload: (a: PublicArtifactMetadata) => void
-  onReference?: (a: PublicArtifactMetadata, cid: number) => void; onLocateTurn?: (entryId: number, cid: number) => void
 }) {
   const { artifact, turn } = item
   const { t } = useWebLocale()
@@ -79,16 +83,14 @@ function ArtifactCard({
       }
       actions={
         <>
-          {turn !== undefined && onLocateTurn !== undefined ? (
-            <Button variant="ghost" size="xs" icon="arrow-up-right" className="artifact-action-btn" aria-label={t('conv.workbench.locateInConversation')} title={t('conv.workbench.locateInConversation')} onClick={() => onLocateTurn(turn.entryId, sourceConversationId)}>
+          {turn !== undefined ? (
+            <Button variant="ghost" size="xs" icon="arrow-up-right" className="artifact-action-btn" aria-label={t('conv.workbench.locateInConversation')} title={t('conv.workbench.locateInConversation')} onClick={() => onLocate(sourceConversationId, turn.entryId)}>
               <span>{t('conv.workbench.locateInConversation')}</span>
             </Button>
           ) : null}
-          {onReference !== undefined ? (
-            <Button variant="ghost" size="xs" icon="paperclip" className="artifact-action-btn" aria-label={t('conv.workbench.referenceInComposer')} title={t('conv.preview.referenceInComposerTitle')} onClick={() => onReference(artifact, sourceConversationId)}>
-              <span>{t('conv.workbench.referenceInComposer')}</span>
-            </Button>
-          ) : null}
+          <Button variant="ghost" size="xs" icon="paperclip" className="artifact-action-btn" aria-label={t('conv.workbench.referenceInComposer')} title={t('conv.preview.referenceInComposerTitle')} onClick={() => onReference(artifact, sourceConversationId)}>
+            <span>{t('conv.workbench.referenceInComposer')}</span>
+          </Button>
           <Button variant="ghost" size="xs" icon="download" pending={isDownloading} className="artifact-action-btn" aria-label={t('conv.workbench.downloadName', { name: artifact.name })} title={t('common.download')} onClick={() => onDownload(artifact)}>
             <span>{isDownloading ? t('conv.workbench.downloading') : t('common.download')}</span>
           </Button>
@@ -98,29 +100,42 @@ function ArtifactCard({
   )
 }
 
-/** 一个产物分类区块：可见标题、列表可访问名称与计数共用同一分类语义（与筛选 pills 一致）。 */
-function ArtifactGroupSection({ ariaLabel, title, items, conversationId, downloadingId, onPreview, onDownload, onReference, onLocateTurn }: {
-  ariaLabel: string; title: string; items: ReadonlyArray<CorrelatedArtifactItem>; conversationId: number; downloadingId: string | null
-  onPreview: (a: PublicArtifactMetadata, cid: number, event: PreviewModifiers) => void; onDownload: (a: PublicArtifactMetadata) => void
-  onReference: (a: PublicArtifactMetadata, cid: number) => void; onLocateTurn: (entryId: number, cid: number) => void
-}) {
+interface ArtifactListProps extends ArtifactActions {
+  conversationId: number
+  downloadingId: string | null
+  items: ReadonlyArray<CorrelatedArtifactItem>
+}
+
+function ArtifactRows({ conversationId, downloadingId, items, compact, ...actions }: ArtifactListProps & { compact?: boolean }) {
+  return items.map(item => (
+    <ArtifactCard key={item.artifact.id} item={item} sourceConversationId={conversationId} compact={compact} isDownloading={downloadingId === item.artifact.id} {...actions} />
+  ))
+}
+
+function ArtifactGroupSection({ title, ...list }: ArtifactListProps & { title: string }) {
   return (
-    <section className="artifact-section" aria-label={ariaLabel}>
+    <section className="artifact-section" aria-label={title}>
       <div className="artifact-section-head">
         <span className="artifact-section-title">{title}</span>
-        <Badge tone="neutral" className="tabular-nums">{items.length}</Badge>
+        <Badge tone="neutral" className="tabular-nums">{list.items.length}</Badge>
       </div>
-      <List density="compact" label={ariaLabel}>
-        {items.map((item) => (
-          <ArtifactCard key={item.artifact.id} item={item} sourceConversationId={conversationId} isDownloading={downloadingId === item.artifact.id} onPreview={onPreview} onDownload={onDownload} onReference={onReference} onLocateTurn={onLocateTurn} />
-        ))}
-      </List>
+      <List density="compact" label={title}><ArtifactRows {...list} /></List>
     </section>
   )
 }
 
+function RelatedArtifactRows({ artifacts, ...list }: Omit<ArtifactListProps, 'items'> & { artifacts: readonly PublicArtifactMetadata[] }) {
+  // Expanding a family of sessions must not fetch or retain every transcript.
+  const entries = useHelmxSelector(state => state.live.conversationDetails[list.conversationId]?.entries)
+  const items = useMemo(() => {
+    const turns = buildArtifactTurnCorrelationMap(entries)
+    return artifacts.map(artifact => ({ artifact, turn: turns.get(artifact.id) }))
+  }, [artifacts, entries])
+  return <ArtifactRows {...list} items={items} compact />
+}
+
 function ArtifactsTab({ conversationId }: { conversationId: number }) {
-  const external = useContext(HelmxExternalStoreContext)
+  const external = useHelmxExternalStore()!
   const rawArtifacts = useConversationArtifacts(conversationId)
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
@@ -128,11 +143,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const parentConversationId = (summary ?? detail)?.parentConversationId
   const parentArtifactsRaw = useConversationArtifacts(parentConversationId)
   const parentSummary = useConversationSummary(parentConversationId)
-  const allArtifactsMap = useSyncExternalStore(
-    useCallback((listener) => (external !== null ? external.zustand.subscribe(listener) : NOOP_UNSUB), [external]),
-    () => (external !== null ? external.zustand.getState().conversationArtifacts : EMPTY_ARTIFACTS_MAP),
-    () => EMPTY_ARTIFACTS_MAP,
-  )
+  const allArtifactsMap = useHelmxSelector(state => state.conversationArtifacts)
   const { openArtifactPreview, openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const artifacts = useMemo(() => (Array.isArray(rawArtifacts) ? rawArtifacts : []), [rawArtifacts])
@@ -155,7 +166,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       : relatedGroups.find((entry) => entry.id === sourceConvId)?.artifacts.map((entry) => entry.id)
     openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId, ...previewIntent(event, 'preview'), siblings: group })
   }
-  const handleLocateTurn = (entryId: number, sourceConvId: number) => openTarget({ kind: 'conversation', conversationId: sourceConvId }, { highlightEntryId: entryId })
+  const handleLocate = (id: number, entryId?: number) => openConversationLink(external, id, entryId)
   const handleDownload = (artifact: PublicArtifactMetadata) => {
     setDownloadingId(artifact.id)
     void artifactsApi.downloadToBrowser(artifact.id, artifact.name)
@@ -181,7 +192,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const effectiveSpillExpanded = filter === 'spill' || searchQuery.trim() !== '' || spillExpanded
   const hasSearchNoMatch = artifacts.length > 0 && organized.deliverables.length === 0 && organized.spills.length === 0 && (searchQuery.trim() !== '' || filter !== 'all')
 
-  const deliverablesAria = t('conv.workbench.deliverablesTitle')
+  const actions = { downloadingId, onPreview: handlePreview, onDownload: handleDownload, onReference: handleReference, onLocate: handleLocate }
   const relatedTitle = parentArtifacts.length > 0 && subtaskGroups.length === 0 && parentConversationId !== undefined ? t('conv.workbench.parentArtifactsTitle', { id: parentConversationId }) : t('conv.workbench.subtaskArtifactsTitle')
   const relatedGroups = [
     ...(parentArtifacts.length > 0 && parentConversationId !== undefined
@@ -218,14 +229,14 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
             <>
               {filter === 'all' || filter === 'registered' ? (
                 organized.registered.length > 0 ? (
-                  <ArtifactGroupSection ariaLabel={deliverablesAria} title={t('conv.workbench.deliverablesTitle')} items={organized.registered} conversationId={conversationId} downloadingId={downloadingId} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} onLocateTurn={handleLocateTurn} />
+                  <ArtifactGroupSection title={t('conv.workbench.deliverablesTitle')} items={organized.registered} conversationId={conversationId} {...actions} />
                 ) : filter === 'all' && organized.uploads.length === 0 ? (
                   <EmptyState compact title={t('conv.workbench.noDeliverables')} />
                 ) : null
               ) : null}
               {filter === 'all' || filter === 'upload' ? (
                 organized.uploads.length > 0 ? (
-                  <ArtifactGroupSection ariaLabel={t('conv.workbench.uploadsTitle')} title={t('conv.workbench.uploadsTitle')} items={organized.uploads} conversationId={conversationId} downloadingId={downloadingId} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} onLocateTurn={handleLocateTurn} />
+                  <ArtifactGroupSection title={t('conv.workbench.uploadsTitle')} items={organized.uploads} conversationId={conversationId} {...actions} />
                 ) : null
               ) : null}
             </>
@@ -240,9 +251,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
               </button>
               {effectiveSpillExpanded ? (
                 <List id={spillPanelId} density="compact" className="artifact-spill-list" label={t('conv.workbench.spillTitle')}>
-                  {organized.spills.map((item) => (
-                    <ArtifactCard key={item.artifact.id} item={item} sourceConversationId={conversationId} compact isDownloading={downloadingId === item.artifact.id} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} onLocateTurn={handleLocateTurn} />
-                  ))}
+                  <ArtifactRows items={organized.spills} conversationId={conversationId} compact {...actions} />
                 </List>
               ) : null}
             </section>
@@ -263,14 +272,12 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
                 <div key={group.id} className="artifact-related-group">
                   <div className="artifact-section-head">
                     <span className="artifact-section-title">{group.title}</span>
-                    <Button variant="ghost" size="xs" icon="arrow-up-right" onClick={() => openTarget({ kind: 'conversation', conversationId: group.id })}>
+                    <Button variant="ghost" size="xs" icon="arrow-up-right" onClick={() => handleLocate(group.id)}>
                       {t('conv.workbench.openSourceConversation', { id: group.id })}
                     </Button>
                   </div>
                   <List density="compact" label={group.listLabel}>
-                    {group.artifacts.map((artifact) => (
-                      <ArtifactCard key={`${group.id}:${artifact.id}`} item={{ artifact }} sourceConversationId={group.id} compact isDownloading={downloadingId === artifact.id} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} />
-                    ))}
+                    <RelatedArtifactRows artifacts={group.artifacts} conversationId={group.id} {...actions} />
                   </List>
                 </div>
               ))}
@@ -288,6 +295,7 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, act
   onDirtyChange?: (dirty: boolean) => void
 }) {
   const paneRef = useRef<HTMLDivElement | null>(null)
+  const external = useHelmxExternalStore()!
   const conversations = useConversations()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
@@ -324,12 +332,12 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, act
       const entryId = detail.entryId
       if (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId < 1) return
       event.preventDefault()
-      openTarget({ kind: 'conversation', conversationId }, { highlightEntryId: entryId })
+      openConversationLink(external, conversationId, entryId)
     }
     el.addEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, onInsert)
     el.addEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, onLocate)
     return () => { el.removeEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, onInsert); el.removeEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, onLocate) }
-  }, [active, conversationId, conversations, openTarget, pushNotice, t])
+  }, [active, conversationId, conversations, external, openTarget, pushNotice, t])
 
   return (
     <div ref={paneRef} className={`workbench-plugin-body${fullBleed ? ' is-full-bleed' : ''}`}>

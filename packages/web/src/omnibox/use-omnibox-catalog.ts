@@ -12,6 +12,7 @@ import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { commandsForConversation, executePluginSlashAction, type QualifiedCommand } from '../lib/commands-model.js'
 import { focusedPaneShortcutScope } from '../lib/pane-shortcuts.js'
+import { openConversationLink } from '../lib/workbench-navigation.js'
 import { useCommandFocus } from '../lib/command-focus.js'
 import {
   useAuthConnection, useCatalogActions, useConversationBackgroundSlice, useConversations, useConversationSummary,
@@ -374,8 +375,12 @@ export function useOmniboxCatalog({
         openNewTopic({ target: nav.target, panel: nav.split ? 'split' : 'primary', openTarget: (target, openOpts) => { close(); actions.openTarget(target, openOpts) }, t, pushNotice: actions.pushNotice, store: externalStore })
         return
       }
+      const modal = item.scope === 'conversations' ? externalStore?.getActiveModal() : null
       close()
-      actions.openTarget(nav.target, opts)
+      // The layout may have changed while the user was searching.
+      if (externalStore && nav.target.kind === 'conversation' && modal?.kind === 'command-palette' && modal.splitMode && modal.initialScope === 'conversations') {
+        openConversationLink(externalStore, nav.target.conversationId, nav.highlightEntryId ?? nav.target.entryId)
+      } else actions.openTarget(nav.target, opts)
       if (nav.focusAnchor !== undefined) actions.focusSearchAnchor(nav.focusAnchor)
       return
     }
