@@ -2,7 +2,8 @@
  * Shared plugin action invocation hook (`usePluginAction`): ref-backed mutex,
  * error capture, unmount safety, and optional error toast notifications.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
+import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { formatErrorMessage } from '../client-utils.js'
 import { useLatest } from '../internal/hooks.js'
 import { usePluginContext } from '../plugin-context.js'
@@ -34,23 +35,25 @@ export function usePluginAction<TResult = unknown>(hookOptions?: UsePluginAction
   const ctx = usePluginContext()
   const [pendingKey, setPendingKey] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
-  const inFlightRef = useRef(false)
-  const mountedRef = useRef(true)
+  const inFlightKeyRef = useRef<string | undefined>(undefined)
+  const activeRef = useRef(false)
   const ctxRef = useLatest(ctx)
   const optionsRef = useLatest(hookOptions)
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
+  useIsomorphicLayoutEffect(() => {
+    activeRef.current = true
+    // Activity preserves state while hidden, but the request may have settled with effects disconnected.
+    setPendingKey(inFlightKeyRef.current)
+    return () => { activeRef.current = false }
   }, [])
 
   const clearError = useCallback(() => setError(undefined), [])
 
   const run = useCallback(
     async <T = TResult>(actionId: string, input?: unknown, callOptions?: RunPluginActionOptions<T>): Promise<T | undefined> => {
-      if (inFlightRef.current) return undefined
-      inFlightRef.current = true
-      if (mountedRef.current) { setPendingKey(callOptions?.key ?? actionId); setError(undefined) }
+      if (inFlightKeyRef.current !== undefined) return undefined
+      inFlightKeyRef.current = callOptions?.key ?? actionId
+      if (activeRef.current) { setPendingKey(inFlightKeyRef.current); setError(undefined) }
       let result: T
       try {
         const callOpts =
@@ -62,8 +65,8 @@ export function usePluginAction<TResult = unknown>(hookOptions?: UsePluginAction
             : undefined
         result = (await ctxRef.current.callAction(actionId, input, callOpts)) as T
       } catch (err) {
-        const message = optionsRef.current?.formatError?.(err, actionId) ?? formatErrorMessage(err)
-        if (mountedRef.current) {
+        if (activeRef.current) {
+          const message = optionsRef.current?.formatError?.(err, actionId) ?? formatErrorMessage(err)
           setError(message)
           if (optionsRef.current?.notifyError === true) ctxRef.current.notify(message, 'error')
           callOptions?.onError?.(message, err)
@@ -71,10 +74,10 @@ export function usePluginAction<TResult = unknown>(hookOptions?: UsePluginAction
         }
         return undefined
       } finally {
-        inFlightRef.current = false
-        if (mountedRef.current) setPendingKey(undefined)
+        inFlightKeyRef.current = undefined
+        if (activeRef.current) setPendingKey(undefined)
       }
-      if (mountedRef.current) {
+      if (activeRef.current) {
         callOptions?.onSuccess?.(result)
         optionsRef.current?.onSuccess?.(result as unknown as TResult, actionId)
       }
