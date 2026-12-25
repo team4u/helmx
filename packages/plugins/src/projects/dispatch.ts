@@ -1,20 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { HelmxError, errorMessageOf, type ConversationSummary, type HelmxPluginContext, type PluginActionContext, type TurnSettledPayload } from '@helmx/protocol'
-import { getConversationOrUndefined, reportPluginError, resolveTargetConversationId } from '../shared-helpers.js'
+import { getConversationOrUndefined, reportPluginError } from '../shared-helpers.js'
 import { PROJECT_DIRECTORY_DOC, type ProjectReport } from './contracts.js'
 import { dispatchMeta, registerDispatchActions, reportMeta, type DispatchInput, type ReportInput } from './dispatch-actions.js'
 import { active, createLedger, identity, keyOf, reportView, status, submissionKey, type Dispatch, type Draft, type Report } from './dispatch-ledger.js'
-import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, member, resolvePeer } from './dispatch-target.js'
+import { assertAvailable, assertCanDispatch, assertOnline, isolatePeer, resolvePeer } from './dispatch-target.js'
 import { projectAction } from './write.js'
+import { caller, member } from './member.js'
 import type { ProjectCoordination, ProjectStore } from './ports.js'
 
 const guidance = 'Use projects_report (builtin:projects.report) with dispatchId, kind and summary. Use blocked for obstacles, result only for the verified final outcome. Never report back on a report.'
 const conflict = () => new HelmxError('request_id_conflict', 'That requestId already identifies a different operation', 409)
-function caller(id: number | undefined, context: PluginActionContext) {
-  if (context.callerPrincipal && context.conversationId === undefined) throw new HelmxError('conversation_scope_violation', 'A scoped caller requires a bound conversation', 403)
-  return resolveTargetConversationId(id, context)
-}
-
 export function createProjectCoordination(ctx: HelmxPluginContext, store: ProjectStore): ProjectCoordination {
   const { host } = ctx
   const ledger = createLedger(ctx)

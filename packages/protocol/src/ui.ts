@@ -642,6 +642,8 @@ export interface OpenAgentStandbyOptions {
   split?: boolean
   references?: ReadonlyArray<ContextReference>
   appendText?: string
+  /** Keep an occupied or saved draft intact instead of merging plugin prefill. */
+  onlyIfEmpty?: boolean
   dedupeToken?: string
   nodeId?: string
   cwd?: string

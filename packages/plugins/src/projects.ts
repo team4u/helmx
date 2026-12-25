@@ -3,6 +3,7 @@ import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.
 import { hasProjectExecutions, registerProjectQueries } from './projects/activity.js'
 import { registerProjectContext } from './projects/context.js'
 import { PROJECT_DIRECTORY_DOC, PROJECTS_PANEL_ID, PROJECTS_PLUGIN_ID, PROJECTS_SCREEN_ID } from './projects/contracts.js'
+import { DISCUSSION_TOOL, registerDiscussion } from './projects/discussion.js'
 import { createProjectCoordination } from './projects/dispatch.js'
 import { createProjectStore } from './projects/store.js'
 
@@ -34,6 +35,7 @@ export function createProjectsPlugin(): PluginDefinition {
       const coordination = createProjectCoordination(ctx, store)
       registerProjectQueries(ctx, store, coordination)
       registerProjectContext(ctx, store, coordination)
+      registerDiscussion(ctx, store)
 
       ctx.ui.sidebarItem({
         id: 'projects', label, icon: 'folder', order: 15, quickEntry: true,
@@ -55,6 +57,10 @@ export function createProjectsPlugin(): PluginDefinition {
       ctx.ui.toolView({
         id: 'project-coordination', toolNames: ['projects_dispatch', 'projects_report'], replaceRow: true,
         client: { module: 'timeline.tsx', export: 'ProjectDispatchRow' },
+      })
+      ctx.ui.toolView({
+        id: 'project-discussion', toolNames: [DISCUSSION_TOOL], replaceRow: true,
+        client: { module: 'discussion.tsx', export: 'DiscussionRow' },
       })
       for (const kind of ['dispatch', 'report']) {
         ctx.ui.timelineRenderer({

@@ -292,3 +292,34 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
   assert.deepEqual(nodeOnlyCalls, [{ target: { kind: 'agent', profileId: 'coder', nodeId: 'lx' } }])
   assert.equal(getStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'lx' })).text, 'Node-only draft\n')
 })
+
+test('opt-in standby prefill keeps saved, attached, in-flight and anchored drafts untouched', () => {
+  const store = makeTestStore()
+  const ctx = createPluginClientContext(createPluginClientHostPort(store), 'team', 1)
+  const options = { onlyIfEmpty: true, appendText: 'Which constraints matter?', references: [{ provider: 'core:conversation', id: '1', label: 'Source' }] }
+  const open = (id: string) => ctx.openAgentStandby('coder', { draftScope: { pluginId: 'team', id }, ...options })
+  const key = (id: string) => standbyDraftKey({ panel: 'primary', profileId: 'coder', draftScope: { pluginId: 'team', id } })
+  const saved = { text: 'saved text', references: [], updatedAt: 1 }
+  const address = { owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyDraftScopeKey(key('saved')) }
+  store.uiState.set(address, saved, { tier: 'session' })
+  open('saved')
+  assert.equal(getStandbyDraft(key('saved')).text, '')
+  assert.deepEqual(store.uiState.get(address, null, { tier: 'session' }), saved)
+  const patches = [
+    { text: 'half-written' }, { sending: true }, { conversationId: 7 }, { references: options.references },
+    { uploaded: [{ artifactId: 'a', name: 'a.png', mimeType: 'image/png', size: 10 }] }, { inputMeta: { plan: true } },
+  ]
+  for (const [index, patch] of patches.entries()) {
+    const id = `case-${index}`
+    const prior = updateStandbyDraft(key(id), patch)
+    open(id)
+    assert.equal(getStandbyDraft(key(id)), prior)
+  }
+  assert.ok(store.getNotices().some(n => /草稿|draft/i.test(n.title)))
+  open('empty')
+  const seeded = getStandbyDraft(key('empty'))
+  assert.equal(seeded.text, options.appendText)
+  assert.deepEqual(seeded.references, options.references)
+  open('empty')
+  assert.equal(getStandbyDraft(key('empty')), seeded)
+})

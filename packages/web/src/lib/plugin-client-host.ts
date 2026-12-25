@@ -153,9 +153,13 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
           if (!hasRefs && !hasAppend) return
           const draftKey = standbyDraftKey(coordinate)
           const cur = getStandbyDraft(draftKey)
-          if (cur.sending || cur.conversationId !== undefined) return
           // A plugin can prefill a restored tab before its composer has mounted.
           const saved = canRestoreStandbyDraft(cur) ? readSavedComposerDraft(store.uiState, standbyDraftScopeKey(draftKey)) : null
+          if (options?.onlyIfEmpty && (saved || !canRestoreStandbyDraft(cur) || cur.inputMeta)) {
+            store.actions.pushNotice({ type: 'notification', level: 'info', title: createWebTranslator(store.getLocale())('composer.standby.prefillPreserved') })
+            return
+          }
+          if (cur.sending || cur.conversationId !== undefined) return
           const patch: Partial<StandbyDraftState> = saved ? { text: saved.text, references: saved.references } : {}
           if (hasRefs && options?.references) {
             const m = mergeContextReferences(patch.references ?? cur.references, options.references)
