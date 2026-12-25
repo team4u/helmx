@@ -257,6 +257,7 @@ const TOOL_VIEW_RULES: readonly PathRule[] = [
   ['/replaceRow', (s) => ` replaceRow must be boolean value (actual:${typeof s['replaceRow']})`],
   ['/foldable', (s) => `foldable must be boolean value (actual:${typeof s['foldable']})`],
   ['/toolNames', ' toolNames must be non-empty string array'],
+  ['/actionId', 'actionId must be a valid action identifier'],
 ];
 
 const COMPOSER_COMPLETER_RULES: readonly PathRule[] = [
