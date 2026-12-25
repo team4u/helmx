@@ -7,6 +7,7 @@ import { PluginClientContext, ScreenParamsContext, useScreenParams } from '@helm
 import { ScreenHostContext, type ScreenBeforeTabCloseHandler } from '@helmx/ui'
 import type { HostNodesSlice, HostProfilesSlice, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { Project, ProjectActivityItem, ProjectDirectory } from '../../plugins/src/projects/contracts.js'
+import { typePluginSearch } from './helpers/plugin-query-clock.js'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, mockMatchMedia, mustQuery, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { dropdownMenuItems, openDropdownTrigger } from './helpers/overview-harness.js'
@@ -93,13 +94,14 @@ const initialItems: ProjectActivityItem[] = [
   { ...item(makeConversation(5, { title: 'Done' }), 'resolved'), tracking: 'resolved' },
   item(makeConversation(6, { title: 'Newer', updatedAt: 75 }), 'recent'),
 ]
+const basicItems = initialItems.filter(({ conversation }) => [1, 2, 4].includes(conversation.id))
 const noMain = { ...project, mainConversationId: undefined }
 function setup(locale: 'en' | 'zh-CN' = 'en', initial: Project = project) {
   let directory: ProjectDirectory = {
     revision: 1, groups: [{ id: 'alpha', label: 'Alpha', mainConversationId: initial.mainConversationId }, { id: 'other', label: 'Other' }],
     byConversation: { 1: 'alpha', 2: 'alpha', 7: 'other' },
   }
-  const state = { project: initial, items: initialItems, assigned: true, failure: '', unavailable: [] as string[] }
+  const state = { project: initial, items: basicItems, assigned: true, failure: '', unavailable: [] as string[] }
   let libraryVaults = vaults
   let sources = { vaults: vaults.slice(1) }
   let hostNodes = nodes
@@ -280,8 +282,8 @@ test('directory changes do not navigate away from an open project or a split sea
     h.state.project = project
     await h.revise({ groups: [{ id: project.id, label: project.name, mainConversationId: 1 }] })
     assert.deepEqual(h.logs.splitScreens, [])
-    await actType(mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]'), 'match')
-    await waitForCondition(() => !!container.textContent?.includes('matching words'))
+    await typePluginSearch(mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]'), 'match')
+    assert.ok(container.textContent?.includes('matching words'))
     await click(/Indexed result/)
     assert.deepEqual(h.logs.splitScreens, ['conversation:2?entry=33'])
     assert.deepEqual(h.logs.screens, [])
@@ -339,13 +341,13 @@ test('home embeds the scoped editor, expands history on demand and keeps resourc
     assert.ok(!h.logs.screens.length && !h.last('set_main'))
     await actClick(labeled(history))
     assert.ok(document.activeElement === field())
-    await actType(field(), 'words')
-    await waitForCondition(() => !!container.textContent?.includes('matching words'))
+    await typePluginSearch(field(), 'words')
+    assert.ok(container.textContent?.includes('matching words'))
     await actClick(labeled(history))
     await click('Resources')
     await actClick(labeled(history))
-    await actType(field(), 'more')
-    await waitForCondition(() => h.last('search')?.q === 'more')
+    await typePluginSearch(field(), 'more')
+    assert.equal(h.last('search')?.q, 'more')
     await actClick(labeled('Back to project'))
     assert.ok(container.querySelector('[data-group-composer]'))
     await projectAction('Manage conversations')
@@ -449,6 +451,7 @@ test('archive, restore and confirmed deletion use the project identity and leave
 
 test('activity uses real update order and server buckets, opens approval targets, source entries and executions', async () => {
   const h = setup()
+  h.state.items = initialItems
   h.state.unavailable = ['workflow']
   await h.withMount(<Page />, async ({ container }) => {
     const rows = () => [...container.querySelectorAll('[data-conversation-id]')].map(el => el.getAttribute('data-conversation-id'))
@@ -468,8 +471,8 @@ test('activity uses real update order and server buckets, opens approval targets
     await waitForCondition(() => h.logs.actions.filter(a => a.actionId === 'activity').length >= 2)
     assert.ok(rows().indexOf('1') < rows().indexOf('4'))
     const search = mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]')
-    await actType(search, 'words')
-    await waitForCondition(() => !!container.textContent?.includes('matching words'))
+    await typePluginSearch(search, 'words')
+    assert.ok(container.textContent?.includes('matching words'))
     assert.ok(!container.querySelector('[data-group-composer]'))
     assert.deepEqual(h.last('search'), { ...detail, q: 'words', limit: 30, offset: 0 })
     await click(/Indexed result/)
@@ -479,6 +482,7 @@ test('activity uses real update order and server buckets, opens approval targets
 
 test('conversation details support replacing or clearing main, tracking, resolving, reopening and detaching', async () => {
   const h = setup()
+  h.state.items = initialItems
   await h.withMount(<Page />, async () => {
     const manage = async (id: number, text: string) => {
       await actClick(labeled(`Conversation details #${id}`))
@@ -726,8 +730,8 @@ test('project note tree selects across vaults and folders, filters by body, and 
     assert.match(dialog().textContent!, /Already added/)
     await actClick(labeled(workGuide))
     const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]')
-    await actType(search, 'body only')
-    await waitForCondition(() => !!dialog().querySelector(`[aria-label="${interview}"]`))
+    await typePluginSearch(search, 'body only')
+    assert.ok(dialog().querySelector(`[aria-label="${interview}"]`))
     assert.deepEqual(h.last('search'), { query: 'body only', limit: 100 })
     await actClick(labeled(interview))
     assert.equal(checked(interview), 'true')
@@ -832,8 +836,8 @@ test('empty search keeps selected notes, avoids unrelated vault scans and restor
     await click('Research', dialog())
     await actClick(labeled(draft))
     const search = mustQuery<HTMLInputElement>(dialog(), 'input[aria-label="Search existing notes"]')
-    await actType(search, 'missing')
-    await waitForCondition(() => !!dialog().textContent?.includes('No notes found'))
+    await typePluginSearch(search, 'missing')
+    assert.ok(dialog().textContent?.includes('No notes found'))
     assert.match(dialog().textContent!, /1 selected/)
     await actType(search, '')
     assert.equal(checked(draft), 'true')
@@ -930,6 +934,7 @@ const projectClient = (module: string) => importCompiledPluginClient(pluginId,
 
 test('workbench compares conversations, approval targets and anchored messages when the host permits it', async () => {
   const h = setup()
+  h.state.items = initialItems
   let nav = { active: true, canCompare: true, toggle() {}, openIfEmpty: () => false }
   const listeners = new Set<() => void>()
   h.port.workbenchNavigation = source => {
@@ -959,8 +964,8 @@ test('workbench compares conversations, approval targets and anchored messages w
     await actClick(labeled('Search project history'))
     const input = mustQuery<HTMLInputElement>(container, 'input[aria-label="Search project history"]')
     assert.ok(document.activeElement === input)
-    await actType(input, 'words')
-    await waitForCondition(() => !!container.textContent?.includes('matching words'))
+    await typePluginSearch(input, 'words')
+    assert.ok(container.textContent?.includes('matching words'))
     await click(/Indexed result/)
     assert.deepEqual(h.logs.splitScreens, ['conversation:1', 'conversation:9', 'conversation:2?entry=25', 'conversation:2?entry=33'])
     await actKey(input, 'Escape')

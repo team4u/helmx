@@ -30,6 +30,7 @@ import {
   mustQuery, setNativeControlValue,
   stubMatchMedia, stubResizeObserver, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
+import { startTerminalClock } from './helpers/terminal-dom-clock.js'
 import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
 import { buildHydrationSnapshotPayload } from '../src/terminal/actor.js'
 
@@ -118,9 +119,13 @@ async function withDetachedSlots<T>(
   try { return await fn(slots) } finally { for (const el of slots) el.remove() }
 }
 
-async function openMenuByKey(root: ParentNode, triggerTestId: string, flushMs = 20): Promise<void> {
-  await actKey(byTestId<HTMLButtonElement>(root, triggerTestId), 'Enter')
-  if (flushMs > 0) await actFlush(flushMs)
+const openMenuByKey = (root: ParentNode, triggerTestId: string) => actKey(byTestId<HTMLButtonElement>(root, triggerTestId), 'Enter')
+
+async function selectSidebarGrouping(root: ParentNode, group: 'node' | 'project') {
+  const trigger = byTestId<HTMLButtonElement>(root, 'terminal-sidebar-group-by-btn')
+  await actKey(trigger, 'Enter')
+  await clickTestId(document.body, `terminal-sidebar-group-by-${group}`)
+  await act(async () => waitFor(() => document.activeElement === trigger))
 }
 
 function makeWorkspaceEl(
@@ -141,7 +146,7 @@ const mountCreateDrawer = (
   withMountedTerminal(
     React.createElement(CreateTerminalDialog, { open: true, inline: true, onClose: () => {}, onCreated: () => {}, ...props }),
     harness,
-    async ({ container }) => { await actFlush(10); await fn({ container }) },
+    fn,
   )
 
 // ---------------------------------------------------------------------------
@@ -178,6 +183,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalWsClient exchanges Bearer ticket, authenticates first frame, locks input while reconnecting, triggers resync on seq gap, and backs off reconnects', async () => {
+    const advance = startTerminalClock()
     const sockets: FakeWebSocket[] = [], fetchCalls: Array<{ url: string; init?: RequestInit }> = []
     const phases: string[] = [], resets: number[] = [], receivedBytes: Uint8Array[] = [], runtimeDetails: string[] = []
     const resyncEvents: Array<{ expected: number; received: number }> = []
@@ -194,7 +200,7 @@ describe('builtin:terminal client frontend', () => {
       onResyncRequested: (expected, received) => resyncEvents.push({ expected, received }),
     })
     client.connect()
-    await new Promise((r) => setTimeout(r, 10))
+    await advance(10)
     assert.equal(fetchCalls.length, 1)
     assert.ok(fetchCalls[0]!.url.endsWith(wsMod.TERMINAL_TICKET_ENDPOINT))
     assert.equal((fetchCalls[0]!.init?.headers as Record<string, string>)['Authorization'], 'Bearer user-token-xyz')
@@ -217,7 +223,7 @@ describe('builtin:terminal client frontend', () => {
     ws1.emitJson({ type: 'runtime', detail: { id: 'term-1', processState: 'running' } })
     assert.deepEqual(runtimeDetails, ['term-1'])
     ws1.emitJson({ type: 'seq', seq: 15 })
-    await new Promise((r) => setTimeout(r, 25))
+    await advance(25)
     assert.deepEqual(resyncEvents, [{ expected: 11, received: 15 }])
     assert.ok(ws1.sent.includes(JSON.stringify({ type: 'resync' })))
     ws1.emitJson({ type: 'status', phase: 'reconnecting', reason: 'node_restarting' })
@@ -226,10 +232,10 @@ describe('builtin:terminal client frontend', () => {
     ws1.emitJson({ type: 'status', phase: 'ready' })
     assert.equal(client.isInputLocked, false)
     ws1.emitClose(1006, 'network_drop')
-    await new Promise((r) => setTimeout(r, 35))
+    await advance(35)
     assert.equal(sockets.length, 2)
     sockets[1]!.emitClose(4009, 'plugin_stopped')
-    await new Promise((r) => setTimeout(r, 40))
+    await advance(40)
     assert.equal(sockets.length, 2)
     assert.equal(client.currentPhase, 'closed')
     assert.ok(phases.includes('connected'))
@@ -269,6 +275,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalWsClient sends periodic ping/pong heartbeats, reconnects on heartbeat timeout, and never triggers false resync on hydration seq sync', async () => {
+    const advance = startTerminalClock()
     const sockets: FakeWebSocket[] = [], resyncEvents: Array<{ expected: number; received: number }> = []
     const client = new wsMod.TerminalWsClient({
       terminalId: 'term-hb', requestTicket: async () => 'tkt-hb',
@@ -278,7 +285,7 @@ describe('builtin:terminal client frontend', () => {
     })
     try {
       client.connect()
-      await new Promise((r) => setTimeout(r, 10))
+      await advance(10)
       const ws1 = sockets[0]!
       ws1.emitOpen(); ws1.emitJson({ type: 'ok' })
       ws1.emitJson({ type: 'status', phase: 'hydrating' })
@@ -286,23 +293,24 @@ describe('builtin:terminal client frontend', () => {
       for (const b of [0x61, 0x62, 0x63]) ws1.emitBinary(new Uint8Array([b]))
       ws1.emitJson({ type: 'seq', seq: 25, sync: true })
       ws1.emitJson({ type: 'status', phase: 'ready' })
-      await new Promise((r) => setTimeout(r, 25))
+      await advance(25)
       assert.equal(client.lastSequence, 25)
       assert.equal(resyncEvents.length, 0)
       assert.equal(ws1.sent.includes(JSON.stringify({ type: 'resync' })), false)
-      await new Promise((r) => setTimeout(r, 25))
+      await advance(25)
       assert.ok(ws1.sent.includes(JSON.stringify({ type: 'ping' })))
       ws1.emitJson({ type: 'pong' })
-      await new Promise((r) => setTimeout(r, 25))
+      await advance(25)
       ws1.emitJson({ type: 'pong' })
       assert.equal(client.currentPhase, 'connected')
       assert.equal(sockets.length, 1)
-      await new Promise((r) => setTimeout(r, 95))
+      await advance(95)
       assert.ok(sockets.length >= 2 || client.currentPhase === 'reconnecting')
     } finally { client.dispose() }
   })
 
   test('XtermManager enforces single WebGL lease, guards 0x0 ResizeObserver on hidden Activity, and syncs Quiet Surface theme', async () => {
+    const advance = startTerminalClock()
     const { ctors, tracker } = createFakeXtermCtors()
     const resizeEventsA: Array<{ cols: number; rows: number }> = []
     const ro = stubResizeObserver()
@@ -324,7 +332,7 @@ describe('builtin:terminal client frontend', () => {
     const fitsBeforeHidden = tracker.fits
     mgrA.setActive(false); rectA = { width: 0, height: 0 }; ro.trigger(0, 0)
     assert.equal(mgrA.fitIfVisible(true), false)
-    await new Promise((r) => setTimeout(r, 30))
+    await advance(30)
     assert.equal(tracker.fits, fitsBeforeHidden)
     assert.equal(resizeEventsA.length, 1)
     const darkDef = xm.buildXtermTheme('dark'), darkA = xm.buildXtermTheme('dark', 'bucket-a'), darkB = xm.buildXtermTheme('dark', 'bucket-b')
@@ -396,7 +404,6 @@ describe('builtin:terminal client frontend', () => {
       React.createElement(TerminalViewport, { terminal, active: true, controllerRef, wsOptionsOverride, xtermCtors: ctors }),
       harness,
       async ({ container }) => {
-        await actFlush(10)
         assert.equal(sockets.length, 1)
         const ws = sockets[0]!
         await openWs(ws)
@@ -468,7 +475,6 @@ describe('builtin:terminal client frontend', () => {
       React.createElement(TerminalViewport, { terminal, active: true, controllerRef, wsOptionsOverride, xtermCtors: ctors }),
       harness,
       async ({ container }) => {
-        await actFlush(10)
         assert.equal(sockets.length, 1)
         await openWs(sockets[0]!)
         const liveTerm = tracker.terminals.at(-1)!
@@ -577,13 +583,12 @@ describe('builtin:terminal client frontend', () => {
       makeWorkspaceEl({ id: 'term-local-1' }, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-screen' }).wsOptionsOverride, xtermCtors: ctors }),
       harness,
       async ({ container }) => {
-        await actFlush(10)
         assert.ok(container.querySelector('select') === null && container.querySelector('input[type="search"]') === null && !EMOJI_RE.test(container.textContent ?? ''))
         const splitBtn = byTestId<HTMLButtonElement>(container, 'terminal-split-changes-btn')
         assert.equal(splitBtn.getAttribute('aria-label'), '分屏 Diff')
         await actClick(splitBtn)
         assert.deepEqual(harness.openSplitCalls, ['screen:builtin:changes/inspector?conv=42'])
-        await openMenuByKey(container, 'terminal-more-menu-trigger', 0)
+        await openMenuByKey(container, 'terminal-more-menu-trigger')
         await actClick(mustButtonByText(byTestId(container, 'terminal-more-menu'), '关闭终端', { includes: true, selector: '[role="menuitem"]' }))
         const confirmBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim() === '关闭终端' && b.getAttribute('aria-label') === null)
         assert.ok(confirmBtn !== undefined)
@@ -624,7 +629,6 @@ describe('builtin:terminal client frontend', () => {
       React.createElement(NodeTerminalsSection, { nodeId: 'gpu-1', isLocal: false, isOnline: true, isNew: false }),
       harness,
       async ({ container }) => {
-        await actFlush(10)
         assertTextMatches(container.textContent ?? '', ['train-shell', 'tmux 3.5a'], ['agy · proj', 'tmux tmux'])
         const slotRow = mustQuery(container, '.helmx-list-row')
         mustQuery(slotRow, '.helmx-list-row-leading svg')
@@ -700,12 +704,11 @@ describe('builtin:terminal client frontend', () => {
   test('CreateTerminalDialog hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     await mountCreateDrawer({ nodes: harness.hostPort.getNodes?.(), presets: types.parsePresetsDoc({ items: [] }), initialNodeId: 'local', initialCwd: '/workspace/proj' }, harness, async ({ container }) => {
-      await actFlush(5)
       assert.ok(!hasTestId(container, 'terminal-model-picker') && !harness.actionCalls.some((c) => c.actionId === 'preset_models'))
-      await actClick(mustButtonByText(container, 'Agy', { includes: true }), 20)
+      await actClick(mustButtonByText(container, 'Agy', { includes: true }))
       byTestId(container, 'terminal-model-picker')
       assert.ok(container.querySelector('select') === null && harness.actionCalls.some((c) => c.actionId === 'preset_models' && (c.input as { presetId?: string }).presetId === 'agy'))
-      await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="刷新模型列表"]'), 15)
+      await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="刷新模型列表"]'))
       assert.ok(harness.actionCalls.some((c) => c.actionId === 'preset_models' && (c.input as { refresh?: boolean }).refresh === true))
       await actClick(mustButtonByText(container, '创建'))
       assert.equal((harness.actionCalls.find((c) => c.actionId === 'create')?.input as { model?: string } | undefined)?.model, 'gemini-3-pro')
@@ -908,6 +911,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('XtermManager.setFitFrozen freezes resize emissions and flushes on unfreeze; setTheme calls public clearTextureAtlas and refreshCanvas', async () => {
+    const advance = startTerminalClock()
     const { ctors, tracker } = createFakeXtermCtors()
     const resizeEvents: Array<{ cols: number; rows: number }> = []
     const el = document.createElement('div')
@@ -920,11 +924,11 @@ describe('builtin:terminal client frontend', () => {
     mgr.setFitFrozen(true)
     assert.ok(mgr.isFitFrozen && !mgr.fitIfVisible(true))
     mgr.scheduleFit(true)
-    await new Promise((r) => setTimeout(r, 30))
+    await advance(30)
     assert.equal(tracker.fits, initFits)
     mgr.setFitFrozen(false)
     assert.equal(mgr.isFitFrozen, false)
-    await new Promise((r) => setTimeout(r, 35))
+    await advance(35)
     assert.equal(tracker.fits, initFits + 1)
     assert.ok(mgr.getTerminal() === mgr.instance)
     const initRefreshes = tracker.terminals[0]!.refreshCount
@@ -1036,7 +1040,7 @@ describe('builtin:terminal client frontend', () => {
           for (const id of ['terminal-sendbox-split-send', 'terminal-sendbox-send', 'terminal-sendbox-send-menu']) byTestId(sendBoxEl, id)
           await actKey(byTestId<HTMLTextAreaElement>(sendBoxEl, 'terminal-sendbox-input'), 'Escape')
           assert.equal(hasTestId(container, 'terminal-sendbox'), false)
-          const openMore = async () => { await actFlush(20); await openMenuByKey(hostActionsSlot!, 'terminal-more-menu-trigger', 0); return byTestId(document.body, 'terminal-more-menu') }
+          const openMore = async () => { await actFlush(1); await openMenuByKey(hostActionsSlot!, 'terminal-more-menu-trigger'); return byTestId(document.body, 'terminal-more-menu') }
           const menu = await openMore()
           assert.ok(menu.querySelector('.helmx-dropdown-label') === null)
           assertTextMatches(menu.textContent ?? '', [
@@ -1126,6 +1130,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('XtermManager holds mobile same-width height-only ResizeObserver events for 180ms, debounces remote resizes, keeps single-lease WebGL warm across non-terminal switches until preempted, and sets rescaleOverlappingGlyphs', async () => {
+    const advance = startTerminalClock()
     assert.equal(xm.MOBILE_HEIGHT_SETTLE_MS, 180)
     assert.equal(xm.REMOTE_REPORT_DEBOUNCE_MS, 150)
     ensureHappyDom({ react: React })
@@ -1153,25 +1158,25 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(mgr.fitIfVisible(false), false)
       assert.equal(tracker.fits, fitsAfterMount)
       rect = { width: 390, height: 420 }; ro.trigger(390, 420)
-      await new Promise((r) => setTimeout(r, 12))
+      await advance(12)
       assert.ok(tracker.fits === fitsAfterMount && resizeEvents.length === 1)
       mgr.setFitFrozen(true)
-      await new Promise((r) => setTimeout(r, 45))
+      await advance(45)
       assert.ok(tracker.fits === fitsAfterMount && resizeEvents.length === 1)
       rect = { width: 390, height: 700 }
       const refreshesBefore = fakeTerm.refreshCount
       mgr.setFitFrozen(false)
       assert.ok(fakeTerm.refreshCount > refreshesBefore)
-      await new Promise((r) => setTimeout(r, 50))
+      await advance(50)
       assert.equal(resizeEvents.length, 1)
       rect = { width: 390, height: 640 }; ro.trigger(390, 640)
-      await new Promise((r) => setTimeout(r, 12))
+      await advance(12)
       assert.equal(resizeEvents.length, 1)
-      await new Promise((r) => setTimeout(r, 45))
+      await advance(45)
       assert.deepEqual(resizeEvents[1], { cols: 48, rows: 32 })
       const [wdBefore, wcBefore] = [tracker.webglDisposals, tracker.webglCreations]
       mgr.setActive(false)
-      await new Promise((r) => setTimeout(r, 25))
+      await advance(25)
       assert.ok(mgr.hasWebgl && tracker.webglDisposals === wdBefore)
       mgr.setActive(true)
       assert.ok(mgr.hasWebgl && tracker.webglDisposals === wdBefore && tracker.webglCreations === wcBefore)
@@ -1227,6 +1232,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('attachTouchInertiaScroll triggers 320ms long-press drag-selection (mousedown/mousemove/mouseup), vibrates 40ms, auto-copies selection without clearing it, suppresses ghost-click touchend, and cancels when moved >8px', async () => {
+    const advance = startTerminalClock()
     ensureHappyDom({ react: React })
     const container = document.createElement('div')
     const screen = Object.assign(document.createElement('div'), { className: 'xterm-screen' })
@@ -1250,7 +1256,7 @@ describe('builtin:terminal client frontend', () => {
       assert.deepEqual([mh.LONG_PRESS_MS, mh.MOVE_SLOP_PX], [320, 8])
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
       container.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 60, clientY: 50 }]))
-      await new Promise((r) => setTimeout(r, 45))
+      await advance(45)
       const cancelEnd = makeTouchEvent('touchend', [], [{ clientX: 60, clientY: 50 }])
       container.dispatchEvent(cancelEnd)
       assert.ok(mouseEvents.length === 0 && !cancelEnd.defaultPrevented)
@@ -1259,7 +1265,7 @@ describe('builtin:terminal client frontend', () => {
       container.dispatchEvent(tapEnd)
       assert.equal(tapEnd.defaultPrevented, false)
       container.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
-      await new Promise((r) => setTimeout(r, 45))
+      await advance(45)
       assert.equal(vibrated[0], 40)
       assert.deepEqual(mouseEvents[0], { type: 'mousedown', clientX: 100, clientY: 120, button: 0, buttons: 1, shiftKey: false, altKey: false })
       const moveEv = makeTouchEvent('touchmove', [{ clientX: 180, clientY: 125 }])
@@ -1277,6 +1283,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('mobile TUI touch-selection captures touchmove before .xterm-screen, enforces force-selection modifiers, locks textarea before mousedown, dispatches deterministically on .xterm-screen, and deduplicates touch copy', async () => {
+    const advance = startTerminalClock()
     ensureHappyDom({ react: React })
     const modContainer = document.createElement('div')
     const xtermRoot = Object.assign(document.createElement('div'), { className: 'terminal xterm' })
@@ -1344,7 +1351,7 @@ describe('builtin:terminal client frontend', () => {
       } finally { document.body.removeEventListener('touchmove', onBodyMove) }
       childMoves = 0; wheelEvents = 0; panDeltas = 0
       screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 100, clientY: 120 }]))
-      await new Promise((r) => setTimeout(r, 45))
+      await advance(45)
       assert.equal(container.classList.contains('term-touch-selecting'), true)
       const dragDownEv = makeTouchEvent('touchmove', [{ clientX: 120, clientY: 9999 }])
       screen.dispatchEvent(dragDownEv)
@@ -1390,14 +1397,13 @@ describe('builtin:terminal client frontend', () => {
         }),
         createHarness({ locale: 'zh-CN', theme: 'dark' }),
         async ({ container: c }) => {
-          await actFlush(10)
           const liveTerm = vpSetup.tracker.terminals.at(-1)!
           const helper = liveTerm.textarea!
           const xtermHost = byTestId(c, 'terminal-xterm-container')
           const screenEl = mustQuery(xtermHost, '.xterm-screen')
           let lockedAtDown = false
           screenEl.addEventListener('mousedown', () => { lockedAtDown = helper.readOnly && helper.inputMode === 'none' })
-          await act(async () => { screenEl.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 60, clientY: 60 }])); await new Promise((r) => setTimeout(r, 45)) })
+          await advance(45, () => screenEl.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 60, clientY: 60 }])))
           assert.ok(lockedAtDown && xtermHost.classList.contains('term-touch-selecting'))
           assert.ok((byTestId(c, 'terminal-touch-selecting-indicator').textContent ?? '').includes('拖动划选，松手自动复制'))
           const focusBefore = liveTerm.focusCount
@@ -1500,7 +1506,6 @@ describe('builtin:terminal client frontend', () => {
         makeWorkspaceEl({}, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-overview' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
         harness,
         async ({ container }) => {
-          await actFlush(10)
           assert.ok(harness.actionCalls.some((c) => c.actionId === 'list'))
           assert.equal(container.querySelector('.screen-container')?.getAttribute('data-screen-layout'), 'contained')
           assert.ok(toolbarSlot!.querySelectorAll('input').length === 1 && sidebarSlot!.querySelectorAll('input').length === 0)
@@ -1520,7 +1525,7 @@ describe('builtin:terminal client frontend', () => {
           assert.equal(sidebarSlot!.querySelectorAll('.helmx-working-set-row:not(.helmx-working-set-row-quiet)').length, 2)
           await clickTestId(sidebarSlot!, 'terminal-sidebar-filter-toggle')
           assert.equal(sidebarSlot!.querySelectorAll('input').length, 1)
-          await actKey(actionsBtn, 'Enter'); await actFlush(20)
+          await actKey(actionsBtn, 'Enter')
           const renameItem = byTestId(document.body, 'terminal-overview-rename-term-active')
           byTestId(document.body, 'terminal-overview-close-term-active')
           await actClick(renameItem)
@@ -1549,7 +1554,7 @@ describe('builtin:terminal client frontend', () => {
       harness,
       async ({ container }) => {
         assert.equal(hasTestId(container, 'terminal-desktop-shortcuts-trigger'), false)
-        await openMenuByKey(container, 'terminal-more-menu-trigger', 0)
+        await openMenuByKey(container, 'terminal-more-menu-trigger')
         const menu = byTestId(container, 'terminal-more-menu')
         assert.equal(menu.querySelector('[role="menuitem"]')?.getAttribute('data-testid'), 'terminal-menu-new-terminal')
         assertTextMatches(menu.textContent ?? '', ['管理预设', '快捷按键与宏'], ['查找', '提取链接', '选择文本', '字体放大', '重绘终端', '重启终端', '关闭终端'])
@@ -1562,17 +1567,17 @@ describe('builtin:terminal client frontend', () => {
       makeWorkspaceEl({ id: 'term-int-1' }, { wsOptionsOverride, xtermCtors: ctors }),
       harness,
       async ({ container }) => {
-        await actFlush(10)
         const ws = sockets[0]!
         await act(async () => { ws.emitOpen(); ws.emitJson({ type: 'ok', terminalId: 'term-int-1' }) })
         const shortcutsTrigger = byTestId<HTMLButtonElement>(container, 'terminal-desktop-shortcuts-trigger')
         assert.ok(shortcutsTrigger.classList.contains('term-topbar-desktop-only'))
         await actClick(shortcutsTrigger)
         ws.sent.length = 0
-        await actClick(mustButtonByText(byTestId(document.body, 'terminal-desktop-shortcut-popover'), 'Shift+Tab', { includes: true }), 20)
+        await actClick(mustButtonByText(byTestId(document.body, 'terminal-desktop-shortcut-popover'), 'Shift+Tab', { includes: true }))
         assert.ok(readWsDataFrames(ws).includes('\x1b[Z'))
-        await actFlush(20)
-        await openMenuByKey(container, 'terminal-more-menu-trigger', 0)
+        // Radix restores focus after unmount. Opening the menu earlier can dismiss it again.
+        await act(async () => waitFor(() => document.activeElement === shortcutsTrigger))
+        await openMenuByKey(container, 'terminal-more-menu-trigger')
         await clickTestId(container, 'terminal-menu-manage-shortcuts')
         byTestId(container, 'terminal-keybinding-manager-drawer')
         const keybarTab = byTestId<HTMLButtonElement>(container, 'terminal-shortcuts-tab-keybar')
@@ -1651,7 +1656,7 @@ describe('builtin:terminal client frontend', () => {
       origin: 'http://localhost:3202',
     })
     client.sendResize(48, 22); client.connect()
-    await new Promise((r) => setTimeout(r, 10))
+    await waitFor(() => sockets.length === 1)
     assert.deepEqual(ticketBodies, [{ terminalId: 'term-mobile-1', cols: 48, rows: 22 }])
     const ws = sockets[0]!
     ws.emitOpen()
@@ -1780,7 +1785,6 @@ describe('builtin:terminal client frontend', () => {
       React.createElement(TerminalViewport, { terminal: makeTerminalViewItem({ id: 'term_coalesce_sgr', title: 'TUI Coalesce', cwd: '/repo' }), active: true, wsOptionsOverride, xtermCtors: ctors }),
       createHarness({ locale: 'en', theme: 'dark' }),
       async ({ container }) => {
-        await actFlush(10)
         const ws = sockets[0]!
         await openWs(ws, true)
         const xtermHost = byTestId(container, 'terminal-xterm-container')
@@ -1904,6 +1908,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport inside KeepAliveBoundary preserves live xterm/WS runtime across active true->false->true with zero reconnect, zero reset, zero SIGWINCH, zero redundant atlas clear, exact focus sync, and bottom-pinning on wake', async () => {
+    const advance = startTerminalClock()
     let ticketRequests = 0
     const { ctors, tracker } = createFakeXtermCtors()
     const termA = makeTerminalViewItem({ id: 'term_keepalive_a', title: 'KeepAlive A', cwd: '/repo' })
@@ -1916,7 +1921,6 @@ describe('builtin:terminal client frontend', () => {
       React.createElement(KeepAliveBoundary, { active }, React.createElement(TerminalViewport, { terminal: term, active, wsOptionsOverride, xtermCtors: ctors }))
     const mounted = await mountInHost(renderTree(true), createHarness({ locale: 'zh-CN', theme: 'dark' }))
     try {
-      await actFlush(15)
       assert.deepEqual([ticketRequests, sockets.length, tracker.terminals.length], [1, 1, 1])
       const ws = sockets[0]!, fakeTerm = tracker.terminals[0]!
       await openWs(ws, true)
@@ -1926,7 +1930,7 @@ describe('builtin:terminal client frontend', () => {
         countWsType(ws, 'resize'), tracker.fits, tracker.atlasClears, fakeTerm.resetCount, fakeTerm.scrollBottomCount, fakeTerm.refreshCount,
       ]
       const hostNodeBefore = byTestId(mounted.container, 'terminal-xterm-container')
-      await mounted.rerender(renderTree(false)); await actFlush(20)
+      await mounted.rerender(renderTree(false)); await advance(20)
       assert.ok(ws.closedWith === null && !fakeTerm.disposed && ticketRequests === 1 && sockets.length === 1 && tracker.terminals.length === 1)
       assert.deepEqual(readWsFrames(ws).filter((m) => m['type'] === 'focus'), [{ type: 'focus', focused: true }, { type: 'focus', focused: false }])
       await act(async () => {
@@ -1934,7 +1938,7 @@ describe('builtin:terminal client frontend', () => {
         fakeTerm.buffer.active.baseY = 40; fakeTerm.buffer.active.viewportY = 40; fakeTerm.emitWriteParsed()
       })
       assert.ok(fakeTerm.written.length > 0)
-      await mounted.rerender(renderTree(true)); await actFlush(40)
+      await mounted.rerender(renderTree(true)); await advance(40)
       assert.deepEqual([ticketRequests, sockets.length, tracker.terminals.length, ws.closedWith, fakeTerm.disposed, fakeTerm.resetCount, tracker.fits, countWsType(ws, 'resize'), tracker.atlasClears],
         [1, 1, 1, null, false, resetsBefore, fitsBefore, resizesBefore, atlasBefore])
       assert.ok(fakeTerm.scrollBottomCount > scrollBefore && fakeTerm.refreshCount > refreshBefore)
@@ -1942,7 +1946,7 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(byTestId(mounted.container, 'terminal-xterm-container') === hostNodeBefore)
       await act(async () => { fakeTerm.buffer.active.baseY = 50; fakeTerm.buffer.active.viewportY = 10; fakeTerm.emitScroll() })
       const scrollMid = fakeTerm.scrollBottomCount
-      await mounted.rerender(renderTree(false)); await mounted.rerender(renderTree(true)); await actFlush(20)
+      await mounted.rerender(renderTree(false)); await mounted.rerender(renderTree(true)); await advance(20)
       assert.equal(fakeTerm.scrollBottomCount, scrollMid)
       const atlasTheme = tracker.atlasClears
       const lightHarness = createHarness({ locale: 'zh-CN', theme: 'light' })
@@ -1950,7 +1954,7 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(tracker.atlasClears > atlasTheme && byTestId(mounted.container, 'terminal-viewport').getAttribute('data-canvas-theme') === 'light')
       assert.equal(fakeTerm.options['minimumContrastRatio'], xm.LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
       const termB = makeTerminalViewItem({ id: 'term_keepalive_b', title: 'KeepAlive B', cwd: '/repo' })
-      await mounted.rerender(renderTree(true, termB), lightHarness); await actFlush(15)
+      await mounted.rerender(renderTree(true, termB), lightHarness); await advance(15)
       assert.ok(ws.closedWith !== null && fakeTerm.disposed && ticketRequests === 2 && sockets.length === 2 && tracker.terminals.length === 2)
       const wsB = sockets[1]!, termInstB = tracker.terminals[1]!
       assert.equal(termInstB.disposed, false)
@@ -1971,7 +1975,6 @@ describe('builtin:terminal client frontend', () => {
       createHarness({ locale: 'zh-CN', theme: 'dark' }),
     )
     try {
-      await actFlush(15)
       const ws = sockets[0]!, fakeTerm = tracker.terminals[0]!
       assert.ok(sockets.length === 1 && tracker.terminals.length === 1 && ws.closedWith === null && !fakeTerm.disposed)
       await mounted.unmount()
@@ -1992,7 +1995,6 @@ describe('builtin:terminal client frontend', () => {
       )
     const mounted = await mountInHost(renderDual({ activeA: true, showB: false, activeB: false }), createHarness({ locale: 'zh-CN', theme: 'dark' }))
     try {
-      await actFlush(15)
       const ownerA = xm.getActiveWebglLeaseOwner()
       assert.ok(sockets.length === 1 && tracker.terminals.length === 1 && ownerA !== null && ownerA.startsWith('term_dual_view:main:'))
       assert.deepEqual([tracker.webglCreations, tracker.webglDisposals], [1, 0])
@@ -2050,12 +2052,11 @@ describe('builtin:terminal client frontend', () => {
           await actClick(betaActions)
           assert.equal(harness.openScreenCalls.length, openAfter)
           assert.equal(mustQuery(sidebarSlot!, '.helmx-working-set-section-toggle').getAttribute('data-sidebar-nav-close'), null)
-          await openMenuByKey(sidebarSlot!, 'terminal-sidebar-group-by-btn')
-          await clickTestId(document.body, 'terminal-sidebar-group-by-node', 20)
+          await selectSidebarGrouping(sidebarSlot!, 'node')
           assert.equal(mustQuery(sidebarSlot!, '.term-sidebar-section-new-btn').getAttribute('data-sidebar-nav-close'), 'true')
           const rowMenuTrigger = mustQuery<HTMLButtonElement>(sidebarSlot!, '[data-testid^="terminal-sidebar-actions-"]')
           assert.ok(rowMenuTrigger.getAttribute('data-sidebar-nav-close') === null && rowMenuTrigger.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close') === 'false')
-          await actKey(rowMenuTrigger, 'Enter'); await actFlush(20)
+          await actKey(rowMenuTrigger, 'Enter')
           await actClick(mustQuery<HTMLElement>(document.body, '[data-testid^="terminal-sidebar-close-"]'))
           assert.equal(mobileCloseCalls, 0)
           const confirmBtn = [...mounted.container.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim() === 'Close Terminal' && b.className.includes('btn-danger'))
@@ -2088,7 +2089,6 @@ describe('builtin:terminal client frontend', () => {
     const renderScreen = (id: string) => makeWorkspaceEl({ id }, { wsOptionsOverride, xtermCtors: ctors })
     try {
       await withMountedTerminal(renderScreen('term-sw-1'), harness, async (mounted) => {
-        await actFlush(15)
         await openWs(sockets.at(-1)!)
         assert.equal(byTestId(mounted.container, 'terminal-xterm-container').getAttribute('data-swipe-allow'), 'true')
         assert.ok(document.activeElement !== byTestId<HTMLTextAreaElement>(mounted.container, 'terminal-sendbox-input'))
@@ -2100,14 +2100,14 @@ describe('builtin:terminal client frontend', () => {
         await actClick(toggle1); assert.equal(hasTestId(mounted.container, 'terminal-sendbox-input'), false)
         await actClick(toggle1); assert.ok(document.activeElement === byTestId(mounted.container, 'terminal-sendbox-input'))
         await actClick(toggle1); assert.equal(hasTestId(mounted.container, 'terminal-sendbox-input'), false)
-        await mounted.rerender(renderScreen('term-sw-2')); await actFlush(15); await openWs(sockets.at(-1)!)
+        await mounted.rerender(renderScreen('term-sw-2')); await openWs(sockets.at(-1)!)
         assert.ok(document.activeElement !== byTestId(mounted.container, 'terminal-sendbox-input'))
       })
       const keptTerminal = makeTerminalViewItem({ id: 'term-ka-1', cwd: '/workspace/ka', title: 'Kept', agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: 1000 } })
       const renderKept = (active: boolean) =>
         React.createElement(KeepAliveBoundary, { active }, React.createElement(TerminalViewport, { terminal: keptTerminal, active, compact: false, wsOptionsOverride, xtermCtors: ctors }))
       await withMountedTerminal(renderKept(true), createHarness({ locale: 'en' }), async (kaMounted) => {
-        await actFlush(15); await openWs(sockets.at(-1)!)
+        await openWs(sockets.at(-1)!)
         assert.ok(document.activeElement !== byTestId(kaMounted.container, 'terminal-sendbox-input'))
         await kaMounted.rerender(renderKept(false)); await kaMounted.rerender(renderKept(true))
         assert.ok(document.activeElement !== byTestId(kaMounted.container, 'terminal-sendbox-input'))
@@ -2116,27 +2116,31 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('SendBox @ mentions render through the shared Radix Popover surface and keep textarea focus, keyboard and Escape ownership', async () => {
-    let closeCalls = 0, resolveMention: () => void = () => {}
-    let mentionReply: () => Promise<unknown> = async () => ({ items: [] })
+    const advance = startTerminalClock()
+    let closeCalls = 0
+    let search = deferred<unknown>()
     const sent: string[] = []
     const harness = createHarness({
       locale: 'en',
       onAction: async (actionId) => {
         if (actionId !== 'list_workspace_files') return { ok: true }
-        await new Promise<void>((r) => { resolveMention = r })
-        return mentionReply()
+        return search.promise
       },
     })
-    const settle = async (ms = 20, start?: () => void) => { await act(async () => { start?.(); await new Promise((r) => setTimeout(r, ms)) }) }
     const mentionsLayer = () => document.body.querySelector<HTMLElement>('[data-testid="terminal-sendbox-mentions"]')
     await withMountedTerminal(
       React.createElement(SendBox, { terminalId: 'term-mention-1', mode: 'desktop', mentionDebounceMs: 5, getXterm: () => null, onSendSequence: (s) => sent.push(s), onClose: () => { closeCalls += 1 } }),
       harness,
       async (mounted) => {
         const getTa = () => byTestId<HTMLTextAreaElement>(mounted.container, 'terminal-sendbox-input')
-        const typeIn = async (v: string) => { const ta = getTa(); await act(async () => { ta.focus(); setNativeControlValue(ta, v); ta.setSelectionRange(v.length, v.length) }) }
+        const typeIn = async (v: string) => {
+          search = deferred<unknown>()
+          const ta = getTa()
+          await act(async () => { ta.focus(); setNativeControlValue(ta, v); ta.setSelectionRange(v.length, v.length) })
+          await advance(5)
+        }
         const press = (k: string) => actKey(getTa(), k)
-        await typeIn('@'); await settle()
+        await typeIn('@')
         const layer = mentionsLayer()!
         assert.ok(layer !== null && layer.classList.contains('helmx-popover-content') && layer.classList.contains('helmx-completion-popover') && layer.classList.contains('term-sendbox-mentions'))
         assert.ok(layer.parentElement?.hasAttribute('data-radix-popper-content-wrapper') === true && !mounted.container.contains(layer))
@@ -2146,8 +2150,7 @@ describe('builtin:terminal client frontend', () => {
         assert.equal(harness.actionCalls.filter((c) => c.actionId === 'list_workspace_files').length, 1)
         const ta = getTa()
         assert.ok(document.activeElement === ta)
-        mentionReply = async () => ({ items: [{ path: 'src/a.ts', dir: 'src' }, { path: 'docs/readme.md', dir: 'docs', icon: 'file-text' }] })
-        await settle(20, resolveMention)
+        await act(async () => search.resolve({ items: [{ path: 'src/a.ts', dir: 'src' }, { path: 'docs/readme.md', dir: 'docs', icon: 'file-text' }] }))
         const options = [...layer.querySelectorAll<HTMLButtonElement>('[role="option"]')]
         assert.ok(options.length === 2 && options.every((el) => el.classList.contains('popover-item') && el.dataset.active === undefined))
         assert.ok(options[0]?.querySelector('.popover-item-icon') !== null && options[1]?.querySelector('.popover-item-meta')?.textContent === 'docs' && layer.querySelector('.loading-state') === null)
@@ -2156,14 +2159,13 @@ describe('builtin:terminal client frontend', () => {
         await press('ArrowDown'); assert.ok(options[1]?.dataset.active === 'true' && options[0]?.dataset.active === undefined)
         await press('Enter')
         assert.ok(mentionsLayer() === null && ta.value === '@docs/readme.md ' && ta.selectionStart === '@docs/readme.md '.length && document.activeElement === ta)
-        await typeIn('@src'); await settle(); assert.ok(mentionsLayer() !== null)
+        await typeIn('@src'); assert.ok(mentionsLayer() !== null)
         await press('Escape'); assert.ok(mentionsLayer() === null && closeCalls === 0)
-        mentionReply = async () => ({ items: [{ path: 'src/stale.ts', dir: 'src' }] })
-        await settle(20, resolveMention); assert.ok(mentionsLayer() === null)
+        await act(async () => search.resolve({ items: [{ path: 'src/stale.ts', dir: 'src' }] })); assert.ok(mentionsLayer() === null)
         await press('Escape'); assert.equal(closeCalls, 1)
-        await typeIn('@zzz'); await settle(); mentionReply = async () => ({ items: [] }); await settle(20, resolveMention)
+        await typeIn('@zzz'); await act(async () => search.resolve({ items: [] }))
         assert.match(mustQuery(mentionsLayer()!, '.empty-state').textContent ?? '', /No matching files/)
-        await typeIn('@err'); await settle(); mentionReply = async () => { throw new Error('node offline') }; await settle(20, resolveMention)
+        await typeIn('@err'); await act(async () => search.reject(new Error('node offline')))
         assert.match(mustQuery(mentionsLayer()!, '[role="alert"]').textContent ?? '', /Workspace file list unavailable/)
         assert.equal(sent.length, 0)
       },
@@ -2171,6 +2173,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('SendBox / shortcuts render through the shared Radix Popover surface, group by preset, delegate execution, protect native CLI commands, and honor Escape/disabled/modifiers', async () => {
+    const advance = startTerminalClock()
     let closeCalls = 0
     const sent: string[] = [], executedBindings: string[] = []
     const prefs = {
@@ -2196,7 +2199,7 @@ describe('builtin:terminal client frontend', () => {
         const ta = byTestId<HTMLTextAreaElement>(mounted.container, 'terminal-sendbox-input')
         const typeIn = async (v: string) => { await act(async () => { ta.focus(); setNativeControlValue(ta, v); ta.setSelectionRange(v.length, v.length) }) }
         const press = (k: string) => actKey(ta, k)
-        await typeIn('echo prev-history'); await press('Enter'); await actFlush(60); sent.length = 0
+        await typeIn('echo prev-history'); await press('Enter'); await advance(60); sent.length = 0
         await typeIn('/')
         const layer = slashLayer()!
         assert.ok(layer !== null && layer.classList.contains('helmx-popover-content') && !mounted.container.contains(layer) && document.activeElement === ta && layer.querySelector('.popover-header-trailing kbd') !== null)
@@ -2210,7 +2213,7 @@ describe('builtin:terminal client frontend', () => {
         await press('ArrowUp'); assert.equal(ta.value, 'echo prev-history'); await typeIn('')
         await typeIn('/rev'); assert.ok(slashLayer() !== null); await press('Tab')
         assert.ok(ta.value === '/review' && slashLayer() === null && document.activeElement === ta)
-        await typeIn('/clear'); assert.ok(slashLayer() === null); await press('Enter'); await actFlush(60)
+        await typeIn('/clear'); assert.ok(slashLayer() === null); await press('Enter'); await advance(60)
         assert.ok(sent.some((c) => c.includes('/clear')) && executedBindings.length === 1); sent.length = 0
         for (const text of ['/usr/local', 'cd /tmp', 'echo /compact']) { await typeIn(text); assert.ok(slashLayer() === null) }
         await typeIn('/com'); assert.ok(slashLayer() !== null)
@@ -2282,8 +2285,7 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(document.body.querySelectorAll('.helmx-working-set-row-head-meta .helmx-working-set-row-status-slot .helmx-status-light').length, 2)
       await actClick(mustButtonByText(document.body, 'Needs attention', { includes: true, selector: '.helmx-working-set-section-toggle' }))
       byTestId(document.body, 'terminal-group-collapsed-attention-status:attention')
-      await openMenuByKey(document.body, 'terminal-sidebar-group-by-btn')
-      await clickTestId(document.body, 'terminal-sidebar-group-by-node', 20)
+      await selectSidebarGrouping(document.body, 'node')
       await actClick(mustButtonByText(document.body, 'gpu-01', { includes: true, selector: '.helmx-working-set-section-toggle' }))
       byTestId(document.body, 'terminal-node-collapsed-attention-gpu-01')
       await actClick(sidebarToggle)
@@ -2341,6 +2343,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('PC terminal screen auto-focuses xterm on activate while mobile stays unfocused, workbench avoids passive focus theft, and ... menu stepper adjusts font size without closing', async () => {
+    const advance = startTerminalClock()
     ensureHappyDom({ react: React })
     let mobileViewport = false
     const media = stubMatchMedia((q) => mobileViewport && (q.includes('max-width: 860px') || q.includes('pointer: coarse')))
@@ -2358,45 +2361,44 @@ describe('builtin:terminal client frontend', () => {
     try {
       const pcXterm = createFakeXtermCtors()
       await withMountedTerminal(makeWorkspaceEl({ id: 'term_focus_a' }, { xtermCtors: pcXterm.ctors, wsOptionsOverride: wsOverride }), baseHarness(), async ({ container }) => {
-        await actFlush(30)
+        await advance(30)
         const term = pcXterm.tracker.terminals[0]!
         assert.ok(term.focusCount >= 1 && term.options['fontSize'] === 14)
         const menuTrigger = byTestId<HTMLButtonElement>(container, 'terminal-more-menu-trigger')
         await act(async () => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })); menuTrigger.click() })
-        await actFlush(30)
         const incBtn = byTestId<HTMLButtonElement>(container, 'terminal-menu-font-increase')
         const decBtn = byTestId<HTMLButtonElement>(container, 'terminal-menu-font-decrease')
         const resetBtn = byTestId<HTMLButtonElement>(container, 'terminal-menu-reset-font')
         assert.ok(resetBtn.textContent === '14px' && resetBtn.disabled)
-        await actClick(incBtn, 30); byTestId(container, 'terminal-menu-font-size-row')
+        await actClick(incBtn); byTestId(container, 'terminal-menu-font-size-row')
         assert.ok(term.options['fontSize'] === 15 && resetBtn.textContent === '15px' && !resetBtn.disabled)
-        await actClick(incBtn, 30); assert.equal(term.options['fontSize'], 16)
-        await actClick(resetBtn, 30); assert.ok(term.options['fontSize'] === 14 && resetBtn.disabled)
-        await actClick(decBtn, 30); assert.equal(term.options['fontSize'], 13)
-        await actClick(decBtn, 30); assert.equal(term.options['fontSize'], 12)
+        await actClick(incBtn); assert.equal(term.options['fontSize'], 16)
+        await actClick(resetBtn); assert.ok(term.options['fontSize'] === 14 && resetBtn.disabled)
+        await actClick(decBtn); assert.equal(term.options['fontSize'], 13)
+        await actClick(decBtn); assert.equal(term.options['fontSize'], 12)
       })
       const externalComposer = document.createElement('textarea')
       document.body.appendChild(externalComposer); externalComposer.focus()
       const guarded = createFakeXtermCtors()
       try {
         await withMountedTerminal(makeWorkspaceEl({ id: 'term_focus_a' }, { xtermCtors: guarded.ctors, wsOptionsOverride: wsOverride }), baseHarness(), async () => {
-          await actFlush(30); assert.equal(guarded.tracker.terminals[0]!.focusCount, 0)
+          await advance(30); assert.equal(guarded.tracker.terminals[0]!.focusCount, 0)
         })
       } finally { externalComposer.remove() }
       const drawerXterm = createFakeXtermCtors()
       await withMountedTerminal(makeWorkspaceEl({ id: 'term_focus_a', create: '1' }, { xtermCtors: drawerXterm.ctors, wsOptionsOverride: wsOverride }), baseHarness(), async () => {
-        await actFlush(30); assert.equal(drawerXterm.tracker.terminals[0]!.focusCount, 0)
+        await advance(30); assert.equal(drawerXterm.tracker.terminals[0]!.focusCount, 0)
       })
       const wbXterm = createFakeXtermCtors()
       await withMountedTerminal(
         React.createElement(TerminalWorkbenchPanel, { inlineDialog: true, conversation: { id: 7, title: 'Conv 7', profileId: 'assistant', nodeId: 'local', cwd: '/repo/a', createdAt: 1000, updatedAt: 1000 } as never, xtermCtors: wbXterm.ctors, wsOptionsOverride: wsOverride }),
         baseHarness(),
-        async () => { await actFlush(30); assert.equal(wbXterm.tracker.terminals[0]!.focusCount, 0) },
+        async () => { await advance(30); assert.equal(wbXterm.tracker.terminals[0]!.focusCount, 0) },
       )
       mobileViewport = true
       const mobXterm = createFakeXtermCtors()
       await withMountedTerminal(makeWorkspaceEl({ id: 'term_focus_a' }, { xtermCtors: mobXterm.ctors, wsOptionsOverride: wsOverride }), baseHarness(), async () => {
-        await actFlush(30)
+        await advance(30)
         assert.deepEqual([mobXterm.tracker.terminals[0]!.focusCount, mobXterm.tracker.terminals[0]!.options['fontSize']], [0, 13])
       })
     } finally { media.restore() }
@@ -2453,13 +2455,13 @@ describe('builtin:terminal client frontend', () => {
     const macEv = new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true })
     assert.equal(clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: true, isAgentTerminal: () => true, onPasteFiles: (f) => pastedFiles.push(f), onPaste: (t) => pastedTexts.push(t), readClipboardContentImpl: async () => ({ kind: 'files', files: [pngFile] }) })(macEv), false)
     assert.equal(macEv.defaultPrevented, true)
-    await new Promise((r) => setTimeout(r, 10))
+    await waitFor(() => pastedFiles.length === 1)
     assert.ok(pastedFiles.length === 1 && pastedFiles[0]?.[0]?.name === 'clip.png')
     clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: true, isAgentTerminal: () => true, onPasteFiles: (f) => pastedFiles.push(f), onAgentCtrlVInsecureHint: () => { insecureHints += 1 }, readClipboardContentImpl: async () => ({ kind: 'error', error: 'insecure' }) })(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, cancelable: true }))
-    await new Promise((r) => setTimeout(r, 10))
+    await waitFor(() => insecureHints === 1)
     assert.equal(insecureHints, 1)
     clip.createTerminalKeyEventHandler({ getTerminal: () => fakeTerm, isMac: false, onPasteFiles: (f) => pastedFiles.push(f), onPaste: (t) => pastedTexts.push(t), readClipboardContentImpl: async () => ({ kind: 'text', text: 'hello' }) })(new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true, cancelable: true }))
-    await new Promise((r) => setTimeout(r, 10))
+    await waitFor(() => pastedTexts.length === 1)
     assert.deepEqual(pastedTexts, ['hello'])
   })
 
@@ -2494,7 +2496,6 @@ describe('builtin:terminal client frontend', () => {
         }),
         createHarness({ locale: 'zh-CN', theme: 'dark' }),
         async () => {
-          await actFlush(10)
           const ws = sockets[0]!
           await openWs(ws, true); ws.sent.length = 0
           await act(async () => { controllerRef.current?.sendSequence('\x1a'); tracker.terminals[0]?.emitUserInput('\x1a') })
@@ -2537,13 +2538,14 @@ describe('builtin:terminal client frontend', () => {
         assert.equal(uploadedBatches.length, 1)
         assert.equal(byTestId<HTMLButtonElement>(container, 'terminal-sendbox-send').disabled, true)
         await act(async () => { setNativeControlValue(textarea, 'check this file:'); textarea.setSelectionRange(16, 16) })
-        await act(async () => { releaseUpload?.(['/home/u/.helmx/attachments/term_sb_file/20261208-120000-cafebabe-metrics.csv']); await new Promise((r) => setTimeout(r, 10)) })
+        await act(async () => { releaseUpload?.(['/home/u/.helmx/attachments/term_sb_file/20261208-120000-cafebabe-metrics.csv']) })
         assert.ok(sent.length === 0 && textarea.value === 'check this file: /home/u/.helmx/attachments/term_sb_file/20261208-120000-cafebabe-metrics.csv ')
       },
     )
   })
 
   test('TerminalWsClient wakes from long mobile backoff on visibility/online/pageshow, guards burst in-flight connects, defers hidden KeepAlive wake, and fast-probes half-open sockets', async () => {
+    const advance = startTerminalClock()
     const activeSockets: FakeWebSocket[] = [], hiddenSockets: FakeWebSocket[] = []
     let activeTicketCalls = 0, pendingTicketGate: Promise<void> | null = null, visibilityValue: DocumentVisibilityState = 'visible', hiddenActive = false
     const restoreVis = patchDescriptors([[document, 'visibilityState', { configurable: true, get: () => visibilityValue }]])
@@ -2561,7 +2563,7 @@ describe('builtin:terminal client frontend', () => {
     })
     try {
       activeClient.connect(); hiddenClient.connect()
-      await new Promise((r) => setTimeout(r, 10))
+      await advance(10)
       for (const ws of [activeSockets[0]!, hiddenSockets[0]!]) { ws.emitOpen(); ws.emitJson({ type: 'ok' }) }
       visibilityValue = 'hidden'; document.dispatchEvent(new Event('visibilitychange'))
       activeSockets[0]!.emitClose(1006, 'os_suspend'); hiddenSockets[0]!.emitClose(1006, 'os_suspend')
@@ -2574,21 +2576,22 @@ describe('builtin:terminal client frontend', () => {
       window.dispatchEvent(new Event('online'))
       assert.equal(activeTicketCalls, 2)
       pendingTicketGate = null; releaseTicket()
-      await new Promise((r) => setTimeout(r, 15))
+      await advance(15)
       assert.deepEqual([activeSockets.length, activeClient.reconnectFailures, hiddenSockets.length], [2, 0, 1])
       hiddenActive = true; hiddenClient.notifyActive()
-      await new Promise((r) => setTimeout(r, 15))
+      await advance(15)
       assert.equal(hiddenSockets.length, 2)
       activeSockets[1]!.emitOpen(); activeSockets[1]!.emitJson({ type: 'ok' })
-      await new Promise((r) => setTimeout(r, 20))
+      await advance(20)
       window.dispatchEvent(new Event('online'))
       assert.ok(activeSockets[1]!.sent.includes(JSON.stringify({ type: 'ping' })))
-      await new Promise((r) => setTimeout(r, 55))
+      await advance(55)
       assert.equal(activeSockets.length, 3)
     } finally { activeClient.dispose(); hiddenClient.dispose(); restoreVis() }
   })
 
   test('TerminalViewport hides transient reconnect pill within grace window, reveals immediately on blocked input, preserves SendBox textarea focus, escalates after 3 failures, and dismisses exited pill', async () => {
+    const advance = startTerminalClock()
     const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-pill', reconnectDelaysMs: [25, 25, 200] })
     let restartCount = 0
     const controllerRef = React.createRef<TerminalViewportController>()
@@ -2598,7 +2601,6 @@ describe('builtin:terminal client frontend', () => {
         active: true, reconnectGraceMs: 120, controllerRef, onRestart: () => { restartCount += 1 }, wsOptionsOverride, xtermCtors: ctors,
       })
     await withMountedTerminal(renderVp(), createHarness({ locale: 'zh-CN', theme: 'dark' }), async (mounted) => {
-      await actFlush(10)
       await openWs(sockets[0]!)
       await act(async () => { controllerRef.current?.toggleSendBox() })
       const textarea = byTestId<HTMLTextAreaElement>(mounted.container, 'terminal-sendbox-input')
@@ -2607,23 +2609,23 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(document.activeElement === textarea)
       await act(async () => { sockets[0]!.emitClose(1006, 'transient_drop') })
       assert.ok(!hasTestId(mounted.container, 'terminal-reconnecting-banner') && !textarea.disabled && document.activeElement === textarea && sendBtn.disabled)
-      await actFlush(35); await openWs(sockets[1]!)
+      await advance(35); await openWs(sockets[1]!)
       assert.ok(!hasTestId(mounted.container, 'terminal-reconnecting-banner') && !sendBtn.disabled)
       await act(async () => { sockets[1]!.emitClose(1006, 'drop_with_typing') })
       assert.equal(hasTestId(mounted.container, 'terminal-reconnecting-banner'), false)
       await act(async () => { tracker.terminals[0]!.emitUserInput('a') })
       const earlyPill = byTestId(mounted.container, 'terminal-reconnecting-banner')
       assert.ok(!earlyPill.classList.contains('term-status-pill--warn') && (earlyPill.textContent ?? '').includes('正在重连'))
-      await actFlush(35)
-      await act(async () => { sockets[2]!.emitClose(1006, 'fail_2'); await new Promise((r) => setTimeout(r, 35)) })
+      await advance(35)
+      await advance(35, () => { sockets[2]!.emitClose(1006, 'fail_2') })
       await act(async () => { sockets[3]!.emitClose(1006, 'fail_3'); controllerRef.current?.openSearch() })
       const stalledPill = byTestId(mounted.container, 'terminal-reconnecting-banner')
       assert.ok(stalledPill.classList.contains('term-status-pill--warn') && stalledPill.classList.contains('term-status-pill--below-search') && (stalledPill.textContent ?? '').includes('连接中断'))
-      await act(async () => { controllerRef.current?.closeSearch(); await new Promise((r) => setTimeout(r, 210)) })
+      await advance(210, () => { controllerRef.current?.closeSearch() })
       await act(async () => { sockets.at(-1)!.emitClose(4009, 'plugin_stopped') })
       const errPill = byTestId(mounted.container, 'terminal-error-banner')
       assert.ok(errPill.classList.contains('term-status-pill--err') && byTestId(mounted.container, 'terminal-viewport').getAttribute('data-input-locked') === 'true')
-      await actClick(mustQuery<HTMLButtonElement>(errPill, 'button'), 10)
+      await actClick(mustQuery<HTMLButtonElement>(errPill, 'button'))
       await openWs(sockets.at(-1)!)
       await mounted.rerender(renderVp({ processState: 'exited', exitCode: 0 }))
       const exitedPill = byTestId(mounted.container, 'terminal-exited-banner')
@@ -2649,7 +2651,6 @@ describe('builtin:terminal client frontend', () => {
         }),
         createHarness({ locale: 'zh-CN', theme: 'dark' }),
         async () => {
-          await actFlush(15)
           const ws = sockets[0]!, fakeTerm = tracker.terminals[0]!
           await act(async () => { ws.emitOpen(); ws.emitJson({ type: 'ok' }); ws.emitJson(makeResetFrame({ cursorY: 10 })) })
           assert.equal(fakeTerm.resetCount, 0)
@@ -2757,19 +2758,18 @@ describe('builtin:terminal client frontend', () => {
     const drawerEl = (open: boolean, initialNodeId?: string) =>
       React.createElement(CreateTerminalDialog, { open, inline: true, nodes, presets, ...(initialNodeId ? { initialNodeId } : {}), onClose: () => {}, onCreated: () => {} })
     await withMountedTerminal(drawerEl(false), harness, async (mounted) => {
-      await mounted.rerender(drawerEl(true, 'probe-code2')); await actFlush(10)
+      await mounted.rerender(drawerEl(true, 'probe-code2'))
       assert.deepEqual(probeCalls.map((c) => c.nodeId), ['probe-code2'])
       assert.ok((mounted.container.textContent ?? '').includes('tmux 3.5a'))
-      await mounted.rerender(drawerEl(false)); await mounted.rerender(drawerEl(true, 'probe-slow-local')); await actFlush(10)
+      await mounted.rerender(drawerEl(false)); await mounted.rerender(drawerEl(true, 'probe-slow-local'))
       assert.ok(probeCalls.some((c) => c.nodeId === 'probe-slow-local'))
       await actClick(mustQuery<HTMLButtonElement>(mounted.container, '[role="combobox"]'))
       const code2Opt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('code2'))
       assert.ok(code2Opt !== undefined)
-      await actClick(code2Opt, 10)
+      await actClick(code2Opt)
       assert.ok((mounted.container.textContent ?? '').includes('tmux 3.5a'))
       await act(async () => {
         resolveSlow({ nodeId: 'probe-slow-local', online: true, capabilities: { platform: 'linux', supported: true, backend: 'tmux', status: 'missing', available: false, errorMessage: 'tmux (>= 3.0) was not found on PATH.' }, presets: [{ id: 'shell', name: 'Shell', available: false, builtin: true }, { id: 'agy', name: 'Agy', probeBinary: 'agy', available: false, builtin: true }] })
-        await new Promise((r) => setTimeout(r, 10))
       })
       assertTextMatches(mounted.container.textContent ?? '', ['tmux 3.5a'], ['tmux 不可用'])
       const retryCalls: Array<{ nodeId?: string; refresh?: boolean }> = []
@@ -2778,7 +2778,7 @@ describe('builtin:terminal client frontend', () => {
         createHarness({ locale: 'zh-CN', onAction: async (id, input) => { if (id !== 'probe_node') return { ok: true }; retryCalls.push((input ?? {}) as { nodeId?: string; refresh?: boolean }); if (retryCalls.length === 1) throw new Error('Failed to probe node probe-retry-node (exitCode=null): timed out'); return okProbe('probe-retry-node') } }),
         async ({ container }) => {
           assertTextMatches(container.textContent ?? '', ['timed out'], ['tmux 不可用'])
-          await actClick(mustButtonByText(container, '重新探测', { includes: true }), 10)
+          await actClick(mustButtonByText(container, '重新探测', { includes: true }))
           assert.deepEqual(retryCalls[1], { nodeId: 'probe-retry-node', refresh: true })
           assert.ok((container.textContent ?? '').includes('tmux 3.5a'))
         },
@@ -2788,8 +2788,8 @@ describe('builtin:terminal client frontend', () => {
         React.createElement(NodeTerminalsSection, { nodeId: 'gpu-reprobe', isLocal: false, isOnline: true, isNew: false }),
         createHarness({ locale: 'zh-CN', onAction: async (id, input) => { if (id !== 'probe_node') return { ok: true }; slotProbeCalls.push((input ?? {}) as { nodeId?: string; refresh?: boolean }); return okProbe('gpu-reprobe') } }),
         async ({ container }) => {
-          await actFlush(10); assert.deepEqual(slotProbeCalls, [{ nodeId: 'gpu-reprobe' }])
-          await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="重新探测"]'), 10)
+          assert.deepEqual(slotProbeCalls, [{ nodeId: 'gpu-reprobe' }])
+          await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="重新探测"]'))
           assert.deepEqual(slotProbeCalls[1], { nodeId: 'gpu-reprobe', refresh: true })
         },
       )
@@ -2826,6 +2826,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport synchronously locks height and freezes fit across repeated Shortcuts, VirtualKeyboard, and SendBox toggles on desktop and mobile with zero tmux resizes', async () => {
+    const advance = startTerminalClock()
     const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'ticket-panel-lock', heartbeatIntervalMs: 0 })
     const ro = stubResizeObserver()
     const terminalItem = makeTerminalViewItem({ id: 'term-height-lock', title: 'HeightLock', agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: 1000 } })
@@ -2835,7 +2836,6 @@ describe('builtin:terminal client frontend', () => {
     xm.setMobileHeightSettleMsForTest(25)
     try {
       await withMountedTerminal(renderVp(true), harness, async (mounted) => {
-        await actFlush(15)
         const ws = sockets[0]!
         await openWs(ws)
         const canvasHost = mustQuery<HTMLElement>(mounted.container, '.term-canvas-host')
@@ -2843,21 +2843,21 @@ describe('builtin:terminal client frontend', () => {
         bindMobileHeightGeometry(canvasHost, xtermContainer, () =>
           hasTestId(mounted.container, 'terminal-mobile-shortcut-deck') ? 384 : hasTestId(mounted.container, 'terminal-sendbox-input') ? 584 : 640,
         )
-        const triggerResize = (ms = 35) => act(async () => { ro.triggerEl(canvasHost, xtermContainer); await new Promise((r) => setTimeout(r, ms)) })
-        await triggerResize(30)
+        const triggerResize = () => advance(35, () => ro.triggerEl(canvasHost, xtermContainer))
+        await triggerResize()
         const [baseFits, baseResizes] = [tracker.fits, countWsType(ws, 'resize')]
         const shortcutsBtn = byTestId<HTMLButtonElement>(mounted.container, 'terminal-keybar-shortcuts-toggle')
         const sendBoxBtn = byTestId<HTMLButtonElement>(mounted.container, 'terminal-keybar-sendbox-toggle')
         for (const [btn, toVk] of [[shortcutsBtn, false], [shortcutsBtn, true], [sendBoxBtn, false], [shortcutsBtn, false], [sendBoxBtn, false]] as const) {
           await actClick(btn)
           if (toVk) await actClick(mustButtonByText(mounted.container, '裸键', { includes: true, selector: '[role="radio"], button' }))
-          await triggerResize(35)
+          await triggerResize()
           assert.deepEqual([xtermContainer.style.height, tracker.fits, countWsType(ws, 'resize')], ['640px', baseFits, baseResizes])
-          await actClick(btn); await triggerResize(35)
+          await actClick(btn); await triggerResize()
           assert.deepEqual([tracker.fits, countWsType(ws, 'resize')], [baseFits, baseResizes])
         }
         await actClick(shortcutsBtn)
-        await mounted.rerender(renderVp(false)); await mounted.rerender(renderVp(true)); await triggerResize(35)
+        await mounted.rerender(renderVp(false)); await mounted.rerender(renderVp(true)); await triggerResize()
         assert.deepEqual([xtermContainer.style.height, tracker.fits, countWsType(ws, 'resize')], ['640px', baseFits, baseResizes])
       })
     } finally { xm.setMobileHeightSettleMsForTest(undefined); ro.restore(); xm.resetWebglLeaseRegistryForTest() }
@@ -2883,6 +2883,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport preserves desktop SendBox draft across toggle button, Escape close, and consumes insertToSendBox without replay', async () => {
+    const advance = startTerminalClock()
     const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-draft', reconnectDelaysMs: [50, 100] })
     const controllerRef = React.createRef<TerminalViewportController>()
     try {
@@ -2890,7 +2891,7 @@ describe('builtin:terminal client frontend', () => {
         React.createElement(TerminalViewport, { terminal: makeTerminalViewItem({ id: 'term_draft_persist', agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 1000 } }), active: true, controllerRef, wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
         createHarness({ locale: 'zh-CN' }),
         async ({ container }) => {
-          await actFlush(10); await openWs(sockets[0]!)
+          await openWs(sockets[0]!)
           const toggle = () => act(async () => { controllerRef.current?.toggleSendBox() })
           const getTa = () => byTestId<HTMLTextAreaElement>(container, 'terminal-sendbox-input')
           await toggle(); await actType(getTa(), 'git commit -m "keep my long draft"')
@@ -2903,7 +2904,7 @@ describe('builtin:terminal client frontend', () => {
           assert.equal(getTa().value, 'git commit -m "keep my long draft" --amend')
           await toggle(); assert.equal(hasTestId(container, 'terminal-sendbox-input'), false)
           await toggle(); assert.equal(getTa().value, 'git commit -m "keep my long draft" --amend')
-          await actKey(getTa(), 'Enter'); await actFlush(60); assert.equal(getTa().value, '')
+          await actKey(getTa(), 'Enter'); await advance(60); assert.equal(getTa().value, '')
           await toggle(); await toggle(); assert.equal(getTa().value, '')
         },
       )
@@ -2959,17 +2960,15 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     ]
     const nodes = [{ id: 'local', kind: 'local' as const, online: true, hostname: '本机' }, { id: 'gpu-1', kind: 'byom' as const, online: true, hostname: 'GPU Box' }]
     await mountCreateDrawer({ nodes, presets, initialPresetId: 'agy', initialModel: 'gemini-4-neon-high', initialNodeId: 'local', initialCwd: '/work/proj-a' }, harness, async ({ container }) => {
-      await actFlush(10)
-      await actClick(mustButtonByText(container, 'proj-gpu @ gpu-1', { includes: true, selector: '[data-testid="terminal-recent-cwds"] button' }), 20)
-      await actClick(mustButtonByText(container, '创建', { includes: true }), 20)
+      await actClick(mustButtonByText(container, 'proj-gpu @ gpu-1', { includes: true, selector: '[data-testid="terminal-recent-cwds"] button' }))
+      await actClick(mustButtonByText(container, '创建', { includes: true }))
       assert.deepEqual(
         createdPayloads[0] && { nodeId: createdPayloads[0]['nodeId'], cwd: createdPayloads[0]['cwd'], presetId: createdPayloads[0]['presetId'], model: createdPayloads[0]['model'] },
         { nodeId: 'gpu-1', cwd: '/srv/proj-gpu', presetId: 'agy', model: 'gemini-4-neon-high' },
       )
     })
     await mountCreateDrawer({ nodes, presets, initialNodeId: 'local', initialCwd: '/work/proj-b' }, harness, async ({ container }) => {
-      await actFlush(10)
-      await actClick(mustButtonByText(container, '创建', { includes: true }), 20)
+      await actClick(mustButtonByText(container, '创建', { includes: true }))
       assert.ok(createdPayloads.length === 2 && createdPayloads[1]?.['presetId'] === 'agy' && createdPayloads[1]?.['model'] === 'gemini-4-neon-high')
     })
   })
@@ -2991,24 +2990,23 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       },
     })
     await withMountedTerminal(makeWorkspaceEl({ id: 'term-src' }, { xtermCtors: createFakeXtermCtors().ctors }), harness, async ({ container }) => {
-      await actFlush(20)
       const sidebarToggle = mustQuery<HTMLButtonElement>(container, 'button[aria-label="终端"]')
-      await actClick(sidebarToggle, 20)
+      await actClick(sidebarToggle)
       await openMenuByKey(document.body, 'terminal-sidebar-actions-term-src')
       byTestId(document.body, 'terminal-sidebar-new-from-term-src')
-      await clickTestId(document.body, 'terminal-sidebar-split-term-src', 20)
+      await clickTestId(document.body, 'terminal-sidebar-split-term-src')
       assert.deepEqual(harness.openSplitCalls, ['screen:builtin:terminal/workspace?id=term-src'])
-      await actClick(sidebarToggle, 20)
-      await act(async () => { mustQuery(document.body, '.helmx-working-set-row-open').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })); await new Promise((r) => setTimeout(r, 20)) })
+      await actClick(sidebarToggle)
+      await act(async () => { mustQuery(document.body, '.helmx-working-set-row-open').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })) })
       assert.equal(harness.openSplitCalls.length, 2)
-      await actClick(sidebarToggle, 20)
+      await actClick(sidebarToggle)
       await openMenuByKey(document.body, 'terminal-sidebar-actions-term-src')
-      await clickTestId(document.body, 'terminal-sidebar-new-from-term-src', 20)
-      await actClick(mustButtonByText(container, '创建', { includes: true }), 20)
+      await clickTestId(document.body, 'terminal-sidebar-new-from-term-src')
+      await actClick(mustButtonByText(container, '创建', { includes: true }))
       const ci = actionCalls.find((c) => c.id === 'create')?.input as Record<string, unknown>
       assert.deepEqual({ nodeId: ci['nodeId'], cwd: ci['cwd'], presetId: ci['presetId'], model: ci['model'] }, { nodeId: 'local', cwd: '/work/alpha', presetId: 'agy', model: 'gemini-4-neon-high' })
       await openMenuByKey(container, 'terminal-more-menu-trigger')
-      await clickTestId(document.body, 'terminal-menu-duplicate', 20)
+      await clickTestId(document.body, 'terminal-menu-duplicate')
       assert.equal((actionCalls.find((c) => c.id === 'duplicate')?.input as Record<string, unknown>)['id'], 'term-src')
     })
   })
@@ -3042,6 +3040,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
   })
 
   test('TerminalViewport on mobile locks height with persisted SendBox, restores pan after lagged keyboard dismiss, and re-fits full rows when mounted while keyboard was open', async () => {
+    const advance = startTerminalClock()
     ensureHappyDom({ react: React })
     const media = stubMatchMedia((q) => q.includes('max-width: 860px') || q.includes('pointer: coarse'), { innerWidth: 390 })
     const ro = stubResizeObserver()
@@ -3077,19 +3076,19 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         const xtermA = byTestId(container, 'terminal-xterm-container')
         byTestId(container, 'terminal-sendbox-input')
         bindMobileHeightGeometry(canvasHostA, xtermA, () => hostHeightA, 46)
-        await act(async () => { socketsA[0]!.emitOpen(); socketsA[0]!.emitJson({ type: 'ok' }); ro.triggerEl(canvasHostA, xtermA); await new Promise((r) => setTimeout(r, 200)) })
+        await advance(200, () => { socketsA[0]!.emitOpen(); socketsA[0]!.emitJson({ type: 'ok' }); ro.triggerEl(canvasHostA, xtermA) })
         assert.equal(xtermA.style.height, '584px')
         const termA = trackerA.terminals[0]!
         termA.buffer.active.cursorY = Math.max(0, termA.rows - 2)
         const resizesBeforeKb = countWsType(socketsA[0]!, 'resize')
         mockVvA.height = 480; Object.defineProperty(window, 'innerHeight', { value: 480, configurable: true }); hostHeightA = 220
-        await act(async () => { mockVvA.emit('resize'); ro.triggerEl(canvasHostA, xtermA); await new Promise((r) => setTimeout(r, 40)) })
+        await advance(40, () => { mockVvA.emit('resize'); ro.triggerEl(canvasHostA, xtermA) })
         assert.equal(xtermA.style.height, '584px')
         assert.match(xtermA.style.transform, /^translate3d\(0,\s*-\d+px,\s*0\)$/)
         assert.equal(countWsType(socketsA[0]!, 'resize'), resizesBeforeKb)
         mockVvA.height = 844; Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
-        await act(async () => { mockVvA.emit('resize'); await new Promise((r) => setTimeout(r, 30)) })
-        hostHeightA = 584; await actFlush(230)
+        await advance(30, () => { mockVvA.emit('resize') })
+        hostHeightA = 584; await advance(230)
         assert.equal(xtermA.style.transform, '')
       })
       ro.clearObserved()
@@ -3103,9 +3102,9 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         const canvasHostB = mustQuery<HTMLElement>(container, '.term-canvas-host')
         const xtermB = byTestId(container, 'terminal-xterm-container')
         bindMobileHeightGeometry(canvasHostB, xtermB, () => hostHeightB, 46)
-        await act(async () => { socketsB[0]!.emitOpen(); socketsB[0]!.emitJson({ type: 'ok' }); ro.triggerEl(canvasHostB, xtermB); await new Promise((r) => setTimeout(r, 220)) })
+        await advance(220, () => { socketsB[0]!.emitOpen(); socketsB[0]!.emitJson({ type: 'ok' }); ro.triggerEl(canvasHostB, xtermB) })
         mockVvB.height = 844; Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true }); hostHeightB = 584
-        await act(async () => { mockVvB.emit('resize'); ro.triggerEl(canvasHostB, xtermB); await new Promise((r) => setTimeout(r, 260)) })
+        await advance(260, () => { mockVvB.emit('resize'); ro.triggerEl(canvasHostB, xtermB) })
         assert.deepEqual([xtermB.style.height, trackerB.terminals[0]!.rows, xtermB.style.transform], ['584px', Math.floor(584 / 18), ''])
       })
     } finally { media.restore(); ro.restore(); restoreWin(); xm.resetWebglLeaseRegistryForTest() }
@@ -3127,13 +3126,11 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         makeWorkspaceEl({}, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-proj' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
         harness,
         async ({ container }) => {
-          await actFlush(10)
-          await openMenuByKey(sidebarSlot!, 'terminal-sidebar-group-by-btn')
-          await clickTestId(document.body, 'terminal-sidebar-group-by-project')
+          await selectSidebarGrouping(sidebarSlot!, 'project')
           assert.deepEqual([...sidebarSlot!.querySelectorAll('.helmx-working-set-section-title')].map((el) => (el.textContent ?? '').trim()), ['docs', 'work/helm', 'code/helm'])
           assert.equal(sidebarSlot!.querySelectorAll('.helmx-working-set-section-head .helmx-working-set-section-toggle svg').length, 3)
           const remoteSection = mustQuery(sidebarSlot!, '.helmx-working-set-section[data-group-key="project:/srv/work/helm"]')
-          await actClick(mustQuery<HTMLButtonElement>(remoteSection, '.term-sidebar-section-new-btn'), 10)
+          await actClick(mustQuery<HTMLButtonElement>(remoteSection, '.term-sidebar-section-new-btn'))
           assert.equal(mustQuery<HTMLInputElement>(container, 'input[placeholder="/path/to/workspace"]').value, '/srv/work/helm')
         },
         { hosted: true, multiDocHosted: true, sidebarSlot: sidebarSlot! },
@@ -3197,7 +3194,6 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         makeWorkspaceEl({}, { wsOptionsOverride: makeWsOptions({ ticket: 'tkt-no-reorder' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors }),
         harness,
         async ({ container }) => {
-          await actFlush(10)
           assert.deepEqual([...sidebarSlot!.querySelectorAll('.helmx-working-set-section')].map((el) => el.getAttribute('data-group-key')), ['status:running', 'status:unread', 'status:idle'])
           assert.deepEqual([...container.querySelectorAll('.term-overview-section')].map((el) => el.getAttribute('data-group-key')), ['status:running', 'status:unread', 'status:idle'])
           const sbRun = () => [...sidebarSlot!.querySelectorAll('.helmx-working-set-section[data-group-key="status:running"] [data-terminal-row-id]')].map((el) => el.getAttribute('data-terminal-row-id'))
@@ -3205,10 +3201,10 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
           assert.deepEqual([sbRun(), ovRun()], [['t-work-3', 't-work-2', 't-work-1'], ['t-work-3', 't-work-2', 't-work-1']])
           const idleCard = mustQuery(container, '.term-overview-section[data-group-key="status:idle"] [data-terminal-id="t-idle-1"]')
           assert.ok(idleCard.classList.contains('helmx-triage-card-quiet') && idleCard.querySelector('.helmx-status-light') === null)
-          await actClick(mustQuery<HTMLButtonElement>(sidebarSlot!, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-open'), 10)
+          await actClick(mustQuery<HTMLButtonElement>(sidebarSlot!, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-open'))
           assert.deepEqual([sbRun(), ovRun()], [['t-work-3', 't-work-2', 't-work-1'], ['t-work-3', 't-work-2', 't-work-1']])
           assert.equal(harness.uiStore.get({ owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'recent-terminal-opened-at' }), undefined)
-          await actClick(mustQuery<HTMLButtonElement>(container, '[data-terminal-id="t-work-1"] .helmx-triage-card-open'), 10)
+          await actClick(mustQuery<HTMLButtonElement>(container, '[data-terminal-id="t-work-1"] .helmx-triage-card-open'))
           assert.deepEqual([ovRun(), sbRun()], [['t-work-3', 't-work-2', 't-work-1'], ['t-work-3', 't-work-2', 't-work-1']])
           assert.equal(sidebarSlot!.querySelectorAll('.term-sidebar-row-meta-sep').length, 0)
           const remoteRowMeta = mustQuery(sidebarSlot!, '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-meta-text')
@@ -3239,7 +3235,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     const wrap = (panel: 'primary' | 'split', props: Partial<React.ComponentProps<typeof TerminalViewport>> = {}) =>
       React.createElement('div', { 'data-helmx-panel': panel }, React.createElement(TerminalViewport, { terminal, active: true, wsOptionsOverride, xtermCtors: ctors, ...props }))
     await withMountedTerminal(wrap('primary'), createHarness({ locale: 'zh-CN', theme: 'dark' }), async ({ rerender }) => {
-      await actFlush(10); await openWs(sockets[0]!)
+      await openWs(sockets[0]!)
       const liveTerm = tracker.terminals.at(-1)!
       const initFocus = liveTerm.focusCount
       assert.ok(!fire('split').defaultPrevented && liveTerm.focusCount === initFocus)
@@ -3248,7 +3244,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       assert.ok(!fire('primary').defaultPrevented && liveTerm.focusCount === initFocus + 1)
       await rerender(wrap('primary', { active: false }))
       assert.ok(!fire('primary').defaultPrevented && liveTerm.focusCount === initFocus + 1)
-      await rerender(wrap('split', { compact: true })); await actFlush(10)
+      await rerender(wrap('split', { compact: true }))
       const splitTerm = tracker.terminals.at(-1)!
       const splitBefore = splitTerm.focusCount
       assert.ok(fire('split').defaultPrevented && splitTerm.focusCount === splitBefore + 1)
@@ -3503,7 +3499,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
           'Get-FileHash -Algorithm SHA256', 'informational only', 'verify the download against that published hash',
         ], ['releases/download'])
         assert.equal(/\b[0-9a-f]{64}\b/i.test(expectedPrompt), false)
-        await actClick(copyBtn, 10)
+        await actClick(copyBtn)
         assert.deepEqual(copiedTexts, [expectedPrompt])
         assert.ok((actions.textContent ?? '').includes('已复制安装指引'))
       })
@@ -3584,7 +3580,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
         await actClick(mustQuery<HTMLButtonElement>(container, '[role="combobox"]'))
         const posixOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('posix-switch'))
         assert.ok(posixOpt !== undefined)
-        await actClick(posixOpt, 10); current = 'posix-switch'; await actFlush(10)
+        await actClick(posixOpt); current = 'posix-switch'
         assert.equal(placeholder(), '/path/to/workspace')
         assertTextMatches(container.textContent ?? '', ['Absolute path on the node; the directory must already exist.', 'tmux 3.5a'], ['psmux'])
       },
@@ -3629,7 +3625,6 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
         React.createElement(NodeTerminalsSection, { nodeId: c.nodeId, isLocal: c.isLocal ?? false, isOnline: true, isNew: false }),
         h,
         async ({ container }) => {
-          await actFlush(10)
           const text = container.textContent ?? ''
           assert.equal(EMOJI_RE.test(text), false)
           if (c.present || c.absent) assertTextMatches(text, c.present ?? [], c.absent ?? [])

@@ -9,7 +9,7 @@ import { preloadMarkdownEditorRuntime, type MarkdownEditorActiveState, type Mark
 import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   EMOJI_RE, MODIFIED_IDEA_MS, MODIFIED_OVERVIEW_MS, actClick, actKey, actType, buttonByText,
-  clickAndSettle, clickMenuItemByText, clickTabMenuItem, createDeferred, createDomWysiwygLoader,
+  clickMenuItemByText, clickTabMenuItem, createDeferred, createDomWysiwygLoader,
   createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
   findTabTrigger, flushAct, flushMacrotask, getWysiwygBody, makeNoteFixture, makePngResponse,
   makeRect, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
@@ -26,7 +26,7 @@ const mountNote = <T,>(
   path: string,
   opts: Partial<NotesHarnessOptions & { metaRev?: number }> & { onAction: NotesHarnessOptions['onAction'] },
   fn: (ctx: NotesMounted & { harness: NotesHarness }) => T | Promise<T>,
-) => withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, ...opts }, { path }, fn)
+) => withNotesMounted({ locale: 'en', autoSaveDelayMs: 60_000, metaRev: 1, ...opts }, { path }, fn)
 
 describe('notes-client-editor', () => {
   setupNotesTestSuite()
@@ -81,7 +81,7 @@ describe('notes-client-editor', () => {
 
     await mountNote('topics/plain.md', { onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
       await enterEdit(stageHost); assert.equal(queryTitleInput(stageHost).value, 'plain')
-      await toggleBoldViaSelectionBar(stageHost); await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await toggleBoldViaSelectionBar(stageHost); await actClick(buttonByText(stageHost, 'Done'))
       assert.equal(String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '').startsWith('---'), false)
 
       await act(async () => stageHost.querySelector('h1.notes-doc-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await flushAct(2)
@@ -89,7 +89,7 @@ describe('notes-client-editor', () => {
 
       await enterEdit(stageHost)
       const editable = queryTitleInput(stageHost); assert.equal(editable.value, 'plain')
-      await actType(editable, 'Renamed Plain Note'); await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await actType(editable, 'Renamed Plain Note'); await actClick(buttonByText(stageHost, 'Done'))
       assert.deepEqual(harness.logs.actions.filter((a) => a.actionId === 'rename').map((a) => a.input), [{ path: 'topics/plain.md', title: 'Renamed Plain Note' }])
       assert.ok(getParams()['path'] === 'topics/Renamed Plain Note.md' && !mem.noteStore['topics/Renamed Plain Note.md']!.content.startsWith('---'))
     })
@@ -116,7 +116,7 @@ describe('notes-client-editor', () => {
     const failingLoader: MarkdownEditorLoader = { load: async () => { throw new Error('Milkdown chunk load failed') }, reset: () => {} }
     const mem = createNotesMemoryActions({ shaPrefix: 'sha-fallback' })
     await mountNote('topics/overview.md', { editorLoader: failingLoader, onAction: mem.onAction }, async ({ stageHost, harness }) => {
-      await clickAndSettle(buttonByText(stageHost, 'Edit'))
+      await actClick(buttonByText(stageHost, 'Edit'))
       assert.ok((stageHost.textContent ?? '').includes('Switched to Source mode') && (stageHost.textContent ?? '').includes('Milkdown chunk load failed'))
       const ta = stageHost.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
       assert.ok(ta.value.includes('Vault Overview'))
@@ -252,7 +252,7 @@ describe('notes-client-editor', () => {
       })
       assert.ok(createSeq === 0 && harness.logs.standbyCalls.length === 2 && document.querySelector('.notes-history-window, [data-notes-history-drawer="true"]') === null)
 
-      await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await actClick(buttonByText(stageHost, 'Done'))
       await act(async () => dispatchNotesCommand('note-history'))
       await waitForCondition(() => document.querySelector('[role="complementary"], [role="dialog"]') !== null)
       await actKey(document.activeElement ?? document.body, 'Escape'); await settle()
@@ -268,7 +268,7 @@ describe('notes-client-editor', () => {
   test('Shortcut guardrails: ignores editable targets, modifier chords (Ctrl+A/E/N), overlays, and unfocused split panes', async () => {
     const mem = createNotesMemoryActions()
     try {
-      await mountNote('topics/overview.md', { onAction: mem.onAction }, async ({ host, stageHost, sidebarSlot, harness }) => {
+      await mountNote('topics/overview.md', { hostedSidebar: true, onAction: mem.onAction }, async ({ host, stageHost, sidebarSlot, harness }) => {
         for (const init of [{ key: 'a', ctrlKey: true }, { key: 'e', ctrlKey: true }, { key: 'n', ctrlKey: true }, { key: 'a', metaKey: true }, { key: 'e', altKey: true }, { key: 'N', shiftKey: true }]) await actKey(window, init.key, init)
         assert.ok(harness.logs.standbyCalls.length === 0 && harness.logs.actions.filter((a) => a.actionId === 'create').length === 0 && stageHost.querySelector('h1.notes-doc-title') !== null)
 
@@ -343,7 +343,7 @@ describe('notes-client-editor', () => {
       await actClick(buttonByText(stageHost, 'Discard changes')); await flushAct(1); assert.equal(getParams()['path'], undefined)
 
       fail409 = false
-      await clickAndSettle(findCardMain(pane(), 'Vault Overview')); await enterEdit(pane())
+      await actClick(findCardMain(pane(), 'Vault Overview')); await enterEdit(pane())
       await setWysiwygBody(pane(), 'Auto flush before close!')
       await actClick(findTabItem(host, 'Vault Overview').querySelector('.helmx-tab-strip-close'))
       await waitForCondition(() => getParams()['path'] === undefined)
@@ -464,7 +464,7 @@ describe('notes-client-editor', () => {
       await act(async () => { pm.dispatchEvent(pasteEv); await Promise.resolve() })
       assert.ok(pm.querySelector('h2')?.textContent?.includes('Pasted Section') && pm.querySelector('strong')?.textContent === 'Direct')
 
-      await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await actClick(buttonByText(stageHost, 'Done'))
       const saved = String(harness.logs.actions.find((a) => a.actionId === 'save')?.input['content'] ?? '')
       assert.ok(!saved.startsWith('---') && saved.includes('## Pasted Section') && saved.includes('**Direct**'))
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename')?.input, { path: 'topics/plain-ux.md', title: 'Structured Notes UX' })
@@ -631,7 +631,7 @@ describe('notes-client-editor', () => {
     })
     mem.noteStore[sourcePath] = makeNoteFixture(sourcePath, 'empty', '', { sha256: 'sha-empty-1' })
     await mountNote(sourcePath, { locale: 'zh-CN', onAction: mem.onAction }, async ({ stageHost }) => {
-      await clickAndSettle(buttonByText(stageHost, '编辑')); const pm = await waitForProseMirror(stageHost)
+      await actClick(buttonByText(stageHost, '编辑')); const pm = await waitForProseMirror(stageHost)
       const ph = pm.getAttribute('data-placeholder') ?? ''
       assert.ok(pm.getAttribute('data-empty') === 'true' && ph.includes('/') && !EMOJI_RE.test(ph))
       const slashMenu = '[data-md-slash-menu="true"]'
@@ -775,7 +775,7 @@ describe('notes-client-editor', () => {
       assert.equal(harness.logs.standbyCalls.length, 0)
 
       // Clicking Ask AI saves latest body + renames title, exits edit preserving scrollTop, and opens @notes split standby referencing final path#L5
-      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
       assert.equal(readerBody.scrollTop, 640)
@@ -788,7 +788,7 @@ describe('notes-client-editor', () => {
       await setWysiwygBody(stageHost, 'Repeated sentence here.\n\nRepeated sentence here.')
       await selectInProseMirror(pm2, 'Repeated sentence here.')
       await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
-      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
       assert.deepEqual(harness.logs.standbyCalls[1], {
         profileId: 'notes',
@@ -830,7 +830,7 @@ describe('notes-client-editor', () => {
       // 1. Save error -> stays in edit, keeps draft, no standby
       await setWysiwygBody(stageHost, 'Draft preserved on save error.')
       await selectAllP()
-      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved on save error.' && (stageHost.textContent ?? '').includes('disk full'))
       assert.equal(harness.logs.standbyCalls.length, 0)
 
@@ -838,7 +838,7 @@ describe('notes-client-editor', () => {
       mode = 'conflict-409'
       await setWysiwygBody(stageHost, 'Draft preserved on 409 conflict.')
       await selectAllP()
-      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && getWysiwygBody(stageHost) === 'Draft preserved on 409 conflict.' && (stageHost.textContent ?? '').includes('Modified on disk'))
       assert.equal(harness.logs.standbyCalls.length, 0)
 
@@ -847,7 +847,7 @@ describe('notes-client-editor', () => {
       await setWysiwygBody(stageHost, 'Saved body before rename failure.')
       await actType(queryTitleInput(stageHost), 'linked')
       await selectAllP()
-      await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+      await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null && queryTitleInput(stageHost).value === 'linked' && (stageHost.querySelector('.notes-wysiwyg-title-error')?.textContent ?? '').includes('already exists'))
       assert.equal(harness.logs.standbyCalls.length, 0)
     })
@@ -997,7 +997,7 @@ describe('notes-client-editor', () => {
           document.dispatchEvent(new Event('selectionchange'))
         })
         await waitForCondition(() => stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
-        await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
+        await actClick(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
         await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
         assert.deepEqual(harness.logs.standbyCalls, [
           makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5'),

@@ -156,7 +156,7 @@ describe('plugins-view-state-persistence', () => {
     ): Promise<T> => {
       const store = new UiStateStore({ localStorage, sessionStorage: opts.session ?? sessionStorage, autoBindUnload: false })
       const harness = createHarness({
-        isSplit: opts.isSplit, editorLoader: sourceFallbackLoader, autoSaveDelayMs: 60_000,
+        isSplit: opts.isSplit, hostedSidebar: true, editorLoader: sourceFallbackLoader, autoSaveDelayMs: 60_000,
         onAction: (actionId, input) => {
           if (actionId === 'vaults') return { vaults: [makeVault('default', 'Default', '/vault'), makeVault('work', 'Work', '/work')] }
           if (actionId === 'index') {
