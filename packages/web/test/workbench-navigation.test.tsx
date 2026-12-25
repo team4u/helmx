@@ -186,3 +186,39 @@ test('面板缺失或可见范围变化时不消耗首入机会', t => {
   store.updateLive(prev => ({ ...prev, pluginDocs: { [`${pluginId}/members`]: { byId: { 1: 'team' } } } }))
   assert.ok(openIfEmpty())
 })
+
+
+test('重复打开对照会话时复用有草稿的右栏，原文定位仍生效', t => {
+  t.onTestFinished(mockMatchMedia(q => q.includes('min-width: 1024px')).restore)
+  const store = makeTestStore(fixture)
+  const ctx = createPluginClientContext(createPluginClientHostPort(store), pluginId, 1)
+  store.actions.openTarget('conversation:2')
+  store.actions.openTarget('conversation:1')
+  ctx.openSplitScreen('conversation:2')
+  setConversationFormDirty('right-draft', true, 2)
+  try {
+    assert.ok(!bind(store)().canCompare)
+    ctx.openScreen('conversation:2?entry=32')
+    assert.deepEqual(store.getPrimaryTarget(), primaryTarget)
+    assert.deepEqual(store.getLocationState().rightFrame, { kind: 'conversation', conversationId: 2, entryId: 32 })
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 2, entryId: 32 })
+    assert.equal(store.getFocusedPanel(), 'split')
+  } finally { setConversationFormDirty('right-draft', false, 2) }
+})
+
+test('锁定的覆盖层和最大化右栏无损收起，主区的原文能立即看到', t => {
+  let wide = false
+  t.onTestFinished(mockMatchMedia(q => wide && q.includes('min-width: 1024px')).restore)
+  for (wide of [false, true]) {
+    const store = makeTestStore(fixture)
+    store.actions.openRightWorkbench({ conversationId: 1, tab })
+    store.actions.setRightLocked(true)
+    if (wide) store.actions.setRightMaximized(true)
+    const ctx = createPluginClientContext(createPluginClientHostPort(store), pluginId, 1)
+    assert.ok(!bind(store, 1, true)().canCompare)
+    ctx.openScreen('conversation:2?entry=32')
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2, entryId: 32 })
+    assert.ok(store.getNavSlice().rightLocked && !store.getNavSlice().rightOpen)
+    assert.deepEqual(store.getRightStage().tabs, [panel])
+  }
+})

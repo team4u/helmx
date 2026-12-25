@@ -407,6 +407,11 @@ export function createStoreNavActions(
           ...(resolvedReplace ? { replaceTarget: resolvedReplace } : {}),
           ...(opts?.focus === false ? { focus: false } : {}),
         })
+        // A locked overlay should survive navigation without obscuring the requested primary target.
+        if (nav.rightLocked && nav.rightOpen && opts?.focus !== false && (!isInlineRightStageViewport() || nav.rightMaximized)) {
+          const current = store.getNavSlice()
+          if (isSameResolvedTarget(current.primaryTarget, anchored)) revealPrimaryTargetFromSplit(current, true)
+        }
         return
       }
 

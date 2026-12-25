@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { assertValidPluginRoutePath, type PluginClientHostPort, type PluginSlotPortItem } from '@helmx/plugin-client'
-import { createLocaleTranslator, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
+import { createLocaleTranslator, parseNavigationTarget, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
 import { GroupComposerHost } from '../conversation/GroupComposerHost.js'
 import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { mergeContextReferences } from '../conversation/context-references.js'
@@ -8,7 +8,7 @@ import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
-  canRestoreStandbyDraft, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
+  canRestoreStandbyDraft, getComposerDirtySummary, getStandbyDraft, mergeStandbyDraftAppendText, readSavedComposerDraft, standbyDraftKey, standbyDraftScopeKey,
   updateStandbyDraft, type StandbyDraftState,
 } from '../conversation/conversation-stores.js'
 import { defaultTopicProfile } from '../shell/contextual-new-topic.js'
@@ -121,7 +121,12 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       await pluginsApi.invokeAction('core:conversations', 'send', { conversationId, ...input }, conversationId)
     },
     openTarget: (target, options) => {
-      const split = resolveSplit(options?.split === true)
+      const link = parseNavigationTarget(target)
+      // A link may be clicked again after typing in the comparison pane has disabled new comparisons.
+      const draftId = link?.kind === 'conversation' && getComposerDirtySummary().conversationIds.includes(link.conversationId)
+        ? link.conversationId : undefined
+      const split = resolveSplit(draftId === undefined ? options?.split === true
+        : store.getRightStage().tabs.some(frame => frame.kind === 'conversation' && frame.conversationId === draftId))
       const openOpts = {
         ...(split ? { split: true } : {}),
         ...(options?.tabMode !== undefined ? { tabMode: options.tabMode } : {}),
