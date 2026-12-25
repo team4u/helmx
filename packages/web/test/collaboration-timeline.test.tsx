@@ -307,11 +307,13 @@ test('only the verified latest independent request gets progress and its current
     assert.match(current!.textContent!, /Checking invoices.*Verify billing.*进行中/)
     assert.match(old!.textContent!, /Check release.*等待回报/)
     await h.updateConversation(blocked)
-    assert.match(current!.textContent!, /Approve the plan\?.*等待答复/)
+    assert.match(current!.textContent!, /Approve the plan\?.*前往审批/)
+    await actClick(buttonByText(current!, /前往审批/))
+    assert.deepEqual(h.logs.screens, ['conversation:2'])
     assert.doesNotMatch(old!.textContent!, /Checking invoices|Approve|等待答复|进行中/)
     assert.ok(!old!.querySelector('[data-tone]'))
     await h.updateConversation({ ...blocked, pendingAskSince: 11 })
-    assert.doesNotMatch(current!.textContent!, /Approve/)
+    assert.doesNotMatch(current!.textContent!, /Approve|前往审批/)
     for (const stale of [
       { newerCursor: 'later' }, { entries: [input(meta, 1)] }, { entries: [input(request, 2), input(meta, 3)] },
       { entries: [input(meta, 2), { kind: 'pi.reset', id: 3 }] }, { entries: [input(meta, 2), { kind: 'pi.user', id: 3 }] },
@@ -349,7 +351,7 @@ test('an answered automatic blocker remains a historical report and closing the 
     await h.revise()
     assert.match(row.textContent!, /Check release.*已结束/)
     assert.doesNotMatch(row.textContent!, /Testing again|查看原文|收到回报/)
-    assert.match(container.textContent!, /Missing test device.*阻塞回报.*查看原文/)
+    assert.match(container.textContent!, /会话 #2 发起了答复请求。.*阻塞回报.*查看原文/)
     assert.ok(!container.querySelector('[data-tone]'))
   })
 })

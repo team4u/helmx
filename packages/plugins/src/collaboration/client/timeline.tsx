@@ -6,7 +6,7 @@ import type { CollaborationRevision } from '../../collaboration.ts'
 import type { ScopeDirectory } from '../discussion.ts'
 import type { DispatchList } from '../dispatch-actions.ts'
 import { useDispatchQuery } from './dispatch-query.ts'
-import { questionLabel, useConversationLink, useText } from './model.ts'
+import { questionLabel, reportSummary, useConversationLink, useText } from './model.ts'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -164,7 +164,9 @@ function useProgress(task: Task, enabled: boolean) {
     if (!worker.runStartedAt || !worker.pendingAskSince || worker.pendingAskSince < worker.runStartedAt) return
     const ask = pendingAsks.find(a => a.conversationId === worker.id && a.status === 'pending' && a.createdAt === worker.pendingAskSince)
     const text = ask && truncateText(questionLabel(ask, locale) ?? resolveLocalizedText(ask.title, locale), 100)
-    return { label: t('Waiting for input', '等待答复'), text, light: 'blocked' }
+    const label = !ask ? t('Waiting for input', '等待答复')
+      : ask.kind === 'approval' ? t('Review approval', '前往审批') : t('Answer', '前往回答')
+    return { label, text, light: 'blocked' }
   }
   if (worker.status === 'working') {
     const doing = worker.doing?.trim()
@@ -222,7 +224,7 @@ function VerifiedCard(row: VerifiedProps & { members?: Record<string, string> })
   // Delivered results have their own message and source action in this conversation.
   const separate = !report && receipt?.kind === 'result' && recipient === source
   const update = progress?.text || (!separate && !receipt?.automaticAsk && receipt?.summary)
-  const text = report && receipt ? receipt.summary : [update && truncateText(update, 120), task.text].filter(Boolean).join(' · ')
+  const text = report && receipt ? reportSummary(receipt, t) : [update && truncateText(update, 120), task.text].filter(Boolean).join(' · ')
   const entry = separate ? undefined : receipt?.entryId
   const route = report ? `#${target}${recipient ? ` → #${recipient}` : ''}` : `#${source} → #${target}`
   const navigation = destination !== undefined && peer ? {

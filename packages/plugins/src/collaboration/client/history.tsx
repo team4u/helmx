@@ -3,7 +3,7 @@ import type { DraftScope } from '@helmx/protocol/browser'
 import { PluginQueryState, useConversation, usePluginAction, usePluginDocState, usePluginQuery } from '@helmx/plugin-client'
 import { Button, Callout, ConfirmDialog, EmptyState, IconButton, List, ListRow, ModalDialog, MonoId, ScreenSection, Stack } from '@helmx/ui'
 import type { DispatchList } from '../dispatch-actions.ts'
-import { deliveryLabel, useConversationLink, useText } from './model.ts'
+import { deliveryLabel, reportSummary, useConversationLink, useText } from './model.ts'
 
 type HistoryProps = {
   targetConversationId: number; scope: DraftScope; directoryDoc: string; revision: string; jump: (target: string) => void; saved: () => void
@@ -46,7 +46,7 @@ function RequestRow({ task, outgoing, jump, close, pending, inScope }: {
   const report = task.status === 'pending' ? undefined : task.reports.at(-1)
   const delivery = report && deliveryLabel(report, t)
   const meta = [labels[task.status], delivery, !available && t('Conversation unavailable', '会话不可用')].filter(Boolean).join(' · ')
-  return <ListRow title={task.text} meta={meta} description={task.error ?? report?.error ?? report?.summary}
+  return <ListRow title={task.text} meta={meta} description={task.error ?? report?.error ?? (report && reportSummary(report, t))}
     leading={<span className="mono">#{peer}</span>} onSelect={available ? () => jump(`conversation:${peer}`) : undefined}
     trailing={canClose(task) && <Button size="xs" disabled={pending} onClick={close}>{t('Close request', '结束委托')}</Button>} />
 }
