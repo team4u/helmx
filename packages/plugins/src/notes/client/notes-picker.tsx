@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import { PluginQueryState, useHostNodes, usePluginLocale, usePluginQuery } from '@helmx/plugin-client'
-import { Button, Checkbox, EmptyState, HelmxIcon, SearchBox, Stack, useArrowItemNavigation } from '@helmx/ui'
+import { Button, EmptyState, HelmxIcon, SearchBox, Stack, TreeSelect } from '@helmx/ui'
 import type { NoteChoice, NotesPickerProps, NotesIndexResult, NotesVaultInfo, NotesVaultsResult, SearchNotesResult } from '../contracts.js'
-import { noteBranches, type NoteBranch } from './note-selection.ts'
+import { noteBranches } from './note-selection.ts'
 import './notes-picker.css'
 
 function useText() {
@@ -12,91 +12,49 @@ function useText() {
 
 const noMatches = new Set<string>()
 
-interface Selection {
-  multiple: boolean
-  initial?: string
-  disabledReason?: string
-  selected: ReadonlyMap<string, NoteChoice>
-  disabled: ReadonlySet<string>
-  toggle: (choices: NoteChoice[], checked: boolean) => void
-}
+const choiceId = (choice: NoteChoice) => choice.reference.id
 
-function Vault({ vault, selection, matches, offline }: {
-  vault: NotesVaultInfo; selection: Selection; matches?: ReadonlySet<string>; offline: boolean
+function Vault({ vault, matches, offline, filterKey, value, onChange, multiple, disabledReason, disabled }: NotesPickerProps & {
+  vault: NotesVaultInfo; matches?: ReadonlySet<string>; offline: boolean; filterKey: string; disabled: ReadonlySet<string>
 }) {
   const t = useText()
-  const { multiple, initial, disabledReason, selected, disabled, toggle } = selection
+  const [initial] = useState(value[0]?.reference.id)
   const vaultLabel = vault.isDefault ? t(vault.label, '默认笔记库') : vault.label
   const belongs = (id: string) => vault.isDefault ? !id.includes(':') : id.startsWith(`${vault.id}:`)
   const initialPath = initial && belongs(initial) ? initial.slice(initial.indexOf(':') + 1) : undefined
-  const [folders, setFolders] = useState(() => new Map<string, boolean>())
-  const [search, setSearch] = useState<{ matches: ReadonlySet<string>; folders: Map<string, boolean> }>()
-  const browseOpen = folders.get('') ?? (vault.isDefault || !!initialPath)
-  const overrides = matches ? (search?.matches === matches ? search.folders : undefined) : folders
-  const isOpen = (path: string) => overrides?.get(path) ?? (!!matches || (path ? !!initialPath?.startsWith(`${path}/`) : browseOpen))
-  const expand = (path: string) => {
-    const next = new Map(overrides).set(path, !isOpen(path))
-    if (matches) setSearch({ matches, folders: next })
-    else setFolders(next)
-  }
+  const [browseOpen, setBrowseOpen] = useState(vault.isDefault || !!initialPath)
+  const [collapsedSearch, setCollapsedSearch] = useState<ReadonlySet<string>>()
+  const open = matches ? collapsedSearch !== matches : browseOpen
+  const expand = () => matches ? setCollapsedSearch(open ? matches : undefined) : setBrowseOpen(!open)
   const issue = offline ? t('Offline', '离线') : !vault.exists ? t('Folder unavailable', '目录不可用') : undefined
-  const expanded = !issue && isOpen('')
+  const expanded = !issue && open
   const index = usePluginQuery<NotesIndexResult>('index', { vault: vault.id, live: true }, {
     enabled: !issue && (browseOpen || !!matches?.size),
   })
-  const branches = useMemo(() => index.data && matches?.size !== 0 ? noteBranches(vault, index.data.tree, disabled, matches) : [],
-    [vault, index.data, disabled, matches])
-  const render = ({ path, label, choices, children, unavailable }: NoteBranch, depth: number): React.ReactNode => {
-    const count = choices.filter(c => selected.has(c.reference.id)).length
-    const checked = count > 0 && count === choices.length
-    const title = `${vaultLabel} · ${path}`
-    const reason = unavailable === 'disabled' ? disabledReason || t('Unavailable', '不可选') : unavailable ? t('Invalid reference path', '路径无法引用') : undefined
-    const visible = isOpen(path)
-    const file = path.split('/').at(-1)!
-    return <div key={path} role={children ? 'group' : undefined} aria-label={children ? label : undefined}>
-      <div className="notes-picker-row" style={{ paddingInlineStart: Math.min(depth * 16, 112) }}>
-        {children ? <>
-          <Button variant="ghost" size="sm" className="notes-picker-folder" title={title} aria-expanded={visible}
-            aria-label={label} onClick={() => expand(path)} icon={visible ? 'chevron-down' : 'chevron-right'}>
-            <HelmxIcon name="folder" size={13} /><span className="truncate">{label}</span>
-          </Button>
-          <span className="tabular-nums text-muted">{count ? `${count}/` : ''}{choices.length}</span>
-          {multiple && <Checkbox aria-label={t(`Select ${title}`, `选择「${title}」`)} checked={checked} indeterminate={count > 0 && !checked}
-            title={matches ? t('Select matching notes in this folder', '仅选择此目录下的匹配笔记') : title}
-            disabled={!choices.length} onChange={value => toggle(choices, value)} />}
-        </> : <>
-          <Checkbox checked={checked} disabled={!!reason} aria-label={`${label} · ${title}`} title={title} onChange={value => toggle(choices, value)}
-            label={<>
-              <HelmxIcon name="file-text" size={13} className="shrink-0 text-muted" />
-              <span className="truncate">{label}</span>
-              {label !== file && label !== file.replace(/\.md$/i, '') && <span className="truncate text-muted mono">{file}</span>}
-              {reason && <span className="text-muted">{reason}</span>}
-            </>} />
-        </>}
-      </div>
-      {visible && children?.map(child => render(child, depth + 1))}
-    </div>
-  }
-  if (matches && !matches.size) return null
-  const count = [...selected.keys()].filter(belongs).length
-  return <div role="group" aria-label={vaultLabel}>
-    <div className="notes-picker-row">
+  const invalid = t('Invalid reference path', '路径无法引用')
+  const reason = disabledReason || t('Unavailable', '不可选')
+  const branches = useMemo(() => index.data && matches?.size !== 0 ? noteBranches(vault, index.data.tree, {
+    disabled, disabledReason: reason, invalid, vaultLabel, initialPath, matches,
+  }) : [], [vault, index.data, disabled, reason, invalid, vaultLabel, initialPath, matches])
+  const count = value.filter(c => belongs(choiceId(c))).length
+  return <div hidden={matches?.size === 0} role="group" aria-label={vaultLabel}>
+    <div className="notes-picker-vault">
       <Button variant="ghost" size="sm" className="notes-picker-folder" icon={expanded ? 'chevron-down' : 'chevron-right'}
-        disabled={!!issue} aria-expanded={expanded} aria-label={vaultLabel} title={`${vault.nodeId} · ${vault.path}`} onClick={() => expand('')}>
+        disabled={!!issue} aria-expanded={expanded} aria-label={vaultLabel} title={`${vault.nodeId} · ${vault.path}`} onClick={expand}>
         <HelmxIcon name="book-open" size={14} /><strong className="truncate">{vaultLabel}</strong>
       </Button>
       {issue ? <span className="text-muted">{issue}</span> : !expanded && count > 0 &&
         <span className="text-muted tabular-nums">{t(`${count} selected`, `已选 ${count} 篇`)}</span>}
     </div>
-    {expanded && <>
-      <PluginQueryState query={index} />
-      {index.data && (!branches.length ? <EmptyState compact title={t('No notes', '没有笔记')} /> : branches.map(branch => render(branch, 1)))}
-    </>}
+    <div hidden={!expanded} className="notes-picker-contents">
+      {expanded && <PluginQueryState query={index} />}
+      {index.data && !branches.length && <EmptyState compact title={t('No notes', '没有笔记')} />}
+      <TreeSelect aria-label={vaultLabel} nodes={branches} value={value} getId={choiceId} multiple={multiple} onChange={onChange} filterKey={filterKey} />
+    </div>
   </div>
 }
 
 export function NotesPicker({ value, onChange, multiple = false, disabledIds, disabledReason }: NotesPickerProps) {
-  const [initial] = useState(value[0]?.reference.id)
   const t = useText()
   const nodes = useHostNodes()
   const [query, setQuery] = useState('')
@@ -113,24 +71,14 @@ export function NotesPicker({ value, onChange, multiple = false, disabledIds, di
     return paths
   }, [search.data, vaults.data])
   const disabled = useMemo(() => new Set(disabledIds), [disabledIds])
-  const selected = new Map(value.map(choice => [choice.reference.id, choice]))
-  const toggle = (items: NoteChoice[], checked: boolean) => {
-    if (!multiple) { onChange(checked ? items : []); return }
-    const next = new Map(selected)
-    for (const item of items) {
-      if (checked) next.set(item.reference.id, item)
-      else next.delete(item.reference.id)
-    }
-    onChange([...next.values()])
-  }
-  const nav = useArrowItemNavigation({ orientation: 'vertical', itemSelector: 'button', roving: true })
   const label = t('Search existing notes', '搜索已有笔记')
   return <Stack gap="sm">
     <SearchBox value={query} onChange={setQuery} placeholder={t('Search titles, paths and contents', '搜索标题、路径和正文')} ariaLabel={label} clearOnEscape />
-    <div className="notes-picker-tree" role="group" aria-label={t('Notes', '笔记')} ref={nav.containerRef} onKeyDown={nav.onKeyDown} onFocusCapture={nav.onFocusCapture}>
+    <div className="notes-picker-tree" role="group" aria-label={t('Notes', '笔记')}>
       <PluginQueryState query={vaults} />
       {!!text && <PluginQueryState query={search} />}
-      {vaults.data?.vaults.map(vault => <Vault key={vault.id} vault={vault} selection={{ selected, disabled, disabledReason, multiple, initial, toggle }}
+      {vaults.data?.vaults.map(vault => <Vault key={vault.id} vault={vault} filterKey={text} value={value} onChange={onChange}
+        disabled={disabled} disabledReason={disabledReason} multiple={multiple}
         offline={!vault.online || !!nodes?.some(n => n.id === vault.nodeId && !n.online)} matches={text ? matches.get(vault.id) ?? noMatches : undefined} />)}
       {vaults.data && (!vaults.data.vaults.length || (text && search.data && !matches.size)) && <EmptyState compact title={t('No notes found in online vaults', '没有在在线笔记库中找到笔记')} />}
     </div>

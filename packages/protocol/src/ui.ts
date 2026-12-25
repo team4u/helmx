@@ -755,7 +755,7 @@ export const UI_SHARED_EXPORTS = [
   'UiLocaleProvider', 'useUiLocale', 'useUiTranslator',
   'HELMX_LOCALES', 'DEFAULT_HELMX_LOCALE', 'isHelmxLocale', 'normalizeLocaleTag',
   'parseLocalizedText', 'resolveLocalizedText', 'createLocaleTranslator',
-  'Switch', 'Checkbox', 'Select', 'MultiSelect',
+  'Switch', 'Checkbox', 'Select', 'MultiSelect', 'TreeSelect',
   'Tabs', 'TabsList', 'TabsTrigger', 'TabsContent', 'TabCount', 'SegmentedControl', 'TabStrip',
   'openTab', 'pinTab', 'activateTab', 'reorderTab', 'closeTab', 'closeOtherTabs',
   'closeTabsToRight', 'closeAllClosableTabs', 'pruneTabs', 'updateTabMeta', 'computeKeptAliveKeys',
