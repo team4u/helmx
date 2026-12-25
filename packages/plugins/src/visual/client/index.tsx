@@ -9,8 +9,8 @@ import { copy as C } from './copy.ts'
 import { downloadCard } from './document.ts'
 import { Frame } from './Frame.tsx'
 import { newPin, parsePins, usePins } from './pins.ts'
-import { VisualError } from './policy.ts'
-import { validateCard, type CardSource } from './sanitize.ts'
+import { VisualError } from '../policy.js'
+import { validateCard, type CardSource } from '../sanitize.js'
 import './styles.css'
 
 function Source({ code, issue }: { code: string; issue?: string }) {

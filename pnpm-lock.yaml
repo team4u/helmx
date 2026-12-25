@@ -588,9 +588,15 @@ importers:
       cron-parser:
         specifier: ^5.10.4
         version: 5.10.4
+      css-tree:
+        specifier: ^3.2.1
+        version: 3.2.1
       diff:
         specifier: 8.0.4
         version: 8.0.4
+      parse5:
+        specifier: ^8.1.1
+        version: 8.1.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -646,18 +652,12 @@ importers:
       '@xterm/xterm':
         specifier: 6.1.0-beta.340
         version: 6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)
-      css-tree:
-        specifier: ^3.2.1
-        version: 3.2.1
       lucide-react:
         specifier: ^1.66.0
         version: 1.70.0(@types/react@19.3.0)(react@19.3.1)
       mermaid:
         specifier: ^12.2.0
         version: 12.3.0
-      parse5:
-        specifier: ^8.1.1
-        version: 8.1.1
       react:
         specifier: ^19.0.0
         version: 19.3.1

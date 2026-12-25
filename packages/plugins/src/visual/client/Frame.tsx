@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePluginContext, usePluginTranslator, type CardMeasurement } from '@helmx/plugin-client'
 import { cardDocument, cardHeight, cardMeasurement, themeCss } from './document.ts'
-import type { CleanCard } from './sanitize.ts'
+import type { CleanCard } from '../sanitize.js'
 import { copy } from './copy.ts'
 
 export function Frame({ card, expanded = false, onFailure, onMeasure }: {
