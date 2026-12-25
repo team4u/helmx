@@ -1,73 +1,53 @@
-/**
- * Modal editor for a pinned card's saved `$state` parameters. Edits values of keys already bound by
- * the card's controls (scalars only); secrets are filtered by the pinned model on save.
- */
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Button, Field, Input, ModalDialog, Stack, Switch } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { shellTr } from '../shell-copy.ts'
-import { pickPinnableParams } from './pinned-model.ts'
+import { containsCredential, PINNED_PARAM_VALUE_MAX_CHARS, type CardParams } from './pinned-model.ts'
 
-type ParamValue = string | number | boolean
-
-export function ParamsEditorDialog({ open, onOpenChange, initialParams, onSave }: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  initialParams: Readonly<Record<string, unknown>>
-  onSave: (next: Readonly<Record<string, unknown>>) => void
+export function ParamsEditorDialog({ initialParams, onClose, onSave }: {
+  initialParams: CardParams
+  onClose: () => void
+  onSave: (next: CardParams) => boolean
 }): ReactNode {
   const locale = usePluginLocale()
-  const formId = useId()
-  const [draft, setDraft] = useState<Readonly<Record<string, ParamValue>>>({})
-  const [draftKey, setDraftKey] = useState('')
-  const initialSnapshot = JSON.stringify(pickPinnableParams(initialParams))
-
-  // Reset the draft when the dialog opens for a (possibly different) parameter set.
-  useEffect(() => {
-    if (open && draftKey !== initialSnapshot) {
-      setDraftKey(initialSnapshot)
-      setDraft(pickPinnableParams(initialParams))
+  const [draft, setDraft] = useState(initialParams)
+  const fields = Object.entries(initialParams)
+  const update = (key: string, value: boolean | string): void => setDraft((prev) => ({ ...prev, [key]: value }))
+  const params: Record<string, string | number | boolean> = {}
+  let valid = fields.length > 0
+  for (const [key, initial] of fields) {
+    const value = draft[key]!
+    if (typeof initial === 'number') {
+      if (value === '' || !Number.isFinite(Number(value))) valid = false
+      params[key] = Number(value)
+    } else {
+      if (typeof value === 'string' && containsCredential(value)) valid = false
+      params[key] = value
     }
-  }, [open, initialSnapshot, draftKey])
-
-  if (!open) return null
-  const keys = Object.keys(draft)
-  const close = (): void => onOpenChange(false)
-
+  }
+  const save = (): void => { if (valid && onSave(params)) onClose() }
   return (
-    <ModalDialog
-      open={open} onClose={close} title={shellTr(locale, 'pinnedParamsTitle')} size="sm"
-      description={shellTr(locale, 'pinnedParamsHint')}
-      footer={
-        <>
-          <Button variant="ghost" size="sm" onClick={close}>{shellTr(locale, 'pinnedClose')}</Button>
-          <Button variant="secondary" size="sm" onClick={() => { onSave(draft); close() }}>{shellTr(locale, 'pinnedSaveParams')}</Button>
-        </>
-      }
-    >
+    <ModalDialog open onClose={onClose} title={shellTr(locale, 'pinnedEditParams')} size="sm" initialFocus="first-field"
+      description={shellTr(locale, 'pinnedParamsHint')} onSubmit={save}
+      footer={<>
+        <Button variant="ghost" size="sm" onClick={onClose}>{shellTr(locale, 'cancel')}</Button>
+        <Button variant="primary" size="sm" disabled={!valid} onClick={save}>{shellTr(locale, 'pinnedSaveParams')}</Button>
+      </>}>
       <Stack direction="vertical" gap="md">
-        {keys.length === 0 ? <p className="text-subtle">{shellTr(locale, 'pinnedNoParams')}</p> : null}
-        {keys.map((key) => {
-          const value = draft[key]
-          const id = `${formId}-${key}`
-          if (typeof value === 'boolean') {
-            return (
-              <Field key={key} label={key} htmlFor={false}>
-                <Switch checked={value} onChange={(next) => setDraft((prev) => ({ ...prev, [key]: next }))} />
-              </Field>
-            )
-          }
-          const numeric = typeof value === 'number'
+        {fields.length === 0 && <span className="text-subtle">{shellTr(locale, 'pinnedNoEdits')}</span>}
+        {fields.map(([key, initial]) => {
+          const value = draft[key]!
+          if (typeof initial === 'boolean') return (
+            <Field key={key} label={key} htmlFor={false}>
+              <Switch aria-label={key} checked={value === true} onChange={(next) => update(key, next)} />
+            </Field>
+          )
+          const numeric = typeof initial === 'number'
           return (
-            <Field key={key} label={key} htmlFor={id}>
-              <Input
-                id={id} size="md" mono={numeric}
-                type={numeric ? 'number' : 'text'} value={String(value)}
-                onChange={(e) => {
-                  const raw = e.target.value
-                  setDraft((prev) => ({ ...prev, [key]: numeric ? (raw.trim() === '' ? 0 : Number(raw)) : raw }))
-                }}
-              />
+            <Field key={key} label={key}>
+              <Input type={numeric ? 'number' : 'text'} mono={numeric} aria-label={key} maxLength={PINNED_PARAM_VALUE_MAX_CHARS}
+                value={String(value)} invalid={numeric ? value === '' : containsCredential(String(value))}
+                onChange={(e) => update(key, e.target.value)} />
             </Field>
           )
         })}

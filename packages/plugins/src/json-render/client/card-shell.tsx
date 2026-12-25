@@ -1,144 +1,160 @@
-/**
- * Unified card shell for builtin:json-render: one toolbar for every card (view source, copy data,
- * pin/unpin to the workbench, fullscreen, fold long cards). Wraps the runtime `JsonCardView` without
- * changing its permissions: fullscreen and source dialogs only change layout, never `readOnlyPreview`.
- */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Badge, IconButton, ModalDialog, Tooltip, copyToClipboard } from '@helmx/ui'
-import { usePluginLocale } from '@helmx/plugin-client'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Button, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, HelmxIcon, IconButton,
+  ModalDialog, PaneToolbar, PointDropdownMenu, copyToClipboard, useContextMenuTrigger, useIsomorphicLayoutEffect,
+} from '@helmx/ui'
+import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { OpenUiCardView, type CardRefreshState } from './card-view.tsx'
 import { CardModalFeedbackContext } from './primitive-context.ts'
 import { shellTr } from './shell-copy.ts'
+import { pickPinnableParams, type CardParams } from './workspace/pinned-model.ts'
 import './shell.css'
 
-export const JR_CARD_FOLD_THRESHOLD_PX = 560
-const COPY_STATUS_RESET_MS = 1_500
-
-export interface CardShellProps {
-  /** Stable identity of this card within the conversation (pin/unpin key). */
+interface CardShellProps {
   cardId: string
   code: string
-  /** Parsed JSON to copy as data (falls back to `code` when unparsable). */
-  data: unknown
   title: string
-  readOnlyPreview: boolean
-  embedded: boolean
-  pinned: boolean
-  /** False on surfaces without a conversation scope (pinning could not persist; the button is hidden, not silently no-op). */
-  canPin?: boolean
-  onTogglePin: () => void
-  /** Slot for runtime-provided controls (refresh) placed left of the shell's own buttons. */
-  extraToolbar?: ReactNode
-  children: ReactNode
+  conversationId?: number
+  embedded?: boolean
+  valid: boolean
+  bindKeys: ReadonlySet<string>
+  pinned?: boolean
+  onTogglePin?: (params: CardParams) => void
+  workbench?: {
+    revision: number
+    initialState: CardParams
+    onBack: () => void
+    onEditParams: (params: CardParams) => void
+  }
 }
 
-type FoldState = 'auto' | 'expanded' | 'collapsed'
+const FOLD_HEIGHT = 560
+const subscribe = () => () => {}
+const clientSnapshot = () => true
+const serverSnapshot = () => false
 
-export function CardShell({ cardId, code, data, title, readOnlyPreview, embedded, pinned, canPin = true, onTogglePin, extraToolbar, children }: CardShellProps): ReactNode {
+export function CardShell({ cardId, code, title, conversationId, embedded, valid, bindKeys, pinned, onTogglePin, workbench }: CardShellProps): ReactNode {
   const locale = usePluginLocale()
+  const ctx = usePluginContext()
   const bodyId = useId()
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
-  const [foldState, setFoldState] = useState<FoldState>('auto')
   const [sourceOpen, setSourceOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'ok' | 'fail'>('idle')
+  const [refresh, setRefresh] = useState<CardRefreshState>()
+  const refreshHandle = useRef<(() => Promise<boolean>) | null>(null)
+  const params = useRef<CardParams>(workbench?.initialState ?? {})
+  useIsomorphicLayoutEffect(() => {
+    params.current = workbench?.initialState ?? {}
+  }, [workbench?.initialState])
+  const onStateChange = useCallback((state: Readonly<Record<string, unknown>>) => {
+    // The runtime reports deliberate edits only. Preserve untouched bindings from the saved snapshot.
+    params.current = pickPinnableParams({ ...workbench?.initialState, ...state }, bindKeys)
+  }, [bindKeys, workbench?.initialState])
 
-  useEffect(() => () => { if (resetTimerRef.current !== null) clearTimeout(resetTimerRef.current) }, [])
+  // A portal keeps its React identity only while the target stays the same. Move the target itself
+  // so both presentations share pending actions, results, unsaved fields and the refresh handle.
+  const isClient = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot)
+  const [target] = useState(() => typeof document === 'undefined' ? null : document.createElement('div'))
+  const host = isClient ? target : null
+  const inline = useRef<HTMLDivElement | null>(null)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  useIsomorphicLayoutEffect(() => {
+    if (!fullscreen && host) inline.current?.appendChild(host)
+  }, [host, fullscreen])
+  const attachDialog = useCallback((slot: HTMLDivElement | null) => {
+    if (slot && host) slot.appendChild(host)
+  }, [host])
 
-  // Measure once per content change so long cards fold without a layout feedback loop.
   useEffect(() => {
-    const el = bodyRef.current
-    if (el === null) return
-    const measure = (): void => { setOverflowing(el.scrollHeight > JR_CARD_FOLD_THRESHOLD_PX + 24) }
+    if (!host || fullscreen || workbench) return
+    // Observe the unconstrained content, not the clipped viewport, so edits can also undo a fold.
+    const measure = (): void => setOverflowing(host.scrollHeight > FOLD_HEIGHT + 24)
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
-    observer.observe(el)
+    observer.observe(host)
     return () => observer.disconnect()
-  }, [children])
-
-  const folded = overflowing && foldState !== 'expanded'
-  const toggleFold = (): void => setFoldState((prev) => (prev === 'expanded' ? 'collapsed' : 'expanded'))
-
-  const copyData = useCallback(() => {
-    let text: string
-    try { text = JSON.stringify(data, null, 2) } catch { text = code }
-    void copyToClipboard(text).then((ok) => {
-      setCopyStatus(ok ? 'ok' : 'fail')
-      if (resetTimerRef.current !== null) clearTimeout(resetTimerRef.current)
-      resetTimerRef.current = setTimeout(() => setCopyStatus('idle'), COPY_STATUS_RESET_MS)
-    })
-  }, [code, data])
-
-  const toolbar = (
-    <div className="jr-shell-toolbar" role="group" aria-label={shellTr(locale, 'cardActions')}>
-      {readOnlyPreview ? <Badge tone="neutral">{shellTr(locale, 'readOnlyBadge')}</Badge> : null}
-      {pinned ? <Badge tone="accent">{shellTr(locale, 'pinnedBadge')}</Badge> : null}
-      {extraToolbar}
-      <Tooltip content={shellTr(locale, 'viewSource')}>
-        <IconButton variant="ghost" size="xs" icon="code" label={shellTr(locale, 'viewSource')} onClick={() => setSourceOpen(true)} />
-      </Tooltip>
-      <Tooltip content={shellTr(locale, copyStatus === 'ok' ? 'jsonCopied' : 'copyData')}>
-        <IconButton variant="ghost" size="xs" icon={copyStatus === 'ok' ? 'check' : 'copy'} label={shellTr(locale, 'copyData')} onClick={copyData} />
-      </Tooltip>
-      {canPin ? (
-        <Tooltip content={shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')}>
-          <IconButton
-            variant="ghost" size="xs" icon="pin" active={pinned}
-            label={shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')} onClick={onTogglePin}
-          />
-        </Tooltip>
-      ) : null}
-      <Tooltip content={shellTr(locale, 'fullscreen')}>
-        <IconButton variant="ghost" size="xs" icon="maximize" label={shellTr(locale, 'fullscreen')} onClick={() => setFullscreen(true)} />
-      </Tooltip>
-      {overflowing ? (
-        <Tooltip content={shellTr(locale, folded ? 'expandCard' : 'collapseCard')}>
-          <IconButton
-            variant="ghost" size="xs" icon={folded ? 'chevron-down' : 'chevron-up'}
-            label={shellTr(locale, folded ? 'expandCard' : 'collapseCard')}
-            aria-expanded={!folded} aria-controls={bodyId} onClick={toggleFold}
-          />
-        </Tooltip>
-      ) : null}
-    </div>
+  }, [host, fullscreen, workbench])
+  const folded = overflowing && !expanded && !fullscreen
+  const toggleFold = (): void => setExpanded(!expanded)
+  const label = shellTr(locale, 'cardActions')
+  const contextMenu = useContextMenuTrigger({ returnFocusSelector: '.openui-more', disabled: fullscreen })
+  const copy = async (): Promise<void> => {
+    const copied = await copyToClipboard(code)
+    ctx.notify(shellTr(locale, copied ? 'copied' : 'copyFailed'), copied ? 'success' : 'error')
+  }
+  const items = (
+    <>
+      {valid && refresh?.available && (
+        <DropdownMenuItem icon="refresh-cw" disabled={refresh.refreshing} description={refresh.error}
+          onSelect={() => { void refreshHandle.current?.() }}>
+          {shellTr(locale, refresh.refreshing ? 'refreshing' : 'refresh')}
+        </DropdownMenuItem>
+      )}
+      {onTogglePin && <DropdownMenuItem icon={pinned ? 'pin-off' : 'pin'} onSelect={() => onTogglePin(params.current)}>
+        {shellTr(locale, pinned ? 'unpinFromWorkbench' : 'pinToWorkbench')}
+      </DropdownMenuItem>}
+      {workbench && valid && <DropdownMenuItem icon="settings" onSelect={() => workbench.onEditParams(params.current)}>
+        {shellTr(locale, 'pinnedEditParams')}
+      </DropdownMenuItem>}
+      {!fullscreen && <DropdownMenuItem icon="maximize" onSelect={() => setFullscreen(true)}>{shellTr(locale, 'fullscreen')}</DropdownMenuItem>}
+      {overflowing && !fullscreen && <DropdownMenuItem icon={folded ? 'chevron-down' : 'chevron-up'} aria-controls={bodyId}
+        aria-expanded={!folded} onSelect={toggleFold}>{shellTr(locale, folded ? 'expandCard' : 'collapseCard')}</DropdownMenuItem>}
+      <DropdownMenuItem icon="code" onSelect={() => setSourceOpen(true)}>{shellTr(locale, 'viewSource')}</DropdownMenuItem>
+      <DropdownMenuItem icon="copy" onSelect={() => { void copy() }}>{shellTr(locale, 'copySource')}</DropdownMenuItem>
+    </>
   )
-
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton ref={fullscreen ? undefined : trigger} className="openui-more" size={workbench || fullscreen ? 'sm' : 'xs'} icon="more" label={label} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent portalled aria-label={label}>{items}</DropdownMenuContent>
+    </DropdownMenu>
+  )
+  const view = (
+    <CardModalFeedbackContext.Provider value={fullscreen}>
+      <OpenUiCardView key={workbench?.revision} code={code} conversationId={conversationId} chrome="embedded" readOnlyPreview={!valid}
+        initialState={workbench?.initialState} onStateChange={onStateChange}
+        onRefreshStateChange={setRefresh} refreshHandleRef={refreshHandle} />
+    </CardModalFeedbackContext.Provider>
+  )
   return (
-    <div className={embedded ? 'jr-shell jr-shell--embedded' : 'jr-shell'} data-card-id={cardId} data-folded={folded ? 'true' : 'false'}>
-      <div className="jr-shell-head">
-        <span className="jr-shell-title truncate">{title}</span>
-        {toolbar}
+    <div className="openui-shell" data-embedded={embedded || undefined} data-card-id={cardId} aria-label={title} role="group" {...contextMenu.triggerProps}>
+      {workbench ? (
+        <PaneToolbar density="compact" surface="transparent" border="bottom"
+          start={<IconButton size="sm" icon="arrow-left" label={shellTr(locale, 'pinnedClose')} onClick={workbench.onBack} />}
+          meta={<span className="helmx-pane-toolbar-title">{title}</span>} actions={!fullscreen && menu} />
+      ) : (
+        <div className="openui-aside">
+          {!fullscreen && menu}
+          {pinned && <span role="img" aria-label={shellTr(locale, 'pinnedBadge')}><HelmxIcon name="pin" size={12} /></span>}
+          {refresh?.refreshing && <span role="status" aria-label={shellTr(locale, 'refreshing')}><HelmxIcon name="loader" size={12} className="spin-slow" /></span>}
+        </div>
+      )}
+      <PointDropdownMenu {...contextMenu.menuProps} aria-label={label}>{items}</PointDropdownMenu>
+      {workbench && <div className="openui-hint">{shellTr(locale, 'pinnedReadOnlyHint')}</div>}
+      <div ref={inline} id={bodyId} className="openui-body" data-folded={folded || undefined}
+        style={folded ? { maxHeight: FOLD_HEIGHT } : undefined} onFocusCapture={folded ? (event) => {
+          if (event.target.getBoundingClientRect().bottom > event.currentTarget.getBoundingClientRect().bottom - 40) setExpanded(true)
+        } : undefined}>
+        {host ? createPortal(view, host) : view}
       </div>
-      <div ref={bodyRef} id={bodyId} className={folded ? 'jr-shell-body jr-shell-body--folded' : 'jr-shell-body'}>{children}</div>
-      {folded ? (
-        <button type="button" className="jr-shell-expand-bar" onClick={() => setFoldState('expanded')}>
-          <span>{shellTr(locale, 'collapsedSummary')}</span>
-        </button>
-      ) : null}
-      <CardSourceDialog open={sourceOpen} onOpenChange={setSourceOpen} code={code} copy={copyData} />
-      <ModalDialog open={fullscreen} onClose={() => setFullscreen(false)} title={title} size="fullscreen" dockable flushBody className="jr-shell-fullscreen-dialog">
-        <div className="jr-shell jr-shell--embedded jr-shell--fullscreen"><CardModalFeedbackContext.Provider value={true}>{children}</CardModalFeedbackContext.Provider></div>
-      </ModalDialog>
+      {folded && <Button size="sm" variant="ghost" icon="chevron-down" aria-controls={bodyId} aria-expanded={false} onClick={toggleFold}>
+        {shellTr(locale, 'expandCard')}
+      </Button>}
+      {fullscreen && <ModalDialog open onClose={() => setFullscreen(false)} title={title} size="fullscreen" dockable
+        defaultWindowMode="fullscreen" headerActions={menu} onCloseAutoFocus={(event) => {
+          if (trigger.current) { event.preventDefault(); trigger.current.focus({ preventScroll: true }) }
+        }}>
+        <div ref={attachDialog} className="openui-body" />
+      </ModalDialog>}
+      {sourceOpen && <ModalDialog open onClose={() => setSourceOpen(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
+        headerActions={<CopyButton text={code} ariaLabel={shellTr(locale, 'copySource')} />}>
+        <pre className="openui-source selectable" tabIndex={0}><code>{code}</code></pre>
+      </ModalDialog>}
     </div>
-  )
-}
-
-/** Unified "View source" dialog (shared by the card shell and the streaming placeholder). */
-export function CardSourceDialog({ open, onOpenChange, code, copy }: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  code: string
-  copy?: () => void
-}): ReactNode {
-  const locale = usePluginLocale()
-  return (
-    <ModalDialog
-      open={open} onClose={() => onOpenChange(false)} title={shellTr(locale, 'sourceDialogTitle')} size="lg" dockable
-      headerActions={copy !== undefined ? <IconButton variant="ghost" size="sm" icon="copy" label={shellTr(locale, 'copyData')} onClick={copy} /> : undefined}
-    >
-      <pre className="jr-shell-pre selectable" tabIndex={0}><code>{code}</code></pre>
-    </ModalDialog>
   )
 }
