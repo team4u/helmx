@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
 import { beforeAll, test } from 'vitest'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import type { ActionManifest } from '@helmx/protocol'
+import { validateOpenUi } from '../src/openui/validate.js'
 import { startHub } from '@helmx/hub-http'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 
-interface ValidateOutput {
-  ok: boolean
-  issues: Array<{ path: string; code: string; message: string; severity: 'error' | 'warning' }>
-  stats: { nodes: number; depth: number; components: string[] }
-  limits: Record<string, number>
-  components: string[]
-  actionTypes: string[]
-}
+type ValidateOutput = ReturnType<typeof validateOpenUi>
 
 // Catalog and validation are read-only. The authenticated HTTP test owns a separate Hub.
 let app: Awaited<ReturnType<typeof openHelmxApp>>
@@ -143,4 +138,105 @@ test('跳过普通动作目录检查也不能将机密传给会话或打开无�
     ])
       assert.ok(!(await invoke(app, { code, checkActions })).ok)
   }
+})
+
+test('validate_spec 与共享入口按真实动作契约定位静态入参', async () => {
+  const actions = app.kernel.plugins.listActions()
+  const code = `root = Card([Text("ready")])
+  unused = @Call("core:conversations:get", {
+    conversationId: "oops"
+  })`
+  const result = await invoke(app, { code })
+  assert.deepEqual(result, validateOpenUi(code, actions))
+  assert.equal(result.ok, false)
+  const issue = result.issues[0]!
+  assert.equal(issue.code, 'invalid_input')
+  assert.equal(issue.path, '/unused/input/conversationId')
+  assert.deepEqual([issue.line, issue.column], [3, 21])
+  assert.match(issue.suggestion, /conversationId/)
+  assert.doesNotMatch(JSON.stringify(result), /oops/)
+  const absent = await invoke(app, { code: 'root = Card([Button("Get", @Call("core:conversations:get"))])' })
+  assert.equal(absent.ok, false)
+  assert.match(absent.issues[0]!.message, /conversationId/)
+})
+
+test('静态输入覆盖不可达分支、别名、数组和混合事件中的必填键与额外键', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'save', description: 'Save', readOnly: true, outputSchema: {},
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['id', 'rows'],
+      properties: {
+        id: { type: 'integer', minimum: 1 },
+        rows: { type: 'array', items: { type: 'object', required: ['n'], properties: { n: { type: 'integer', minimum: 1 } } } },
+      },
+    },
+  }
+  const validate = (input: string) => validateOpenUi(`root = Card([true ? Text("ok") : Button("save", @Call("test:save", alias))])
+$choice = "later"
+alias = payload
+payload = ${input}`, [manifest])
+  for (const valid of ['@Event("form")', '{id:$choice, rows:[{n:@Event("value")}] }', '{id:1, rows:[]}', '{id:@Event("row.id"), rows:$choice}']) {
+    const result = validate(valid)
+    assert.ok(result.ok, JSON.stringify(result.issues))
+  }
+  for (const [input, field] of [
+    ['{id:@Event("value")}', '/rows'],
+    ['{id:1, rows:[], extra:@Event("value")}', '/extra'],
+    ['{id:0, rows:@Event("rows")}', '/id'],
+    ['{id:1 - 1, rows:[]}', '/id'],
+    ['{id:$choice, rows:[{n:@Event("value")},{n:"bad"}]}', '/rows/1/n'],
+    ['{id:@Event("value"), rows:[{}]}', '/rows/0/n'],
+  ] as const) {
+    const result = validate(input)
+    assert.equal(result.ok, false, input)
+    const issue = result.issues[0]!
+    assert.equal(issue.path, `/root/input${field}`)
+    assert.equal(issue.line, 4)
+    if (input.includes('"bad"')) assert.equal(issue.column, `payload = ${input}`.indexOf('"bad"') + 1)
+  }
+  const refresh = validateOpenUi('root = Card([], "refresh", @Refresh("test:save", {id:1}, "result"))\n$result = []', [manifest])
+  assert.equal(refresh.issues[0]!.path, '/root/input/rows')
+})
+
+test('导航、机密与动作错误定位真实源码，忽略注释、转义文本与同名调用', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'write', description: 'Write', outputSchema: {},
+    inputSchema: { type: 'object', properties: { token: { type: 'string', 'x-helmx': { secret: true } } } },
+  }
+  for (const [expr, token, reason] of [
+    ['Button("x", @Call("test:unknown", {}))', '"test:unknown"', 'invalid_action'],
+    ['Button("x", @Open("conversation:invalid"))', '"conversation:invalid"', 'invalid_target'],
+    ['Button("x", @Send("go", 9007199254740992))', '9007199254740992', 'invalid_target'],
+    ['Button("x", @Call("test:write", {token:"do-not-echo"}))', '"do-not-echo"', 'invalid_secret'],
+    ['Unknown("x")', 'Unknown', 'unknown-component'],
+  ] as const) {
+    const line = `  true ? Text("abc\\"${reason}") : ${expr}`
+    const code = [`# ${expr}`, 'root = Card([Button("go", @Call("test:write", {})),', line, '])'].join('\r\n')
+    const result = validateOpenUi(code, [manifest])
+    const issue = result.issues[0]!
+    assert.equal(issue.code, reason)
+    assert.deepEqual([issue.line, issue.column], [3, line.indexOf(token) + 1])
+    assert.ok(issue.suggestion.length)
+    assert.doesNotMatch(JSON.stringify(result), /do-not-echo/)
+  }
+})
+
+test('validate_spec 在动作启停后读取实时目录，校验成功也不调用处理器', async () => {
+  let calls = 0
+  await app.kernel.plugins.register({
+    id: 'test:openui-probe', name: 'OpenUI probe',
+    definePlugin(ctx) {
+      ctx.action({
+        id: 'run', description: 'Probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+        handler() { calls++; return {} },
+      })
+    },
+  })
+  const input = { code: 'root = Card([Button("Run", @Call("test:openui-probe:run", {}))])' }
+  assert.ok((await invoke(app, input)).ok)
+  await app.kernel.plugins.disable('test:openui-probe')
+  assert.equal((await invoke(app, input)).issues[0]?.code, 'invalid_action')
+  await app.kernel.plugins.enable('test:openui-probe')
+  assert.ok((await invoke(app, input)).ok)
+  assert.equal(calls, 0)
 })
