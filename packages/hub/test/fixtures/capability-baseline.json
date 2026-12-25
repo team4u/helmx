@@ -1974,6 +1974,14 @@
       "inputFields": []
     },
     {
+      "qualifiedId": "builtin:openui:present",
+      "visibility": "public",
+      "inputFields": [
+        "code",
+        "language"
+      ]
+    },
+    {
       "qualifiedId": "builtin:openui:validate_spec",
       "visibility": "public",
       "inputFields": [
@@ -2822,6 +2830,22 @@
         "mode",
         "profileId",
         "targetConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:visual:present",
+      "visibility": "public",
+      "inputFields": [
+        "code",
+        "language"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:visual:validate",
+      "visibility": "public",
+      "inputFields": [
+        "code",
+        "language"
       ]
     },
     {
@@ -3769,6 +3793,8 @@
     "collaboration_suggest_discussion",
     "edit",
     "load_skill",
+    "present_ui",
+    "present_visual",
     "read",
     "read_artifact",
     "register_artifact",
@@ -3839,6 +3865,7 @@
     "builtin:notes:sidebar.item:notes-assistant",
     "builtin:notes:sidebar.item:notes-library",
     "builtin:openui:markdown.codeBlock:interactive-cards",
+    "builtin:openui:tool.view:present",
     "builtin:openui:workbench.panel:pinned-cards",
     "builtin:plan:commandPalette:handoff",
     "builtin:plan:commandPalette:toggle-plan",
@@ -3889,6 +3916,7 @@
     "builtin:triggers:screen:manager",
     "builtin:triggers:sidebar.item:triggers-manager",
     "builtin:visual:markdown.codeBlock:visual",
+    "builtin:visual:tool.view:present",
     "builtin:visual:workbench.panel:visual-cards",
     "builtin:workflow:commandPalette:view-definitions",
     "builtin:workflow:commandPalette:view-runs",
