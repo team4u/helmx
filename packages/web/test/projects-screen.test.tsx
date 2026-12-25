@@ -524,6 +524,26 @@ test('an individual note can become a scope and keep its project name and ID', a
   }, resources)
 })
 
+test('editing a stored vault can narrow it to one note without replacing its identity', async () => {
+  const h = setup()
+  const saved = { id: 'scope', kind: 'noteScope' as const, name: 'Shared library', vault: 'work', folder: '', nodeId: 'build', vaultPath: '/work' }
+  h.state.project = { ...project, resources: [saved] }
+  await h.withMount(<Page />, async () => {
+    await actClick(labeled('Edit Shared library'))
+    assert.equal(checked('Select Work'), 'true')
+    assert.ok(buttonByText(dialog(), 'Save').disabled)
+    await actClick(labeled('Select Work'))
+    if (labeled('Work').getAttribute('aria-expanded') !== 'true') await actClick(labeled('Work'))
+    await actClick(labeled(workGuide))
+    await click('Save', dialog())
+    const all = h.last('update')!.resources as Project['resources']
+    assert.equal(all.length, 1)
+    const edited = all[0]!
+    assert.ok(edited.kind === 'reference' && edited.name === saved.name && edited.id === saved.id)
+    assert.equal(edited.reference.id, 'work:plan 2.md')
+  }, resources)
+})
+
 test('project note tree selects across vaults and folders, filters by body, and writes one guarded batch of whole notes', async () => {
   const h = setup()
   await h.withMount(<Page />, async () => {
