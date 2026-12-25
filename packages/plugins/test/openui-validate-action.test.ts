@@ -186,18 +186,18 @@ test('静态输入覆盖不可达分支、别名、数组和混合事件中的�
       },
     },
   }
-  const validate = (input: string) => validateOpenUi(`root = Card([true ? Text("ok") : Button("save", @Call("test.save", alias))])
+  const validate = (input: string) => validateOpenUi(`root = Card([true ? Text("ok") : SchemaForm({type:"object",properties:{}}, @Call("test.save", alias))])
 $choice = "later"
 alias = payload
 payload = ${input}`, [manifest])
-  for (const valid of ['@Event("form")', '{id:$choice, rows:[{n:@Event("value")}] }', '{id:1, rows:[]}', '{id:@Event("row.id"), rows:$choice}']) {
+  for (const valid of ['@Event("form")', '{id:$choice, rows:[{n:@Event("value")}] }', '{id:1, rows:[]}', '{id:@Event("form.id"), rows:$choice}']) {
     const result = validate(valid)
     assert.ok(result.ok, JSON.stringify(result.issues))
   }
   for (const [input, field] of [
     ['{id:@Event("value")}', '/rows'],
     ['{id:1, rows:[], extra:@Event("value")}', '/extra'],
-    ['{id:0, rows:@Event("rows")}', '/id'],
+    ['{id:0, rows:@Event("form.rows")}', '/id'],
     ['{id:1 - 1, rows:[]}', '/id'],
     ['{id:$choice, rows:[{n:@Event("value")},{n:"bad"}]}', '/rows/1/n'],
     ['{id:@Event("value"), rows:[{}]}', '/rows/0/n'],
@@ -211,6 +211,76 @@ payload = ${input}`, [manifest])
   }
   const refresh = validateOpenUi('root = Card([], "refresh", @Refresh("test.save", {id:1}, "result"))\n$result = []', [manifest])
   assert.equal(refresh.issues[0]!.path, '/root/input/rows')
+})
+
+test('纯内置函数沿用渲染求值，动态 ID 不影响会话分页参数互斥', () => {
+  const actions = app.kernel.plugins.listActions()
+  const validate = (fields: string) => validateOpenUi(`root = Card([Button("Get", @Call("core:conversations.get", {${fields}}))])
+$id = 0
+$view = "summary"
+$items = []
+empty = []`, actions)
+  for (const fields of [
+    'conversationId:@Count([1])', 'conversationId:@Count($items)', 'conversationId:$id, limit:1, view:$view',
+  ]) assert.ok(validate(fields).ok, fields)
+  for (const expression of ['@Count([])', '@Round(@Sum(empty))', '@First([0, 1])', '@Count(@Filter([{n:1}], "n", "==", 2))']) {
+    const result = validate(`conversationId:${expression}`)
+    const issue = result.issues[0]!
+    assert.equal(issue?.path, '/root/input/conversationId', expression)
+    assert.equal(issue.column, 'root = Card([Button("Get", @Call("core:conversations.get", {conversationId:'.length + 1)
+  }
+  for (const fields of [
+    'conversationId:$id, limit:1, turns:2', 'conversationId:$id, limit:$id, turns:$id',
+    'conversationId:$id, view:"summary", limit:1', 'conversationId:$id, cursor:"older", aroundEntryId:1',
+  ]) {
+    assert.equal(validate(fields).issues[0]?.code, 'invalid_input', fields)
+  }
+})
+
+test('混合输入按当前分支判断静态约束，子树保留根 schema 的引用', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'save', description: 'Save', outputSchema: {},
+    inputSchema: {
+      $defs: { id: { type: 'integer', minimum: 1 } },
+      properties: {
+        row: { properties: { id: { $ref: '#/$defs/id' } } },
+        ids: { type: 'array', uniqueItems: true },
+      },
+      anyOf: [{ required: ['row'] }, { required: ['ids'] }],
+      if: { required: ['mode'], properties: { mode: { const: 'both' } } },
+      // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+      then: { required: ['row', 'ids'] },
+      not: { required: ['flag'], properties: { flag: { const: null } } },
+    },
+  }
+  const validate = (fields: string) => validateOpenUi(`root = Card([Button("Go", @Call("test.save", {flag:$x, ${fields}}))])
+$x = 1`, [manifest])
+  for (const fields of ['mode:$x, row:{id:1}', 'ids:[$x, 1, 2]', 'mode:"both", row:$x, ids:$x']) {
+    assert.ok(validate(fields).ok, fields)
+  }
+  for (const [fields, path] of [
+    ['row:{id:0}', '/row/id'], ['mode:"both", ids:$x', '/row'], ['mode:$x', '/row'], ['ids:[$x, 1, 1]', '/ids'],
+  ] as const) assert.equal(validate(fields).issues[0]?.path, `/root/input${path}`, fields)
+})
+
+test('长键名下的数组按需定位，动态项不会耗尽底层校验器的错误上限', () => {
+  const manifest: ActionManifest = {
+    pluginId: 'test', id: 'save', description: 'Save', outputSchema: {},
+    inputSchema: { type: 'object', additionalProperties: { type: 'array', items: { type: 'integer' } } },
+  }
+  const validate = (items: string, key = 'a/~'.repeat(2600)) => validateOpenUi(`root = Card([Button("Go", @Call("test.save", {"${key}":rows}))])
+rows = [${items}]
+$x = 1`, [manifest])
+  const emptyKey = validate('1,"bad"', '').issues[0]!
+  assert.equal(emptyKey.path, '/root/input//1')
+  assert.equal(emptyKey.column, 'rows = [1,'.length + 1)
+  for (const item of ['1', '$x']) {
+    const prefix = `${item},`.repeat(1999)
+    assert.ok(validate(`${prefix}1`).ok)
+    const issue = validate(`${prefix}"bad"`).issues[0]!
+    assert.ok(issue?.path === `/root/input/${'a~1~0'.repeat(2600)}/1999`, item)
+    assert.deepEqual([issue.line, issue.column], [2, `rows = [${prefix}`.length + 1])
+  }
 })
 
 test('导航、机密与动作错误定位真实源码，忽略注释、转义文本与同名调用', () => {
