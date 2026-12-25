@@ -95,32 +95,41 @@ test('HubClient streamNdjson, streamSse, and parseEntity: timeouts, CRLF splits,
   })) as typeof fetch, 60)
   await assert.rejects(() => hanging.streamNdjson('POST', '/api/env/exec', { onLine: () => {} }), (e: unknown) => e instanceof CliError && e.code === 'timeout' && /connection timed out/.test(e.message))
 
-  // 2. Multi-frame CRLF NDJSON & > 4 MiB cap
-  const manyLines = `${Array.from({ length: 200 }, (_, i) => JSON.stringify({ idx: i })).join('\r\n')}\r\n`
-  const seenNdjson: number[] = []
-  await makeHubClient((async () => new Response(enc.encode(manyLines), { headers: { 'content-type': 'application/x-ndjson' } })) as typeof fetch)
-    .streamNdjson('POST', '/api/env/exec', { onLine: (v) => seenNdjson.push((v as { idx: number }).idx) })
-  assert.deepEqual([seenNdjson.length, seenNdjson[0], seenNdjson[199]], [200, 0, 199])
+  const stream = (mime: string, chunks: readonly string[]) => makeHubClient(async () => new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(enc.encode(chunk))
+        controller.close()
+      },
+    }), { headers: { 'content-type': mime } },
+  ))
+  async function collectSse(chunks: readonly string[]) {
+    const frames: Array<{ event: string; data: string }> = []
+    await stream('text/event-stream', chunks).streamSse('/api/events', { onFrame: frame => frames.push(frame) })
+    return frames
+  }
+  const seen: unknown[] = []
+  const readNdjson = (...chunks: string[]) => stream('application/x-ndjson', chunks).streamNdjson('POST', '/api/env/exec', { onLine: v => seen.push(v) })
+  const rows = Array.from({ length: 200 }, (_, idx) => ({ idx }))
+  await readNdjson(rows.map(row => JSON.stringify(row)).join('\r\n'), '\r', '\n', '{"last":', 'true}')
+  assert.deepEqual(seen, [...rows, { last: true }])
 
-  const hugeNdjson = `${JSON.stringify({ blob: 'x'.repeat(4 * 1024 * 1024 + 64) })}\n`
-  await assert.rejects(
-    () => makeHubClient((async () => new Response(enc.encode(hugeNdjson), { headers: { 'content-type': 'application/x-ndjson' } })) as typeof fetch).streamNdjson('POST', '/api/env/exec', { onLine: () => {} }),
-    (e: unknown) => e instanceof CliError && e.code === 'invalid_response' && /maximum size limit/.test(e.message),
-  )
+  for (const [chunks, expected] of [
+    [['data: one\r', '\n', '\n'], [{ event: 'message', data: 'one' }]],
+    [['\r', '\n\r', '\ndata: two\r\n\r\n'], [{ event: 'message', data: 'two' }]],
+    [['event: tick\r', '\ndata: a\r\n\r\n'], [{ event: 'tick', data: 'a' }]],
+    [['data: three\n\ndata: tail\r'], [{ event: 'message', data: 'three' }]],
+    [['data: x\n\n\r'], [{ event: 'message', data: 'x' }]],
+    [['event: tick\r\ndata: one\r\n\r', '\nevent: tick\ndata: two\n\nevent: tick\r', '\ndata: three\r\n\r\n'],
+      ['one', 'two', 'three'].map(data => ({ event: 'tick', data }))],
+  ] as const) assert.deepEqual(await collectSse(chunks), expected)
 
-  // 3. streamSse split CRLF chunks & > 4 MiB cap
-  const sseChunks = [enc.encode('event: tick\r\ndata: one\r\n\r'), enc.encode('\nevent: tick\ndata: two\n\nevent: tick\r'), enc.encode('\ndata: three\r\n\r\n')]
-  const seenSse: Array<{ event: string; data: string }> = []
-  await makeHubClient((async () => new Response(new ReadableStream<Uint8Array>({ start(c) { for (const ch of sseChunks) c.enqueue(ch); c.close() } }), { headers: { 'content-type': 'text/event-stream' } })) as typeof fetch)
-    .streamSse('/api/events', { onFrame: (f) => seenSse.push(f) })
-  assert.deepEqual(seenSse, [{ event: 'tick', data: 'one' }, { event: 'tick', data: 'two' }, { event: 'tick', data: 'three' }])
+  const huge = 'x'.repeat(4 * 1024 * 1024 + 64)
+  const tooLarge = (err: unknown) => err instanceof CliError && err.code === 'invalid_response' && /maximum size limit/.test(err.message)
+  await assert.rejects(readNdjson(`{"blob":"${huge}"}\n`), tooLarge)
+  await assert.rejects(collectSse([`data: ${huge}\n\n`]), tooLarge)
 
-  await assert.rejects(
-    () => makeHubClient((async () => new Response(enc.encode(`data: ${'y'.repeat(4 * 1024 * 1024 + 64)}\n\n`), { headers: { 'content-type': 'text/event-stream' } })) as typeof fetch).streamSse('/api/events', { onFrame: () => {} }),
-    (e: unknown) => e instanceof CliError && e.code === 'invalid_response' && /maximum size limit/.test(e.message),
-  )
-
-  // 4. parseEntity abort error
+  // parseEntity abort error
   await assert.rejects(
     () => makeHubClient((async () => {
       const resp = new Response('ok', { status: 200, headers: { 'content-type': 'application/json' } })
@@ -130,7 +139,7 @@ test('HubClient streamNdjson, streamSse, and parseEntity: timeouts, CRLF splits,
     (e: unknown) => e instanceof CliError && e.code === 'aborted',
   )
 
-  // 5. streamSse content-type enforcement (cancels body) & strict UTF-8
+  // streamSse content-type enforcement (cancels body) & strict UTF-8
   let cancelled = false
   await assert.rejects(
     () => makeHubClient((async () => new Response(new ReadableStream<Uint8Array>({ cancel() { cancelled = true } }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch).streamSse('/api/events', { onFrame: () => {} }),
